@@ -66,10 +66,13 @@ impl IrTables {
         if erased != ty {
             return self.ty_named(erased, parameters, names);
         }
-        let (inner, nullability) = match ty.kind() {
-            TyKind::Nullable(inner) => (inner, 0),
-            _ => (ty, 1),
-        };
+        // kotlinc writes `T & Any` as the type parameter's own type marked definitely non-null.
+        let (inner, nullability) =
+            match (self.definitely_not_null_original(ty, parameters), ty.kind()) {
+                (Some(original), _) => (original, 2),
+                (None, TyKind::Nullable(inner)) => (inner, 0),
+                (None, _) => (ty, 1),
+            };
         // Kotlin IR writes a function type as its function class, marked
         // `@ExtensionFunctionType` when its first argument is the receiver.
         let extension = matches!(inner.kind(), TyKind::Fun(shape) if shape.has_receiver);
@@ -131,6 +134,19 @@ impl IrTables {
         let index = u32::try_from(self.types.len()).expect("type table fits u32");
         self.types.push(bytes);
         index
+    }
+
+    /// The type parameter `ty` is the definitely non-null view of (`T & Any`): an occurrence of a
+    /// declared parameter whose bound admits null, narrowed to a bound that does not.
+    fn definitely_not_null_original(&self, ty: Ty, parameters: &[(Ty, u64)]) -> Option<Ty> {
+        let name = ty.ty_param_name()?;
+        let bound = ty.ty_param_bound()?;
+        let (declared, _) = parameters
+            .iter()
+            .chain(&self.class_parameters)
+            .find(|(parameter, _)| parameter.ty_param_name() == Some(name))?;
+        (*declared != ty && !bound.is_nullable() && declared.ty_param_bound()?.is_nullable())
+            .then_some(*declared)
     }
 
     /// A use of the annotation class `class` of `package` with no arguments, by its constructor.

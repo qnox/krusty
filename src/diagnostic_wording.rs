@@ -498,6 +498,23 @@ pub(crate) fn return_for_built_in_suspend() -> NamedMessage {
     }
 }
 
+/// `UNDERSCORE_IS_RESERVED`: a declaration named with underscores only and without back-ticks.
+pub(crate) fn underscore_is_reserved() -> NamedMessage {
+    NamedMessage {
+        name: names::UNDERSCORE_IS_RESERVED,
+        message: "Names _, __, ___, ... are reserved in Kotlin.".to_string(),
+    }
+}
+
+/// `UNDERSCORE_USAGE_WITHOUT_BACKTICKS`: a use of an underscore-only name written without back-ticks.
+pub(crate) fn underscore_usage_without_backticks() -> NamedMessage {
+    NamedMessage {
+        name: names::UNDERSCORE_USAGE_WITHOUT_BACKTICKS,
+        message: "Names _, __, ___, ... can only be used in back-ticks (`_`, `__`, `___`, ...)."
+            .to_string(),
+    }
+}
+
 /// `CANNOT_CHECK_FOR_ERASED`: a runtime type test whose target's arguments the operand's type does
 /// not prove.
 pub(crate) fn cannot_check_for_erased(rendered: &str) -> NamedMessage {
@@ -703,6 +720,14 @@ pub fn forbidden_identity_equals(left: &str, right: &str) -> NamedMessage {
         message: format!(
             "identity equality for arguments of types '{left}' and '{right}' is prohibited."
         ),
+    }
+}
+
+/// A collection literal no factory can build (`UNRESOLVED_COLLECTION_LITERAL`); `detail` says why.
+pub fn unresolved_collection_literal(detail: impl Into<String>) -> NamedMessage {
+    NamedMessage {
+        name: names::UNRESOLVED_COLLECTION_LITERAL,
+        message: detail.into(),
     }
 }
 
