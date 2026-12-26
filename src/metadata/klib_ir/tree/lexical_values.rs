@@ -3,17 +3,27 @@
 use super::*;
 use crate::fx_hash::HashSet;
 
-impl KlibIrArena {
-    /// Value symbols mentioned by a body and its reachable nested closure declarations, in
-    /// traversal order. These are references, not a capture decision: the consumer joins them
-    /// against its enclosing declaration's value environment by exact serialized identity.
-    pub(crate) fn lexical_value_symbols<'a>(
-        &'a self,
-        function: &'a KlibIrFunction,
-    ) -> Vec<&'a KlibIrSymbol> {
-        self.lexical_references_in_body(function).0
-    }
+/// The value symbols a lexical body mentions, the callees it reaches, and the value symbols it
+/// assigns.
+type LexicalAccesses<'a> = (
+    Vec<&'a KlibIrSymbol>,
+    Vec<&'a KlibIrSymbol>,
+    Vec<&'a KlibIrSymbol>,
+);
 
+/// What a frame's statements say about the values their nested declarations use.
+pub(crate) struct FrameValueUses<'a> {
+    /// The values closures, local functions and local classes nested in the frame mention.
+    pub(crate) nested: HashSet<&'a KlibIrSymbol>,
+    /// The values the frame itself assigns.
+    pub(crate) writes: HashSet<&'a KlibIrSymbol>,
+    /// The values the nested declarations assign.
+    pub(crate) nested_writes: HashSet<&'a KlibIrSymbol>,
+    /// The assignments the frame itself evaluates, by the value they assign.
+    pub(crate) stores: crate::fx_hash::HashMap<&'a KlibIrSymbol, Vec<KlibIrExprId>>,
+}
+
+impl KlibIrArena {
     /// The value symbols reachable from an initializer, and the callees it calls or constructs.
     pub(crate) fn lexical_references_in_expression(
         &self,
@@ -62,11 +72,23 @@ impl KlibIrArena {
     /// The value symbols a body reads and the function and constructor symbols it calls.
     fn lexical_reads_from<'a>(
         &'a self,
+        pending: Vec<KlibIrExprId>,
+        declarations: HashSet<KlibIrSymbol>,
+        return_value: Option<(&KlibIrSymbol, &'a KlibIrSymbol)>,
+    ) -> (Vec<&'a KlibIrSymbol>, Vec<&'a KlibIrSymbol>) {
+        let (values, callees, _) = self.lexical_accesses_from(pending, declarations, return_value);
+        (values, callees)
+    }
+
+    /// [`Self::lexical_reads_from`], with the value symbols the body assigns kept apart.
+    fn lexical_accesses_from<'a>(
+        &'a self,
         mut pending: Vec<KlibIrExprId>,
         mut declarations: HashSet<KlibIrSymbol>,
         return_value: Option<(&KlibIrSymbol, &'a KlibIrSymbol)>,
-    ) -> (Vec<&'a KlibIrSymbol>, Vec<&'a KlibIrSymbol>) {
+    ) -> LexicalAccesses<'a> {
         let mut callees = Vec::new();
+        let mut writes = Vec::new();
         let mut expressions = HashSet::default();
         let mut values = Vec::new();
         while let Some(id) = pending.pop() {
@@ -85,8 +107,11 @@ impl KlibIrArena {
                 kind => push_child_expressions(self, kind, &mut pending),
             }
             match &expression.kind {
-                KlibIrExprKind::GetValue { symbol, .. }
-                | KlibIrExprKind::SetValue { symbol, .. } => values.push(symbol),
+                KlibIrExprKind::GetValue { symbol, .. } => values.push(symbol),
+                KlibIrExprKind::SetValue { symbol, .. } => {
+                    values.push(symbol);
+                    writes.push(symbol);
+                }
                 KlibIrExprKind::Return { target, .. } => {
                     if let Some((_, value)) =
                         return_value.filter(|(returned, _)| *returned == target)
@@ -113,7 +138,7 @@ impl KlibIrArena {
             }
             pending[start..].reverse();
         }
-        (values, callees)
+        (values, callees, writes)
     }
 
     fn push_lexical_body(
@@ -198,39 +223,71 @@ impl KlibIrArena {
 }
 
 impl KlibIrArena {
-    /// Value symbols mentioned by nested declarations, and writes evaluated in this frame.
+    /// Value symbols mentioned by nested declarations, writes evaluated in this frame, and value
+    /// symbols nested declarations assign.
     /// A serialized symbol names one declaration, independently of its source spelling.
     pub(crate) fn lexical_frame_value_uses<'a>(
         &'a self,
         statements: &'a [KlibIrStatement],
-    ) -> (HashSet<&'a KlibIrSymbol>, HashSet<&'a KlibIrSymbol>) {
+    ) -> FrameValueUses<'a> {
         let mut nested = HashSet::default();
+        let mut nested_writes = HashSet::default();
         let mut writes = HashSet::default();
+        let mut stores: crate::fx_hash::HashMap<&KlibIrSymbol, Vec<KlibIrExprId>> =
+            crate::fx_hash::HashMap::default();
         let mut pending = Vec::new();
-        self.push_frame_statements(statements, &mut nested, &mut pending);
+        self.push_frame_statements(statements, &mut nested, &mut nested_writes, &mut pending);
         while let Some(id) = pending.pop() {
             match &self.expr(id).kind {
                 KlibIrExprKind::Block { statements, .. }
                 | KlibIrExprKind::Composite { statements, .. }
                 | KlibIrExprKind::ReturnableBlock { statements, .. }
                 | KlibIrExprKind::InlinedFunctionBlock { statements, .. } => {
-                    self.push_frame_statements(statements, &mut nested, &mut pending);
+                    self.push_frame_statements(
+                        statements,
+                        &mut nested,
+                        &mut nested_writes,
+                        &mut pending,
+                    );
                 }
                 KlibIrExprKind::FunctionExpression { function, .. }
                 | KlibIrExprKind::RichFunctionReference {
                     invoke: function, ..
                 } => {
-                    nested.extend(self.lexical_value_symbols(self.function(*function)));
+                    self.extend_nested(self.function(*function), &mut nested, &mut nested_writes);
                     push_child_expressions(self, &self.expr(id).kind, &mut pending);
                 }
                 KlibIrExprKind::SetValue { symbol, value, .. } => {
                     writes.insert(symbol);
+                    stores.entry(symbol).or_default().push(id);
                     pending.push(*value);
                 }
                 kind => push_child_expressions(self, kind, &mut pending),
             }
         }
-        (nested, writes)
+        FrameValueUses {
+            nested,
+            writes,
+            nested_writes,
+            stores,
+        }
+    }
+
+    /// Add the values `function` and the closures nested in it mention to `nested`, and the ones
+    /// they assign to `nested_writes`.
+    fn extend_nested<'a>(
+        &'a self,
+        function: &'a KlibIrFunction,
+        nested: &mut HashSet<&'a KlibIrSymbol>,
+        nested_writes: &mut HashSet<&'a KlibIrSymbol>,
+    ) {
+        let mut pending = Vec::new();
+        let mut declarations = HashSet::default();
+        self.push_lexical_body(function, &mut declarations, &mut pending);
+        pending.reverse();
+        let (values, _, writes) = self.lexical_accesses_from(pending, declarations, None);
+        nested.extend(values);
+        nested_writes.extend(writes);
     }
 
     /// Push the expressions `statements` evaluate in their own frame, and add the values their
@@ -239,18 +296,22 @@ impl KlibIrArena {
         &'a self,
         statements: &'a [KlibIrStatement],
         nested: &mut HashSet<&'a KlibIrSymbol>,
+        nested_writes: &mut HashSet<&'a KlibIrSymbol>,
         pending: &mut Vec<KlibIrExprId>,
     ) {
         for statement in statements {
             match statement {
                 KlibIrStatement::Function(function) => {
-                    nested.extend(self.lexical_value_symbols(self.function(*function)));
+                    self.extend_nested(self.function(*function), nested, nested_writes);
                 }
                 KlibIrStatement::Class(class) => {
                     let mut declarations = HashSet::default();
                     let mut bodies = Vec::new();
                     self.push_lexical_class(self.class(*class), &mut declarations, &mut bodies);
-                    nested.extend(self.lexical_reads_from(bodies, declarations, None).0);
+                    let (values, _, writes) =
+                        self.lexical_accesses_from(bodies, declarations, None);
+                    nested.extend(values);
+                    nested_writes.extend(writes);
                 }
                 statement => {
                     push_statement_expressions(self, std::slice::from_ref(statement), pending)
