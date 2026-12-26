@@ -26,12 +26,15 @@ class Holder<T : Top> {
     }
 }
 
+fun accept(value: Top) {}
+
 fun example(input: Int): Int {
     val holder = when (input) {
         0 -> Holder<First>()
         else -> Holder<Second>()
     }
     holder.consume { }
+    holder.consume(::accept)
     return holder.received
 }
 
@@ -39,6 +42,6 @@ fun box(): String {
     val chosen = pick(First(), Second())
     val describe = { suffix: Int -> chosen }
     if (describe(1) !== chosen) return "fail: lambda result"
-    if (example(0) != 1) return "fail: consumers"
+    if (example(0) != 2) return "fail: consumers"
     return "OK"
 }
