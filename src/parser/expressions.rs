@@ -1937,48 +1937,6 @@ impl Parser<'_> {
         }
     }
 
-    /// Whether a top-level `->` (a lambda's parameter arrow) precedes the matching `}`, scanning from
-    /// token index `from`. Distinguishes a lambda `{ p -> … }` from a statement block. A lambda's
-    /// parameter list (everything before its arrow) is only names, `:`, commas, destructuring parens,
-    /// and parameter TYPES — never a `val`/`var`/`=`/statement keyword. Hitting one at depth 0 before
-    /// any arrow means the arrow belongs to a nested function TYPE inside a statement
-    /// (`{ val u: (Int) -> Unit = … }`), so this is a BLOCK, not a lambda.
-    pub(super) fn lambda_arrow_before_close(&self, from: usize) -> bool {
-        let mut j = from;
-        let mut depth = 0i32;
-        loop {
-            match self.t.get(j).map(|t| t.kind) {
-                None => return false,
-                Some(
-                    TokenKind::KwVal
-                    | TokenKind::KwVar
-                    | TokenKind::KwReturn
-                    | TokenKind::KwWhile
-                    | TokenKind::KwFor
-                    | TokenKind::KwDo
-                    | TokenKind::KwIf
-                    | TokenKind::KwWhen
-                    | TokenKind::KwClass
-                    | TokenKind::KwFun
-                    | TokenKind::KwPackage
-                    | TokenKind::Eq,
-                ) if depth == 0 => return false,
-                // An `object` expression (`{ object : () -> Unit { … } }`): `object` is a hard keyword,
-                // never a lambda parameter name, so a `->` reached inside its supertype/body belongs to a
-                // function-type supertype — the brace is a BLOCK, not a lambda.
-                Some(TokenKind::Ident) if depth == 0 && self.t[j].text(self.src) == "object" => {
-                    return false;
-                }
-                Some(TokenKind::Arrow) if depth == 0 => return true,
-                Some(TokenKind::RBrace) if depth == 0 => return false,
-                Some(TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace) => depth += 1,
-                Some(TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace) => depth -= 1,
-                _ => {}
-            }
-            j += 1;
-        }
-    }
-
     pub(super) fn parse_branch(&mut self, trailing_is_value: bool) -> ExprId {
         if self.at(TokenKind::LBrace) {
             // A branch body `{ … }` is a BLOCK — unless it is a LAMBDA (`when (x) { … -> { _ -> body } }`

@@ -9,6 +9,17 @@
 
 use super::*;
 
+/// Where a scan stands in `parameter (, parameter)* ->`.
+#[derive(Clone, Copy)]
+enum ParameterList {
+    /// A parameter or the arrow comes next.
+    Parameter,
+    /// A name or a destructuring group was just read.
+    AfterParameter,
+    /// Inside a parameter's declared type.
+    Type,
+}
+
 /// The open naming scopes, innermost last, and each lambda literal parsed so far with the depth it
 /// took its name at.
 #[derive(Default)]
@@ -91,6 +102,58 @@ impl Parser<'_> {
                 None => self.file.lambda_call_labels.remove(&lambda.0),
             };
         }
+    }
+
+    /// Whether the tokens from index `from` are a lambda's parameter list and its `->`, as
+    /// opposed to statements. Only a parameter list may precede the arrow, so an arrow that
+    /// belongs to a function type a statement writes (`{ it as () -> String }`,
+    /// `{ provide<() -> R>() }`) does not make the braces a parameterised lambda.
+    pub(super) fn lambda_arrow_before_close(&self, from: usize) -> bool {
+        use ParameterList::{AfterParameter, Parameter, Type};
+        let mut at = Parameter;
+        let mut depth = 0usize;
+        for (index, token) in self.t.iter().enumerate().skip(from) {
+            let kind = token.kind;
+            if depth > 0 {
+                match kind {
+                    TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                    TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => depth -= 1,
+                    TokenKind::Lt if matches!(at, Type) => depth += 1,
+                    TokenKind::Gt if matches!(at, Type) => depth -= 1,
+                    TokenKind::Eof => return false,
+                    _ => {}
+                }
+                continue;
+            }
+            at = match (at, kind) {
+                (_, TokenKind::Arrow) => return true,
+                (_, TokenKind::Semicolon | TokenKind::Newline) => at,
+                // `object` opens an object expression; it is never a parameter's name.
+                (Parameter, TokenKind::Ident) if self.t[index].text(self.src) != "object" => {
+                    AfterParameter
+                }
+                (Parameter, TokenKind::LParen | TokenKind::LBracket) => {
+                    depth = 1;
+                    AfterParameter
+                }
+                (AfterParameter | Type, TokenKind::Comma) => Parameter,
+                (AfterParameter, TokenKind::Colon) => Type,
+                (Type, TokenKind::LParen | TokenKind::Lt) => {
+                    depth = 1;
+                    Type
+                }
+                (
+                    Type,
+                    TokenKind::Ident
+                    | TokenKind::Dot
+                    | TokenKind::Question
+                    | TokenKind::Amp
+                    | TokenKind::At,
+                ) => Type,
+                _ => return false,
+            };
+        }
+        false
     }
 
     pub(super) fn parse_lambda(&mut self) -> ExprId {
