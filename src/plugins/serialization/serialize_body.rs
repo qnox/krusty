@@ -533,6 +533,12 @@ impl SerializeBody<'_> {
                     }
                 };
                 let neq = ir.add_expr(IrExpr::primitive_bin_op(crate::ir::IrBinOp::Ne, cur, def));
+                // kotlinc's generated comparison carries the class's own line, which marks the
+                // call that decides it after a default that stands on a later line.
+                let class_line = ir.classes[foo_id as usize].decl_start_line;
+                if class_line != 0 {
+                    ir.set_source_line(neq, class_line);
+                }
                 // SHORT-CIRCUIT, as kotlinc shapes it: ask the encoder first and answer
                 // `true` without reading the property at all, otherwise fall through to the
                 // comparison. `IrBinOp::Or` here is the EAGER form — it holds the left operand
