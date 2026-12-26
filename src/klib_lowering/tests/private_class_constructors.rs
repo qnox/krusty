@@ -159,10 +159,15 @@ fn a_member_of_a_file_private_class_names_the_constructors_and_bodies_of_its_cla
     else {
         panic!("one file-local member of the private class: {edges:?}")
     };
-    let [crate::libraries::KlibDeclarationSignature::Public(callee)] = &callees[..] else {
-        panic!("one public callee: {callees:?}")
+    // `describe` calls the public `decorate` and the abstract `current` of its own class: that
+    // slot is file-local to the library and has no body, so the unit dispatches through it.
+    let [crate::libraries::KlibDeclarationSignature::Public(callee), slot] = &callees[..] else {
+        panic!("a public callee and the abstract slot: {callees:?}")
     };
     assert_eq!(callee.declaration().segments(), ["decorate".to_owned()]);
+    let crate::libraries::KlibDeclarationSignature::FileLocal { .. } = slot else {
+        panic!("the abstract slot of the private class is file-local: {slot:?}")
+    };
     // The member is a declaration of its file's tree.
     let members = bodies.declaring_class_members(member);
     assert!(bodies.function(&members[0]).is_some());
