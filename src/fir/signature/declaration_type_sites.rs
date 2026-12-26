@@ -43,7 +43,11 @@ impl DeclarationTypeSites {
         }
         self.declaration_sites.insert(declaration_syntax);
         match nodes.get(expression.raw() as usize).copied() {
-            Some(SigExpr::Type { syntax, .. } | SigExpr::ContextualType { syntax, .. }) => {
+            Some(
+                SigExpr::Type { syntax, .. }
+                | SigExpr::ContextualType { syntax, .. }
+                | SigExpr::RuntimeTypeOperand { syntax, .. },
+            ) => {
                 if graph_syntax.written_type_id(syntax) == syntax {
                     let syntax_sites = self.by_graph_type.entry(syntax).or_default();
                     if !syntax_sites.contains(&declaration_syntax) {
@@ -183,7 +187,9 @@ impl SignatureGraph {
 
     pub(crate) fn expression_type_syntax(&self, expression: SigExprId) -> Option<HeaderTypeId> {
         match self.expr(expression)? {
-            SigExpr::Type { syntax, .. } | SigExpr::ContextualType { syntax, .. } => Some(syntax),
+            SigExpr::Type { syntax, .. }
+            | SigExpr::ContextualType { syntax, .. }
+            | SigExpr::RuntimeTypeOperand { syntax, .. } => Some(syntax),
             SigExpr::Nullable(inner)
             | SigExpr::NonNullable(inner)
             | SigExpr::NotNullOperator(inner) => self.expression_type_syntax(inner),

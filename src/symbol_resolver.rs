@@ -61,7 +61,7 @@ use property_references::{
     build_property_reference_from_declaration, select_extension_property_ref,
 };
 mod argument_parameter_mapping;
-mod qualified_classifiers;
+pub(crate) mod qualified_classifiers;
 pub(crate) use argument_parameter_mapping::{argument_constraints, value_parameter_of_argument};
 mod raw_member_view;
 pub(crate) use qualified_classifiers::{ClassifierMiss, CompletedClassifierPath};
@@ -108,10 +108,11 @@ use extension_specialization::{
 };
 pub(crate) use generic_inference::*;
 pub(crate) use hierarchy_projection::{
-    applied_hierarchy, apply_subtype_arguments_from_supertype, classifier_bindings,
-    classifier_companion_instance, classifier_value_receiver, direct_supertypes,
-    inherited_classifier_shape, member_scope_receiver, projected_supertypes, superclass_chain,
-    superclass_chain_through, supports_member_lookup, ClassifierCompanionInstance,
+    applied_hierarchy, apply_subtype_arguments_from_supertype, cast_target_takes_operand_arguments,
+    cast_target_with_operand_arguments, classifier_bindings, classifier_companion_instance,
+    classifier_value_receiver, direct_supertypes, inherited_classifier_shape,
+    member_scope_receiver, projected_supertypes, superclass_chain, superclass_chain_through,
+    supports_member_lookup, ClassifierCompanionInstance,
 };
 use hierarchy_projection::{receiver_hierarchy, supertype_with_classifier};
 pub use lambda_call_shape::LambdaCallShape;
