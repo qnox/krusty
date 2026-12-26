@@ -360,13 +360,16 @@ impl Lowering<'_, '_> {
                         size_align(self.module, element).map(|(size, _)| size)
                     }
                     Type::Struct { .. } => {
-                        let ValueKind::Constant(ConstantValue::Integer(field)) =
-                            self.body.values[*index as usize].kind
-                        else {
-                            return fail(
-                                self.helper,
-                                "it indexes a struct with something but a constant",
-                            );
+                        // LLVM writes the zero of a type as its null constant, not as an integer.
+                        let field = match self.body.values[*index as usize].kind {
+                            ValueKind::Constant(ConstantValue::Integer(field)) => field,
+                            ValueKind::Constant(ConstantValue::Null) => 0,
+                            _ => {
+                                return fail(
+                                    self.helper,
+                                    "it indexes a struct with something but a constant",
+                                )
+                            }
                         };
                         let Some((offset, field_type)) =
                             field_offset(self.module, current, field as u64)
