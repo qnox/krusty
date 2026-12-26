@@ -159,7 +159,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let ir = self.file.ir;
         let mut at = Some(class);
         let (declared_ret, implementation) = loop {
-            let id = at?;
+            let Some(id) = at else {
+                // A class a dependency declares that this unit materializes holds its accessors as
+                // methods, so a function override edge names the getter it implements.
+                return self.external_override_slot(class, overridden, &[]);
+            };
             if let Some(edge) = ir
                 .property_overrides
                 .get(&ir.classes[id as usize].fq_name)

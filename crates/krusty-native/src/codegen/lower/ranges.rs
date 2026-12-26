@@ -716,8 +716,18 @@ impl BodyLowering<'_, '_, '_> {
             .collect();
         // Every class of the module that can be an instance must be answered by an arm that has
         // a getter to enter: an arm also answers the classes below it.
+        // A class of a dependency this unit materializes stands behind the interface too: it is
+        // an arm without being a source class of the module.
+        let materialized = arms
+            .iter()
+            .filter(|&&class| {
+                !module_implementors.iter().any(|implementor| {
+                    implementor.class == self.file.ir.classes[class as usize].fq_name
+                })
+            })
+            .count();
         if implementors.len() != arms.len()
-            || self.file.classes_answered_by(&arms) != module_implementors.len()
+            || self.file.classes_answered_by(&arms) != module_implementors.len() + materialized
         {
             return Err(declined!(
                 "the member `{name}` of a range type this file implements with a class whose \
