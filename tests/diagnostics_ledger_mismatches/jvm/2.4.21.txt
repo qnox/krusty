@@ -528,19 +528,13 @@ compiler/testData/diagnostics/tests/cast/IsErasedTasT.kt
 compiler/testData/diagnostics/tests/cast/IsErasedUpcastToNonReified.kt
 compiler/testData/diagnostics/tests/cast/IsRecursionSustainable.kt
 compiler/testData/diagnostics/tests/cast/NullableToNullable.kt
-compiler/testData/diagnostics/tests/cast/StableTypeForUselessCast.kt
 compiler/testData/diagnostics/tests/cast/UselessSafeCast.kt
 compiler/testData/diagnostics/tests/cast/WhenErasedDisallowFromAny.kt
 compiler/testData/diagnostics/tests/cast/bare/AsNestedBare.kt
-compiler/testData/diagnostics/tests/cast/bare/AsNullableNotEnough.kt
 compiler/testData/diagnostics/tests/cast/bare/ErrorsInSubstitution.kt
 compiler/testData/diagnostics/tests/cast/bare/FromErrorType.kt
-compiler/testData/diagnostics/tests/cast/bare/NullableAsNotEnough.kt
-compiler/testData/diagnostics/tests/cast/bare/NullableAsNullableNotEnough.kt
 compiler/testData/diagnostics/tests/cast/bare/RedundantNullable.kt
-compiler/testData/diagnostics/tests/cast/bare/UnrelatedAs.kt
 compiler/testData/diagnostics/tests/cast/bare/UnrelatedColon.kt
-compiler/testData/diagnostics/tests/cast/bare/UnrelatedIs.kt
 compiler/testData/diagnostics/tests/cast/checkCastToNullableType.kt
 compiler/testData/diagnostics/tests/cast/classVsClassIsCheck.kt
 compiler/testData/diagnostics/tests/cast/classVsClassIsCheckAndIntersectionType.kt
@@ -1539,7 +1533,6 @@ compiler/testData/diagnostics/tests/delegation/memberHidesSupertypeOverride/seve
 compiler/testData/diagnostics/tests/delegation/memberHidesSupertypeOverride/simple.kt
 compiler/testData/diagnostics/tests/delegation/memberHidesSupertypeOverride/simpleProp.kt
 compiler/testData/diagnostics/tests/delegation/multipleDelegationRegression.kt
-compiler/testData/diagnostics/tests/delegationTypeMismatch.kt
 compiler/testData/diagnostics/tests/deparenthesize/ParenthesizedVariable.kt
 compiler/testData/diagnostics/tests/deparenthesize/checkDeparenthesizedType.kt
 compiler/testData/diagnostics/tests/dependentContext.kt
@@ -1643,8 +1636,6 @@ compiler/testData/diagnostics/tests/destructuring/nameBasedDestructuringJavaInte
 compiler/testData/diagnostics/tests/destructuring/nameBasedDestructuringJavaInteropErrorShortForm.kt
 compiler/testData/diagnostics/tests/destructuring/nameBasedDestructuringLambdaFromDelegateFullForm.kt
 compiler/testData/diagnostics/tests/destructuring/nameBasedDestructuringLambdaFromDelegateShortForm.kt
-compiler/testData/diagnostics/tests/destructuring/nameBasedDestructuringLambdaFromFunFullForm.kt
-compiler/testData/diagnostics/tests/destructuring/nameBasedDestructuringLambdaFromFunShortForm.kt
 compiler/testData/diagnostics/tests/destructuring/nameBasedDestructuringLambdaFromNestedReceiverFullForm.kt
 compiler/testData/diagnostics/tests/destructuring/nameBasedDestructuringLambdaFromNestedReceiverShortForm.kt
 compiler/testData/diagnostics/tests/destructuring/nameBasedDestructuringLambdaFromReceiversFullForm.kt
@@ -1655,8 +1646,6 @@ compiler/testData/diagnostics/tests/destructuring/nameBasedDestructuringLambdaPa
 compiler/testData/diagnostics/tests/destructuring/nameBasedDestructuringLambdaParamsMultipleShortForm.kt
 compiler/testData/diagnostics/tests/destructuring/nameBasedDestructuringLoopFromDelegateFullForm.kt
 compiler/testData/diagnostics/tests/destructuring/nameBasedDestructuringLoopFromDelegateShortForm.kt
-compiler/testData/diagnostics/tests/destructuring/nameBasedDestructuringLoopFromFunFullForm.kt
-compiler/testData/diagnostics/tests/destructuring/nameBasedDestructuringLoopFromFunShortForm.kt
 compiler/testData/diagnostics/tests/destructuring/nameBasedDestructuringLoopFromGenericFullForm.kt
 compiler/testData/diagnostics/tests/destructuring/nameBasedDestructuringLoopFromGenericShortForm.kt
 compiler/testData/diagnostics/tests/destructuring/nameBasedDestructuringLoopFromNestedReceiverFullForm.kt
@@ -2469,7 +2458,6 @@ compiler/testData/diagnostics/tests/inference/incorporation/insideOtherConstrain
 compiler/testData/diagnostics/tests/inference/incorporation/insideOtherConstraintsWithFlexibleTypesOriginal.kt
 compiler/testData/diagnostics/tests/inference/inferInFunctionLiterals.kt
 compiler/testData/diagnostics/tests/inference/inferInFunctionLiteralsWithReturn.kt
-compiler/testData/diagnostics/tests/inference/intersectionTypesInConstraints.kt
 compiler/testData/diagnostics/tests/inference/invokeLambdaAsFunction.kt
 compiler/testData/diagnostics/tests/inference/kt11963.kt
 compiler/testData/diagnostics/tests/inference/kt12399.kt
@@ -3018,7 +3006,6 @@ compiler/testData/diagnostics/tests/j+k/kt2606.kt
 compiler/testData/diagnostics/tests/j+k/kt2619.kt
 compiler/testData/diagnostics/tests/j+k/kt2641.kt
 compiler/testData/diagnostics/tests/j+k/kt2890.kt
-compiler/testData/diagnostics/tests/j+k/kt6720_abstractProperty.kt
 compiler/testData/diagnostics/tests/j+k/kt79138_javaClassAnnotatedWithMetadata/differentModulesWithKind.kt
 compiler/testData/diagnostics/tests/j+k/kt79138_javaClassAnnotatedWithMetadata/sameModuleWithKind.kt
 compiler/testData/diagnostics/tests/j+k/ktij24272.kt
@@ -3875,7 +3862,6 @@ compiler/testData/diagnostics/tests/override/ConflictingFunctionSignatureFromSup
 compiler/testData/diagnostics/tests/override/ConflictingPropertySignatureFromSuperclass.kt
 compiler/testData/diagnostics/tests/override/Delegation.kt
 compiler/testData/diagnostics/tests/override/DuplicateMethod.kt
-compiler/testData/diagnostics/tests/override/ExtendFunctionClass.kt
 compiler/testData/diagnostics/tests/override/FakeOverrideDifferentDeclarationSignatures.kt
 compiler/testData/diagnostics/tests/override/FakeOverrideModality1.kt
 compiler/testData/diagnostics/tests/override/FakeOverrideModality2.kt
@@ -3904,7 +3890,6 @@ compiler/testData/diagnostics/tests/override/clashesOnInheritance/kt13355viaJava
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/kt9550.kt
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/packagePrivateAndPublic.kt
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/returnTypeMismatch.kt
-compiler/testData/diagnostics/tests/override/clashesOnInheritance/supertypeOrder.kt
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/unrelatedInherited.kt
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/valTypeMismatch.kt
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/varTypeMismatch.kt
@@ -3927,7 +3912,6 @@ compiler/testData/diagnostics/tests/override/overrideWithFlexibleBaseBox.kt
 compiler/testData/diagnostics/tests/override/overrideWithFlexibleBaseBox2.kt
 compiler/testData/diagnostics/tests/override/overrideWithFlexibleBaseReceiver.kt
 compiler/testData/diagnostics/tests/override/overrideWithFlexibleBaseReceiver2.kt
-compiler/testData/diagnostics/tests/override/overridesWithFlexibleBase4.kt
 compiler/testData/diagnostics/tests/override/overridesWithFlexibleBaseOff.kt
 compiler/testData/diagnostics/tests/override/overridesWithFlexibleBaseOff2.kt
 compiler/testData/diagnostics/tests/override/overridesWithFlexibleBaseOff3.kt
@@ -5918,4 +5902,3 @@ compiler/testData/diagnostics/testsWithStdLib/versionOverloads/multiplatformAnno
 compiler/testData/diagnostics/testsWithStdLib/versionOverloads/multiplatformDefaults.kt
 compiler/testData/diagnostics/testsWithStdLib/versionOverloads/withJvmOverloads.kt
 compiler/testData/diagnostics/testsWithStdLib/when/kt10192.kt
-compiler/testData/diagnostics/testsWithStdLib/when/kt10807.kt
