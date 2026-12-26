@@ -1610,6 +1610,18 @@ where
             },
             diags,
         );
+        no_expect_for_actual::report_ir_unactualized_members(
+            &mismatches.unactualized_members,
+            &files,
+            &pass1_headers,
+            session,
+            target,
+            &no_expect_for_actual::ModuleNames {
+                sources,
+                compilation: session.module_name(),
+            },
+            diags,
+        );
         pass1_headers.exclude_declaration_subtrees(
             &matched
                 .iter()
@@ -1713,6 +1725,10 @@ where
     symbols
         .source_fragments
         .publish_expect_sources(actual_expect_sources, aliased_expects);
+    // The reference compiler stops at syntax errors, and the declarations of a file that did not
+    // parse have no inventory to be paired by, so nothing is said about what they implement.
+    let actualization_unanswerable =
+        expect_bodies_rejected || syntax_errors.iter().any(|&error| error);
     if multiplatform {
         report_unmatched_expect_roots(
             UnmatchedExpectRoots {
@@ -1723,7 +1739,7 @@ where
                 session,
                 sources,
                 target,
-                silent: expect_bodies_rejected,
+                silent: actualization_unanswerable,
             },
             &mut parse_errors,
             diags,
@@ -1823,7 +1839,7 @@ where
         // published one: an inferred return (`actual fun f() = 1`) is `<not determined>` before
         // this point. The declarations themselves were selected while every file's syntax was
         // still live.
-        if !expect_bodies_rejected {
+        if !actualization_unanswerable {
             let counterparts = no_expect_for_actual::Counterparts {
                 incompatible_members: &mismatches.incompatible_members,
                 rejected: &mismatches.incompatible_actuals,
@@ -1831,6 +1847,7 @@ where
                 inferred_returns: &inferred_returns,
                 expect_members: &expect_members,
                 expect_classifiers: &expect_classifiers,
+                incompatible_results: &mismatches.incompatible_results,
                 expect_headers: &mismatches.expect_classifier_headers,
             };
             no_expect_for_actual::report(

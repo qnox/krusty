@@ -130,6 +130,8 @@ struct LiteralLambda {
     parameter_coercions: Vec<InvokeCoercion>,
     /// The checked type of the body's value.
     result_semantic: Ty,
+    /// The result type of the literal's function type, which the lambda method returns.
+    declared_semantic: Ty,
     /// A suspend lambda returns its value as the `Object` of `invoke`, boxed within its own body.
     suspend: bool,
 }
@@ -232,7 +234,7 @@ impl Emitter<'_> {
         let split = captures.len().min(physical.len());
         let (capture_types, physical_parameters) = physical.split_at(split);
         let arity = usize::from(arity);
-        let (semantic, suspend) = match self
+        let (semantic, declared_semantic, suspend) = match self
             .ir
             .logical_type(argument)
             .map(|ty| ty.non_null())
@@ -252,6 +254,7 @@ impl Emitter<'_> {
                     ),
                 )
                 .ok_or("a placed lambda has no checked function type with each argument's type")?,
+                signature.ret,
                 signature.suspend,
             ),
             _ => {
@@ -278,6 +281,7 @@ impl Emitter<'_> {
                 parameter_types,
                 parameter_coercions,
                 result_semantic,
+                declared_semantic,
                 suspend,
             },
             arity,
@@ -332,6 +336,7 @@ impl Emitter<'_> {
                 parameter_types,
                 parameter_coercions,
                 result_semantic,
+                declared_semantic: signature.ret,
                 suspend: signature.suspend,
             },
             arity,
@@ -715,6 +720,32 @@ impl Emitter<'_> {
             }))
     }
 
+    /// Whether the callee declares the function-typed parameter `parameter` of `call` with a
+    /// result that is one of its own type parameters. kotlinc compiles the inlined lambda against
+    /// the callee's declared function type, so such a lambda returns the erased `Object` and the
+    /// call's generic result coercion, after the frame, is the only narrowing.
+    pub(super) fn lambda_result_erased_by_callee(&self, call: u32, parameter: usize) -> bool {
+        let declared = self
+            .ir
+            .call_declared_params
+            .get(&call)
+            .and_then(|parameters| parameters.get(parameter))
+            .copied()
+            .or_else(|| {
+                let function = self.ir.compiled_inline_call(call)?;
+                self.ir.functions[function as usize]
+                    .params
+                    .get(parameter)
+                    .copied()
+            });
+        declared.is_some_and(|declared| match declared.kind() {
+            krusty::types::TyKind::Fun(signature) => {
+                signature.ret.non_null().ty_param_name().is_some()
+            }
+            _ => false,
+        })
+    }
+
     /// Compile the literal lambda `argument` of a call to the inline function `callee`, which route
     /// planning gave to the MethodInliner port ([`Self::lambda_splice_reason`] found no reason to
     /// splice it). An error is a broken invariant of that plan, never a cue to try another route.
@@ -725,6 +756,7 @@ impl Emitter<'_> {
         argument: u32,
         callee: &str,
         crossinline: bool,
+        result_erased_by_callee: bool,
     ) -> Result<LambdaArgument, &'static str> {
         let is_callable_reference = matches!(self.ir.expr(argument), IrExpr::CallableReference(_));
         let bound_receiver_index = match self.ir.expr(argument) {
@@ -740,6 +772,7 @@ impl Emitter<'_> {
             .map(InvokeCoercion::value_class)
             .collect();
         let result_semantic = lambda.result_semantic;
+        let declared_semantic = lambda.declared_semantic;
         let LiteralLambda {
             impl_fn,
             captures,
@@ -901,6 +934,28 @@ impl Emitter<'_> {
                 self.mark_expression_line(inline_body, line, &mut scratch);
             }
         }
+        // A value class leaving as a supertype is boxed by the lambda method itself, whose
+        // return type it is; only a result declared as that value class crosses `invoke`
+        // unboxed.
+        let upcast = match self.invoke_coercion(result_semantic, result).value_class() {
+            Some(coercion)
+                if !scratch.is_dead()
+                    && !declared_semantic
+                        .non_null()
+                        .kotlin_class_internal()
+                        .is_some_and(|class| class.matches(&coercion.class)) =>
+            {
+                Some(coercion.class)
+            }
+            _ => None,
+        };
+        let (result, result_semantic) = match upcast {
+            Some(class) => {
+                self.coerce_invoke_result(result_semantic, result, &mut scratch);
+                (Ty::obj(&class), declared_semantic)
+            }
+            None => (result, result_semantic),
+        };
         // A suspend lambda's `invoke` returns `Object`: its body boxes a primitive value and returns
         // `Unit.INSTANCE` for a `Unit` one, before its frame ends.
         let result = if suspend && !scratch.is_dead() {
@@ -945,7 +1000,14 @@ impl Emitter<'_> {
             {
                 self.mark_expression_line(tail, line, &mut scratch);
             }
-            self.cast_lambda_result(declared_result, result, &mut scratch)
+            // A body that ends in an inlined call leaves the callee's erased result to the cast
+            // after that call's frame closes (its `nop`s come first); any other body is cast to
+            // its declared result inside the lambda, ahead of its own closing `nop`.
+            if result_erased_by_callee && scratch.line_forgotten() {
+                result
+            } else {
+                self.cast_lambda_result(declared_result, result, &mut scratch)
+            }
         };
         // A `Unit` body may or may not leave `Unit.INSTANCE`; any other body leaves its value. A
         // body that always throws or returns non-locally ends without a return of its own.
@@ -1252,8 +1314,12 @@ impl Emitter<'_> {
                         Some(format!("${}", identity.source_name.as_ref()?))
                     }
                     krusty::ir::IrParameterRole::CapturedReceiver { ordinal } => {
-                        crate::capture_names::lifted_receiver(self.ir, impl_fn, ordinal as usize)
-                            .map(|(name, _)| name)
+                        crate::capture_names::lifted_receiver_field(
+                            self.ir,
+                            impl_fn,
+                            ordinal as usize,
+                        )
+                        .map(|(name, _)| name)
                     }
                     _ => None,
                 }

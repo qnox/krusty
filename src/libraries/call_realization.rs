@@ -15,7 +15,7 @@ pub use crate::metadata::id_signature::KlibDeclarationSignature;
 /// A public IdSignature is unique inside a KLIB, not across an arbitrary dependency graph:
 /// unrelated modules may legally declare identical internal signatures. Target linkage therefore
 /// joins both the provider-owned module identity and the serialized declaration identity.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct KlibDependencyCallable {
     pub module: String,
     pub declaration: KlibDeclarationSignature,
@@ -661,6 +661,84 @@ impl ExternalCallableRealization {
             self.klib_body_companion_receiver.as_ref(),
             self.declaration_owner,
             self.dependency_callable.as_ref(),
+        )
+    }
+}
+
+/// A position among external declarations that does not depend on the order a provider numbered
+/// them in. An external identity is an opaque number assigned when a declaration is first
+/// touched, so which declaration is lower depends on which program touched it first; anything that
+/// orders declarations for emission orders by this instead.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ExternalDeclarationOrder {
+    /// A serialized declaration, by its module and exact signature.
+    Klib(KlibDependencyCallable),
+    /// The compiler-owned `invoke` of a language function classifier, by that classifier.
+    LanguageInvoke(TypeName),
+    /// A declaration of a provider that numbers its identities once per compilation, in an order
+    /// that compilation alone determines. Only a provider with no shared numbering answers this.
+    ProviderLocal(u32),
+}
+
+impl ExternalDeclarationOrder {
+    /// The position of the declaration `identity` names, from what its realization publishes.
+    pub fn of(
+        identity: crate::fir::ExternalCallableId,
+        dependency_callable: Option<&KlibDependencyCallable>,
+        semantic_role: Option<crate::types::SemanticCallRole>,
+        declaration_owner: Option<SemanticCallableOwner>,
+        has_declaration_signature: bool,
+    ) -> Self {
+        if let Some(dependency) = dependency_callable {
+            return Self::Klib(dependency.clone());
+        }
+        match (semantic_role, declaration_owner) {
+            (
+                Some(crate::types::SemanticCallRole::KotlinFunctionInvoke),
+                Some(SemanticCallableOwner::Classifier(owner)),
+            ) if !has_declaration_signature => Self::LanguageInvoke(owner),
+            _ => Self::ProviderLocal(identity.raw()),
+        }
+    }
+
+    fn rank(&self) -> u8 {
+        match self {
+            Self::Klib(_) => 0,
+            Self::LanguageInvoke(_) => 1,
+            Self::ProviderLocal(_) => 2,
+        }
+    }
+}
+
+impl Ord for ExternalDeclarationOrder {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (Self::Klib(left), Self::Klib(right)) => left.cmp(right),
+            (Self::LanguageInvoke(left), Self::LanguageInvoke(right)) => left.path_cmp(*right),
+            (Self::ProviderLocal(left), Self::ProviderLocal(right)) => left.cmp(right),
+            _ => self.rank().cmp(&other.rank()),
+        }
+    }
+}
+
+impl PartialOrd for ExternalDeclarationOrder {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl ExternalCallableRealization {
+    /// The position of the declaration `identity` names among external declarations.
+    pub fn declaration_order(
+        &self,
+        identity: crate::fir::ExternalCallableId,
+    ) -> ExternalDeclarationOrder {
+        ExternalDeclarationOrder::of(
+            identity,
+            self.dependency_callable.as_ref(),
+            self.callable.semantic_role,
+            self.declaration_owner,
+            self.declaration_signature.is_some(),
         )
     }
 }
