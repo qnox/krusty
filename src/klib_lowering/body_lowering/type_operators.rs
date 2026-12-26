@@ -289,6 +289,12 @@ impl BodyLowering<'_> {
         value: ExprId,
         expected: Ty,
     ) -> Lowered<ExprId> {
+        if self.same_class_at_other_arguments(value, expected) {
+            let coerced =
+                self.ir
+                    .add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, value, expected));
+            return Ok(self.typed(coerced, expected));
+        }
         if !self.reads_foreign_type_parameter(id)
             && !self.function_class_used_as_function_type(value, expected)
             && !self.nullable_read_of_expected(value, expected)
@@ -296,6 +302,17 @@ impl BodyLowering<'_> {
             return Err(KlibBodyDeclineReason::ImplicitConversion);
         }
         self.implicit_cast_of(value, expected, expected)
+    }
+
+    /// Whether `value` is of the type `expected` names at other type arguments. A producer plugin
+    /// types a rewritten value by its erased use (an atomicfu property reference is a
+    /// `KMutableProperty0<Any?>`, a segment a `SegmentOrClosed<Segment<*>>`), and kotlinc-native
+    /// passes it on unchanged: a class's representation does not depend on its type arguments.
+    fn same_class_at_other_arguments(&self, value: ExprId, expected: Ty) -> bool {
+        super::super::type_evidence::differs_only_in_type_arguments(
+            self.lowered_type(value),
+            expected,
+        )
     }
 
     /// Whether `value` is an instance of a function class used as the function type `expected`

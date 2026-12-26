@@ -24,6 +24,7 @@ pub const ASSIGNMENT_PLUGIN_ID: &str = krusty_plugin_assignment::PLUGIN_ID;
 pub const COMPOSE_PLUGIN_ID: &str = "androidx.compose.compiler.plugins.kotlin";
 pub const ATOMICFU_PLUGIN_ID: &str = "org.jetbrains.kotlinx.atomicfu";
 pub const PARCELIZE_PLUGIN_ID: &str = "org.jetbrains.kotlin.parcelize";
+pub const POWER_ASSERT_PLUGIN_ID: &str = "org.jetbrains.kotlin.powerassert";
 /// kotlinc's default scripting plugin, which kotlinc loads into every compilation and the Kotlin
 /// Gradle plugin also passes explicitly on every JVM compile's `-Xplugin` classpath.
 pub const SCRIPTING_PLUGIN_ID: &str = "kotlin.scripting";
