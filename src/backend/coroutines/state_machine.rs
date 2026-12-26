@@ -612,7 +612,7 @@ fn erase_inlined_type_parameters(ir: &IrFile, function: u32, values: &mut HashMa
                 ))
             })
             .collect::<HashMap<_, _>>();
-        *ty = crate::types::ty_subst_keep_unbound(*ty, &erasures);
+        *ty = crate::types::ty_subst_keep_unbound_closed(*ty, &erasures);
     }
 }
 
