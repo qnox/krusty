@@ -2587,6 +2587,80 @@ static KRef kt_iterable_snapshot(KRef iterable, kt_boolean reversed) {
 
 KRef kt_iterable_to_list(KRef iterable) { return kt_iterable_snapshot(iterable, 0); }
 
+/* `Iterable<T>.toList()` where the program did not ask for the standard library's body. Kotlin
+   promises a list of the receiver's elements and nothing about its class. A list this runtime made
+   read-only has no writer left, so it is its own snapshot; a growable list is copied once, into
+   storage of its exact size; a set and a range of a list are read into storage of their size;
+   everything else is walked into a list that grows. */
+KRef kt_iterable_read_only_list(KRef iterable) {
+    if (iterable == NULL) {
+        kt_null_receiver();
+        return NULL;
+    }
+    if (iterable->header.type == &kt_type_list) {
+        return iterable;
+    }
+    if (iterable->header.type == &kt_type_mutable_list) {
+        kt_int size = ((const KMutableList *)iterable)->size;
+        KRef elements = kt_array_new(&kt_type_array, size);
+        /* Built before the copy so the array is a root through it. */
+        KRef result = kt_list_of(elements);
+        memcpy(kt_elements_of(elements), kt_elements_of(((const KMutableList *)iterable)->elements),
+               (size_t)size * sizeof(KRef));
+        return result;
+    }
+    /* A set or a view of a map knows its size, so its elements go straight into their storage. */
+    kt_int size = kt_is_map(iterable) ? -1 : kt_map_collection_size(iterable);
+    if (size >= 0) {
+        KRef elements = kt_array_new(&kt_type_array, size);
+        KRef result = kt_list_of(elements);
+        KRef iterator = kt_iterable_iterator(iterable);
+        for (kt_int at = 0; at < size && kt_more(iterator); at++) {
+            KRef element = kt_iterator_next(iterator);
+            if (kt_raised()) {
+                return NULL;
+            }
+            kt_elements_of(elements)[at] = element;
+        }
+        return kt_raised() ? NULL : result;
+    }
+    /* A range of a list is read by index, which also raises for a range its list outgrew. */
+    if (kt_is_sub_list(iterable)) {
+        kt_int length = kt_list_size(iterable);
+        if (kt_raised()) {
+            return NULL;
+        }
+        KRef elements = kt_array_new(&kt_type_array, length);
+        KRef result = kt_list_of(elements);
+        for (kt_int at = 0; at < length; at++) {
+            KRef element = kt_list_get(iterable, at);
+            if (kt_raised()) {
+                return NULL;
+            }
+            kt_elements_of(elements)[at] = element;
+        }
+        return result;
+    }
+    KRef growing = kt_mutable_list_new();
+    KRef iterator = kt_iterable_iterator(iterable);
+    while (kt_more(iterator)) {
+        KRef element = kt_iterator_next(iterator);
+        if (kt_raised()) {
+            return NULL;
+        }
+        kt_mutable_list_add(growing, element);
+    }
+    if (kt_raised()) {
+        return NULL;
+    }
+    /* Nothing else holds the list that grew, so storage it filled exactly becomes the answer's. */
+    const KMutableList *grown = (const KMutableList *)growing;
+    if (grown->size == kt_length_of(grown->elements)) {
+        return kt_list_of(grown->elements);
+    }
+    return kt_frozen(growing, 0);
+}
+
 KRef kt_iterable_reversed(KRef iterable) { return kt_iterable_snapshot(iterable, 1); }
 
 /* `value in xs` and `xs.indexOf(value)` over an ITERABLE. Elements are compared with `equals`, as

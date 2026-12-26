@@ -414,6 +414,29 @@ fn collection_or_text(facts: &BuiltinFunctionDeclaration<'_>) -> Option<Compiler
 ///
 /// The result must wrap exactly the receiver's element in `IndexedValue`, so a same-named
 /// extension with another result or element relation stays an ordinary call.
+/// `fun <T> Iterable<T>.toList(): List<T>`, the `kotlin.collections` extension whose receiver and
+/// result name the declaration's one type parameter.
+fn iterable_to_list(facts: &BuiltinFunctionDeclaration<'_>) -> bool {
+    use crate::types::wk;
+    let Some(receiver) = facts.receiver else {
+        return false;
+    };
+    let [element] = receiver.type_args() else {
+        return false;
+    };
+    facts.name == "toList"
+        && facts.package == wk::kotlin_collections_package()
+        && plain(facts, FnKind::Extension)
+        && facts.params.is_empty()
+        && facts.vararg.is_none()
+        && !facts.is_operator
+        && facts.type_parameter_count == 1
+        && receiver == receiver.non_null()
+        && receiver.obj_internal() == Some(wk::iterable())
+        && element.is_ty_param()
+        && facts.ret == Ty::obj_args("kotlin/collections/List", &[*element])
+}
+
 fn with_index(facts: &BuiltinFunctionDeclaration<'_>) -> Option<CompilerIntrinsic> {
     use crate::types::wk;
     if facts.name != wk::WITH_INDEX
@@ -656,6 +679,8 @@ fn function_realization_with_stdlib_owner(
 ) -> Option<CompilerIntrinsic> {
     if let Some(intrinsic) = with_index(&facts) {
         Some(intrinsic)
+    } else if iterable_to_list(&facts) {
+        Some(CompilerIntrinsic::IterableToList)
     } else if facts.package.matches("kotlin") {
         kotlin_function(&facts, compiler_builtin_owner)
     } else if facts.package.matches("kotlin/io") {
@@ -1401,6 +1426,63 @@ mod tests {
             is_suspend: false,
             is_operator: false,
             is_infix: false,
+        }
+    }
+
+    fn to_list_declaration<'a>(
+        name: &'a str,
+        receiver: Ty,
+        type_parameter_count: usize,
+        ret: Ty,
+    ) -> BuiltinFunctionDeclaration<'a> {
+        BuiltinFunctionDeclaration {
+            name,
+            ..with_index_declaration("kotlin/collections", receiver, type_parameter_count, ret)
+        }
+    }
+
+    /// Only `fun <T> Iterable<T>.toList(): List<T>` is the snapshot a target may answer itself:
+    /// not the array, map or sequence overloads, another name, or a result that is not the
+    /// read-only list of the receiver's own element.
+    #[test]
+    fn iterable_to_list_matches_only_the_complete_iterable_declaration() {
+        let t = Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")));
+        let iterable = Ty::obj_args("kotlin/collections/Iterable", &[t]);
+        let list = Ty::obj_args("kotlin/collections/List", &[t]);
+        assert_eq!(
+            function_realization(to_list_declaration("toList", iterable, 1, list)),
+            Some(CompilerIntrinsic::IterableToList)
+        );
+        for other in [
+            to_list_declaration("toMutableList", iterable, 1, list),
+            to_list_declaration(
+                "toList",
+                iterable,
+                1,
+                Ty::obj_args("kotlin/collections/MutableList", &[t]),
+            ),
+            to_list_declaration(
+                "toList",
+                Ty::obj_args("kotlin/Array", &[Ty::out_projection(t)]),
+                1,
+                list,
+            ),
+            to_list_declaration(
+                "toList",
+                Ty::obj_args("kotlin/collections/Iterable", &[Ty::Int]),
+                0,
+                Ty::obj_args("kotlin/collections/List", &[Ty::Int]),
+            ),
+            to_list_declaration("toList", Ty::nullable(iterable), 1, list),
+            BuiltinFunctionDeclaration {
+                package: type_name("kotlin/sequences"),
+                ..to_list_declaration("toList", iterable, 1, list)
+            },
+        ] {
+            assert_ne!(
+                function_realization(other),
+                Some(CompilerIntrinsic::IterableToList)
+            );
         }
     }
 

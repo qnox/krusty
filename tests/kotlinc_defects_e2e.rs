@@ -1098,7 +1098,8 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::KlibReferenceAdapterParametersHaveAdapterOrigin
         | Quirk::NanOperandFoldedToConstant
         // A Native runtime detail has its program in `runtime_detail`.
-        | Quirk::SingleElementListIsArrayList => None,
+        | Quirk::SingleElementListIsArrayList
+        | Quirk::IterableToListRunsTheStandardLibraryBody => None,
     }
 }
 
@@ -1116,8 +1117,21 @@ fn runtime_detail(quirk: Quirk) -> Option<RuntimeDetail> {
     match quirk {
         Quirk::SingleElementListIsArrayList => Some(RuntimeDetail {
             source: include_str!("kotlinc_native_runtime/singleElementListIsArrayList.kt"),
-            kotlinc_native: "grew to 2; grew to 2",
-            krusty: "read-only; read-only",
+            kotlinc_native: "grew to 2",
+            krusty: "read-only",
+        }),
+        Quirk::IterableToListRunsTheStandardLibraryBody => Some(RuntimeDetail {
+            source: include_str!(
+                "kotlinc_native_runtime/iterableToListRunsTheStandardLibraryBody.kt"
+            ),
+            kotlinc_native: "listOf mutable same=false; mutableListOf mutable [1, 2, 3]; \
+                             sublist mutable [2, 3]; set mutable [3, 1, 2]; \
+                             range mutable [1, 2, 3]; iterable mutable [1, 2, 3, 4]; \
+                             empty read-only",
+            krusty: "listOf read-only same=true; mutableListOf read-only [1, 2, 3]; \
+                     sublist read-only [2, 3]; set read-only [3, 1, 2]; \
+                     range read-only [1, 2, 3]; iterable read-only [1, 2, 3, 4]; \
+                     empty read-only",
         }),
         _ => None,
     }

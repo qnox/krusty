@@ -253,6 +253,7 @@ impl<'a> BodyLowering<'a, '_, '_> {
                 operation: super::super::dependency_intrinsics::declaration_operation(
                     intrinsic,
                     realization.semantic_role,
+                    self.file.ir.reference,
                 ),
                 receiver: match realization.declaration_owner {
                     Some(krusty::types::SemanticCallableOwner::Classifier(owner)) => {
@@ -285,8 +286,12 @@ impl<'a> BodyLowering<'a, '_, '_> {
         let intrinsic = getter
             .compiler_intrinsic
             .or(getter.member_realization.compiler_intrinsic());
-        super::super::dependency_intrinsics::declaration_operation(intrinsic, getter.semantic_role)
-            .map(|_| getter)
+        super::super::dependency_intrinsics::declaration_operation(
+            intrinsic,
+            getter.semantic_role,
+            self.file.ir.reference,
+        )
+        .map(|_| getter)
     }
 
     pub(super) fn throwable_suppression_setter(
@@ -372,6 +377,19 @@ impl<'a> BodyLowering<'a, '_, '_> {
                         ));
                     }
                     self.list_storage_construction(plan, args)
+                }
+                DependencyOperation::IterableToList => {
+                    let iterable = match (receiver, args, extension_receiver_parameter) {
+                        (Some(iterable), [], None) => iterable,
+                        (None, [iterable], Some(0)) => *iterable,
+                        _ => return Some(Err("a malformed `Iterable.toList`".into())),
+                    };
+                    if !ret.is_reference() {
+                        return Some(Err(
+                            "an `Iterable.toList` with a non-reference result".into()
+                        ));
+                    }
+                    self.iterable_to_list(iterable)
                 }
                 DependencyOperation::StringPlus => {
                     let Some((left, right)) =

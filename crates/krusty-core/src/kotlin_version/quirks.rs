@@ -834,11 +834,22 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [Native],
     }
-    /// Kotlin/Native's `listOf(element)` is `arrayListOf(element)`: a one-element list, and the
-    /// `toList()` of a one-element collection, is an `ArrayList`, so a cast to `MutableList`
-    /// passes and `add` grows it, where `listOf(a, b)` on the same platform is no `MutableList`.
+    /// Kotlin/Native's `listOf(element)` is `arrayListOf(element)`: a one-element list is an
+    /// `ArrayList`, so a cast to `MutableList` passes and `add` grows it, where `listOf(a, b)` on
+    /// the same platform is no `MutableList`.
     /// krusty's Native runtime answers the read-only list it answers for every other `listOf`.
     SingleElementListIsArrayList {
+        since: None,
+        fixed_in: None,
+        kind: NativeRuntime,
+        platforms: [Native],
+    }
+    /// Kotlin/Native's `Iterable<T>.toList()` runs the standard library's body: it asks a
+    /// collection its `size`, answers an `ArrayList` copy for two elements or more, and copies a
+    /// list that is already read-only. krusty's Native runtime answers its read-only list: the
+    /// receiver itself when the runtime made it read-only, and otherwise one exact copy, so a cast
+    /// of the result to `MutableList` fails and `toList()` of a `listOf` answers the same object.
+    IterableToListRunsTheStandardLibraryBody {
         since: None,
         fixed_in: None,
         kind: NativeRuntime,

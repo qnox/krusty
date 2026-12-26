@@ -587,6 +587,16 @@ impl BodyLowering<'_, '_, '_> {
         Some(property.name.to_string())
     }
 
+    /// `Iterable<T>.toList()`: the runtime's read-only list of the receiver's elements, which is
+    /// the receiver itself when the runtime made it read-only.
+    pub(super) fn iterable_to_list(&mut self, iterable: u32) -> Result<Option<Value>, Unsupported> {
+        let iterable = self.reference(iterable)?;
+        if self.terminated {
+            return Ok(None);
+        }
+        self.runtime_call("kt_iterable_read_only_list", &[any()], any(), &[iterable])
+    }
+
     fn list_of(&mut self, elements: u32) -> Result<Option<Value>, Unsupported> {
         let array = self.reference(elements)?;
         if self.terminated {
