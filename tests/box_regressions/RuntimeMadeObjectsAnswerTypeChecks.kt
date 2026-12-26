@@ -9,6 +9,7 @@ fun isLongProgression(value: Any?): Boolean = value is LongProgression
 fun isCharProgression(value: Any?): Boolean = value is CharProgression
 fun isUIntProgression(value: Any?): Boolean = value is UIntProgression
 fun isULongProgression(value: Any?): Boolean = value is ULongProgression
+fun isAppendable(value: Any?): Boolean = value is Appendable
 
 fun box(): String {
     val fromWithIndex: Any = listOf("a", "b").withIndex().first()
@@ -38,5 +39,7 @@ fun box(): String {
         if (answer.count { it } != 1 || !answer[index]) return "progression $index answered $answer"
     }
     if (isIntProgression(fromWithIndex) || isLongProgression("a") || isCharProgression(null)) return "a non-progression is a progression"
+    if (!isAppendable(StringBuilder("a")) || !isAppendable(StringBuilder().apply { append("b") })) return "a StringBuilder is not an Appendable"
+    if (isAppendable("a") || isAppendable(fromWithIndex) || isAppendable(null)) return "a non-Appendable is an Appendable"
     return "OK"
 }
