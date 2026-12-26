@@ -21,7 +21,12 @@ fn assert_warns_like_kotlinc(
     let render = |output: &str| {
         common::compiler_warnings(output)
             .iter()
-            .map(|warning| format!("{}:{}: {}", warning.line, warning.column, warning.message))
+            .map(|warning| {
+                format!(
+                    "{}:{}:{}: {}",
+                    warning.file, warning.line, warning.column, warning.message
+                )
+            })
             .collect::<Vec<_>>()
     };
     assert_eq!(render(&result.reference_stderr), expected);
@@ -31,7 +36,7 @@ fn assert_warns_like_kotlinc(
 
 fn mismatch(position: &str, actual: &str, expected: &str) -> String {
     format!(
-        "{position}: Java type mismatch: inferred type is '{actual}', but '{expected}' was expected."
+        "Use.kt:{position}: Java type mismatch: inferred type is '{actual}', but '{expected}' was expected."
     )
 }
 
