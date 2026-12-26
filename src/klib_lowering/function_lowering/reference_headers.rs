@@ -7,16 +7,11 @@ use crate::ir::IrGeneratedParameterRole;
 pub(in super::super) fn reference_header(
     arena: &KlibIrArena,
     reference: &DeclarationReference<'_>,
-    enclosing: &FunctionHeader,
+    types: KlibTypeParameters,
 ) -> Result<FunctionHeader, KlibBodyDeclineReason> {
     let function = arena.function(reference.invoke);
-    let mut header = raw_function_header_with_class(
-        None,
-        HeaderPurpose::Body(None),
-        arena,
-        function,
-        enclosing.type_parameters.clone(),
-    )?;
+    let mut header =
+        raw_function_header_with_class(None, HeaderPurpose::Body(None), arena, function, types)?;
     let bound_count = usize::from(reference.receiver.is_some());
     if header.context_count != 0
         || header.extension_receiver
