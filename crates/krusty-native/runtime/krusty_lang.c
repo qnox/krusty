@@ -340,6 +340,21 @@ kt_int kt_count_leading_zero_bits_long(kt_long value) {
     return kt_count_leading_zero_bits_int((kt_int)(uint32_t)(bits >> 32));
 }
 
+/* `countOneBits`: the set bits of the value. */
+kt_int kt_count_one_bits_int(kt_int value) {
+    uint32_t bits = (uint32_t)value;
+    bits = bits - ((bits >> 1) & 0x55555555u);
+    bits = (bits & 0x33333333u) + ((bits >> 2) & 0x33333333u);
+    bits = (bits + (bits >> 4)) & 0x0F0F0F0Fu;
+    return (kt_int)((bits * 0x01010101u) >> 24);
+}
+
+kt_int kt_count_one_bits_long(kt_long value) {
+    uint64_t bits = (uint64_t)value;
+    return kt_count_one_bits_int((kt_int)(uint32_t)bits) +
+           kt_count_one_bits_int((kt_int)(uint32_t)(bits >> 32));
+}
+
 /* `countTrailingZeroBits`: the zero bits below the lowest set one. The standard library answers
  * the width for zero itself and asks the runtime only for a nonzero value. */
 kt_int Kotlin_Int_countTrailingZeroBits(kt_int value) {

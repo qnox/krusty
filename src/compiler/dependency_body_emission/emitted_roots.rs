@@ -251,6 +251,28 @@ pub(super) fn declarations(
     }
     while let Some((identity, member_class)) = next_pending(&mut state, &mut visited) {
         if !visited.insert(identity.clone()) {
+            // A private member is emitted once, with the first class that reached it. Another
+            // class that calls it from outside its declaring class still needs that class
+            // declared for the call.
+            if let Some(caller) = member_class {
+                let unprovided = platform
+                    .external_callable_by_dependency(&identity)
+                    .is_none()
+                    && !externals.contains_key(&identity);
+                if let Some(declaring) = unprovided
+                    .then(|| private_member_class(platform, bodies, &identity, caller.clone()))
+                    .flatten()
+                    .filter(|declaring| declaring.classifier != caller.classifier)
+                {
+                    if !state
+                        .private_member_classes
+                        .iter()
+                        .any(|known| known.classifier == declaring.classifier)
+                    {
+                        state.private_member_classes.push(declaring);
+                    }
+                }
+            }
             continue;
         }
         // A constructor or member of an external class private to its file is the host's own: it
@@ -1481,8 +1503,9 @@ pub(super) fn ordinary_roots<'a>(
         .chain(source.ir.external_secondary_super_constructors.values())
         .map(|target| target.declaration)
         .collect::<Vec<_>>();
-    delegations.sort_unstable_by_key(|target| target.raw());
-    delegations.dedup();
+    let mut distinct = std::collections::HashSet::new();
+    delegations.retain(|&target| distinct.insert(target));
+    delegations.sort_by_cached_key(|&target| source.callables.declaration_order_of(target));
     for target in delegations {
         let Some(selected) = source
             .callables
@@ -1524,8 +1547,9 @@ pub(super) fn ordinary_roots<'a>(
     let mut defaults = emitted_inherited_default_targets(&source.ir)
         .chain(emitted_super_default_targets(&source.ir))
         .collect::<Vec<_>>();
-    defaults.sort_unstable_by_key(|target| target.raw());
-    defaults.dedup();
+    let mut distinct = std::collections::HashSet::new();
+    defaults.retain(|&target| distinct.insert(target));
+    defaults.sort_by_cached_key(|&target| source.callables.declaration_order_of(target));
     for target in defaults {
         let frozen = source
             .callables

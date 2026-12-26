@@ -473,6 +473,22 @@ pub(crate) fn unresolved_label() -> NamedMessage {
     }
 }
 
+/// `NO_TYPE_ARGUMENTS_ON_RHS`: a bare generic type on the right of `is` or `as` whose arguments the
+/// operand's type does not give. `starred` is the type applied to star projections.
+pub(crate) fn no_type_arguments_on_rhs(count: usize, starred: &str) -> NamedMessage {
+    let expected = if count == 1 {
+        "One type argument".to_string()
+    } else {
+        format!("{count} type arguments")
+    };
+    NamedMessage {
+        name: names::NO_TYPE_ARGUMENTS_ON_RHS,
+        message: format!(
+            "{expected} expected. Use '{starred}' if you do not intend to pass type arguments."
+        ),
+    }
+}
+
 /// `RETURN_FOR_BUILT_IN_SUSPEND`: a `return@suspend` that leaves a lambda through the implicit label
 /// of the built-in `suspend` call it is passed to.
 pub(crate) fn return_for_built_in_suspend() -> NamedMessage {
@@ -687,6 +703,14 @@ pub fn forbidden_identity_equals(left: &str, right: &str) -> NamedMessage {
         message: format!(
             "identity equality for arguments of types '{left}' and '{right}' is prohibited."
         ),
+    }
+}
+
+/// A collection literal no factory can build (`UNRESOLVED_COLLECTION_LITERAL`); `detail` says why.
+pub fn unresolved_collection_literal(detail: impl Into<String>) -> NamedMessage {
+    NamedMessage {
+        name: names::UNRESOLVED_COLLECTION_LITERAL,
+        message: detail.into(),
     }
 }
 

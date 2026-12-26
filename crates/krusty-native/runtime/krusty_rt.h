@@ -1478,6 +1478,8 @@ kt_float Kotlin_math_ceilf(kt_float x);
 
 /* `countLeadingZeroBits`: the zero bits above the highest set one; the whole width for zero. */
 kt_int kt_count_leading_zero_bits_int(kt_int value);
+kt_int kt_count_one_bits_int(kt_int value);
+kt_int kt_count_one_bits_long(kt_long value);
 kt_int kt_count_leading_zero_bits_long(kt_long value);
 kt_int Kotlin_Int_countTrailingZeroBits(kt_int value);
 kt_int Kotlin_Long_countTrailingZeroBits(kt_long value);

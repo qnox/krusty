@@ -516,24 +516,7 @@ pub(super) struct EmitEnv<'a> {
     metadata_stamp: krusty::jvm::classfile::MetadataStamp,
 }
 
-use crate::override_results::boxes_sam_result;
 pub use krusty::jvm::emit_modes::{JvmDefaultMode, LambdaMode, LambdaModes, WhenExpressionMode};
-
-/// How the closure of a lambda (or a conversion to `sam`) of `arity` parameters is realized under
-/// `modes`. A callable-reference adapter, a high-arity function, and a SAM method with a boxed
-/// result are classes under any mode, as kotlinc writes them.
-fn lambda_mode_for(
-    modes: LambdaModes,
-    sam: Option<&krusty::ir::IrSamTarget>,
-    arity: u8,
-) -> LambdaMode {
-    match sam {
-        Some(target) if target.function_adapter || boxes_sam_result(target) => LambdaMode::Class,
-        Some(_) => modes.sam_conversions,
-        None if is_high_arity_function(arity) => LambdaMode::Class,
-        None => modes.lambdas,
-    }
-}
 
 /// Physical JVM realization of one exact common data-class declaration. The role was bound to its
 /// [`krusty::ir::FunId`] before backend renaming, so this reads the final function directly rather
@@ -952,21 +935,22 @@ fn emit_all_with_class_meta_impl(
         optimizer_quirks: Some(ir.reference),
         ..opts.clone()
     };
+    // The member bridges depend on neither dead nor rescued lambdas, so they are planned once,
+    // before any emission pass, from the same class-member inventory the passes use.
+    access_bridges::plan_member_bridges(
+        ir,
+        facade,
+        env,
+        opts,
+        &static_accessors::emission_contexts(ir, &class_member_function_ids(ir, env)),
+    );
     let lambda_rescue::DiscoveredLambdas {
         first,
         used,
         rescued,
         machines_to_build,
     } = lambda_rescue::discover_rescued_lambdas(ir, env.run, || {
-        emit_pass(
-            ir,
-            facade,
-            env,
-            metadata,
-            opts,
-            class_meta,
-            EmissionPass::Discovery,
-        )
+        emit_pass(ir, facade, env, metadata, opts, class_meta)
     })?;
     // Dead = a lambda impl that no emitted closure references. Discovery emits facade and class code,
     // so this applies equally to helpers owned by a class: a lambda spliced into a constructor or
@@ -1009,20 +993,17 @@ fn emit_all_with_class_meta_impl(
     // Final pass: re-emit without the dead impls, with rescued must-inline impls kept (deterministic
     // — identical decisions, minus the dead methods, plus the rescued ones; the facade itself drops
     // when the dead impls were its only members).
-    emit_pass(
-        ir,
-        facade,
-        env,
-        metadata,
-        opts,
-        class_meta,
-        EmissionPass::Final,
-    )
+    emit_pass(ir, facade, env, metadata, opts, class_meta)
 }
 
-enum EmissionPass {
-    Discovery,
-    Final,
+/// The functions emitted as members of a class, including the ones the lowering generated, as
+/// opposed to the file facade's own.
+fn class_member_function_ids(ir: &IrFile, env: &EmitEnv) -> krusty::fx_hash::HashSet<u32> {
+    ir.classes
+        .iter()
+        .flat_map(|c| c.methods.iter().copied())
+        .chain(env.generated_members.functions())
+        .collect()
 }
 
 fn emit_pass(
@@ -1032,7 +1013,6 @@ fn emit_pass(
     metadata: Option<&KotlinMetadata>,
     opts: &EmitOptions,
     class_meta: &dyn Fn(&str) -> Option<KotlinMetadata>,
-    pass: EmissionPass,
 ) -> Option<Vec<(String, Vec<u8>)>> {
     // `emit_all_with_class_meta_impl` may run a discovery pass and then discard all of its bytes in
     // favor of a second pass without dead lambda implementations. Plans are drained while each
@@ -1055,17 +1035,9 @@ fn emit_pass(
     // to a class — including a `static` member like the serialization plugin's `serializer()` accessor,
     // which has no dispatch receiver — is emitted on its class (below), NOT here; otherwise two classes'
     // same-signature statics (`C.serializer()`/`D.serializer()`) would collide on the facade.
-    let class_member_fids: krusty::fx_hash::HashSet<u32> = ir
-        .classes
-        .iter()
-        .flat_map(|c| c.methods.iter().copied())
-        .chain(env.generated_members.functions())
-        .collect();
+    let class_member_fids = class_member_function_ids(ir, env);
     let contexts = static_accessors::emission_contexts(ir, &class_member_fids);
     entries_mappings::seed_class_mappings(ir, facade, &contexts, env.signature_symbols, env.run);
-    if matches!(pass, EmissionPass::Discovery) {
-        access_bridges::plan_member_bridges(ir, facade, env, opts, &contexts);
-    }
     static_accessors::replan(ir, env, &contexts, &class_member_fids);
     drop(contexts);
     bytecode_inline_call::compile_inline_callees(ir, facade, env, opts, class_meta);
@@ -4202,6 +4174,9 @@ struct Emitter<'a> {
     inside_condition: bool,
     /// Words of the temporary of an elvis whose safe-call left value is being emitted.
     inside_folded_elvis_safe_call: Option<u16>,
+    /// An operand of an `@InlineOnly` call is being evaluated: kotlinc coerces it into the
+    /// inliner's temporary with an ASM type, so a cast it needs maps no nested class.
+    inline_only_operand_cast: bool,
     /// The receiver temporary of the safe call whose block is being opened. kotlinc's chain folding
     /// declares it inside the guard's null-test condition, so its initializer is emitted with
     /// `isInsideCondition` set.
@@ -4350,6 +4325,7 @@ impl<'a> Emitter<'a> {
             render_initializer_boundaries: false,
             inside_condition: false,
             inside_folded_elvis_safe_call: None,
+            inline_only_operand_cast: false,
             guard_receiver_declaration: None,
             receivers_reserved_ahead: Default::default(),
             copied_operand_binding: None,
@@ -4374,10 +4350,10 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// Whether code emitted by this source owner reaches a private member of another source class.
-    /// Generated holders have no source owner and therefore always use the declaring class's bridge.
+    /// Whether a private member is reached through its class's bridge: from another source class or
+    /// a generated holder (which has no source owner), or from an inline body other classes copy.
     fn reaches_through_bridge(&self, owner: TypeName, function: u32) -> bool {
-        self.static_owner != Some(StaticOwner::Class(owner))
+        (self.static_owner != Some(StaticOwner::Class(owner)) || self.export_private_calls)
             && self
                 .run
                 .private_member_access_bridges
@@ -4695,7 +4671,7 @@ impl<'a> Emitter<'a> {
                         // An inlined `return` stores on the return's line, after the value.
                         self.mark_expression_start(e, code);
                         let slot = self.activate_inline_return_frame_result(var, jt);
-                        store(jt, slot, code);
+                        self.store_frame_result(e, jt, slot, code);
                     }
                 }
                 self.unassigned_values.remove(&var);
