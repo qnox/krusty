@@ -1921,6 +1921,11 @@ impl Body<'_> {
             return Ok(());
         }
         match tested.kind() {
+            // `Nothing` has no instance: `is Nothing` never holds, and `is Nothing?` holds only
+            // for null, which is what a test against the bottom heap type answers.
+            TyKind::Nothing => {
+                self.code.ref_test(nullable, HeapType::None);
+            }
             TyKind::STRING => {
                 self.code.ref_test(nullable, STRING_HEAP);
             }
