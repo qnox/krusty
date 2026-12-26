@@ -1,7 +1,7 @@
 //! Authentication of exact Kotlin/Wasm external JavaScript declarations.
 
 use crate::ir::{IrJsExternal, IrJsExternalCallback, IrJsExternalOperation, IrJsExternalType};
-use crate::klib_libraries::KlibDeclarationBodies;
+use crate::klib_libraries::{KlibCalleeOrigin, KlibDeclarationBodies};
 use crate::libraries::{
     ExternalCallableKind, KlibAccessorRole, KlibBodyCallable, KlibDependencyCallable,
 };
@@ -384,7 +384,8 @@ fn js_code_declaration(
     (arena, function): (&KlibIrArena, &KlibIrFunction),
     header: &FunctionHeader,
 ) -> Result<Option<JsExternalDeclaration>, KlibBodyDeclineReason> {
-    let Some((code, returns)) = js_code_body(arena, function) else {
+    let Some((code, returns)) = js_code_body(source, bodies, &identity.module, arena, function)
+    else {
         return Ok(None);
     };
     if function.extension_receiver.is_some() || function.dispatch_receiver.is_some() {
@@ -428,7 +429,15 @@ fn js_code_declaration(
 
 /// The code of a body that is exactly `return js(code)` or `js(code)`, with a constant `code`,
 /// and whether it returns the call.
-fn js_code_body(arena: &KlibIrArena, function: &KlibIrFunction) -> Option<(String, bool)> {
+/// The call is authenticated as the wasm-js `JsCode` intrinsic by the exact declaration the
+/// producer graph links its symbol to, not by its spelling.
+fn js_code_body(
+    source: &dyn SymbolSource,
+    bodies: &KlibDeclarationBodies,
+    module: &str,
+    arena: &KlibIrArena,
+    function: &KlibIrFunction,
+) -> Option<(String, bool)> {
     let Some(KlibIrBody::Block(statements)) = &function.body else {
         return None;
     };
@@ -445,8 +454,14 @@ fn js_code_body(arena: &KlibIrArena, function: &KlibIrFunction) -> Option<(Strin
     let KlibIrSignature::Public(signature) = &access.symbol.signature else {
         return None;
     };
-    if signature.package().segments() != ["kotlin", "js"]
-        || signature.declaration().segments() != ["js"]
+    let KlibCalleeOrigin::Exact(callee) =
+        bodies.linked_origin(module, &KlibDeclarationSignature::Public(signature.clone()))
+    else {
+        return None;
+    };
+    let (_, realization) = source.external_callable_by_dependency(&callee)?;
+    if realization.klib_body_callable()?.compiler_intrinsic()
+        != Some(crate::libraries::CompilerIntrinsic::JsCode)
     {
         return None;
     }
