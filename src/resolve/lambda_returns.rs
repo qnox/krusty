@@ -97,6 +97,9 @@ pub(super) struct LambdaReturnScopes {
     pub(super) contextual_java_sam_constructor: Option<ExprId>,
     /// The last expressions of lambda bodies coerced to `Unit`, which kotlinc checks against it.
     pub(super) unit_coerced_tails: HashSet<ExprId>,
+    /// Tail expressions of lambda bodies checked against their fixed result: the lambda's result
+    /// is joined and converted once at its return, so a conditional tail keeps its joined type.
+    pub(super) fixed_result_tails: HashSet<ExprId>,
     /// Returns written `return@name` that resolved to a call argument's implicit label, by the
     /// start of the return, with that lambda. Whether the call is the built-in `suspend` is known
     /// only once it is selected, so [`Checker::report_returns_to_builtin_suspend`] decides.
@@ -123,6 +126,7 @@ impl Default for LambdaReturnScopes {
             unit_from_exits: HashSet::default(),
             contextual_java_sam_constructor: None,
             unit_coerced_tails: HashSet::default(),
+            fixed_result_tails: HashSet::default(),
             implicit_label_returns: HashMap::default(),
             valueless_exit_spans: HashMap::default(),
         }
@@ -913,7 +917,13 @@ impl Checker<'_> {
         }
         match result_constraint {
             LambdaResultConstraint::Fixed(expected) | LambdaResultConstraint::Bounded(expected) => {
-                self.expr_declared(scope, body, expected)
+                let tail = super::conditional_branch::branch_value_expression(self.file, body);
+                let inserted = self.lambda_returns.fixed_result_tails.insert(tail);
+                let checked = self.expr_declared(scope, body, expected);
+                if inserted {
+                    self.lambda_returns.fixed_result_tails.remove(&tail);
+                }
+                checked
             }
             LambdaResultConstraint::Open | LambdaResultConstraint::CallOwned => {
                 self.expr(scope, body)
