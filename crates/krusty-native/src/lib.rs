@@ -37,6 +37,8 @@ mod platform_libraries;
 mod prebuilt;
 mod runtime;
 mod runtime_quirks;
+#[cfg(test)]
+mod runtime_state;
 mod symbols;
 
 #[cfg(feature = "test-support")]
