@@ -56,11 +56,13 @@ impl Written {
     }
 
     /// Follow alias parameters and alias uses to the type they stand for. The flags accumulate:
-    /// `Alias?` and `T?` are nullable whatever they expand to.
+    /// `Alias?` and `T?` are nullable whatever they expand to. A type parameter of the compared
+    /// declaration (`declared`) shadows an alias of the same spelling where it is written.
     fn expanded(
         mut self,
         headers: &StreamedHeaderModule,
         bindings: &ActualizationTypeBindings,
+        declared: impl Fn(LookupNameId) -> bool,
     ) -> Option<(Self, HeaderType)> {
         let mut ty = headers.syntax.ty(self.id)?;
         let mut flags = ty.flags;
@@ -69,6 +71,11 @@ impl Written {
                 break;
             };
             let detail = headers.syntax.classifier_type(detail)?;
+            if self.frame.is_none()
+                && matches!(headers.syntax.type_path(detail.path), [name] if declared(*name))
+            {
+                break;
+            }
             let argument = self.frame.as_ref().and_then(|frame| {
                 let [name] = headers.syntax.type_path(detail.path) else {
                     return None;
@@ -183,8 +190,16 @@ fn written_shapes_match(
     scope: MatchScope<'_>,
 ) -> bool {
     let (Some((expect_written, expect)), Some((candidate_written, candidate))) = (
-        expect_written.expanded(headers, scope.bindings),
-        candidate_written.expanded(headers, scope.bindings),
+        expect_written.expanded(headers, scope.bindings, |name| {
+            type_parameters
+                .iter()
+                .any(|&(declared, _)| declared == name)
+        }),
+        candidate_written.expanded(headers, scope.bindings, |name| {
+            type_parameters
+                .iter()
+                .any(|&(_, declared)| declared == name)
+        }),
     ) else {
         return false;
     };

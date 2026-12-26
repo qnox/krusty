@@ -13,6 +13,12 @@ public expect open class Head() : Node {
     public inline fun forEach(block: (Node) -> Unit)
 }
 
+public expect fun <V> keep(value: V): V
+
+public expect class Holder<V>(value: V) {
+    public fun replace(next: V): V
+}
+
 // FILE: use.kt
 class NodeList : Head()
 
@@ -24,11 +30,20 @@ fun box(): String {
     var count = 0
     list.forEach { count++ }
     if (count != 1 || list.addAll(listOf(list, null)) != 2) return "no"
+    if (keep(1) != 1 || Holder("a").replace("b") != "b") return "shadowed"
     return "O" + list.name(null)
 }
 
 // MODULE: concurrent()()(common)
+// FILE: text.kt
+package q
+
+typealias Text = String
+
 // FILE: concurrent.kt
+// A declaration's own type parameter shadows an imported alias of the same spelling.
+import q.Text as V
+
 private typealias N = Node
 private typealias Visit = (N) -> Unit
 private typealias Many<T> = List<T>
@@ -45,4 +60,10 @@ public actual open class Node {
 
 public actual open class Head : Node() {
     public actual inline fun forEach(block: Visit) { next?.let(block) }
+}
+
+public actual fun <V> keep(value: V): V = value
+
+public actual class Holder<V> actual constructor(value: V) {
+    public actual fun replace(next: V): V = next
 }
