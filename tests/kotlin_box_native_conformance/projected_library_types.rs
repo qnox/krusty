@@ -43,3 +43,14 @@ fn native_official_dependency_calls_a_generic_member_inherited_through_a_private
         "DependencyCallsAGenericMemberInheritedThroughAPrivateClass",
     );
 }
+/// A library function returns a bound reference to a member a file-private class inherits from a
+/// public class: the reference stands for the inherited member.
+#[test]
+fn native_official_dependency_references_a_member_inherited_through_a_private_class() {
+    run_native_against_official_producer(
+        include_str!(
+            "../box_regressions/multimodule/DependencyReferencesAMemberInheritedThroughAPrivateClass.kt"
+        ),
+        "DependencyReferencesAMemberInheritedThroughAPrivateClass",
+    );
+}
