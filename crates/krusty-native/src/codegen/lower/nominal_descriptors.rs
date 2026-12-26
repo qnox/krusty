@@ -73,6 +73,15 @@ impl FileLowering<'_> {
         {
             return Ok(None);
         }
+        // A carried pointed class no unit lays out wears the address-box descriptor built for it,
+        // so a check against it names that one, not a second descriptor for the same classifier.
+        if krusty::backend::address_carriers::native_pointed_carrier(self.classifiers, name)
+            .is_some()
+        {
+            return self
+                .address_box_descriptor(name)
+                .map(|boxed| Some(boxed.descriptor));
+        }
         let interface = fact.kind == TypeKind::Interface;
         let Some(identity) = fact.klib_identity.as_ref() else {
             if interface {
