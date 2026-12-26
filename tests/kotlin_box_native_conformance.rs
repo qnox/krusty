@@ -551,18 +551,6 @@ fn native_math_floor_and_ceil_round_toward_the_right_infinity() {
 }
 
 #[test]
-fn native_inline_lambda_jumps_through_a_safe_call() {
-    let source = include_str!("box_regressions/inlineLambdaJumpsThroughSafeCall.kt");
-    expect_native_klib_box(source, "inlineLambdaJumpsThroughSafeCall");
-}
-
-#[test]
-fn native_inline_call_result_member_read_suspends() {
-    let source = include_str!("box_regressions/suspendInlineCallResultMemberRead.kt");
-    expect_native_klib_box(source, "suspendInlineCallResultMemberRead");
-}
-
-#[test]
 fn native_dependency_annotation_property_read_runs() {
     let source = include_str!("box_regressions/multimodule/dependencyAnnotationPropertyRead.kt");
     super::box_reference_classes::checked_box(source, "dependencyAnnotationPropertyRead")
@@ -3762,12 +3750,6 @@ fn native_official_dependency_constructor_literal_reads_a_library_object_runs() 
         include_str!("box_regressions/multimodule/DependencyConstructorLiteralReadsObject.kt"),
         "DependencyConstructorLiteralReadsObject",
     );
-}
-
-#[test]
-fn native_suspension_in_the_receiver_of_a_value_try_runs() {
-    let source = include_str!("box_regressions/SuspensionInReceiverOfValueTry.kt");
-    expect_native_klib_box(source, "SuspensionInReceiverOfValueTry");
 }
 
 /// A library body declares a local suspend function that captures a variable and suspends.

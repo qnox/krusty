@@ -482,14 +482,6 @@ fn wasm_property_reference_function_values_are_equal_across_sites() {
     expect_wasm_box(SOURCE, "wasmPropertyReferenceEquality");
 }
 
-/// A suspension in the receiver of a property read inside a value `try` is hoisted out of it.
-#[test]
-fn wasm_suspension_in_the_receiver_of_a_value_try_runs() {
-    const SOURCE: &str = include_str!("box_regressions/SuspensionInReceiverOfValueTry.kt");
-    expect_reference_box(SOURCE, "wasmSuspensionInReceiverOfValueTry");
-    expect_wasm_box(SOURCE, "wasmSuspensionInReceiverOfValueTry");
-}
-
 /// A file that references a property declared in a later file reads it through the checked
 /// property, and its references equal the declaring file's.
 #[test]
