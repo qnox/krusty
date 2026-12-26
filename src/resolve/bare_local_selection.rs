@@ -87,6 +87,73 @@ fn choose_bare_local(
 }
 
 impl Checker<'_> {
+    /// The signature a lone local extension's arguments are expected to fit when a lambda or a
+    /// reference among them can only be typed against it: the declaration as it applies to the
+    /// implicit receiver it would be called on. `None` when no argument needs that, no implicit
+    /// receiver accepts it, an argument's shape does not fit it, or a parameter stays open.
+    pub(super) fn lone_extension_expectation(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        declared: &Signature,
+        slots: ArgSlots<'_>,
+    ) -> Option<Signature> {
+        let needs_expectation = |checker: &Self, argument: ExprId| {
+            matches!(
+                checker.file.expr(argument),
+                Expr::Lambda { .. } | Expr::CallableRef { .. }
+            )
+        };
+        if !slots
+            .args
+            .iter()
+            .any(|&argument| needs_expectation(self, argument))
+        {
+            return None;
+        }
+        let source = self.fed_source();
+        let signature = self
+            .implicit_receivers(scope)
+            .into_iter()
+            .find_map(|receiver| {
+                local_extension_applicability::applicable_local_extension_signature(
+                    &source,
+                    declared,
+                    receiver.ty,
+                    |actual, bound| self.generic_bound_admits(actual, bound),
+                    |actual, expected| self.receiver_is_assignable(actual, expected),
+                )
+            })?;
+        drop(source);
+        let context_count = signature.context_count.min(signature.params.len());
+        let values = &signature.params[context_count..];
+        if !values
+            .iter()
+            .all(|&parameter| Self::type_is_lexically_fixed(scope, parameter))
+        {
+            return None;
+        }
+        let call_sig = signature
+            .call_sig()
+            .select_parameters(&(context_count..signature.params.len()).collect::<Vec<_>>());
+        let partial = slots
+            .args
+            .iter()
+            .map(|&argument| {
+                (!needs_expectation(self, argument))
+                    .then(|| {
+                        self.check_call_argument_or_postpone_context_sensitive_name(scope, argument)
+                    })
+                    .flatten()
+            })
+            .collect::<Vec<_>>();
+        let slots = ArgSlots {
+            partial_arg_tys: &partial,
+            ..slots
+        };
+        call_applicability::score(self, scope, values, &call_sig, slots)?;
+        Some(signature)
+    }
+
     /// The local extensions of one lexical rung named by the call, each ranked for the call on
     /// `request.receiver`. A declaration whose receiver or type-argument count cannot take the
     /// call is no candidate at this level.
