@@ -612,12 +612,19 @@ impl Expansion {
             } => {
                 let types = ir.functions[impl_fn as usize].params.clone();
                 let mut slots = Vec::with_capacity(captures.len());
-                for (capture, ty) in captures.into_iter().zip(types) {
+                for (position, (capture, ty)) in captures.into_iter().zip(types).enumerate() {
                     // A captured parameter that stands in for a lambda keeps standing in for it,
-                    // so that the lambda's invocations of it are expanded too.
+                    // so that the lambda's invocations of it are expanded too. A captured `var`'s
+                    // cell is the slot that holds it: a copy typed as the element would read the
+                    // cell as a value, and the lambda's writes would land on the boxed element.
                     if let IrExpr::GetValue(captured) = *ir.expr(capture) {
+                        let is_cell = u32::try_from(position).is_ok_and(|position| {
+                            ir.shared_capture_parameters
+                                .contains_key(&(impl_fn, position))
+                        });
                         if self.lambdas.contains_key(&captured)
                             || self.passed_on.contains(&captured)
+                            || is_cell
                         {
                             slots.push(captured);
                             continue;
