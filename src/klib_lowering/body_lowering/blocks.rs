@@ -48,6 +48,11 @@ impl<'a> BodyLowering<'a> {
         });
         self.ir.callable_scopes.insert(source);
         self.ir.callable_scopes.insert(body);
+        if self.exited_inherited_frame {
+            // Run on its own, the exit it records has no frame to leave: only an expansion inside
+            // that frame runs this body.
+            self.ir.inline_only_fns.insert(self.function.function);
+        }
         Ok(body)
     }
 
