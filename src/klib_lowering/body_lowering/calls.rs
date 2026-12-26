@@ -2192,6 +2192,44 @@ impl BodyLowering<'_> {
         Ok(())
     }
 
+    /// Binds each type argument the access leaves unset that no result names to its formal's
+    /// bound: the implicit `Any?`, or the one declared bound that names no type parameter.
+    /// kotlinc-native leaves such an argument unspecified, so the callee's parameters stay the
+    /// formal's erasure. A formal with several bounds, or one that names a type parameter, has no
+    /// single erasure to bind.
+    fn bind_unnamed_formals_to_their_bounds(
+        &self,
+        linked: &LinkedCallee,
+        access: &KlibIrMemberAccess,
+        unset: &mut crate::fx_hash::HashMap<crate::types::TyParamName, Ty>,
+    ) -> Lowered<()> {
+        for (ordinal, (formal, argument)) in linked
+            .type_parameters
+            .iter()
+            .zip(&access.type_arguments)
+            .enumerate()
+        {
+            if argument.is_some() || unset.contains_key(formal) {
+                continue;
+            }
+            let bounds = linked
+                .type_parameter_bounds
+                .as_ref()
+                .filter(|bounds| bounds.len() == linked.type_parameters.len())
+                .map(|bounds| bounds[ordinal].as_slice())
+                .ok_or(KlibBodyDeclineReason::UnsupportedOperation(
+                    "an access that leaves a type argument unset",
+                ))?;
+            let erasure = super::super::type_evidence::unnamed_formal_erasure(bounds).ok_or(
+                KlibBodyDeclineReason::UnsupportedOperation(
+                    "an access that leaves a type argument unset",
+                ),
+            )?;
+            unset.insert(*formal, erasure);
+        }
+        Ok(())
+    }
+
     /// `linked` at the call's type arguments: each of the callee's type parameters bound to the
     /// argument the call serializes for it, as checked FIR lowering records a source call of the
     /// generic declaration, with the same substituted parameters, result and substitutions.
@@ -2225,6 +2263,7 @@ impl BodyLowering<'_> {
         {
             return unsupported("an access that leaves a type argument unset");
         }
+        self.bind_unnamed_formals_to_their_bounds(&linked, access, &mut unset)?;
         // A captured projection is serialized approximated to its bound; the call binds the
         // projection itself, as checked FIR lowering records a source call that captures it. A
         // serialized argument that is not that bound is another call than the one captured.
