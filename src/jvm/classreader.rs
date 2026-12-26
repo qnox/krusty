@@ -6,7 +6,6 @@
 //! Also reads the `@kotlin.Metadata` annotation (RuntimeVisibleAnnotations) to extract the `d2`
 //! string table, which contains type-alias targets used by `classpath.rs` for type resolution.
 
-use super::java_nullability_qualifiers::descriptor_nullability;
 use crate::kt_string::KtString;
 use crate::language_version::LanguageVersion;
 use crate::libraries::AnnotationElementDefault;
@@ -25,7 +24,8 @@ pub use method_annotations::{
 
 pub use super::JavaNullability;
 use member_nullability_attributes::{
-    read_parameter_nullability, read_type_use_nullability, TypeUseNullability,
+    read_nullability_pairs, read_parameter_nullability, read_type_use_nullability,
+    TypeUseNullability,
 };
 pub use member_nullability_attributes::{
     ClassTypeNullability, FormalBoundQualifier, TypeArgumentQualifier, TypeArgumentQualifiers,
@@ -57,6 +57,9 @@ pub struct MethodSig {
     /// Raw `MethodParameters` names in descriptor order. An unnamed entry is `None`;
     /// an absent attribute is empty. The access flags are recorded separately.
     pub parameter_names: Vec<Option<String>>,
+    /// The classes of each parameter's declaration annotations other than the nullability
+    /// qualifiers, in descriptor order.
+    pub parameter_annotations: Vec<Vec<crate::types::TypeName>>,
     /// Return nullability annotation. An absent annotation on a Java reference denotes `T!`.
     pub return_nullability: Option<JavaNullability>,
     /// The qualifiers on the types written inside the return and parameter types
@@ -165,9 +168,8 @@ pub struct FieldSig {
     /// The deprecation the declaration states: Kotlin's `@Deprecated`, or a Java field's
     /// `Deprecated` attribute.
     pub deprecation: Option<Box<crate::types::DeclaredDeprecation>>,
-    /// Whether the field states annotations (`RuntimeVisibleAnnotations` or
-    /// `RuntimeInvisibleAnnotations`) other than nullability qualifiers.
-    pub annotated: bool,
+    /// The classes of the field's declaration annotations other than the nullability qualifiers.
+    pub annotations: Box<[crate::types::TypeName]>,
 }
 
 impl FieldSig {
@@ -237,6 +239,8 @@ struct MemberAttributes {
     annotation_default: Option<AnnotationElementDefault>,
     const_value: Option<ConstVal>,
     parameter_nullability: Vec<Option<JavaNullability>>,
+    /// The classes of each parameter's other declaration annotations.
+    parameter_annotations: Vec<Vec<TypeName>>,
     /// The declaration annotation's identity, parallel to [`Self::parameter_nullability`], so a
     /// type-use copy of that same annotation can be told from a different qualifier.
     parameter_nullability_identity: Vec<Option<TypeName>>,
@@ -1226,7 +1230,7 @@ pub fn parse_class(bytes: &[u8]) -> Result<ClassInfo, ReadError> {
             nullability: member.attributes.declaration_nullability.value,
             type_argument_nullability: member.attributes.type_argument_nullability.result,
             deprecation: member.attributes.deprecation.declared(kotlin_class),
-            annotated: !member.attributes.annotations.identities.is_empty(),
+            annotations: member.attributes.annotations.identities.into_boxed_slice(),
         })
         .collect();
     // Parameter attributes precede class attributes in the classfile, but an inner constructor's
@@ -1253,6 +1257,12 @@ pub fn parse_class(bytes: &[u8]) -> Result<ClassInfo, ReadError> {
         align_parameter_nullability(
             &member.descriptor,
             &mut member.attributes.parameter_nullability,
+            &member.attributes.parameter_access,
+            enclosing_instance_prefix,
+        );
+        align_parameter_nullability(
+            &member.descriptor,
+            &mut member.attributes.parameter_annotations,
             &member.attributes.parameter_access,
             enclosing_instance_prefix,
         );
@@ -1288,6 +1298,7 @@ pub fn parse_class(bytes: &[u8]) -> Result<ClassInfo, ReadError> {
             signature: member.attributes.signature,
             parameter_nullability: member.attributes.parameter_nullability,
             parameter_names: member.attributes.parameter_names,
+            parameter_annotations: member.attributes.parameter_annotations,
             return_nullability: member.attributes.declaration_nullability.value,
             type_argument_nullability: member.attributes.type_argument_nullability,
             deprecated_hidden: member.attributes.deprecated_hidden,
@@ -1998,6 +2009,7 @@ fn read_member_attributes(r: &mut Reader, cp: &[C]) -> Result<MemberAttributes, 
                     cp,
                     &mut attributes.parameter_nullability,
                     &mut attributes.parameter_nullability_identity,
+                    &mut attributes.parameter_annotations,
                 )?;
             }
             Some(C::Utf8(s))
@@ -2115,7 +2127,7 @@ fn read_declaration_annotations(
     for _ in 0..annotation_count {
         let start = r.i;
         let annotation = utf8(r.u2()?);
-        let recognized = descriptor_nullability(annotation);
+        let recognized = read_nullability_pairs(&mut Reader { b: body, i: r.i }, cp, annotation)?;
         let stated = recognized.is_none();
         let deprecating = DeprecationAttributes::states_deprecation(annotation);
         if stated {

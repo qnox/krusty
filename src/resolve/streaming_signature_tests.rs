@@ -318,7 +318,8 @@ fn compact_classifier_publication_does_not_restore_a_validated_cycle_edge() {
         diagnostics
             .diags
             .iter()
-            .any(|diagnostic| diagnostic.msg.contains("cycle in supertypes")),
+            .any(|diagnostic| diagnostic.name
+                == Some(crate::diag::names::CYCLIC_INHERITANCE_HIERARCHY)),
         "the invalid edge must still be diagnosed: {:?}",
         diagnostics.diags
     );

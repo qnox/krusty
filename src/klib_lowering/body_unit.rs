@@ -1385,6 +1385,12 @@ impl<'s> CallLinker for Linker<'_, 's> {
             || self.unpublished_internal_function(callee).is_some())
     }
 
+    fn reads_stable_property(&self, callee: &KlibIrSignature) -> bool {
+        self.sources
+            .bodies
+            .module_stable_property_getter(&self.active_module, callee)
+    }
+
     fn link_local_object(
         &mut self,
         ir: &mut IrFile,
@@ -1746,6 +1752,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
             if let Some(record) = super::same_library_class::declared_override(
                 identity,
                 self.sources.declarations,
+                self.sources.bodies,
                 supertypes,
                 property,
                 &|sub, owner| self.applied_supertype(sub, owner),
@@ -1817,7 +1824,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
         // A reference reflects the property's type, which may name the class's type parameters:
         // the class declares them as an installed class does.
         if let Some(class) = owner.kotlin_class_internal() {
-            self.publish_class_type_parameters(ir, &identity.module, class, types)?;
+            self.publish_continuation_owner(ir, &identity.module, class, types)?;
         }
         Ok(Some(EmittedProperty {
             name: name.as_str().into(),
@@ -2665,18 +2672,12 @@ impl<'s> Linker<'_, 's> {
             return Ok(declared);
         }
         let statements = block_statements(function)?;
-        // A suspend member of a generic materialized class builds a continuation frame that declares
-        // the class's formals, so the class publishes its signature as an installed class does.
-        if header.suspends() {
-            if let Some(member) = &value_member {
-                self.publish_class_type_parameters(
-                    ir,
-                    &identity.module,
-                    ir.classes[member.class as usize].fq_name_id(),
-                    header.type_parameters(),
-                )?;
-            }
-        }
+        self.publish_suspend_member_owner(
+            ir,
+            &identity.module,
+            &header,
+            (value_member.as_ref(), selected),
+        )?;
         let declared = declare_function(ir, &header);
         // The runtime calls a function the library exports to it back through that symbol.
         if let Some(symbol) = crate::klib_libraries::runtime_export_symbol(arena, function) {

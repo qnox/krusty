@@ -705,3 +705,25 @@ fn stable_nested_typealias_declarations_are_checked() {
         &[b_violation("3:23", "String"), b_violation("6:27", "String")],
     );
 }
+
+/// A local function with type parameters is resolved twice, erased for the lifted callable and
+/// with its own parameter identities. Only the semantic view reports, so a violation appears once
+/// and a bound naming a sibling type parameter is not read through its erasure.
+const LOCAL_FUNCTION_BOUNDS: &str = "\
+class B<T : Number>
+interface Collecting<A>
+class Creator<A, C : Collecting<A>>
+fun test() {
+    fun <S : String> violating(f: B<S>) {}
+    fun <P, D : Collecting<P>> sibling(f: Creator<P, D>) {}
+}
+";
+
+#[test]
+fn local_function_bounds_are_reported_once_and_read_through_sibling_parameters() {
+    assert_matches_kotlinc(
+        LOCAL_FUNCTION_BOUNDS,
+        &[],
+        &[b_violation("5:37", "S (of fun <S : String> violating)")],
+    );
+}

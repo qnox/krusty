@@ -61,9 +61,10 @@ pub(in crate::resolve) fn break_supertype_cycles(
             let file = sig.source_file;
             let span = diagnostic_span(internal, sig, &component_of);
             diags.set_file(file);
-            diags.error(
+            diags.error_named(
                 span,
-                "cycle in supertypes and/or containing declarations detected.".to_string(),
+                crate::diag::names::CYCLIC_INHERITANCE_HIERARCHY,
+                "Cycle in supertypes and/or containing declarations detected.",
             );
         }
         // Cut ONLY the edges that close a cycle. Clearing every interface as well made an innocent

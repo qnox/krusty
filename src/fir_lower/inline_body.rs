@@ -24,8 +24,16 @@ pub(super) fn first_body_line(ir: &crate::ir::IrFile, body: ExprId) -> Option<u3
             return (line != 0).then_some(line);
         }
         expression = match ir.expr(expression).clone() {
-            IrExpr::Block { stmts, value } => stmts.first().copied().or(value)?,
+            // A value inline-return frame opens on its result declaration, which has no line of
+            // its own: the body's first line is the frame loop's.
+            IrExpr::Block { stmts, value } => stmts
+                .iter()
+                .copied()
+                .find(|statement| !is_frame_result_declaration(ir, *statement))
+                .or(value)?,
             IrExpr::TypeOp { arg, .. } => arg,
+            // The frame loop stores the body's result into the frame's result slot.
+            IrExpr::SetValue { value, .. } => value,
             // A unit or value inline-return frame is a `while` around the body. The frame has
             // no line of its own; the first line is still the body's.
             IrExpr::While { body, label, .. }
@@ -38,6 +46,12 @@ pub(super) fn first_body_line(ir: &crate::ir::IrFile, body: ExprId) -> Option<u3
             _ => return None,
         };
     }
+}
+
+/// Whether `statement` declares the result slot of a value inline-return frame.
+fn is_frame_result_declaration(ir: &crate::ir::IrFile, statement: ExprId) -> bool {
+    matches!(ir.expr(statement), IrExpr::Variable { .. })
+        && ir.inline_return_frames.contains_key(&statement)
 }
 
 /// The closing-brace line of a lambda whose body is only its implicit `Unit` return. kotlinc marks
@@ -84,6 +98,7 @@ fn external_frame_line(
         line,
         call_line,
         store_line: None,
+        restate: false,
     }
 }
 
@@ -592,6 +607,11 @@ impl BodyLowering<'_> {
                 }),
                 _ => None,
             };
+            let erased_receiver = frame_source
+                .as_ref()
+                .and_then(|source| source.array_locals)
+                .filter(|_| element_ty.get().is_reference())
+                .map(|(receiver, _)| receiver);
             let declaration = match declared {
                 Some(declaration) => declaration,
                 None => {
@@ -608,8 +628,12 @@ impl BodyLowering<'_> {
                     declaration
                 }
             };
-            if let IrExpr::Variable { named, .. } = &mut self.ir.exprs[declaration as usize] {
+            if let IrExpr::Variable { named, ty, .. } = &mut self.ir.exprs[declaration as usize] {
                 *named = true;
+                // The frame's receiver local is the body's own, where it traverses an array.
+                if let Some(erased) = erased_receiver {
+                    *ty = erased;
+                }
             }
             // The frame adopts this operand holder as its formal receiver. Its purpose is now
             // binding that parameter, rather than a separate checked argument-order temporary.
@@ -623,15 +647,21 @@ impl BodyLowering<'_> {
             );
             let marker = self.inline_marker(
                 frame.callee.to_string(),
-                crate::ir::IrDebugLocalProvenance::FunctionFrameMarker,
+                crate::ir::IrDebugLocalProvenance::FunctionFrameMarker { callee: None },
             );
             statements.push(marker);
         }
 
         let action_index_slot = index.map(|_| self.allocate_temporary());
         let current_index_slot = index.map(|_| self.allocate_temporary());
-        if let Some(current_index_slot) = current_index_slot {
-            formal_slots.push(current_index_slot);
+        // With a resolved frame the lambda's index parameter is its own local, bound from the
+        // frame's counter copy next to the element's; otherwise the counter copy is the parameter.
+        let index_parameter_slot = match (index, frame_source.is_some()) {
+            (Some(_), true) => Some(self.allocate_temporary()),
+            _ => current_index_slot,
+        };
+        if let Some(slot) = index_parameter_slot {
+            formal_slots.push(slot);
         }
         let element_slot = self.allocate_temporary();
         // With a resolved frame the body's invocation operand is the lambda parameter's own
@@ -654,12 +684,39 @@ impl BodyLowering<'_> {
 
         if let Some(action_index_slot) = action_index_slot {
             let zero = self.ir.add_expr(IrExpr::Const(IrConst::Int(0)));
-            statements.push(self.ir.add_expr(IrExpr::Variable {
+            let counter = self.ir.add_expr(IrExpr::Variable {
                 index: action_index_slot,
                 ty: Ty::Int,
                 init: Some(zero),
                 named: true,
-            }));
+            });
+            if let Some(name) = frame_source
+                .as_ref()
+                .and_then(|source| source.index_counter.clone())
+            {
+                self.ir.value_names.insert(counter, name.to_string());
+                self.ir.set_debug_local_provenance(
+                    counter,
+                    crate::ir::IrDebugLocalProvenance::inline_value(
+                        crate::ir::IrInlineLocalRole::Value,
+                        1,
+                    ),
+                );
+            }
+            if let (Some(source), Some(call_line), Some(line)) = (
+                &frame_source,
+                call_line,
+                frame_source
+                    .as_ref()
+                    .and_then(|source| source.index_counter_line),
+            ) {
+                let line = u32::from(line);
+                self.ir.set_statement_line(counter, line);
+                self.ir
+                    .external_frame_lines
+                    .insert(counter, external_frame_line(source, line, call_line));
+            }
+            statements.push(counter);
         }
         let (condition, element, element_raw_ty, update, loop_identity) = match traversal {
             crate::fir::FirInlineIterationTraversal::Iterator {
@@ -840,7 +897,11 @@ impl BodyLowering<'_> {
                     value: incremented,
                 });
                 let element_raw = match traversal {
-                    crate::fir::FirInlineIterationTraversal::Array => element_ty.get(),
+                    crate::fir::FirInlineIterationTraversal::Array => frame_source
+                        .as_ref()
+                        .and_then(|source| source.array_locals)
+                        .filter(|_| element_ty.get().is_reference())
+                        .map_or(element_ty.get(), |(_, element)| element),
                     crate::fir::FirInlineIterationTraversal::Counted { get, .. } => {
                         if frame_source.is_some() {
                             get.physical_result.get()
@@ -880,21 +941,37 @@ impl BodyLowering<'_> {
         if let (Some(action_index_slot), Some(current_index_slot), Some(index)) =
             (action_index_slot, current_index_slot, index)
         {
-            let current = self.ir.add_expr(IrExpr::GetValue(action_index_slot));
-            body_statements.push(self.ir.add_expr(IrExpr::Variable {
-                index: current_index_slot,
+            // The library's `index++`: the counter's old value is the lambda's index, and the
+            // counter steps past it. A recorded postfix update, which the JVM represents as
+            // `iload; iinc` rather than a store of the old value and a separate increment.
+            let previous_slot = self.allocate_temporary();
+            let counter = self.ir.add_expr(IrExpr::GetValue(action_index_slot));
+            let previous = self.ir.add_expr(IrExpr::Variable {
+                index: previous_slot,
                 ty: Ty::Int,
-                init: Some(current),
-                named: true,
-            }));
-            let current = self.ir.add_expr(IrExpr::GetValue(current_index_slot));
+                init: Some(counter),
+                named: false,
+            });
+            let previous_value = self.ir.add_expr(IrExpr::GetValue(previous_slot));
             let one = self.ir.add_expr(IrExpr::Const(IrConst::Int(1)));
             let incremented =
                 self.ir
-                    .add_arithmetic(crate::ir::IrBinOp::Add, current, one, Ty::Int);
-            body_statements.push(self.ir.add_expr(IrExpr::SetValue {
+                    .add_arithmetic(crate::ir::IrBinOp::Add, previous_value, one, Ty::Int);
+            let step = self.ir.add_expr(IrExpr::SetValue {
                 var: action_index_slot,
                 value: incremented,
+            });
+            let result = self.ir.add_expr(IrExpr::GetValue(previous_slot));
+            let postfix = self.ir.add_expr(IrExpr::Block {
+                stmts: vec![previous, step],
+                value: Some(result),
+            });
+            self.ir.postfix_updates.insert(postfix);
+            body_statements.push(self.ir.add_expr(IrExpr::Variable {
+                index: current_index_slot,
+                ty: Ty::Int,
+                init: Some(postfix),
+                named: true,
             }));
             if let crate::fir::FirInlineIterationIndex::Checked { overflow } = index {
                 let current = self.ir.add_expr(IrExpr::GetValue(current_index_slot));
@@ -950,6 +1027,20 @@ impl BodyLowering<'_> {
                     named: true,
                 });
                 self.ir.call_operand_bindings.insert(parameter_declaration);
+                if let (
+                    Some(crate::fir::FirInlineIterationIndex::Checked { .. }),
+                    Some(call_line),
+                ) = (index, call_line)
+                {
+                    // The library restates the invocation line where it loads the element, after
+                    // the inlined overflow check, which kotlinc's table keeps.
+                    let line = u32::from(source.invoke_line);
+                    let mut frame_line = external_frame_line(source, line, call_line);
+                    frame_line.restate = true;
+                    self.ir
+                        .external_frame_lines
+                        .insert(parameter_declaration, frame_line);
+                }
                 if let Some(name) = source_name {
                     self.ir.value_names.insert(parameter_declaration, name);
                 }
@@ -960,6 +1051,7 @@ impl BodyLowering<'_> {
                 let marker = self.inline_marker(
                     frame.callee.to_string(),
                     crate::ir::IrDebugLocalProvenance::LambdaFrameMarker {
+                        callee: None,
                         implementation,
                         depth: 0,
                         default_entry: false,
@@ -972,17 +1064,54 @@ impl BodyLowering<'_> {
                     .ir
                     .end_line(inline_body)
                     .filter(|line| *line != 0 && ends_in_unit(self.ir, inline_body));
+                let mut parameter_declarations = Vec::new();
+                if let (Some(slot), Some(current)) = (index_parameter_slot, current_index_slot) {
+                    let read = self.ir.add_expr(IrExpr::GetValue(current));
+                    let declaration = self.ir.add_expr(IrExpr::Variable {
+                        index: slot,
+                        ty: Ty::Int,
+                        init: Some(read),
+                        named: true,
+                    });
+                    self.ir.call_operand_bindings.insert(declaration);
+                    let index_name = self
+                        .ir
+                        .function_parameter_identities(implementation)
+                        .and_then(|identities| identities.get(capture_count))
+                        .and_then(|identity| identity.source_name.clone());
+                    if let Some(name) = index_name {
+                        self.ir.value_names.insert(declaration, name);
+                    }
+                    self.ir.set_debug_local_provenance(
+                        declaration,
+                        crate::ir::IrDebugLocalProvenance::InlineLambdaParameter { depth: 0 },
+                    );
+                    parameter_declarations.push(declaration);
+                }
+                parameter_declarations.push(parameter_declaration);
+                if let [first, second] = parameter_declarations[..] {
+                    self.ir.invocation_operand_bindings.insert(first);
+                    self.ir.invocation_operand_bindings.insert(second);
+                }
                 let lambda_frame = match brace {
                     Some(brace) => {
                         let frame = self.ir.add_expr(IrExpr::Block {
-                            stmts: vec![parameter_declaration, marker],
+                            stmts: parameter_declarations
+                                .iter()
+                                .copied()
+                                .chain([marker])
+                                .collect(),
                             value: Some(inline_body),
                         });
                         self.ir.set_end_line(frame, brace);
                         frame
                     }
                     None => self.ir.add_expr(IrExpr::Block {
-                        stmts: vec![parameter_declaration, marker, inline_body],
+                        stmts: parameter_declarations
+                            .iter()
+                            .copied()
+                            .chain([marker, inline_body])
+                            .collect(),
                         value: None,
                     }),
                 };
@@ -1722,6 +1851,7 @@ impl BodyLowering<'_> {
         let marker = self.inline_marker(
             frame.callee.to_string(),
             crate::ir::IrDebugLocalProvenance::LambdaFrameMarker {
+                callee: None,
                 implementation,
                 depth: 0,
                 default_entry: false,

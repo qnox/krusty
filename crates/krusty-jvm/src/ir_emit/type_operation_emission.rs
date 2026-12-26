@@ -253,7 +253,7 @@ impl Emitter<'_> {
                         && matches!(self.ir.expr(self.slot_operand(arg)), IrExpr::GetValue(_)))
                 {
                     false
-                } else if internal == "java/lang/Object" {
+                } else if internal == "java/lang/Object" || physical_arg == Ty::Null {
                     true
                 } else if physical_arg.is_jvm_scalar() {
                     semantic_arg.non_null().boxed_ref().is_some_and(|source| {
@@ -1198,6 +1198,7 @@ impl Emitter<'_> {
                     | super::operand_representation::ErasedResult::Coerced { .. }
                     | super::operand_representation::ErasedResult::SharedCell { .. }
                     | super::operand_representation::ErasedResult::SharedCellAssertion
+                    | super::operand_representation::ErasedResult::OverriddenCall { .. }
             )
         ) {
             let physical = self.emit_consumed_operand(operand, code);

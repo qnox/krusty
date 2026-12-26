@@ -155,6 +155,7 @@ impl Backend for WasmBackend {
             // `KProperty` one included: its entry reads the property, and its `get` forwards to
             // that entry.
             property_reference_values: true,
+            number_reads: krusty::backend::number_reads::NumberReads::UnderFix,
             target_calls: None,
         })
     }
@@ -651,6 +652,7 @@ mod tests {
     mod companion_declarations;
     mod dependency_js_externals;
     mod laid_out_superclasses;
+    mod library_state_sharing;
     mod reference_array_size;
 
     use super::{WasmBackend, WasmTarget};

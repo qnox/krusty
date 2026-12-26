@@ -672,7 +672,7 @@ fn a_discarded_unit_safe_call_answering_the_unit_object_lowers_as_a_safe_call() 
     let mut unit = DependencyBodyUnit::default();
     let function = demo.lower(&mut unit, "f", &["g"]).unwrap();
     validated(unit.ir());
-    assert_eq!(lowered_body(&unit, function), "scope {scope { => ImplicitCoercion<Unit>({temp v1: Boolean? = v0!: Boolean? => exhaustive:Unit? when[Eq(v1, Null) -> Null, else -> ImplicitCoercion<Unit?>(call g(ImplicitCoercion<Boolean>(v1)): Unit)]: Unit?}: Unit?)}: Unit}");
+    assert_eq!(lowered_body(&unit, function), "scope {scope { => ImplicitCoercion<Unit>({temp v1: Boolean? = v0!: Boolean? => exhaustive:Unit? when[Eq(v1, Null) -> Null, else -> ImplicitCoercion<Unit?>(call g(ImplicitCoercion<Boolean>(v1): Boolean): Unit)]: Unit?}: Unit?)}: Unit}");
 }
 
 const IMPLICIT_CONVERSION: &str = "the KLIB body of `demo.f` (it converts a value implicitly)";

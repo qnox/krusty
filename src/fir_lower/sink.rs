@@ -749,6 +749,21 @@ impl<'a> CommonIrBodySink<'a> {
         }
         self.ir.facts_mut(function).params = Some(FnParamInfo::identities(identities));
         attach_callable_generic_facts(index, declaration, function, self.ir);
+        let annotations = index
+            .declaration_applied_annotations(declaration)
+            .iter()
+            .filter_map(|application| {
+                index
+                    .checked_annotation_retention(application.annotation)
+                    .map(|retention| (application, retention))
+            })
+            .collect::<Vec<_>>();
+        if !annotations.is_empty() {
+            let annotations = crate::ir::DeclarationAnnotations::from_resolved(annotations);
+            if annotations.declares_annotations() {
+                self.ir.function_annotations.insert(function, annotations);
+            }
+        }
         self.ir
             .checked_callable_functions
             .insert(callable.id, function);

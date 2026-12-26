@@ -449,6 +449,14 @@ pub(super) fn apply(
                 "unknown `-Xwhen-expressions` mode: {text}\nSupported modes: inline, indy"
             )),
         },
+        "-Xjsr305" => {
+            for value in list {
+                if !opts.jsr305.accept(value) {
+                    opts.errors
+                        .push(format!("unknown `-Xjsr305` value: {value}"));
+                }
+            }
+        }
         "-opt-in" => opts
             .opt_in
             .extend(list.iter().filter(|marker| !marker.is_empty()).cloned()),

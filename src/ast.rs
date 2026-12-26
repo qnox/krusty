@@ -7,12 +7,14 @@ mod return_labels;
 mod span_index;
 mod statement_render;
 mod traversal;
+mod type_segment_spans;
 use crate::diag::Span;
 use crate::kt_string::KtString;
 use crate::types::{ContextParameterKind, Visibility};
 use retained_defaults::{retain_class_default_spans, retain_param_default_spans};
 pub(crate) use return_labels::ReturnLabelSpans;
 use traversal::{any_class_decl_expr, any_fun_decl_expr, any_property_decl_expr};
+pub use type_segment_spans::TypeSegmentSpans;
 
 mod backing_field_reads;
 mod binary_reference_tokens;
@@ -1988,6 +1990,8 @@ pub struct File {
     /// The full source range of a written type, keyed by its shorter classifier anchor.
     /// A type whose anchor already covers the full range needs no entry.
     pub written_type_spans: crate::fx_hash::HashMap<Span, Span>,
+    /// The span of each segment of a qualified type name, keyed by the type's anchor span.
+    pub type_segment_spans: TypeSegmentSpans,
     /// Complete written supertype list, keyed by its first type reference.
     pub written_supertype_lists: crate::fx_hash::HashMap<u32, Span>,
     /// Every `typealias Name<T…> = Target`: the alias name, its declared type-parameter names, and
@@ -2552,15 +2556,6 @@ fn expr_refs_name_inner(
 // ---- S-expression debug printer (used by parser tests) ---------------------------------------
 
 impl File {
-    /// The whole written type that begins at `anchor` (its type arguments and nullability
-    /// included), or `anchor` itself when the type is written as that one token.
-    pub fn written_type_span(&self, anchor: Span) -> Span {
-        self.written_type_spans
-            .get(&anchor)
-            .copied()
-            .unwrap_or(anchor)
-    }
-
     pub fn debug_tree(&self) -> String {
         let mut s = String::new();
         for &d in &self.decls {

@@ -424,6 +424,13 @@ pub(super) trait CallLinker {
         false
     }
 
+    /// Whether `callee`, the getter of a member property, answers the same value each time the
+    /// library of the body being lowered reads it: the default getter of an immutable final
+    /// property that library declares. kotlinc smart casts a read of one after a `null` test.
+    fn reads_stable_property(&self, _callee: &crate::metadata::klib_ir::KlibIrSignature) -> bool {
+        false
+    }
+
     /// The classifier of the object a non-public object read names, installed in the unit with
     /// its one instance. Template linkers keep the refusal.
     fn link_local_object(

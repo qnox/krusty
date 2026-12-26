@@ -619,7 +619,7 @@ pub(crate) fn lower_value_classes(
         })
         .collect();
 
-    let inline_own_parameters = inline_body_slots::own_parameters(ir);
+    let inline_declared_slots = inline_body_slots::declared_slots(ir, &under);
     let mut slot_types = slot_types;
     // The source parameters, before an override of a generic member takes some of them boxed.
     let declared_params = orig_params.clone();
@@ -1494,7 +1494,7 @@ pub(crate) fn lower_value_classes(
             s4_bodies.push((init, slots.clone()));
         }
     }
-    append_inline_body_scopes(ir, &mut s4_bodies, &slot_types, &inline_own_parameters);
+    append_inline_body_scopes(ir, &mut s4_bodies, &slot_types, &inline_declared_slots);
     // Map each reachable target expr to its body's slot map. A real lambda body belongs only to its
     // lifted function; traversing it from the enclosing `Lambda` expression would interpret the same
     // slot indices in the wrong function scope.
@@ -2480,7 +2480,7 @@ pub(crate) fn lower_value_classes(
             bodies.push((init, slots.clone()));
         }
     }
-    append_inline_body_scopes(ir, &mut bodies, &slot_types, &inline_own_parameters);
+    append_inline_body_scopes(ir, &mut bodies, &slot_types, &inline_declared_slots);
     sole_property_concat::keep_erased_parts(ir, callables, &sole_property_coercions, &under);
     for (root, slots) in &bodies {
         let root = *root;
@@ -3472,25 +3472,7 @@ pub(crate) fn lower_value_classes(
                             // suspend declaration's selected CPS boundary is its raw reference carrier.
                             // Convert that exact boxed tail once; ordinary carrier-producing tails are
                             // already unboxed and remain unchanged.
-                            let non_local_returns =
-                                return_unboxing::non_local_inline_return_values(ir, body);
-                            for returned in non_local_returns {
-                                return_unboxing::unbox_tail(
-                                    ir,
-                                    returned,
-                                    x,
-                                    ReprInputs {
-                                        rets: &orig_rets,
-                                        fields: &orig_fields,
-                                        slots: &slot_types[fid],
-                                        under: &under,
-                                        field_getters: &field_getters,
-                                        carrier_unboxes: &carrier_unboxes,
-                                    },
-                                    null_slot,
-                                );
-                            }
-                            return_unboxing::unbox_tail(
+                            return_unboxing::unbox_returns(
                                 ir,
                                 body,
                                 x,
@@ -3509,7 +3491,7 @@ pub(crate) fn lower_value_classes(
                 }
             } else if under.contains_key(&x) {
                 if let Some(body) = ir.functions[fid].body {
-                    return_unboxing::unbox_tail(
+                    return_unboxing::unbox_returns(
                         ir,
                         body,
                         x,

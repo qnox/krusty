@@ -35,6 +35,8 @@ pub(super) struct InlineReturnState {
     /// frame's returns reach it, and each of those is the return kotlinc's inliner turns into a
     /// `nop; goto`.
     exit_reached_by_returns_only: bool,
+    /// Stores of a spliced lambda's result into its frame, with the tail each one returns.
+    lambda_return_stores: HashMap<u32, u32>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -61,6 +63,15 @@ struct TrailingUnitReturn {
 }
 
 impl InlineReturnState {
+    pub(super) fn defer_lambda_return(&mut self, store: u32, returned: u32) {
+        self.lambda_return_stores.insert(store, returned);
+    }
+
+    /// The tail whose lambda return `store` writes, once.
+    pub(super) fn take_lambda_return(&mut self, store: u32) -> Option<u32> {
+        self.lambda_return_stores.remove(&store)
+    }
+
     pub(super) fn note_frame_exit(&mut self, reached_by_returns_only: bool) {
         self.exit_reached_by_returns_only = reached_by_returns_only;
     }
@@ -347,6 +358,21 @@ impl Emitter<'_> {
             );
         }
         self.inline_coercions.restore_pending(enclosing);
+    }
+
+    /// Store the value on the stack into `slot` for the assignment `store`, then write the lambda
+    /// return it carries, if any.
+    pub(super) fn store_frame_result(
+        &mut self,
+        store_expression: ExprId,
+        ty: Ty,
+        slot: u16,
+        code: &mut CodeBuilder,
+    ) {
+        store(ty, slot, code);
+        if let Some(returned) = self.inline_returns.take_lambda_return(store_expression) {
+            self.mark_lambda_return(returned, code);
+        }
     }
 
     /// Store `value` as the result of the enclosing inline-return frame `frame`.

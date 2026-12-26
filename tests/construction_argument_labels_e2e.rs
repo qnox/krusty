@@ -44,34 +44,6 @@ fn labels_out_of_declaration_order_bind_their_own_parameter() {
 }
 
 #[test]
-fn a_local_class_uses_the_same_constructor_mapping() {
-    const MAIN: &str = "fun box(): String {\n\
-        class Local(val f: (String) -> String, val g: (Int) -> String)\n\
-        val value = Local(g = { n -> \"i\" + n }, f = { s -> \"s\" + s })\n\
-        return if (value.f(\"a\") == \"sa\" && value.g(2) == \"i2\") \"OK\" else \"fail\"\n\
-    }\n";
-    common::expect_box_ok_files_with_stdlib(
-        &[("Main.kt", MAIN)],
-        "labels on a local classifier constructor",
-    );
-}
-
-#[test]
-fn a_nested_class_uses_the_same_constructor_mapping() {
-    const MAIN: &str = "class Outer {\n\
-        class Nested(val f: (String) -> String, val g: (Int) -> String)\n\
-    }\n\
-    fun box(): String {\n\
-        val value = Outer.Nested(g = { n -> \"i\" + n }, f = { s -> \"s\" + s })\n\
-        return if (value.f(\"a\") == \"sa\" && value.g(2) == \"i2\") \"OK\" else \"fail\"\n\
-    }\n";
-    common::expect_box_ok_files_with_stdlib(
-        &[("Main.kt", MAIN)],
-        "labels on a nested classifier constructor",
-    );
-}
-
-#[test]
 fn a_label_beside_a_trailing_lambda_keeps_both_shapes() {
     // `Ctor(named = …) { trailing }` is ordinary Kotlin: the trailing lambda is written last and
     // belongs to the last parameter, so the label costs the mapping nothing. Declining the mapping

@@ -80,6 +80,7 @@ fn a_declared_vararg_authenticates_its_packed_array_and_element() {
         unnamed.klib_body_callable().unwrap(),
         &[],
         &crate::libraries::EmptySymbolSource,
+        &crate::klib_libraries::KlibDeclarationBodies::default(),
         &arena,
         &function,
     )

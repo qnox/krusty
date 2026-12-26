@@ -231,6 +231,11 @@ pub enum CompilerIntrinsic {
     CountLeadingZeroBits {
         operand: crate::types::Ty,
     },
+    /// Native's exact `GCUnsafeCall` `Int.countOneBits()` and `Long.countOneBits()` extensions of
+    /// `kotlin`: the number of set bits of the receiver.
+    CountOneBits {
+        operand: crate::types::Ty,
+    },
     /// Native's exact `GCUnsafeCall` `Char` surrogate predicate declaration. A target answers it
     /// with a range test of the receiver's code unit.
     CharIsSurrogate(SurrogateHalf),

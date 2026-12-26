@@ -6,6 +6,7 @@ use super::{ClassWriter, CodeBuilder, LvtEntry};
 #[derive(Clone, Copy)]
 pub(super) enum LocalEntryPlacement {
     Plain,
+    Dead,
     FrameMarker(u64),
     FrameBeforeMarker(u64),
     FrameLocal(u64, FrameLocalRole),
@@ -56,6 +57,14 @@ fn gap_is_only_local_loads(bytes: &[u8]) -> bool {
 }
 
 impl CodeBuilder {
+    /// Record a zero-length local from unreachable code whose slot stays reserved through slot
+    /// compaction without anchoring onto an unrelated live instruction (such as a catch handler).
+    pub fn add_dead_local_entry(&mut self, slot: u16, name: &str, desc: &str) {
+        self.local_entries
+            .push((0, Some(0), slot, name.to_string(), desc.to_string()));
+        self.local_entry_placements.push(LocalEntryPlacement::Dead);
+    }
+
     /// Record a local owned by an inline frame. Its marker may close later and insert immediately
     /// ahead of the frame's first already-recorded local.
     /// Keep inline-frame locals live across a `checkcast` of the inlined result. The cast is the
@@ -490,5 +499,26 @@ mod tests {
         code.add_inline_frame_local(FRAME, InlineLocalScope::Block(0), local(26, 8, "r"));
         code.insert_inline_frame_marker(FRAME, 0, true, local(29, 5, "$i$a$-consumeAndClose"));
         assert_eq!(names(&code), ["$i$a$-consumeAndClose", "r"]);
+    }
+
+    #[test]
+    fn dead_local_entry_resolves_to_method_end_instead_of_an_interior_offset() {
+        let mut code = CodeBuilder::new(0);
+        code.nop();
+        code.add_dead_local_entry(2, "dead$iv", "Ljava/lang/Object;");
+        code.aload(0);
+        code.pop();
+        let method_end = u16::try_from(code.bytes.len()).expect("short test body");
+        assert!(method_end > 1);
+        assert_eq!(
+            code.named_local_entries().as_ref(),
+            [(
+                method_end,
+                Some(0),
+                2,
+                "dead$iv".to_string(),
+                "Ljava/lang/Object;".to_string(),
+            )]
+        );
     }
 }
