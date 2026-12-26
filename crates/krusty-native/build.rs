@@ -44,6 +44,10 @@ const COMMON_FLAGS: &[&str] = &[
     // frames keep them.
     "-fno-omit-frame-pointer",
     "-fno-optimize-sibling-calls",
+    // The same for data, so that a reference to a variable names that variable and not the section
+    // that happens to hold it (`runtime_entries` reads the objects to see which functions reach which
+    // globals).
+    "-fdata-sections",
     "-O2",
     "-c",
 ];
