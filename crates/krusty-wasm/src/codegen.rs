@@ -652,6 +652,7 @@ mod tests {
     mod companion_declarations;
     mod dependency_js_externals;
     mod laid_out_superclasses;
+    mod library_state_sharing;
     mod reference_array_size;
 
     use super::{WasmBackend, WasmTarget};
