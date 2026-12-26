@@ -289,13 +289,16 @@ impl KlibDeclarationBodies {
         let mut found = Vec::new();
         // Breadth first, each class's supertypes in their declared order: the order kotlinc's
         // fake-override builder meets the inherited declarations in.
+        // A member a class private to its file inherits is queued with that class's own
+        // file-local signature, which the supertype named: it is resolved once, there.
         let mut pending = std::collections::VecDeque::from([(
             declaration.clone(),
             applied_member::Application::default(),
+            None::<KlibIrSignature>,
         )]);
         let mut visited = HashSet::default();
-        while let Some((declaration, application)) = pending.pop_front() {
-            if !visited.insert(declaration.clone()) {
+        while let Some((declaration, application, private_class)) = pending.pop_front() {
+            if !visited.insert((declaration.clone(), private_class.clone())) {
                 continue;
             }
             // The root is the fake override itself, which no module serializes.
@@ -321,7 +324,13 @@ impl KlibDeclarationBodies {
                 }
                 continue;
             }
-            let Some((arena, class, member)) = self.member_class(body_module, &declaration)? else {
+            let resolved = match &private_class {
+                Some(local) => self
+                    .module_local_class(body_module, local)
+                    .map(|(arena, class)| (arena, class, declaration.clone())),
+                None => self.member_class(body_module, &declaration)?,
+            };
+            let Some((arena, class, member)) = resolved else {
                 *builtin |= matches!(
                     &declaration,
                     KlibDeclarationSignature::Public(member)
@@ -341,7 +350,7 @@ impl KlibDeclarationBodies {
                     } else {
                         outside_interop_library(&inherited)
                     };
-                    Some((inherited, applied_member::Application::default()))
+                    Some((inherited, applied_member::Application::default(), None))
                 }));
                 continue;
             };
@@ -374,9 +383,12 @@ impl KlibDeclarationBodies {
                     }
                     None => applied_member::Application::default(),
                 };
+                let private_class = private_supertype
+                    .is_some()
+                    .then(|| classifier.signature.clone());
                 pending.extend(
                     as_member_of(&member, supertype_signature)
-                        .map(|inherited| (inherited, applied.clone())),
+                        .map(|inherited| (inherited, applied.clone(), private_class)),
                 );
                 // A fake override's id hashes the parameters as the inheriting class applies the
                 // supertype's arguments, so the supertype's own declaration of the member is the
@@ -384,13 +396,17 @@ impl KlibDeclarationBodies {
                 if let Some((supertype_arena, supertype_class)) =
                     self.declaring_class_of(body_module, supertype_signature)?
                 {
-                    pending.extend(self.declared_with_applied_id(
-                        body_module,
-                        supertype_arena,
-                        supertype_class,
-                        &member,
-                        &applied,
-                    ));
+                    pending.extend(
+                        self.declared_with_applied_id(
+                            body_module,
+                            supertype_arena,
+                            supertype_class,
+                            &member,
+                            &applied,
+                        )
+                        .into_iter()
+                        .map(|(declaration, application)| (declaration, application, None)),
+                    );
                 }
             }
         }
