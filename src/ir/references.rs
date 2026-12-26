@@ -461,8 +461,9 @@ impl IrFile {
             return None;
         };
         // The selected declaration's call is then a suspension point of the template, which the
-        // coroutine pass places only in a literal's own inline body.
-        if reference.declaration_suspend {
+        // coroutine pass places only in a literal's own inline body. A value converted to a
+        // suspend function type is invoked as an ordinary function: no suspension point.
+        if reference.declaration_suspend && !reference.adds_suspension_to_value() {
             return None;
         }
         let function = self.functions.get(reference.adapter as usize)?;
