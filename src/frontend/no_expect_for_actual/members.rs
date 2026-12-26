@@ -257,42 +257,41 @@ pub(super) fn report_members(
             class,
             declarations,
         ) {
-            Ok(Rendered::Actualized) => {}
-            Ok(Rendered::Incompatible(expect)) => {
-                let actual = match render_member(
-                    member,
-                    member.declaration,
-                    &crate::fx_hash::HashSet::default(),
-                    &crate::fx_hash::HashMap::default(),
-                    class,
-                    declarations,
-                ) {
-                    Ok(Rendered::Unmatched(rendered)) => Ok(rendered),
-                    Ok(_) => Err("has no rendering"),
-                    Err(unreachable) => Err(unreachable),
-                };
-                let rendered = counterparts
-                    .expect_members
-                    .get(&expect)
-                    .cloned()
-                    .ok_or("has an expect counterpart whose syntax was not read")
-                    .and_then(|expect| actual.map(|actual| (expect, actual)));
-                match rendered {
-                    Ok((expect, actual)) => diags.error_named(
-                        member.name,
-                        crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_TYPE_PARAMETER_NAMES,
-                        crate::diagnostic_wording::expect_actual_incompatible(
-                            &expect,
-                            &actual,
-                            "the names of type parameters are different",
+            Ok(Rendered::Actualized) => {
+                if let Some(&expect) = member
+                    .declaration
+                    .and_then(|stable| counterparts.incompatible_results.get(&stable))
+                {
+                    report_incompatible(
+                        member,
+                        expect,
+                        (
+                            crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_RETURN_TYPE,
+                            "the return types are different",
                         ),
-                    ),
-                    Err(unreachable) => diags.internal_error(
-                        member.name,
-                        format!("internal error: actual '{}' {unreachable}", member.text),
-                    ),
+                        &Owner {
+                            counterparts,
+                            class,
+                            declarations,
+                        },
+                        diags,
+                    );
                 }
             }
+            Ok(Rendered::Incompatible(expect)) => report_incompatible(
+                member,
+                expect,
+                (
+                    crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_TYPE_PARAMETER_NAMES,
+                    "the names of type parameters are different",
+                ),
+                &Owner {
+                    counterparts,
+                    class,
+                    declarations,
+                },
+                diags,
+            ),
             Ok(Rendered::Unmatched(rendered)) => {
                 let listing = member.declaration.map_or(Ok(String::new()), |stable| {
                     super::candidates::expect_listing(
@@ -318,6 +317,60 @@ pub(super) fn report_members(
                 format!("internal error: actual '{}' {unreachable}", member.text),
             ),
         }
+    }
+}
+
+/// What a member's report reads from the classifier that declares it.
+#[derive(Clone, Copy)]
+struct Owner<'a> {
+    counterparts: &'a super::Counterparts<'a>,
+    class: &'a crate::resolve::ClassSig,
+    declarations: &'a ResolvedDeclarations<'a>,
+}
+
+/// Report `member`, an `actual` the reference compiler pairs with `expect`, as incompatible with
+/// it for `reason`, under the name that reason has. Both sides are listed as the declaration
+/// renderer shows them.
+fn report_incompatible(
+    member: &Member,
+    expect: crate::fir::DeclarationId,
+    (name, reason): (crate::diag::DiagnosticName, &str),
+    owner: &Owner<'_>,
+    diags: &mut DiagSink,
+) {
+    let Owner {
+        counterparts,
+        class,
+        declarations,
+    } = *owner;
+    let actual = match render_member(
+        member,
+        member.declaration,
+        &crate::fx_hash::HashSet::default(),
+        &crate::fx_hash::HashMap::default(),
+        class,
+        declarations,
+    ) {
+        Ok(Rendered::Unmatched(rendered)) => Ok(rendered),
+        Ok(_) => Err("has no rendering"),
+        Err(unreachable) => Err(unreachable),
+    };
+    let rendered = counterparts
+        .expect_members
+        .get(&expect)
+        .cloned()
+        .ok_or("has an expect counterpart whose syntax was not read")
+        .and_then(|expect| actual.map(|actual| (expect, actual)));
+    match rendered {
+        Ok((expect, actual)) => diags.error_named(
+            member.name,
+            name,
+            crate::diagnostic_wording::expect_actual_incompatible(&expect, &actual, reason),
+        ),
+        Err(unreachable) => diags.internal_error(
+            member.name,
+            format!("internal error: actual '{}' {unreachable}", member.text),
+        ),
     }
 }
 

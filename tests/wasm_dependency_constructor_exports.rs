@@ -9,6 +9,9 @@ use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantic
 #[path = "wasm_dependency_value_construction.rs"]
 mod value_construction;
 
+#[path = "wasm_dependency_projected_class.rs"]
+mod projected_class;
+
 #[test]
 fn wasm_official_dependency_constructor_roots_allocate_and_rebind() {
     let source =

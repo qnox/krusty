@@ -47,6 +47,7 @@ pub use download::{Curl, Fetcher};
 pub use environment::{Environment, Platform};
 pub use fir::{
     ClassHeader, ClassKind, ClassStatus, MemberHeader, MemberKind, MemberStatus, Modality,
+    ModuleHeaders, ModuleStatuses, TopLevelHeader, Visibility,
 };
 pub use host::{Host, HostError};
 pub use ksp::{GeneratedKind, KspGenerated, KspHost, KspLoad, KspOutcome, KspOutputs};

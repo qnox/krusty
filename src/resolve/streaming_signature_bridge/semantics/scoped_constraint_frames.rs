@@ -65,7 +65,7 @@ impl ProductionSignatureSemantics<'_> {
     ) -> Option<crate::fir::ResolvedTy> {
         let (owner, index) = self.active_scoped_constraint_frame(declaration)?;
         let active = self.scoped_frames.active.borrow();
-        let solved = crate::symbol_resolver::ty_subst_keep_unbound(
+        let solved = crate::types::ty_subst_keep_unbound_closed(
             expected.get(),
             active.get(&owner)?.get(index)?,
         );
