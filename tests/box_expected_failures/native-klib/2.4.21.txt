@@ -108,7 +108,6 @@ nothingValue/nothingValueException.kt
 operatorConventions/kt44647.kt
 primitiveTypes/equalsHashCodeToString.kt
 primitiveTypes/kt3517.kt
-privateConstructors/inline.kt
 properties/accessorForProtectedPropertyWithPrivateSetterViaSuper.kt
 properties/eagerInitializationGlobal2.kt
 properties/eagerInitializationGlobal4.kt
