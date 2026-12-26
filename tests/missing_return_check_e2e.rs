@@ -225,7 +225,7 @@ fn an_unreachable_break_does_not_complete_an_endless_loop() {
 
 #[test]
 fn a_return_to_the_lambda_leaves_the_loop_but_not_the_function() {
-    assert_missing_return("fun f(): Int { run { while (true) { return@run 1 } } }");
-    assert_missing_return("fun f(): Int { run { do { return@run 1 } while (false) } }");
+    assert_missing_return("fun f(): Int { val x = run { while (true) { return@run 1 } } }");
+    assert_missing_return("fun f(): Int { val x = run { do { return@run 1 } while (false) } }");
     assert_accepts("fun f(): Int { while (true) { run { return@run } } }");
 }
