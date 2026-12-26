@@ -1489,6 +1489,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             )
                         })
                         .collect::<HashMap<_, _>>();
+                    let mut redeclared_props = Vec::new();
                     let mut contextual_props =
                         HashMap::<String, Vec<DeclaredPropertySig>>::default();
                     let mut member_ext_props = HashMap::default();
@@ -2234,6 +2235,24 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                                 );
                             }
                         }
+                        let annotations = declaration_annotation_identities(
+                            compact_headers,
+                            property_header.declaration,
+                            &table.resolved_annotations,
+                            || {
+                                resolved_header_annotation_identities(
+                                    &property_header.annotations,
+                                    &class_names,
+                                )
+                            },
+                        );
+                        let source_member = compact_headers.is_none().then_some(
+                            crate::libraries::SourceMember::ClassProperty {
+                                file: i as u32,
+                                owner: d.0,
+                                property: source_property_index,
+                            },
+                        );
                         if let (Some(receiver_ty), Some(receiver)) =
                             (extension_receiver, property_header.receiver.as_ref())
                         {
@@ -2312,27 +2331,11 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                                     setter_visibility: property_header
                                         .mutable
                                         .then_some(property_header.setter_visibility),
-                                    annotations: declaration_annotation_identities(
-                                        compact_headers,
-                                        property_header.declaration,
-                                        &table.resolved_annotations,
-                                        || {
-                                            resolved_header_annotation_identities(
-                                                &property_header.annotations,
-                                                &class_names,
-                                            )
-                                        },
-                                    ),
+                                    annotations,
                                     deprecated_hidden: false,
                                     accessor_availability: Default::default(),
                                     stable_declaration: property_header.declaration,
-                                    source_member: compact_headers.is_none().then_some(
-                                        crate::libraries::SourceMember::ClassProperty {
-                                            file: i as u32,
-                                            owner: d.0,
-                                            property: source_property_index,
-                                        },
-                                    ),
+                                    source_member,
                                     getter: None,
                                     setter: None,
                                 });
@@ -2356,17 +2359,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             visibility: property_header.visibility,
                             source_visible: true,
                             is_const: property_header.flags.has(DeclarationFlags::CONST),
-                            annotations: declaration_annotation_identities(
-                                compact_headers,
-                                property_header.declaration,
-                                &table.resolved_annotations,
-                                || {
-                                    resolved_header_annotation_identities(
-                                        &property_header.annotations,
-                                        &class_names,
-                                    )
-                                },
-                            ),
+                            annotations,
                             getter_name: property_getter_name(&property_header.name),
                             setter_name: property_header
                                 .mutable
@@ -2402,17 +2395,16 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                                     )
                                 })
                                 .collect(),
-                            source_member: compact_headers.is_none().then_some(
-                                crate::libraries::SourceMember::ClassProperty {
-                                    file: i as u32,
-                                    owner: d.0,
-                                    property: source_property_index,
-                                },
-                            ),
+                            source_member,
                             stable_declaration: property_header.declaration,
                         };
                         if declared_property.context_params.is_empty() {
-                            declared_props.insert(property_header.name.clone(), declared_property);
+                            crate::resolve::class_signature::record_declared_property(
+                                &mut declared_props,
+                                &mut redeclared_props,
+                                property_header.name.clone(),
+                                declared_property,
+                            );
                         } else {
                             contextual_props
                                 .entry(property_header.name.clone())
@@ -3240,6 +3232,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             generated_nested_classifiers: plugin_facts.generated,
                             props,
                             declared_props,
+                            redeclared_props,
                             contextual_props,
                             constants,
                             member_ext_props,

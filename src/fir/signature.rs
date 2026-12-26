@@ -738,7 +738,7 @@ pub trait SignatureSemantics:
         scope: SignatureScope,
         spelling: &str,
         origin: OriginId,
-        expected: Option<ResolvedTy>,
+        expected: &SigCallArgumentExpectation,
         demand: &mut SignatureDemand<'_>,
     ) -> Result<ResolvedTy, DiagnosticId>;
 
@@ -749,7 +749,7 @@ pub trait SignatureSemantics:
         origin: OriginId,
         receiver: ResolvedTy,
         unbound: bool,
-        expected: Option<ResolvedTy>,
+        expected: &SigCallArgumentExpectation,
         demand: &mut SignatureDemand<'_>,
     ) -> Result<ResolvedTy, DiagnosticId>;
 

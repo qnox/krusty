@@ -4,7 +4,7 @@ use super::super::alias_projection::{star_projected_alias_type, AliasArguments};
 use super::super::source_type_resolution::bound_function_type_annotations;
 use super::*;
 use crate::fir::SignatureScope;
-use crate::symbol_resolver::qualified_classifiers::UnresolvedSegment;
+use crate::symbol_resolver::qualified_classifiers::{ClassifierRootMode, UnresolvedSegment};
 
 impl ProductionSignatureSemantics<'_> {
     pub(super) fn resolved(ty: Ty) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
@@ -38,7 +38,10 @@ impl ProductionSignatureSemantics<'_> {
                 self.bound_classifier_identity(declaration),
                 None,
             )),
-            None => self.qualified_scoped_classifier_binding(scope, spelling).0,
+            None => {
+                self.qualified_scoped_classifier_binding(scope, spelling, ClassifierRootMode::Type)
+                    .0
+            }
         }
     }
 
@@ -683,7 +686,8 @@ impl ProductionSignatureSemantics<'_> {
         scope: crate::fir::SignatureScope,
         spelling: &str,
     ) -> (Option<crate::types::TypeName>, Option<UnresolvedSegment>) {
-        let (selected, failed_segment) = self.qualified_scoped_classifier_binding(scope, spelling);
+        let (selected, failed_segment) =
+            self.qualified_scoped_classifier_binding(scope, spelling, ClassifierRootMode::Type);
         (selected.map(|selected| selected.classifier), failed_segment)
     }
 
@@ -721,6 +725,7 @@ impl ProductionSignatureSemantics<'_> {
         &self,
         scope: crate::fir::SignatureScope,
         spelling: &str,
+        mode: ClassifierRootMode,
     ) -> (
         Option<crate::symbol_resolver::ScopedClassifier>,
         Option<UnresolvedSegment>,
@@ -786,7 +791,7 @@ impl ProductionSignatureSemantics<'_> {
             }
             if current.is_none() {
                 let (selection, failed_segment) =
-                    resolver.qualified_scoped_classifier_binding_in_scope(spelling);
+                    resolver.qualified_scoped_classifier_binding_in_scope(spelling, mode);
                 match selection {
                     crate::symbol_resolver::CandidateSelection::Selected(classifier) => {
                         return Some((Some(classifier), None));
@@ -990,15 +995,22 @@ impl ProductionSignatureSemantics<'_> {
         self.qualified_type_scoped_classifier_binding(scope, spelling, true)
     }
 
+    /// The classifier a spelling roots at, or the class an applied source alias expands to. An
+    /// expression qualifier `qualifier.member` roots at a classifier even when several star
+    /// imports supply it, provided exactly one of them has a companion object.
     pub(super) fn qualified_classifier_or_source_alias(
         &self,
         scope: crate::fir::SignatureScope,
         spelling: &str,
+        mode: ClassifierRootMode,
     ) -> Option<crate::types::TypeName> {
-        self.qualified_classifier(scope, spelling).or_else(|| {
-            self.applied_source_alias_expansion(scope, spelling, &[])
-                .and_then(|alias| alias.expansion.non_null().obj_internal())
-        })
+        self.qualified_scoped_classifier_binding(scope, spelling, mode)
+            .0
+            .map(|selected| selected.classifier)
+            .or_else(|| {
+                self.applied_source_alias_expansion(scope, spelling, &[])
+                    .and_then(|alias| alias.expansion.non_null().obj_internal())
+            })
     }
 
     pub(super) fn qualified_receiver_ty(

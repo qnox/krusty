@@ -139,7 +139,8 @@ impl ProductionSignatureSemantics<'_> {
             return CallExpectationMatch::Absent;
         };
         self.with_qualified_package_resolver(scope, qualifier, |_, resolver| {
-            let argument_names = Self::probe_argument_names(arguments);
+            let argument_names =
+                crate::resolve::signature_call_expectations::probe_argument_names(arguments);
             // Postponed arguments cannot decide applicability yet; the overloads their shape
             // already excludes must not make the remaining one ambiguous.
             let candidates = Self::structurally_applicable_call_candidates(
@@ -172,14 +173,9 @@ impl ProductionSignatureSemantics<'_> {
                     let params = crate::symbol_resolver::specialized_function_params(
                         &selected, &kinds, &type_args,
                     );
-                    let parameters =
-                        crate::resolve::signature_call_expectations::functional_parameter_shapes(
+                    let (parameters, inlined) =
+                        crate::resolve::signature_call_expectations::functional_parameters_and_inlined(
                             resolver, &selected, params,
-                        );
-                    let inlined =
-                        crate::resolve::signature_call_expectations::candidate_inlined_parameters(
-                            &selected,
-                            parameters.len(),
                         );
                     crate::resolve::signature_call_expectations::postponed_call_expectations(
                         arguments,

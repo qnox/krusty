@@ -2385,16 +2385,16 @@ impl SignatureSemantics for TestSignatureSemantics {
         _scope: SignatureScope,
         spelling: &str,
         _origin: OriginId,
-        expected: Option<ResolvedTy>,
+        expected: &SigCallArgumentExpectation,
         demand: &mut SignatureDemand<'_>,
     ) -> Result<ResolvedTy, DiagnosticId> {
         self.operations
             .borrow_mut()
             .push(format!("callable-reference:{spelling}"));
-        if let Some(declaration) = self.call_dependency {
-            return demand(declaration).map(|signature| signature.result);
+        if let Some(d) = self.call_dependency {
+            return demand(d).map(|signature| signature.result);
         }
-        expected.ok_or_else(|| DiagnosticId::from_raw(2_001))
+        expected.ty.ok_or_else(|| DiagnosticId::from_raw(2_001))
     }
 
     fn select_bound_callable_reference(
@@ -2404,13 +2404,13 @@ impl SignatureSemantics for TestSignatureSemantics {
         _origin: OriginId,
         receiver: ResolvedTy,
         _unbound: bool,
-        expected: Option<ResolvedTy>,
+        expected: &SigCallArgumentExpectation,
         _demand: &mut SignatureDemand<'_>,
     ) -> Result<ResolvedTy, DiagnosticId> {
         self.operations
             .borrow_mut()
             .push(format!("bound-callable-reference:{spelling}"));
-        Ok(expected.unwrap_or(receiver))
+        Ok(expected.ty.unwrap_or(receiver))
     }
 
     fn select_lateinit_initialized(
@@ -2570,14 +2570,12 @@ impl SignatureSemantics for TestSignatureSemantics {
         signature
             .params
             .iter()
-            .copied()
-            .map(|parameter| {
+            .map(|&parameter| {
                 ResolvedTy::new(parameter)
                     .map(|ty| SigCallArgumentExpectation::deferred(Some(ty)))
                     .map_err(|_| DiagnosticId::from_raw(2_004))
             })
-            .collect::<Result<Vec<_>, _>>()
-            .map(Vec::into_boxed_slice)
+            .collect::<Result<Box<[_]>, _>>()
     }
 
     fn make_function_type(

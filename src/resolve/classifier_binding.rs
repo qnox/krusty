@@ -375,12 +375,35 @@ impl Checker<'_> {
                 }
             }
         } else {
-            match imported_classifier_selection(
+            let selection = imported_classifier_selection(
                 root_name,
                 &self.imports,
                 &self.import_levels,
                 &source,
-            ) {
+            );
+            // The root of an expression receiver that several imports supply is still a qualifier
+            // when exactly one of them has a companion object, which makes it a value as well.
+            let mut tie_broken = false;
+            let selection = match selection {
+                CandidateSelectionWithTies::Ambiguous(candidates)
+                    if mode == QualifiedRoot::ReceiverRoot =>
+                {
+                    if let Some(index) =
+                        crate::symbol_resolver::classifier_scope::unique_companion_candidate(
+                            &source,
+                            &candidates,
+                            |c| *c,
+                        )
+                    {
+                        tie_broken = true;
+                        CandidateSelectionWithTies::Selected(candidates[index])
+                    } else {
+                        CandidateSelectionWithTies::Ambiguous(candidates)
+                    }
+                }
+                other => other,
+            };
+            match selection {
                 CandidateSelectionWithTies::Selected(internal) => {
                     crate::trace_compiler!(
                         "resolve",
@@ -388,7 +411,14 @@ impl Checker<'_> {
                         internal.render()
                     );
                     let internal = self.binding_identity(internal, mode);
-                    let Ok(alias) = self.selected_imported_type_alias(root_name, internal) else {
+                    // A root chosen among several imports by its companion object is a class, not
+                    // an alias; the other candidates are not its provenance.
+                    let alias = if tie_broken {
+                        Ok(None)
+                    } else {
+                        self.selected_imported_type_alias(root_name, internal)
+                    };
+                    let Ok(alias) = alias else {
                         return Self::invalid_alias_selection(root_name);
                     };
                     if let Some(binding) = offer(internal, alias) {

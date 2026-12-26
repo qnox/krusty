@@ -265,7 +265,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
         fn materialize_argument<'a, S: SignatureSemantics>(
             semantics: &S,
             argument: &'a SigCallArgument,
-            expectation: SigCallArgumentExpectation,
+            expectation: &SigCallArgumentExpectation,
             evaluation: &mut ExpressionEvaluation<'a, '_>,
         ) -> Result<ResolvedSigCallArgument<'a>, DiagnosticId> {
             let owner = evaluation.owner;
@@ -292,7 +292,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                 let ty = evaluate_callable_reference(
                     semantics,
                     argument.value,
-                    expectation.ty,
+                    expectation,
                     &mut sub_evaluation,
                 )?;
                 return Ok(ResolvedSigCallArgument {
@@ -644,7 +644,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             let mut first_failure = None;
             for index in postponed_arguments::argument_order(probes, expectations, arguments, graph)
             {
-                let expectation = expectations.get(index).copied().unwrap_or_default();
+                let expectation = expectations.get(index).cloned().unwrap_or_default();
                 if !scheduler.has_cross_argument_refinement() {
                     let mut sub_evaluation = ExpressionEvaluation {
                         owner,
@@ -656,7 +656,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                     match materialize_argument(
                         semantics,
                         &arguments[index],
-                        expectation,
+                        &expectation,
                         &mut sub_evaluation,
                     ) {
                         Ok(resolved) => {
@@ -686,7 +686,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         materialize_argument(
                             semantics,
                             &arguments[index],
-                            expectation,
+                            &expectation,
                             &mut sub_evaluation,
                         )
                     },
@@ -730,7 +730,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             let Some(index) = scheduler.refresh_candidate(materialized, expectations) else {
                 return Ok(false);
             };
-            let expectation = expectations.get(index).copied().unwrap_or_default();
+            let expectation = expectations.get(index).cloned().unwrap_or_default();
             scheduler.invalidate(index, memo);
             let (resolved, memo_entries) = postponed_arguments::transactional(
                 semantics,
@@ -747,7 +747,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                     materialize_argument(
                         semantics,
                         &arguments[index],
-                        expectation,
+                        &expectation,
                         &mut sub_evaluation,
                     )
                 },
@@ -761,7 +761,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
         fn evaluate_callable_reference<S: SignatureSemantics>(
             semantics: &S,
             expression: SigExprId,
-            expected: Option<ResolvedTy>,
+            expected: &SigCallArgumentExpectation,
             evaluation: &mut ExpressionEvaluation<'_, '_>,
         ) -> Result<ResolvedTy, DiagnosticId> {
             let owner = evaluation.owner;
@@ -1072,7 +1072,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                             materialize_argument(
                                 semantics,
                                 argument,
-                                expectations.get(index).copied().unwrap_or_default(),
+                                &expectations.get(index).cloned().unwrap_or_default(),
                                 &mut sub_evaluation,
                             )?,
                         )?
@@ -1489,7 +1489,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                             materialize_argument(
                                 semantics,
                                 argument,
-                                expectations.get(index).copied().unwrap_or_default(),
+                                &expectations.get(index).cloned().unwrap_or_default(),
                                 &mut sub_evaluation,
                             )?,
                         )?
@@ -1721,7 +1721,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         evaluate_callable_reference(
                             semantics,
                             expression,
-                            expected,
+                            &SigCallArgumentExpectation::deferred(expected),
                             &mut sub_evaluation,
                         )
                     }
@@ -1747,7 +1747,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         evaluate_callable_reference(
                             semantics,
                             expression,
-                            expected,
+                            &SigCallArgumentExpectation::deferred(expected),
                             &mut sub_evaluation,
                         )
                     }
@@ -2017,7 +2017,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                             resolved_arguments.push(materialize_argument(
                                 semantics,
                                 argument,
-                                expectations.get(index).copied().unwrap_or_default(),
+                                &expectations.get(index).cloned().unwrap_or_default(),
                                 &mut sub_evaluation,
                             )?);
                         }

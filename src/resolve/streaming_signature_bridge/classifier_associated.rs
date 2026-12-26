@@ -52,7 +52,8 @@ impl ProductionSignatureSemantics<'_> {
     ) -> CallExpectationMatch {
         let ClassifierCallee(scope, classifier, spelling) = callee;
         let resolved_type_arguments: Vec<_> = type_arguments.iter().map(|a| a.get()).collect();
-        let argument_names = Self::probe_argument_names(arguments);
+        let argument_names =
+            crate::resolve::signature_call_expectations::probe_argument_names(arguments);
         self.with_resolver(scope, |resolver| {
             let (receiver, raw_candidates) =
                 resolver.classifier_call_candidates(classifier, spelling)?;
@@ -93,40 +94,31 @@ impl ProductionSignatureSemantics<'_> {
                             )?
                         }
                     };
-                    let beside_reference = arguments.iter().any(|arg| {
-                        matches!(
-                            arg,
-                            crate::fir::SigCallArgumentProbe::PostponedCallableReference { .. }
-                        )
-                    });
-                    let parameters = resolver
-                        .contextual_call_parameters(
+                    let (contextual, bounds) =
+                        crate::resolve::signature_call_expectations::contextual_candidate_parameters(
+                            resolver,
                             &selected,
                             &kinds,
                             &resolved_type_arguments,
-                            beside_reference,
-                        )
-                        .unwrap_or_else(|| selected.applied_params().to_vec());
+                            arguments,
+                        );
+                    let parameters = contextual.unwrap_or_else(|| selected.applied_params().to_vec());
                     let parameters = parameters
                         .get(selected.context_count.min(parameters.len())..)
                         .unwrap_or_default()
                         .iter()
                         .copied();
-                    let shapes =
-                        crate::resolve::signature_call_expectations::functional_parameter_shapes(
+                    let (shapes, inlined) =
+                        crate::resolve::signature_call_expectations::functional_parameters_and_inlined(
                             resolver, &selected, parameters,
                         );
-                    let inlined =
-                        crate::resolve::signature_call_expectations::candidate_inlined_parameters(
-                            &selected,
-                            shapes.len(),
-                        );
-                    crate::resolve::signature_call_expectations::postponed_call_expectations(
+                    crate::resolve::signature_call_expectations::postponed_call_expectations_beside(
                         arguments,
                         &shapes,
                         &selected.call_sig,
                         &inlined,
                         trailing_lambda,
+                        &bounds,
                         refresh_typed_postponed,
                     )
                 });
@@ -462,7 +454,13 @@ impl ProductionSignatureSemantics<'_> {
             let mut candidates = functions.clone();
             candidates.extend(statics);
             match self
-                .applicable_receiverless_reference_types(scope, candidates, expected_fun, demand)?
+                .applicable_receiverless_reference_types(
+                    scope,
+                    candidates,
+                    expected_fun,
+                    crate::fir::IntegerLiteralBounds::empty(),
+                    demand,
+                )?
                 .as_slice()
             {
                 [selected] => {
@@ -490,7 +488,14 @@ impl ProductionSignatureSemantics<'_> {
                 .map(Ty::kind),
         ) {
             return self
-                .select_receiverless_function_reference(scope, functions, expected, true, demand)
+                .select_receiverless_function_reference(
+                    scope,
+                    functions,
+                    expected,
+                    crate::fir::IntegerLiteralBounds::empty(),
+                    true,
+                    demand,
+                )
                 .map(Some);
         }
         if let Some(nearest) = functions
