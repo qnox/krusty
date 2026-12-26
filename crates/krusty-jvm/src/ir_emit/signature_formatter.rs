@@ -275,7 +275,39 @@ impl<'a> JvmSignatureFormatter<'a> {
         let mut argument_start = 0;
         loop {
             let (variances, outer) = if let Some(classifier) = self.current_class(current) {
-                let variances = if classifier.type_params.is_empty() {
+                let variances = if let Some(target) = classifier
+                    .lambda
+                    .as_ref()
+                    .and_then(|lambda| lambda.sam.as_ref())
+                    .filter(|target| !target.type_parameters.is_empty())
+                {
+                    // A lambda class declares the type parameters of the interface it implements,
+                    // with the variance the interface declares them.
+                    let interface = target.classifier;
+                    let variances = match self.ir.class_signature_name(interface) {
+                        Some(signature) => signature
+                            .type_params
+                            .iter()
+                            .map(|parameter| parameter.variance)
+                            .collect(),
+                        None => self
+                            .symbols
+                            .classifier(interface)?
+                            .type_param_variances
+                            .to_vec(),
+                    };
+                    if variances.len() != target.type_parameters.len() {
+                        self.run.set_emit_error(format!(
+                            "internal: lambda class '{}' declares {} type parameters but its interface '{}' has {}",
+                            current.render(),
+                            target.type_parameters.len(),
+                            interface.render(),
+                            variances.len()
+                        ));
+                        return None;
+                    }
+                    variances
+                } else if classifier.type_params.is_empty() {
                     Vec::new()
                 } else {
                     let Some(signature) = self.ir.class_signature_name(current) else {

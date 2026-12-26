@@ -217,7 +217,6 @@ coroutines/intrinsicSemantics/startCoroutineWithCallerContinuation.kt
 coroutines/iterateOverArray.kt
 coroutines/kt15017.kt
 coroutines/kt21080.kt
-coroutines/kt24135.kt
 coroutines/kt28844.kt
 coroutines/kt30858.kt
 coroutines/kt44781.kt
@@ -257,7 +256,6 @@ coroutines/tailCallOptimizations/crossinline.kt
 coroutines/tailCallOptimizations/inlineWithoutStateMachine.kt
 coroutines/tailCallOptimizations/innerObjectRetransformation.kt
 coroutines/tailCallOptimizations/tryCatch.kt
-coroutines/tailCallOptimizations/unit/kt72710.kt
 coroutines/tailCallOptimizations/unit/overrideCrossinline.kt
 coroutines/tailOperations/tailInlining.kt
 coroutines/throwOnFailureExecution.kt
