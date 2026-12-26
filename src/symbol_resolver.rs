@@ -3378,6 +3378,7 @@ mod tests {
             &VarianceSource,
             &signature,
             explicit_type_argument_count,
+            &GSigBinds::default(),
             &mut bindings,
             &expected_bindings,
             Ty::obj_args(owner, &[expected_argument]),

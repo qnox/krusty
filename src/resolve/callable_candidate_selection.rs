@@ -710,6 +710,7 @@ impl Checker<'_> {
                         &source,
                         &result_signature,
                         type_args,
+                        &receiver_bindings,
                         &mut bindings,
                         &widening_bindings,
                         expected,

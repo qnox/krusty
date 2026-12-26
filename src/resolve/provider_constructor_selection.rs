@@ -664,6 +664,7 @@ impl Checker<'_> {
                             &source,
                             signature,
                             explicit_type_arguments.as_slice(),
+                            &crate::symbol_resolver::GSigBinds::default(),
                             &mut bindings,
                             &expected_bindings,
                             expected,
