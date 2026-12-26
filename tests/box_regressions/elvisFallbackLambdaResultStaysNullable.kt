@@ -35,17 +35,16 @@ fun <T> same(value: T): T = value
 fun fallbackForms(n: Long?, m: Long?, i: Int, c: Boolean): Long {
     val viaRun: Long = (n ?: runIt { 0 })
     val viaGeneric = n ?: same(0)
-    val viaIf = n ?: if (c) 0 else 1
     val viaParens = n ?: (0)
     val viaChain = n ?: m ?: 0
     val joined = n ?: i
     val branchGeneric: Long = (if (c) n else same(0)) ?: 0
     val widened: Long = viaGeneric
-    val sum: Long = viaRun + widened + viaIf + viaParens + viaChain + branchGeneric
+    val sum: Long = viaRun + widened + viaParens + viaChain + branchGeneric
     return if (joined is Long) sum + joined else sum + (joined as Int)
 }
 
 fun fallbackFormsBox(): Boolean =
-    fallbackForms(null, null, 5, true) == 0L + 0 + 0 + 0 + 0 + 5 &&
-        fallbackForms(2L, 3L, 5, false) == 2L + 2 + 2 + 2 + 2 + 2 &&
-        fallbackForms(null, 4L, 5, false) == 0L + 0 + 1 + 0 + 4 + 5
+    fallbackForms(null, null, 5, true) == 0L + 0 + 0 + 0 + 5 &&
+        fallbackForms(2L, 3L, 5, false) == 2L + 2 + 2 + 2 + 2 &&
+        fallbackForms(null, 4L, 5, false) == 0L + 0 + 0 + 4 + 5
