@@ -693,7 +693,10 @@ impl<'a> FileLowering<'a> {
             let record = self.ir.referenced_module_properties.get(property)?;
             let abi = self.imported_property(property).ok()?;
             let owner = abi.receiver().and_then(Ty::obj_internal);
-            let extension = record.extension_receiver.is_some();
+            // The accessors take an extension receiver only when the module ABI declares one: a
+            // companion-block property is written as an extension of its class, whose accessors
+            // take no receiver at all.
+            let extension = abi.takes_extension_receiver(record.context_parameters.len());
             let receivers = usize::from(owner.is_some()) + usize::from(extension);
             if contexts != record.context_parameters.len()
                 || arity + usize::from(bound.is_some()) != receivers

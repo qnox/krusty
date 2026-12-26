@@ -85,6 +85,11 @@ impl PropertyAbi {
         }
     }
 
+    /// Whether the accessors declare an extension receiver after `contexts` context arguments.
+    pub(in super::super) fn takes_extension_receiver(&self, contexts: usize) -> bool {
+        self.parameters.len() > contexts
+    }
+
     fn getter_parameters(&self) -> Vec<Ty> {
         self.receiver()
             .into_iter()
