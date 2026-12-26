@@ -67,3 +67,14 @@ fn java_collection_face_rejections_match_kotlinc() {
          fun setSize(v: java.util.Set<String>) = v.size()\n",
     );
 }
+
+/// `Hashtable.size()` stays a function for `Dictionary.size()`'s sake, and the property `Map.size`
+/// still hides it from a call on the Java class.
+#[test]
+fn a_size_method_over_a_java_superclass_is_still_hidden_by_the_property() {
+    assert_same_diagnostics(
+        "HashtableSize.kt",
+        "fun a(p: java.util.Properties): Int = p.size() + p.size\n\
+         fun b(p: java.util.Hashtable<String, String>): Int = p.size() + p.size\n",
+    );
+}
