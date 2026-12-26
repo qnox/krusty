@@ -281,9 +281,8 @@ impl<'a, 'b> Extraction<'a, 'b> {
         let ty = self.type_of(expression)?;
         let local = self.next;
         self.next += 1;
-        let moved = self.ir.add_expr(self.ir.exprs[expression as usize].clone());
-        self.ir.copy_types(expression, moved);
-        self.ir.copy_position(expression, moved);
+        // Every fact of the operation, such as that its cast was written, moves with it.
+        let moved = crate::ir::relocate_with_operands(self.ir, expression, |operand| operand);
         self.declare_temporary(local, ty, moved);
         self.ir.exprs[expression as usize] = IrExpr::GetValue(local);
         // A read of a temporary is at the call, like its declaration.

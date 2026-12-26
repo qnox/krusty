@@ -301,6 +301,10 @@ fun checked(value: Any, other: Any) {
     require((other as String).length > 2)
 }
 
+fun mutable(value: Any) {
+    require((value as MutableList<*>).size > 0)
+}
+
 fun narrowed(value: Any) {
     require(value is String && value.length > 2)
 }
