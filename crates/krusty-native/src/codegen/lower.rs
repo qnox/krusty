@@ -30,6 +30,7 @@ mod compiler_intrinsics;
 mod conditions;
 mod declared_capabilities;
 mod unsupported;
+mod value_construction;
 pub use unsupported::Unsupported;
 mod dispatch;
 mod dominated_null_checks;
