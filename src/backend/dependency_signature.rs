@@ -67,6 +67,11 @@ impl DependencyFunctionSignature {
             receiver.map(DependencyMemberReceiver::semantic_type),
             declared.dispatch_receiver,
         ) {
+            // A forwarder of a bodyless member already takes its receiver as its first parameter:
+            // the export is that frame as it stands.
+            (Some(ty), None)
+                if ir.facts(function).forwards_receiver && declared.params.first() == Some(&ty) => {
+            }
             (Some(ty), Some(owner))
                 if matches!(ty.kind(), TyKind::Obj(classifier, _)
                     if classifier == owner) =>
