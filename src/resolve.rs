@@ -302,6 +302,7 @@ mod inline_parameter_usage;
 mod inner_constructor_calls;
 mod member_call_bindings;
 mod member_slot_calls;
+mod module_member_choice;
 mod nested_producer_bindings;
 mod postponed_producer_round;
 mod selected_extension_slots;
@@ -5675,55 +5676,6 @@ impl<'a> Checker<'a> {
                     vec![None; args.len()],
                 )
             })
-    }
-
-    fn best_module_member_candidate<'m>(
-        &self,
-        scope: &CheckerScope<'_>,
-        members: &'m [crate::libraries::LibraryMember],
-        args: &[ExprId],
-        partial_arg_tys: &[Option<Ty>],
-        arg_names: Option<&[Option<String>]>,
-        trailing_lambda: bool,
-    ) -> Option<&'m crate::libraries::LibraryMember> {
-        let mut best: Option<(CallCandidateScore, &crate::libraries::LibraryMember)> = None;
-        let mut tied = false;
-        for member in members {
-            let Some(contextual) = self.contextual_call_shape(
-                scope,
-                &member.params,
-                &member.call_sig,
-                member.context_count,
-                arg_names,
-            ) else {
-                continue;
-            };
-            let Some(score) = call_applicability::score(
-                self,
-                scope,
-                &contextual.params,
-                &contextual.call_sig,
-                ArgSlots {
-                    args,
-                    partial_arg_tys,
-                    arg_names,
-                    trailing_lambda,
-                },
-            ) else {
-                continue;
-            };
-            match &best {
-                Some((current, _)) if score.rank < current.rank => {}
-                Some((current, selected)) if score.rank == current.rank => {
-                    tied |= selected.params != member.params;
-                }
-                _ => {
-                    best = Some((score, member));
-                    tied = false;
-                }
-            }
-        }
-        (!tied).then(|| best.map(|(_, member)| member)).flatten()
     }
 
     /// Select a module member and derive the generic/lambda plan shared by every VALUE-like receiver.
@@ -42495,33 +42447,11 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        for (source_index, actual) in partial_args.unwrap_or_default().iter().enumerate() {
-            let Some(actual) = actual else { continue };
-            let parameter_index = partial_arg_names
-                .and_then(|names| names.get(source_index))
-                .and_then(|name| name.as_ref())
-                .and_then(|name| {
-                    gm.param_names
-                        .iter()
-                        .position(|parameter| parameter == name)
-                })
-                .unwrap_or(member.context_count + source_index);
-            let Some(shape) = gm.signature.params.get(parameter_index) else {
-                continue;
-            };
-            unify_ty_common(
-                *shape,
-                *actual,
-                &gm.signature.formals,
-                &mut input_subst,
-                &|left, right| {
-                    if left == right {
-                        left
-                    } else {
-                        Ty::obj("kotlin/Any")
-                    }
-                },
-            );
+        let typed = partial_args.unwrap_or_default();
+        for (formal, actual) in
+            self.typed_member_argument_bindings(member, &gm, typed, partial_arg_names)
+        {
+            input_subst.entry(formal).or_insert(actual);
         }
         let mut call_bindings = input_subst;
         // The receiver may itself contain an enclosing postponed-call variable. Keep
