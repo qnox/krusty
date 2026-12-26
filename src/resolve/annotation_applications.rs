@@ -143,6 +143,9 @@ enum AnnotationApplicationHost {
         declaration_target: &'static str,
         field_unavailable_target: &'static str,
         has_backing_field: bool,
+        /// The property is delegated, which kotlinc names apart from one that merely has no
+        /// storage when an annotation asks for its field.
+        delegated: bool,
         mutable: bool,
         constructor_parameter: bool,
         top_level_with_initializer: bool,
@@ -275,14 +278,23 @@ impl Checker<'_> {
         owner: PropertyAnnotationOwner,
         include: &dyn Fn(&AnnotationRef) -> bool,
     ) -> usize {
+        let delegated = property.delegate.is_some();
         let (fieldless_description, field_description, owner_forbids_fields) = match owner {
             PropertyAnnotationOwner::File => (
-                "top level property without backing field or delegate",
+                if delegated {
+                    "top level property with delegate"
+                } else {
+                    "top level property without backing field or delegate"
+                },
                 "top level property with backing field",
                 false,
             ),
             PropertyAnnotationOwner::Classifier { owner_is_interface } => (
-                "member property without backing field or delegate",
+                if delegated {
+                    "member property with delegate"
+                } else {
+                    "member property without backing field or delegate"
+                },
                 "member property with backing field",
                 owner_is_interface,
             ),
@@ -345,6 +357,7 @@ impl Checker<'_> {
                     },
                     field_unavailable_target: fieldless_description,
                     has_backing_field,
+                    delegated,
                     mutable: property.is_var,
                     constructor_parameter: false,
                     top_level_with_initializer: matches!(owner, PropertyAnnotationOwner::File)
@@ -401,6 +414,7 @@ impl Checker<'_> {
                         "value parameter"
                     },
                     has_backing_field: !owner_is_annotation,
+                    delegated: false,
                     mutable: parameter.is_var,
                     constructor_parameter: true,
                     top_level_with_initializer: false,
@@ -810,6 +824,7 @@ impl Checker<'_> {
             field_unavailable_target,
             is_property,
             has_backing_field,
+            delegated,
             mutable,
             constructor_parameter,
         ) = match host {
@@ -817,6 +832,7 @@ impl Checker<'_> {
                 declaration_target,
                 field_unavailable_target,
                 has_backing_field,
+                delegated,
                 mutable,
                 constructor_parameter,
                 ..
@@ -825,6 +841,7 @@ impl Checker<'_> {
                 Some(field_unavailable_target),
                 true,
                 has_backing_field,
+                delegated,
                 mutable,
                 constructor_parameter,
             ),
@@ -838,9 +855,12 @@ impl Checker<'_> {
                 false,
                 false,
                 false,
+                false,
                 constructor_parameter,
             ),
-            AnnotationApplicationHost::Unspecified => (None, None, false, false, false, false),
+            AnnotationApplicationHost::Unspecified => {
+                (None, None, false, false, false, false, false)
+            }
         };
         let site = annotation.property_site.or_else(|| match host {
             AnnotationApplicationHost::Property {
@@ -933,6 +953,14 @@ impl Checker<'_> {
                         }
                         _ => unreachable!("matched a property-only annotation use-site"),
                     },
+                ))
+            }
+            crate::types::PropertyAnnotationSite::Field
+                if delegated && annotation.property_site.is_some() =>
+            {
+                Some((
+                    crate::diag::names::INAPPLICABLE_TARGET_PROPERTY_HAS_NO_BACKING_FIELD,
+                    "'@field:' annotations can only be applied to properties with backing fields.",
                 ))
             }
             crate::types::PropertyAnnotationSite::Setter if !mutable => Some((
