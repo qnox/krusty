@@ -383,7 +383,6 @@ fn property_override_boxes_scalar(
 ) -> Result<bool, SkipReason> {
     Ok(edge.implementation_owner == owner
         && scalar_result(edge.implementation_type)
-        && edge.implementation_receiver.is_none()
         && (scalar_over_reference(edge.implementation_type, edge.declared_type)
             || external_boxed_getter(callables, edge.overridden, edge.declared_type)?))
 }
@@ -450,12 +449,27 @@ fn box_scalar_property_overrides(
         else {
             continue;
         };
+        let layout = ir.local_property_layouts.get(&property);
+        // A member extension property's accessors are plain functions of the class, so only its
+        // getter function is realized as the wrapper.
+        if let Some(krusty::ir::IrLocalPropertyLayout::MemberExtension {
+            owner: declaring,
+            getter,
+            ..
+        }) = layout
+        {
+            if *declaring == owner {
+                results.boxed_properties.insert(property);
+                results.boxed.insert(*getter);
+            }
+            continue;
+        }
         let Some(krusty::ir::IrLocalPropertyLayout::Member {
             owner: declaring,
             getter,
             property: index,
             ..
-        }) = ir.local_property_layouts.get(&property)
+        }) = layout
         else {
             continue;
         };

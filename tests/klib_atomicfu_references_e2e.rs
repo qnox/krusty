@@ -61,6 +61,9 @@ const PRIVATE_CLASS_PARAMETER: &str = include_str!(
 );
 const RANGE_VALUE: &str =
     include_str!("box_regressions/multimodule/DependencyBodyReturnsARangeValue.kt");
+
+const LITERAL_RETURNS: &str =
+    include_str!("box_regressions/multimodule/DependencyConstructorLiteralReturns.kt");
 const FIELDS: &str = include_str!("box_regressions/multimodule/atomicfuDependencyFields.kt");
 const LOOP: &str = include_str!("box_regressions/multimodule/atomicfuDependencyLoop.kt");
 const DELEGATED: &str =
@@ -247,6 +250,11 @@ fn a_dependency_property_delegated_to_an_atomic_runs() {
 #[test]
 fn a_dependency_property_delegated_to_an_atomic_runs_in_an_uninlined_producer() {
     unplugged_consumer_runs(DELEGATED, &["-Xklib-ir-inliner=disabled"]);
+}
+
+#[test]
+fn a_dependency_constructor_literal_returns_early() {
+    atomicfu_consumer_runs(LITERAL_RETURNS, &[]);
 }
 
 #[test]

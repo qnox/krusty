@@ -74,6 +74,10 @@ the order in which classes initialize. Either flag can name the quirks it fixes
 (`-Xfix-kotlinc-defects=<quirk>,...`), and the output then differs from kotlinc's wherever a fixed
 quirk applies.
 
+On Kotlin/Native krusty's runtime is its own and favors speed where Kotlin promises nothing, such
+as the class behind a `List`. `-Xkotlinc-native-runtime` reproduces kotlinc-native's runtime in
+those details too; see [the compatibility policy](docs/COMPATIBILITY.md).
+
 ### Gradle
 
 Download `krusty-gradle-plugin-<version>.zip` from the

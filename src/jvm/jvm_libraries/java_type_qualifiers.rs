@@ -30,6 +30,7 @@ struct Names {
     under_migration: TypeName,
     nonnull: TypeName,
     check_for_null: TypeName,
+    recently_nonnull: TypeName,
     parameters_nonnull: TypeName,
     parameters_nullable: TypeName,
 }
@@ -42,6 +43,7 @@ fn names() -> &'static Names {
         under_migration: type_name("kotlin/annotations/jvm/UnderMigration"),
         nonnull: type_name("javax/annotation/Nonnull"),
         check_for_null: type_name("javax/annotation/CheckForNull"),
+        recently_nonnull: type_name("androidx/annotation/RecentlyNonNull"),
         parameters_nonnull: type_name("javax/annotation/ParametersAreNonnullByDefault"),
         parameters_nullable: type_name("javax/annotation/ParametersAreNullableByDefault"),
     })
@@ -54,16 +56,49 @@ enum Position {
     Field,
 }
 
+/// What a qualifier states and whether it is only reported (kotlinc's `warn` level).
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Qualifier {
+    nullability: JavaNullability,
+    warns: bool,
+}
+
+impl Qualifier {
+    fn strict(nullability: JavaNullability) -> Self {
+        Self {
+            nullability,
+            warns: false,
+        }
+    }
+
+    /// `None` when `level` ignores the annotation.
+    fn at(nullability: JavaNullability, level: ReportLevel) -> Option<Self> {
+        (level != ReportLevel::Ignore).then_some(Self {
+            nullability,
+            warns: level == ReportLevel::Warn,
+        })
+    }
+
+    /// The nullability the declared type takes.
+    fn enhances(self) -> Option<JavaNullability> {
+        (!self.warns).then_some(self.nullability)
+    }
+
+    fn warns_on_null(self) -> bool {
+        self.warns && self.nullability == JavaNullability::NotNull
+    }
+}
+
 /// The nullability an unannotated declaration takes from its containers.
 #[derive(Clone, Copy, Default)]
 struct Defaults {
-    result: Option<JavaNullability>,
-    parameter: Option<JavaNullability>,
-    field: Option<JavaNullability>,
+    result: Option<Qualifier>,
+    parameter: Option<Qualifier>,
+    field: Option<Qualifier>,
 }
 
 impl Defaults {
-    fn get_mut(&mut self, position: Position) -> &mut Option<JavaNullability> {
+    fn get_mut(&mut self, position: Position) -> &mut Option<Qualifier> {
         match position {
             Position::Result => &mut self.result,
             Position::Parameter => &mut self.parameter,
@@ -103,19 +138,19 @@ impl JvmLibraries {
             .iter()
             .map(|method| self.method_qualifiers(method, containers))
             .collect();
-        let unchanged = class
-            .fields
-            .iter()
-            .zip(&fields)
-            .all(|(field, stated)| field.nullability == *stated)
-            && class
-                .methods
+        let unchanged =
+            class
+                .fields
                 .iter()
-                .zip(&methods)
-                .all(|(method, (result, parameters))| {
-                    method.return_nullability == *result
-                        && method.parameter_nullability == *parameters
-                });
+                .zip(&fields)
+                .all(|(field, stated)| field.nullability == *stated)
+                && class.methods.iter().zip(&methods).all(
+                    |(method, (result, parameters, warns))| {
+                        method.return_nullability == *result
+                            && method.parameter_nullability == *parameters
+                            && method.parameter_warns_on_null == *warns
+                    },
+                );
         if unchanged {
             return None;
         }
@@ -123,48 +158,59 @@ impl JvmLibraries {
         for (field, stated) in qualified.fields.iter_mut().zip(fields) {
             field.nullability = stated;
         }
-        for (method, (result, parameters)) in qualified.methods.iter_mut().zip(methods) {
+        for (method, (result, parameters, warns)) in qualified.methods.iter_mut().zip(methods) {
             method.return_nullability = result;
             method.parameter_nullability = parameters;
+            method.parameter_warns_on_null = warns;
         }
         Some(qualified)
     }
 
     fn field_qualifier(&self, field: &FieldSig, containers: Defaults) -> Option<JavaNullability> {
-        field
-            .nullability
-            .or_else(|| self.declared_nickname(&field.annotations))
-            .or(containers.field)
+        field.nullability.or_else(|| {
+            self.declared_nickname(&field.annotations)
+                .or(containers.field)
+                .and_then(Qualifier::enhances)
+        })
     }
 
-    /// The result and parameter qualifiers of `method`.
+    /// The result and parameter qualifiers of `method`, and the parameters that only warn.
     fn method_qualifiers(
         &self,
         method: &MethodSig,
         containers: Defaults,
-    ) -> (Option<JavaNullability>, Vec<Option<JavaNullability>>) {
+    ) -> (
+        Option<JavaNullability>,
+        Vec<Option<JavaNullability>>,
+        Vec<bool>,
+    ) {
         let defaults = self.merged_defaults(containers, method.annotations.iter().copied());
-        let result = method
-            .return_nullability
-            .or_else(|| self.declared_nickname(&method.annotations))
-            .or(defaults.result);
+        let result = method.return_nullability.or_else(|| {
+            self.declared_nickname(&method.annotations)
+                .or(defaults.result)
+                .and_then(Qualifier::enhances)
+        });
         let arity = crate::jvm::names::parse_method_descriptor(&method.descriptor)
             .map_or(0, |(parameters, _)| parameters.len());
-        let parameters = (0..arity.max(method.parameter_nullability.len()))
+        let qualifiers = (0..arity.max(method.parameter_nullability.len()))
             .map(|index| {
+                let stated = method.parameter_nullability.get(index).copied().flatten();
+                if let Some(nullability) = stated {
+                    return Some(Qualifier::strict(nullability));
+                }
                 method
-                    .parameter_nullability
+                    .parameter_annotations
                     .get(index)
-                    .copied()
-                    .flatten()
-                    .or_else(|| {
-                        method
-                            .parameter_annotations
-                            .get(index)
-                            .and_then(|annotations| self.declared_nickname(annotations))
+                    .and_then(|annotations| {
+                        self.recently_nonnull(annotations)
+                            .or_else(|| self.declared_nickname(annotations))
                     })
                     .or(defaults.parameter)
             })
+            .collect::<Vec<_>>();
+        let parameters = qualifiers
+            .iter()
+            .map(|qualifier| qualifier.and_then(Qualifier::enhances))
             .collect::<Vec<_>>();
         // A list that states nothing stays as it was read.
         let parameters = if parameters.iter().all(Option::is_none) {
@@ -172,7 +218,24 @@ impl JvmLibraries {
         } else {
             parameters
         };
-        (result, parameters)
+        let mut warns = qualifiers
+            .iter()
+            .map(|qualifier| qualifier.is_some_and(Qualifier::warns_on_null))
+            .collect::<Vec<_>>();
+        if !warns.contains(&true) {
+            warns.clear();
+        }
+        (result, parameters, warns)
+    }
+
+    /// androidx's `@RecentlyNonNull`, which kotlinc reports only.
+    fn recently_nonnull(&self, annotations: &[TypeName]) -> Option<Qualifier> {
+        annotations
+            .contains(&names().recently_nonnull)
+            .then_some(Qualifier {
+                nullability: JavaNullability::NotNull,
+                warns: true,
+            })
     }
 
     /// The defaults in force inside `class`: its package's, then each enclosing class's from the
@@ -207,21 +270,17 @@ impl JvmLibraries {
         mut outer: Defaults,
         annotations: impl Iterator<Item = TypeName>,
     ) -> Defaults {
-        let mut stated: Vec<(Position, JavaNullability)> = Vec::new();
+        let mut stated: Vec<(Position, Qualifier)> = Vec::new();
         for annotation in annotations {
-            if let Some((nullability, positions)) = self.declared_default(annotation) {
-                stated.extend(
-                    positions
-                        .into_iter()
-                        .map(|position| (position, nullability)),
-                );
+            if let Some((qualifier, positions)) = self.declared_default(annotation) {
+                stated.extend(positions.into_iter().map(|position| (position, qualifier)));
             }
         }
         for position in [Position::Result, Position::Parameter, Position::Field] {
             let mut values = stated
                 .iter()
                 .filter(|(other, _)| *other == position)
-                .map(|&(_, nullability)| nullability);
+                .map(|&(_, qualifier)| qualifier);
             if let Some(first) = values.next() {
                 if values.all(|other| other == first) {
                     *outer.get_mut(position) = Some(first);
@@ -231,8 +290,8 @@ impl JvmLibraries {
         outer
     }
 
-    /// The default `annotation` declares for its container, if it applies at `strict`.
-    fn declared_default(&self, annotation: TypeName) -> Option<(JavaNullability, Vec<Position>)> {
+    /// The default `annotation` declares for its container, unless it is ignored.
+    fn declared_default(&self, annotation: TypeName) -> Option<(Qualifier, Vec<Position>)> {
         let names = names();
         let built_in = if annotation == names.parameters_nonnull {
             Some(JavaNullability::NotNull)
@@ -243,8 +302,9 @@ impl JvmLibraries {
         };
         if let Some(nullability) = built_in {
             let class = self.cp.find_name(annotation);
-            return (self.report_level(annotation, class.as_deref()) == ReportLevel::Strict)
-                .then(|| (nullability, vec![Position::Parameter]));
+            let level = self.report_level(annotation, class.as_deref());
+            return Qualifier::at(nullability, level)
+                .map(|qualifier| (qualifier, vec![Position::Parameter]));
         }
         let class = self.cp.find_name(annotation)?;
         let applicability = class
@@ -261,26 +321,22 @@ impl JvmLibraries {
                 let qualifier_class = self.cp.find_name(qualifier);
                 self.report_level(qualifier, qualifier_class.as_deref())
             });
-        if level != ReportLevel::Strict {
-            return None;
-        }
-        Some((nullability, positions(applicability)))
+        Some((Qualifier::at(nullability, level)?, positions(applicability)))
     }
 
-    /// The nullability the first nickname among `annotations` states at `strict`.
-    fn declared_nickname(&self, annotations: &[TypeName]) -> Option<JavaNullability> {
+    /// What the first nickname among `annotations` that is not ignored states.
+    fn declared_nickname(&self, annotations: &[TypeName]) -> Option<Qualifier> {
         annotations.iter().find_map(|&annotation| {
             let class = self.cp.find_name(annotation)?;
-            if !is_nickname(&class)
-                || self.report_level(annotation, Some(&class)) != ReportLevel::Strict
-            {
+            if !is_nickname(&class) {
                 return None;
             }
+            let level = self.report_level(annotation, Some(&class));
             class
                 .annotations
                 .iter()
                 .find_map(|meta| self.type_qualifier(meta, NICKNAME_DEPTH))
-                .map(|(_, nullability)| nullability)
+                .and_then(|(_, nullability)| Qualifier::at(nullability, level))
         })
     }
 

@@ -21,8 +21,9 @@ pub(crate) fn function_expected_message(
         .then(|| crate::diagnostic_wording::function_invocation_expected(name))
 }
 
-/// The missing-member diagnostic for a signature lookup: a zero-argument function used as a
-/// value asks for the call, and every other miss is the ordinary unresolved reference.
+/// The missing-member diagnostic for a signature lookup: equally specific extension properties are
+/// ambiguous, a zero-argument function used as a value asks for the call, and every other miss is
+/// the ordinary unresolved reference.
 pub(super) fn missing_member_message(
     resolver: &crate::symbol_resolver::SymbolResolver<'_>,
     context: &streaming_signature_bridge::ProductionSignatureSemantics<'_>,
@@ -30,6 +31,17 @@ pub(super) fn missing_member_message(
     receiver: Ty,
     name: &str,
 ) -> crate::diag::NamedMessage {
+    // Extension properties rank before a zero-argument function used as a value, so equally
+    // specific ones are the ambiguity the body reports, not a miss.
+    if let Err(crate::symbol_resolver::AmbiguousExtensionProperty(candidates)) = resolver
+        .extension_property_for_invoke(
+            receiver,
+            name,
+            crate::symbol_resolver::EqualCandidates::Ambiguous,
+        )
+    {
+        return Checker::ambiguous_properties_message(&candidates);
+    }
     if let Some(message) = function_expected_message(resolver, receiver, name) {
         return message;
     }
