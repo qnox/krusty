@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 
+use super::conditional_branch::terminal_value_expressions;
 use super::selected_argument_commitment::{
     indexed_operator_argument_parameters, CalleeDeclaration,
 };
@@ -28,6 +29,8 @@ pub(super) struct JavaNullableArgument {
     expected: Ty,
     /// The callee's own type parameters, in the order the call's type arguments are recorded.
     formals: Vec<String>,
+    /// A Java result committed to a declared type, rather than an argument of a Java parameter.
+    result: bool,
 }
 
 impl Checker<'_> {
@@ -69,6 +72,27 @@ impl Checker<'_> {
                 actual,
                 expected,
                 formals,
+                result: false,
+            },
+        );
+    }
+
+    /// Note a flexible value that a Java declaration states as possibly `null`, committed to an
+    /// `expected` type that rejects `null`.
+    pub(super) fn note_java_nullable_result(&mut self, value: ExprId, expected: Ty) {
+        let actual = self.expr_types[value.0 as usize];
+        if !actual.is_platform_nullable() || !self.value_enhancement(value).warns_on_use() {
+            return;
+        }
+        self.java_nullable_arguments.insert(
+            value.0,
+            JavaNullableArgument {
+                call: value,
+                span: self.file.expr_spans[value.0 as usize],
+                actual,
+                expected,
+                formals: Vec::new(),
+                result: true,
             },
         );
     }
@@ -137,7 +161,13 @@ impl Checker<'_> {
     }
 
     fn report_java_nullable_arguments(&mut self) {
-        for noted in std::mem::take(&mut self.java_nullable_arguments).into_values() {
+        let branches = self.conditional_branch_values();
+        for (value, noted) in std::mem::take(&mut self.java_nullable_arguments) {
+            // A declared type reaches into a conditional, but kotlinc judges the conditional's own
+            // value, which takes no mark from its branches.
+            if noted.result && branches.contains(&ExprId(value)) {
+                continue;
+            }
             let solutions: HashMap<String, Ty> = self
                 .selected_generic_calls
                 .get(&noted.call)
@@ -157,6 +187,7 @@ impl Checker<'_> {
             let context = [noted.actual, expected];
             let actual_name = match noted.actual.kind() {
                 TyKind::Null => "Nothing?".to_string(),
+                TyKind::PlatformNullable(_) => self.java_nullable_name(noted.actual),
                 _ => self.diagnostic_type_name(noted.actual, &context),
             };
             // The expected type is the parameter's with its own flexibility settled; a platform
@@ -175,6 +206,29 @@ impl Checker<'_> {
 
     /// Report each explicit receiver that may be `null` by its Java declaration and is used by a
     /// member, or by an extension whose receiver rejects `null`.
+    /// The values a conditional in this file produces through its branches.
+    fn conditional_branch_values(&self) -> crate::fx_hash::HashSet<ExprId> {
+        let mut branches = crate::fx_hash::HashSet::default();
+        let mut values = Vec::new();
+        for (index, expression) in self.file.expr_arena.iter().enumerate() {
+            if matches!(
+                expression,
+                Expr::If { .. } | Expr::When { .. } | Expr::Elvis { .. } | Expr::Try { .. }
+            ) {
+                let conditional = ExprId(index as u32);
+                terminal_value_expressions(self.file, conditional, &|_| true, &mut values);
+                branches.extend(values.drain(..).filter(|&value| value != conditional));
+            }
+        }
+        branches
+    }
+
+    /// How kotlinc names a flexible type whose Java declaration states a possible `null`.
+    fn java_nullable_name(&self, flexible: Ty) -> String {
+        let name = self.diagnostic_type_name(flexible, &[flexible]);
+        format!("{}?", name.strip_suffix('!').unwrap_or(&name))
+    }
+
     fn report_java_nullable_receivers(&mut self) {
         let mut uses: BTreeMap<u32, Option<ExprId>> = BTreeMap::new();
         let mut callees = crate::fx_hash::HashSet::default();
@@ -251,8 +305,7 @@ impl Checker<'_> {
         let Some(span) = self.file.expr_span(receiver) else {
             return;
         };
-        let flexible = self.diagnostic_type_name(ty, &[ty]);
-        let name = format!("{}?", flexible.strip_suffix('!').unwrap_or(&flexible));
+        let name = self.java_nullable_name(ty);
         let message = crate::diagnostic_wording::unsafe_call(self.file.language.reference, &name);
         self.diags.warning_named(
             span,

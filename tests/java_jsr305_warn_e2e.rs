@@ -316,3 +316,77 @@ fn a_recently_nullable_result_is_reported() {
     let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
     assert_warns_like_kotlinc(kotlin, &classpath, &[], &expected);
 }
+
+/// The same result committed to a type that rejects `null` is a mismatch, until data flow proves
+/// it is not `null`.
+#[test]
+fn a_possibly_null_result_passed_where_null_is_rejected_is_reported() {
+    let classpath = compile_java(&[
+        (
+            "lib/MaybeResults.java",
+            "package lib;\n\
+             import java.lang.annotation.*;\n\
+             @javax.annotation.Nonnull(when = javax.annotation.meta.When.MAYBE)\n\
+             @javax.annotation.meta.TypeQualifierDefault(ElementType.METHOD)\n\
+             @Retention(RetentionPolicy.RUNTIME)\n\
+             public @interface MaybeResults {}\n",
+        ),
+        (
+            "lib/Api.java",
+            "package lib;\n\
+             import java.util.List;\n\
+             public class Api {\n\
+             \x20   @MaybeResults public String text() { return null; }\n\
+             \x20   @MaybeResults public List<String> all() { return null; }\n\
+             \x20   public static void save(String s) {}\n\
+             }\n",
+        ),
+    ]);
+    let kotlin = "import lib.Api\n\
+        \n\
+        fun take(value: String) {}\n\
+        fun takeAny(value: String?) {}\n\
+        fun <T> same(value: T) {}\n\
+        \n\
+        fun use(api: Api, flag: Boolean) {\n\
+        \x20   val a: String = api.text()\n\
+        \x20   val b: Any = api.text()\n\
+        \x20   val c: String? = api.text()\n\
+        \x20   take(api.text())\n\
+        \x20   takeAny(api.text())\n\
+        \x20   same(api.text())\n\
+        \x20   val d: List<String> = api.all()\n\
+        \x20   var e = \"\"\n\
+        \x20   e = api.text()\n\
+        \x20   val f: String = if (flag) api.text() else \"\"\n\
+        \x20   val g = api.text()\n\
+        \x20   take(g)\n\
+        \x20   if (g != null) take(g)\n\
+        \x20   take(api.text() ?: \"\")\n\
+        \x20   take(api.text()!!)\n\
+        \x20   val h: String = if (flag) api.text() else api.text()\n\
+        \x20   val i: String = run { api.text() }\n\
+        \x20   val j: String = (api.text())\n\
+        }\n\
+        \n\
+        fun block(api: Api): String {\n\
+        \x20   return api.text()\n\
+        }\n\
+        \n\
+        fun expression(api: Api): String = api.text()\n";
+    let expected = [
+        mismatch("8:21", "String?", "String"),
+        mismatch("9:18", "String?", "Any"),
+        mismatch("11:10", "String?", "String"),
+        mismatch("14:27", "(Mutable)List<String!>?", "List<String>"),
+        mismatch("16:9", "String?", "String"),
+        mismatch("19:10", "String?", "String"),
+        mismatch("24:21", "String?", "String"),
+        mismatch("25:22", "String?", "String"),
+        mismatch("29:12", "String?", "String"),
+        mismatch("32:36", "String?", "String"),
+    ];
+    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+    assert_warns_like_kotlinc(kotlin, &classpath, &[], &expected);
+    assert_warns_like_kotlinc(kotlin, &classpath, &["-Xjsr305=ignore"], &[]);
+}
