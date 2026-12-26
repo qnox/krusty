@@ -581,7 +581,44 @@ impl Checker<'_> {
         (checked, unit_from_exits)
     }
 
-    pub(super) fn record_labelled_lambda_exit(
+    /// [`Self::record_labelled_lambda_exit`] for the `return` statement `statement`.
+    pub(super) fn record_labelled_statement_exit(
+        &mut self,
+        target: ReturnTarget,
+        statement: StmtId,
+        valueless: bool,
+    ) {
+        let span = self.file.stmt_spans[statement.0 as usize];
+        self.record_labelled_lambda_exit(target, true, valueless, span);
+    }
+
+    /// [`Self::record_labelled_lambda_exit`] for the `return` expression `expression`.
+    pub(super) fn record_labelled_expression_exit(
+        &mut self,
+        target: ReturnTarget,
+        labelled: bool,
+        valueless: bool,
+        expression: ExprId,
+    ) {
+        let span = self.span(expression);
+        self.record_labelled_lambda_exit(target, labelled, valueless, span);
+    }
+
+    /// [`Self::lambda_ret_ty`] once the valueless exits written inside a tail literal are checked
+    /// against that literal's type.
+    pub(super) fn lambda_ret_ty_checked(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        lambda: ExprId,
+        body: ExprId,
+        tail: Ty,
+        coerce_return_to_unit: bool,
+    ) -> Ty {
+        self.report_valueless_exits_in_tail_literal(lambda, body, tail);
+        self.lambda_ret_ty(scope, lambda, body, tail, coerce_return_to_unit)
+    }
+
+    fn record_labelled_lambda_exit(
         &mut self,
         target: ReturnTarget,
         labelled: bool,
