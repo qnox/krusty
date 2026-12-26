@@ -275,9 +275,6 @@ delegatedProperty/DelegationByFunctionWithEnumUpperBound.kt
 delegatedProperty/beforeDeclarationContainerOptimization.kt
 delegatedProperty/delegatedOverride.kt
 delegatedProperty/genericSetValueViaSyntheticAccessor.kt
-delegatedProperty/local/kt16864.kt
-delegatedProperty/local/kt21085.kt
-delegatedProperty/local/kt23117.kt
 delegatedProperty/provideDelegate/kt39588.kt
 delegatedProperty/referenceEnclosingClassFieldInReceiver2.kt
 delegatedProperty/useKPropertyLater.kt
@@ -501,7 +498,6 @@ ir/kt52677.kt
 ir/serializationRegressions/anonFakeOverride.kt
 javaInterop/objectMethods/cloneableClassWithoutClone.kt
 jdk/kt1397.kt
-kclass/kclass1.kt
 ktype/ktype1_basics1.kt
 ktype/nonReified_class.kt
 ktype/nonReified_fun.kt
@@ -563,7 +559,6 @@ ranges/forInIndices/forInArrayListIndices.kt
 ranges/kt37370.kt
 ranges/kt37370a.kt
 reflection/functions/genericOverriddenFunction.kt
-reflection/kClassCompanion.kt
 reflection/typeOf/nonReifiedTypeParameters/recursiveBoundWithInline.kt
 reflection/typeOf/nonReifiedTypeParameters/recursiveBoundWithoutInline.kt
 regressions/FunctionValueWrongArityYieldsToReceiverMember.kt
@@ -630,7 +625,6 @@ regressions/multimodule/valueClassBoxedInAnotherModule.kt
 regressions/nestedGenericCallTakesOutermostParameter.kt
 regressions/nestedSpreadArrayFactories.kt
 regressions/nonNullIntersectionPublishesAny.kt
-regressions/notNullDelegateLocalCapture.kt
 regressions/nothingBranchKeepsInferredResult.kt
 regressions/nullabilityForCommonCapturedSupertypes.kt
 regressions/ordinaryAndSecondaryConstructorRoles.kt
@@ -651,17 +645,14 @@ regressions/valueClassMemberCallBoundaries.kt
 regressions/valueClassNullableNestedToString.kt
 regressions/valueClassWritableComputedProperty.kt
 regressions/valueClassWritablePropertyAcrossFiles.kt
-regressions/wasmClassLiterals.kt
 reified/arraysReification/jaggedDeep.kt
 reified/callableReferenceInlinedFun.kt
 reified/callableReferenceInlinedFunFromOtherModule.kt
-reified/capture.kt
 reified/catchParameter/tryCatchReifiedType.kt
 reified/kt16445.kt
 reified/kt36237.kt
 reified/reifiedIntersectionTypeArgument.kt
 reified/reifiedIntersectionTypeArgumentCrossModule.kt
-reified/reifiedTypeArgumentWithIntersectionTypeAsTypeArgument.kt
 reified/sameIndexRecursive.kt
 safeCall/kt3430.kt
 safeCall/parenthesizedSafeCallsAndOperators.kt

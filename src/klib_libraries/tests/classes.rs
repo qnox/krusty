@@ -1328,6 +1328,55 @@ fn a_private_constructor_is_found_only_by_its_exact_identity() {
 }
 
 #[test]
+fn a_private_external_member_is_found_only_by_its_exact_identity() {
+    let mut open = in_memory_class(1);
+    open.functions[0].visibility = Visibility::Private;
+    open.functions[0].is_external = true;
+    let inventory = inventory::PackageInventory::from_package_inputs(vec![(
+        segments(&["p"]),
+        package_with_classes(vec![("p/Open", open)]),
+        false,
+        false,
+        Some("lib".to_string()),
+    )])
+    .expect("a class with a private external member is signable");
+    let signed = inventory
+        .classifier(type_name("p/Open"))
+        .expect("Open is published");
+    assert!(signed.functions.is_empty(), "no source name reaches it");
+    let [private] = signed.private_externals.as_slice() else {
+        panic!("the private external member is retained for exact joins");
+    };
+    let identity = crate::libraries::KlibDependencyCallable {
+        module: "lib".to_owned(),
+        declaration: crate::libraries::KlibDeclarationSignature::Public(private.signature.clone()),
+    };
+    let libraries = KlibLibraries::over(std::sync::Arc::new(inventory));
+    let published = libraries
+        .classifier(type_name("p/Open"))
+        .expect("Open is published");
+    assert!(
+        published.members.is_empty() && published.declared_callables.is_empty(),
+        "source resolution sees no private member"
+    );
+    let platform = &libraries as &dyn crate::libraries::SemanticPlatform;
+    let (_, realization) = platform
+        .external_callable_by_dependency(&identity)
+        .expect("the private external member joins by its exact identity");
+    assert_eq!(realization.dependency_callable.as_ref(), Some(&identity));
+    assert_eq!(
+        realization.kind,
+        crate::libraries::ExternalCallableKind::Member
+    );
+    assert_eq!(
+        realization.declaration_owner,
+        Some(crate::types::SemanticCallableOwner::Classifier(type_name(
+            "p/Open"
+        )))
+    );
+}
+
+#[test]
 fn an_unsignable_member_rejects_the_library_set() {
     let mut malformed = in_memory_class(1);
     malformed.functions[0].context_count = 2;
