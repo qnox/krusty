@@ -538,6 +538,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         }),
         // The JVM classfile comparison in char_code_inline_line_e2e checks this debug attribute.
         Quirk::FoldedInlineCallDropsLineBoundary => None,
+        Quirk::ProjectedFunInterfaceReferenceNotFused => None,
         Quirk::ContextArgumentEvaluatedBeforeExtensionReceiver => Some(Defect {
             fixed_on: &[],
             source: CONTEXT_ARGUMENT_ORDER,
@@ -871,6 +872,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::WasmStringToFloatingPointHasNoHexadecimalGrammar => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm, KotlincPlatform::Native],
+            source: include_str!("kotlinc_defects/hexadecimalFloatingPointText.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("none null none null".to_string()),
+            fixed: Outcome::Answer("3.0 3.0 3.0 3.0".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::StringBuilderReversedRangeIsIllegalArgument => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: BUILDER_REVERSED_RANGE,
@@ -1018,6 +1029,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         Quirk::ParcelizeCreatorIsLastDeclaration
         | Quirk::ScriptUsesExperimentalTemplate
         | Quirk::AtomicfuAllowsAtomicValueParameters
+        | Quirk::LambdaResultCommitsToExpectedBound
         | Quirk::MutableOnlyJdkMemberKeepsKotlinSlots
         | Quirk::JvmMandatoryOptimizationUsesInlineCopyName
         | Quirk::JvmCallableReferenceAdapterReturnHasSourceLine

@@ -320,7 +320,7 @@ pub(crate) fn companion_bridges(ir: &IrFile, outer: &IrClass) -> Vec<CompanionBr
                 }))
     };
     let mut bridges = Vec::new();
-    for member in super::member_schedule::source_ordered_members(ir, companion, None) {
+    for member in super::member_schedule::source_ordered_members(ir, companion, None, None) {
         match member {
             SourceOrderedMember::Function(function) if bridged_function(function) => {
                 bridges.push(CompanionBridgeTarget::Function(function));
