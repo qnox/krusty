@@ -115,6 +115,7 @@ fn inline_plain(
             enum_entries: &mut crate::jvm::reified_arguments::NoEnumEntriesReads,
             scopes: None,
             keep_finally_markers: false,
+            enclosing_expansions: 0,
         },
     )
 }
@@ -651,6 +652,7 @@ fn an_invoke_of_an_inline_lambda_becomes_the_lambdas_body() {
             enum_entries: &mut crate::jvm::reified_arguments::NoEnumEntriesReads,
             scopes: None,
             keep_finally_markers: false,
+            enclosing_expansions: 0,
         },
     )
     .expect("inlines");
@@ -765,6 +767,7 @@ fn a_lambda_passed_to_another_call_is_not_inlined() {
             enum_entries: &mut crate::jvm::reified_arguments::NoEnumEntriesReads,
             scopes: None,
             keep_finally_markers: false,
+            enclosing_expansions: 0,
         },
     );
     assert_eq!(inlined.err(), Some(InlineError::LambdaParameterAccess));
@@ -827,6 +830,7 @@ fn a_lambda_invoked_over_a_stacked_value_is_bracketed_for_fix_stack() {
             enum_entries: &mut crate::jvm::reified_arguments::NoEnumEntriesReads,
             scopes: None,
             keep_finally_markers: false,
+            enclosing_expansions: 0,
         },
     )
     .expect("inlines");
@@ -1482,6 +1486,7 @@ fn inline_caller_keeps_spliced_finally_markers() {
             enum_entries: &mut crate::jvm::reified_arguments::NoEnumEntriesReads,
             scopes: None,
             keep_finally_markers: false,
+            enclosing_expansions: 0,
         },
     )
     .expect("inlines without finally markers");
@@ -1618,6 +1623,7 @@ fn inline_lambda_coerces_nullable_and_non_null_value_classes_around_invoke() {
             enum_entries: &mut crate::jvm::reified_arguments::NoEnumEntriesReads,
             scopes: None,
             keep_finally_markers: false,
+            enclosing_expansions: 0,
         },
     )
     .expect("nullable value-class lambda inlines");
@@ -1702,6 +1708,7 @@ fn inline_lambda_coerces_nullable_and_non_null_value_classes_around_invoke() {
             enum_entries: &mut crate::jvm::reified_arguments::NoEnumEntriesReads,
             scopes: None,
             keep_finally_markers: false,
+            enclosing_expansions: 0,
         },
     )
     .expect("non-null value-class lambda inlines");
