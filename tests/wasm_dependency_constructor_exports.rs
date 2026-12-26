@@ -1474,11 +1474,33 @@ fun box(): String {
 }
 "#;
 
-/// A `js(…)` function of an official producer's library returns an object of an `external`
-/// interface, which a function of the library then calls a method on.
-#[test]
-fn wasm_official_dependency_js_function_returns_an_external_object() {
-    let source = JS_RETURNS_EXTERNAL_OBJECT;
+/// A library's top-level property initialized by `js(…)` to an object of a file-private `external`
+/// interface, which a function of the library then calls a method on. The initializer runs in the
+/// library file's initialization, which is a different lowering from a function body's `js(…)`.
+const JS_PROPERTY_INITIALIZER: &str = r#"// TARGET_BACKEND: WASM_JS
+// MODULE: lib
+// FILE: Lib.kt
+package fixture.jsproperty
+
+private external interface Tripler : JsAny {
+    fun twice(value: Int): Int
+}
+
+private val tripler: Tripler? = js("({ twice: (value) => value * 3 })")
+
+fun tripled(): Int = tripler!!.twice(2)
+
+// MODULE: main(lib)
+// FILE: Main.kt
+package fixture.jsproperty
+
+fun box(): String {
+    if (tripled() != 6) return "fail: initializer"
+    return "OK"
+}
+"#;
+
+fn run_js_program_against_official_producer(source: &str, stem: &str) {
     let target = WasmTarget::Js;
     let prepared =
         krusty::conformance::prepare_test_source(source, WasmLane { target }.test_target());
@@ -1492,7 +1514,7 @@ fn wasm_official_dependency_js_function_returns_an_external_object() {
     );
     let outcome = consumer.lane.run_artifacts(
         &consumer.work,
-        "officialJsReturnsExternalObject",
+        stem,
         "import",
         source,
         box_lane::CompiledProgram {
@@ -1502,6 +1524,26 @@ fn wasm_official_dependency_js_function_returns_an_external_object() {
     );
     assert_eq!(outcome, Outcome::Pass);
     std::fs::remove_dir_all(consumer.work).unwrap();
+}
+
+/// A `js(…)` function of an official producer's library returns an object of an `external`
+/// interface, which a function of the library then calls a method on.
+#[test]
+fn wasm_official_dependency_js_function_returns_an_external_object() {
+    run_js_program_against_official_producer(
+        JS_RETURNS_EXTERNAL_OBJECT,
+        "officialJsReturnsExternalObject",
+    );
+}
+
+/// A `js(…)` property initializer of an official producer's library file runs with the file's
+/// initialization, and the object it stores is called through a file-private `external` interface.
+#[test]
+fn wasm_official_dependency_js_property_initializer() {
+    run_js_program_against_official_producer(
+        JS_PROPERTY_INITIALIZER,
+        "officialJsPropertyInitializer",
+    );
 }
 
 /// A library file with a top-level initializer that has an effect, and a `js(…)` function of it
@@ -1536,27 +1578,5 @@ fun box(): String {
 
 #[test]
 fn wasm_official_dependency_js_function_runs_the_file_initializer() {
-    let target = WasmTarget::Js;
-    let prepared =
-        krusty::conformance::prepare_test_source(JS_INIT_ORDER, WasmLane { target }.test_target());
-    let source = prepared.as_str();
-    let work = crate::common::scratch_dir().expect("official dependency producer directory");
-    let consumer = compile_consumer_against_official_producer(source, target, &[], work);
-    assert!(
-        consumer.diags.diags.is_empty(),
-        "{:#?}",
-        consumer.diags.diags
-    );
-    let outcome = consumer.lane.run_artifacts(
-        &consumer.work,
-        "officialJsInitOrder",
-        "import",
-        source,
-        box_lane::CompiledProgram {
-            artifacts: consumer.artifacts,
-            native_imports: Vec::new(),
-        },
-    );
-    assert_eq!(outcome, Outcome::Pass);
-    std::fs::remove_dir_all(consumer.work).unwrap();
+    run_js_program_against_official_producer(JS_INIT_ORDER, "officialJsInitOrder");
 }

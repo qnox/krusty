@@ -38,7 +38,7 @@ impl super::Linker<'_, '_> {
         let function = match self.functions.get(identity) {
             Some(&function) => function,
             None => {
-                let function = declare_js_import(ir, declaration);
+                let function = declare_js_external(ir, declaration);
                 // A function whose whole body is `js(…)` is a function of its library file: the
                 // file's initialization runs before it, as before any function of the file. Its
                 // callers reach the function that calls the import after that initialization.
@@ -73,8 +73,12 @@ impl super::Linker<'_, '_> {
     }
 }
 
-/// The import function that is `declaration`, a host function without a body.
-fn declare_js_import(ir: &mut IrFile, declaration: &JsExternalDeclaration) -> FunId {
+/// The static function the host implements for `declaration`: no body, the operation recorded for
+/// the backend's import.
+pub(super) fn declare_js_external(
+    ir: &mut IrFile,
+    declaration: &super::super::js_externals::JsExternalDeclaration,
+) -> crate::ir::FunId {
     let params: Vec<_> = declaration
         .receiver
         .into_iter()

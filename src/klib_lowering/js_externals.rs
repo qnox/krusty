@@ -7,8 +7,9 @@ use crate::libraries::{
 };
 use crate::metadata::id_signature::KlibDeclarationSignature;
 use crate::metadata::klib_ir::tree::{
-    KlibIrAnnotation, KlibIrArena, KlibIrArguments, KlibIrBody, KlibIrExprKind, KlibIrFunction,
-    KlibIrMember, KlibIrNullability, KlibIrStatement, KlibIrType, KlibIrTypeArgument, KlibIrTypeId,
+    KlibIrAnnotation, KlibIrArena, KlibIrArguments, KlibIrBody, KlibIrExprId, KlibIrExprKind,
+    KlibIrField, KlibIrFunction, KlibIrMember, KlibIrNullability, KlibIrStatement, KlibIrType,
+    KlibIrTypeArgument, KlibIrTypeId,
 };
 use crate::metadata::klib_ir::{KlibIrConstant, KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
 use crate::symbol_source::SymbolSource;
@@ -427,10 +428,76 @@ fn js_code_declaration(
     Ok(Some(declaration))
 }
 
+/// The host function a top-level property's `js(code)` initializer is: kotlinc's
+/// `JsCodeCallsLowering` makes the call a JavaScript function without parameters, and the
+/// initializer stores its result. The result crosses as an external declaration's does.
+pub(crate) fn authenticate_js_property_initializer(
+    source: &dyn SymbolSource,
+    bodies: &KlibDeclarationBodies,
+    (module, file): (&str, u32),
+    arena: &KlibIrArena,
+    (property, field): (&str, &KlibIrField),
+    ty: Ty,
+    initializer: KlibIrExprId,
+) -> Result<Option<JsExternalDeclaration>, KlibBodyDeclineReason> {
+    if !bodies.is_wasm_js_module(module) {
+        return Ok(None);
+    }
+    let Some(code) = js_call_code(source, bodies, module, arena, initializer) else {
+        return Ok(None);
+    };
+    let mut callbacks = Vec::new();
+    // An `external` class private to its file has no public classifier: the type names it by the
+    // file and slot its own library serializes.
+    let local_class = match arena.ty(field.ty) {
+        KlibIrType::Simple { classifier, .. }
+            if matches!(classifier.signature, KlibIrSignature::FileLocal { .. }) =>
+        {
+            match bodies.module_local_class(module, &classifier.signature) {
+                Some((_, class))
+                    if crate::metadata::semantic::class_is_external(class.base.flags) =>
+                {
+                    super::same_library_class::classifier(bodies, module, &classifier.signature)?
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    let result = crossing(
+        source,
+        bodies,
+        arena,
+        &mut callbacks,
+        field.ty,
+        ty,
+        local_class,
+    )?;
+    let package = bodies
+        .module_file_package(module, file)
+        .map(<[String]>::to_vec)
+        .ok_or(KlibBodyDeclineReason::Unjoined)?;
+    Ok(Some(JsExternalDeclaration {
+        name: property.to_owned(),
+        operation: IrJsExternal {
+            operation: IrJsExternalOperation::Code {
+                parameters: Vec::new(),
+                code,
+                returns: true,
+            },
+            parameters: Vec::new(),
+            result,
+            callbacks,
+            package,
+        },
+        receiver: None,
+        params: Vec::new(),
+        ret: ty,
+    }))
+}
+
 /// The code of a body that is exactly `return js(code)` or `js(code)`, with a constant `code`,
 /// and whether it returns the call.
-/// The call is authenticated as the wasm-js `JsCode` intrinsic by the exact declaration the
-/// producer graph links its symbol to, not by its spelling.
 fn js_code_body(
     source: &dyn SymbolSource,
     bodies: &KlibDeclarationBodies,
@@ -448,6 +515,19 @@ fn js_code_body(
         KlibIrExprKind::Return { value, .. } => (*value, true),
         _ => (*statement, false),
     };
+    js_call_code(source, bodies, module, arena, call).map(|code| (code, returns))
+}
+
+/// The constant code of `call` when it is a `js(code)` call: a call whose callee the provider
+/// authenticates as the wasm-js `JsCode` intrinsic, by the exact declaration the producer graph
+/// links the symbol to and not by its spelling.
+fn js_call_code(
+    source: &dyn SymbolSource,
+    bodies: &KlibDeclarationBodies,
+    module: &str,
+    arena: &KlibIrArena,
+    call: KlibIrExprId,
+) -> Option<String> {
     let KlibIrExprKind::Call { access, .. } = &arena.expr(call).kind else {
         return None;
     };
@@ -480,7 +560,7 @@ fn js_code_body(
     let KlibIrExprKind::Const(KlibIrConstant::String(code)) = &arena.expr(*code).kind else {
         return None;
     };
-    Some((code.clone(), returns))
+    Some(code.clone())
 }
 
 /// The package `identity` is declared in: a public signature's own, or the package of the file a
