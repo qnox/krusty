@@ -2667,6 +2667,7 @@ mod tests {
                 annotations: Box::new([]),
                 own_type_parameter_count: 0,
                 type_param_variances: Box::new([]),
+                own_type_parameter_names: Box::default(),
                 value_underlying: Some(Ty::obj("kotlin/IntArray")),
                 value_declaration: None,
                 role: None,
