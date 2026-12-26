@@ -19,7 +19,7 @@ mod compiled_module_classes;
 mod default_bridge;
 mod lambda_node;
 mod lambda_route;
-use lambda_node::callable_reference_template;
+use lambda_node::{callable_reference_template, LambdaCapture};
 mod regenerated_objects;
 pub(super) use compiled_module_callee::{compile_inline_callees, CompiledInlineCallees};
 pub(super) use compiled_module_classes::{write_class, ModuleClassBodies};
@@ -292,7 +292,9 @@ impl Emitter<'_> {
             );
             return InlineCallOutcome::NotApplicable;
         }
-        if !allow_owner_bridge && owner != methodref_owner(&body, name, descriptor).unwrap_or(owner)
+        let body_owner = body.defining_class.as_str();
+        if !allow_owner_bridge
+            && body_owner != methodref_owner(&body, name, descriptor).unwrap_or(body_owner)
         {
             krusty::trace_compiler!(
                 "splice",
@@ -819,10 +821,10 @@ impl Emitter<'_> {
                 .ok_or("an inlined lambda's parameter published no modifier")?;
             let argument = self.inline_lambda_node(argument, target.name, crossinline)?;
             let start = captured.len();
-            for &(capture, ty) in &argument.captures {
+            for &capture in &argument.captures {
                 captured.push(Parameter {
-                    category: Category::of_descriptor(&type_descriptor(ty)),
-                    binding: self.capture_binding(capture, ty),
+                    category: Category::of_descriptor(&type_descriptor(capture.ty)),
+                    binding: self.capture_binding(capture.value, capture.ty),
                 });
             }
             captures.extend_from_slice(&argument.captures);
@@ -1040,16 +1042,26 @@ impl Emitter<'_> {
                     let Some(temporary) = temporaries[parameters.parameters.len() + capture] else {
                         continue;
                     };
-                    let (value, ty) = captures[capture];
+                    let LambdaCapture {
+                        value,
+                        ty,
+                        marks_line,
+                    } = captures[capture];
                     let slot = base + temporary;
                     self.frame.reserve_through(slot);
                     let operand_frame = self.frame.mark();
-                    // kotlinc reads a captured value through the lambda, with no position.
-                    code.line_mapper().open_no_line_scope();
+                    // kotlinc reads a lambda's captured variable with no position, whereas a
+                    // callable reference's bound receiver is a source expression evaluated into a
+                    // temporary ahead of the inline call with its own source line.
+                    if !marks_line {
+                        code.line_mapper().open_no_line_scope();
+                    }
                     self.emit_value(value, code);
                     let evaluated = self.value_ty(value);
                     self.unbox_captured_value_class(evaluated, ty, code);
-                    code.line_mapper().close_no_line_scope();
+                    if !marks_line {
+                        code.line_mapper().close_no_line_scope();
+                    }
                     self.frame.rewind_to(operand_frame);
                     let entered = self.frame.enter_temp(TempRole::InlineArgument, ty);
                     debug_assert_eq!(entered.slot(), slot);
@@ -1088,6 +1100,16 @@ impl Emitter<'_> {
                 &mut inside_run,
                 code,
             );
+            let omits_line = self.inline_argument_omits_line(
+                call_expression,
+                leading_non_argument_operands,
+                index,
+                target.inline_only,
+                args[index],
+            );
+            if omits_line {
+                code.line_mapper().open_no_line_scope();
+            }
             self.emit_call_operand(
                 call_expression,
                 leading_non_argument_operands,
@@ -1098,6 +1120,9 @@ impl Emitter<'_> {
             );
             if index < leading_non_argument_operands {
                 self.cast_dispatch_receiver(args[index], physical[index], code);
+            }
+            if omits_line {
+                code.line_mapper().close_no_line_scope();
             }
             self.frame.rewind_to(operand_frame);
             let entered = self
@@ -1227,6 +1252,7 @@ impl Emitter<'_> {
             args,
             leading_non_argument_operands,
             physical,
+            inline_only: target.inline_only,
             in_place,
             origins: &origins,
         };
@@ -1455,14 +1481,11 @@ impl Emitter<'_> {
                 supplies.push(evaluated);
                 continue;
             }
-            let extension_receiver = self
-                .ir
-                .static_extension_receivers
-                .get(&call_expression)
-                .is_some_and(|&position| {
-                    position as usize + leading_non_argument_operands == index
-                });
-            if extension_receiver {
+            if self.is_extension_receiver_argument(
+                call_expression,
+                leading_non_argument_operands,
+                index,
+            ) {
                 supplies.push(evaluated);
                 continue;
             }
@@ -1504,16 +1527,126 @@ impl Emitter<'_> {
             leading_non_argument_operands,
             ..
         } = *call;
-        let extension_receiver = self
-            .ir
-            .static_extension_receivers
-            .get(&call_expression)
-            .is_some_and(|&position| position as usize + leading_non_argument_operands == index);
+        let extension_receiver = self.is_extension_receiver_argument(
+            call_expression,
+            leading_non_argument_operands,
+            index,
+        );
         let parameter_slot = physical.iter().take(index).map(|ty| slot_words(*ty)).sum();
         target.inline_only
             && extension_receiver
             && krusty::ir::contains_extension_receiver_assertion(&self.ir.exprs, call.args[index])
             && inliner::loads_local_repeatedly(callee, parameter_slot)
+    }
+
+    fn is_extension_receiver_argument(
+        &self,
+        call_expression: u32,
+        leading_non_argument_operands: usize,
+        index: usize,
+    ) -> bool {
+        self.ir
+            .static_extension_receivers
+            .get(&call_expression)
+            .is_some_and(|&position| position as usize + leading_non_argument_operands == index)
+    }
+
+    /// Whether kotlinc's `IrInlineCodegen.genValueAndPut` evaluates argument `index` via
+    /// `ExpressionCodegen.genOrGetLocal` and obtains a `StackValue.Local` without marking its line.
+    fn inline_argument_omits_line(
+        &self,
+        call_expression: u32,
+        leading_non_argument_operands: usize,
+        index: usize,
+        inline_only: bool,
+        argument: u32,
+    ) -> bool {
+        inline_only
+            && !self.is_extension_receiver_argument(
+                call_expression,
+                leading_non_argument_operands,
+                index,
+            )
+            && self.gen_or_get_local_operand(argument)
+    }
+
+    /// Whether `argument` is a caller local variable (possibly wrapped in a backend-inserted
+    /// value-class box/unbox, pass-through block, or non-narrowing widening coercion, never a user
+    /// cast or smart cast).
+    fn gen_or_get_local_operand(&self, mut current: u32) -> bool {
+        loop {
+            match self.ir.expr(current) {
+                IrExpr::GetValue(value) => return self.slots.contains_key(value),
+                IrExpr::Block {
+                    stmts,
+                    value: Some(inner),
+                } if stmts.is_empty()
+                    && !crate::line_numbers::marks_line_at_start(self.ir, current)
+                    && !crate::line_numbers::is_in_place_expansion(self.ir, current) =>
+                {
+                    current = *inner;
+                }
+                IrExpr::Call {
+                    callee,
+                    dispatch_receiver: None,
+                    args,
+                } if matches!(callee.as_ref(), Callee::Static { name, .. } if name == "box-impl")
+                    && args.len() == 1
+                    && self.ir.source_line(current).is_none() =>
+                {
+                    current = args[0];
+                }
+                IrExpr::Call {
+                    callee,
+                    dispatch_receiver: Some(receiver),
+                    args,
+                } if matches!(callee.as_ref(), Callee::Virtual { name, .. } if name == "unbox-impl")
+                    && args.is_empty()
+                    && self.ir.source_line(current).is_none() =>
+                {
+                    match self.ir.expr(*receiver) {
+                        IrExpr::TypeOp {
+                            op: IrTypeOp::Cast,
+                            arg,
+                            ..
+                        } if self.ir.source_line(*receiver).is_none() => {
+                            current = *arg;
+                        }
+                        _ => return false,
+                    }
+                }
+                IrExpr::Block {
+                    stmts,
+                    value: Some(when_id),
+                } if self.ir.source_line(current).is_none()
+                    && stmts.len() == 1
+                    && self.ir.jvm_value_class_null_guards.contains(when_id) =>
+                {
+                    let IrExpr::Variable {
+                        init: Some(orig),
+                        named: false,
+                        ..
+                    } = *self.ir.expr(stmts[0])
+                    else {
+                        return false;
+                    };
+                    current = orig;
+                }
+                IrExpr::TypeOp {
+                    op: IrTypeOp::ImplicitCoercion,
+                    arg,
+                    type_operand,
+                    ..
+                } if type_operand.is_reference()
+                    && (type_operand.is_erased_top()
+                        || self.reference_view_coercion(*arg, *type_operand))
+                    && !(self.value_ty(*arg).is_nullable() && !type_operand.is_nullable()) =>
+                {
+                    current = *arg;
+                }
+                _ => return false,
+            }
+        }
     }
 
     /// The caller local an argument reads, through coercions that keep the reference as it is.
@@ -1591,16 +1724,22 @@ impl Emitter<'_> {
     /// A lambda's captured value is read from the caller local it lives in, as kotlinc binds a
     /// captured local; any other captured value is evaluated into a temporary of the inline frame.
     fn capture_binding(&self, capture: u32, ty: Ty) -> Binding {
-        if self.captures_caller_local(capture) {
+        if self.captures_caller_local(capture, ty) {
             self.caller_local_binding(capture, ty)
         } else {
             Binding::Temporary
         }
     }
 
-    fn captures_caller_local(&self, capture: u32) -> bool {
+    fn captures_caller_local(&self, capture: u32, target: Ty) -> bool {
         self.reads_continuation_local(capture)
-            || matches!(self.ir.expr(capture), IrExpr::GetValue(value) if self.slots.contains_key(value))
+            || matches!(
+                self.ir.expr(capture),
+                IrExpr::GetValue(value)
+                    if self.slots.get(value).is_some_and(|&(_, local)| {
+                        self.unboxed_value_class(local, target).is_none()
+                    })
+            )
     }
 
     fn caller_local_binding(&self, argument: u32, parameter: Ty) -> Binding {
@@ -1716,6 +1855,7 @@ impl Emitter<'_> {
             .map(|_| code.new_label())
             .collect();
         let mut bound_at = vec![None; labels.len()];
+        let mut bound_dead = vec![false; labels.len()];
         for block in &inlined.try_catch_blocks {
             let catch_type = block
                 .catch_type
@@ -1772,6 +1912,7 @@ impl Emitter<'_> {
                         }
                         None => code.bind(caller),
                     }
+                    bound_dead[label.index()] = shapes[at].is_none();
                     bound_at[label.index()] = Some(code.bytes.len());
                     code.mark_unnamed_label();
                 }
@@ -1885,7 +2026,11 @@ impl Emitter<'_> {
             } else {
                 format!("{}{}", local.name, "$iv".repeat(enclosing_frames))
             };
-            code.add_local_entry(start, Some(length), local.slot, &name, &local.desc);
+            if bound_dead[local.start.index()] && length == 0 {
+                code.add_dead_local_entry(local.slot, &name, &local.desc);
+            } else {
+                code.add_local_entry(start, Some(length), local.slot, &name, &local.desc);
+            }
         }
     }
 
@@ -1944,6 +2089,16 @@ impl Emitter<'_> {
             &mut inside_run,
             code,
         );
+        let omits_line = self.inline_argument_omits_line(
+            placement.call_expression,
+            placement.leading_non_argument_operands,
+            index,
+            placement.inline_only,
+            placement.args[index],
+        );
+        if omits_line {
+            code.line_mapper().open_no_line_scope();
+        }
         self.emit_call_operand(
             placement.call_expression,
             placement.leading_non_argument_operands,
@@ -1952,6 +2107,9 @@ impl Emitter<'_> {
             index,
             code,
         );
+        if omits_line {
+            code.line_mapper().close_no_line_scope();
+        }
         self.frame.rewind_to(saved);
     }
 }
@@ -2078,7 +2236,7 @@ struct InlinedLambdas<'a> {
     lines: SourceMap,
     /// The values the lambdas captured, aligned with the call's captured parameters. One bound to
     /// a temporary is evaluated into it where its lambda's argument stands.
-    captures: &'a [(u32, Ty)],
+    captures: &'a [LambdaCapture],
 }
 
 /// What writing the inlined node needs to know about the call's arguments.
@@ -2110,6 +2268,7 @@ struct InlinePlacement<'a> {
     args: &'a [u32],
     leading_non_argument_operands: usize,
     physical: &'a [Ty],
+    inline_only: bool,
     /// An in-place argument's temporary → its operand index; removed once evaluated.
     in_place: HashMap<u16, usize>,
     origins: &'a [crate::default_call_operands::DefaultOperandOrigin],
