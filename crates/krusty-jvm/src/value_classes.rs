@@ -2404,10 +2404,9 @@ pub(crate) fn lower_value_classes(
                 rhs,
                 owner,
                 carrier,
-            }) => {
-                let call = equality::compare(ir, owner, &carrier, true, lhs, rhs);
-                Some(equality::negated_if(ir, call, ne))
-            }
+            }) => Some(equality::same_class_comparison(
+                ir, id, owner, &carrier, lhs, rhs, ne,
+            )),
             None => None,
         };
         if let Some(r) = rewrite {
