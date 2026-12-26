@@ -226,6 +226,7 @@ impl FunctionNames {
         declaration: &Declaration,
         package: &str,
         lambdas: &[Option<u32>],
+        returned: Option<u32>,
     ) -> Self {
         let name = ir
             .facts(declaration.function)
@@ -247,7 +248,7 @@ impl FunctionNames {
                 .iter()
                 .map(|&(_, ty)| ty)
                 .zip(lambdas.iter().copied()),
-            declaration.ret,
+            (declaration.ret, returned),
         );
         FunctionNames {
             name,
@@ -259,12 +260,12 @@ impl FunctionNames {
 
 /// kotlinc's `signatureString` of a function named `name`: its extension receiver ahead of the
 /// name, then each value parameter (a composable function type spelled `ComposableFunction<arity>`)
-/// and the return type.
+/// and the return type, which is one as well when `ret` has the arity of its composable function type.
 pub(super) fn signature_string(
     name: &str,
     receiver: Option<Ty>,
     values: impl Iterator<Item = (Ty, Option<u32>)>,
-    ret: Ty,
+    ret: (Ty, Option<u32>),
 ) -> String {
     format!(
         "{}{name}({}){}",
@@ -278,7 +279,10 @@ pub(super) fn signature_string(
             })
             .collect::<Vec<_>>()
             .join(","),
-        simple_type_name(ret)
+        match ret {
+            (_, Some(arity)) => format!("ComposableFunction{arity}"),
+            (ty, None) => simple_type_name(ty),
+        }
     )
 }
 
