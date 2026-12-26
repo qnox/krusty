@@ -1,12 +1,13 @@
 //! Runtime identities for dependency classifiers this program names but does not lay out.
 //!
 //! A check against a library classifier asks what its declaration identifies, whoever supplies the
-//! objects: a class compiled from the library, or one the runtime provides under the same
-//! qualified name. One builder derives the descriptor from the declaration alone, the same way for
-//! every classifier, and the runtime treats a nominal descriptor as equal to any descriptor
-//! publishing that qualified name. An interface is also a membership each implementor records, so
-//! its descriptor is published by identity and conflicts with a physical one are reported.
-//! Source descriptors and already-published physical ones take priority.
+//! objects. Type identity at run time is one descriptor address per classifier, so a classifier
+//! whose objects the runtime makes is checked against the runtime's own descriptor (see
+//! `classifier_shapes::RUNTIME_PROVIDED`), and one builder derives a descriptor from the
+//! declaration alone for every other classifier, the same way each time. An interface is also a
+//! membership each implementor records, so its descriptor is published by identity and conflicts
+//! with a physical one are reported. Source descriptors and already-published physical ones take
+//! priority.
 
 use super::*;
 use krusty::libraries::{KlibClassIdentity, TypeKind};
@@ -123,7 +124,6 @@ impl FileLowering<'_> {
             ),
             (objects::ktype::SIMPLE_NAME_LENGTH, simple.len() as u32),
             (objects::ktype::CLASS_NAMES, 1), // non-local declaration
-            (objects::ktype::NOMINAL, 1),
         ] {
             bytes[offset as usize..offset as usize + 4].copy_from_slice(&value.to_le_bytes());
         }

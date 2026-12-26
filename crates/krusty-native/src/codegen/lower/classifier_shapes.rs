@@ -132,7 +132,27 @@ pub(super) fn is_number(internal: TypeName) -> bool {
 /// authenticates every row against the runtime's own definition of its descriptor.
 const RUNTIME_PROVIDED: &[(&str, &str)] = &[
     ("kotlin/Comparable", "kt_type_comparable"),
+    ("kotlin/Enum", "kt_type_enum"),
+    (
+        "kotlin/collections/BooleanIterator",
+        "kt_type_boolean_iterator",
+    ),
+    ("kotlin/collections/ByteIterator", "kt_type_byte_iterator"),
+    ("kotlin/collections/IntIterator", "kt_type_int_iterator"),
+    ("kotlin/collections/LongIterator", "kt_type_long_iterator"),
+    ("kotlin/collections/CharIterator", "kt_type_char_iterator"),
+    ("kotlin/ranges/LongRange", "kt_type_long_range"),
+    ("kotlin/ranges/CharRange", "kt_type_char_range"),
+    ("kotlin/ranges/UIntRange", "kt_type_uint_range"),
+    ("kotlin/ranges/ULongRange", "kt_type_ulong_range"),
+    ("kotlin/collections/ShortIterator", "kt_type_short_iterator"),
+    ("kotlin/collections/FloatIterator", "kt_type_float_iterator"),
+    (
+        "kotlin/collections/DoubleIterator",
+        "kt_type_double_iterator",
+    ),
     ("kotlin/CharSequence", "kt_type_char_sequence"),
+    ("kotlin/text/Appendable", "kt_type_appendable"),
     ("kotlin/text/StringBuilder", "kt_type_string_builder"),
     ("kotlin/collections/ArrayList", "kt_type_mutable_list"),
     ("kotlin/collections/HashMap", "kt_type_hash_map"),
@@ -241,6 +261,29 @@ const RUNTIME_ONLY: &[(&str, &str)] = &[
 /// classifier, and the runtime would have to join the two by comparing their names.
 pub(super) fn runtime_provided_descriptor(internal: TypeName) -> Option<&'static str> {
     RUNTIME_PROVIDED
+        .iter()
+        .find_map(|(name, symbol)| is_identity(internal, &[name]).then_some(*symbol))
+}
+
+/// The runtime's descriptor of a scalar or `String` classifier named as a class, as a type
+/// parameter's bound or a library signature names it: the boxed value carries the same one.
+pub(super) fn runtime_scalar_descriptor(internal: TypeName) -> Option<&'static str> {
+    const SCALARS: &[(&str, &str)] = &[
+        ("kotlin/String", "kt_type_string"),
+        ("kotlin/Boolean", "kt_type_boolean"),
+        ("kotlin/Byte", "kt_type_byte"),
+        ("kotlin/Short", "kt_type_short"),
+        ("kotlin/Int", "kt_type_int"),
+        ("kotlin/Long", "kt_type_long"),
+        ("kotlin/Char", "kt_type_char"),
+        ("kotlin/Float", "kt_type_float"),
+        ("kotlin/Double", "kt_type_double"),
+        ("kotlin/UByte", "kt_type_ubyte"),
+        ("kotlin/UShort", "kt_type_ushort"),
+        ("kotlin/UInt", "kt_type_uint"),
+        ("kotlin/ULong", "kt_type_ulong"),
+    ];
+    SCALARS
         .iter()
         .find_map(|(name, symbol)| is_identity(internal, &[name]).then_some(*symbol))
 }
@@ -1088,7 +1131,8 @@ mod tests {
                 let before = source[..start].chars().last();
                 let after = source[from..].chars().next();
                 let token = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
-                if token(before) || token(after) {
+                // A use takes the descriptor's address; only its definition names it.
+                if token(before) || token(after) || before == Some('&') {
                     continue;
                 }
                 let window = &source[from..(from + 200).min(source.len())];
