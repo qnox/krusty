@@ -598,12 +598,12 @@ fn a_program_against_a_krusty_built_interop_klib_links_and_calls_its_shared_libr
             .iter()
             .map(|library| library.soname())
             .collect::<Vec<_>>(),
-        [SHARED_LIBRARY, "libc.so.6"]
+        [SHARED_LIBRARY, "libc.so.6", "libpthread.so.0"]
     );
     assert_eq!(
         imports
             .iter()
-            .filter(|library| library.soname() != "libc.so.6")
+            .filter(|library| library.soname() == SHARED_LIBRARY)
             .map(|library| {
                 let exports = library.exports().into_iter().map(|(name, _)| name);
                 (library.soname(), exports.collect::<Vec<_>>())

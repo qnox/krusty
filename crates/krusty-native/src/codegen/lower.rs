@@ -60,6 +60,7 @@ mod references;
 mod reified_templates;
 mod representation;
 mod scope;
+mod static_c_function;
 mod statics;
 mod strings;
 mod struct_members;
@@ -361,6 +362,7 @@ pub fn lower_file(
         local_delegate_helpers: HashMap::default(),
         reference_identities: HashMap::default(),
         holders: HashMap::default(),
+        static_c_entries: HashMap::default(),
         references: HashMap::default(),
         reference_ordinals: 0,
         dependency_properties,
@@ -627,6 +629,8 @@ struct FileLowering<'a> {
     local_delegate_helpers: HashMap<(u32, bool), FuncId>,
     /// The holder type for a captured `var` of each carrier, by the carrier's spelling.
     holders: HashMap<String, DataId>,
+    /// The C-callable entry of each implementation function a `staticCFunction` wraps.
+    static_c_entries: HashMap<u32, FuncId>,
     /// The emitted pieces of each property reference, by the expression that creates it.
     references: HashMap<u32, references::ReferenceSite>,
     /// How many `kt_prop_<n>` reference types have been named, so each name is drawn once.

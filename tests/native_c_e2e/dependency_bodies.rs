@@ -286,7 +286,7 @@ fn compile_consumer_with_platform(
     assert!(
         imports
             .iter()
-            .all(|library| library.soname() == "libc.so.6"),
+            .all(|library| matches!(library.soname(), "libc.so.6" | "libpthread.so.0")),
         "the consumer is offered no library but the target C library"
     );
     Ok(objects)
@@ -540,6 +540,89 @@ fn an_official_library_body_reads_the_size_of_an_interop_struct_from_its_generat
         format!("{}OK", krusty_native::BOX_RESULT_FRAME),
         "an interop struct's generated companion has no body: its `typeOf` is the \
          `CStructVar.Type(size, align)` its `@CStruct.VarType` describes"
+    );
+}
+
+// PLATFORM-SPECIFIC: `platform.posix` is the Kotlin/Native platform library.
+const MUTEX_PRODUCER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+package lib
+
+import kotlinx.cinterop.Arena
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.ptr
+import platform.posix.*
+
+class Mutex {
+    private val arena = Arena()
+    private val mutex: pthread_mutex_t = arena.alloc()
+
+    init {
+        require(pthread_mutex_init(mutex.ptr, null) == 0)
+    }
+
+    fun <T> locked(block: () -> T): T {
+        pthread_mutex_lock(mutex.ptr)
+        try {
+            return block()
+        } finally {
+            pthread_mutex_unlock(mutex.ptr)
+        }
+    }
+
+    fun dispose() {
+        pthread_mutex_destroy(mutex.ptr)
+        arena.clear()
+    }
+}
+";
+
+const MUTEX_CONSUMER: &str = "\
+import lib.Mutex
+
+fun box(): String {
+    val mutex = Mutex()
+    val result = mutex.locked { \"OK\" }
+    mutex.dispose()
+    return result
+}
+";
+
+#[test]
+fn an_official_library_class_owns_a_posix_mutex_through_the_platform_library() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    assert_eq!(
+        official_program_output(&oracle, MUTEX_PRODUCER, MUTEX_CONSUMER),
+        "OK\n"
+    );
+    let producer = scratch.0.join("producer");
+    std::fs::create_dir_all(&producer).expect("create the producer directory");
+    let library = official_library(&producer, MUTEX_PRODUCER, &[])
+        .expect("the Kotlin/Native distribution built the oracle");
+    let posix = krusty_posix(&scratch.0);
+    let objects = compile_consumer(
+        target,
+        &[
+            stdlib,
+            KlibLibraryInput::dependency(posix),
+            KlibLibraryInput::dependency(library),
+        ],
+        MUTEX_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "a library class allocates a `pthread_mutex_t` in an arena and locks through it"
     );
 }
 
@@ -1339,6 +1422,173 @@ fn a_source_pins_an_array_and_reads_and_writes_through_its_element_address() {
     );
 }
 
+// PLATFORM-SPECIFIC: `kotlinx.cinterop` exists only in the Kotlin/Native stdlib.
+const MEM_SCOPED_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.IntVar
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.value
+
+fun box(): String = memScoped {
+    val x = alloc<IntVar>()
+    x.value = 42
+    if (x.value == 42) \"OK\" else \"fail: ${x.value}\"
+}
+";
+
+#[test]
+fn a_source_mem_scoped_allocates_and_reads_native_memory() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    assert_eq!(
+        official_program_output(&oracle, "", MEM_SCOPED_CONSUMER),
+        "OK\n"
+    );
+    let objects = compile_consumer(target, &[stdlib], MEM_SCOPED_CONSUMER)
+        .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "`memScoped {{ alloc<IntVar>() }}` allocates, writes and reads native memory"
+    );
+}
+
+// PLATFORM-SPECIFIC: `kotlinx.cinterop.staticCFunction` and `platform.posix` exist only in the
+// Kotlin/Native stdlib and platform libraries.
+const STATIC_C_FUNCTION_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.*
+import platform.posix.*
+
+fun worker(data: COpaquePointer?): COpaquePointer? {
+    val total = data!!.reinterpret<IntVar>()
+    total.pointed.value = total.pointed.value + 40
+    return null
+}
+
+fun box(): String {
+    val total = nativeHeap.alloc<IntVar>()
+    val thread = nativeHeap.alloc<ULongVar>()
+    total.value = 2
+    if (pthread_create(thread.ptr, null, staticCFunction { data ->
+            val cell = data!!.reinterpret<IntVar>()
+            cell.pointed.value = cell.pointed.value * 10
+            null
+        }, total.ptr) != 0) return \"create\"
+    pthread_join(thread.value, null)
+    if (total.value != 20) return \"lambda: ${total.value}\"
+    if (pthread_create(thread.ptr, null, staticCFunction(::worker), total.ptr) != 0) return \"create\"
+    pthread_join(thread.value, null)
+    val result = total.value
+    nativeHeap.free(total)
+    nativeHeap.free(thread)
+    return if (result == 60) \"OK\" else \"reference: $result\"
+}
+";
+
+#[test]
+fn a_source_hands_c_a_static_c_function_from_a_lambda_and_from_a_function_reference() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    assert_eq!(
+        official_program_output(&oracle, "", STATIC_C_FUNCTION_CONSUMER),
+        "OK\n"
+    );
+    let posix = krusty_posix(&scratch.0);
+    let objects = compile_consumer(
+        target,
+        &[stdlib, KlibLibraryInput::dependency(posix)],
+        STATIC_C_FUNCTION_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "`pthread_create` runs the entry of a lambda and of `::worker` as C calls it"
+    );
+}
+
+// PLATFORM-SPECIFIC: `kotlinx.cinterop.staticCFunction` and `platform.posix` exist only in the
+// Kotlin/Native stdlib and platform libraries. `pthread_create` here makes a thread the runtime
+// did not start, which enters Kotlin through the entry `staticCFunction` returns.
+const STATIC_C_FUNCTION_THREADS_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.*
+import platform.posix.*
+import kotlin.concurrent.AtomicInt
+
+val finished = AtomicInt(0)
+val kept = AtomicInt(0)
+
+@Suppress(\"RETURN_VALUE_NOT_USED\")
+fun churn(data: COpaquePointer?): COpaquePointer? {
+    var keep = ArrayList<String>()
+    for (i in 0 until 20000) {
+        keep.add(\"s\" + i)
+        if (keep.size > 100) keep = ArrayList()
+    }
+    kept.addAndGet(keep.size)
+    finished.incrementAndGet()
+    return null
+}
+
+fun box(): String {
+    val threads = nativeHeap.allocArray<ULongVar>(4)
+    for (i in 0 until 4) {
+        if (pthread_create(threads + i, null, staticCFunction(::churn), null) != 0) return \"create\"
+    }
+    for (i in 0 until 4) pthread_join(threads[i], null)
+    return \"finished=${finished.value} kept=${kept.value}\"
+}
+";
+
+#[test]
+fn several_threads_c_started_enter_kotlin_through_static_c_functions_and_allocate_concurrently() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    assert_eq!(
+        official_program_output(&oracle, "", STATIC_C_FUNCTION_THREADS_CONSUMER),
+        "finished=4 kept=8\n"
+    );
+    let posix = krusty_posix(&scratch.0);
+    let objects = compile_consumer(
+        target,
+        &[stdlib, KlibLibraryInput::dependency(posix)],
+        STATIC_C_FUNCTION_THREADS_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}finished=4 kept=8", krusty_native::BOX_RESULT_FRAME),
+        "each thread takes the mutator lock on entry, so their allocations and collections serialize"
+    );
+}
+
 /// A string converted by the C library's `iconv`, which only a dynamic image can call.
 const ICONV_SOURCE: &str = "\
 @file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
@@ -1433,19 +1683,23 @@ fn a_failing_iconv_call_sets_the_errno_the_program_reads() {
     );
 }
 
-fn dynamic_program_prints_what_kotlinc_native_prints(source: &str, official: &str) {
-    let Some(target) = host() else { return };
+/// kotlinc-native's output for `source`, and what krusty's dynamic program prints. `None` when
+/// this host or checkout lacks a requirement (which `require` turns into a failure where CI
+/// demands it); a result always carries kotlinc-native's real, non-empty answer.
+fn dynamic_program_outputs(source: &str) -> Option<(String, String)> {
+    let target = host()?;
     let Some(stdlib) = stdlib() else {
-        return require("the Native stdlib KLIB");
+        require("the Native stdlib KLIB");
+        return None;
     };
     let Some(root) = crate::reference_recording_support::kotlin_native_root() else {
-        return require("the Kotlin/Native distribution");
+        require("the Kotlin/Native distribution");
+        return None;
     };
     let scratch = Scratch::new();
     let oracle = scratch.0.join("oracle");
     std::fs::create_dir_all(&oracle).expect("create the oracle directory");
     let expected = official_program_output(&oracle, "", source);
-    assert_eq!(expected, official, "kotlinc-native's answer");
     let stock = |name: &str| {
         KlibLibraryInput::dependency(
             root.join("klib/platform/linux_x64")
@@ -1482,13 +1736,170 @@ fn dynamic_program_prints_what_kotlinc_native_prints(source: &str, official: &st
     let output = common::run_freshly_written(Command::new(&executable).env_clear())
         .expect("run the Native program");
     assert_eq!(output.status.code(), Some(0));
-    assert_eq!(
+    assert!(
+        !expected.is_empty(),
+        "kotlinc-native printed nothing, so it proves nothing"
+    );
+    Some((
+        expected,
         String::from_utf8(output.stdout).expect("UTF-8 output"),
+    ))
+}
+
+/// A dynamic program's `box()` answer must be what kotlinc-native's program printed.
+fn dynamic_program_prints_what_kotlinc_native_prints(source: &str, official: &str) {
+    let Some((expected, krusty)) = dynamic_program_outputs(source) else {
+        return;
+    };
+    assert_eq!(expected, official, "kotlinc-native's answer");
+    assert_eq!(
+        krusty,
         format!(
             "{}{}",
             krusty_native::BOX_RESULT_FRAME,
             expected.trim_end_matches('\n')
         ),
-        "the C library's `iconv` answers as it does in the program kotlinc-native builds"
+        "the C library answers as it does in the program kotlinc-native builds"
     );
+}
+
+const ICONV_THREAD_SOURCE: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.*
+import platform.iconv.*
+import platform.posix.*
+
+fun cString(vararg codes: Int): CPointer<ByteVar> {
+    val p = malloc((codes.size + 1).toULong())!!.reinterpret<ByteVar>()
+    for (i in codes.indices) p[i] = codes[i].toByte()
+    p[codes.size] = 0
+    return p
+}
+
+fun convertedSum(): Int {
+    val cd = iconv_open(cString(0x49, 0x53, 0x4f, 0x2d, 0x38, 0x38, 0x35, 0x39, 0x2d, 0x31), cString(0x55, 0x54, 0x46, 0x2d, 0x38))
+    val input = cString(0x63, 0x61, 0x66, 0xc3, 0xa9)
+    val out = malloc(16u)!!.reinterpret<ByteVar>()
+    val inLeft = malloc(8u)!!.reinterpret<LongVar>()
+    inLeft.pointed.value = 5
+    val outLeft = malloc(8u)!!.reinterpret<LongVar>()
+    outLeft.pointed.value = 16
+    val inCell = malloc(8u)!!.reinterpret<LongVar>()
+    inCell.pointed.value = input.toLong()
+    val outCell = malloc(8u)!!.reinterpret<LongVar>()
+    outCell.pointed.value = out.toLong()
+    iconv(cd, inCell.reinterpret<CPointerVar<ByteVar>>(), inLeft.reinterpret<ULongVar>(), outCell.reinterpret<CPointerVar<ByteVar>>(), outLeft.reinterpret<ULongVar>())
+    var sum = 0
+    for (i in 0 until (16 - outLeft.pointed.value).toInt()) sum += out[i].toInt() and 0xff
+    return sum
+}
+
+fun worker(data: COpaquePointer?): COpaquePointer? {
+    val cell = data!!.reinterpret<IntVar>()
+    cell.pointed.value = convertedSum()
+    return null
+}
+
+fun box(): String {
+    val thread = nativeHeap.alloc<pthread_tVar>()
+    val cell = nativeHeap.alloc<IntVar>()
+    cell.value = 0
+    if (pthread_create(thread.ptr, null, staticCFunction(::worker), cell.ptr) != 0) return \"create\"
+    pthread_join(thread.value, null)
+    return \"thread=\" + cell.value + \" main=\" + convertedSum()
+}
+";
+
+/// A thread the C library starts calls `iconv`, as a Ktor server's worker threads do.
+#[test]
+fn a_thread_started_through_the_c_library_calls_iconv_in_a_dynamic_program() {
+    dynamic_program_prints_what_kotlinc_native_prints(ICONV_THREAD_SOURCE, "thread=531 main=531\n");
+}
+
+/// What `atexit` registered runs when the program ends, after `box()`'s answer. The handler writes
+/// through `write(2)`, which needs neither `printf` nor the `stdout` variable.
+#[test]
+fn an_atexit_handler_runs_when_a_dynamic_program_ends() {
+    let source = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.*
+import platform.iconv.*
+import platform.posix.*
+
+fun bye() {
+    val text = malloc(4u)!!.reinterpret<ByteVar>()
+    text[0] = 0x62
+    text[1] = 0x79
+    text[2] = 0x65
+    text[3] = 0x0a
+    write(1, text, 4u)
+}
+
+fun box(): String {
+    if (atexit(staticCFunction(::bye)) != 0) return \"atexit\"
+    return \"OK\"
+}
+";
+    let Some((expected, krusty)) = dynamic_program_outputs(source) else {
+        return;
+    };
+    assert_eq!(
+        expected, "OK\nbye\n",
+        "kotlinc-native runs the handler at exit"
+    );
+    assert_eq!(
+        krusty,
+        format!("{}OKbye\n", krusty_native::BOX_RESULT_FRAME),
+        "the C library's exit runs the handler after the answer"
+    );
+}
+
+/// The runtime's own thread (`Worker.start`) runs a job that calls `iconv`.
+const ICONV_WORKER_SOURCE: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.*
+import platform.iconv.*
+import platform.posix.*
+import kotlin.concurrent.AtomicInt
+
+fun cString(vararg codes: Int): CPointer<ByteVar> {
+    val p = malloc((codes.size + 1).toULong())!!.reinterpret<ByteVar>()
+    for (i in codes.indices) p[i] = codes[i].toByte()
+    p[codes.size] = 0
+    return p
+}
+
+fun convertedSum(): Int {
+    val cd = iconv_open(cString(0x49, 0x53, 0x4f, 0x2d, 0x38, 0x38, 0x35, 0x39, 0x2d, 0x31), cString(0x55, 0x54, 0x46, 0x2d, 0x38))
+    val input = cString(0x63, 0x61, 0x66, 0xc3, 0xa9)
+    val out = malloc(16u)!!.reinterpret<ByteVar>()
+    val inLeft = malloc(8u)!!.reinterpret<LongVar>()
+    inLeft.pointed.value = 5
+    val outLeft = malloc(8u)!!.reinterpret<LongVar>()
+    outLeft.pointed.value = 16
+    val inCell = malloc(8u)!!.reinterpret<LongVar>()
+    inCell.pointed.value = input.toLong()
+    val outCell = malloc(8u)!!.reinterpret<LongVar>()
+    outCell.pointed.value = out.toLong()
+    iconv(cd, inCell.reinterpret<CPointerVar<ByteVar>>(), inLeft.reinterpret<ULongVar>(), outCell.reinterpret<CPointerVar<ByteVar>>(), outLeft.reinterpret<ULongVar>())
+    var sum = 0
+    for (i in 0 until (16 - outLeft.pointed.value).toInt()) sum += out[i].toInt() and 0xff
+    return sum
+}
+
+val cell = AtomicInt(0)
+
+@OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class)
+fun box(): String {
+    val worker = kotlin.native.concurrent.Worker.start()
+    worker.executeAfter(0L, { cell.value = convertedSum() })
+    worker.requestTermination(true).result
+    return \"worker=\" + cell.value + \" main=\" + convertedSum()
+}
+";
+
+/// A thread the runtime starts itself (`kt_thread_start`) calls `iconv` in a dynamic program.
+#[test]
+fn a_worker_thread_calls_iconv_in_a_dynamic_program() {
+    dynamic_program_prints_what_kotlinc_native_prints(ICONV_WORKER_SOURCE, "worker=531 main=531\n");
 }
