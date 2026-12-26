@@ -92,12 +92,12 @@ fn mark_private_cross_class_access(
     else {
         return;
     };
-    let private_default_setter = !read
+    let private_setter = !read
         && ir.classes[*class as usize]
             .properties
             .get(*property as usize)
-            .is_some_and(krusty::ir::IrProperty::has_private_default_setter);
-    if !*private && !private_default_setter {
+            .is_some_and(krusty::ir::IrProperty::has_private_setter);
+    if !*private && !private_setter {
         return;
     }
     let declaring = ir.classes[*class as usize].fq_name;

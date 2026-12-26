@@ -150,6 +150,8 @@ mod body_local_property_selection;
 mod call_applicability;
 use call_applicability::{ArgSlots, CallCandidateScore};
 mod array_type_validity;
+mod bare_local_selection;
+use bare_local_selection::BareLocalSelection;
 mod call_constraints;
 mod call_diagnostics;
 mod call_mapping_failure;
@@ -162,6 +164,7 @@ mod callable_reference_outer_selection;
 mod callable_reference_prefilter;
 mod callable_reference_publication;
 mod callable_reference_selection;
+mod candidate_applicability;
 mod candidate_display;
 mod class_literal_array_of_nothing;
 mod class_literal_receiver;
@@ -183,6 +186,7 @@ use candidate_display::{
     ambiguous_classifier_message, classifier_access_display_from_shape,
     inaccessible_classifier_message,
 };
+mod bare_type_arguments;
 mod capture_analysis;
 pub(crate) mod capture_field_order;
 mod capture_storage;
@@ -3528,16 +3532,6 @@ struct SelectedLocalExtension {
 enum LocalExtensionSelection {
     None,
     Selected(Box<SelectedLocalExtension>),
-    Ambiguous,
-}
-
-enum BareLocalSelection {
-    None,
-    Direct(Box<LexicalCallable>),
-    Extension {
-        receiver: ImplicitReceiver,
-        selected: Box<SelectedLocalExtension>,
-    },
     Ambiguous,
 }
 
@@ -14674,26 +14668,6 @@ mod tests {
 
     fn jvm_platform(libraries: impl Into<PlatformLibraries>) -> PlatformProvider {
         PlatformProvider::jvm(libraries)
-    }
-
-    #[test]
-    fn package_only_qualified_classifier_failure_reports_the_missing_tail() {
-        let result = walk_qualifier_namespace_facets_with_binding_identity(
-            &EmptySymbolSource,
-            None,
-            None,
-            "kotlin",
-            &[(None, "Missing".to_string())],
-        )
-        .map(|(resolved, _, _)| resolved);
-
-        assert_eq!(
-            result,
-            Err(QualifierError::UnresolvedSegment {
-                expression: None,
-                name: "Missing".to_string(),
-            })
-        );
     }
 
     #[test]
@@ -29897,53 +29871,6 @@ impl<'a> Checker<'a> {
             .map(|(_, expansion)| expansion)
     }
 
-    /// Resolve the type operand of `is`/`as`. Kotlin permits a generic typealias to be written as a
-    /// bare runtime type (`value is Alias`, `value as Alias`): every omitted alias parameter is a
-    /// star projection, while fixed components of the expansion remain exact. This is deliberately
-    /// separate from [`Self::type_ref_ty`], because an omitted argument in a declaration type is
-    /// still an arity error.
-    fn runtime_type_ref_ty(&mut self, scope: &CheckerScope<'_>, reference: &TypeRef) -> Ty {
-        let bare_alias = (reference.targs.is_empty()
-            && reference.arg.is_none()
-            && reference.fun_params.is_empty())
-        .then(|| {
-            scope
-                .type_alias(&reference.name)
-                .map(|alias| (alias.formals, alias.expansion))
-                .or_else(|| {
-                    self.scoped_source_alias_identity(scope, &reference.name)
-                        .and_then(|identity| self.source_alias_expansion(identity))
-                })
-                .filter(|(formals, _)| !formals.is_empty())
-        })
-        .flatten();
-        let Some((formals, expansion)) = bare_alias else {
-            return self.with_bare_outermost_type(reference, |checker| {
-                checker.type_ref_ty(scope, reference)
-            });
-        };
-
-        // Source alias parameters cannot declare bounds, so their star-projected readable upper
-        // bound is `Any?`, exactly as for an explicit `Alias<*>` application.
-        let star = Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any")));
-        let bindings = formals
-            .into_iter()
-            .map(|formal| (crate::types::TyParamName::from(formal), star))
-            .collect::<crate::symbol_resolver::GSigBinds>();
-        let mut resolved = crate::types::ty_subst_alias_expansion(expansion, &bindings);
-        if reference.definitely_non_null() {
-            resolved = definitely_non_null_ty(resolved);
-        }
-        if reference.nullable() && resolved != Ty::Error {
-            resolved = Ty::nullable(resolved);
-        }
-        if resolved != Ty::Error && !reference.is_import() {
-            self.resolved_type_tys
-                .insert((reference.span.lo, reference.span.hi), resolved);
-        }
-        resolved
-    }
-
     /// Resolve a type without emitting diagnostics (used for speculative smart-cast narrowing).
     fn type_ref_ty_silent(&self, scope: &CheckerScope<'_>, r: &TypeRef) -> Ty {
         let lexical_alias = scope.type_alias(&r.name).and_then(|alias| {
@@ -37038,6 +36965,12 @@ impl<'a> Checker<'a> {
             // unresolved reference.
             if !tt.contains_error() || function_shape.is_some() {
                 let operand_ty = self.type_test_operand_ty(scope, operand, ot);
+                if self
+                    .check_bare_rhs_type(scope, &ty, operand_ty, tt)
+                    .is_none()
+                {
+                    return Ty::Error;
+                }
                 let reified_target =
                     tt.non_null().is_ty_param() && scope.reified_tparam(&ty.name).is_some();
                 let erased = self.is_cast_erased(operand_ty, tt, reified_target);
@@ -37102,8 +37035,8 @@ impl<'a> Checker<'a> {
         }
         if let Some(miss) = self.unresolved_type_segments.get(&(r.span.lo, r.span.hi)) {
             match miss {
-                crate::symbol_resolver::ClassifierMiss::Unresolved(segment) => {
-                    let report = crate::diagnostic_wording::unresolved_type_reference(segment);
+                crate::symbol_resolver::ClassifierMiss::Unresolved(seg) => {
+                    let report = crate::diagnostic_wording::unresolved_type_reference(&seg.name);
                     self.diags.report_error(r.span, report);
                 }
                 crate::symbol_resolver::ClassifierMiss::Ambiguous(candidates) => {
@@ -37167,6 +37100,9 @@ impl<'a> Checker<'a> {
             // Cast validity and its result type are source semantics. Boxing, unboxing and a JVM
             // `checkcast` sequence are emission choices; a backend that cannot realize a valid cast
             // must fail in lowering instead of making the frontend reject Kotlin (`42 as T`).
+            let Some(tt) = self.check_bare_rhs_type(scope, &ty, operand_ty, tt) else {
+                return Ty::Error;
+            };
             // A safe cast `x as? T` has type `T?` — `null` on a runtime mismatch. For a primitive `T`
             // (`as? Int`) that nullable form is the boxed wrapper (`Int?`). A plain `x as T` keeps `T`.
             let tt = self.record_runtime_cast(scope, e, operand, operand_ty, tt, nullable);
@@ -41396,7 +41332,7 @@ impl<'a> Checker<'a> {
             else {
                 continue;
             };
-            let Some(scored) = local_call_applicability::score(
+            let Ok(scored) = local_call_applicability::score(
                 self,
                 scope,
                 &signature,
@@ -41437,79 +41373,6 @@ impl<'a> Checker<'a> {
             context_args,
             bindings,
         }))
-    }
-
-    fn select_bare_local_candidate(
-        &self,
-        scope: &CheckerScope<'_>,
-        rungs: &[Vec<LexicalCallable>],
-        args: &[ExprId],
-        arg_tys: &[Ty],
-        argument_names: Option<&[Option<String>]>,
-        trailing_lambda: bool,
-    ) -> BareLocalSelection {
-        for rung in rungs {
-            let applicable = rung
-                .iter()
-                .filter(|candidate| match candidate.origin {
-                    LexicalCallableOrigin::Local(statement) => {
-                        matches!(self.file.stmt(statement), Stmt::LocalFun(function) if function.receiver.is_none())
-                    }
-                    LexicalCallableOrigin::Member { .. } => true,
-                })
-                .filter_map(|candidate| {
-                    let signature = &candidate.signature;
-                    let scored = local_call_applicability::score(
-                        self,
-                        scope,
-                        signature,
-                        args,
-                        arg_tys,
-                        argument_names,
-                        trailing_lambda,
-                    )?;
-                    let context_count = scored.signature.context_count.min(scored.signature.params.len());
-                    self.select_context_arguments(scope, &scored.signature.params[..context_count])
-                        .map(|_| (scored.rank, candidate.clone()))
-                })
-                .collect::<Vec<_>>();
-            if let Some(best) = applicable.iter().map(|(score, _)| *score).max() {
-                let mut selected = applicable
-                    .into_iter()
-                    .filter(|(score, _)| *score == best)
-                    .map(|(_, candidate)| candidate);
-                let candidate = selected.next().expect("non-empty best set");
-                return if selected.next().is_some() {
-                    BareLocalSelection::Ambiguous
-                } else {
-                    BareLocalSelection::Direct(Box::new(candidate))
-                };
-            }
-
-            for receiver in self.implicit_receivers(scope) {
-                match self.select_local_extension_candidate_in_rung(
-                    scope,
-                    rung,
-                    LocalExtensionSelectionRequest {
-                        receiver: receiver.ty,
-                        args,
-                        arg_tys,
-                        argument_names,
-                        trailing_lambda,
-                        supplied_type_arguments: None,
-                    },
-                ) {
-                    LocalExtensionSelection::None => {}
-                    LocalExtensionSelection::Ambiguous => {
-                        return BareLocalSelection::Ambiguous;
-                    }
-                    LocalExtensionSelection::Selected(selected) => {
-                        return BareLocalSelection::Extension { receiver, selected };
-                    }
-                }
-            }
-        }
-        BareLocalSelection::None
     }
 
     fn bin_err(&mut self, lt: Ty, rt: Ty, span: Span) -> Ty {

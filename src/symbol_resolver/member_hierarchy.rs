@@ -6,6 +6,8 @@ mod bound_inner_constructors;
 #[cfg(test)]
 mod family_memo_tests;
 mod java_accessor_overrides;
+#[cfg(test)]
+mod nested_classifier_path_tests;
 mod parameter_enhancement;
 mod receiver_parameter_overrides;
 pub(crate) use receiver_parameter_overrides::extension_overrides_receiver_parameter;
@@ -19,9 +21,10 @@ pub(crate) use bound_inner_constructors::bound_inner_constructor_candidates;
 pub(crate) use bound_inner_constructors::BoundInnerConstructorContext;
 
 use super::{
-    classifier_bindings, projected_supertypes, resolution_subtype, specialize_call_sig,
-    specialize_callable, specialize_member_type, ty_subst_keep_unbound, PropertyAccess,
-    TypePosition,
+    classifier_bindings, projected_supertypes,
+    qualified_classifiers::{direct_nested_classifier_suffix, UnresolvedSegment},
+    resolution_subtype, specialize_call_sig, specialize_callable, specialize_member_type,
+    ty_subst_keep_unbound, PropertyAccess, TypePosition,
 };
 use crate::libraries::{Callables, FnKind, FunctionInfo, FunctionSet, PropKind, PropertySet};
 use crate::symbol_source::{HierarchyMemberView, SymbolNamespace, SymbolSource};
@@ -2255,7 +2258,7 @@ pub(crate) enum InheritedNestedClassifierPath {
     Ambiguous,
     /// Root matched an inherited nested classifier, but this suffix segment is not a direct
     /// nested classifier of the preceding owner.
-    MissingSegment(String),
+    MissingSegment(UnresolvedSegment),
     NotFound,
 }
 
@@ -2277,9 +2280,7 @@ pub(crate) fn inherited_nested_classifier_path(
     };
     match inherited_nested_classifier_name(first, roots, direct_supertypes, root_exists) {
         InheritedNestedClassifier::Found(root) => {
-            match super::qualified_classifiers::direct_nested_classifier_suffix(
-                source, root, segments,
-            ) {
+            match direct_nested_classifier_suffix(source, root, 1, segments) {
                 Ok(classifier) => InheritedNestedClassifierPath::Found(classifier),
                 Err(segment) => InheritedNestedClassifierPath::MissingSegment(segment),
             }
