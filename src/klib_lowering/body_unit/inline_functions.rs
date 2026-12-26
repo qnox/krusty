@@ -999,16 +999,22 @@ fn used_as_value(ir: &IrFile, body: ExprId, slot: u32) -> bool {
                 let modes = ir.inline_expansion_modes(callee).unwrap_or_default();
                 pending.extend(dispatch_receiver.iter().copied());
                 for (position, argument) in args.iter().enumerate() {
-                    let passed_on = modes.get(position) == Some(&InlineExpansionMode::Splice)
-                        && expected(*argument);
-                    if !passed_on {
-                        pending.push(*argument);
+                    let spliced = modes.get(position) == Some(&InlineExpansionMode::Splice);
+                    if spliced && expected(*argument) {
+                        continue;
+                    }
+                    // A lambda this call expands in place binds a captured parameter to the
+                    // same lambda; any other lambda is created, and holds what it captures.
+                    match spliced
+                        .then(|| expanded_lambda_captures(ir, *argument))
+                        .flatten()
+                    {
+                        Some(captures) => {
+                            pending.extend(captures.iter().copied().filter(|c| !expected(*c)));
+                        }
+                        None => pending.push(*argument),
                     }
                 }
-                continue;
-            }
-            IrExpr::Lambda { captures, .. } => {
-                pending.extend(captures.iter().copied().filter(|c| !expected(*c)));
                 continue;
             }
             _ => {}
@@ -1019,6 +1025,32 @@ fn used_as_value(ir: &IrFile, body: ExprId, slot: u32) -> bool {
         crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
     }
     false
+}
+
+/// The captures of the lambda `argument` an inline call expands in place, looking through the
+/// coercions that bind a generic callee's type arguments.
+fn expanded_lambda_captures(ir: &IrFile, argument: ExprId) -> Option<Vec<ExprId>> {
+    let mut argument = argument;
+    while let IrExpr::TypeOp {
+        op: IrTypeOp::ImplicitCoercion,
+        arg,
+        type_operand,
+        ..
+    } = ir.expr(argument)
+    {
+        if !matches!(type_operand.kind(), TyKind::Fun(_)) {
+            return None;
+        }
+        argument = *arg;
+    }
+    match ir.expr(argument) {
+        IrExpr::Lambda {
+            captures,
+            sam: None,
+            ..
+        } => Some(captures.to_vec()),
+        _ => None,
+    }
 }
 
 /// Whether the tree under `root` reads the local `slot`.
