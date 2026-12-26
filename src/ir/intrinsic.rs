@@ -37,12 +37,18 @@ pub enum IrIntrinsic {
     /// it into the exact enum classifier without reopening resolution.
     EnumValueOf {
         classifier: Ty,
+        /// The selected standard-library declaration, which a library body that holds this
+        /// operation is serialized as a call of.
+        inline_dependency: Option<crate::fir::ExternalCallableId>,
     },
     /// Kotlin's compiler-supplied `enumValues<T>()`. `classifier` may remain a declaration-owned
     /// reified type parameter in the emitted inline template; call-site inline specialization turns
     /// it into the exact enum classifier without reopening resolution.
     EnumValues {
         classifier: Ty,
+        /// The selected standard-library declaration, which a library body that holds this
+        /// operation is serialized as a call of.
+        inline_dependency: Option<crate::fir::ExternalCallableId>,
     },
     /// Kotlin's compiler-supplied zero-argument `enumEntries<T>()`. `classifier` may remain a
     /// declaration-owned reified type parameter in the emitted inline template; call-site inline
@@ -109,9 +115,25 @@ impl IrIntrinsic {
     /// declaration's own template it is still that declaration's parameter.
     pub fn enum_reflection_classifier(self) -> Option<Ty> {
         match self {
-            Self::EnumValueOf { classifier }
-            | Self::EnumValues { classifier }
+            Self::EnumValueOf { classifier, .. }
+            | Self::EnumValues { classifier, .. }
             | Self::EnumEntries { classifier } => Some(classifier),
+            _ => None,
+        }
+    }
+
+    /// The enum and standard-library declaration of an `enumValueOf` or `enumValues`
+    /// operation that a library body is serialized as a call of.
+    pub fn enum_reflection_call(self) -> Option<(Ty, crate::fir::ExternalCallableId)> {
+        match self {
+            Self::EnumValueOf {
+                classifier,
+                inline_dependency: Some(identity),
+            }
+            | Self::EnumValues {
+                classifier,
+                inline_dependency: Some(identity),
+            } => Some((classifier, identity)),
             _ => None,
         }
     }

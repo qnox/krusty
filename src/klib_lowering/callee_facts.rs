@@ -938,6 +938,23 @@ impl<'a> KlibCalleeFacts<'a> {
         }
     }
 
+    /// The enum reflection operation `identity` is, which body lowering realizes as the common
+    /// operation on its type argument.
+    pub(crate) fn enum_reflection(
+        &self,
+        identity: &KlibDependencyCallable,
+    ) -> Result<
+        Option<super::enum_reflection::EnumReflectionCall>,
+        super::decline::KlibBodyDeclineReason,
+    > {
+        match self.get(identity) {
+            Some(KlibCalleeFact::Selected(callables)) => {
+                super::enum_reflection::authenticate(callables[0])
+            }
+            Some(KlibCalleeFact::Ambiguous) | None => Ok(None),
+        }
+    }
+
     /// The `suspendCoroutineUninterceptedOrReturn` call shape `identity` is, authenticated against
     /// its serialized declaration; `None` for any other declaration.
     pub(super) fn unintercepted_suspension(

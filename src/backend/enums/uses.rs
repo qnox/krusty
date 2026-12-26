@@ -114,7 +114,7 @@ fn values_of(expression: &IrExpr) -> Option<TypeName> {
         IrExpr::EnumValues { classifier } => Some(*classifier),
         IrExpr::Call { callee, .. } => match &**callee {
             Callee::Intrinsic {
-                operation: IrIntrinsic::EnumValues { classifier },
+                operation: IrIntrinsic::EnumValues { classifier, .. },
                 ..
             } => named_enum(*classifier),
             _ => None,
@@ -130,7 +130,7 @@ fn value_of_of(expression: &IrExpr) -> Option<(TypeName, ExprId)> {
         IrExpr::Call { callee, args, .. } => match (&**callee, args.as_slice()) {
             (
                 Callee::Intrinsic {
-                    operation: IrIntrinsic::EnumValueOf { classifier },
+                    operation: IrIntrinsic::EnumValueOf { classifier, .. },
                     ..
                 },
                 [name],
@@ -192,13 +192,13 @@ fn rewrite_one(ir: &mut IrFile, realized: &HashMap<TypeName, Realized>, expressi
         // `E.values()`, and `enumValues<E>()` once inline specialization has named the enum.
         node if values_of(node).is_some() => {
             let classifier = values_of(node).expect("matched above");
-            let Some(enum_class) = realized.get(&classifier) else {
-                return;
-            };
-            IrExpr::Call {
-                callee: Box::new(Callee::local(enum_class.values)),
-                dispatch_receiver: None,
-                args: Vec::new(),
+            match realized.get(&classifier) {
+                Some(enum_class) => IrExpr::Call {
+                    callee: Box::new(Callee::local(enum_class.values)),
+                    dispatch_receiver: None,
+                    args: Vec::new(),
+                },
+                None => IrExpr::EnumValues { classifier },
             }
         }
         // `enumValueOf<E>(name)` once inline specialization has named the enum. An enum another

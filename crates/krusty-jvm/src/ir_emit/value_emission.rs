@@ -923,7 +923,7 @@ impl super::Emitter<'_> {
                     | krusty::ir::IrIntrinsic::NullableAnyToString { .. }) => {
                         self.emit_builtin_member(e, op, dispatch_receiver.unwrap(), args, code)
                     }
-                    krusty::ir::IrIntrinsic::EnumValues { classifier } => {
+                    krusty::ir::IrIntrinsic::EnumValues { classifier, .. } => {
                         self.mark_reified_enum_call_site(e, *classifier, code);
                         self.emit_enum_values(*classifier, code);
                     }
@@ -931,7 +931,7 @@ impl super::Emitter<'_> {
                         self.mark_reified_enum_call_site(e, *classifier, code);
                         self.emit_enum_entries(*classifier, code);
                     }
-                    krusty::ir::IrIntrinsic::EnumValueOf { classifier } => {
+                    krusty::ir::IrIntrinsic::EnumValueOf { classifier, .. } => {
                         self.emit_enum_value_of(e, *classifier, args[0], code);
                     }
                     krusty::ir::IrIntrinsic::PrimitiveCompare { operand, .. } => {

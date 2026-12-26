@@ -315,11 +315,17 @@ pub enum FirIntrinsic {
     /// it, named by inline specialization the same way.
     EnumValueOf {
         classifier: ResolvedTy,
+        /// The selected standard-library declaration, which a library body that holds this
+        /// operation is serialized as a call of.
+        inline_dependency: Option<ExternalCallableId>,
     },
     /// `enumValues<T>()` of a reified type parameter, inside the inline function that declares it.
     /// Inline specialization names the enum; until then `classifier` is that parameter.
     EnumValues {
         classifier: ResolvedTy,
+        /// The selected standard-library declaration, which a library body that holds this
+        /// operation is serialized as a call of.
+        inline_dependency: Option<ExternalCallableId>,
     },
     /// `enumEntries<T>()` of a reified type parameter, inside the inline function that declares
     /// it, named by inline specialization the same way.

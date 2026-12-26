@@ -1746,13 +1746,19 @@ pub(super) fn lower_fir_intrinsic(operation: &crate::fir::FirIntrinsic) -> crate
                 element: element.get(),
             }
         }
-        crate::fir::FirIntrinsic::EnumValueOf { classifier } => {
-            crate::ir::IrIntrinsic::EnumValueOf {
-                classifier: classifier.get(),
-            }
-        }
-        crate::fir::FirIntrinsic::EnumValues { classifier } => crate::ir::IrIntrinsic::EnumValues {
+        crate::fir::FirIntrinsic::EnumValueOf {
+            classifier,
+            inline_dependency,
+        } => crate::ir::IrIntrinsic::EnumValueOf {
             classifier: classifier.get(),
+            inline_dependency: *inline_dependency,
+        },
+        crate::fir::FirIntrinsic::EnumValues {
+            classifier,
+            inline_dependency,
+        } => crate::ir::IrIntrinsic::EnumValues {
+            classifier: classifier.get(),
+            inline_dependency: *inline_dependency,
         },
         crate::fir::FirIntrinsic::EnumEntries { classifier } => {
             crate::ir::IrIntrinsic::EnumEntries {

@@ -260,6 +260,16 @@ pub(super) trait CallLinker {
         Ok(None)
     }
 
+    /// The enum reflection operation this linker's selected declaration of `callee` is:
+    /// `enumValueOf` or `enumValues`, which a body realizes as the common operation
+    /// on its type argument.
+    fn enum_reflection(
+        &self,
+        _callee: &crate::libraries::KlibDeclarationSignature,
+    ) -> Lowered<Option<super::enum_reflection::EnumReflectionCall>> {
+        Ok(None)
+    }
+
     /// What decides whether a call of an inline function never returns. A linker that expands
     /// no dependency inline function proves none.
     fn inline_completion(&self) -> &dyn termination::InlineCompletion {
