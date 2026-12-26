@@ -149,8 +149,6 @@ size/helloWorldPromise.kt
 specialBuiltins/enumAsOrdinaled.kt
 specialBuiltins/throwableComplex.kt
 stringTrim/stringTrim.kt
-strings/charSequenceGet.kt
-strings/charSequenceSubSequence.kt
 super/innerClassLabeledSuperProperty2.kt
 super/innerClassQualifiedFunctionCall.kt
 super/innerClassQualifiedPropertyAccess.kt
