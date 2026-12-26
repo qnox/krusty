@@ -397,21 +397,32 @@ impl<'a, 'b> Extraction<'a, 'b> {
                 Draw::Ordered
             }
             IrExpr::TypeOp {
-                op: IrTypeOp::ImplicitCoercion,
+                op,
                 arg,
+                same_erased_upper_bound,
                 ..
             } => {
                 self.extract(arg)?;
-                Draw::Nothing
-            }
-            IrExpr::TypeOp {
-                op: IrTypeOp::Cast,
-                arg,
-                same_erased_upper_bound: true,
-                ..
-            } => {
-                self.extract(arg)?;
-                Draw::Nothing
+                // A written `is` or `!is` is drawn under its operator. A cast the program checks,
+                // written or smart, is stored without being drawn. A coercion is neither.
+                let written = match written_type_operator(op) {
+                    Some(token) => self.token_after(arg, expression, token)?,
+                    None => None,
+                };
+                match op {
+                    IrTypeOp::InstanceOf | IrTypeOp::NotInstanceOf => {
+                        written.map_or(Draw::Nothing, Draw::At)
+                    }
+                    IrTypeOp::Cast | IrTypeOp::CastNonNull
+                        if written.is_some() || !same_erased_upper_bound =>
+                    {
+                        Draw::Ordered
+                    }
+                    IrTypeOp::Cast
+                    | IrTypeOp::CastNonNull
+                    | IrTypeOp::SafeCast
+                    | IrTypeOp::ImplicitCoercion => Draw::Nothing,
+                }
             }
             IrExpr::Checked(operation) => {
                 let receiver = match &*operation {
@@ -515,6 +526,32 @@ impl<'a, 'b> Extraction<'a, 'b> {
         Err("an operator that is not written between its operands")
     }
 
+    /// Where `token` is written after `operand`, inside `expression`.
+    fn token_after(
+        &self,
+        operand: ExprId,
+        expression: ExprId,
+        token: &str,
+    ) -> Result<Option<u32>, &'static str> {
+        let span = |expression| {
+            self.source
+                .expression_span(self.ir, expression)
+                .ok_or("an operand without a source position")
+        };
+        let (from, to) = (span(operand)?.hi as usize, span(expression)?.hi as usize);
+        let text = self.source.text.as_bytes();
+        let mut at = from;
+        while at < to {
+            at = skip_trivia(text, at);
+            // Only closing parentheses can stand between the operand and its operator.
+            if text.get(at) != Some(&b')') {
+                break;
+            }
+            at += 1;
+        }
+        Ok((at < to && text[at..].starts_with(token.as_bytes())).then_some(at as u32))
+    }
+
     fn type_of(&self, expression: ExprId) -> Result<Ty, &'static str> {
         if let Some(ty) = self.ir.logical_type(expression) {
             return Ok(ty);
@@ -522,6 +559,11 @@ impl<'a, 'b> Extraction<'a, 'b> {
         Ok(match &self.ir.exprs[expression as usize] {
             IrExpr::Equality { .. } => Ty::Boolean,
             IrExpr::StringConcat(..) => Ty::String,
+            IrExpr::TypeOp {
+                op: IrTypeOp::InstanceOf | IrTypeOp::NotInstanceOf,
+                ..
+            } => Ty::Boolean,
+            IrExpr::TypeOp { type_operand, .. } => *type_operand,
             IrExpr::Const(constant) => match constant {
                 IrConst::Boolean(_) => Ty::Boolean,
                 IrConst::Byte(_) => Ty::Byte,
@@ -560,5 +602,16 @@ impl<'a, 'b> Extraction<'a, 'b> {
             parts,
             crate::ir::IrConcatForm::Template,
         ))
+    }
+}
+
+/// How the source spells a type operation that it can write.
+fn written_type_operator(op: IrTypeOp) -> Option<&'static str> {
+    match op {
+        IrTypeOp::InstanceOf => Some("is"),
+        IrTypeOp::NotInstanceOf => Some("!is"),
+        IrTypeOp::Cast | IrTypeOp::CastNonNull => Some("as"),
+        // `as?` is lowered to a branch before it reaches a plugin.
+        IrTypeOp::SafeCast | IrTypeOp::ImplicitCoercion => None,
     }
 }

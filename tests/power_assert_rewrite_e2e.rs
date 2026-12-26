@@ -295,6 +295,16 @@ fun either(a: Int, b: Int) {
     require(a == 2 || b == 1)
 }
 
+fun checked(value: Any, other: Any) {
+    require(value is String)
+    require(value !is Int)
+    require((other as String).length > 2)
+}
+
+fun narrowed(value: Any) {
+    require(value is String && value.length > 2)
+}
+
 fun worded(count: Int) {
     require(count == 3) { "count was $count" }
 }
