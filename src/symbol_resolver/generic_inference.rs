@@ -2233,9 +2233,12 @@ fn formal_is_lambda_result(signature: &GenericSig, formal: &str) -> bool {
         })
 }
 
-/// [`formal_is_lambda_result`] for a variable no other value parameter mentions: `pass(value: T,
-/// action: () -> T?)` takes `T` from `value` as well, so the expectation's non-null half stays its
-/// solution there and the lambda is not the variable's only evidence.
+/// [`formal_is_lambda_result`] for a variable no value argument bounds before a lambda body is
+/// analyzed: `pass(value: T, action: () -> T?)` takes `T` from `value` as well, so the
+/// expectation's non-null half stays its solution there. Every function-typed parameter is lambda
+/// evidence, whatever else mentions the variable: its result is a lower bound that arrives with the
+/// body, beside the expectation's upper bound (`pick(first: () -> T, second: () -> T?)` is pinned
+/// against kotlinc in the shared program).
 fn formal_has_only_lambda_evidence(signature: &GenericSig, formal: &str) -> bool {
     let formals = [crate::types::TyParamName::new(formal)];
     formal_is_lambda_result(signature, formal)

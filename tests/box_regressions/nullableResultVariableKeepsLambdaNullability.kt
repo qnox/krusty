@@ -37,6 +37,7 @@ class Manager(private val parent: Manager?, private val present: Boolean) {
 
 fun box(): String {
     if (!gateWorks()) return "pass with value"
+    if (!pickWorks()) return "pick"
     val chain = Manager(Manager(null, true), false)
     if (chain.viaElvis("a")?.key != "a") return "elvis"
     if (chain.viaReturn("b")?.key != "b") return "return"
@@ -57,3 +58,28 @@ class Gate {
 }
 
 fun gateWorks(): Boolean = Gate().choose(true) == null && Gate().choose(false) == "OK"
+
+// A second function-typed parameter is lambda evidence for the same variable: the first lambda's
+// non-null result and the second's nullable one are lower bounds of one solution, and the
+// expected `String?` bounds it from above, exactly as for a single lambda.
+inline fun <T> pick(first: () -> T, second: () -> T?): T? = second() ?: first()
+
+fun lookup(present: Boolean): String? = if (present) "p" else null
+
+fun viaPick(present: Boolean): String? = pick({ "first" }, { lookup(present) })
+
+fun viaPickNullableFirst(present: Boolean): String? = pick({ lookup(present) }, { lookup(present) })
+
+fun viaPickDeclared(present: Boolean): String? {
+    val found: String? = pick({ "first" }, { lookup(present) })
+    return found
+}
+
+fun viaPickStop(stop: Boolean): String? = pick({ "first" }) {
+    if (stop) return null
+    "second"
+}
+
+fun pickWorks(): Boolean =
+    viaPick(true) == "p" && viaPick(false) == "first" && viaPickNullableFirst(false) == null &&
+        viaPickDeclared(false) == "first" && viaPickStop(true) == null && viaPickStop(false) == "second"
