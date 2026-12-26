@@ -760,13 +760,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         }
         let mut operands = Vec::with_capacity(call.args.len());
         for argument in call.args {
-            let Some(value) = self.expression(*argument)? else {
+            let Some(operand) = self.handed_over(*argument)? else {
                 return Ok(None);
             };
             if self.terminated {
                 return Ok(None);
             }
-            operands.push((value, self.physical_type(*argument)));
+            operands.push(operand);
         }
         let runtime_operands = operands.clone();
         self.dispatch_by_implementor_with(

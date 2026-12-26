@@ -50,6 +50,7 @@ impl BodyLowering<'_, '_, '_> {
     /// An expression coerced to the carrier of `target`.
     pub(super) fn coerce(&mut self, arg: u32, target: Ty) -> Result<Option<Value>, Unsupported> {
         let arg = self.smart_cast_operand(arg, target).unwrap_or(arg);
+        let arg = self.scalar_operand(arg, target);
         let Some(value) = self.expression(arg)? else {
             // `Unit` is a value in Kotlin, and a position that wants a reference wants that value:
             // `val u: Any = Unit`, an argument of type `Any?`, a `Unit`-returning lambda's result.

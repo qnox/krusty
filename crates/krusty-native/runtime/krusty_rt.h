@@ -610,6 +610,7 @@ KRef kt_mutable_list_single(KRef value);
 KRef kt_mutable_list_copy_of(KRef elements);
 kt_boolean kt_mutable_list_add(KRef self, KRef value);
 kt_boolean kt_mutable_list_add_int(KRef self, kt_int value);
+kt_boolean kt_mutable_collection_add_int(KRef self, kt_int value);
 void kt_mutable_list_add_at(KRef self, kt_int index, KRef value);
 void kt_mutable_list_ensure_capacity(KRef self, kt_int minimum);
 /* Answers the element that was there, as Kotlin's `set` does. */
