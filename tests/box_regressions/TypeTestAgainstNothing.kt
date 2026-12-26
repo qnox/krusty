@@ -1,20 +1,24 @@
 // WITH_STDLIB
-
+// FILE: lib.kt
 inline fun <reified T> isOf(x: Any?): Boolean = x is T
 
 inline fun <reified T> castTo(x: Any?): T = x as T
 
-fun nothingOrNull(x: Any?): Boolean = x is Nothing?
+inline fun <reified T> negated(value: T): T {
+    return when (value) {
+        is Float -> -value as T
+        is Double -> -value as T
+        else -> throw NumberFormatException()
+    }
+}
 
-fun notNothingOrNull(x: Any?): Boolean = x !is Nothing?
-
+// FILE: main.kt
 fun box(): String {
-    if (isOf<Nothing?>("a")) return "reified: a string is not Nothing?"
-    if (!isOf<Nothing?>(null)) return "reified: null is Nothing?"
-    if (castTo<Nothing?>(null) != null) return "cast"
-    if (nothingOrNull("a")) return "plain: a string is not Nothing?"
-    if (!nothingOrNull(null)) return "plain: null is Nothing?"
-    if (!notNothingOrNull("a")) return "negated: a string"
-    if (notNothingOrNull(null)) return "negated: null"
-    return "OK"
+    if (!isOf<String>("a")) return "is String"
+    if (isOf<Int>("a")) return "is Int"
+    if (negated(0.0).toString() != "-0.0") return "Double"
+    if (negated(0.0f).toString() != "-0.0") return "Float"
+    if (castTo<Nothing?>(null) != null || isOf<Nothing?>("a")) return "Nothing?"
+    if (!isOf<Nothing?>(null)) return "null is Nothing?"
+    return castTo<String>("OK")
 }
