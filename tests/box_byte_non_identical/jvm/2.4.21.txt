@@ -561,7 +561,6 @@ regressions/commonSupertypeContravariant.kt
 regressions/companionBlockFunctionValueClassResult.kt
 regressions/crossFileInlineWhenMapping.kt
 regressions/crossinlineReferenceToPrivateFunctionAcrossModules.kt
-regressions/dependencyMemberExtensionPropertyCarrier.kt
 regressions/emptyArrayOfConstructorDelegation.kt
 regressions/finallyOnEveryExit.kt
 regressions/floatingSign.kt
