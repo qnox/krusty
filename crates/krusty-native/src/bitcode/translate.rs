@@ -49,11 +49,30 @@ fn fail<T>(helper: &str, reason: impl Into<String>) -> Result<T, TranslateError>
     })
 }
 
+/// A helper to translate: the module's function and the symbol the object defines it as. They are
+/// the same name unless the library reaches the function through another one, as a stub-mode
+/// cinterop library does (the global that points at the wrapper is the name a call binds to).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Helper<'a> {
+    pub function: &'a str,
+    pub symbol: &'a str,
+}
+
+impl<'a> Helper<'a> {
+    /// A helper defined under its own name.
+    pub fn named(function: &'a str) -> Self {
+        Self {
+            function,
+            symbol: function,
+        }
+    }
+}
+
 /// A relocatable object defining `helpers` (and what they call that the module defines), with every
 /// other function they call left as an undefined symbol for the link to resolve.
 pub fn translate(
     module: &Module,
-    helpers: &[&str],
+    helpers: &[Helper<'_>],
     target: NativeTarget,
 ) -> Result<Vec<u8>, TranslateError> {
     let isa = isa_for(target, true).map_err(|error| TranslateError {
@@ -74,16 +93,22 @@ pub fn translate(
         isa,
         object: ObjectModule::new(builder),
         ids: HashMap::new(),
+        symbols: HashMap::new(),
         queue: Vec::new(),
     };
+    let mut requested = Vec::new();
     for helper in helpers {
         let Some(index) = module
             .functions
             .iter()
-            .position(|function| function.name == *helper)
+            .position(|function| function.name == helper.function)
         else {
-            return fail(helper, "the library has no such function");
+            return fail(helper.function, "the library has no such function");
         };
+        translation.symbols.insert(index, helper.symbol.to_string());
+        requested.push(index);
+    }
+    for index in requested {
         translation.require(index, true)?;
     }
     while let Some(index) = translation.queue.pop() {
@@ -104,6 +129,8 @@ struct Translation<'a> {
     isa: OwnedTargetIsa,
     object: ObjectModule,
     ids: HashMap<usize, FuncId>,
+    /// The symbol a function is defined or called as, where it is not its own name.
+    symbols: HashMap<usize, String>,
     /// Functions declared but not yet given a body.
     queue: Vec<usize>,
 }
@@ -164,9 +191,10 @@ impl Translation<'_> {
         } else {
             Linkage::Import
         };
+        let symbol = self.symbols.get(&index).unwrap_or(&function.name).clone();
         let id = self
             .object
-            .declare_function(&function.name, linkage, &signature)
+            .declare_function(&symbol, linkage, &signature)
             .map_err(|error| TranslateError {
                 helper: function.name.clone(),
                 reason: format!("declaration ({error})"),
