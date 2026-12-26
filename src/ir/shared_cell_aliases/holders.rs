@@ -47,6 +47,47 @@ pub fn restore_erased_escaping_capture_holders(ir: &mut IrFile, holders: &CellHo
     for body in bodies {
         restore_body(ir, body, holders);
     }
+    restore_class_capture_accesses(ir, holders);
+}
+
+/// A class's capture field of a shared cell holds the cell its construction passes, on the holder
+/// its recorded element selects. An inline copy of a class body substitutes a type parameter in
+/// its accesses, which selects a primitive holder, while the field keeps the erased one. The
+/// accesses go through the field's holder: a primitive element is boxed into it and unboxed on the
+/// way out, as for an escaping lambda's capture parameter.
+fn restore_class_capture_accesses(ir: &mut IrFile, holders: &CellHolders<'_>) {
+    if ir.shared_class_capture_fields.is_empty() {
+        return;
+    }
+    let mut reads = Vec::new();
+    let mut writes = Vec::new();
+    for id in 0..ir.exprs.len() as ExprId {
+        let (holder, element, is_write) = match ir.expr(id) {
+            IrExpr::RefGet { holder, elem } => (*holder, *elem, false),
+            IrExpr::RefSet { holder, elem, .. } => (*holder, *elem, true),
+            _ => continue,
+        };
+        let IrExpr::GetField { class, index, .. } = ir.expr(holder) else {
+            continue;
+        };
+        let Some(&field_element) = ir.shared_class_capture_fields.get(&(*class, *index)) else {
+            continue;
+        };
+        if (holders.holder)(&element) == (holders.holder)(&field_element) {
+            continue;
+        }
+        if is_write {
+            writes.push((id, field_element));
+        } else {
+            reads.push((id, element, field_element));
+        }
+    }
+    for (id, element, field_element) in reads {
+        reread_through_erased_holder(ir, id, element, field_element);
+    }
+    for (id, field_element) in writes {
+        box_into_erased_holder(ir, id, field_element);
+    }
 }
 
 fn restore_body(ir: &mut IrFile, body: ExprId, holders: &CellHolders<'_>) {
