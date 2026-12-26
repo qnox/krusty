@@ -1723,7 +1723,10 @@ impl Checker<'_> {
         // companion `val Name: (P) -> R`) joins that constructor's failure group when it rejects.
         if !arguments_already_mapped && self.has_deferred_constructor_failure(call) {
             let applicability = if params.len() != arg_tys.len() {
-                Some(constructor_rung_failure::RungApplicability::ArgumentMapping)
+                Some(
+                    super::candidate_applicability::ApplicabilityLevel::ArgumentsMappingError
+                        .into(),
+                )
             } else {
                 // The function value's positional shape through the shared applicability check,
                 // so argument conversions (an integer literal for a `Long`) apply as for any call.
@@ -1748,7 +1751,7 @@ impl Checker<'_> {
                     },
                 )
                 .is_none()
-                .then_some(constructor_rung_failure::RungApplicability::TypeMismatch)
+                .then_some(super::candidate_applicability::ApplicabilityLevel::Inapplicable.into())
             };
             if let Some(applicability) = applicability {
                 if self.settle_deferred_constructor_failure(scope, call, args, applicability) {

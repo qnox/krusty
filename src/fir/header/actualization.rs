@@ -217,6 +217,8 @@ impl ShapeMismatch {
 /// One `actual` classifier and the `expect` members it never implemented.
 #[derive(Clone, Debug)]
 pub struct UnactualizedMembers {
+    /// The `expect` classifier whose members are owed.
+    pub expect: DeclarationId,
     pub classifier: DeclarationId,
     pub expected: Vec<OwedMember>,
 }
@@ -1888,6 +1890,7 @@ pub fn actualization(
         }
         if !owed.is_empty() {
             unactualized_members.push(UnactualizedMembers {
+                expect: pair.expect,
                 classifier: pair.actual,
                 expected: owed,
             });

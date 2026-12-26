@@ -117,7 +117,6 @@ closures/kt11634_3.kt
 closures/kt11634_4.kt
 closures/kt4137.kt
 closures/kt47894_inlineFunWithObjectWithNothing.kt
-closures/localFunctionInInitBlock.kt
 closures/subclosuresWithinInitializers.kt
 collections/addCollectionStubWithCovariantOverride.kt
 collections/inheritFromAbstractMutableListInt.kt
@@ -330,7 +329,6 @@ elvis/kt87816.kt
 elvis/ofNonNullableResultType.kt
 elvis/withNothingConstraintAndExpectedType.kt
 enum/kt20651_inlineLambda.kt
-enum/kt46605.kt
 enum/kt7257.kt
 enum/kt7257_anonObjectInit.kt
 evaluate/intrinsicConst/bitwiseOperations.kt
@@ -483,7 +481,6 @@ inlineClasses/iterateOverArrayOfInlineClassValues.kt
 inlineClasses/iterateOverArrayOfInlineClassValuesGeneric.kt
 inlineClasses/jvmInline.kt
 inlineClasses/kt25246.kt
-inlineClasses/kt25771.kt
 inlineClasses/kt27096Generic.kt
 inlineClasses/kt27096_enum.kt
 inlineClasses/kt27096_enumGeneric.kt
@@ -627,7 +624,6 @@ regressions/generatedValueClassMembers.kt
 regressions/genericExtensionPropertyLosesToConcrete.kt
 regressions/immediateFunctionLiteralOperands.kt
 regressions/immediateLambdaEscapingOperands.kt
-regressions/inlineCallsInInitializerLambda.kt
 regressions/inlineDefaultLambdaCapturedByClosure.kt
 regressions/inlineDefaultStubRun.kt
 regressions/inlineLibraryFunctionReference.kt
@@ -639,7 +635,6 @@ regressions/intersectionArgumentFixedByInvariantSibling.kt
 regressions/invisibleJavaFieldYieldsToExtensionProperty.kt
 regressions/klibIndicesBounds.kt
 regressions/knownPrimaryConstructorRoles.kt
-regressions/kt10143.kt
 regressions/kt47279.kt
 regressions/libraryClassInheritedDefaults.kt
 regressions/librarySamLambdaComparator.kt
