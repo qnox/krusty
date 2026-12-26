@@ -1386,6 +1386,16 @@ fn compilation_target(platform: KotlincPlatform) -> CompilationTarget {
     }
 }
 
+/// Whether `line` opens with a Kotlin exception's name and a colon: `kotlin.IllegalStateException:`,
+/// or the bare `ClassCastException:` Node prints when the runtime throws while it builds the
+/// JavaScript error of a cast failure (kotlinc-wasm 2.4 on wasm-js).
+fn names_an_uncaught_kotlin_exception(line: &str) -> bool {
+    let Some((name, _)) = line.split_once(':') else {
+        return false;
+    };
+    name.ends_with("Exception") && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '.')
+}
+
 fn kotlinc_wasm_outcome(target: CompilationTarget, source: &str) -> Option<Outcome> {
     let work = common::scratch_dir().expect("allocate the Kotlin/Wasm fixture");
     let paths = if source.contains("// FILE:") {
@@ -1427,9 +1437,7 @@ fn kotlinc_wasm_outcome(target: CompilationTarget, source: &str) -> Option<Outco
         // as the JavaScript error the runtime made of it.
         Err(error)
             if error.contains("WebAssembly.Exception")
-                || error
-                    .lines()
-                    .any(|line| line.starts_with("kotlin.") && line.contains("Exception:")) =>
+                || error.lines().any(names_an_uncaught_kotlin_exception) =>
         {
             Outcome::Uncaught
         }

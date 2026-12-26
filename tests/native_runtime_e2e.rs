@@ -1074,6 +1074,11 @@ fn leading_zero_bits_count_down_from_the_whole_width() {
 }
 
 #[test]
+fn set_bits_count_each_one_of_the_value() {
+    run_driver("count_one_bits_known_answers");
+}
+
+#[test]
 fn an_array_too_large_for_the_allocator_is_out_of_memory() {
     run_driver_expecting_failure("array_new_overflow", "krusty: out of memory\n");
 }

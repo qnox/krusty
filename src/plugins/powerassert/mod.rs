@@ -8,12 +8,9 @@
 mod diagram;
 mod transform;
 
-use crate::ir::{
-    Callee, ExprId, IrEnclosure, IrExpr, IrFile, IrGeneratedDeclarationDebug,
-    IrGeneratedFunctionPublication, IrLiftingSequence, IrParameterIdentity, IrValueCapture,
-};
+use crate::ir::{Callee, ClassId, ExprId, IrExpr, IrFile};
 use crate::plugins::cli::PluginOption;
-use crate::plugins::runtime_declarations::{PluginRuntime, RuntimeOverloads};
+use crate::plugins::runtime_declarations::{PluginLambda, PluginRuntime, RuntimeOverloads};
 use crate::plugins::{IrPlugin, PluginRejection, PluginSourceView};
 use crate::types::{FnSig, Ty, TyKind, TypeName};
 
@@ -240,71 +237,69 @@ fn transform_call(
         ir,
         source,
         next,
+        call: site.call,
+        temporaries: 0,
         branched: false,
         statements: Vec::new(),
         marks: Vec::new(),
         values: Vec::new(),
     };
-    // The written message is one function value, kept in a local so that every path can pass it.
-    let written = written.map(|message| {
-        let local = extraction.next;
-        extraction.next += 1;
-        let declaration = extraction.ir.add_expr(IrExpr::Variable {
-            index: local,
-            ty: params[1],
-            init: Some(message),
-            named: false,
-        });
-        extraction.statements.push(declaration);
-        (local, params[1])
+    let mut written = written.map(|message| match is_literal(extraction.ir, message) {
+        // kotlinc's plugin invokes a written literal inside its own lambda, where it is expanded.
+        true => Message::Literal {
+            lambda: message,
+            reads: captured_reads(extraction.ir, message),
+            used: false,
+        },
+        // Any other written message is one function value, kept in a local for every path.
+        false => {
+            let local = extraction.next;
+            extraction.next += 1;
+            let declaration = extraction.ir.add_expr(IrExpr::Variable {
+                index: local,
+                ty: params[1],
+                init: Some(message),
+                named: false,
+            });
+            extraction.statements.push(declaration);
+            Message::Local(local, params[1])
+        }
     });
     let hoisted = std::mem::take(&mut extraction.statements);
     let call = site.call;
     let enclosing = site.enclosing;
     let paths = {
-        let finish = move |extraction: &mut transform::Extraction<'_, '_>, value: ExprId| {
+        let mut finish = move |extraction: &mut transform::Extraction<'_, '_>, value: ExprId| {
             let values = extraction.values.clone();
-            let mut captured = values.iter().map(|&(_, ty)| ty).collect::<Vec<_>>();
             let mut captures = values
                 .iter()
-                .map(|&(local, _)| extraction.ir.add_expr(IrExpr::GetValue(local)))
+                .enumerate()
+                .map(|(ordinal, &(local, ty))| (local, ty, format!("tmp{ordinal}_Explain")))
                 .collect::<Vec<_>>();
-            let prefix = written.map(|(local, ty)| {
-                let parameter = captured.len() as u32;
-                captured.push(ty);
-                captures.push(extraction.ir.add_expr(IrExpr::GetValue(local)));
-                let func = extraction.ir.add_expr(IrExpr::GetValue(parameter));
-                extraction.ir.add_expr(IrExpr::InvokeFunction {
-                    func,
-                    args: Vec::new(),
-                    params: Vec::new(),
-                    ret: Ty::obj("kotlin/Any"),
-                    owner: None,
-                })
-            });
-            let body = extraction.message(span, prefix);
-            let name = format!(
-                "{}$power_assert",
-                extraction.ir.functions[enclosing as usize].name
-            );
-            let parameters = captured.len();
-            let implementation = extraction.function(name, captured, Ty::String, body);
-            let sequence = IrLiftingSequence {
-                source: extraction.source.source,
-                owner: "file".into(),
-                container: extraction.ir.functions[enclosing as usize]
-                    .name
-                    .as_str()
-                    .into(),
+            let mut shared = Vec::new();
+            let prefix = written
+                .as_mut()
+                .map(|written| written.invocation(extraction.ir, &mut captures, &mut shared))
+                .transpose()?;
+            let expand = match written {
+                Some(Message::Literal { .. }) => prefix,
+                _ => None,
             };
-            let lambda = publish_lambda(
+            let body = extraction.message(span, prefix);
+            let (lambda, implementation) = runtime.lambda(
                 extraction.ir,
-                sequence,
-                enclosing,
-                implementation,
-                parameters,
-                captures,
-            );
+                PluginLambda {
+                    at: call,
+                    enclosing: extraction.ir.functions[enclosing as usize].name.clone(),
+                    owner: owning_class(extraction.ir, enclosing),
+                    captures,
+                    body,
+                    result: Ty::String,
+                    expand,
+                    shared,
+                },
+            )?;
+            place_in_owner(extraction.ir, enclosing, implementation);
             let passed = extraction.again(value)?;
             let rewritten = extraction.ir.add_expr(IrExpr::Call {
                 callee: callee.clone(),
@@ -315,7 +310,7 @@ fn transform_call(
             extraction.ir.copy_position(call, rewritten);
             Ok(rewritten)
         };
-        extraction.paths(condition, &finish)?
+        extraction.paths(condition, &mut finish)?
     };
     ir.exprs[site.call as usize] = IrExpr::Block {
         stmts: hoisted,
@@ -324,60 +319,181 @@ fn transform_call(
     Ok(())
 }
 
-/// The function value over `implementation`, placed as a lambda of the enclosing function.
-fn publish_lambda(
-    ir: &mut IrFile,
-    sequence: IrLiftingSequence,
-    enclosing: u32,
-    implementation: u32,
-    parameters: usize,
-    captures: Vec<ExprId>,
-) -> ExprId {
-    ir.set_method_visibility(implementation, crate::types::Visibility::Private);
-    let capture = IrValueCapture {
-        declaration: crate::ir::IrCapturedDeclaration::Parameter,
-        capturer: crate::ir::IrCapturingCallable::Lambda,
-        crossinline_parameter: None,
+fn is_literal(ir: &IrFile, message: ExprId) -> bool {
+    matches!(
+        ir.exprs[message as usize],
+        IrExpr::Lambda {
+            inline_body: Some(_),
+            sam: None,
+            ..
+        }
+    )
+}
+
+/// The message a call writes itself.
+enum Message {
+    Literal {
+        lambda: ExprId,
+        /// What the literal captures in the caller, or why it cannot be moved.
+        reads: Result<Vec<CapturedRead>, &'static str>,
+        used: bool,
+    },
+    Local(u32, Ty),
+}
+
+impl Message {
+    /// The message's invocation inside a path's own lambda, which captures what it reads.
+    fn invocation(
+        &mut self,
+        ir: &mut IrFile,
+        captures: &mut Vec<(u32, Ty, String)>,
+        shared: &mut Vec<(u32, Ty)>,
+    ) -> Result<ExprId, &'static str> {
+        let func = match self {
+            Message::Local(local, ty) => {
+                let parameter = captures.len() as u32;
+                captures.push((*local, *ty, "message".to_string()));
+                ir.add_expr(IrExpr::GetValue(parameter))
+            }
+            Message::Literal {
+                lambda,
+                reads,
+                used,
+            } => {
+                // Every path expands its own copy of the literal.
+                let copy = if std::mem::replace(used, true) {
+                    crate::ir::clone_expression_with_own_lambdas(ir, *lambda)
+                } else {
+                    *lambda
+                };
+                let reads = reads.as_ref().map_err(|why| *why)?;
+                capture_through_parameters(ir, copy, reads, captures, shared);
+                copy
+            }
+        };
+        Ok(ir.add_expr(IrExpr::InvokeFunction {
+            func,
+            args: Vec::new(),
+            params: Vec::new(),
+            ret: Ty::obj("kotlin/Any"),
+            owner: None,
+        }))
+    }
+}
+
+/// One value a message literal captures: an expression that reads it from a caller local, such
+/// as the local itself, or a stored capture or enclosing instance reached from `this`.
+struct CapturedRead {
+    value: ExprId,
+    local: u32,
+    local_ty: Ty,
+    /// The type the captured shared cell holds, when the capture is a cell of a reassigned local.
+    shared: Option<Ty>,
+}
+
+/// What the literal at `lambda` captures in the caller.
+fn captured_reads(ir: &IrFile, lambda: ExprId) -> Result<Vec<CapturedRead>, &'static str> {
+    let IrExpr::Lambda {
+        impl_fn,
+        ref captures,
+        ..
+    } = ir.exprs[lambda as usize]
+    else {
+        return Err("this message");
     };
-    let parameter_identities = (0..parameters as u32)
-        .map(|ordinal| {
-            IrParameterIdentity::captured_value(Some(format!("p{ordinal}")), ordinal, capture)
+    captures
+        .iter()
+        .zip(&ir.functions[impl_fn as usize].params)
+        .enumerate()
+        .map(|(parameter, (&value, &ty))| {
+            let (local, local_ty) =
+                read_root(ir, value, ty).ok_or("a message that captures this value")?;
+            Ok(CapturedRead {
+                value,
+                local,
+                local_ty,
+                shared: ir
+                    .shared_capture_parameters
+                    .get(&(impl_fn, parameter as u32))
+                    .copied(),
+            })
+        })
+        .collect()
+}
+
+/// The caller local the read at `value` starts from, and that local's type. `ty` is the type of
+/// the value the read produces.
+fn read_root(ir: &IrFile, value: ExprId, ty: Ty) -> Option<(u32, Ty)> {
+    match ir.exprs[value as usize] {
+        IrExpr::GetValue(local) => Some((local, ty)),
+        IrExpr::GetField {
+            receiver, class, ..
+        } => {
+            let owner = Ty::obj_name(ir.classes[class as usize].fq_name);
+            read_root(ir, receiver, owner)
+        }
+        IrExpr::EnclosingInstance {
+            receiver, inner, ..
+        } => read_root(ir, receiver, Ty::obj_name(inner)),
+        _ => None,
+    }
+}
+
+/// The read at `value` again, starting from `parameter` instead of its caller local.
+fn read_from(ir: &mut IrFile, value: ExprId, parameter: u32) -> ExprId {
+    let mut read = ir.exprs[value as usize].clone();
+    match &mut read {
+        IrExpr::GetValue(local) => *local = parameter,
+        IrExpr::GetField { receiver, .. } | IrExpr::EnclosingInstance { receiver, .. } => {
+            *receiver = read_from(ir, *receiver, parameter);
+        }
+        _ => unreachable!("`read_root` accepts only reads of a local"),
+    }
+    let read = ir.add_expr(read);
+    ir.copy_types(value, read);
+    ir.copy_position(value, read);
+    read
+}
+
+/// Make the literal at `lambda` read what it captures from parameters of the lambda it now
+/// stands in.
+fn capture_through_parameters(
+    ir: &mut IrFile,
+    lambda: ExprId,
+    reads: &[CapturedRead],
+    captures: &mut Vec<(u32, Ty, String)>,
+    shared: &mut Vec<(u32, Ty)>,
+) {
+    let passed = reads
+        .iter()
+        .map(|captured| {
+            let parameter = captures.len() as u32;
+            shared.extend(captured.shared.map(|element| (parameter, element)));
+            captures.push((
+                captured.local,
+                captured.local_ty,
+                format!("message{parameter}"),
+            ));
+            read_from(ir, captured.value, parameter)
         })
         .collect();
-    let publication = IrGeneratedFunctionPublication {
-        function: implementation,
-        parameter_identities,
-        metadata: None,
-        debug: IrGeneratedDeclarationDebug::LocalsOnly,
-    };
-    // A lambda of a member is a member of that class; the facade's private functions are not
-    // accessible from it.
-    let owner = ir
-        .classes
-        .iter()
-        .position(|class| class.methods.contains(&enclosing));
-    match owner {
-        Some(owner) => {
-            let name = ir.classes[owner].fq_name;
-            ir.classes[owner].methods.push(implementation);
-            ir.publish_generated_debug_member(name, publication);
-        }
-        None => ir.publish_generated_facade_function(publication),
+    if let IrExpr::Lambda { captures, .. } = &mut ir.exprs[lambda as usize] {
+        *captures = passed;
     }
-    let lambda = ir.add_expr(IrExpr::Lambda {
-        impl_fn: implementation,
-        arity: 0,
-        captures,
-        sam: None,
-        inline_body: None,
-    });
-    ir.set_logical_type(lambda, Ty::fun(Vec::new(), Ty::String));
-    ir.note_synthesized_lambda(lambda);
-    ir.place_generated_lambda(
-        sequence,
-        0,
-        IrEnclosure::Function(enclosing),
-        implementation,
-    );
-    lambda
+}
+
+/// The class `function` is a member of.
+fn owning_class(ir: &IrFile, function: u32) -> Option<ClassId> {
+    ir.classes
+        .iter()
+        .position(|class| class.methods.contains(&function))
+        .and_then(|class| ClassId::try_from(class).ok())
+}
+
+/// A lambda of a member function is a member of that class: the file facade's private functions
+/// are not accessible from it.
+fn place_in_owner(ir: &mut IrFile, enclosing: u32, implementation: u32) {
+    if let Some(class) = owning_class(ir, enclosing) {
+        ir.classes[class as usize].methods.push(implementation);
+    }
 }

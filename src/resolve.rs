@@ -41280,10 +41280,12 @@ impl<'a> Checker<'a> {
         name: &str,
         request: LocalExtensionSelectionRequest<'_>,
     ) -> LocalExtensionSelection {
+        let mut tower = candidate_applicability::Tower::new();
         for rung in self.lookup_lexical_callable_overload_rungs(scope, name) {
-            match self.select_local_extension_candidate_in_rung(scope, &rung, request) {
-                LocalExtensionSelection::None => {}
-                selected => return selected,
+            if let Some(applicable) =
+                tower.level(self.rank_local_extensions_in_rung(scope, &rung, request))
+            {
+                return bare_local_selection::choose_local_extension(applicable);
             }
         }
         LocalExtensionSelection::None
@@ -41295,79 +41297,9 @@ impl<'a> Checker<'a> {
         rung: &[LexicalCallable],
         request: LocalExtensionSelectionRequest<'_>,
     ) -> LocalExtensionSelection {
-        let LocalExtensionSelectionRequest {
-            receiver,
-            args,
-            arg_tys,
-            argument_names,
-            trailing_lambda,
-            supplied_type_arguments,
-        } = request;
-        let mut applicable = Vec::new();
-        for callable in rung {
-            let LexicalCallableOrigin::Local(statement) = callable.origin else {
-                continue;
-            };
-            let Stmt::LocalFun(function) = self.file.stmt(statement) else {
-                continue;
-            };
-            if supplied_type_arguments
-                .is_some_and(|supplied| supplied != function.type_params.len())
-            {
-                continue;
-            }
-            let Some(signature) =
-                local_extension_applicability::applicable_local_extension_signature(
-                    &self.fed_source(),
-                    &callable.signature,
-                    receiver,
-                    |actual, bound| self.generic_bound_admits(actual, bound),
-                    |actual, expected| self.receiver_is_assignable(actual, expected),
-                )
-            else {
-                continue;
-            };
-            let Ok(scored) = local_call_applicability::score(
-                self,
-                scope,
-                &signature,
-                args,
-                arg_tys,
-                argument_names,
-                trailing_lambda,
-            ) else {
-                continue;
-            };
-            let signature = scored.signature;
-            let context_count = signature.context_count.min(signature.params.len());
-            let Some(context_args) =
-                self.select_context_arguments(scope, &signature.params[..context_count])
-            else {
-                continue;
-            };
-            applicable.push((
-                scored.rank,
-                statement,
-                signature,
-                context_args,
-                scored.bindings,
-            ));
-        }
-        let Some(best) = applicable.iter().map(|(score, ..)| *score).max() else {
-            return LocalExtensionSelection::None;
-        };
-        let mut selected = applicable.into_iter().filter(|(score, ..)| *score == best);
-        let (_, statement, signature, context_args, bindings) =
-            selected.next().expect("non-empty best set");
-        if selected.next().is_some() {
-            return LocalExtensionSelection::Ambiguous;
-        }
-        LocalExtensionSelection::Selected(Box::new(SelectedLocalExtension {
-            statement,
-            signature,
-            context_args,
-            bindings,
-        }))
+        let applicable = candidate_applicability::Tower::new()
+            .level(self.rank_local_extensions_in_rung(scope, rung, request));
+        bare_local_selection::choose_local_extension(applicable.unwrap_or_default())
     }
 
     fn bin_err(&mut self, lt: Ty, rt: Ty, span: Span) -> Ty {
@@ -41787,7 +41719,7 @@ impl<'a> Checker<'a> {
         let explicit_type_args = self.resolved_explicit_type_args(scope, call);
         ret = self.commit_resolved_member_generic_call(
             call,
-            &selected,
+            &mut selected,
             &shape.parameter_indices,
             &shape.call_sig,
             &explicit_type_args,
