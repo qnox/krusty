@@ -1869,11 +1869,10 @@ impl JvmLibraries {
                             }))
                         .then_some(params)
                     };
-                    let real_start = outer_count;
-                    let real_end = real_start + source_count;
+                    let real_end = outer_count + source_count;
                     let real_parameters_match = |params: &[Ty]| {
                         params.len() >= real_end
-                            && params[real_start..real_end] == expected_real_params
+                            && params[outer_count..real_end] == expected_real_params
                     };
                     constructor.nonvirtual_realization = ci.methods.iter().find_map(|method| {
                         let params = marker_parameters(method)?;
@@ -1889,11 +1888,12 @@ impl JvmLibraries {
                     constructor.default_realization = ci.methods.iter().find_map(|method| {
                         let params = marker_parameters(method)?;
                         let shape_matches = if has_defaults {
-                            params.len() == outer_count + source_count + mask_count + 1
-                                && real_parameters_match(&params)
-                                && params[real_end..real_end + mask_count]
-                                    .iter()
-                                    .all(|parameter| *parameter == Ty::Int)
+                            super::value_class_declarations::default_stub_matches(
+                                constructor,
+                                &expected_real_params,
+                                params.get(outer_count..)?,
+                                mask_count,
+                            )
                         } else {
                             params.len() == outer_count + source_count + 1
                                 && real_parameters_match(&params)
@@ -1904,7 +1904,7 @@ impl JvmLibraries {
                                 name: "<init>".to_string(),
                                 descriptor: method.descriptor.clone(),
                                 declaration_owner: internal_name,
-                                real_params: params[real_start..real_end].to_vec(),
+                                real_params: params[outer_count..real_end].to_vec(),
                                 mask_count: if has_defaults { mask_count } else { 0 },
                                 ret: Ty::Unit,
                                 suspend: false,
