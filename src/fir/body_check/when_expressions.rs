@@ -225,11 +225,20 @@ impl BodyFirChecker<'_> {
                 } else {
                     checked
                 };
+                let result_ty = self.expression_type(expression)?;
+                let result_origin = self.expression_origin(arm.body)?;
+                // A `Unit` `when` joins no value: its arms convert nothing.
+                let result_conversion = if result_ty.get() == Ty::Unit {
+                    None
+                } else {
+                    self.selected_value_conversion(arm.body, result, result_ty, result_origin)?
+                };
                 Ok(FirWhenBranch {
                     origin,
                     conditions: conditions.into_boxed_slice(),
                     guard,
                     result,
+                    result_conversion,
                 })
             })
             .collect::<Result<Vec<_>, BodyCheckFailure>>();
