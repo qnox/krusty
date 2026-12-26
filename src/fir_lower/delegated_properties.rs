@@ -155,6 +155,7 @@ pub(super) fn materialize_top_level_delegate(
             (property_reference, property_reference_ty),
         ],
     )?;
+    let read = checked_platform_result(ir, read, plan.get_value_is_platform);
     at_property_line(ir, getter_body, read, delegate_line);
     let getter = add_accessor_function(
         ir,
@@ -397,6 +398,7 @@ pub(super) fn materialize_member_delegate(
         receiver,
         vec![this_ref, (property_reference, property_reference_ty)],
     )?;
+    let read = checked_platform_result(ir, read, plan.get_value_is_platform);
     at_property_line(ir, getter_body, read, delegate_line);
     let getter = add_accessor_function(
         ir,
@@ -687,6 +689,7 @@ pub(super) fn materialize_member_extension_delegate(
             (property_reference, property_reference_ty),
         ],
     )?;
+    let read = checked_platform_result(ir, read, plan.get_value_is_platform);
     at_property_line(ir, getter_body, read, delegate_line);
     let getter = add_accessor_function(
         ir,
@@ -1488,6 +1491,22 @@ fn materialize_delegated_result(
         expression,
         result,
     ))
+}
+
+/// kotlinc's getter checks a platform `getValue` result where it returns it, naming the operator
+/// call (`getValue(...)`), before the cast to the property's type.
+fn checked_platform_result(ir: &mut IrFile, read: ExprId, platform: bool) -> ExprId {
+    if !platform {
+        return read;
+    }
+    ir.add_expr(IrExpr::NotNullAssert {
+        operand: read,
+        check: crate::ir::NullCheck::Named {
+            message: "getValue(...)".to_owned(),
+            kotlin_property: None,
+            site: crate::ir::NullCheckSite::Value,
+        },
+    })
 }
 
 #[cfg(test)]

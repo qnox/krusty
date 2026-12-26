@@ -168,7 +168,7 @@ pub(super) fn realize(
             ir.set_logical_type(node, Ty::obj_name(target.classifier));
             construction
         };
-        if !target.nullable && is_lambda_literal(ir, value) {
+        if !target.nullable && is_stored_operand(ir, value) {
             realizations
                 .literal_constructions
                 .insert(construction, function_type);
@@ -747,13 +747,8 @@ fn forwarding_method(
     method
 }
 
-/// The operand is a lambda literal: an `invokedynamic` lambda or an instance of its own class.
-fn is_lambda_literal(ir: &IrFile, value: ExprId) -> bool {
-    match &ir.exprs[value as usize] {
-        IrExpr::Lambda { .. } => true,
-        IrExpr::New { internal, .. } => ir
-            .class_id_by_name(*internal)
-            .is_some_and(|class| ir.classes[class as usize].lambda.is_some()),
-        _ => false,
-    }
+/// Whether kotlinc evaluates the operand into a local before it constructs the wrapper: every
+/// operand but a plain read of a local, such as a literal, a reference, an object or a call result.
+fn is_stored_operand(ir: &IrFile, value: ExprId) -> bool {
+    !matches!(&ir.exprs[value as usize], IrExpr::GetValue(_))
 }

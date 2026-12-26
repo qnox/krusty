@@ -283,7 +283,7 @@ pub fn kotlin_stdlib_klib_for_release(
             .ok_or_else(|| format!("the kotlinc {release} distribution is not provisioned"));
     }
     fetch_repository_artifact(
-        MAVEN_CENTRAL,
+        &maven_central(),
         "org.jetbrains.kotlin",
         artifact,
         &version,
@@ -495,7 +495,7 @@ pub fn ensure_maven_artifact(
     version: &str,
     extension: &str,
 ) -> Option<PathBuf> {
-    ensure_repository_artifact(MAVEN_CENTRAL, group, artifact, version, extension)
+    ensure_repository_artifact(&maven_central(), group, artifact, version, extension)
 }
 
 /// The common (`commonMain` metadata) stdlib KLIB of the reference release, the library kotlinc's
@@ -507,7 +507,7 @@ pub fn ensure_maven_artifact(
 pub fn kotlin_stdlib_common_klib() -> Result<PathBuf, String> {
     let version = reference_version();
     let metadata = fetch_repository_file(
-        MAVEN_CENTRAL,
+        &maven_central(),
         "org.jetbrains.kotlin",
         &MavenFile {
             artifact: "kotlin-stdlib",
@@ -564,6 +564,19 @@ fn repack_metadata_source_set(
 
 const MAVEN_CENTRAL: &str = "https://repo1.maven.org/maven2";
 
+/// Where Maven Central artifacts come from: `KRUSTY_MAVEN_REPOSITORY` when set, the mirror CI
+/// sends them through (the plugin host reads the same variable), else Maven Central itself.
+fn maven_central() -> String {
+    repository_from(std::env::var("KRUSTY_MAVEN_REPOSITORY").ok().as_deref())
+}
+
+fn repository_from(setting: Option<&str>) -> String {
+    setting
+        .filter(|value| !value.is_empty())
+        .map_or(MAVEN_CENTRAL, |value| value.trim_end_matches('/'))
+        .to_string()
+}
+
 /// Google's Maven repository, the only one that publishes the AndroidX artifacts (the Compose
 /// runtime among them).
 const GOOGLE_MAVEN: &str = "https://dl.google.com/android/maven2";
@@ -579,7 +592,7 @@ pub fn fetch_maven_or_reason(
     artifact: &str,
     version: &str,
 ) -> Result<PathBuf, String> {
-    fetch_repository_artifact(MAVEN_CENTRAL, group, artifact, version, "jar")
+    fetch_repository_artifact(&maven_central(), group, artifact, version, "jar")
 }
 
 /// A file of any extension from Maven Central, as [`fetch_maven_or_reason`] fetches a jar.
@@ -589,7 +602,7 @@ pub fn fetch_maven_artifact_or_reason(
     version: &str,
     extension: &str,
 ) -> Result<PathBuf, String> {
-    fetch_repository_artifact(MAVEN_CENTRAL, group, artifact, version, extension)
+    fetch_repository_artifact(&maven_central(), group, artifact, version, extension)
 }
 
 /// A file of any extension from Google's Maven repository, as [`fetch_maven_artifact_or_reason`]
@@ -1096,6 +1109,16 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn maven_artifacts_come_from_the_configured_repository_else_maven_central() {
+        assert_eq!(repository_from(None), "https://repo1.maven.org/maven2");
+        assert_eq!(repository_from(Some("")), "https://repo1.maven.org/maven2");
+        assert_eq!(
+            repository_from(Some("https://cache.example/maven/")),
+            "https://cache.example/maven"
+        );
+    }
 
     fn distribution_with(files: &[&str]) -> PathBuf {
         let root = std::env::temp_dir().join(format!(

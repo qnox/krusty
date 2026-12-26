@@ -49,7 +49,11 @@ ci: lint coverage-gate
 lint: lint-tests fmt-check legacy-baseline-check clippy-baseline-check
 
 # The scripts' own tests, split from `lint` so scripts/smoke.sh can run them beside the checks.
-lint-tests: attribution-tests smoke-selection-tests versioning-tests runner-profile-tests memory-workers-tests rustc-without-pipelining-tests quiet-test-binary-tests release-tests legacy-ratchet-tests reference-cache-tests superseded-cache-tests outcome-set-merge-tests kotlinc-cache-tests clippy-findings-tests
+lint-tests: attribution-tests smoke-selection-tests versioning-tests runner-profile-tests memory-workers-tests rustc-without-pipelining-tests quiet-test-binary-tests release-tests legacy-ratchet-tests reference-cache-tests superseded-cache-tests outcome-set-merge-tests kotlinc-cache-tests clippy-findings-tests target-hygiene-tests
+
+# The harness's target-dir hygiene: pruning of old incremental sessions.
+target-hygiene-tests:
+    bash scripts/test-target-hygiene.sh
 
 # The incremental kotlinc output cache delta extractor and merger tests.
 kotlinc-cache-tests:
@@ -117,6 +121,7 @@ release-tests:
     python3 scripts/test-package-release-badges.py
     bash scripts/test-publish-maven-central.sh
     bash scripts/test-check-gradle-wrappers.sh
+    bash scripts/test-check-cache-writers.sh
 
 # Run the LSP package without coverage instrumentation.
 test-lsp:

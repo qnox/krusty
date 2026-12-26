@@ -88,6 +88,7 @@ pub use generic_signature::{
 };
 mod coroutine_runtime;
 mod inline_copies;
+pub mod number_runtime;
 mod range_runtime;
 pub use coroutine_runtime::{IrCoroutineBase, IrCoroutineInbox, IrCoroutineRuntime};
 mod inline_return_frame_bodies;
@@ -542,6 +543,11 @@ pub enum IrExpr {
         /// A coercion whose operand type is already a subtype of the target, as the checker
         /// proved: it reads the operand's value as it is.
         upcast: bool,
+        /// A declaration-result coercion whose value the checker consumes as another conversion
+        /// (a widening to the nullable type) or as a suspension point's result, so that no
+        /// `kotlin.Number` read applies to it: the checker selected none for the type the value
+        /// is consumed at.
+        leaves_number_read: bool,
         /// The type flow narrowed a written cast's operand read to, when the checker proved one:
         /// kotlinc keeps that implicit cast as the operand, and a backend whose representation
         /// changes with it snapshots the operand for the null check instead of reading it again.

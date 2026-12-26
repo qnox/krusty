@@ -792,6 +792,34 @@ fun g() { use(::foo) }
                 "fun foo(a: String): Unit",
             ],
         },
+        // A supertype's nested classifier is not a member of the qualifier: `D::M` and `E::K` are
+        // unresolved, while the inherited inner class `D::In` resolves.
+        Case {
+            file: "InheritedNestedReference.kt",
+            source: "\
+open class S { class M; inner class In }
+class D : S()
+val a = D::M
+val b = D::In
+interface J { class K }
+class E : J
+val d = E::K
+interface I1 { class N }
+interface I2 { class N }
+class F : I1, I2
+val e = F::N
+open class S2 { class Alias; inner class In }
+typealias Alias = S2.In
+class G : S2()
+val g = G::Alias
+",
+            arguments: &[],
+            diagnostics: &[
+                "InheritedNestedReference.kt:3:12: error: [UNRESOLVED_REFERENCE] Unresolved reference 'M'.",
+                "InheritedNestedReference.kt:7:12: error: [UNRESOLVED_REFERENCE] Unresolved reference 'K'.",
+                "InheritedNestedReference.kt:11:12: error: [UNRESOLVED_REFERENCE] Unresolved reference 'N'.",
+            ],
+        },
         // A reference to a property name that two explicit imports bring in: kotlinc reports the
         // ambiguity on the name and lists each property declaration.
         Case {
@@ -895,6 +923,22 @@ fun p() = (kotlin).collections.listOf(1)
 ",
             arguments: &["-language-version", "2.5"],
             diagnostics: &forbidden,
+        },
+        // An anonymous function's grammar takes type parameters and default values; both are rejected
+        // by the checker rather than by a syntax error.
+        Case {
+            file: "AnonymousFunctionParameters.kt",
+            source: "\
+fun main() {
+    val a = fun <T>(x: T): T = x
+    val b = fun(x: Int = 1): Int = x
+}
+",
+            arguments: &[],
+            diagnostics: &[
+                "AnonymousFunctionParameters.kt:2:17: error: [TYPE_PARAMETERS_NOT_ALLOWED] Type parameters are prohibited here.",
+                "AnonymousFunctionParameters.kt:3:26: error: [ANONYMOUS_FUNCTION_PARAMETER_WITH_DEFAULT_VALUE] Anonymous functions cannot specify default values for their parameters.",
+            ],
         },
     ];
 

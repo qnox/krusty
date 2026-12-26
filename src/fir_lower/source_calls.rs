@@ -289,7 +289,7 @@ impl BodyLowering<'_> {
         self.splice_inline_lambda(
             invocation,
             super::inlining::LambdaParameterBinding::Declared {
-                callee: Some(callee),
+                callee: Some((None, callee)),
                 default_entry: false,
                 default_lambda: None,
                 specialization: None,
@@ -486,26 +486,11 @@ impl BodyLowering<'_> {
             .iter()
             .map(|parameter| parameter.get())
             .collect::<Vec<_>>();
-        // The JVM inlines a suspending literal into the current method before transforming its
-        // coroutine. Keep the structural expansion when the body itself is an inline template
-        // (its caller still owns the source map), or when the literal exits its caller's frame.
-        let compiled_suspend_lambda = self.ir.same_module_inlining()
-            == crate::ir::SameModuleInlining::CompiledBodies
-            && self.inline_declaration.is_none()
-            && inline.can_inline()
-            && matches!(inline_plan, Some(crate::fir::FirInlineBodyPlan::InvokeLambda { lambda_parameter, .. })
-            if arguments.iter().any(|argument| {
-                let IrCheckedArgument::Expression { parameter, value, .. } = *argument else {
-                    return false;
-                };
-                if parameter != *lambda_parameter {
-                    return false;
-                }
-                let IrExpr::Lambda { inline_body: Some(body), .. } = *self.ir.expr(value) else {
-                    return false;
-                };
-                self.operand_suspends(body) && !self.ir.record_lambda_exit(body)
-            }));
+        let compiled_suspend_lambda = self.keeps_suspend_literal_for_compiled_body(
+            inline.can_inline(),
+            inline_plan,
+            arguments,
+        );
         if let Some(plan) = inline_plan.filter(|_| !compiled_suspend_lambda) {
             // A checked plan is an obligation, not an optimization hint. If its already-validated
             // operands cannot be materialized, propagate failure to `checked_call` as an unsupported
@@ -2092,7 +2077,12 @@ impl BodyLowering<'_> {
             && function
                 .is_some_and(|function| !self.ir.foreign_inline_templates.contains(&function));
         let route = (callable.is_inline() && inherited_default_provider.is_none()).then(|| {
-            self.same_module_inline_route(target, function, has_defaults && !inlines_default_stub)
+            self.same_module_inline_route(
+                target,
+                function,
+                &inline_lambdas,
+                has_defaults && !inlines_default_stub,
+            )
         });
         if let Some(inline_route::InlineCallRoute::Expansion(reason)) = route {
             crate::trace_compiler!(

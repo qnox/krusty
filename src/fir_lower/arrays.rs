@@ -230,14 +230,17 @@ impl BodyLowering<'_> {
             var: index_slot,
             value: increment,
         });
-        statements.push(self.ir.add_expr(IrExpr::While {
+        let initialization = self.ir.add_expr(IrExpr::While {
             cond: condition,
             body,
             update: Some(update),
             post_test: false,
             label: None,
             inline_return_frame: false,
-        }));
+        });
+        // kotlinc builds the loop of an array constructor without offsets: its control marks no line.
+        self.ir.mark_positionless(initialization);
+        statements.push(initialization);
 
         let result = self.ir.add_expr(IrExpr::GetValue(array_slot));
         Ok(self.ir.add_expr(IrExpr::Block {
