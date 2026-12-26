@@ -5,9 +5,6 @@ module_name: <exclusions>
 package: exclusions
 default/linkdata/package_exclusions/
 === default/linkdata/package_exclusions/0_exclusions.knm
-package {
-  package_fq_name: exclusions
-}
 class {
   flags: 7
   fq_name: exclusions/S
