@@ -13,7 +13,20 @@ impl Checker<'_> {
         source_member: Option<crate::libraries::SourceMember>,
         stable_declaration: Option<crate::fir::DeclarationId>,
     ) {
-        let public_api_inline = self.enter_public_api_inline(scope, f);
+        self.with_scoped_capture_identities(|checker| {
+            checker.check_method_impl(scope, f, props, source_member, stable_declaration);
+        });
+    }
+
+    fn check_method_impl(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        f: &FunDecl,
+        props: &[ScopedProperty],
+        source_member: Option<crate::libraries::SourceMember>,
+        stable_declaration: Option<crate::fir::DeclarationId>,
+    ) {
+        let inline_frame = self.enter_inline_function(scope, f);
         let selected_default_method = source_member
             .is_some_and(|member| self.selected_signature_default_source_member(member));
         let default_owned_method = self.signature_defaults_only
@@ -117,6 +130,7 @@ impl Checker<'_> {
             f.reified_type_params.contains(name)
         });
         let owned_type_parameters = self.publish_function_type_parameter_owner(scope, f);
+        self.check_duplicate_param_names(scope, &f.params, f.context_count);
         let suppression_depth = self.check_function_annotation_applications(
             scope,
             f,
@@ -467,13 +481,15 @@ impl Checker<'_> {
                 }
             }
             let defaults_scope = scope.parameter_child();
-            self.check_parameter_defaults(
-                &defaults_scope,
-                f.params.iter().map(DeclaredParameter::from),
-                &parameter_types,
-                stable_declaration,
-                ParameterDefaultFlow::Member(f),
-            );
+            self.with_scoped_capture_identities(|checker| {
+                checker.check_parameter_defaults(
+                    &defaults_scope,
+                    f.params.iter().map(DeclaredParameter::from),
+                    &parameter_types,
+                    stable_declaration,
+                    ParameterDefaultFlow::Member(f),
+                );
+            });
             let params_scope = scope.parameter_child();
             let scope = &params_scope;
             let inherited_equality_bound = (f.name == "equals")
@@ -601,7 +617,7 @@ impl Checker<'_> {
             self.this_labels.pop();
         }
         self.this_extension_receiver = dispatch_extension_receiver;
-        self.leave_public_api_inline(public_api_inline);
+        self.leave_inline_body(inline_frame);
         self.lambda_returns.leave_function(enclosing_return_frame);
         self.suspension_points.leave_function();
         self.restore_type_parameter_owners(owned_type_parameters);
@@ -614,7 +630,7 @@ impl Checker<'_> {
         f: &FunDecl,
         source_decl: Option<DeclId>,
     ) {
-        let public_api_inline = self.enter_public_api_inline(scope, f);
+        let inline_frame = self.enter_inline_function(scope, f);
         let enclosing_return_frame = self.lambda_returns.enter_function(f);
         self.suspension_points
             .enter_function(self.expectation_frames.len(), f);
@@ -654,7 +670,7 @@ impl Checker<'_> {
                 self.check_callable_type_parameter_bound(scope, bound);
             }
         }
-        self.check_duplicate_param_names(&f.params, f.context_count, f.span);
+        self.check_duplicate_param_names(scope, &f.params, f.context_count);
         // Duplicate type-parameter names (`fun <T, T> f()`) are illegal (conflicting declaration).
         {
             let mut seen = crate::fx_hash::HashSet::default();
@@ -1041,14 +1057,15 @@ impl Checker<'_> {
                     &context_receivers,
                 ),
             };
-            let scope = &defaults_scope;
-            self.check_parameter_defaults(
-                scope,
-                f.params.iter().map(DeclaredParameter::from),
-                &parameter_types,
-                stable_declaration,
-                ParameterDefaultFlow::Function(f),
-            );
+            self.with_scoped_capture_identities(|checker| {
+                checker.check_parameter_defaults(
+                    &defaults_scope,
+                    f.params.iter().map(DeclaredParameter::from),
+                    &parameter_types,
+                    stable_declaration,
+                    ParameterDefaultFlow::Function(f),
+                );
+            });
         }
         {
             let params_scope = match companion_classifier {
@@ -1131,7 +1148,7 @@ impl Checker<'_> {
         }
         self.this_extension_receiver = prev_extension_receiver;
         self.allow_lambda_mutation = prev_allow;
-        self.leave_public_api_inline(public_api_inline);
+        self.leave_inline_body(inline_frame);
         self.leave_block_body(block);
         self.lambda_returns.leave_function(enclosing_return_frame);
         self.suspension_points.leave_function();
@@ -1219,7 +1236,7 @@ impl Checker<'_> {
         scope.declare_tparams(&f.type_params, &type_parameters, |name| {
             f.reified_type_params.contains(name)
         });
-        self.check_fun(scope, f, Some(d));
+        self.with_scoped_capture_identities(|checker| checker.check_fun(scope, f, Some(d)));
     }
 
     /// Check one top-level property declaration in `scope`.

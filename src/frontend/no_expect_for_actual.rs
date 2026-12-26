@@ -33,6 +33,12 @@
 //! identity, and the syntax it is found in is not the syntax the classifier itself is found in —
 //! and they live in [`members`].
 
+mod ambiguous;
+mod ir_incompatibility;
+pub(super) use ambiguous::{report as report_ambiguous_actuals, ModuleNames};
+pub(super) use ir_incompatibility::{
+    report_incompatible_classifiers, report_ir_unactualized_members, report_mismatched_callables,
+};
 mod candidates;
 mod expected;
 mod members;
@@ -933,7 +939,7 @@ impl UnmatchedActual {
             ),
             _ => (
                 crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_CLASS_TYPE_PARAMETER_COUNT,
-                "the number of type parameters is different",
+                crate::diagnostic_wording::CLASS_TYPE_PARAMETER_COUNT_REASON,
             ),
         };
         let written = counterparts

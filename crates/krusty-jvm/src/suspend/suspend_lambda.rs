@@ -425,11 +425,30 @@ fn layout(
     }
     let mut counts: Vec<(String, usize)> = Vec::new();
     let mut parameters = Vec::new();
+    // An anonymous context parameter is spelled as kotlinc labels it (`$context-Box`), numbered
+    // when its label repeats within the lambda's own parameters.
+    let mut context_labels = crate::anonymous_context_labels::disambiguated(
+        identities
+            .iter()
+            .enumerate()
+            .skip(own_from)
+            .map(|(parameter, identity)| {
+                matches!(
+                    identity.role,
+                    IrParameterRole::AnonymousContextParameter { .. }
+                )
+                .then_some(function.params[parameter])
+            })
+            .collect(),
+    )
+    .into_iter();
     for (parameter, identity) in identities.iter().enumerate().skip(own_from) {
         let ty = function.params[parameter];
         let receiver = identity.role == IrParameterRole::ExtensionReceiver;
+        let context_label = context_labels.next().flatten();
         let name = match (&identity.source_name, receiver) {
             (Some(name), _) => Some(name.clone()),
+            (None, false) if context_label.is_some() => context_label,
             (None, true) => Some(crate::parameter_names::lambda_receiver(
                 ir.lambda_origins
                     .get(&fid)
@@ -643,7 +662,7 @@ fn enclose_in_invoke_suspend(ir: &mut IrFile, fid: u32) {
     for enclosure in enclosures.filter(|enclosure| **enclosure == lambda) {
         *enclosure = invoke_suspend;
     }
-    ir.lambda_enclosures.remove(&fid);
+    ir.facts_mut(fid).written_in = None;
 }
 
 /// Whether `body`, or a body an inline call splices into it, builds the value of a suspend lambda

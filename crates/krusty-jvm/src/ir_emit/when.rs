@@ -6,6 +6,8 @@ use super::*;
 mod java_hash_map;
 #[cfg(test)]
 mod result_tests;
+#[cfg(test)]
+mod safe_call_line_tests;
 mod switch;
 
 /// Whether a discarded `when` still joins a value, as kotlinc's `visitWhen` has it: only a `when`
@@ -177,6 +179,21 @@ impl Emitter<'_> {
         }
     }
 
+    fn emit_discarded_safe_call_null_anchor(
+        &mut self,
+        line_owner: u32,
+        after_diverging: bool,
+        code: &mut CodeBuilder,
+    ) {
+        let before = code.bytes.len();
+        if !after_diverging {
+            self.write_start_site(line_owner, crate::line_numbers::visit_discarded_const, code);
+        }
+        if code.bytes.len() == before {
+            code.nop();
+        }
+    }
+
     /// A safe call's guard laid out as kotlinc writes it: `ifnull` to the null path, the selector
     /// falling through — `aload t; ifnull N; <selector>; goto E; N: <null result>; E:`. A guard
     /// inside a chain (see `link_safe_call_chain`) jumps to the chain's null exit and leaves
@@ -193,59 +210,78 @@ impl Emitter<'_> {
         let null_path = exit.map_or_else(|| code.new_label(), |(label, _)| label);
         // A guard folded to a constant `null` receiver jumps unconditionally: the selector is dead
         // and is not laid down, as `emit_when` treats a constant-false arm.
-        let always_null = self.emit_cond_branch(guard, null_path, true, code);
-        let emit_arm =
-            |emitter: &mut Self, arm: u32, after_diverging: bool, code: &mut CodeBuilder| {
-                let materializes_unit = selector_to_unit && arm == selector;
-                if emission.is_stmt || materializes_unit {
-                    // A discarded value is never materialized: its implicit conversion (boxing into the
-                    // safe call's nullable result) is not written, and a discarded constant is nothing
-                    // at all, not a push and a `pop`.
-                    let mut arm = arm;
-                    while let IrExpr::TypeOp {
-                        op: IrTypeOp::ImplicitCoercion,
-                        arg,
-                        ..
-                    } = emitter.ir.expr(arm)
-                    {
-                        arm = *arg;
-                    }
-                    match emitter.ir.expr(arm) {
-                        // kotlinc still visits the constant, marking its line, and its optimizer leaves
-                        // a `nop` where it removes the constant and its `pop`. The `nop` survives only
-                        // where that line is new, after an inlined selector. After a selector that
-                        // diverges, the label of that mark is dead code kotlinc removes: the null path
-                        // keeps neither the line nor the `nop`.
-                        IrExpr::Const(_) if after_diverging => {}
-                        IrExpr::Const(_) => {
-                            emitter.write_start_site(
-                                arm,
-                                crate::line_numbers::visit_discarded_const,
-                                code,
-                            );
-                        }
-                        IrExpr::UnitInstance => {}
-                        _ => emitter.emit(arm, code),
-                    }
-                    let diverges = emitter.discarding_diverges(arm);
-                    if materializes_unit && !diverges {
-                        let unit = emitter
-                            .cw
-                            .fieldref("kotlin/Unit", "INSTANCE", "Lkotlin/Unit;");
-                        code.getstatic(unit, 1);
-                    }
-                    diverges
-                } else {
-                    emitter.emit_value(arm, code);
-                    emitter.adapt_physical_operand_for(
-                        arm,
-                        emitter.value_ty(arm),
-                        emission.result_ty,
-                        code,
-                    );
-                    emitter.diverges(arm)
+        let always_null = if self.safe_call_chains.take_never_null_guard(expression) {
+            // `x == null` on a non-null value class: the operand is evaluated and dropped.
+            self.emit_discarded_comparison(guard, code);
+            false
+        } else {
+            self.emit_cond_branch(guard, null_path, true, code)
+        };
+        let emit_arm = |emitter: &mut Self,
+                        arm: u32,
+                        after_diverging: bool,
+                        code: &mut CodeBuilder| {
+            let materializes_unit = selector_to_unit && arm == selector;
+            if emission.is_stmt || materializes_unit {
+                // A discarded value is never materialized: its implicit conversion (boxing into the
+                // safe call's nullable result) is not written, and a discarded constant is nothing
+                // at all, not a push and a `pop`.
+                let mut arm = arm;
+                while let IrExpr::TypeOp {
+                    op: IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } = emitter.ir.expr(arm)
+                {
+                    arm = *arg;
                 }
-            };
+                match emitter.ir.expr(arm) {
+                    // kotlinc lowers discarded `Unit` safe calls with a `null` null-arm at
+                    // the safe call's position, marks that constant's line (except after a
+                    // diverging selector, whose null path keeps no mark), and leaves a `nop`
+                    // after simplifying `aconst_null; pop`. Emitting `nop` on the null path
+                    // also separates `null_path` from the following statement so `temporaries`
+                    // places the folded `pop` before the next statement's line, and
+                    // `redundant_nops` drops unneeded `nop`s afterwards.
+                    IrExpr::Const(_) => {
+                        emitter.emit_discarded_safe_call_null_anchor(arm, after_diverging, code);
+                    }
+                    IrExpr::UnitInstance if arm == null_result => {
+                        let line_owner = if emitter.ir.start_line(arm).is_some()
+                            || emitter.ir.source_line(arm).is_some()
+                        {
+                            arm
+                        } else {
+                            guard
+                        };
+                        emitter.emit_discarded_safe_call_null_anchor(
+                            line_owner,
+                            after_diverging,
+                            code,
+                        );
+                    }
+                    IrExpr::UnitInstance => {}
+                    _ => emitter.emit(arm, code),
+                }
+                let diverges = emitter.discarding_diverges(arm);
+                if materializes_unit && !diverges {
+                    let unit = emitter
+                        .cw
+                        .fieldref("kotlin/Unit", "INSTANCE", "Lkotlin/Unit;");
+                    code.getstatic(unit, 1);
+                }
+                diverges
+            } else {
+                emitter.emit_value(arm, code);
+                emitter.adapt_physical_operand_for(
+                    arm,
+                    emitter.value_ty(arm),
+                    emission.result_ty,
+                    code,
+                );
+                emitter.diverges(arm)
+            }
+        };
         let selector_boundary = super::safe_calls::safe_call_selector_boundary(self.ir, selector);
         let non_null_local = match self.ir.expr(expression) {
             IrExpr::When {
@@ -262,25 +298,27 @@ impl Emitter<'_> {
                 });
         let selector_diverges = always_null || emit_arm(self, selector, false, code);
         self.active_safe_call_selector = enclosing_safe_call_selector;
+        if !selector_diverges
+            && (self.inside_condition || matches!(exit, Some((_, false))))
+            && crate::line_numbers::realizes_inlined_call(self.ir, selector_boundary)
+        {
+            // In a condition or safe-call chain, execution after an inlined selector resumes
+            // on the caller's line at the jump or outer null check, after the inline frame's
+            // provisional resumption nop.
+            let line = code.line_marks().last().map(|&(_, line)| line);
+            if let Some(line) = line {
+                code.resume_inlined_line_after_trailing_nop(line);
+            }
+        }
         if matches!(exit, Some((_, false))) {
             return;
         }
         if !selector_diverges {
-            if self.inside_condition
-                && crate::line_numbers::realizes_inlined_call(self.ir, selector_boundary)
-            {
-                // In a condition the safe-call join resumes on the caller's line. Keep that
-                // mark at the jump, after the inline frame's provisional resumption nop.
-                let line = code.line_marks().last().map(|&(_, line)| line);
-                if let Some(line) = line {
-                    code.resume_inlined_line_after_trailing_nop(line);
-                }
-            }
             code.goto(emission.end);
         }
         self.bind(null_path, code);
         // A chain's inner guards jumped here before its later receiver temporaries were stored.
-        if let Some(temporaries) = self.safe_call_exit_temporaries.remove(&null_path) {
+        if let Some(temporaries) = self.safe_call_chains.take_exit_temporaries(null_path) {
             self.unassigned_values.extend(temporaries);
         }
         code.restore_stack(&emission.entry_stack);
@@ -289,7 +327,16 @@ impl Emitter<'_> {
             // boundary so folding the null test puts its pop before the fallback line mark.
             code.nop();
         }
-        let _ = emit_arm(self, null_result, selector_diverges, code);
+        // A folded chain's shared null exit is the innermost guard's `null`.
+        let chain_null = self.safe_call_chains.take_null_result(null_path);
+        // Only a plain `null` outcome is replaced; an elvis fused into the guard keeps its fallback.
+        let null_arm = chain_null
+            .filter(|_| {
+                !emission.is_stmt
+                    && matches!(self.ir.expr(null_result), IrExpr::Const(IrConst::Null))
+            })
+            .unwrap_or(null_result);
+        let _ = emit_arm(self, null_arm, selector_diverges, code);
         self.bind(emission.end, code);
         land_joined_value(
             emission.is_stmt,
@@ -563,12 +610,41 @@ impl Emitter<'_> {
             self.discarding_diverges(body)
         } else if discarded_join && self.emit_local_update_as_arm_value(body, result_ty, code) {
             self.diverges(body)
+        } else if let Some(target) = branch_cast.filter(|target| {
+            matches!(
+                self.erased_reference_result(body),
+                Some(
+                    super::operand_representation::ErasedResult::Coerced { .. }
+                        | super::operand_representation::ErasedResult::BlockValue { .. }
+                )
+            ) && self.value_ty(body).unboxed_primitive().is_none()
+                && !crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(target))
+                && self.consumer_narrows_erased_result(body, *target)
+        }) {
+            // The consumer's conversion is applied here, from the slot the call leaves: kotlinc
+            // casts a bridged call's result once, to what the consumer needs.
+            let source = self.emit_consumed_operand(body, code);
+            let diverges = self.diverges(body);
+            if !diverges {
+                implicit_reference_coercion::emit(
+                    self.ir.expr(body),
+                    source,
+                    target,
+                    None,
+                    self.cw,
+                    code,
+                );
+            }
+            diverges
         } else {
             let source =
                 if crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(&result_ty))
                     && matches!(
                         self.erased_reference_result(body),
-                        Some(super::operand_representation::ErasedResult::SharedCell { .. })
+                        Some(
+                            super::operand_representation::ErasedResult::SharedCell { .. }
+                                | super::operand_representation::ErasedResult::SharedCellAssertion,
+                        )
                     )
                 {
                     self.emit_consumed_operand(body, code)

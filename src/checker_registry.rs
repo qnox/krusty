@@ -22,6 +22,8 @@ pub struct SourceSpans {
     pub modifiers: Vec<(ModifierKeyword, Span)>,
     /// Each annotation application, by its resolved identity.
     pub annotations: Vec<(TypeName, Span)>,
+    /// The identifier that names the declaration, when the declaration has one.
+    pub name: Option<Span>,
 }
 
 /// kotlinc's general positioning strategies.
@@ -37,6 +39,8 @@ pub enum Position {
     /// JVM clash checks use it: the representation passes locate each clashing declaration
     /// (its signature, or the class name for a signature no declaration owns) as one offset.
     Exact(Span),
+    /// The identifier that names the declaration.
+    DeclarationName,
 }
 
 impl SourceSpans {
@@ -46,6 +50,7 @@ impl SourceSpans {
             default: span,
             modifiers: Vec::new(),
             annotations: Vec::new(),
+            name: None,
         }
     }
 
@@ -61,6 +66,7 @@ impl SourceSpans {
                 .iter()
                 .find_map(|(applied, span)| (*applied == identity).then_some(*span)),
             Position::Exact(span) => Some(span),
+            Position::DeclarationName => self.name,
         };
         found.unwrap_or(self.default)
     }
@@ -115,4 +121,23 @@ impl<'d> Reporter<'d> {
             _ => self.diags.error_named(span, name, message),
         }
     }
+}
+
+/// The declaration that holds a function, as far as the host-dependent checks are concerned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FunctionHost {
+    NamedObject,
+    Companion {
+        of_interface: bool,
+    },
+    /// Top level, a local scope, an anonymous object, an enum entry, or an ordinary classifier.
+    Elsewhere,
+}
+
+/// A resolved function declaration.
+pub struct FunctionSubject {
+    pub spans: SourceSpans,
+    pub host: FunctionHost,
+    pub is_override: bool,
+    pub is_public: bool,
 }

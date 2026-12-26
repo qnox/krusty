@@ -446,18 +446,21 @@ mod tests {
             index: 1,
             receiver,
             args: Vec::new(),
+            type_arguments: Box::default(),
         });
         let call_third = ir.add_expr(IrExpr::MethodCall {
             class: owner_id,
             index: 2,
             receiver,
             args: Vec::new(),
+            type_arguments: Box::default(),
         });
         let call_other = ir.add_expr(IrExpr::MethodCall {
             class: other_id,
             index: 1,
             receiver,
             args: Vec::new(),
+            type_arguments: Box::default(),
         });
 
         ir.detach_class_method(f0);

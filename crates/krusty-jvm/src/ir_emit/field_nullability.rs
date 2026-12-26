@@ -1,7 +1,7 @@
 //! kotlinc's nullability classification of a field, accessor or primary-constructor parameter,
 //! which its annotations, parameter guards and constructor line table must agree on.
 
-use crate::declared_type_nullability::declared_reference_nullability;
+use crate::declared_type_nullability::declared_nullability_kind;
 pub(super) use crate::declared_type_nullability::nullability_annotation;
 use krusty::types::Ty;
 
@@ -19,16 +19,21 @@ use krusty::types::Ty;
 /// guard, and the constructor's `LineNumberTable` start pc, because those must agree: classify a
 /// field as guarded in one and unguarded in another and the line entry lands at the wrong offset.
 pub(super) fn field_nullability_kind(t: Ty) -> u8 {
-    let d = krusty::jvm::names::type_descriptor(t);
-    if !(d.starts_with('L') || d.starts_with('[')) {
-        return 0;
-    }
-    declared_reference_nullability(t)
+    declared_nullability_kind(t, t)
 }
 
 /// Whether a field/constructor parameter is a NON-NULL reference — [`field_nullability_kind`] `== 1`.
 pub(super) fn is_nonnull_reference_field(t: Ty) -> bool {
     field_nullability_kind(t) == 1
+}
+
+/// The declared Kotlin type of backing field `index` of `class`, falling back to its stored type
+/// when no property backs it or when the property declares an explicit backing-field type.
+pub(super) fn declared_field_type(class: &krusty::ir::IrClass, index: usize) -> Ty {
+    let field = &class.fields[index];
+    backing_property(class, index)
+        .filter(|property| property.storage_ty.is_none())
+        .map_or(field.ty, |property| property.ty)
 }
 
 /// The nullability annotation on field `index` of `class`. A field typed by a value class is
@@ -42,10 +47,7 @@ pub(super) fn declared_field_annotation(
     index: usize,
 ) -> Option<&'static str> {
     let field = &class.fields[index];
-    let declared = backing_property(class, index)
-        .filter(|property| property.storage_ty.is_none())
-        .map_or(field.ty, |property| property.ty);
-    declared_storage_annotation(declared, field.ty)
+    declared_storage_annotation(declared_field_type(class, index), field.ty)
 }
 
 /// The nullability annotation on the accessors and data-class members field `index` of `class`

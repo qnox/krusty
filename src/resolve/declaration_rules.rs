@@ -50,6 +50,7 @@ impl Checker<'_> {
                             .into_iter()
                             .collect(),
                         annotations: Vec::new(),
+                        name: None,
                     },
                     is_tailrec: method.is_tailrec(),
                     is_open_or_abstract: method.is_open() || method.is_abstract(),
@@ -86,6 +87,7 @@ impl Checker<'_> {
                 default: function.signature_span,
                 modifiers: Vec::new(),
                 annotations,
+                name: None,
             },
             host,
             is_override: function.is_override(),
@@ -197,9 +199,10 @@ impl Checker<'_> {
                 // `enum` is four source bytes, and the class span starts on that keyword.
                 crate::diag::Span::new(class.span.lo, class.span.lo.saturating_add(4))
             });
-        self.diags.error(
+        self.diags.error_named(
             keyword,
-            "modifier 'enum' is not applicable to 'local class'.",
+            crate::diag::names::WRONG_MODIFIER_TARGET,
+            "Modifier 'enum' is not applicable to 'local class'.",
         );
     }
 

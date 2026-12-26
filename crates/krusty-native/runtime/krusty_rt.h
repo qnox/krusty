@@ -914,6 +914,8 @@ static inline kt_fn kt_dispatch(KRef receiver, uint32_t slot) {
    ever passes string literals with static storage duration, and the string records that it owns
    no heap text. */
 KRef kt_string_utf8(const char *bytes, kt_int byte_length);
+void *kt_string_to_c(KRef text);
+void Kotlin_interop_free(void *address);
 
 /* `a + b` on strings, after both operands have been rendered. */
 KRef kt_string_plus(KRef a, KRef b);
@@ -1545,6 +1547,11 @@ KRef kt_program_arguments(void);
 /* `readLine()` and `readlnOrNull()`: the next line of standard input without its `\n` or `\r\n`,
    or NULL at the end of input. A last line with no terminator is still a line. */
 KRef kt_read_line(void);
+
+/* `kotlin.native.Platform`'s two process facts: how many processors the process may use, and the
+   KOTLIN_NATIVE_AVAILABLE_PROCESSORS override (NULL where unset). */
+kt_int kt_platform_available_processors(void);
+KRef kt_platform_available_processors_env(void);
 
 /* `readln()`: the same line, raising `ReadAfterEOFException` where `kt_read_line` answers NULL. */
 KRef kt_read_line_or_throw(void);

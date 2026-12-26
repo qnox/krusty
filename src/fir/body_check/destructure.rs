@@ -53,14 +53,25 @@ impl BodyFirChecker<'_> {
                     .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?,
                 target.ret(),
             )?;
-            let component_kind = self.destructure_component_call(
-                statement,
-                initializer_source,
-                initializer,
-                *target,
-                entry_origin,
-            )?;
-            let is_property_read = matches!(component_kind, FirExprKind::PropertyRead { .. });
+            // A selected `const val` is its constant: the destructured value is evaluated once by
+            // the declaration, so the entry needs no receiver of its own.
+            let component_kind = if let Some(constant) = target.compile_time_constant.as_ref() {
+                FirExprKind::Constant(crate::fir::library_constant_value(constant))
+            } else {
+                self.destructure_component_call(
+                    statement,
+                    initializer_source,
+                    initializer,
+                    *target.operator,
+                    entry_origin,
+                )?
+            };
+            // A folded `const val` is still the read of the entry's named property: kotlinc marks
+            // its source line as it does the read's.
+            let is_property_read = matches!(
+                component_kind,
+                FirExprKind::PropertyRead { .. } | FirExprKind::Constant(_)
+            );
             // Positional destructuring on a lambda parameter has no source line on `componentN()`
             // or its local declaration; name-based entries and non-lambda destructurings mark each
             // entry on its own line.
@@ -119,7 +130,8 @@ impl BodyFirChecker<'_> {
             } else {
                 declared_ty
             };
-            let conversion = self.selected_type_conversion(component_ty, binding_ty, origin);
+            let conversion =
+                self.selected_stored_type_conversion(component, component_ty, binding_ty, origin);
             let target = self.bind_variable_with_declared_type(
                 name,
                 binding_ty,
@@ -506,6 +518,7 @@ impl BodyFirChecker<'_> {
                     )?),
                     arguments: Box::new([]),
                     parameter_types: self.published_parameter_types(span, &local.sig.params)?,
+                    type_arguments: self.published_parameter_types(span, &local.type_arguments)?,
                 });
             }
             ResolvedCall::TopLevel(_)

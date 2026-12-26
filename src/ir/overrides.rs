@@ -6,9 +6,31 @@
 
 use super::{FunId, IrFile, Ty, TypeName};
 
+/// The property that implements an override, in the phase that owns its declaration.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum IrPropertyImplementation {
+    Checked(crate::fir::ResolvedPropertyOverrideTarget),
+    Lexical { owner: TypeName, property: u32 },
+}
+
+impl IrPropertyImplementation {
+    pub fn checked(self) -> Option<crate::fir::ResolvedPropertyOverrideTarget> {
+        match self {
+            Self::Checked(target) => Some(target),
+            Self::Lexical { .. } => None,
+        }
+    }
+}
+
+impl From<crate::fir::ResolvedPropertyOverrideTarget> for IrPropertyImplementation {
+    fn from(target: crate::fir::ResolvedPropertyOverrideTarget) -> Self {
+        Self::Checked(target)
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct IrPropertyOverride {
-    pub implementation: crate::fir::ResolvedPropertyOverrideTarget,
+    pub implementation: IrPropertyImplementation,
     /// Common-IR accessors of a compiler-generated implementation (see `IrFunctionOverride`).
     pub implementation_getter: Option<FunId>,
     pub implementation_setter: Option<FunId>,
@@ -39,7 +61,7 @@ impl IrPropertyOverride {
     /// Lower a checked Pass-1 property override edge into common-IR form.
     pub fn from_resolved(edge: &crate::fir::ResolvedPropertyOverride) -> Self {
         Self {
-            implementation: edge.implementation,
+            implementation: edge.implementation.into(),
             implementation_getter: None,
             implementation_setter: None,
             implementation_owner: edge.implementation_owner,
@@ -94,7 +116,7 @@ impl IrPropertyOverride {
                 // As for a delegated function, the forwarders realize this exact interface
                 // declaration; `implementation_getter` names their generated body. One generated
                 // property can also replace a concrete superclass declaration.
-                implementation,
+                implementation: implementation.into(),
                 implementation_getter,
                 implementation_setter,
                 implementation_owner,
@@ -134,8 +156,8 @@ pub struct IrFunctionOverride {
     pub overridden_is_interface: bool,
     pub name: String,
     /// The overridden declaration's own parameters and result, before the implementing class's
-    /// type arguments are applied, as the frontend recorded them. A backend erases this shape for
-    /// the supertype side of a bridge; it never reopens the declaration's provider for it.
+    /// type arguments are applied, as the frontend recorded them or an exact compiled KLIB entry
+    /// serializes them. A backend erases this shape for the supertype side of a bridge.
     pub declared_parameters: Vec<Ty>,
     pub declared_result: Ty,
     pub applied_parameters: Vec<Ty>,

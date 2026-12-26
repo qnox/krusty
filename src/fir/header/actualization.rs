@@ -163,6 +163,17 @@ pub struct ExpectActualMismatches {
     /// The header of each `expect` in [`Actualization::incompatible_classifiers`], rendered from resolved
     /// identities. Absent when a written type could not be read back.
     pub expect_classifier_headers: crate::fx_hash::HashMap<DeclarationId, RenderedClassifierHeader>,
+    /// `expect` members several `actual` members implement equally well.
+    pub ambiguous_expects: Vec<AmbiguousExpect>,
+}
+
+/// An `expect` member that several compatible `actual` declarations implement, so none can be
+/// chosen.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AmbiguousExpect {
+    pub expect: DeclarationId,
+    /// The `actual` classifier or alias whose scope holds the competing members.
+    pub actual: DeclarationId,
 }
 
 /// One rejected comparison of a top-level implementation with an `expect` declaration.
@@ -206,6 +217,8 @@ impl ShapeMismatch {
 /// One `actual` classifier and the `expect` members it never implemented.
 #[derive(Clone, Debug)]
 pub struct UnactualizedMembers {
+    /// The `expect` classifier whose members are owed.
+    pub expect: DeclarationId,
     pub classifier: DeclarationId,
     pub expected: Vec<OwedMember>,
 }
@@ -1463,6 +1476,7 @@ pub fn actualization(
     let mut alias_callables = crate::fx_hash::HashMap::default();
     let mut incompatible_members = crate::fx_hash::HashMap::default();
     let mut incompatible_actuals = Vec::new();
+    let mut ambiguous_expects: Vec<AmbiguousExpect> = Vec::new();
     // Classifier pairs that disagree only in their type-parameter count. They are never
     // actualized, but the reference compiler still compares their nested classifiers.
     let mut incompatible_classifier_pairs = Vec::new();
@@ -1764,6 +1778,13 @@ pub fn actualization(
                     }
                     true
                 }
+                dependency_members::Discharge::Ambiguous => {
+                    ambiguous_expects.push(AmbiguousExpect {
+                        expect: child.id,
+                        actual: pair.actual,
+                    });
+                    true
+                }
                 dependency_members::Discharge::Unprovable => dependency_alias_target,
                 dependency_members::Discharge::Owed => {
                     dependency_alias_target
@@ -1869,6 +1890,7 @@ pub fn actualization(
         }
         if !owed.is_empty() {
             unactualized_members.push(UnactualizedMembers {
+                expect: pair.expect,
                 classifier: pair.actual,
                 expected: owed,
             });
@@ -1970,6 +1992,7 @@ pub fn actualization(
             incompatible_members,
             incompatible_actuals,
             expect_classifier_headers,
+            ambiguous_expects,
         },
     }
 }
@@ -2441,6 +2464,20 @@ mod tests {
         actual_members: &str,
         inherited: impl Fn(crate::types::Ty, crate::types::Ty) -> Vec<InheritedDependencyMember>,
     ) -> usize {
+        mismatches_with_actual_members(expect_members, actual_members, inherited)
+            .unactualized_members
+            .iter()
+            .map(|owed| owed.expected.len())
+            .sum()
+    }
+
+    /// The matching result for an actual class that declares `actual_members` and inherits the
+    /// dependency members `inherited` builds.
+    fn mismatches_with_actual_members(
+        expect_members: &str,
+        actual_members: &str,
+        inherited: impl Fn(crate::types::Ty, crate::types::Ty) -> Vec<InheritedDependencyMember>,
+    ) -> ExpectActualMismatches {
         let headers = headers(&[
             (
                 "Common",
@@ -2487,12 +2524,7 @@ mod tests {
                 crate::types::Ty::obj_name(other),
             ),
         );
-        actualization(&headers, &bindings)
-            .mismatches
-            .unactualized_members
-            .iter()
-            .map(|owed| owed.expected.len())
-            .sum()
+        actualization(&headers, &bindings).mismatches
     }
 
     fn inherited_function(
@@ -2595,16 +2627,19 @@ mod tests {
         assert_eq!(owed, 1);
     }
 
-    /// Two inherited members the hierarchy kept apart are a conflict, not a choice.
+    /// Two inherited members the hierarchy kept apart are a conflict, not a choice: neither
+    /// implements the member, and it is reported as ambiguous rather than as missing.
     #[test]
-    fn two_inherited_members_that_both_qualify_implement_nothing() {
-        let owed = owed_with_inherited("fun pick(from: Token): Token", |token, _| {
-            vec![
-                inherited_function("pick", &[token], token),
-                inherited_function("pick", &[token], token),
-            ]
-        });
-        assert_eq!(owed, 1);
+    fn two_inherited_members_that_both_qualify_are_ambiguous() {
+        let mismatches =
+            mismatches_with_actual_members("fun pick(from: Token): Token", "", |token, _| {
+                vec![
+                    inherited_function("pick", &[token], token),
+                    inherited_function("pick", &[token], token),
+                ]
+            });
+        assert_eq!(mismatches.unactualized_members.len(), 0);
+        assert_eq!(mismatches.ambiguous_expects.len(), 1);
     }
 
     /// A source overload of the same name and arity that does not implement the `expect` member

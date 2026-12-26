@@ -1241,13 +1241,20 @@ impl<'a> FileLowering<'a> {
             .carrier(elem)
             .clif()
             .ok_or_else(|| "a captured `Unit` variable".to_string())?;
-        let key = clif.to_string();
+        let (_, instance_size, references) = layout(self.values, &[elem]);
+        // A `Long` and a reference share one machine type but not one cell: the collector traces
+        // only what the cell's descriptor lists, so the two need descriptors of their own.
+        let kind = if references.is_empty() {
+            "scalar"
+        } else {
+            "reference"
+        };
+        let key = format!("{clif}_{kind}");
         if let Some(id) = self.holders.get(&key) {
             return Ok(*id);
         }
         let base = format!("kt_ref_{key}");
         let descriptor = self.declare_local_data(&format!("kt_type_{base}"), false)?;
-        let (_, instance_size, references) = layout(self.values, &[elem]);
         let vtable = self.any_vtable()?;
         let any_type = self.import_data("kt_type_any")?;
         self.define_type_descriptor(
@@ -1350,12 +1357,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         for (argument, ty) in args.iter().zip(params) {
             // A `Unit` argument is passed as the `Unit` instance, in a reference slot.
             let slot = parameter_slot(*ty);
-            let Some(value) = self.coerce(*argument, slot)? else {
-                return Err("a `Unit` argument to a function value".into());
-            };
+            let value = self.coerce(*argument, slot)?;
             if self.terminated {
                 return Ok(None);
             }
+            let Some(value) = value else {
+                return Err("a `Unit` argument to a function value".into());
+            };
             let Some(value) = self.convert(value, Some(slot), any())? else {
                 return Err("a `Unit` argument to a function value".into());
             };
@@ -1508,4 +1516,56 @@ struct SamTables {
     function_invokes: Vec<(usize, FuncId)>,
     interfaces: Vec<DataId>,
     kotlin_name: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use krusty::compilation_target::CompilationTarget;
+    use krusty::diag::DiagSink;
+    use krusty::features::{LangFeatures, Session};
+    use krusty::frontend::{analyze_source_set_streaming, PlatformProvider, SourceInput};
+    use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
+    use krusty::kotlin_version::KotlinVersion;
+    use krusty::language_version::LanguageVersion;
+
+    #[test]
+    fn diverging_reified_cast_argument_to_function_value_terminates_cleanly() {
+        let source = r#"
+fun <R> apply(value: Int, block: (Int) -> R): R = block(value)
+
+inline fun <reified T, R> mapped(value: Any, crossinline block: (T) -> R): R =
+    apply(4) { block(value as T) }
+
+fun main() {
+    println(mapped<String, String>("z") { it })
+}
+"#;
+        let stdlib = krusty::toolchain::kotlin_stdlib_klib_or_reason(CompilationTarget::Native)
+            .unwrap_or_else(|reason| panic!("Native stdlib must be provisioned: {reason}"));
+        let libraries = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(
+            stdlib,
+            KlibStdlibSemantics::Native,
+        )])
+        .expect("open Native stdlib");
+        let lang = LanguageVersion::default_for(KotlinVersion::V2_5_0);
+        let features = LangFeatures::for_release(KotlinVersion::V2_5_0, lang, lang);
+        let inputs = [SourceInput::kotlin(source).with_file_stem("Sample")];
+        let platform = PlatformProvider::new(CompilationTarget::Native, Box::new(libraries));
+        let mut diags = DiagSink::new();
+        let analysis = analyze_source_set_streaming(
+            &inputs,
+            platform,
+            &Session::new(features, "sample"),
+            &mut diags,
+        );
+        assert_eq!(diags.diags.len(), 0, "{:?}", diags.diags);
+        let stems = vec!["Sample".to_string()];
+        let target = crate::NativeTarget::new(crate::Arch::X86_64, crate::Os::Linux);
+        let backend = crate::CraneliftBackend::new(target)
+            .with_entry(crate::Entry::Main)
+            .verified();
+        let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
+        assert_eq!(diags.diags.len(), 0, "{:?}", diags.diags);
+        assert!(artifacts.iter().any(|(name, _)| name.ends_with(".o")));
+    }
 }

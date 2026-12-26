@@ -139,7 +139,7 @@ fn discover_box_dir() -> PathBuf {
 
     let out = Command::new("just")
         .arg("box-corpus")
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .current_dir(krusty::toolchain::checkout_root())
         .output()
         .unwrap_or_else(|e| {
             panic!("failed to provision Kotlin box corpus via `just box-corpus`: {e}")
@@ -469,8 +469,8 @@ fn setup_runner(java_home: &str, _work: &Path) -> PathBuf {
     for b in runner_src.bytes() {
         hash = (hash ^ b as u64).wrapping_mul(0x100000001b3);
     }
-    let runner_dir =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("target/box_runner_{hash:016x}"));
+    let runner_dir = Path::new(krusty::toolchain::checkout_root())
+        .join(format!("target/box_runner_{hash:016x}"));
     if runner_dir.join("BoxRunner.class").is_file() {
         return runner_dir; // already compiled
     }
@@ -563,7 +563,7 @@ fn write_flamegraph(guard: &pprof::ProfilerGuard<'_>) {
 
     // Drop any SVG an earlier run left behind before doing anything that can bail out, so a run that
     // writes no flamegraph cannot leave a stale one to be read as this run's profile.
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/flamegraph.svg");
+    let path = Path::new(krusty::toolchain::checkout_root()).join("target/flamegraph.svg");
     let _ = std::fs::remove_file(&path);
 
     let report = match guard.report().build_unresolved() {
@@ -843,7 +843,7 @@ fn local_operator_receiver_assertions_are_byte_identical() {
 
 #[test]
 fn java_explicit_primitive_type_argument_box_is_byte_identical() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let path = Path::new(krusty::toolchain::checkout_root())
         .join("tests/box_regressions/javaExplicitPrimitiveTypeArgument.kt");
     let source = fs::read_to_string(&path).expect("read the owned box");
     let source =
@@ -873,7 +873,7 @@ fn java_explicit_primitive_type_argument_box_is_byte_identical() {
 /// on the parameter, so both a `String?` and `null` satisfy `Optional<String>`.
 #[test]
 fn java_optional_of_nullable_box_is_byte_identical() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let path = Path::new(krusty::toolchain::checkout_root())
         .join("tests/box_regressions/javaOptionalOfNullable.kt");
     let source = fs::read_to_string(&path).expect("read the owned box");
     let source =
@@ -900,7 +900,7 @@ fn java_optional_of_nullable_box_is_byte_identical() {
 /// receives that value.
 #[test]
 fn java_sam_nullable_parameter_box_is_byte_identical() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let path = Path::new(krusty::toolchain::checkout_root())
         .join("tests/box_regressions/javaSamNullableParameter.kt");
     let source = fs::read_to_string(&path).expect("read the owned box");
     let source =
@@ -927,7 +927,7 @@ fn java_sam_nullable_parameter_box_is_byte_identical() {
 /// type of its own, so the call is not `CompletableFuture<Nothing?>`.
 #[test]
 fn java_null_argument_expected_type_box_is_byte_identical() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let path = Path::new(krusty::toolchain::checkout_root())
         .join("tests/box_regressions/javaNullArgumentExpectedType.kt");
     let source = fs::read_to_string(&path).expect("read the owned box");
     let source =
@@ -1013,6 +1013,118 @@ fn compose_cross_file_calls_are_byte_identical_to_kotlinc() {
 #[test]
 fn compose_result_functions_are_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("resultFunctions");
+}
+
+#[test]
+fn compose_result_callbacks_preserve_the_compiled_abi_and_trace_order() {
+    let stem = "resultCallbackParameters";
+    let source = krusty::conformance::prepare_test_source(
+        include_str!("fixtures/compose/resultCallbackParameters.kt"),
+        krusty::conformance::TestTarget::Jvm,
+    );
+    box_reference_classes::checked_prepared_box(&source, stem)
+        .expect("the reference compiler compiles the ABI fixture and its box() returns OK");
+    let classpath = common::classpath_jars_for(&source);
+    let jdk = common::jdk_modules();
+    let compiled = compile_box_case(&source, stem, &classpath, Some(jdk.as_path()), &|_| {})
+        .expect("krusty compiles the ABI fixture");
+    let box_class = find_box_class(&compiled.flat).expect("the fixture emits box()");
+    assert_eq!(
+        common::run_box(&compiled.flat, &box_class, &classpath).as_deref(),
+        Some("OK"),
+    );
+}
+
+#[test]
+fn compose_result_callbacks_reject_value_escapes_and_unplanned_invocations() {
+    let source = r#"// WITH_STDLIB
+// WITH_COMPOSE
+import androidx.compose.runtime.Composable
+
+@Composable
+fun returnValue(callback: @Composable () -> String): Any = callback
+
+@Composable
+fun alias(callback: @Composable () -> String): String {
+    val local = callback
+    return local()
+}
+
+private fun ordinary(value: Any): Any = value
+
+@Composable
+fun passValue(callback: @Composable () -> String): Any = ordinary(callback)
+
+@Composable
+fun branch(flag: Boolean, callback: @Composable () -> String): String =
+    if (flag) callback() else "skipped"
+"#;
+    let source =
+        krusty::conformance::prepare_test_source(source, krusty::conformance::TestTarget::Jvm);
+    let classpath = common::classpath_jars_for(&source);
+    let jdk = common::jdk_modules();
+    let Err(CompileFailure::Rejected { errors, .. }) = compile_box_case(
+        &source,
+        "resultCallbackUses",
+        &classpath,
+        Some(jdk.as_path()),
+        &|_| {},
+    ) else {
+        panic!("the Compose transform rejects unsupported uses of a result callback");
+    };
+    let value_escape = "krusty's Compose compiler plugin does not support a composable lambda \
+        parameter used other than by calling it or passing it to a composable lambda parameter yet; \
+        compile this module with kotlinc";
+    let unplanned_invocation = "krusty's Compose compiler plugin does not support a composable \
+        callback invocation outside a supported expression yet; compile this module with kotlinc";
+    assert_eq!(
+        errors,
+        [
+            value_escape,
+            value_escape,
+            value_escape,
+            unplanned_invocation
+        ]
+    );
+}
+
+#[test]
+fn compose_result_callbacks_reject_source_arguments() {
+    let source = r#"// WITH_STDLIB
+// WITH_COMPOSE
+import androidx.compose.runtime.Composable
+
+@Composable
+fun evaluate(block: @Composable () -> String): String = block()
+
+@Composable
+fun decorate(prefix: String, block: @Composable (Int) -> String): String = prefix + block(7)
+
+@Composable
+fun screen() {
+    evaluate { "first" }
+    decorate("prefix:") { "second$it" }
+}
+"#;
+    let source =
+        krusty::conformance::prepare_test_source(source, krusty::conformance::TestTarget::Jvm);
+    let classpath = common::classpath_jars_for(&source);
+    let jdk = common::jdk_modules();
+    let Err(CompileFailure::Rejected { errors, .. }) = compile_box_case(
+        &source,
+        "resultCallbackSourceArguments",
+        &classpath,
+        Some(jdk.as_path()),
+        &|_| {},
+    ) else {
+        panic!("the Compose transform rejects a source argument for a result callback");
+    };
+    let source_argument =
+        "krusty's Compose compiler plugin does not support a source argument for \
+        a composable callback with a result yet; compile this module with kotlinc";
+    let lambda = "krusty's Compose compiler plugin does not support a lambda in a composable \
+        function yet; compile this module with kotlinc";
+    assert_eq!(errors, [lambda, source_argument, source_argument]);
 }
 
 #[test]
@@ -1171,6 +1283,11 @@ fn compose_library_lambda_parameters_are_byte_identical_to_kotlinc() {
 }
 
 #[test]
+fn compose_overloaded_recomposition_lambdas_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("overloadedRecompositionLambdas");
+}
+
+#[test]
 fn compose_lambdas_in_plain_functions_are_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("lambdasInPlainFunctions");
 }
@@ -1246,12 +1363,17 @@ fn compose_generic_class_members_are_byte_identical_to_kotlinc() {
 }
 
 #[test]
+fn compose_lambda_local_sharing_a_slot_with_an_owner_local_is_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("lambdaLocalSharingASlotWithAnOwnerLocal");
+}
+
+#[test]
 fn compose_generic_field_stability_is_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("genericFieldStability");
 }
 
 fn assert_compose_fixture_matches_kotlinc(stem: &str) {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let path = Path::new(krusty::toolchain::checkout_root())
         .join("tests/fixtures/compose")
         .join(format!("{stem}.kt"));
     let source = fs::read_to_string(&path).expect("read the Compose fixture");
@@ -2209,7 +2331,7 @@ fn kotlin_codegen_box_conformance() {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        let path = std::path::Path::new(krusty::toolchain::checkout_root())
             .join("target/ir_conformance_trend.csv");
         let new = !path.exists();
         if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -2235,8 +2357,8 @@ fn kotlin_codegen_box_conformance() {
         let mut diffs = byte_diffs.into_inner().unwrap();
         diffs.sort_by_key(|(path, _)| path.clone());
         let (mut identical, mut divergent, mut ref_fail) = (0usize, 0, 0);
-        let report_path =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/byte_diff_report.txt");
+        let report_path = std::path::Path::new(krusty::toolchain::checkout_root())
+            .join("target/byte_diff_report.txt");
         let mut report = String::new();
         for (file, d) in &diffs {
             let (tag, why) = match d {

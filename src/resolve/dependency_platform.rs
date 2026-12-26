@@ -366,6 +366,10 @@ impl SymbolSource for DependencyPlatform {
         self.platform.klib_body_class_contract(classifier)
     }
 
+    fn publishes_klib_class(&self, classifier: TypeName) -> bool {
+        self.platform.publishes_klib_class(classifier)
+    }
+
     fn external_callable_by_dependency(
         &self,
         identity: &crate::libraries::KlibDependencyCallable,
@@ -721,6 +725,16 @@ impl SemanticPlatform for DependencyPlatform {
     ) -> crate::libraries::PropertySet {
         self.platform
             .inherited_accessor_properties(source, receiver, property)
+    }
+
+    fn kotlin_receiver_synthetic_setter(
+        &self,
+        source: &dyn crate::symbol_source::SymbolSource,
+        receiver: Ty,
+        property: &crate::libraries::PropertyInfo,
+    ) -> Option<crate::libraries::PropertyInfo> {
+        self.platform
+            .kotlin_receiver_synthetic_setter(source, receiver, property)
     }
 
     fn builtin_type_internal(&self, simple_name: &str) -> Option<String> {

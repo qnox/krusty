@@ -8,7 +8,9 @@
 
 use super::safe_calls::NullProvenRead;
 use super::BodyLowering;
-use crate::metadata::klib_ir::tree::{KlibIrExprId, KlibIrExprKind, KlibIrStatement};
+use crate::metadata::klib_ir::tree::{
+    KlibIrExprId, KlibIrExprKind, KlibIrStatement, KlibIrTypeOperator,
+};
 use crate::metadata::klib_ir::{KlibIrConstant, KlibIrSignature, KlibIrSymbolKind};
 
 use super::super::ir_builtins::{BuiltinCallDisposition, BuiltinOperator};
@@ -45,6 +47,26 @@ impl BodyLowering<'_> {
             !self.writes_value(&evaluated, symbol) && !self.writes_value(region, symbol)
         });
         proofs
+    }
+
+    /// The reads `condition` proves non-null in `result`, the branch it guards. A block result
+    /// drops a mutable local's proof at its first store ([`Self::end_written_proofs`]), so the
+    /// local is proven for the statements before that store; any other result holds the proof
+    /// only when nothing in it can store to the local.
+    pub(super) fn branch_condition_proofs(
+        &self,
+        condition: KlibIrExprId,
+        result: KlibIrExprId,
+    ) -> Vec<NullProvenRead> {
+        let is_block = matches!(
+            self.arena.expr(result).kind,
+            KlibIrExprKind::Block { origin: None, .. }
+        );
+        if is_block {
+            self.region_condition_proofs(condition, true, &[])
+        } else {
+            self.region_condition_proofs(condition, true, &[KlibIrStatement::Expression(result)])
+        }
     }
 
     fn collect_condition_proofs(
@@ -95,6 +117,26 @@ impl BodyLowering<'_> {
                     _ => {}
                 }
             }
+            // `x is T` for a non-null `T` holds only for a value that is not null, and `x !is T`
+            // fails exactly then.
+            KlibIrExprKind::TypeOperator {
+                operator,
+                operand,
+                argument,
+            } => {
+                let holds = match operator {
+                    KlibIrTypeOperator::InstanceOf => outcome,
+                    KlibIrTypeOperator::NotInstanceOf => !outcome,
+                    _ => return,
+                };
+                if holds
+                    && self
+                        .semantic(*operand)
+                        .is_ok_and(|tested| !tested.is_nullable())
+                {
+                    proofs.extend(self.tested_value_proof(*argument, mutable));
+                }
+            }
             // `a && b` holds only when both do; `a || b` fails only when both fail.
             KlibIrExprKind::When {
                 branches,
@@ -124,7 +166,16 @@ impl BodyLowering<'_> {
     /// The proof a test of `read` gives, when `read` is a read of a stable value: a parameter or
     /// an immutable local, whose narrowing no assignment can end. With `mutable`, a `var` no
     /// nested declaration captures qualifies as well.
-    fn tested_value_proof(&self, read: KlibIrExprId, mutable: bool) -> Option<NullProvenRead> {
+    pub(super) fn tested_value_proof(
+        &self,
+        read: KlibIrExprId,
+        mutable: bool,
+    ) -> Option<NullProvenRead> {
+        if let Some(getter @ NullProvenRead::Getter { .. }) =
+            NullProvenRead::from_read(self.arena, read)
+        {
+            return self.stable_getter_proof(getter);
+        }
         let KlibIrExprKind::GetValue { symbol, .. } = &self.arena.expr(read).kind else {
             return None;
         };
@@ -134,6 +185,20 @@ impl BodyLowering<'_> {
             return self.tested_value_proof(initializer, mutable);
         }
         self.stable_value_proof(symbol, mutable)
+    }
+
+    /// `getter`'s proof, when nothing can change what the read answers: its receiver is a stable
+    /// value and its accessor is the default getter of an immutable final property the library
+    /// being lowered declares. kotlinc serializes the smart cast of no other property as the bare
+    /// getter call.
+    fn stable_getter_proof(&self, getter: NullProvenRead) -> Option<NullProvenRead> {
+        let NullProvenRead::Getter { accessor, receiver } = &getter else {
+            return None;
+        };
+        self.stable_value_proof(receiver, false)?;
+        self.linker
+            .reads_stable_property(&accessor.signature)
+            .then_some(getter)
     }
 
     /// The proofs a closure or local function body inherits from the code enclosing it: those of

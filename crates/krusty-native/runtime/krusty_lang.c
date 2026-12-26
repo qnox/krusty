@@ -1127,6 +1127,20 @@ static void kt_write_uncaught_exception(KRef thrown, const char *thread, size_t 
     kt_sys_write(2, "\n", 1);
 }
 
+/* Report `thrown` and its causes on stderr, under `header` (the text before the exception), and end
+   the process with status 134. `thread` is the name of the thread that reports it, which the
+   report names where a `toString` raises. The one reporter of an exception nothing handled. */
+static void kt_report_and_terminate(KRef thrown, const char *header, size_t header_length,
+                                    const char *thread, size_t thread_length) {
+    kt_sys_write(2, header, header_length);
+    kt_write_uncaught_exception(thrown, thread, thread_length);
+    for (KRef cause = kt_throwable_cause(thrown); cause != NULL; cause = kt_throwable_cause(cause)) {
+        kt_sys_write(2, "Caused by: ", 11);
+        kt_write_uncaught_exception(cause, thread, thread_length);
+    }
+    kt_sys_exit(134);
+}
+
 void kt_report_uncaught(const char *thread, size_t thread_length) {
     if (kt_pending == NULL) {
         return;
@@ -1136,13 +1150,31 @@ void kt_report_uncaught(const char *thread, size_t thread_length) {
     kt_sys_write(2, "Exception in thread \"", 21);
     kt_sys_write(2, thread, thread_length);
     kt_sys_write(2, "\" ", 2);
-    kt_write_uncaught_exception(uncaught, thread, thread_length);
-    for (KRef cause = kt_throwable_cause(uncaught); cause != NULL;
-         cause = kt_throwable_cause(cause)) {
-        kt_sys_write(2, "Caused by: ", 11);
-        kt_write_uncaught_exception(cause, thread, thread_length);
+    kt_report_and_terminate(uncaught, "", 0, thread, thread_length);
+}
+
+/* The standard library's `@ExportForCppRuntime("Kotlin_runUnhandledExceptionHook")`: it runs the
+   hook `setUnhandledExceptionHook` installed on the exception, and raises the exception itself
+   when no hook is installed. A program that never reaches the library's export has no hook to
+   run, so this default does what the library's does with none. */
+__attribute__((weak)) void Kotlin_runUnhandledExceptionHook(KRef thrown) { kt_throw(thrown); }
+
+/* `kotlin.native.processUnhandledException(throwable)`, which the standard library binds to
+   `@GCUnsafeCall("Kotlin_processUnhandledException")`. Kotlin/Native's runtime runs the program's
+   unhandled exception hook on `thrown`; an exception the hook raises, which is `thrown` itself when
+   there is no hook, is reported on stderr as Kotlin/Native's default does, and ends the program as
+   `terminateWithUnhandledException` does. A hook that returns has processed the exception, and the
+   program carries on. */
+void Kotlin_processUnhandledException(KRef thrown) {
+    Kotlin_runUnhandledExceptionHook(thrown);
+    if (kt_pending == NULL) {
+        return;
     }
-    kt_sys_exit(134);
+    KRef raised = kt_pending;
+    kt_clear_pending();
+    char name[20];
+    size_t length = kt_current_thread_name(name);
+    kt_report_and_terminate(raised, "Uncaught Kotlin exception: ", 27, name, length);
 }
 
 /* ---- kotlin.io ----------------------------------------------------------------------------- */
@@ -1267,6 +1299,68 @@ void Kotlin_interop_free(void *address) {
     }
     KInteropBlock *block = (KInteropBlock *)((char *)address - sizeof(KInteropBlock));
     kt_unmap(block->base, block->length);
+}
+
+/* A string's text as a C string for the length of one C call: a NUL-terminated copy of its UTF-8
+   bytes in interop memory, or NULL for a null string. The caller releases it with
+   `Kotlin_interop_free` once the call returns. */
+void *kt_string_to_c(KRef text) {
+    if (text == NULL) {
+        return NULL;
+    }
+    kt_int length = text->as.string.byte_length;
+    char *copy = (char *)Kotlin_interop_malloc((long)length + 1, 1);
+    if (length > 0) {
+        memcpy(copy, text->as.string.bytes, (size_t)length);
+    }
+    copy[length] = 0;
+    return copy;
+}
+
+/* `kotlinx.cinterop.pin()` and `usePinned`, which the standard library implements over the
+   `external` `@GCUnsafeCall("Kotlin_Interop_pinnable")` identity and the per-array
+   `Kotlin_Arrays_get<T>ArrayAddressOfElement` entries. The collector never moves an object, so a
+   pinned object is one whose `Pinned` holder keeps it reachable, and its element address stays
+   valid for that long. An index may equal the length, as `addressOf(size)` is the end address. */
+KRef Kotlin_Interop_pinnable(KRef object) {
+    return object;
+}
+
+static void *kt_array_address_of(KRef array, kt_int index, kt_int element_size) {
+    KArray *storage = (KArray *)kt_array_storage(array);
+    if (index < 0 || index > storage->length) {
+        kt_index_out_of_bounds(index, storage->length);
+        return NULL;
+    }
+    return (char *)(storage + 1) + (size_t)index * (size_t)element_size;
+}
+
+void *Kotlin_Arrays_getByteArrayAddressOfElement(KRef array, kt_int index) {
+    return kt_array_address_of(array, index, 1);
+}
+
+void *Kotlin_Arrays_getCharArrayAddressOfElement(KRef array, kt_int index) {
+    return kt_array_address_of(array, index, 2);
+}
+
+void *Kotlin_Arrays_getShortArrayAddressOfElement(KRef array, kt_int index) {
+    return kt_array_address_of(array, index, 2);
+}
+
+void *Kotlin_Arrays_getIntArrayAddressOfElement(KRef array, kt_int index) {
+    return kt_array_address_of(array, index, 4);
+}
+
+void *Kotlin_Arrays_getLongArrayAddressOfElement(KRef array, kt_int index) {
+    return kt_array_address_of(array, index, 8);
+}
+
+void *Kotlin_Arrays_getFloatArrayAddressOfElement(KRef array, kt_int index) {
+    return kt_array_address_of(array, index, 4);
+}
+
+void *Kotlin_Arrays_getDoubleArrayAddressOfElement(KRef array, kt_int index) {
+    return kt_array_address_of(array, index, 8);
 }
 
 /* `CPointer<ByteVar>.toKStringFromUtf8Impl()`, which the standard library declares `external` with

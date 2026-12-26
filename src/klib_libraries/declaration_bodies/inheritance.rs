@@ -15,15 +15,32 @@ use super::{ir_signature, signature_links, KlibCalleeOrigin, KlibDeclarationBodi
 use crate::fx_hash::HashSet;
 use crate::libraries::{KlibDeclarationSignature, KlibDependencyCallable};
 use crate::metadata::id_signature::{KlibAccessorIdSignature, KlibPublicIdSignature};
-use crate::metadata::klib_ir::semantic_types::function_classifier_supertypes;
+use crate::metadata::klib_ir::semantic_types::{
+    function_classifier_supertypes, is_function_classifier_member,
+};
 use crate::metadata::klib_ir::tree::{KlibIrArena, KlibIrClass, KlibIrMember, KlibIrType};
-use crate::metadata::klib_ir::{KlibIrModuleTrees, KlibIrSignature};
+use crate::metadata::klib_ir::{ClassAt, KlibIrModuleTrees, KlibIrSignature};
 
-#[derive(Clone, Copy)]
-enum ClassScope {
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+pub(super) enum ClassScope {
     ProducerGraph,
     SerializedReference,
 }
+
+/// The question a class lookup answers, with the signature it asks about.
+#[derive(Clone, Eq, Hash, PartialEq)]
+pub(super) enum ClassQuery {
+    /// The class serialized at the signature.
+    Signature(KlibPublicIdSignature),
+    /// The class owning the member the signature names.
+    OwnerOf(KlibPublicIdSignature),
+}
+
+/// A class lookup: the module asking, its scope, and the question.
+pub(super) type ClassSiteQuestion = (usize, ClassScope, ClassQuery);
+
+/// The library and class a lookup selects.
+pub(super) type ClassSiteAnswer = Result<Option<(usize, ClassAt)>, ()>;
 
 impl KlibDeclarationBodies {
     /// The one serialized declaration the fake override `declaration` inherits. Of several
@@ -129,9 +146,15 @@ impl KlibDeclarationBodies {
             }
             KlibCalleeOrigin::Missing => {}
         }
+        let mut builtin = false;
         let found = self
-            .inherited(body_module, declaration)
+            .inherited_through(body_module, declaration, &mut builtin)
             .map_err(|()| "an overridden declaration's class is not unique")?;
+        // A member the compiler declares on a builtin function classifier has no serialized
+        // declaration to name; the target realizes it.
+        if found.is_empty() && builtin {
+            return Ok(found);
+        }
         if found.is_empty() {
             return Err("an overridden declaration reaches no serialized declaration");
         }
@@ -183,12 +206,85 @@ impl KlibDeclarationBodies {
         Ok(())
     }
 
+    /// Every serialized declaration the member `declaration` of a class stands for: itself when
+    /// a module serializes it, else each declaration its fake override inherits; and, as
+    /// kotlinc's fake-override builder does, the member each other direct supertype of the
+    /// class (`supertypes`) declares with the same signature, which the class's member
+    /// overrides although the serialized overridden symbols name only one declaration.
+    pub(crate) fn inherited_declarations(
+        &self,
+        body_module: &str,
+        declaration: &KlibDeclarationSignature,
+        supertypes: &[KlibPublicIdSignature],
+    ) -> Result<Vec<KlibDependencyCallable>, ()> {
+        let mut found = self.inherited(body_module, declaration)?;
+        for supertype in supertypes {
+            let Some(member) = as_member_of(declaration, supertype) else {
+                continue;
+            };
+            if member == *declaration {
+                continue;
+            }
+            for inherited in self.inherited(body_module, &member)? {
+                if !found.contains(&inherited) {
+                    found.push(inherited);
+                }
+            }
+        }
+        // Each of them overrides the declarations it redeclares in turn.
+        self.extend_overridden_closure(&mut found).map_err(|_| ())?;
+        Ok(found)
+    }
+
+    /// The nearest declaration the function `identity` overrides that declares a default, when
+    /// `identity` itself is an override: a call leaving such a parameter out reaches the default
+    /// through that declaration, while the override stays the selected callee.
+    pub(crate) fn inherited_defaults_supplier(
+        &self,
+        identity: &KlibDependencyCallable,
+    ) -> Result<Option<KlibPublicIdSignature>, &'static str> {
+        let Some((_, declaration)) = self.function(identity) else {
+            return Ok(None);
+        };
+        let mut overridden = Vec::new();
+        for symbol in &declaration.overridden {
+            let signature = member_signature(&symbol.signature)
+                .ok_or("an override names a declaration that is not a member")?;
+            for found in self.overridden_closure(&identity.module, &signature)? {
+                if !overridden.contains(&found) {
+                    overridden.push(found);
+                }
+            }
+        }
+        for found in overridden {
+            let declares = self
+                .function(&found)
+                .is_some_and(|(_, function)| function.declares_default());
+            if let (true, KlibDeclarationSignature::Public(public)) = (declares, &found.declaration)
+            {
+                return Ok(Some(public.clone()));
+            }
+        }
+        Ok(None)
+    }
+
     /// Every serialized declaration the fake override `declaration` inherits, through each
     /// direct supertype of its declaring class until a serialized declaration is reached.
     fn inherited(
         &self,
         body_module: &str,
         declaration: &KlibDeclarationSignature,
+    ) -> Result<Vec<KlibDependencyCallable>, ()> {
+        self.inherited_through(body_module, declaration, &mut false)
+    }
+
+    /// [`Self::inherited`], recording in `builtin` that the walk reached a member of a builtin
+    /// function classifier. The compiler declares that member and no library serializes it.
+    fn inherited_through(
+        &self,
+        body_module: &str,
+        declaration: &KlibDeclarationSignature,
+        builtin: &mut bool,
     ) -> Result<Vec<KlibDependencyCallable>, ()> {
         let mut found = Vec::new();
         // Breadth first, each class's supertypes in their declared order: the order kotlinc's
@@ -226,6 +322,11 @@ impl KlibDeclarationBodies {
                 continue;
             }
             let Some((arena, class, member)) = self.member_class(body_module, &declaration)? else {
+                *builtin |= matches!(
+                    &declaration,
+                    KlibDeclarationSignature::Public(member)
+                        if is_function_classifier_member(member)
+                );
                 // A class no tree serializes states its supertypes elsewhere: the language for
                 // a function classifier, the library's metadata for an interop struct.
                 let supertypes = language_function_supertypes(&declaration)
@@ -610,11 +711,18 @@ impl KlibDeclarationBodies {
         scope: ClassScope,
     ) -> Result<Option<(&KlibIrArena, &KlibIrClass)>, ()> {
         let wanted = KlibIrSignature::Public(signature.clone());
-        self.class_in_owner_scope(body_module, scope, |trees| {
-            trees
-                .classes_at_path(signature)
-                .filter(|(_, class)| class.base.symbol.signature == wanted)
-        })
+        self.class_in_owner_scope(
+            body_module,
+            scope,
+            ClassQuery::Signature(signature.clone()),
+            |trees| {
+                trees.class_handles_at_path(signature).filter(|at| {
+                    trees
+                        .class_at(at)
+                        .is_some_and(|(_, class)| class.base.symbol.signature == wanted)
+                })
+            },
+        )
     }
 
     /// The class a member `declaration` of a body in `body_module` belongs to, with the arena
@@ -699,9 +807,16 @@ impl KlibDeclarationBodies {
         body_module: &str,
         member: &KlibPublicIdSignature,
     ) -> Result<Option<(&KlibIrArena, &KlibIrClass)>, ()> {
-        self.class_in_owner_scope(body_module, ClassScope::SerializedReference, |trees| {
-            trees.classes_owning_member(member)
-        })
+        self.class_in_owner_scope(
+            body_module,
+            ClassScope::SerializedReference,
+            ClassQuery::OwnerOf(member.clone()),
+            |trees| {
+                trees
+                    .class_handles_owning_member(member)
+                    .filter(|at| trees.class_at(at).is_some())
+            },
+        )
     }
 
     /// A whole-program link arbitrates copies of the same exact class signature as its policy
@@ -712,65 +827,86 @@ impl KlibDeclarationBodies {
         &'a self,
         body_module: &str,
         scope: ClassScope,
+        query: ClassQuery,
         candidates: impl Fn(&'a KlibIrModuleTrees) -> I,
     ) -> Result<Option<(&'a KlibIrArena, &'a KlibIrClass)>, ()>
     where
-        I: Iterator<Item = (&'a KlibIrArena, &'a KlibIrClass)>,
+        I: Iterator<Item = ClassAt>,
     {
-        if !self.modules.contains_key(body_module) {
-            return Ok(None);
-        }
-        let whole_program = matches!(scope, ClassScope::SerializedReference)
-            && self.link.uses_whole_program_owners();
-        let reachable = (!whole_program).then(|| self.body_provider_modules(body_module));
-        let mut found: Vec<(&str, &KlibIrArena, &KlibIrClass)> = Vec::new();
-        for (module, trees) in self.input_order.iter().zip(&self.libraries) {
-            if reachable
-                .as_ref()
-                .is_some_and(|reachable| !reachable.contains(module))
-            {
-                continue;
-            }
-            let mut matching = candidates(trees);
-            let Some((arena, class)) = matching.next() else {
-                continue;
-            };
-            if matching.next().is_some() {
-                return Err(());
-            }
-            found.push((module.as_str(), arena, class));
-        }
-        let Some(&(_, _, first)) = found.first() else {
+        let Some(&body_library) = self.modules.get(body_module) else {
             return Ok(None);
         };
-        if found.len() == 1 {
-            let (_, arena, class) = found[0];
-            return Ok(Some((arena, class)));
-        }
-        if !whole_program
-            || found
-                .iter()
-                .any(|(_, _, class)| class.base.symbol.signature != first.base.symbol.signature)
-        {
-            return Err(());
-        }
-        let (order, winner) = self.signature_link_order().ok_or(())?;
-        let position = order
-            .iter()
-            .enumerate()
-            .map(|(index, module)| (module.as_str(), index))
-            .collect();
-        let winning = signature_links::winning_module(
-            &position,
-            winner,
-            found.iter().map(|&(module, _, _)| module),
-        )
-        .ok_or(())?;
-        Ok(found
-            .into_iter()
-            .find(|&(module, _, _)| module == winning)
-            .map(|(_, arena, class)| (arena, class)))
+        // The libraries are immutable once linked, so the answer is a function of the question:
+        // each member of a class asks it again.
+        let selected = self
+            .facts
+            .class_sites
+            .get_or_derive((body_library, scope, query), || {
+                let whole_program = matches!(scope, ClassScope::SerializedReference)
+                    && self.link.uses_whole_program_owners();
+                let reachable = (!whole_program).then(|| self.body_provider_modules(body_module));
+                let mut found: Vec<(usize, &str, ClassAt)> = Vec::new();
+                for (index, (module, trees)) in
+                    self.input_order.iter().zip(&self.libraries).enumerate()
+                {
+                    if reachable
+                        .as_ref()
+                        .is_some_and(|reachable| !reachable.contains(module))
+                    {
+                        continue;
+                    }
+                    let mut matching = candidates(trees);
+                    let Some(at) = matching.next() else {
+                        continue;
+                    };
+                    if matching.next().is_some() {
+                        return Err(());
+                    }
+                    found.push((index, module.as_str(), at));
+                }
+                let Some((first_library, _, first)) = found.first() else {
+                    return Ok(None);
+                };
+                if found.len() == 1 {
+                    return Ok(Some((*first_library, first.clone())));
+                }
+                let first_signature = class_signature(&self.libraries[*first_library], first);
+                if !whole_program
+                    || found.iter().any(|(library, _, at)| {
+                        class_signature(&self.libraries[*library], at) != first_signature
+                    })
+                {
+                    return Err(());
+                }
+                let (order, winner) = self.signature_link_order().ok_or(())?;
+                let position = order
+                    .iter()
+                    .enumerate()
+                    .map(|(index, module)| (module.as_str(), index))
+                    .collect();
+                let winning = signature_links::winning_module(
+                    &position,
+                    winner,
+                    found.iter().map(|&(_, module, _)| module),
+                )
+                .ok_or(())?;
+                Ok(found
+                    .into_iter()
+                    .find(|&(_, module, _)| module == winning)
+                    .map(|(library, _, at)| (library, at)))
+            });
+        Ok(selected?.and_then(|(library, at)| self.libraries[library].class_at(&at)))
     }
+}
+
+/// The serialized signature of the class at `at` in `library`.
+fn class_signature<'a>(
+    library: &'a KlibIrModuleTrees,
+    at: &ClassAt,
+) -> Option<&'a KlibIrSignature> {
+    library
+        .class_at(at)
+        .map(|(_, class)| &class.base.symbol.signature)
 }
 
 /// The declaration a member function or property accessor symbol names. Only these take part

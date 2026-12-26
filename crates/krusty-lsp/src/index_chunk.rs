@@ -127,6 +127,7 @@ mod tests {
                             kind: krusty::diag::DiagnosticKind::Compiler,
                             msg: "analysis worker failed: exited".to_string(),
                             file: 0,
+                            notes: Vec::new(),
                         }]
                     } else {
                         Vec::new()

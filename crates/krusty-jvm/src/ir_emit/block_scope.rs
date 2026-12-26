@@ -124,7 +124,8 @@ impl Emitter<'_> {
         let inline_stack_height = code.stack_height();
         let delayed_marker = self.delayed_stack_marker(block, stmts);
         let normalizes_inline_stack = inline_stack_height != 0
-            && (self.ir.external_inline_expansions.contains(&block)
+            && ((self.ir.external_inline_expansions.contains(&block)
+                && (delayed_marker.is_some() || self.expansion_requires_empty_stack(block)))
                 || delayed_marker.is_some_and(|marker| {
                     marker == StackFrameMarker::Function || self.ir.is_inline_copy(block)
                 }));
@@ -301,7 +302,8 @@ impl Emitter<'_> {
         let inline_stack_height = code.stack_height();
         let delayed_marker = self.delayed_stack_marker(block, stmts);
         let normalizes_inline_stack = inline_stack_height != 0
-            && (self.ir.external_inline_expansions.contains(&block)
+            && ((self.ir.external_inline_expansions.contains(&block)
+                && (delayed_marker.is_some() || self.expansion_requires_empty_stack(block)))
                 || delayed_marker.is_some_and(|marker| {
                     marker == StackFrameMarker::Function || self.ir.is_inline_copy(block)
                 }));
@@ -348,6 +350,7 @@ impl Emitter<'_> {
         let mut anchored_lambda_result = false;
         let mut lambda_stack_closed = false;
         let mut deferred_invocation_result = None;
+        let mut deferred_call_result_cast = None;
         let mut copied_frame_result = None;
         let optimized_postfix = self.emit_postfix_iinc(block, false, code);
         if !optimized_postfix {
@@ -501,8 +504,18 @@ impl Emitter<'_> {
                         && self.erased_results.remove(&value)
                     {
                         self.emit_erased_suspension(value, code);
+                    } else if let Some(cast) = (lambda_body_frame.is_none()
+                        && copied_caller.is_none()
+                        && !normalizes_inline_stack
+                        && !self.within_inline_lambda_frame()
+                        && !self.in_placed_inline_lambda()
+                        && !self.opens_spliced_lambda_frame(stmts))
+                    .then(|| self.call_result_cast_after_scope(block, value, code))
+                    .flatten()
+                    {
+                        deferred_call_result_cast = Some(cast);
                     } else {
-                        self.emit_value(value, code);
+                        self.emit_spliced_lambda_value(block, stmts, value, code);
                     }
                 }
             }
@@ -527,6 +540,9 @@ impl Emitter<'_> {
             }
             lambda_returned = self.return_from_spliced_lambda(stmts, code);
             self.close_scope_locals(code, false);
+            if let Some(cast) = deferred_call_result_cast.take() {
+                self.finish_result_cast(cast, code);
+            }
             if function_bracket {
                 // The caller's stack is back before the caller's line resumes
                 // (`markLineNumberAfterInlineIfNeeded` follows `afterInlineCall`).
@@ -590,6 +606,79 @@ impl Emitter<'_> {
         self.statement_line = enclosing_statement_line;
         self.leave_external_operand_scope(enclosing_operands);
         self.leave_copied_value_body(block, copied_caller, anchored, code);
+    }
+
+    /// kotlinc leaves a block's trailing call result as the call returned it and narrows it where
+    /// the block's value is consumed, after the block's locals have ended. Emit `value` without its
+    /// reference narrowing and answer the erased type on the stack and the type to narrow it to.
+    fn call_result_cast_after_scope(
+        &mut self,
+        block: u32,
+        value: u32,
+        code: &mut CodeBuilder,
+    ) -> Option<PendingResultCast> {
+        if self.ir.callable_scopes.contains(&block)
+            || self.ir.external_inline_expansions.contains(&block)
+            || self.ir.is_inline_copy(block)
+            || self.ir.external_frame_closes.contains_key(&block)
+            || self.erased_results.contains(&value)
+        {
+            return None;
+        }
+        // A suspension point the coroutine transformer closes leaves its erased result; the
+        // declared result's cast follows the block's locals, where the resumption paths join.
+        if self.erased_suspension_point(value) == Some(value) {
+            let result = self.transformed_result(value)?;
+            if super::jvm_declared_ty(&result).is_jvm_scalar() || self.is_transformed_block(value) {
+                return None;
+            }
+            self.emit_erased_suspension(value, code);
+            return Some(PendingResultCast::Suspension(result));
+        }
+        let IrExpr::TypeOp {
+            op: krusty::ir::IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } = self.ir.expr(value).clone()
+        else {
+            return None;
+        };
+        let target = krusty::types::stored_value_ty(type_operand);
+        if self.inline_coercions.is_deferred(value) || !super::ir_ty_to_jvm(&target).is_reference()
+        {
+            return None;
+        }
+        if self.erased_suspension_point(value) == Some(arg) {
+            let result = self.transformed_result(arg)?;
+            if super::jvm_declared_ty(&result).is_jvm_scalar()
+                || super::jvm_declared_ty(&result) != super::ir_ty_to_jvm(&target)
+            {
+                return None;
+            }
+            self.emit_erased_suspension(value, code);
+            return Some(PendingResultCast::Suspension(result));
+        }
+        if !self.is_call_result_boundary(value, arg)
+            || self.diverges(arg)
+            || self.transformed_result(arg).is_some()
+        {
+            return None;
+        }
+        let before = code.stack_height();
+        self.emit_value(arg, code);
+        (code.stack_height() - before == 1).then_some(PendingResultCast::Call(target))
+    }
+
+    fn finish_result_cast(&mut self, cast: PendingResultCast, code: &mut CodeBuilder) {
+        match cast {
+            PendingResultCast::Call(target) => {
+                self.coerce_reference_on_stack(Ty::obj("java/lang/Object"), target, code);
+            }
+            PendingResultCast::Suspension(result) => {
+                self.coerce_erased_suspension_result(result, code);
+            }
+        }
     }
 
     /// The active safe-call selector may retain result coercions around its copied inline body.
@@ -755,7 +844,11 @@ impl Emitter<'_> {
                 }
                 IrExpr::Block {
                     value: Some(inner), ..
-                } if !crate::line_numbers::realizes_inlined_call(self.ir, returned) => inner,
+                } if !crate::line_numbers::realizes_inlined_call(self.ir, returned)
+                    && !self.opens_function_frame(returned) =>
+                {
+                    inner
+                }
                 IrExpr::TypeOp {
                     op: krusty::ir::IrTypeOp::ImplicitCoercion,
                     arg,
@@ -892,7 +985,12 @@ impl Emitter<'_> {
     /// search for the line after a suspension point (`nextDefinitelyHitLineNumber`); the optimizer
     /// then removes it.
     fn return_from_copied_function(&mut self, value: Option<u32>, code: &mut CodeBuilder) {
-        if code.is_dead() {
+        // A body whose every path returns inside has no return at its end: kotlinc's inliner
+        // writes the `nop; goto` at those returns, so nothing follows the last path's end.
+        let returns_only = self
+            .inline_returns
+            .take_frame_exit_reached_by_returns_only();
+        if code.is_dead() || returns_only {
             return;
         }
         // A nested copied call returns its own value: this frame's return is that call's. An
@@ -935,6 +1033,14 @@ impl Emitter<'_> {
     /// has a try/catch, a loop, or a suspension point. The caller's operands are then saved after
     /// the call's own operands are bound, at the function-frame marker.
     fn copied_function_requires_empty_stack(&self, block: u32) -> bool {
+        self.opens_same_module_function_frame(block) && self.expansion_requires_empty_stack(block)
+    }
+
+    /// Whether an inline expansion's body has a try/catch, a loop, or a suspension point: the
+    /// shapes for which kotlinc brackets the call with `beforeInlineCall`/`afterInlineCall` so
+    /// FixStack saves the operands the caller already pushed. A library expansion that splices a
+    /// lambda is bracketed at the lambda's frame instead, whatever its own body holds.
+    fn expansion_requires_empty_stack(&self, block: u32) -> bool {
         fn requires(emitter: &Emitter<'_>, e: u32) -> bool {
             if matches!(
                 emitter.ir.expr(e),
@@ -949,7 +1055,7 @@ impl Emitter<'_> {
             });
             found
         }
-        self.opens_same_module_function_frame(block) && requires(self, block)
+        requires(self, block)
     }
 
     /// Whether `block` is a same-module inline function's expansion.
@@ -966,7 +1072,7 @@ impl Emitter<'_> {
             matches!(
                 self.ir.debug_local_provenance(statement),
                 Some(
-                    IrDebugLocalProvenance::FunctionFrameMarker
+                    IrDebugLocalProvenance::FunctionFrameMarker { .. }
                         | IrDebugLocalProvenance::AccessorFrameMarker { .. }
                 )
             )
@@ -1037,7 +1143,7 @@ impl Emitter<'_> {
         let opens_frame = matches!(
             self.ir.debug_local_provenance(statement),
             Some(
-                IrDebugLocalProvenance::FunctionFrameMarker
+                IrDebugLocalProvenance::FunctionFrameMarker { .. }
                     | IrDebugLocalProvenance::AccessorFrameMarker { .. }
                     | IrDebugLocalProvenance::DeadDefaultBranch
                     | IrDebugLocalProvenance::DefaultLambdaBranch
@@ -1069,11 +1175,14 @@ impl Emitter<'_> {
             if lambda_branch {
                 self.mark_default_lambda_branch_line(statement, code);
             }
+            if is_defaulted_parameter(self.ir, statement) {
+                self.mark_callee_signature_line(statement, code);
+            }
             // The stub's call of the function itself returns to the signature line, where the
             // function's own frame marker stands.
             if matches!(
                 self.ir.debug_local_provenance(statement),
-                Some(IrDebugLocalProvenance::FunctionFrameMarker)
+                Some(IrDebugLocalProvenance::FunctionFrameMarker { .. })
             ) {
                 if let Some(default) = self
                     .copied_frames
@@ -1237,7 +1346,7 @@ impl Emitter<'_> {
             matches!(
                 self.ir.debug_local_provenance(statement),
                 Some(
-                    IrDebugLocalProvenance::FunctionFrameMarker
+                    IrDebugLocalProvenance::FunctionFrameMarker { .. }
                         | IrDebugLocalProvenance::AccessorFrameMarker { .. }
                         | IrDebugLocalProvenance::LambdaFrameMarker { .. }
                 )
@@ -1868,7 +1977,7 @@ impl Emitter<'_> {
                     // kotlinc leaves an inlined lambda's result on the stack until the inline
                     // call has returned to its own line; the statement discards it there.
                     let before = code.stack_height();
-                    self.emit_value(value, code);
+                    self.emit_spliced_lambda_value(block, &stmts, value, code);
                     self.mark_lambda_result_return(value, code);
                     let words = code.stack_height() - before;
                     discard_after_frame =
@@ -2024,12 +2133,15 @@ impl Emitter<'_> {
         expression: u32,
         stack_height: i32,
     ) -> Option<InlineResultCoercionOwner> {
-        inline_stack_coercion_owner(self.ir, expression, stack_height)
-            .map(InlineResultCoercionOwner::StackBracket)
-            .or_else(|| {
-                spliced_lambda_result_owner(self.ir, expression)
-                    .map(InlineResultCoercionOwner::LambdaFrame)
-            })
+        inline_stack_coercion_owner(self.ir, expression, stack_height, &|block, stmts| {
+            self.delayed_stack_marker(block, stmts).is_some()
+                || self.expansion_requires_empty_stack(block)
+        })
+        .map(InlineResultCoercionOwner::StackBracket)
+        .or_else(|| {
+            spliced_lambda_result_owner(self.ir, expression)
+                .map(InlineResultCoercionOwner::LambdaFrame)
+        })
     }
 
     fn close_or_defer_inline_stack(
@@ -2252,6 +2364,21 @@ impl Emitter<'_> {
             .max_by_key(|local| local.start)
             .and_then(|local| local.inline_frame)
     }
+
+    pub(super) fn with_parameter_default<T>(&mut self, emit: impl FnOnce(&mut Self) -> T) -> T {
+        let saved = std::mem::replace(&mut self.in_default_argument, true);
+        let saved_depth = self.block_depth;
+        // A `$default` stub has no root `Block`, so its parameter defaults run inside an implicit
+        // callable body scope — just like `enter_class_initializer` — allowing nested blocks and
+        // inlined calls inside a default expression to close their own debug-local ranges.
+        if self.block_depth == 0 {
+            self.block_depth = 1;
+        }
+        let result = emit(self);
+        self.block_depth = saved_depth;
+        self.in_default_argument = saved;
+        result
+    }
 }
 
 /// Follow effect-free value wrappers to the copied block that owns the physical stack boundary.
@@ -2263,6 +2390,7 @@ fn inline_stack_coercion_owner(
     ir: &krusty::ir::IrFile,
     mut expression: u32,
     stack_height: i32,
+    brackets_library_expansion: &dyn Fn(u32, &[u32]) -> bool,
 ) -> Option<u32> {
     if stack_height == 0 {
         return None;
@@ -2272,7 +2400,8 @@ fn inline_stack_coercion_owner(
             return None;
         };
         let has_lambda_frame = opens_spliced_lambda_frame(ir, stmts);
-        if ir.external_inline_expansions.contains(&expression)
+        if (ir.external_inline_expansions.contains(&expression)
+            && brackets_library_expansion(expression, stmts))
             || (ir.is_inline_copy(expression) && has_lambda_frame)
         {
             return Some(expression);
@@ -2309,13 +2438,19 @@ pub(super) fn spliced_lambda_result_owner(
     }
 }
 
+pub(super) fn spliced_lambda_implementation(ir: &krusty::ir::IrFile, stmts: &[u32]) -> Option<u32> {
+    stmts
+        .iter()
+        .find_map(|&statement| match ir.debug_local_provenance(statement) {
+            Some(IrDebugLocalProvenance::LambdaFrameMarker { implementation, .. }) => {
+                Some(implementation)
+            }
+            _ => None,
+        })
+}
+
 pub(super) fn opens_spliced_lambda_frame(ir: &krusty::ir::IrFile, stmts: &[u32]) -> bool {
-    stmts.iter().any(|&statement| {
-        matches!(
-            ir.debug_local_provenance(statement),
-            Some(IrDebugLocalProvenance::LambdaFrameMarker { .. })
-        )
-    })
+    spliced_lambda_implementation(ir, stmts).is_some()
 }
 
 #[cfg(test)]
@@ -2329,6 +2464,7 @@ mod tests {
         ir.set_debug_local_provenance(
             marker,
             IrDebugLocalProvenance::LambdaFrameMarker {
+                callee: None,
                 implementation: 0,
                 depth: 1,
                 default_entry: false,
@@ -2341,8 +2477,14 @@ mod tests {
         });
         ir.mark_inline_copy(owner);
 
-        assert_eq!(inline_stack_coercion_owner(&ir, owner, 1), Some(owner));
-        assert_eq!(inline_stack_coercion_owner(&ir, owner, 0), None);
+        assert_eq!(
+            inline_stack_coercion_owner(&ir, owner, 1, &|_, _| true),
+            Some(owner)
+        );
+        assert_eq!(
+            inline_stack_coercion_owner(&ir, owner, 0, &|_, _| true),
+            None
+        );
 
         let first_wrapper = ir.add_expr(IrExpr::Block {
             stmts: Vec::new(),
@@ -2353,7 +2495,7 @@ mod tests {
             value: Some(first_wrapper),
         });
         assert_eq!(
-            inline_stack_coercion_owner(&ir, second_wrapper, 1),
+            inline_stack_coercion_owner(&ir, second_wrapper, 1, &|_, _| true),
             Some(owner)
         );
 
@@ -2362,7 +2504,10 @@ mod tests {
             stmts: vec![effect],
             value: Some(owner),
         });
-        assert_eq!(inline_stack_coercion_owner(&ir, effectful_wrapper, 1), None);
+        assert_eq!(
+            inline_stack_coercion_owner(&ir, effectful_wrapper, 1, &|_, _| true),
+            None
+        );
     }
 
     #[test]
@@ -2494,7 +2639,7 @@ impl StackFrameMarker {
             ) | (
                 Self::Function,
                 Some(
-                    IrDebugLocalProvenance::FunctionFrameMarker
+                    IrDebugLocalProvenance::FunctionFrameMarker { .. }
                         | IrDebugLocalProvenance::AccessorFrameMarker { .. }
                 )
             )
@@ -2568,6 +2713,9 @@ pub(super) struct OpenLocal {
     /// the marker stays after `$i$f$`, and operands still open are recorded after it.
     pub(super) precedes_recorded_locals: bool,
     pub(super) destructured_parameter_component: bool,
+    /// A row kotlinc lists ahead of the marker that opens its frame: a default lambda's parameter,
+    /// stored again inside the frame the marker names.
+    pub(super) precedes_marker: bool,
     pub(super) destructured_lambda: bool,
     /// Where the range ends when that is before its block does: a `do…while` body's local that the
     /// condition does not read ends where the condition starts.
@@ -2600,7 +2748,9 @@ impl OpenLocal {
                     entry,
                 );
             } else if let Some(frame) = self.inline_frame {
-                if self.destructured_parameter_component {
+                if self.precedes_marker {
+                    code.add_inline_frame_catch(frame, entry);
+                } else if self.destructured_parameter_component {
                     code.add_inline_frame_parameter_component(frame, entry);
                 } else if self.inline_operand {
                     code.add_inline_frame_operand(frame, entry);
@@ -2671,4 +2821,12 @@ fn jump_to_next(code: &mut CodeBuilder) {
     let end = code.new_label();
     code.goto(end);
     code.bind(end);
+}
+
+/// The narrowing of a block's trailing call result that waits for the block's locals to end.
+enum PendingResultCast {
+    /// An ordinary call's erased `Object` result, narrowed to this type.
+    Call(Ty),
+    /// A suspension point's erased result, narrowed to the callee's declared result.
+    Suspension(Ty),
 }

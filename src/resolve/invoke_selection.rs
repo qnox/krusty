@@ -582,6 +582,10 @@ impl Checker<'_> {
             })
             .collect::<Vec<_>>();
         if !member_extensions.is_empty() {
+            super::member_extension_instantiation::ResultPreference::retain_preferred(
+                &mut member_extensions,
+                |candidate| candidate.1.result_preference,
+            );
             let mut maximal = member_extension_selection::maximal_member_extensions(
                 self,
                 &member_extensions,
@@ -1586,7 +1590,7 @@ impl Checker<'_> {
                             args,
                             arg_tys,
                         },
-                        &[],
+                        &explicit_type_args,
                         Some(receiver_ty),
                         result_constraint,
                         extensions.clone(),
@@ -1675,7 +1679,7 @@ impl Checker<'_> {
                                 call,
                                 super::intersection_inference::GenericCallCommitment {
                                     signature: &signature,
-                                    explicit_type_args: &[],
+                                    explicit_type_args: &explicit_type_args,
                                     parameter_indices: &shape.parameter_indices,
                                     call_sig: &shape.call_sig,
                                 },
@@ -1719,7 +1723,10 @@ impl Checker<'_> {
         // companion `val Name: (P) -> R`) joins that constructor's failure group when it rejects.
         if !arguments_already_mapped && self.has_deferred_constructor_failure(call) {
             let applicability = if params.len() != arg_tys.len() {
-                Some(constructor_rung_failure::RungApplicability::ArgumentMapping)
+                Some(
+                    super::candidate_applicability::ApplicabilityLevel::ArgumentsMappingError
+                        .into(),
+                )
             } else {
                 // The function value's positional shape through the shared applicability check,
                 // so argument conversions (an integer literal for a `Long`) apply as for any call.
@@ -1744,7 +1751,7 @@ impl Checker<'_> {
                     },
                 )
                 .is_none()
-                .then_some(constructor_rung_failure::RungApplicability::TypeMismatch)
+                .then_some(super::candidate_applicability::ApplicabilityLevel::Inapplicable.into())
             };
             if let Some(applicability) = applicability {
                 if self.settle_deferred_constructor_failure(scope, call, args, applicability) {
@@ -1856,13 +1863,25 @@ impl Checker<'_> {
                 ) {
                     return Some(Ty::Error);
                 }
-                self.diags.error(
-                    span,
-                    self.inapplicable_member_candidates_message(
-                        CALLABLE_INVOKE_OPERATOR,
-                        &candidates,
-                    ),
-                );
+                let written = self
+                    .file
+                    .call_type_args
+                    .get(&call_args.call.0)
+                    .map_or(0, |list| list.len());
+                if !self.report_callable_type_argument_arity(
+                    call_args.call,
+                    CALLABLE_INVOKE_OPERATOR,
+                    written,
+                    &candidates,
+                ) {
+                    self.diags.error(
+                        span,
+                        self.inapplicable_member_candidates_message(
+                            CALLABLE_INVOKE_OPERATOR,
+                            &candidates,
+                        ),
+                    );
+                }
                 Some(Ty::Error)
             }
             InvokeResolution::Absent => None,
