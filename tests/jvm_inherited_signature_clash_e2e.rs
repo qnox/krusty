@@ -276,3 +276,23 @@ fn a_hidden_renamed_java_method_in_a_package_is_named_by_its_class() {
         ),
     ]);
 }
+
+/// A Java class that implements a mapped interface and declares a final method named like the
+/// interface's Kotlin member: an override of that name replaces the final method, even though the
+/// mapped (open) member is also a candidate.
+#[test]
+fn an_override_of_a_final_java_method_beside_a_mapped_member_is_reported() {
+    assert_kotlinc_module_diagnostics(&[
+        (
+            "A.java",
+            "public abstract class A implements CharSequence {\n    \
+             public final int length() { return 0; }\n    \
+             public final CharSequence subSequence(int s, int e) { return this; }\n    \
+             public final char get(int index) { return 'X'; }\n}\n",
+        ),
+        (
+            "B.kt",
+            "abstract class B : A() {\n    override fun get(index: Int) = 'A'\n}\n",
+        ),
+    ]);
+}
