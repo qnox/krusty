@@ -8,22 +8,21 @@
 use super::*;
 
 impl Emitter<'_> {
-    /// Push the delegation's prelude and operands and call the superclass constructor. Returns the
-    /// line entries the delegation wrote, for the primary constructor's table.
+    /// Push the delegation's prelude and operands and call the superclass constructor, recording
+    /// its line entries (including restored inlined lines) for the primary constructor's table.
     pub(super) fn emit_primary_super_call(
         &mut self,
         c: &IrClass,
         superclass: &str,
         ctor: &mut CodeBuilder,
-    ) -> Vec<(u16, u32)> {
+        ctor_lines: &mut Vec<(u16, u32)>,
+        ctor_restored_lines: &mut Vec<u16>,
+    ) {
         let marks_before = ctor.line_marks().len();
         // The table already opens on the delegation's line; an operand on that line adds no entry.
         let delegation_line = c.primary_delegation_line();
         if let Some(line) = delegation_line {
             ctor.mark_line(line);
-        }
-        for &statement in &c.super_arg_prelude {
-            self.emit(statement, ctor);
         }
         // A base whose primary ctor takes a value-class param — or a SEALED base — has a PRIVATE
         // primary. The checker records whether this exact selection is that primary; only then
@@ -38,13 +37,18 @@ impl Emitter<'_> {
         // A script whose template is not on the classpath passes none, so it has no such line.
         let operand_line = (c.is_script && c.decl_start_line != 0 && !super_args.is_empty())
             .then_some(c.decl_start_line);
-        self.emit_constructor_delegation_arguments(
-            &super_args,
-            &super_ctor_params,
-            &[],
-            operand_line,
-            ctor,
-        );
+        self.with_implicit_callable_scope(|emitter| {
+            for &statement in &c.super_arg_prelude {
+                emitter.emit(statement, ctor);
+            }
+            emitter.emit_constructor_delegation_arguments(
+                &super_args,
+                &super_ctor_params,
+                &[],
+                operand_line,
+                ctor,
+            );
+        });
         // The call is back on the delegation's line after an operand on another, at its first
         // default mask when it has one. The marker an accessor call appends carries no position,
         // so without masks the line returns at the call itself.
@@ -93,10 +97,11 @@ impl Emitter<'_> {
             .unwrap_or_else(|| method_descriptor(&super_param_tys, Ty::Unit));
         let super_init = self.cw.methodref(superclass, "<init>", &super_descriptor);
         ctor.invokespecial(super_init, aw, 0);
-        ctor.line_marks()[marks_before..]
-            .iter()
-            .map(|&(pc, line)| (pc, u32::from(line)))
-            .collect()
+        super::initializer_lines::record_initializer_lines(
+            ctor,
+            marks_before,
+            (ctor_lines, ctor_restored_lines),
+        );
     }
 }
 

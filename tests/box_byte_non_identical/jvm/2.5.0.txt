@@ -106,8 +106,6 @@ closures/captureInSuperConstructorCall/constructorParameterAndLocalCapturedInLam
 closures/captureInSuperConstructorCall/localCapturedInAnonymousObjectInLocalClass2.kt
 closures/captureInSuperConstructorCall/localCapturedInLambdaInInnerClassInLocalClass.kt
 closures/captureInSuperConstructorCall/localFunctionCapturedInLambda.kt
-closures/captureInSuperConstructorCall/outerCapturedInInlineLambda.kt
-closures/captureInSuperConstructorCall/outerCapturedInInlineLambda2.kt
 closures/capturedVarsOptimization/callableReferenceWithSwap.kt
 closures/capturedVarsOptimization/kt45446.kt
 closures/enclosingThis.kt
@@ -115,7 +113,6 @@ closures/kt11634.kt
 closures/kt11634_2.kt
 closures/kt11634_3.kt
 closures/kt11634_4.kt
-closures/kt4137.kt
 closures/kt47894_inlineFunWithObjectWithNothing.kt
 closures/subclosuresWithinInitializers.kt
 collections/addCollectionStubWithCovariantOverride.kt
@@ -555,10 +552,6 @@ nonLocalReturns/returnInsideTwoLambdas.kt
 nonLocalReturns/suspendConversion.kt
 objects/compoundAssignmentToArrayAccessToExtensionPropertyImportedFromObject.kt
 objects/objectVsClassInitialization_kt5291.kt
-objects/selfReferenceToCompanionObjectInInlineLambdaInSuperConstructorCall.kt
-objects/selfReferenceToInterfaceCompanionObjectInAnonymousObjectInSuperConstructorCall.kt
-objects/selfReferenceToInterfaceCompanionObjectInInlineLambdaInSuperConstructorCall.kt
-objects/selfReferenceToObjectInInlineLambdaInSuperConstructorCall.kt
 operatorConventions/BoundedGenericValueInRangeCheck.kt
 operatorConventions/compareTo/customCompareTo.kt
 operatorConventions/incDecOnObject.kt
@@ -687,7 +680,6 @@ reified/callableReferenceInlinedFun.kt
 reified/callableReferenceInlinedFunFromOtherModule.kt
 reified/capture.kt
 reified/catchParameter/tryCatchReifiedType.kt
-reified/kt16445.kt
 reified/kt36237.kt
 reified/reifiedIntersectionTypeArgument.kt
 reified/reifiedIntersectionTypeArgumentCrossModule.kt

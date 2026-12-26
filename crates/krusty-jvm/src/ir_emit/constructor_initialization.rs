@@ -101,12 +101,13 @@ impl Emitter<'_> {
         param_tys: &[Ty],
         code: &mut CodeBuilder,
         ctor_lines: &mut Vec<(u16, u32)>,
+        ctor_restored_lines: &mut Vec<u16>,
     ) -> u16 {
         let owner = self.owner.to_string();
         let (debug_start, pre_super_lines) =
             self.emit_pre_super_field_stores(class, &owner, param_tys, code);
         ctor_lines.extend(pre_super_lines);
-        ctor_lines.extend(self.emit_primary_super_call(class, superclass, code));
+        self.emit_primary_super_call(class, superclass, code, ctor_lines, ctor_restored_lines);
         u16::try_from(debug_start).expect("a JVM method body fits in u16")
     }
 
@@ -169,6 +170,7 @@ impl Emitter<'_> {
         class: krusty::ir::ClassId,
         code: &mut CodeBuilder,
         lines: &mut Vec<(u16, u32)>,
+        restored_lines: &mut Vec<u16>,
     ) -> Vec<krusty::ir::ExprId> {
         let ir_class = &self.ir.classes[class as usize];
         let Some(init_body) = ir_class.init_body else {
@@ -194,13 +196,15 @@ impl Emitter<'_> {
             &mut rest,
         );
         let marks_before = code.line_marks().len();
-        for statement in delegation {
-            self.emit(statement, code);
-        }
-        lines.extend(
-            code.line_marks()[marks_before..]
-                .iter()
-                .map(|&(pc, line)| (pc, u32::from(line))),
+        self.with_implicit_callable_scope(|emitter| {
+            for statement in delegation {
+                emitter.emit(statement, code);
+            }
+        });
+        super::initializer_lines::record_initializer_lines(
+            code,
+            marks_before,
+            (lines, restored_lines),
         );
         if is_static_storage {
             rest.clear();
