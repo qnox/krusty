@@ -1073,11 +1073,11 @@ static void kt_pending_register(void) {
    A pending slot is ordinary control flow, identical on every architecture. */
 void kt_throw(KRef thrown) {
     kt_pending_register();
-    kt_pending = thrown;
+    KT_PENDING = thrown;
 }
 
 /* The in-flight exception, for the check a call site makes and for the clause that matches it. */
-KRef kt_pending_exception(void) { return kt_pending; }
+KRef kt_pending_exception(void) { return KT_PENDING; }
 
 void kt_wrap_initialization_failure(void) {
     KRef cause = kt_pending_exception();
@@ -1107,7 +1107,7 @@ void kt_wrap_legacy_file_initialization_failure(void) {
 }
 
 /* A `catch` clause took it: nothing is in flight any more. */
-void kt_clear_pending(void) { kt_pending = NULL; }
+void kt_clear_pending(void) { KT_PENDING = NULL; }
 
 /* Nothing handled it. Kotlin ends the program, reporting the exception on stderr; 134 is the code
    this target uses for every abnormal end. Called once, where the generated entry has run the
@@ -1130,7 +1130,7 @@ static void kt_write_uncaught_exception(KRef thrown, const char *thread, size_t 
     KRef storage = NULL;
     const char *bytes = kt_render(thrown, &length, &storage);
     if (kt_raised()) {
-        const KType *raised = kt_pending->header.type;
+        const KType *raised = KT_PENDING->header.type;
         kt_sys_write(2, "\nException: ", 12);
         kt_sys_write(2, raised->name, raised->name_length);
         kt_sys_write(2, " thrown from the UncaughtExceptionHandler in thread \"", 53);
@@ -1157,10 +1157,10 @@ static void kt_report_and_terminate(KRef thrown, const char *header, size_t head
 }
 
 void kt_report_uncaught(const char *thread, size_t thread_length) {
-    if (kt_pending == NULL) {
+    if (KT_PENDING == NULL) {
         return;
     }
-    KRef uncaught = kt_pending;
+    KRef uncaught = KT_PENDING;
     kt_clear_pending();
     kt_sys_write(2, "Exception in thread \"", 21);
     kt_sys_write(2, thread, thread_length);
@@ -1182,10 +1182,10 @@ __attribute__((weak)) void Kotlin_runUnhandledExceptionHook(KRef thrown) { kt_th
    program carries on. */
 void Kotlin_processUnhandledException(KRef thrown) {
     Kotlin_runUnhandledExceptionHook(thrown);
-    if (kt_pending == NULL) {
+    if (KT_PENDING == NULL) {
         return;
     }
-    KRef raised = kt_pending;
+    KRef raised = KT_PENDING;
     kt_clear_pending();
     char name[20];
     size_t length = kt_current_thread_name(name);
