@@ -1810,7 +1810,23 @@ impl super::Emitter<'_> {
                         )
                     ) =>
                     {
-                        erased = Some(self.emit_consumed_operand(*operand, code));
+                        let slot = self.emit_consumed_operand(*operand, code);
+                        // A consumer that narrows the checked value itself takes it in this slot.
+                        erased = (!self.erased_results.contains(&e)).then_some(slot);
+                        None
+                    }
+                    _ if self.transformed_result(*operand).is_none()
+                        && self.erased_override_result(*operand).is_some() =>
+                    {
+                        // A call bound to a wider JVM signature than its provider declared leaves
+                        // that signature's result: the check reads it there and the cast follows.
+                        let slot = self.erased_override_result(*operand);
+                        let inserted = self.erased_results.insert(*operand);
+                        self.emit_value(*operand, code);
+                        if inserted {
+                            self.erased_results.remove(operand);
+                        }
+                        erased = slot;
                         None
                     }
                     _ => {
