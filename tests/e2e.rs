@@ -25,6 +25,8 @@ mod compiler_plugin_fixture;
 mod diagnostic_ledger_support;
 #[path = "common/e2e.rs"]
 mod e2e_support;
+#[path = "common/reference_targets/fixture_klib_native.rs"]
+mod fixture_klib_native_support;
 #[path = "common/inner_class_rows.rs"]
 mod inner_class_rows_support;
 #[path = "common/kotlin_native_multimodule.rs"]

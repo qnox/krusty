@@ -2,22 +2,31 @@
 //! `depends` edge to the library that declares the signatures it references. kotlinc cannot write
 //! that artifact, so the shared `tests/box_regressions` multimodule corpus cannot express it:
 //! `MODULE: main(lib)` always records the edge. The libraries are the fixtures under
-//! `tests/fixtures/klib_whole_program_link/native`; kotlinc-native is the oracle for the program.
+//! `tests/fixtures/klib_whole_program_link`, built by kotlinc-native; kotlinc-native is the oracle for the program.
 //! The Kotlin/Wasm counterpart is in `tests/wasm_dependency_constructor_exports.rs`.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use krusty::diag::DiagSink;
 use krusty::klib_libraries::{KlibLibraryInput, KlibStdlibSemantics};
 
 use crate::common;
 
-fn fixture(directory: &str, name: &str) -> PathBuf {
-    Path::new(krusty::toolchain::checkout_root())
-        .join("tests/fixtures")
-        .join(directory)
-        .join("native")
-        .join(name)
+/// The `owner` and `caller` archives of `directory`, built from its sources by the oldest
+/// supported kotlinc-native, written to a scratch directory.
+fn built_fixture(directory: &str) -> (PathBuf, PathBuf) {
+    let archives = match directory {
+        "klib_whole_program_link" => {
+            crate::fixture_klib_native_support::native_whole_program_link()
+        }
+        _ => crate::fixture_klib_native_support::native_whole_program_inheritance(),
+    };
+    let directory = common::scratch_dir().expect("allocate a fixture KLIB directory");
+    for (name, bytes) in &archives {
+        std::fs::write(directory.join(format!("{name}.klib")), bytes)
+            .expect("write a fixture KLIB");
+    }
+    (directory.join("owner.klib"), directory.join("caller.klib"))
 }
 
 #[test]
@@ -48,10 +57,7 @@ fn link_edgeless_fixture(directory: &str, main: &str) {
         );
         return;
     };
-    let (owner, caller) = (
-        fixture(directory, "owner.klib"),
-        fixture(directory, "caller.klib"),
-    );
+    let (owner, caller) = built_fixture(directory);
     let caller_archive = krusty::klib::KlibArchive::open(&caller).expect("the caller archive");
     assert_eq!(
         caller_archive
