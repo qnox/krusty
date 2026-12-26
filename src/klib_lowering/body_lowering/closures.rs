@@ -412,7 +412,7 @@ impl<'a> BodyLowering<'a> {
     /// The declaration-owned formals the closure's function type `ty` names, closed over their
     /// bounds in first-use order, as checked FIR records a source lambda's. The enclosing
     /// declarations bound each of them with its declared bounds and variance.
-    fn closure_type_parameters(&mut self, ty: Ty) -> Lowered<Vec<IrTypeParameter>> {
+    pub(super) fn closure_type_parameters(&mut self, ty: Ty) -> Lowered<Vec<IrTypeParameter>> {
         let mut names = Vec::new();
         type_parameters_named_by(ty, &mut names);
         let header = self.header;
