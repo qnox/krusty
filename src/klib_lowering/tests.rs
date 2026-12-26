@@ -26,6 +26,7 @@ mod generic_receiver_hierarchy;
 mod inline_calls;
 mod inline_templates;
 mod legacy_call_types;
+mod object_constructors;
 mod object_literal_overrides;
 mod object_literals;
 mod parameter_defaults;
