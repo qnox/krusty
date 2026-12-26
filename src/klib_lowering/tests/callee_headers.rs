@@ -951,6 +951,33 @@ fn a_raw_generic_header_does_not_accept_a_prepared_erased_parameter() {
     );
 }
 
+/// A setter a class generates for a property it delegates names its value `<set-?>` where the
+/// metadata of an older producer records `value`: the declaration's unnamed value is the identity.
+#[test]
+fn a_delegated_property_setter_value_is_the_unnamed_setter_value() {
+    let demo = demo(&IDENTITY_AND_CALLER, identity_and_caller);
+    let mut record = Record::of_b(&demo);
+    let tree = function_tree(demo_signature(None, "b", &[], &[T::Int]), "b", false, 0, 1);
+    let KlibIrMember::Function(function) = tree.declaration else {
+        panic!("a function tree");
+    };
+    let mut function = tree.arena.function(function).clone();
+    function.base.origin = "DELEGATED_MEMBER".to_owned();
+    let KlibDeclarationSignature::Public(property) = record.identity.declaration.clone() else {
+        panic!("a public signature");
+    };
+    function.base.symbol.signature = KlibIrSignature::Accessor(
+        crate::metadata::id_signature::KlibAccessorIdSignature::new(property, "b".to_owned(), 1, 0),
+    );
+    record.identities = [ResolvedParameterIdentity::Source("value".into())];
+    let header = super::super::function_lowering::function_header(
+        Some(record.callable()),
+        &tree.arena,
+        &function,
+    );
+    assert_eq!(header.err(), None);
+}
+
 #[test]
 fn reified_dependency_bodies_cannot_be_emitted_as_ordinary_generic_functions() {
     let (arena, mut function, mut record) = generic_identity_header();
@@ -1428,6 +1455,8 @@ fn as_box_member(record: &mut crate::backend::BackendCallableFact) {
         is_expect: false,
         is_external: false,
         primary_constructor: None,
+        primary_constructor_visibility: None,
+        hidden: false,
         compiled_constructors: Default::default(),
     });
 }
@@ -1465,6 +1494,8 @@ fn other_box_contract() -> crate::libraries::KlibBodyClassContract {
         is_expect: false,
         is_external: false,
         primary_constructor: None,
+        primary_constructor_visibility: None,
+        hidden: false,
         compiled_constructors: Default::default(),
     }
 }
