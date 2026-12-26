@@ -38,6 +38,7 @@ pub(super) fn emit_enum_entry_subclass(
             .map(|(_, parameter)| parameter.as_str())
             .or(field.type_param.as_deref());
         let signature = signature_formatter
+            .for_field(c, &field.name)
             .field_signature(
                 &field.ty,
                 type_parameter,
