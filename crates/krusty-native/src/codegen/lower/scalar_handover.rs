@@ -208,7 +208,8 @@ impl BodyLowering<'_, '_, '_> {
     }
 
     /// The local `declaration` declares and the call that initializes it, when the local is a
-    /// reference assigned once from the erased result of a dependency call, and every read of it
+    /// reference assigned once from the erased result of a dependency call that binds no type
+    /// parameter of its own, and every read of it
     /// converts what it reads.
     fn erased_call_result(&self, declaration: ExprId, facts: &LocalFacts) -> Option<(u32, ExprId)> {
         let ir = self.file.ir;
@@ -224,9 +225,17 @@ impl BodyLowering<'_, '_, '_> {
         let IrExpr::Call { callee, .. } = ir.expr(init) else {
             return None;
         };
-        let Callee::External { ret, .. } = &**callee else {
+        // A declaration with type parameters of its own is authenticated against the result its
+        // call was checked at, so only a result erased from its class's parameters is asked.
+        let Callee::External {
+            ret, substitutions, ..
+        } = &**callee
+        else {
             return None;
         };
+        if !substitutions.is_empty() {
+            return None;
+        }
         let erased = |ty: Ty| {
             let ty = ty.non_null();
             (ty.is_ty_param() || ty == any().non_null()) && self.carrier(ty) == Carrier::Ref
