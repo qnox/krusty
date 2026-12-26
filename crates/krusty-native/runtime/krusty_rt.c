@@ -1722,10 +1722,38 @@ static void kt_string_builder_append_bytes(KRef self, const char *bytes, kt_int 
     kt_builder_units_grew(builder, appended_units);
 }
 
+/* A boxed number or character appended to a builder: its text is rendered into a buffer on the stack
+   and copied in, with no string or scratch array in between. Answers false for any other value,
+   which `kt_string_builder_append` renders through its own `toString`. The renderings are the ones
+   `kt_render` makes, so the text is what the generic path would have appended. */
+static bool kt_string_builder_append_scalar(KRef self, KRef value) {
+    if (value == NULL) {
+        return false;
+    }
+    const KType *type = value->header.type;
+    char buffer[24];
+    kt_int length;
+    if (type == &kt_type_int) {
+        length = kt_render_long(value->as.int_value, buffer);
+    } else if (type == &kt_type_long) {
+        length = kt_render_long(value->as.long_value, buffer);
+    } else if (type == &kt_type_char) {
+        length = kt_render_char(value->as.char_value, buffer);
+    } else {
+        return false;
+    }
+    kt_string_builder_reserve(self, length);
+    kt_string_builder_append_bytes(self, buffer, length);
+    return true;
+}
+
 KRef kt_string_builder_append(KRef self, KRef value) {
     /* The rendering goes through `kt_to_string` rather than `kt_render`, because a value whose type
        overrides `toString` must answer with ITS text and only the vtable knows that. It allocates,
        and the result is held in a local across the reserve below so the collector sees the root. */
+    if (kt_string_builder_append_scalar(self, value)) {
+        return self;
+    }
     KRef text = kt_to_string(value);
     /* An override that THREW came back with the exception pending and no string: the append stops
        there, leaving the builder as it was, and the caller finds the exception. */
