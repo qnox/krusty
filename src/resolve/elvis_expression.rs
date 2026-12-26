@@ -47,6 +47,19 @@ impl Checker<'_> {
                 None if lt == Ty::Nothing || self.branch_result_is_open(lhs) => {
                     self.expr(&rhs_scope, rhs)
                 }
+                // The left value is only a lower bound of the elvis result, so it must not
+                // constrain what a call produces (`map[key] ?: run { count = 1 }` is `Any`). A
+                // call that leaves its own result formal open (`?: emptyList()`) is rebound
+                // against the left value below, as a sibling of any conditional is.
+                None if matches!(
+                    self.file
+                        .expr(conditional_branch::branch_value_expression(self.file, rhs)),
+                    Expr::Call { .. } | Expr::SafeCall { .. }
+                ) =>
+                {
+                    self.expr(&rhs_scope, rhs)
+                }
+                // Any other fallback takes its literal type or parameter types from the left one.
                 None => self.expr_expected(&rhs_scope, rhs, lt),
             };
             let fixed = self.expectation_fixes_branches(scope, e, conditional_expected);
