@@ -476,6 +476,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::NativeEncodesALoneSurrogateAsTheReplacementCharacter => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: include_str!("kotlinc_defects/stringEncodeLoneSurrogate.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("97,-17,-65,-67,98".to_string()),
+            fixed: Outcome::Answer("97,63,98".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::WasmIntegerDivisionByZeroHasPlatformMessage => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: INTEGER_DIVISION_BY_ZERO_MESSAGE,

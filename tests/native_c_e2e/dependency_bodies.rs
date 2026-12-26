@@ -1507,3 +1507,88 @@ fn a_source_mem_scoped_allocates_and_reads_native_memory() {
         "`memScoped {{ alloc<IntVar>() }}` allocates, writes and reads native memory"
     );
 }
+
+// PLATFORM-SPECIFIC: `kotlinx.cinterop` exists only in the Kotlin/Native stdlib.
+const MEMBER_EXTENSION_PROPERTY_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.cstr
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.toKString
+
+fun box(): String = memScoped {
+    val text = \"abc\".cstr.ptr.toKString()
+    if (text == \"abc\") \"OK\" else \"fail: $text\"
+}
+";
+
+#[test]
+fn a_source_read_of_a_dependency_member_extension_property_binds_its_type_argument() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    assert_eq!(
+        official_program_output(&oracle, "", MEMBER_EXTENSION_PROPERTY_CONSUMER),
+        "OK\n"
+    );
+    let objects = compile_consumer(target, &[stdlib], MEMBER_EXTENSION_PROPERTY_CONSUMER)
+        .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "`CValues<T>.ptr`, a member extension of `MemScope`, reads the pointer to the C string"
+    );
+}
+
+// PLATFORM-SPECIFIC: `platform.posix` is the Kotlin/Native platform library.
+const COND_MEM_SCOPED_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.ptr
+import platform.posix.*
+
+fun box(): String = memScoped {
+    val condition = alloc<pthread_cond_t>()
+    val initialized = pthread_cond_init(condition.ptr, null)
+    val destroyed = pthread_cond_destroy(condition.ptr)
+    if (initialized == 0 && destroyed == 0) \"OK\" else \"fail: $initialized $destroyed\"
+}
+";
+
+#[test]
+fn a_source_initializes_and_destroys_a_condition_variable_allocated_in_mem_scoped() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    assert_eq!(
+        official_program_output(&oracle, "", COND_MEM_SCOPED_CONSUMER),
+        "OK\n"
+    );
+    let posix = krusty_posix(&scratch.0);
+    let objects = compile_consumer(
+        target,
+        &[stdlib, KlibLibraryInput::dependency(posix)],
+        COND_MEM_SCOPED_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "a `pthread_cond_t` allocated by `memScoped` is initialized and destroyed in place"
+    );
+}
