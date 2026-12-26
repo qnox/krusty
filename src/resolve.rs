@@ -248,6 +248,7 @@ mod dependency_platform;
 mod deprecation_phase;
 mod expression_rules;
 mod java_class_property_reference;
+mod java_nullability_warnings;
 use deprecation_phase::DeprecationNames;
 mod classifier_access_diagnostics;
 mod critical_section_suspension;
@@ -22917,6 +22918,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         equality_bound_parameters: HashMap::default(),
         contextual_constructor_signatures: HashMap::default(),
         selected_generic_calls: HashMap::default(),
+        java_nullable_arguments: Default::default(),
         inferred_expression_intersections: HashMap::default(),
         checked_read_intersections: HashMap::default(),
         intersection_override_calls: Default::default(),
@@ -23814,6 +23816,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         }
     };
     c.approximate_selected_call_results();
+    c.report_java_nullable_arguments();
     let callable_reference_realized_types = c.callable_reference_realized_types();
     let Checker {
         selected_external_members: _,
@@ -24438,6 +24441,7 @@ type OwnedPropertyFacts = (
 );
 
 struct Checker<'a> {
+    java_nullable_arguments: java_nullability_warnings::JavaNullableArguments,
     file: &'a File,
     /// Interned source package of `file`, computed once from its dotted spelling.
     source_package: TypeName,
@@ -41727,13 +41731,6 @@ impl<'a> Checker<'a> {
         self.resolved_calls
             .insert(call, ResolvedCall::Member(selected));
         Some(ret)
-    }
-
-    fn inferred_member_ret(&self, receiver: Ty, name: &str, params: &[Ty]) -> Option<Ty> {
-        let internal = receiver.obj_internal()?;
-        self.inferred_method_rets
-            .get(&(internal, name.to_string(), params.to_vec()))
-            .copied()
     }
 
     fn record_library_extension_call_with_arg_kinds(
