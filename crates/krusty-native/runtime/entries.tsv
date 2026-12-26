@@ -267,6 +267,7 @@ kt_mutable_list_retain_all	locked
 kt_mutable_list_set	locked
 kt_mutable_list_single	locked
 kt_mutable_list_with_capacity	locked
+kt_native_enter	yields
 kt_native_leave	yields
 kt_native_release	yields
 kt_new	locked

@@ -142,15 +142,43 @@ fn call_graph() -> (BTreeMap<String, BTreeSet<String>>, BTreeSet<String>) {
                     .entry(section.0)
                     .or_insert((name.to_string(), symbol.is_global()));
             }
-            for section in parsed.sections() {
-                let Some((caller, caller_global)) = owner
-                    .get(&section.index().0)
-                    .filter(|_| section.kind() == SectionKind::Text)
+            // Hand-written assembly puts several functions in one section, so a relocation belongs
+            // to the last function that starts at or before it, not to the section's first.
+            let mut starts: BTreeMap<usize, Vec<(u64, String, bool)>> = BTreeMap::new();
+            for symbol in parsed.symbols() {
+                let (Some(section), SymbolKind::Text, false) =
+                    (symbol.section_index(), symbol.kind(), symbol.is_undefined())
                 else {
                     continue;
                 };
-                let caller = node(file, caller, *caller_global);
-                for (_, relocation) in section.relocations() {
+                let name = symbol.name().expect("a symbol name");
+                if !name.is_empty() && !name.starts_with('$') && !name.starts_with(".L") {
+                    starts.entry(section.0).or_default().push((
+                        symbol.address(),
+                        name.to_string(),
+                        symbol.is_global(),
+                    ));
+                }
+            }
+            for functions in starts.values_mut() {
+                functions.sort();
+            }
+            for section in parsed.sections() {
+                if section.kind() != SectionKind::Text {
+                    continue;
+                }
+                let Some(functions) = starts.get(&section.index().0) else {
+                    continue;
+                };
+                for (offset, relocation) in section.relocations() {
+                    let Some((_, caller, caller_global)) = functions
+                        .iter()
+                        .rev()
+                        .find(|(start, _, _)| *start <= offset)
+                    else {
+                        continue;
+                    };
+                    let caller = node(file, caller, *caller_global);
                     let RelocationTarget::Symbol(index) = relocation.target() else {
                         continue;
                     };
@@ -166,7 +194,7 @@ fn call_graph() -> (BTreeMap<String, BTreeSet<String>>, BTreeSet<String>) {
                     };
                     if let Some((name, global)) = named {
                         edges
-                            .entry(caller.clone())
+                            .entry(caller)
                             .or_default()
                             .insert(node(file, &name, global));
                     }
