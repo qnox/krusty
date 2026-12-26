@@ -7,7 +7,7 @@ use crate::fx_hash::HashMap;
 /// The span of every segment of each multi-segment type name (`A.B.C`), keyed by the type's anchor
 /// span. A diagnostic about one segment reports at that segment's own span, which the anchor does
 /// not cover. A single-segment type has no entry: its anchor is its segment.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct TypeSegmentSpans(HashMap<Span, Box<[Span]>>);
 
 impl TypeSegmentSpans {
@@ -17,7 +17,9 @@ impl TypeSegmentSpans {
         }
     }
 
-    fn segment(&self, anchor: Span, index: u32) -> Option<Span> {
+    /// The span of the zero-based `index`th segment of the type name anchored at `anchor`, when
+    /// that name has more than one segment.
+    pub fn segment(&self, anchor: Span, index: u32) -> Option<Span> {
         self.0
             .get(&anchor)
             .and_then(|segments| segments.get(usize::try_from(index).ok()?))

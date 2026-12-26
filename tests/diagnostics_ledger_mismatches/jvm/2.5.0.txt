@@ -2936,7 +2936,6 @@ compiler/testData/diagnostics/tests/inlineDeprecationsOnImplicitCalls.kt
 compiler/testData/diagnostics/tests/inlineEnumEntries.kt
 compiler/testData/diagnostics/tests/inlineFunctionContextBug.kt
 compiler/testData/diagnostics/tests/inner/accessingToJavaNestedClass.kt
-compiler/testData/diagnostics/tests/inner/accessingToKotlinNestedClass.kt
 compiler/testData/diagnostics/tests/inner/annotationInInnerClass.kt
 compiler/testData/diagnostics/tests/inner/classesInClassObjectHeader.kt
 compiler/testData/diagnostics/tests/inner/constructorAccess.kt
@@ -4386,7 +4385,6 @@ compiler/testData/diagnostics/tests/resolve/nestedCalls/analyzeUnmappedArguments
 compiler/testData/diagnostics/tests/resolve/nestedCalls/completeTypeInferenceForNestedInNoneApplicable.kt
 compiler/testData/diagnostics/tests/resolve/nestedCalls/kt7597.kt
 compiler/testData/diagnostics/tests/resolve/nestedCalls/manyInapplicableCandidatesWithLambdas.kt
-compiler/testData/diagnostics/tests/resolve/nestedClassUnresolvedReference.kt
 compiler/testData/diagnostics/tests/resolve/newLineLambda.kt
 compiler/testData/diagnostics/tests/resolve/noCandidates/kt2787.kt
 compiler/testData/diagnostics/tests/resolve/noCandidates/resolvedToClassifier.kt
@@ -5107,7 +5105,6 @@ compiler/testData/diagnostics/tests/typealias/illegalTypeInTypeAliasExpansion.kt
 compiler/testData/diagnostics/tests/typealias/import.kt
 compiler/testData/diagnostics/tests/typealias/inSupertypesList.kt
 compiler/testData/diagnostics/tests/typealias/inheritedNestedTypeAlias.kt
-compiler/testData/diagnostics/tests/typealias/inhreritedTypeAliasQualifiedByDerivedClass.kt
 compiler/testData/diagnostics/tests/typealias/innerClassTypeAliasConstructorInSupertypes.kt
 compiler/testData/diagnostics/tests/typealias/innerTypeAliasAsType.kt
 compiler/testData/diagnostics/tests/typealias/innerTypeAliasAsType2.kt
@@ -5673,7 +5670,6 @@ compiler/testData/diagnostics/testsWithStdLib/coroutines/suspendFunctionType/inv
 compiler/testData/diagnostics/testsWithStdLib/coroutines/suspendFunctionType/lambdaInOverriddenValInitializer.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/suspendFunctionType/noInvokeForSuspendFunction.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/suspendFunctionType/nullableSuspendFunction.kt
-compiler/testData/diagnostics/testsWithStdLib/coroutines/suspendFunctionType/suspendFunctionN.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/suspendFunctions.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/suspendJavaImplementationFromDifferentClass.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/suspendJavaOverrides.kt

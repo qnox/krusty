@@ -37030,13 +37030,13 @@ impl<'a> Checker<'a> {
             match miss {
                 crate::symbol_resolver::ClassifierMiss::Unresolved(seg) => {
                     let report = crate::diagnostic_wording::unresolved_type_reference(&seg.name);
-                    self.diags.report_error(r.span, report);
+                    let span = self.file.type_segment_span(r.span, seg.index);
+                    self.diags.report_error(span, report);
                 }
                 crate::symbol_resolver::ClassifierMiss::Ambiguous(candidates) => {
                     let resolver = self.resolver();
-                    let message = ambiguous_classifier_message(candidates, |candidate| {
-                        resolver.classifier(candidate)
-                    });
+                    let message =
+                        ambiguous_classifier_message(candidates, |c| resolver.classifier(c));
                     self.diags.report_error(r.span, message);
                 }
             }
