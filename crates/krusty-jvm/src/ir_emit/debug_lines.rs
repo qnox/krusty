@@ -629,7 +629,13 @@ impl Emitter<'_> {
     ) -> Option<(String, String)> {
         let identity = self.ir.source_debug.file(source)?;
         // A default lambda's body is the callee's code of the lambda's own class.
-        if let Some(class) = self.ir.lambda_class_names.get(&function) {
+        // A lambda spliced into a regenerated copy is the caller's code of the caller's class.
+        if let Some(class) = self
+            .ir
+            .lambda_class_names
+            .get(&function)
+            .filter(|_| self.regenerated_inline_template().is_none())
+        {
             return Some((identity.name.to_string(), class.render()));
         }
         let path = owner.map_or_else(

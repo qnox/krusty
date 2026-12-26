@@ -546,11 +546,15 @@ impl Emitter<'_> {
                 }
             }
             CopiedFrameResult::Coercion {
-                expression: _,
+                expression,
                 arg,
                 type_operand,
                 physical_arg,
             } => {
+                // A consumer of the erased reference leaves it as the frame produced it.
+                if self.erased_results.contains(&expression) {
+                    return;
+                }
                 if let Some(physical_arg) = physical_arg.filter(|_| !code.is_dead()) {
                     self.emit_deferred_inline_coercion(arg, type_operand, physical_arg, code);
                 }
