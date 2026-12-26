@@ -108,3 +108,29 @@ fn the_structure_answers_whether_a_function_is_inline_as_its_decoded_tree_does()
         "the answer comes from the structure"
     );
 }
+
+#[test]
+fn a_function_of_the_fixture_without_defaults_is_answered_from_the_structure() {
+    let archive = fixture();
+    let lazy = open_declaration_trees(&archive).expect("the fixture indexes");
+    let eager = read_declaration_trees(&archive).expect("the fixture decodes");
+    let signatures: Vec<_> = lazy.function_signatures().cloned().collect();
+    assert!(!signatures.is_empty());
+    for signature in &signatures {
+        let (_, function) = eager.function(signature).expect("the function decodes");
+        let decoded = function
+            .regular_parameters
+            .iter()
+            .any(|parameter| parameter.default_value.is_some());
+        assert_eq!(
+            lazy.has_parameter_defaults(signature),
+            Some(decoded),
+            "{signature:?}"
+        );
+    }
+    assert_eq!(
+        lazy.decoded_tree_count(),
+        0,
+        "the answer comes from the structure"
+    );
+}
