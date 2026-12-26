@@ -81,7 +81,7 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         receiver: ExprId,
     ) -> Option<Ty> {
-        let path = self.expr_access_path(receiver)?;
+        let path = self.flow_read_path(receiver)?;
         match (&path.root, path.segments.is_empty()) {
             (PathRoot::Receiver(identity), true) => self
                 .implicit_receivers(scope)
