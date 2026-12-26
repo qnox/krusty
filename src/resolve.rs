@@ -22593,34 +22593,23 @@ fn member_extension_function_with(
             },
         ));
     }
-    let mut maximal = maximal;
-    if let Some(file) = probes.lambda_syntax {
-        member_extension_selection::retain_eager_lambda_fits(
-            file,
-            &candidates,
-            &mut maximal,
-            |candidate| &candidate.ranked,
-        );
-    }
-    let mut maximal =
-        member_extension_selection::retain_ranked(source, &candidates, maximal, |candidate| {
-            &candidate.ranked
-        });
-    if let Some(file) = probes.lambda_syntax {
-        member_extension_selection::refine_lambda_result_tie(
-            file,
-            (args, arg_tys),
-            &candidates,
-            &mut maximal,
-            |candidate| {
-                (
-                    &candidate.diagnostic_candidate,
-                    &candidate.visible_params,
-                    candidate.ranked.lambda_result_fits,
-                )
-            },
-        );
-    }
+    let maximal = member_extension_selection::most_specific_member_extensions(
+        source,
+        probes
+            .lambda_syntax
+            .map(|file| member_extension_selection::LambdaCall {
+                file,
+                args,
+                arg_tys,
+            }),
+        &candidates,
+        maximal,
+        |candidate| member_extension_selection::MemberExtensionParts {
+            ranked: &candidate.ranked,
+            diagnostic_candidate: &candidate.diagnostic_candidate,
+            visible_params: &candidate.visible_params,
+        },
+    );
     match maximal.as_slice() {
         [index] => MemberExtensionFunctionSelection::Selected(Box::new(candidates[*index].clone())),
         _ => MemberExtensionFunctionSelection::Ambiguous(

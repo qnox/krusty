@@ -851,9 +851,57 @@ pub(super) fn retain_ranked<T>(
     remaining.into_iter().map(|(index, _)| index).collect()
 }
 
+/// What overload selection reads of one member-extension candidate.
+pub(super) struct MemberExtensionParts<'a> {
+    pub(super) ranked: &'a RankedMemberExtension,
+    pub(super) diagnostic_candidate: &'a crate::libraries::FunctionInfo,
+    pub(super) visible_params: &'a [Ty],
+}
+
+/// The call whose lambdas refine a member-extension choice: its file, arguments and their types.
+#[derive(Clone, Copy)]
+pub(super) struct LambdaCall<'a> {
+    pub(super) file: &'a crate::ast::File,
+    pub(super) args: &'a [ExprId],
+    pub(super) arg_tys: &'a [Ty],
+}
+
+/// The most specific of `maximal`, as for an ordinary call: eager lambda fits, then declaration
+/// specificity, then the lambda-result refinement of a tie. `lambda` is absent when the call
+/// writes no lambda syntax to refine by.
+pub(super) fn most_specific_member_extensions<T>(
+    source: &dyn SymbolSource,
+    lambda: Option<LambdaCall<'_>>,
+    items: &[T],
+    mut maximal: Vec<usize>,
+    parts: impl for<'b> Fn(&'b T) -> MemberExtensionParts<'b>,
+) -> Vec<usize> {
+    if let Some(call) = lambda {
+        retain_eager_lambda_fits(call.file, items, &mut maximal, |item| parts(item).ranked);
+    }
+    let mut maximal = retain_ranked(source, items, maximal, |item| parts(item).ranked);
+    if let Some(call) = lambda {
+        refine_lambda_result_tie(
+            call.file,
+            (call.args, call.arg_tys),
+            items,
+            &mut maximal,
+            |item| {
+                let parts = parts(item);
+                (
+                    parts.diagnostic_candidate,
+                    parts.visible_params,
+                    parts.ranked.lambda_result_fits,
+                )
+            },
+        );
+    }
+    maximal
+}
+
 /// Kotlin's eager lambda analysis: once a lambda body has been checked, a candidate whose
 /// lambda result does not fit its parameter drops out while another one fits.
-pub(super) fn retain_eager_lambda_fits<T>(
+fn retain_eager_lambda_fits<T>(
     file: &crate::ast::File,
     items: &[T],
     indices: &mut Vec<usize>,
@@ -866,7 +914,7 @@ pub(super) fn retain_eager_lambda_fits<T>(
 
 /// The lambda-return refinement of a most-specific tie between member extensions; the same
 /// rule an ordinary call applies after its own most-specific step.
-pub(super) fn refine_lambda_result_tie<'a, T>(
+fn refine_lambda_result_tie<'a, T>(
     file: &crate::ast::File,
     call: (&[ExprId], &[Ty]),
     items: &'a [T],
