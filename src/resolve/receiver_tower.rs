@@ -418,7 +418,12 @@ pub(super) fn declared_receivers(
     // from the lexical owner chain; ordinary nested classes remain a receiver cut. Lowering can
     // materialize this exact selection from the object's `INSTANCE`, so no storage inference or
     // name-based retry is involved.
+    let unavailable_owner =
+        unavailable_class_receiver.and_then(|unavailable| unavailable.ty.kotlin_class_internal());
     for owner in checker.lexical_source_class_names() {
+        if unavailable_owner == Some(owner) {
+            continue;
+        }
         let receiver = Ty::obj_name(owner);
         if checker.classifier_is_object(owner)
             && !receivers
@@ -449,7 +454,7 @@ pub(super) fn declared_receivers(
         .flat_map(|owner| checker.companions_of(owner).to_vec())
         .collect::<Vec<_>>();
     for companion in companions {
-        if checker.annotated_classifier == Some(companion) {
+        if checker.annotated_classifier == Some(companion) || unavailable_owner == Some(companion) {
             continue;
         }
         let ty = Ty::obj_name(companion);
@@ -782,7 +787,7 @@ mod tests {
         assert_eq!(receivers[2].receiver_role, Some(lambda_role()));
     }
 
-    fn checked_receiver_query_builds(source: &str) -> usize {
+    fn check_frontend_diagnostics(source: &str) -> (usize, Vec<String>) {
         use crate::features::Session;
         use crate::source::SourceInput;
         MAX_BUILDS_PER_QUERY.with(|max| max.set(0));
@@ -801,8 +806,10 @@ mod tests {
             &mut diagnostics,
         );
         let _ = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
-        assert!(diagnostics.diags.is_empty());
-        MAX_BUILDS_PER_QUERY.with(std::cell::Cell::get)
+        (
+            MAX_BUILDS_PER_QUERY.with(std::cell::Cell::get),
+            diagnostics.diags.into_iter().map(|diag| diag.msg).collect(),
+        )
     }
 
     #[test]
@@ -811,6 +818,33 @@ mod tests {
     fun double(): Int = size + size
 }
 "#;
-        assert_eq!(checked_receiver_query_builds(source), 1);
+        let (builds, diags) = check_frontend_diagnostics(source);
+        assert!(diags.is_empty(), "{diags:?}");
+        assert_eq!(builds, 1);
+    }
+
+    #[test]
+    fn unavailable_object_or_companion_is_excluded_from_its_super_constructor_receivers() {
+        for source in [
+            "abstract class Base(val x: String)\nobject O : Base(ok) { val ok = \"OK\" }\n",
+            "abstract class Base(val x: String)\nclass Host { companion object : Base(ok) { val ok = \"OK\" } }\n",
+            "abstract class Base(val x: String)\ninterface IHost { companion object : Base(ok) { val ok = \"OK\" } }\n",
+        ] {
+            let (_, diags) = check_frontend_diagnostics(source);
+            assert_eq!(
+                diags,
+                vec!["Cannot access '<this>' before the instance has been initialized."]
+            );
+        }
+
+        let nested_outer_available = r#"// WITH_STDLIB
+abstract class Base(val x: String)
+object Outer {
+    fun outerOk() = "OK"
+    object Inner : Base(run { outerOk() })
+}
+"#;
+        let (_, diags) = check_frontend_diagnostics(nested_outer_available);
+        assert!(diags.is_empty(), "{diags:?}");
     }
 }

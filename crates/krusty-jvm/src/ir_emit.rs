@@ -2134,7 +2134,13 @@ fn emit_class(
                 }
             }
             let ctor_param_fields = primary_ctor_parameter_fields(c, param_tys.len());
-            let start = e.ctor_prologue(c, &superclass, &value_tys, &mut ctor, &mut ctor_lines);
+            let start = e.ctor_prologue(
+                c,
+                &superclass,
+                &value_tys,
+                &mut ctor,
+                (&mut ctor_lines, &mut ctor_restored_lines),
+            );
             primary_ctor_debug = Some((ctor_desc.clone(), start));
             e.this_uninitialized = false;
             // Interface delegation runs after `super(…)` and before constructor-property stores.
@@ -2142,8 +2148,11 @@ fn emit_class(
             // A named object's remaining initializers run in `<clinit>`; only its delegates are
             // stored here, as per-instance fields.
             let initializer = c.init_body.filter(|_| !static_storage(ir, c));
-            let initializer_rest =
-                e.emit_interface_delegation_initializers(class_id, &mut ctor, &mut ctor_lines);
+            let initializer_rest = e.emit_interface_delegation_initializers(
+                class_id,
+                &mut ctor,
+                (&mut ctor_lines, &mut ctor_restored_lines),
+            );
             // Store this class's own primary-constructor parameter fields: each `val`/`var` param's arg is
             // stored to its field (the property fields are `fields[0..]` in declaration order among params);
             // a plain param is skipped (it stays a local for the initializer body). `is_field` flags come
@@ -2151,30 +2160,14 @@ fn emit_class(
             // SKIPPED when `explicit_param_stores` is set — a desugared class already stores them via
             // explicit `SetField`s at the head of `init_body`; auto-storing too would double-store.
             if !c.explicit_param_stores {
-                for (i, t) in value_tys.iter().enumerate() {
-                    if let Some(field_i) = ctor_param_fields.get(i).copied().flatten() {
-                        // Fields already stored before `super(…)` are not stored again here. The cutoff
-                        // is semantic constructor metadata, independent of their physical ABI names.
-                        if !c
-                            .pre_super_param_fields
-                            .iter()
-                            .any(|&(_, pre_super_field)| pre_super_field as usize == field_i)
-                        {
-                            // kotlinc maps this field store to the parameter's own source line —
-                            // capture the pc where it starts.
-                            let pc = ctor.bytes.len() as u16;
-                            if let Some(line) = property_line(ir, c, field_i as u32) {
-                                ctor_lines.push((pc, line));
-                            }
-                            ctor.aload(0);
-                            load(*t, e.slots[&(i as u32 + 1)].0, &mut ctor);
-                            let physical_name = instance_field_jvm_name(ir, env.run, c, field_i);
-                            let fref =
-                                e.cw.fieldref(&fq_name, &physical_name, &type_descriptor(*t));
-                            ctor.putfield(fref, slot_words(*t) as i32);
-                        }
-                    }
-                }
+                e.store_parameter_fields(
+                    c,
+                    &fq_name,
+                    &ctor_param_fields,
+                    &value_tys,
+                    (&mut ctor, &mut ctor_lines),
+                    env.run,
+                );
             }
             if !initializer_rest.is_empty() {
                 let marks_before = ctor.line_marks().len();
@@ -2187,12 +2180,8 @@ fn emit_class(
                 e.record_locals = false;
                 let lines = (&mut ctor_lines, &mut ctor_restored_lines);
                 initializer_lines::record_initializer_lines(&ctor, marks_before, lines);
-                init_locals.extend(ctor.named_local_entries().iter().filter_map(
-                    |&(start, length, slot, ref name, ref desc)| {
-                        length.map(|length| (start, length, slot, name.clone(), desc.clone()))
-                    },
-                ));
             }
+            init_locals.extend(constructor_initialization::sized_local_entries(&ctor));
             if let Some(init_body) = initializer {
                 init_diverges = e.discarding_diverges(init_body);
             }
