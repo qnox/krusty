@@ -813,6 +813,23 @@ pub(super) fn publish_referenced(
                 },
             ),
     );
+    let dispatch_classifiers: Vec<TypeName> = ir.dispatch_classes.values().copied().collect();
+    for classifier in dispatch_classifiers {
+        if ir.function_slot_families.contains_key(&classifier) {
+            continue;
+        }
+        let Some(declaration) = index.classifier_declaration(classifier) else {
+            continue;
+        };
+        let Some(families) = index
+            .function_slot_families(declaration)
+            .filter(|families| !families.is_empty())
+        else {
+            continue;
+        };
+        ir.function_slot_families
+            .insert(classifier, families.to_vec());
+    }
     // A member of a slot a target compares by the header its declaring file realizes.
     callables.extend(
         ir.function_slot_families

@@ -51,6 +51,7 @@ mod java_field_types;
 mod java_nullability;
 mod java_nullness_scope;
 mod java_operator_convention;
+mod java_type_qualifiers;
 mod mapped_builtin_member_status;
 mod member_function_declarations;
 mod object_methods;
@@ -82,7 +83,8 @@ use crate::language_version::LanguageVersion;
 use builtin_classifier_shapes::{mapped_builtin_property, mapped_builtin_signature};
 use builtins_customizer::JvmBuiltInsCustomizer;
 use generic_signatures::{
-    concrete_generic_ret, mark_receiver_fun_params, parse_field_gsig, suspend_return_from_gsig,
+    concrete_generic_ret, gsig_unbox_wrapper, mark_receiver_fun_params, parse_field_gsig,
+    suspend_return_from_gsig,
 };
 pub use generic_signatures::{parse_class_gsig, parse_method_gsig};
 use inline_capability::{metadata_inline, property_accessor_inline, property_getter_inline};
@@ -145,6 +147,8 @@ pub struct JvmLibraries {
     /// compilation-wide answer for ordinary source sets.
     scoped_property_stability: SharedCell<static_properties::PropertyStabilityByAccessor>,
     java_package_nullness: java_nullness_scope::JavaPackageNullness,
+    jsr305: crate::jvm::jsr305::Jsr305Settings,
+    qualified_java_classes: java_type_qualifiers::QualifiedJavaClasses,
 }
 
 /// JVM-only description of a classfile field used to realize an already-normalized Kotlin
@@ -892,6 +896,8 @@ impl JvmLibraries {
             building_types: Default::default(),
             scoped_property_stability: Default::default(),
             java_package_nullness: Default::default(),
+            jsr305: Default::default(),
+            qualified_java_classes: Default::default(),
         })
     }
 
@@ -1003,6 +1009,7 @@ impl JvmLibraries {
             let mut members = Vec::new();
             let mut companion = Vec::new();
             let mut enum_entries_accessor = None;
+            let ci = self.java_qualified_class(ci);
             let has_kotlin_metadata = ci.meta.is_present();
             let uses_java_type_semantics = !has_kotlin_metadata;
             let class_nullness = self.java_nullness_scope(&ci);
@@ -2208,21 +2215,6 @@ impl JvmLibraries {
     }
 }
 
-fn gsig_unbox_wrapper(g: Ty) -> Ty {
-    let TyKind::Obj(internal, args) = g.kind() else {
-        return g;
-    };
-    super::jvm_class_map::wrapper_to_kotlin_prim_name(internal)
-        .map(super::classpath::kotlin_name_to_ty)
-        .unwrap_or_else(|| {
-            if args.is_empty() {
-                super::classpath::kotlin_type_name_to_ty(internal)
-            } else {
-                g
-            }
-        })
-}
-
 /// Names declared by a JVM signature, independent of a provider's application builder.
 pub(crate) fn signature_formals(sig: &str) -> Vec<String> {
     parse_formals(sig).0
@@ -2878,7 +2870,7 @@ impl JvmLibraries {
             overloads.extend(self.builtin_property_realization(
                 recv,
                 name,
-                &functions,
+                &mut functions,
                 mapped_property,
                 function_renames,
             ));
