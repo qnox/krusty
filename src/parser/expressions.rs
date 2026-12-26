@@ -22,17 +22,15 @@ impl Parser<'_> {
     /// followed by a call-like token (`(`, `{`, `.`)? Used to distinguish `a<B>(c)` (generic call)
     /// from `a < b > c` (two comparisons). Returns true without advancing `self.i`.
     fn lookahead_is_type_args_call(&self) -> bool {
-        // After `>`, must be followed by `(`, `{`, `.`, or `::` to be a generic call / a callable
-        // reference on a generic type (`A<String>::foo` — the type arguments erase, so it references
-        // `A::foo`). Anything else means the `<` was a less-than operator.
+        // After `>`, must be followed by `(`, a trailing lambda (`{` or `label@{`), `.`, or `::` to
+        // be a generic call or a callable reference on a generic type (`A<String>::foo` — the type
+        // arguments erase, so it references `A::foo`). Anything else means the `<` was a less-than
+        // operator.
         self.lookahead_type_argument_list_end().is_some_and(|j| {
             matches!(
                 self.t.get(j).map(|t| t.kind),
-                Some(TokenKind::LParen)
-                    | Some(TokenKind::LBrace)
-                    | Some(TokenKind::Dot)
-                    | Some(TokenKind::ColonColon)
-            )
+                Some(TokenKind::LParen) | Some(TokenKind::Dot) | Some(TokenKind::ColonColon)
+            ) || self.at_lambda_or_labelled_lambda_at(j)
         })
     }
 
@@ -43,10 +41,10 @@ impl Parser<'_> {
         self.lookahead_type_argument_list_end().is_some_and(|j| {
             let continuation = self.t.get(j).map(|token| token.kind);
             self.newline_before_at(j)
+                || self.at_lambda_or_labelled_lambda_at(j)
                 || matches!(
                     continuation,
                     None | Some(TokenKind::LParen)
-                        | Some(TokenKind::LBrace)
                         | Some(TokenKind::Dot)
                         | Some(TokenKind::ColonColon)
                         | Some(TokenKind::Semicolon)
