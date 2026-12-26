@@ -81,6 +81,9 @@ struct Realized {
     value_of: FunId,
     /// The `entries` getter: the enum's one list.
     entries: FunId,
+    /// The static that says the initializer has run, when that flag is all the initializer
+    /// consults before it returns: a use that finds it set has no call to make.
+    ready_flag: Option<u32>,
 }
 
 /// Which official compiler's enum initialization a target follows. Kotlin leaves unspecified what
