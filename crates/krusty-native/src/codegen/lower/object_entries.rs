@@ -287,6 +287,16 @@ impl FileLowering<'_> {
         })
     }
 
+    /// Whether `class`'s primary constructor takes the value it constructs as `this`, and builds no
+    /// object: a value class that nothing else constructs (see
+    /// [`krusty::ir::IrFile::value_constructor_runs_on_its_value`]).
+    pub(super) fn constructs_on_its_value(&self, class: ClassId) -> bool {
+        self.ir.value_constructor_runs_on_its_value(class)
+            && self
+                .values
+                .is_value_class(self.ir.classes[class as usize].fq_name)
+    }
+
     /// The type an object of `class` is held at while it is being built or dispatched on: the
     /// class itself, except for a value class, whose instance IS its value everywhere but here —
     /// a constructor fills a box, so its `this` is that box, a reference like any other.

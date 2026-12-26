@@ -308,7 +308,13 @@ impl<'a> FileLowering<'a> {
                 linkable_symbol.zip(self.dependency_signatures.classifier(class).cloned());
             let published_descriptor =
                 published_descriptor.map(|(symbol, identity)| (identity, symbol));
-            let params: Vec<Ty> = std::iter::once(any())
+            // A value class's constructor runs on the value it constructs, as its members do.
+            let this = if self.constructs_on_its_value(class) {
+                Ty::obj_name(self.ir.classes[class as usize].fq_name)
+            } else {
+                any()
+            };
+            let params: Vec<Ty> = std::iter::once(this)
                 .chain(constructor_parameters(self.ir, class))
                 .collect();
             for argument in &params[1..] {
@@ -1684,7 +1690,12 @@ impl<'a> FileLowering<'a> {
         let id = self.classes[class as usize]
             .constructor
             .expect("a primary constructor is defined only where one was declared");
-        let mut slots = vec![self.object_type(class)];
+        let on_its_value = self.constructs_on_its_value(class);
+        let mut slots = vec![if on_its_value {
+            Ty::obj_name(declaration.fq_name)
+        } else {
+            self.object_type(class)
+        }];
         slots.extend(constructor_parameters(self.ir, class));
         let mut semantic_slots = vec![Ty::obj_name(declaration.fq_name)];
         semantic_slots.extend(declaration.ctor_args.iter().map(|argument| argument.ty));
@@ -1910,7 +1921,7 @@ impl<'a> FileLowering<'a> {
                     model::THROWABLE_CAUSE_OFFSET as i32,
                 );
             }
-            if !declaration.explicit_param_stores {
+            if !declaration.explicit_param_stores && !on_its_value {
                 let mut next_field = 0;
                 for (index, argument) in declaration.ctor_args.iter().enumerate() {
                     if !argument.is_field {
@@ -2326,6 +2337,16 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         index: u32,
         value: u32,
     ) -> Result<(), Unsupported> {
+        // A constructor running on the value it constructs keeps the argument as that value: the
+        // store of the one stored parameter has no object to go to, and the value is already it.
+        let classifier = self.file.ir.classes[class as usize].fq_name;
+        if self.unboxed_value_receiver(receiver, classifier)
+            && model::value_field(self.file.ir, class)? == index
+        {
+            let ty = model::field_storage_ty(self.file.values, self.file.ir, class, index)?;
+            self.coerce(value, ty)?;
+            return Ok(());
+        }
         let Some(object) = self.receiver(receiver)? else {
             return Ok(());
         };
@@ -2474,6 +2495,20 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let mut arguments = self.arguments(args, &params)?;
         if self.terminated {
             return Ok(None);
+        }
+        // A value class constructs on its value: the constructor runs on the argument, which is
+        // the instance, so nothing is allocated and nothing is read back.
+        if ordinal == 0 && enum_base.is_none() && self.file.constructs_on_its_value(class) {
+            let field_type = model::field_storage_ty(self.file.values, self.file.ir, class, 0)?;
+            let [argument] = arguments[..] else {
+                return Err(declined!("a value class construction of `{name}`"));
+            };
+            let Some(value) = self.convert(argument, Some(params[0]), field_type)? else {
+                return Err("a `Unit` value class argument".into());
+            };
+            let func_ref = self.func_ref(constructor);
+            self.emit_call(func_ref, &[value, argument])?;
+            return Ok(Some(value));
         }
         if self.constructs_as_its_value(class, ordinal, enum_base.is_some()) {
             return self.value_of_construction(class, &arguments, params[0], &name);
