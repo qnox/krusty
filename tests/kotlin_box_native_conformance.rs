@@ -21,6 +21,8 @@ use krusty_native::{CraneliftBackend, Entry, NativeTarget};
 use super::box_lane::{self, Lane, ModuleCase, Outcome};
 use super::box_ratchet::Platform;
 
+#[path = "kotlin_box_native_conformance/installed_interface_overrides.rs"]
+mod installed_interface_overrides;
 #[path = "kotlin_box_native_conformance/projected_library_types.rs"]
 mod projected_library_types;
 
@@ -701,16 +703,6 @@ fn native_official_dependency_interface_default_calls_a_private_member_in_a_lamb
             "box_regressions/multimodule/DependencyInterfaceDefaultCallsAPrivateMemberInALambda.kt"
         ),
         "DependencyInterfaceDefaultCallsAPrivateMemberInALambda",
-    );
-}
-
-#[test]
-fn native_library_body_calls_overrides_of_private_interface_members() {
-    run_native_against_official_producer(
-        include_str!(
-            "box_regressions/multimodule/DependencyBodyOverridesPrivateInterfaceMembers.kt"
-        ),
-        "DependencyBodyOverridesPrivateInterfaceMembers",
     );
 }
 
