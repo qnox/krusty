@@ -1,9 +1,9 @@
 # Kotlin 2.4.21 codegen/box cases whose jvm .class files are not byte-identical to
-# kotlinc's, relative to compiler/testData/codegen/box. Later releases with no file of their
-# own read this one. Owned fixtures use regressions/<path relative to tests/box_regressions>.
 # Regenerate with KRUSTY_BLESS_BOX_BYTE_IDENTITY=1 on a full local jvm conformance run.
 # The list only shrinks, except that a case new to the lane may be listed in the change that
 # adds it; a case the base already scored fails instead of being re-listed.
+# kotlinc's, relative to compiler/testData/codegen/box. Later releases with no file of their
+# own read this one. Owned fixtures use regressions/<path relative to tests/box_regressions>.
 annotations/annotationWithDefaultArgInDifferentModule.kt
 annotations/instances/AnnotationInstantiationWithArray.kt
 annotations/instances/annotationInstancesEmptyDefaultLowered.kt
