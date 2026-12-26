@@ -1043,6 +1043,28 @@ pub(crate) fn merge_generic_upper_bindings(
     }
 }
 
+/// Whether the applied receiver still fits its declared shape once `formal` is `widened`. Evidence
+/// from arguments and from an expected result may replace what the receiver bound only then.
+fn applied_receiver_fits(
+    source: &dyn SymbolSource,
+    signature: &GenericSig,
+    receiver_bindings: &GSigBinds,
+    formal: crate::types::TyParamName,
+    widened: Ty,
+) -> bool {
+    let Some(shape) = signature.receiver else {
+        return true;
+    };
+    let mut trial = receiver_bindings.clone();
+    trial.insert(formal, widened);
+    crate::assignable::is_assignable(
+        &crate::assignable::TyCtx::new(),
+        &SourceOracle(source),
+        ty_subst_keep_unbound(shape, receiver_bindings),
+        ty_subst_keep_unbound(shape, &trial),
+    )
+}
+
 /// Merge value-argument constraints with receiver evidence. A widened binding is retained only when
 /// the already-applied receiver remains assignable to the receiver shape under that binding. This
 /// preserves invariant receiver equality while allowing covariant receiver occurrences to contribute
@@ -1086,20 +1108,13 @@ pub(crate) fn merge_call_argument_bindings(
                     crate::types::TypeVariance::In => actual,
                     crate::types::TypeVariance::Invariant => receiver,
                 };
-                let candidate_binding = crate::fx_hash::HashMap::from_iter([(formal, candidate)]);
-                let receiver_shape = signature
-                    .receiver
-                    .map(|receiver| ty_subst_keep_unbound(receiver, &candidate_binding))
-                    .unwrap_or(receiver);
                 if variance == crate::types::TypeVariance::Out
-                    || crate::assignable::is_assignable(
-                        &crate::assignable::TyCtx::new(),
-                        &SourceOracle(source),
-                        signature
-                            .receiver
-                            .map(|declared| ty_subst_keep_unbound(declared, receiver_bindings))
-                            .unwrap_or(receiver),
-                        receiver_shape,
+                    || applied_receiver_fits(
+                        source,
+                        signature,
+                        receiver_bindings,
+                        formal,
+                        candidate,
                     )
                 {
                     candidate
@@ -2539,12 +2554,13 @@ pub(crate) fn result_classifier_reaches(
 /// forces `T = Any` the way kotlinc's constraint solver does. Covariant occurrences keep the narrower
 /// argument solution (`listOf("x")` stays `List<String>` where `List<Any>` is expected), a projected
 /// expectation (`Reply<out Any>`) is a bound rather than an equality, and a widening the argument
-/// itself cannot satisfy — or that breaks a declared bound — is left alone so the call is still
-/// reported against its real type.
+/// itself cannot satisfy, that the applied receiver no longer fits, or that breaks a declared bound
+/// is left alone so the call is still reported against its real type.
 pub(crate) fn widen_invariant_expected_bindings(
     source: &dyn SymbolSource,
     signature: &GenericSig,
     explicit_type_arguments: impl ExplicitTypeArgumentFixity,
+    receiver_bindings: &GSigBinds,
     bindings: &mut GSigBinds,
     expected_bindings: &GSigBinds,
     expected: Ty,
@@ -2572,6 +2588,18 @@ pub(crate) fn widen_invariant_expected_bindings(
             || formal_variance_in_type(source, declared, formal)
                 != Some(crate::types::TypeVariance::Invariant)
             || !admits(inferred, expected_argument)
+        {
+            continue;
+        }
+        let formal_name = crate::types::TyParamName::new(formal);
+        if receiver_bindings.contains_key(formal.as_str())
+            && !applied_receiver_fits(
+                source,
+                signature,
+                receiver_bindings,
+                formal_name,
+                expected_argument,
+            )
         {
             continue;
         }

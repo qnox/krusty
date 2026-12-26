@@ -852,6 +852,7 @@ fn projected_expected_result_does_not_widen_an_argument_binding() {
         &crate::libraries::EmptySymbolSource,
         &signature,
         0,
+        &GSigBinds::default(),
         &mut bindings,
         &expected_bindings,
         expected,
