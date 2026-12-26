@@ -485,6 +485,10 @@ impl Checker<'_> {
             None => match self.lambda_returns.take_returned_type(lambda) {
                 None => tail,
                 Some(returned) if tail == Ty::Nothing => returned,
+                // An unconstrained producer as the tail states no result of its own: its variable
+                // takes the result the returned values solve (`return@map listOf(it)` then
+                // `listOf()`).
+                Some(returned) if self.tail_is_open_producer_result(body, tail) => returned,
                 Some(_) if tail == Ty::Error => Ty::Error,
                 Some(Ty::Error) => Ty::Error,
                 Some(returned) => {
@@ -497,6 +501,14 @@ impl Checker<'_> {
                 }
             },
         }
+    }
+
+    /// Whether `tail` is the result of an unconstrained producer that ends the lambda body, so it
+    /// still mentions that producer's own variables.
+    fn tail_is_open_producer_result(&self, body: ExprId, tail: Ty) -> bool {
+        let result = super::conditional_branch::branch_value_expression(self.file, body);
+        self.unbound_contextual_result_signature(result)
+            .is_some_and(|signature| crate::types::ty_mentions_param(tail, &signature.formals))
     }
 
     /// Check an anonymous function's expression body against its declared return type
@@ -646,6 +658,7 @@ impl Checker<'_> {
         let has_value_returns = self.lambda_returns.returned_type(lambda).is_some();
         let inferred = self.lambda_ret_ty(scope, lambda, body, tail, coerce_to_unit);
         let inferred = if !coerce_to_unit
+            && !has_value_returns
             && result_constraint.is_open()
             && !self.file.anon_fun_ret.contains_key(&lambda.0)
         {

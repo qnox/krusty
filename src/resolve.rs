@@ -400,6 +400,7 @@ mod plugin_noarg;
 mod plugin_status;
 mod postponed_applicability;
 mod postponed_constraints;
+mod postponed_open_results;
 mod postponed_diagnostics;
 mod property_declaration_check;
 mod property_write_selection;
