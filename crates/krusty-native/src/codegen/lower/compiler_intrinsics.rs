@@ -9,7 +9,9 @@
 //! declaration signature of its callee.
 
 use super::*;
-use krusty::backend::throwable_storage::{suppression_list_type, SuppressionAccessor};
+use krusty::backend::throwable_storage::{
+    suppression_list_type, StackAccessor, SuppressionAccessor,
+};
 
 impl<'a> BodyLowering<'a, '_, '_> {
     /// The provider's bit reinterpretation of `operand`, a `from` scalar, as the equal-width `to`.
@@ -204,6 +206,17 @@ impl<'a> BodyLowering<'a, '_, '_> {
                 ret,
             ));
         }
+        if let Some(accessor) = realization
+            .declared_signature()
+            .and_then(StackAccessor::from_declaration)
+        {
+            return Some(self.throwable_stack_access(
+                dispatch_receiver,
+                args,
+                extension_receiver_parameter,
+                accessor,
+            ));
+        }
         if let Some(operand) = realization
             .declared_signature()
             .and_then(krusty::backend::DependencyCallableSignature::native_c_integer_conversion)
@@ -279,6 +292,10 @@ impl<'a> BodyLowering<'a, '_, '_> {
             .declared_signature()
             .and_then(SuppressionAccessor::from_declaration)
             == Some(SuppressionAccessor::Getter)
+            || getter
+                .declared_signature()
+                .and_then(StackAccessor::from_declaration)
+                .is_some()
         {
             return Some(getter);
         }
@@ -300,6 +317,44 @@ impl<'a> BodyLowering<'a, '_, '_> {
             .and_then(SuppressionAccessor::from_declaration)
             == Some(SuppressionAccessor::Setter))
         .then_some(setter)
+    }
+
+    /// The stack a `Throwable` carries: the addresses its construction captured, and the frames
+    /// they decode to, which the runtime builds on first read as Kotlin/Native's `by lazy` does.
+    fn throwable_stack_access(
+        &mut self,
+        receiver: Option<u32>,
+        args: &[u32],
+        extension: Option<u32>,
+        accessor: StackAccessor,
+    ) -> Result<Option<Value>, Unsupported> {
+        let (Some(receiver), None, []) = (receiver, extension, args) else {
+            return Err("a Throwable stack accessor with malformed operands".into());
+        };
+        let object = self.reference(receiver)?;
+        if self.terminated {
+            return Ok(None);
+        }
+        self.null_check(object)?;
+        match accessor {
+            StackAccessor::Addresses => {
+                let pointer =
+                    self.carrier(krusty::backend::throwable_storage::stack_addresses_type());
+                let pointer = pointer.clif().expect("a native array is a reference");
+                Ok(Some(self.builder.ins().load(
+                    pointer,
+                    trusted(),
+                    object,
+                    crate::classes::THROWABLE_STACK_TRACE_OFFSET as i32,
+                )))
+            }
+            StackAccessor::Frames => self.runtime_call_unchecked(
+                "kt_throwable_stack_frames",
+                &[any()],
+                krusty::backend::throwable_storage::stack_frames_type(),
+                &[object],
+            ),
+        }
     }
 
     fn throwable_suppression_access(
