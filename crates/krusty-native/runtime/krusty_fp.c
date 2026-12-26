@@ -780,13 +780,13 @@ kt_double Kotlin_native_long_bits_to_double(kt_long bits) {
 kt_double kt_parse_double_impl(KRef digits, kt_int exponent) {
     if (digits == NULL) return 0.0;
     return fp_double_of_bits(fp_parse_decimal_bits(
-        digits->as.string.bytes, digits->as.string.byte_length,
+        kt_string_bytes(digits), ((KString *)digits)->byte_length,
         (int64_t)exponent, 53, 1023, 309, -325));
 }
 
 kt_float kt_parse_float_impl(KRef digits, kt_int exponent) {
     if (digits == NULL) return 0.0f;
     return fp_float_of_bits((uint32_t)fp_parse_decimal_bits(
-        digits->as.string.bytes, digits->as.string.byte_length,
+        kt_string_bytes(digits), ((KString *)digits)->byte_length,
         (int64_t)exponent, 24, 127, 39, -46));
 }
