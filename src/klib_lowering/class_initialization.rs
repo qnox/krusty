@@ -339,10 +339,12 @@ fn admit<'a, 'b>(
                     }
                 }
             }
-            // A nested class, a companion object included, is a class of its own. An enum
+            // A nested class, a companion object included, is a class of its own, and a nested
+            // type alias is a name only: neither initializes the class. An enum
             // class's entries are its instances, which the entries' own authentication reads.
             KlibIrMember::Field(_)
             | KlibIrMember::Class(_)
+            | KlibIrMember::TypeAlias(_)
             | KlibIrMember::AnonymousInitializer { .. } => {}
             KlibIrMember::EnumEntry(_) if kind == TypeKind::Enum => {}
             _ => return Ok(None),
