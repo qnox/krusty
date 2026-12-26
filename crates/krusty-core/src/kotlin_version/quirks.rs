@@ -472,6 +472,16 @@ quirks! {
         kind: Defect,
         platforms: [Jvm],
     }
+    /// The JVM backend of kotlinc 2.4 cannot lower a use of a dependency's written
+    /// `companion fun/val/var C.name`: `SyntheticAccessorLowering` fails with an internal error
+    /// (an `IndexOutOfBoundsException`) on any call, read or write of one from another module, while
+    /// the same use in the declaring module compiles. From 2.5 it lowers.
+    JvmCompanionExtensionUseFromDependencyFailsToLower {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [Jvm],
+    }
     /// A JVM SAM lambda whose type parameter has several bounds instantiates the interface method at
     /// the parameter's erasure, its first bound, so the metafactory cannot convert the slot to a
     /// lambda parameter written as another bound, and the program dies at its first call. From 2.5

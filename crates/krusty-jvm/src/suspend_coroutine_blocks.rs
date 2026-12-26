@@ -119,6 +119,7 @@ mod tests {
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
             synthetic_parameters: Default::default(),
+            companion_extension: false,
             klib_compiled_function_parameters: None,
             target_scheme: None,
             annotations: Box::new([]),

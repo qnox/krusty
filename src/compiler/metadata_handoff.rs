@@ -473,7 +473,7 @@ fn attach_function_metadata(
             super::declaration_metadata::value_parameter_annotations(&parameter.annotations, info)
         })
         .collect::<Vec<_>>();
-    if callable.shape.extension_receiver.is_some() {
+    if ir.extension_receiver_fns.contains(&function_id) {
         parameter_annotations.insert(
             (callable.shape.context_parameter_count as usize).min(parameter_annotations.len()),
             crate::ir::DeclarationAnnotations::default(),
@@ -528,7 +528,7 @@ pub(super) fn attach_stable_function_inference_metadata(
                     .is_some_and(|parameter| parameter.flags().is_no_infer())
             })
             .collect::<Vec<_>>();
-        if header.shape.extension_receiver.is_some() {
+        if ir.extension_receiver_fns.contains(&function) {
             no_infer.insert(
                 (header.shape.context_parameter_count as usize).min(no_infer.len()),
                 false,

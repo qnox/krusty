@@ -622,6 +622,10 @@ pub struct ExternalCallableRealization {
     /// (`@ComposableInferredTarget`'s scheme, or `@ComposableTarget`'s applier as a one-applier
     /// scheme), which a caller's applier inference reads. `None` when it recorded none.
     pub target_scheme: Option<Box<str>>,
+    /// The declaration is a written `companion fun/val/var C.name` of a dependency's package: named
+    /// through its classifier, with no value receiver. A provider publishes it from the
+    /// declaration's metadata; a backend whose reference compiler cannot lower such a use reads it.
+    pub companion_extension: bool,
 }
 
 impl ExternalCallableRealization {

@@ -116,6 +116,7 @@ impl ExternalIdentities {
             synthetic_parameters: Default::default(),
             klib_compiled_function_parameters: None,
             target_scheme: None,
+            companion_extension: false,
         });
         self.language_invokes.borrow_mut().insert(owner, identity);
     }
@@ -459,6 +460,7 @@ impl ExternalIdentities {
             composable_parameters,
             synthetic_parameters,
             target_scheme,
+            companion_extension: false,
         });
         self.by_signature.borrow_mut().insert(key, identity);
     }

@@ -674,16 +674,8 @@ fn attach_synth_nullability(
     // The USER annotations written on the primary-constructor parameters, per source parameter
     // (the same slots `ctor_params` above describes).
     if constructor_accessors::primary_parameters_keep_annotations(ir, c) {
-        let user: Vec<krusty::ir::DeclarationAnnotations> = source_parameters
-            .iter()
-            .map(|parameter| {
-                parameter
-                    .annotations
-                    .cloned()
-                    .unwrap_or_else(|| krusty::ir::DeclarationAnnotations::new(Vec::new()))
-            })
-            .collect();
-        cw.set_method_param_annotations("<init>", &ctor_desc, &user);
+        let user = primary_constructor_parameters::annotation_slots(c, &source_parameters);
+        cw.set_annotable_method_param_annotations("<init>", &ctor_desc, &user);
     }
     // Data-class synthesized methods: `copy` returns the class (`@NotNull`), `toString` returns
     // `String` (`@NotNull`), `equals`' `other` param is `@Nullable`, and a reference-typed `componentN`

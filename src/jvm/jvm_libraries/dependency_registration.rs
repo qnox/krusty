@@ -202,6 +202,16 @@ impl JvmLibraries {
             .setter
             .as_ref()
             .and_then(|setter| setter.external_identity);
+        if property.companion_associated
+            && matches!(declaration_owner, Some(SemanticCallableOwner::Package(_)))
+        {
+            self.cp
+                .publish_external_callable_companion_extension(getter);
+            if let Some(setter) = setter {
+                self.cp
+                    .publish_external_callable_companion_extension(setter);
+            }
+        }
         let identity = self.cp.intern_external_property(
             &property.name,
             getter,
@@ -266,6 +276,14 @@ impl JvmLibraries {
                 (kind, _) => kind,
             };
             self.register_external_callable(&mut function.callable, realization, declaration_owner);
+            if function.associated_classifier.is_some()
+                && matches!(declaration_owner, Some(SemanticCallableOwner::Package(_)))
+            {
+                if let Some(identity) = function.callable.external_identity {
+                    self.cp
+                        .publish_external_callable_companion_extension(identity);
+                }
+            }
             if let Some(identity) = function.callable.external_identity {
                 if function.call_sig.param_defaults.contains(&true) {
                     self.cp.publish_external_callable_parameter_defaults(

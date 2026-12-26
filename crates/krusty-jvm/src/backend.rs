@@ -1704,6 +1704,16 @@ impl Backend for JvmBackend {
             &file.callables,
             &mut default_call_operands,
         ) {
+            if matches!(
+                error,
+                crate::external_calls::ExternalRealizationError::KotlincCannotLower
+            ) {
+                diags.error(
+                    krusty::diag::Span::new(0, 0),
+                    crate::external_calls::KOTLINC_COMPANION_EXTENSION_FAILURE.to_string(),
+                );
+                return Vec::new();
+            }
             diags.error(
                 krusty::diag::Span::new(0, 0),
                 format!("internal error: missing JVM dependency realization for {error}"),

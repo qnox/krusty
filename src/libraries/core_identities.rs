@@ -99,6 +99,7 @@ impl CoreRegistry {
             synthetic_parameters: Default::default(),
             klib_compiled_function_parameters: None,
             target_scheme: None,
+            companion_extension: false,
         });
         self.callable_ids.insert(key, identity);
         identity
