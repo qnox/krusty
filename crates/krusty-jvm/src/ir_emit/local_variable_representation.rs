@@ -607,8 +607,15 @@ impl Emitter<'_> {
                 }
             }
             let slot_ty = slot_type(self.ir, declaration, semantic_ty);
-            let pending =
-                self.emit_initializer_value(declaration, initializer, named, slot_ty, false, code);
+            let defer_coercion = self.regenerated_inline_template().is_some();
+            let pending = self.emit_initializer_value(
+                declaration,
+                initializer,
+                named,
+                slot_ty,
+                defer_coercion,
+                code,
+            );
             stored.push((pending, index, semantic_ty, slot_ty));
         }
         // The stack holds every operand as its producer left it; each is narrowed to its slot as
