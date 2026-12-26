@@ -842,15 +842,7 @@ impl<'s> Linker<'_, 's> {
         &mut self,
         ir: &mut IrFile,
         superclass: &super::super::same_library_class::LocalSuperclass<'s>,
-    ) -> Result<
-        (
-            crate::types::TypeName,
-            Vec<crate::types::Ty>,
-            Option<crate::ir::IrConstructorTarget>,
-            Option<crate::fir::ExternalCallableId>,
-        ),
-        KlibBodyDeclineReason,
-    > {
+    ) -> Result<constructors::LinkedSuperclass, KlibBodyDeclineReason> {
         let (declaration, target, external) = match superclass.constructor {
             super::super::same_library_class::SuperclassConstructor::Local(signature) => {
                 let linked = self.link_local_constructor(ir, signature)?;
