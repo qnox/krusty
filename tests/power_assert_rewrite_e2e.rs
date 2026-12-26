@@ -229,7 +229,7 @@ fun referenced(a: Int) {
     );
 }
 
-/// Calls that pass no message of their own, compared class for class with kotlinc's plugin.
+/// Calls compared class for class with kotlinc's plugin, with and without a message literal.
 const DIAGRAMS_ONLY: &str = r#"
 fun total(count: Int) {
     require(count == 3)
@@ -241,6 +241,15 @@ fun both(a: Int, b: Int) {
 
 fun either(a: Int, b: Int) {
     require(a == 2 || b == 1)
+}
+
+fun worded(count: Int) {
+    require(count == 3) { "count was $count" }
+}
+
+fun wordedEither(a: Int, b: Int) {
+    val name = "b"
+    require(a == 2 || b == 1) { "a was $a, $name was $b" }
 }
 "#;
 

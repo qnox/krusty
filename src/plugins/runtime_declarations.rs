@@ -167,6 +167,9 @@ pub struct PluginLambda {
     pub captures: Vec<(u32, Ty, String)>,
     pub body: ExprId,
     pub result: Ty,
+    /// An invocation of a lambda literal inside `body` that is expanded where it stands, as
+    /// Kotlin expands a literal invoked where it is written.
+    pub expand: Option<ExprId>,
 }
 
 /// The facts a plugin reads about a classifier the file does not declare, normalized at the

@@ -6,8 +6,9 @@ use crate::backend::{BackendClassifierSource, CheckedBackendCallables};
 use crate::diag::Span;
 use crate::fir::{ExternalCallableId, ExternalPropertyId, OriginStore, SourceFileId};
 use crate::fir_lower::{
-    captured_value_parameter_identity, declare_synthesized_lambda, finish_synthesized_lambda,
-    SynthesizedLambdaBody, SynthesizedLambdaDeclaration,
+    captured_value_parameter_identity, declare_synthesized_lambda, expand_synthesized_invocation,
+    finish_synthesized_lambda, release_expanded_lambda_name, SynthesizedLambdaBody,
+    SynthesizedLambdaDeclaration,
 };
 use crate::ir::{
     ExprId, IrCapturedDeclaration, IrCapturingCallable, IrExpr, IrFile, IrModuleSource,
@@ -176,6 +177,9 @@ impl PluginRuntime for HandoffRuntime<'_> {
                 )
             })
             .collect();
+        if let Some(invocation) = lambda.expand {
+            release_expanded_lambda_name(ir, invocation);
+        }
         let function = declare_synthesized_lambda(
             ir,
             SynthesizedLambdaDeclaration {
@@ -202,6 +206,12 @@ impl PluginRuntime for HandoffRuntime<'_> {
                 value
             })
             .collect();
+        if let Some(invocation) = lambda.expand {
+            ir.copy_position(lambda.at, invocation);
+            let values = u32::try_from(lambda.captures.len()).map_err(|_| "this lambda")?;
+            expand_synthesized_invocation(ir, invocation, values, origin)
+                .map_err(|_| "this message lambda")?;
+        }
         ir.set_logical_type(lambda.body, lambda.result);
         ir.copy_position(lambda.at, lambda.body);
         // The lambda is written nowhere, so it ends on the line it starts on.
