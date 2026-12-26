@@ -1,6 +1,6 @@
 // WITH_STDLIB
 
-// Members of classes that are final by declaration, called through every receiver shape, next
+// Members of classes and enums that are final by declaration, called through every receiver shape, next
 // to members that an override replaces. A call that names a final class's member runs that
 // member; a call through an open supertype runs the receiver's own override.
 
@@ -56,11 +56,27 @@ object Counter {
 
 enum class Mode {
     Add { override fun apply(x: Int) = x + 1 },
-    Double { override fun apply(x: Int) = x * 2 };
+    Double {
+        override fun apply(x: Int) = x * 2
+        override fun weight() = 7
+    };
 
     abstract fun apply(x: Int): Int
+    open fun weight(): Int = 1
     fun label(): String = name.lowercase()
+    fun weighed(x: Int): Int = apply(x) * weight()
 }
+
+// No entry has a body, so nothing extends the enum.
+enum class Scale(val scale: Int) {
+    One(1),
+    Ten(10);
+
+    fun times(x: Int): Int = x * scale
+    fun next(): Scale = entries[(ordinal + 1) % entries.size]
+}
+
+fun scaled(scale: Scale, x: Int): Int = scale.times(x) + scale.next().scale
 
 sealed class Shape {
     abstract fun area(): Int
@@ -118,6 +134,10 @@ fun box(): String {
 
     if (Mode.Add.apply(3) != 4 || Mode.Double.apply(3) != 6) return "fail enum entry member"
     if (Mode.Double.label() != "double") return "fail enum final member"
+    if (Mode.Add.weight() != 1 || Mode.Double.weight() != 7) return "fail enum entry override"
+    if (Mode.entries.map { it.weighed(3) } != listOf(4, 42)) return "fail enum member over overrides"
+    if (scaled(Scale.One, 5) != 15 || scaled(Scale.Ten, 5) != 51) return "fail plain enum"
+    if (Scale.Ten.times(2) != 20) return "fail plain enum entry"
     var total = 0
     for (mode in Mode.entries) total += mode.apply(10)
     if (total != 31) return "fail enum loop: $total"
