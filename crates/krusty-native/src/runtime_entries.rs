@@ -9,6 +9,9 @@
 //!   A thread inside one is not running Kotlin, and holds no runtime lock across it.
 //! - `locked`: it reads or writes shared state and never hands the mutator lock over. A program
 //!   whose threads run in parallel (`-Xnative-parallel`) takes the runtime lock around it.
+//! - `allocates`: it reaches shared state only by allocating (`kt_gc_allocate`, itself listed). The
+//!   allocator takes chunks no other thread allocates from, and the heap lock only to lease a new
+//!   one, so these entries run in parallel without the runtime lock.
 //!
 //! A function in neither group touches only its arguments, thread-local state, atomics or state
 //! set once at start. The derivation follows relocations, so it does not see a call through a
@@ -29,6 +32,7 @@ use crate::runtime_objects;
 pub(crate) enum EntryKind {
     Locked,
     Yields,
+    Allocates,
 }
 
 impl EntryKind {
@@ -36,6 +40,7 @@ impl EntryKind {
         match self {
             EntryKind::Locked => "locked",
             EntryKind::Yields => "yields",
+            EntryKind::Allocates => "allocates",
         }
     }
 }
@@ -62,15 +67,17 @@ fn derived() -> BTreeMap<String, EntryKind> {
         )
     };
     let (edges, globals) = call_graph();
-    let reach = |seed: &dyn Fn(&str) -> bool| {
+    // The allocator is a boundary: reaching it is `allocates`, not a use of the state behind it.
+    let reach = |seed: &dyn Fn(&str) -> bool, through_allocator: bool| {
         let mut reached = BTreeSet::new();
         loop {
             let before = reached.len();
             for (function, targets) in &edges {
                 if !reached.contains(function)
-                    && targets
-                        .iter()
-                        .any(|target| reached.contains(target) || seed(target))
+                    && targets.iter().any(|target| {
+                        (through_allocator || target != ALLOCATOR)
+                            && (reached.contains(target) || seed(target))
+                    })
                 {
                     reached.insert(function.clone());
                 }
@@ -80,15 +87,18 @@ fn derived() -> BTreeMap<String, EntryKind> {
             }
         }
     };
-    let yields = reach(&|node| node.ends_with("kt_mutator_lock"));
-    let touches = reach(&shared);
+    let yields = reach(&|node| node.ends_with("kt_mutator_lock"), true);
+    let touches = reach(&shared, false);
+    let allocates = reach(&|node| node == ALLOCATOR, true);
     globals
         .into_iter()
         .filter_map(|function| {
             let kind = if yields.contains(&function) {
                 EntryKind::Yields
-            } else if touches.contains(&function) {
+            } else if touches.contains(&function) && function != ALLOCATOR {
                 EntryKind::Locked
+            } else if allocates.contains(&function) || function == ALLOCATOR {
+                EntryKind::Allocates
             } else {
                 return None;
             };
@@ -96,6 +106,9 @@ fn derived() -> BTreeMap<String, EntryKind> {
         })
         .collect()
 }
+
+/// The one entry that allocates.
+const ALLOCATOR: &str = "kt_gc_allocate";
 
 /// A function is named by its symbol when global and `object:symbol` when local to its object.
 fn node(object: &str, name: &str, global: bool) -> String {
@@ -217,6 +230,7 @@ fn listed() -> BTreeMap<String, EntryKind> {
         let kind = match kind {
             "locked" => EntryKind::Locked,
             "yields" => EntryKind::Yields,
+            "allocates" => EntryKind::Allocates,
             other => panic!("entries.tsv row `{line}` names the kind `{other}`"),
         };
         assert!(
