@@ -318,14 +318,22 @@ impl SignatureDescriptionBinder<'_, '_> {
         else {
             return None;
         };
-        let receiver = match receiver {
-            None => self.builder,
-            Some(receiver) => self.select(description, *receiver)?.ret,
-        };
         let arguments = args
             .iter()
             .map(|argument| CallArgKind::Typed(self.argument_type(description, *argument)))
             .collect::<Vec<_>>();
+        // `<condition> holdsIn lambda`: the receiver is a boolean expression, not an earlier DSL
+        // call, so the call is a member extension of the builder with that condition as its
+        // extension receiver.
+        if let Some(condition) = receiver
+            .filter(|receiver| !matches!(description.term(*receiver).kind, TermKind::Call { .. }))
+        {
+            return self.select_builder_extension(description, condition, name, &arguments);
+        }
+        let receiver = match receiver {
+            None => self.builder,
+            Some(receiver) => self.select(description, *receiver)?.ret,
+        };
         self.semantics
             .with_resolver(self.scope, |resolver| {
                 let callables = resolver.receiver_callables(receiver, name);
@@ -351,6 +359,42 @@ impl SignatureDescriptionBinder<'_, '_> {
                 }
             })
             .ok()
+    }
+
+    fn select_builder_extension(
+        &mut self,
+        description: &Description,
+        condition: TermId,
+        name: &str,
+        arguments: &[CallArgKind],
+    ) -> Option<SelectedDslCall> {
+        let extension_receiver = self.argument_type(description, condition);
+        let selected = self.semantics.signature_member_extension_selection(
+            self.scope,
+            extension_receiver,
+            self.builder,
+            name,
+            super::lookups::SignatureMemberExtensionArguments {
+                arguments,
+                ..Default::default()
+            },
+            crate::resolve::CallResultConstraint::direct(None),
+            crate::resolve::MemberExtensionSelection::All,
+        );
+        let crate::resolve::MemberExtensionFunctionSelection::Selected(selected) = selected else {
+            return None;
+        };
+        let values = selected.params.get(selected.context_count..)?;
+        Some(SelectedDslCall {
+            owner: selected.owner,
+            name: name.to_owned(),
+            kind: crate::libraries::FnKind::Member,
+            context_parameters: selected.context_count,
+            params: std::iter::once(selected.extension_receiver)
+                .chain(values.iter().copied())
+                .collect(),
+            ret: selected.ret,
+        })
     }
 
     /// The type an argument of a description call has in the declaring function's scope.
