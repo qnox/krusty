@@ -26,11 +26,19 @@ pub(super) fn first_body_line(ir: &crate::ir::IrFile, body: ExprId) -> Option<u3
         expression = match ir.expr(expression).clone() {
             // A value inline-return frame opens on its result declaration, which has no line of
             // its own: the body's first line is the frame loop's.
-            IrExpr::Block { stmts, value } => stmts
-                .iter()
-                .copied()
-                .find(|statement| !is_frame_result_declaration(ir, *statement))
-                .or(value)?,
+            IrExpr::Block { stmts, value } => {
+                // Statements with no line of their own, such as a destructuring's component
+                // reads, leave the line to the first one that has it.
+                let candidates: Vec<ExprId> = stmts
+                    .iter()
+                    .copied()
+                    .filter(|statement| !is_frame_result_declaration(ir, *statement))
+                    .chain(value)
+                    .collect();
+                return candidates
+                    .iter()
+                    .find_map(|&candidate| first_body_line(ir, candidate));
+            }
             IrExpr::TypeOp { arg, .. } => arg,
             // The frame loop stores the body's result into the frame's result slot.
             IrExpr::SetValue { value, .. } => value,
