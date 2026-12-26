@@ -291,6 +291,14 @@ fn crossinline_literal_bodies(ir: &IrFile, call: ExprId) -> Vec<ExprId> {
     if !moves_crossinline_literals(ir, call) {
         return Vec::new();
     }
+    every_crossinline_literal_body(ir, call)
+}
+
+/// [`crossinline_literal_bodies`] of a call whether or not its callee moves them: a coroutine
+/// intrinsic runs its literal in place, which keeps the caller's access to its private
+/// declarations, but kotlinc still writes the literal as a class of its own and every lambda in
+/// it as a class nested in that one.
+fn every_crossinline_literal_body(ir: &IrFile, call: ExprId) -> Vec<ExprId> {
     let Some(modifiers) = ir.call_inline_modifiers.get(&call) else {
         return Vec::new();
     };
@@ -325,7 +333,10 @@ pub(crate) fn lambdas_in_crossinline_literals(
     let mut found = krusty::fx_hash::HashSet::default();
     let mut seen = krusty::fx_hash::HashSet::default();
     let mut pending = (0..ir.exprs.len())
-        .flat_map(|call| crossinline_literal_bodies(ir, call as ExprId))
+        .flat_map(|call| every_crossinline_literal_body(ir, call as ExprId))
+        // The block of a `suspendCoroutineUninterceptedOrReturn` is such a literal: lowering
+        // splices it as the suspension point itself.
+        .chain(ir.intrinsic_suspension_points.keys().copied())
         .collect::<Vec<_>>();
     while let Some(expression) = pending.pop() {
         if !seen.insert(expression) {
