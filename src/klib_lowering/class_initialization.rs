@@ -701,14 +701,25 @@ fn own_delegation_from<'a, 'b>(
     }
     let header = class_headers::authenticate(selected, bodies)?;
     let contract = header.contract;
-    let Some(primary_signature) = &contract.primary_constructor else {
-        return Ok(None);
+    // A class without a primary constructor is initialized by one of its secondary constructors,
+    // which delegates to the superclass. A secondary constructor that delegates to another one of
+    // the class reaches that constructor, as one with a primary reaches the primary.
+    let primary = contract
+        .primary_constructor
+        .as_ref()
+        .map(|signature| KlibDependencyCallable {
+            module: contract.module.clone(),
+            declaration: KlibDeclarationSignature::Public(signature.clone()),
+        });
+    let own_signature = match (
+        &contract.primary_constructor,
+        &selected.identity().declaration,
+    ) {
+        (Some(primary), _) => primary,
+        (None, KlibDeclarationSignature::Public(own)) => own,
+        (None, _) => return Ok(None),
     };
-    let primary = KlibDependencyCallable {
-        module: contract.module.clone(),
-        declaration: KlibDeclarationSignature::Public(primary_signature.clone()),
-    };
-    if selected.identity() == &primary
+    if primary.as_ref() == Some(selected.identity())
         || header
             .function
             .regular_parameters
@@ -723,7 +734,7 @@ fn own_delegation_from<'a, 'b>(
         return Ok(None);
     };
     // A delegation to a superclass keeps the boundary.
-    let Some(target_signature) = constructor_of_same_class(access, primary_signature) else {
+    let Some(target_signature) = constructor_of_same_class(access, own_signature) else {
         return Ok(None);
     };
     let target = KlibDependencyCallable {
@@ -754,7 +765,8 @@ fn own_delegation_from<'a, 'b>(
     // An inner class's delegation forwards the outer instance first, as its constructors take it.
     let inner = header.outer.is_some();
     let arguments = super::constructor_calls::constructor_arguments(access, inner)?;
-    let (target_selected, defaults) = if target == primary && contract.kind == TypeKind::Enum {
+    let target_is_primary = primary.as_ref() == Some(&target);
+    let (target_selected, defaults) = if target_is_primary && contract.kind == TypeKind::Enum {
         let Some(plan) = declared_instances_plan(contract, bodies, callees)? else {
             return Ok(None);
         };
@@ -791,11 +803,15 @@ fn own_delegation_from<'a, 'b>(
         ));
     }
     let admitted = match target_selected {
-        Some(selected) if target == primary && contract.is_value => {
+        Some(selected) if target_is_primary && contract.is_value => {
             arguments.iter().all(Option::is_some) && value_box_primary(selected, bodies, callees)?
         }
-        Some(selected) if target == primary => plan(selected, bodies, callees)?.is_some(),
-        Some(selected) => own_delegation_from(selected, bodies, callees, visited)?.is_some(),
+        Some(selected) if target_is_primary => plan(selected, bodies, callees)?.is_some(),
+        // Without a primary constructor the target initializes the class itself, or delegates on.
+        Some(selected) => {
+            plan(selected, bodies, callees)?.is_some()
+                || own_delegation_from(selected, bodies, callees, visited)?.is_some()
+        }
         None => true,
     };
     if !admitted {
@@ -1259,7 +1275,8 @@ pub(super) fn target_class_delegation_callees(
 }
 
 /// The constructors that initialize an instance of the ordinary class `class`: its primary
-/// constructor, or each of its constructors when it has no primary one. A secondary constructor of
+/// constructor, or each of its constructors that delegates to the superclass when it has no primary
+/// one. A secondary constructor of
 /// a class with a primary one delegates to it and initializes nothing itself. `None` when the
 /// class's serialized constructors are not each one public declaration.
 pub(crate) fn initializing_constructors(
@@ -1268,7 +1285,26 @@ pub(crate) fn initializing_constructors(
 ) -> Option<Vec<KlibDependencyCallable>> {
     let constructors = match &class.primary_constructor {
         Some(primary) => vec![primary.clone()],
-        None => bodies.public_class_constructors(&class.module, &class.signature)?,
+        // A secondary constructor that delegates to another one of the class initializes nothing
+        // itself: the constructor it reaches does (`own_delegation`).
+        None => bodies
+            .public_class_constructors(&class.module, &class.signature)?
+            .into_iter()
+            .filter(|constructor| {
+                let identity = KlibDependencyCallable {
+                    module: class.module.clone(),
+                    declaration: KlibDeclarationSignature::Public(constructor.clone()),
+                };
+                !matches!(
+                    delegated_superclass_constructor(bodies, &identity),
+                    Some(KlibDependencyCallable {
+                        declaration: KlibDeclarationSignature::Public(target),
+                        ..
+                    }) if target.package() == constructor.package()
+                        && target.declaration() == constructor.declaration()
+                )
+            })
+            .collect(),
     };
     Some(
         constructors
