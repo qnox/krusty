@@ -516,7 +516,8 @@ kt_boolean kt_units_next(KUnits *units, kt_char *out) {
 #define KT_DEFAULT_LIBRARY_QUIRKS                                          \
     (KT_LIBRARY_STRING_ORDER_IS_SIGN |                                     \
      KT_LIBRARY_BUILDER_REVERSED_RANGE_IS_ILLEGAL_ARGUMENT |                \
-     KT_LIBRARY_REFERENCE_EQUALITY_ASKS_RECEIVER)
+     KT_LIBRARY_REFERENCE_EQUALITY_ASKS_RECEIVER |                          \
+     KT_LIBRARY_ENCODES_LONE_SURROGATE_AS_REPLACEMENT)
 #endif
 static kt_int kt_library_quirks = KT_DEFAULT_LIBRARY_QUIRKS;
 

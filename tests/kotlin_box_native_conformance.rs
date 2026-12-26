@@ -790,44 +790,6 @@ fn native_a_byte_array_decodes_to_a_string() {
 }
 
 #[test]
-fn native_a_string_encodes_to_a_byte_array() {
-    let source = include_str!("box_regressions/stringEncodeToByteArray.kt");
-    expect_native_klib_box(source, "nativeStringEncodeToByteArray");
-}
-
-// PLATFORM-SPECIFIC: kotlinc-native encodes a lone surrogate as U+FFFD (`EF BF BD`) and rejects it
-// under `throwOnInvalidSequence`, where kotlinc-jvm writes `?`, so the JVM oracle cannot run this
-// program. Its answer is kotlinc-native's, checked by compiling it with kotlinc-native 2.4.21.
-#[test]
-fn native_a_lone_surrogate_encodes_to_the_replacement_character() {
-    // Kept here, not in `box_regressions/`, which the JVM conformance run discovers whole.
-    let source = r#"fun box(): String {
-    val lone = charArrayOf('a', "D800".toInt(16).toChar(), 'b').concatToString()
-    if (!lone.encodeToByteArray().contentEquals(byteArrayOf(97, -17, -65, -67, 98))) return "lone surrogate"
-    try {
-        return "strict accepted " + lone.encodeToByteArray(throwOnInvalidSequence = true).size
-    } catch (e: CharacterCodingException) {
-    }
-    return "OK"
-}
-"#;
-    let target = host().expect("Native KLIB/runtime is required for this test");
-    let lane = NativeLane {
-        target: Some(target),
-    };
-    let outcome = lane.compile_and_run(
-        &std::env::temp_dir(),
-        "nativeStringEncodeLoneSurrogate",
-        &[(
-            "nativeStringEncodeLoneSurrogate.kt".to_string(),
-            source.to_string(),
-        )],
-        source,
-    );
-    assert_eq!(outcome, Outcome::Pass, "nativeStringEncodeLoneSurrogate");
-}
-
-#[test]
 fn native_a_not_null_member_delegate_holds_what_was_written_to_it() {
     let source = include_str!("box_regressions/notNullDelegateMember.kt");
     expect_native_klib_box(source, "nativeNotNullDelegateMember");

@@ -310,6 +310,14 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [Native],
     }
+    /// Kotlin/Native's `String.encodeToByteArray` writes a lone surrogate as U+FFFD (`EF BF BD`),
+    /// where the JVM writes `?`. A library quirk, which only the Native backend tests.
+    NativeEncodesALoneSurrogateAsTheReplacementCharacter {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+        platforms: [Native],
+    }
     /// Kotlin/Wasm throws its integer divide-by-zero exception with `Division by zero`.
     WasmIntegerDivisionByZeroHasPlatformMessage {
         since: None,
