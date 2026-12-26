@@ -553,6 +553,21 @@ impl BodyLowering<'_, '_, '_> {
                         "a `{ty:?}` in a position that requires a reference"
                     ));
                 };
+                // Kotlin promises no identity for a box, but `-Xjvm-platform-behavior` asks for the
+                // JVM's answers, which box a scalar read out of a box again
+                // (`Quirk::NativeSmartCastReusesGuardedPrimitiveBox`).
+                if self
+                    .file
+                    .ir
+                    .reference
+                    .has(krusty::kotlin_version::Quirk::NativeSmartCastReusesGuardedPrimitiveBox)
+                {
+                    if let Some(&(boxed, unboxed_ty)) = self.unboxed_from.get(&value) {
+                        if unboxed_ty == ty {
+                            return Ok(Some(boxed));
+                        }
+                    }
+                }
                 self.runtime_call(
                     &format!("kt_box_{suffix}"),
                     &[ty],
@@ -567,12 +582,16 @@ impl BodyLowering<'_, '_, '_> {
                 let Some(suffix) = box_suffix(ty) else {
                     return Err(declined!("an unboxing to `{ty:?}`"));
                 };
-                self.runtime_call(
+                let unboxed = self.runtime_call(
                     &format!("kt_unbox_{suffix}"),
                     &[Ty::obj("kotlin/Any")],
                     ty,
                     &[value],
-                )
+                )?;
+                if let Some(scalar) = unboxed {
+                    self.unboxed_from.insert(scalar, (value, ty));
+                }
+                Ok(unboxed)
             }
             (Some(Carrier::Scalar(from, signed)), Carrier::Scalar(to, _)) => {
                 Ok(Some(self.resize(value, from, signed, to)))

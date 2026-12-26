@@ -992,6 +992,7 @@ impl<'a> FileLowering<'a> {
                     unresolved_reified: Vec::new(),
                     scope: krusty::ir::IrEnclosure::File,
                     frame_objects: krusty::fx_hash::HashMap::default(),
+                    unboxed_from: krusty::fx_hash::HashMap::default(),
                     frame_fields: krusty::fx_hash::HashMap::default(),
                     enum_base: None,
                 };
@@ -1208,6 +1209,12 @@ struct BodyLowering<'a, 'b, 'c> {
     /// The constructions of this body whose object lives in this frame, each with the local it
     /// initializes; see `frame_objects`.
     frame_objects: krusty::fx_hash::HashMap<u32, u32>,
+    /// The scalar each unboxing of this body produced, with the box it read and its type. Boxing
+    /// that scalar again, with nothing changed in between, hands back the same box: Kotlin does
+    /// not promise a box's identity, and `a[i] = b[j]` over generic containers would otherwise
+    /// allocate on every move. The unboxing dominates every use of its scalar, and so does the
+    /// box it read, so the reuse is valid wherever the scalar is.
+    unboxed_from: krusty::fx_hash::HashMap<Value, (Value, Ty)>,
     /// The field variables of each local that holds a frame object.
     frame_fields: krusty::fx_hash::HashMap<u32, Vec<Variable>>,
     /// The enum constant whose construction is being lowered, taken by that construction: its
