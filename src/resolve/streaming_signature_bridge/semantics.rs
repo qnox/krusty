@@ -3822,6 +3822,14 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         self.checked_contextual_function_result(declaration, actual, expected)
     }
 
+    fn solved_scoped_expectation(
+        &self,
+        declaration: crate::fir::DeclarationId,
+        expected: crate::fir::ResolvedTy,
+    ) -> Option<crate::fir::ResolvedTy> {
+        self.solved_expectation(declaration, expected)
+    }
+
     fn make_contextual_function_type(
         &self,
         function: crate::fir::ContextualFunctionSite,
