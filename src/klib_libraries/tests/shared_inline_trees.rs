@@ -37,6 +37,12 @@ fn prepared_inline_trees_are_shared_per_generation() {
         .filter(|signature| matches!(signature, KlibIrSignature::Public(_)))
         .count();
     assert!(decoded > 1, "the component serializes inline functions");
+    assert!(
+        first
+            .function_signatures()
+            .all(|signature| first.is_inline_function(signature) == Some(true)),
+        "every prepared function is an inline function, answered from the structure"
+    );
 }
 
 #[test]

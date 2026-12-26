@@ -147,6 +147,8 @@ pub(crate) fn lex_java(src: &str) -> LexedJava {
 pub(crate) struct FileCtx {
     pub(crate) package: String,
     pub(crate) imports: Vec<JavaImport>,
+    /// The annotations on the `package` declaration, as `package-info.java` writes them.
+    pub(crate) package_annotations: Vec<SrcAnnotation>,
 }
 
 /// One dotted segment of a source-level type, retaining the arguments attached to that exact
@@ -189,7 +191,26 @@ struct SrcTypeAnnotation {
 #[derive(Clone, Debug)]
 pub(crate) struct SrcAnnotation {
     pub(crate) spelling: String,
-    pub(crate) when: Option<String>,
+    /// The elements whose values are names, such as enum constants, in written order. A value
+    /// written without an element name is `value`'s.
+    pub(crate) names: Vec<SrcAnnotationNames>,
+}
+
+/// One annotation element written as a name or an array of names.
+#[derive(Clone, Debug)]
+pub(crate) struct SrcAnnotationNames {
+    pub(crate) element: String,
+    pub(crate) values: Vec<String>,
+    /// Whether the value was written as an array initializer.
+    pub(crate) array: bool,
+}
+
+impl SrcAnnotation {
+    /// The constant written for JSR-305's `when`.
+    pub(crate) fn when(&self) -> Option<&str> {
+        let written = self.names.iter().find(|names| names.element == "when")?;
+        written.values.first()?.rsplit('.').next()
+    }
 }
 
 /// A Java wildcard type argument: `? extends B`, `? super B`, or an unbounded `?`.
@@ -300,6 +321,8 @@ pub(crate) struct RawDecl {
     pub(crate) simple_name: String,
     pub(crate) name_span: Span,
     pub(crate) access: u16,
+    /// The annotation uses on the declaration.
+    pub(crate) annotations: Vec<SrcAnnotation>,
     pub(crate) kind: DeclKind,
     pub(crate) is_abstract: bool,
     pub(crate) tparams: Vec<(String, Option<SrcType>)>,
@@ -628,30 +651,60 @@ impl P<'_> {
         ));
     }
     /// Skip an annotation use, `@Name` or `@Name(...)` (`@` already consumed), keeping its
-    /// spelling and its `when` constant.
+    /// spelling and the element values that are names.
     fn skip_annotation(&mut self) -> Option<SrcAnnotation> {
         let spelling = self.dotted()?;
-        let mut when = None;
+        let mut names = Vec::new();
         if self.eat_punct('(') {
             let mut depth = 1;
+            let mut element_starts = true;
             while depth > 0 {
-                if depth == 1 && self.eat_ident("when") && self.eat_punct('=') {
-                    // Another annotation's `when` may hold any value; the skipping below
-                    // consumes one that is not a name.
-                    if let Some(constant) = self.dotted() {
-                        when = constant.rsplit('.').next().map(str::to_owned);
-                    }
-                    continue;
+                if element_starts {
+                    element_starts = false;
+                    names.extend(self.annotation_names());
                 }
                 match self.bump() {
-                    Some(Tok::Punct('(')) => depth += 1,
-                    Some(Tok::Punct(')')) => depth -= 1,
+                    Some(Tok::Punct('(' | '{')) => depth += 1,
+                    Some(Tok::Punct(')' | '}')) => depth -= 1,
+                    Some(Tok::Punct(',')) => element_starts = depth == 1,
                     Some(_) => {}
                     None => return None,
                 }
             }
         }
-        Some(SrcAnnotation { spelling, when })
+        Some(SrcAnnotation { spelling, names })
+    }
+    /// The element starting here, if its whole value is a name or an array of names. Anything else
+    /// is left for the caller to skip.
+    fn annotation_names(&mut self) -> Option<SrcAnnotationNames> {
+        let start = self.i;
+        let element = match (self.peek(), self.t.get(self.i + 1)) {
+            (Some(Tok::Ident(name)), Some(Tok::Punct('='))) => {
+                let name = name.clone();
+                self.i += 2;
+                name
+            }
+            _ => "value".to_string(),
+        };
+        let array = self.eat_punct('{');
+        let mut values = Vec::new();
+        while let Some(value) = self.dotted() {
+            values.push(value);
+            if !(array && self.eat_punct(',')) {
+                break;
+            }
+        }
+        let whole =
+            (!array || self.eat_punct('}')) && matches!(self.peek(), Some(Tok::Punct(',' | ')')));
+        if !whole {
+            self.i = start;
+            return None;
+        }
+        Some(SrcAnnotationNames {
+            element,
+            values,
+            array,
+        })
     }
     fn skip_default_value(&mut self) -> Option<()> {
         if self.eat_punct('{') {
@@ -849,13 +902,7 @@ const MODIFIERS: &[&str] = &[
     "non",
 ];
 
-/// Collect modifiers + annotation uses, returning the access bits we model (plus the internal
-/// [`STUB_DEFAULT`] marker for `default`).
-fn modifiers(p: &mut P) -> Option<u16> {
-    modifiers_and_annotations(p).map(|(access, _)| access)
-}
-
-/// [`modifiers`], also returning the spellings of the annotation uses among them.
+/// The modifier bits of a declaration, with the annotation uses among them.
 fn modifiers_and_annotations(p: &mut P) -> Option<(u16, Vec<SrcAnnotation>)> {
     let mut acc = 0u16;
     let mut annotations = Vec::new();
@@ -1060,6 +1107,7 @@ pub(crate) fn parse_raw_file(toks: &LexedJava) -> Option<(FileCtx, Vec<RawDecl>,
     let mut ctx = FileCtx {
         package: String::new(),
         imports: Vec::new(),
+        package_annotations: Vec::new(),
     };
     let mut decls = Vec::new();
     while let Some(tok) = p.peek() {
@@ -1090,13 +1138,15 @@ pub(crate) fn parse_raw_file(toks: &LexedJava) -> Option<(FileCtx, Vec<RawDecl>,
             // JLS 7.6: a stray `;` between top-level declarations.
             Tok::Punct(';') => p.i += 1,
             _ => {
-                let access = modifiers(&mut p)?;
+                let (access, annotations) = modifiers_and_annotations(&mut p)?;
                 // JLS 7.4.1: a package declaration may carry annotations (`package-info.java`).
                 // They annotate the package, not a type, so no stub declaration follows.
                 if access == 0 && matches!(p.peek(), Some(Tok::Ident(s)) if s == "package") {
+                    ctx.package_annotations = annotations;
                     continue;
                 }
-                type_decl_with_access(&mut p, &ctx.package, None, &mut decls, access)?;
+                let modifiers = (access, annotations);
+                type_decl_with_access(&mut p, &ctx.package, None, &mut decls, modifiers)?;
             }
         }
     }
@@ -1108,12 +1158,12 @@ fn type_decl_with_access(
     package: &str,
     outer: Option<&str>,
     out: &mut Vec<RawDecl>,
-    acc: u16,
+    (acc, annotations): (u16, Vec<SrcAnnotation>),
 ) -> Option<()> {
     if p.peek() == Some(&Tok::Punct('@')) {
         p.i += 1;
         p.eat_ident("interface").then_some(())?;
-        return annotation_type_decl(p, package, outer, out, acc);
+        return annotation_type_decl(p, package, outer, out, (acc, annotations));
     }
     let kind = if p.eat_ident("class") {
         DeclKind::Class
@@ -1184,6 +1234,7 @@ fn type_decl_with_access(
         simple_name: simple.clone(),
         name_span,
         access: acc,
+        annotations,
         kind,
         is_abstract: acc & ACC_ABSTRACT != 0,
         tparams,
@@ -1257,7 +1308,8 @@ fn type_decl_with_access(
             } else {
                 macc
             };
-            type_decl_with_access(p, package, Some(&internal), out, nested_access)?;
+            let modifiers = (nested_access, member_annotations);
+            type_decl_with_access(p, package, Some(&internal), out, modifiers)?;
             continue;
         }
         // Initializer block: `static { … }` (its `static` was eaten by `modifiers`) or `{ … }`.
@@ -1351,7 +1403,7 @@ fn annotation_type_decl(
     package: &str,
     outer: Option<&str>,
     out: &mut Vec<RawDecl>,
-    acc: u16,
+    (acc, annotations): (u16, Vec<SrcAnnotation>),
 ) -> Option<()> {
     let name_span = p.span()?;
     let simple = p.ident()?;
@@ -1368,6 +1420,7 @@ fn annotation_type_decl(
         simple_name: simple,
         name_span,
         access: acc,
+        annotations,
         kind: DeclKind::Annotation,
         is_abstract: acc & ACC_ABSTRACT != 0,
         tparams: Vec::new(),
@@ -1401,7 +1454,7 @@ fn annotation_type_decl(
                 package,
                 Some(&internal),
                 out,
-                macc | ACC_PUBLIC | ACC_STATIC,
+                (macc | ACC_PUBLIC | ACC_STATIC, member_annotations),
             )?;
             continue;
         }

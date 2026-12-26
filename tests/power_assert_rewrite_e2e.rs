@@ -53,8 +53,75 @@ fun box(): String {
 }
 "#;
 
-/// The classes krusty writes for `SOURCE` with the built-in Power-Assert drawing `kotlin.require`.
-/// The classes, or every error.
+const LOGIC_AND_MEMBERS: &str = r#"
+fun message(block: () -> Unit): String =
+    try {
+        block()
+        "no failure"
+    } catch (e: IllegalArgumentException) {
+        "${e.message}"
+    }
+
+var calls = 0
+
+fun yes(): Boolean {
+    calls++
+    return true
+}
+
+fun no(): Boolean {
+    calls++
+    return false
+}
+
+object Limits {
+    val low = 3
+}
+
+class Holder(val size: Int) {
+    fun own() = this
+
+    fun explicit() = message { require(this.size == 2) }
+
+    fun implicit() = message { require(own().size == size + Limits.low) }
+}
+
+fun box(): String {
+    val a = 1
+    val b = 2
+    val actual = listOf(
+        message { require(a == 1 && b == 1) },
+        message { require(a == 2 && b == 1) },
+        message { require(a == 2 || b == 1) },
+        message { require(a == 1 || b == 1) },
+        message { require(a == 1 && b == 2 && no()) },
+        message { require(no() || no() || yes() && no()) },
+        message { require((a == 2 || yes()) && b == 1) { "with a message" } },
+        Holder(1).explicit(),
+        Holder(1).implicit(),
+        message { with("abc") { require(length > 5) } },
+        "calls: $calls",
+    )
+    val expected = listOf(
+        "\nrequire(a == 1 && b == 1)\n        | |       | |\n        | |       | false\n        | |       2\n        | true\n        1\n",
+        "\nrequire(a == 2 && b == 1)\n        | |\n        | false\n        1\n",
+        "\nrequire(a == 2 || b == 1)\n        | |       | |\n        | |       | false\n        | |       2\n        | false\n        1\n",
+        "no failure",
+        "\nrequire(a == 1 && b == 2 && no())\n        | |       | |       |\n        | |       | |       false\n        | |       | true\n        | |       2\n        | true\n        1\n",
+        "\nrequire(no() || no() || yes() && no())\n        |       |       |        |\n        |       |       |        false\n        |       |       true\n        |       false\n        false\n",
+        "with a message\nrequire((a == 2 || yes()) && b == 1) { \"with a message\" }\n         | |       |         | |\n         | |       |         | false\n         | |       |         2\n         | |       true\n         | false\n         1\n",
+        "\nrequire(this.size == 2)\n        |    |    |\n        |    |    false\n        |    1\n        Holder@\n",
+        "\nrequire(own().size == size + Limits.low)\n        |     |    |  |    |        |\n        |     |    |  |    |        3\n        |     |    |  |    4\n        |     |    |  1\n        |     |    false\n        |     1\n        Holder@\n",
+        "\nrequire(length > 5)\n        |      |\n        |      false\n        3\n",
+        "calls: 6",
+    )
+    val shown = actual.map { it.replace(Regex("@[0-9a-f]+"), "@") }
+    return if (shown == expected) "OK" else "FAIL: " + shown.joinToString("@@@")
+}
+"#;
+
+/// The classes krusty writes for `source` with the built-in Power-Assert drawing
+/// `kotlin.require`, or every error.
 fn compile_with_rewrite(
     source: &str,
     classpath: Vec<PathBuf>,
@@ -119,13 +186,74 @@ fn compile_with_rewrite(
         .collect())
 }
 
-#[test]
-fn the_built_in_version_draws_the_forms_the_plugin_host_cannot_run() {
+fn assert_box_ok(source: &str) {
     let classpath = vec![common::stdlib_jar()];
-    let classes = compile_with_rewrite(SOURCE, classpath.clone()).expect("krusty compiles");
+    let classes = compile_with_rewrite(source, classpath.clone()).expect("krusty compiles");
     let box_class = common::find_box_class(&classes).expect("a class with box()");
     let result = common::run_box(&classes, &box_class, &classpath);
     assert_eq!(result.as_deref(), Some("OK"));
+}
+
+#[test]
+fn the_built_in_version_draws_the_forms_the_plugin_host_cannot_run() {
+    assert_box_ok(SOURCE);
+}
+
+#[test]
+fn the_built_in_version_draws_logic_in_members_and_lambdas() {
+    assert_box_ok(LOGIC_AND_MEMBERS);
+}
+
+const CAPTURING_MESSAGES: &str = r#"
+fun first(error: IllegalArgumentException) = "${error.message}".substringBefore('\n')
+
+class Outer(val name: String) {
+    fun own(n: Int): String {
+        try {
+            require(n > 0) { name }
+        } catch (e: IllegalArgumentException) {
+            return first(e)
+        }
+        return "no failure"
+    }
+
+    inner class Inner {
+        fun outer(n: Int): String {
+            try {
+                require(n > 0) { name }
+            } catch (e: IllegalArgumentException) {
+                return first(e)
+            }
+            return "no failure"
+        }
+    }
+}
+
+fun local(n: Int): String {
+    val word = "local"
+    class Holder {
+        fun held(m: Int): String {
+            try {
+                require(m > 0) { word }
+            } catch (e: IllegalArgumentException) {
+                return first(e)
+            }
+            return "no failure"
+        }
+    }
+    return Holder().held(n)
+}
+
+fun box(): String {
+    val outer = Outer("outer")
+    val actual = listOf(outer.own(0), outer.Inner().outer(0), local(0))
+    return if (actual == listOf("outer", "outer", "local")) "OK" else "FAIL: $actual"
+}
+"#;
+
+#[test]
+fn a_message_reads_what_its_class_captures() {
+    assert_box_ok(CAPTURING_MESSAGES);
 }
 
 /// kotlinc's plugin drops these messages without evaluating them, so they are not compiled.
@@ -150,5 +278,60 @@ fun referenced(a: Int) {
     assert_eq!(
         errors,
         Some(vec![rejected.to_string(), rejected.to_string()])
+    );
+}
+
+/// Calls compared class for class with kotlinc's plugin, with and without a message literal.
+const DIAGRAMS_ONLY: &str = r#"
+fun total(count: Int) {
+    require(count == 3)
+}
+
+fun both(a: Int, b: Int) {
+    require(a == 2 && b == 1)
+}
+
+fun either(a: Int, b: Int) {
+    require(a == 2 || b == 1)
+}
+
+fun worded(count: Int) {
+    require(count == 3) { "count was $count" }
+}
+
+fun wordedEither(a: Int, b: Int) {
+    val name = "b"
+    require(a == 2 || b == 1) { "a was $a, $name was $b" }
+}
+"#;
+
+#[test]
+fn the_built_in_version_writes_the_bytes_the_plugin_writes() {
+    let classpath = vec![common::stdlib_jar()];
+    let plugin =
+        super::compiler_plugin_fixture::kotlinc_plugin_jar("power-assert-compiler-plugin.jar");
+    let kotlinc_options = [
+        format!("-Xplugin={}", plugin.display()),
+        "-P".to_string(),
+        format!("plugin:{POWER_ASSERT_PLUGIN_ID}:function=kotlin.require"),
+    ];
+    let reference = common::compare_with_kotlinc_plugin(
+        "Main",
+        DIAGRAMS_ONLY,
+        "MainKt",
+        &classpath,
+        "1.8",
+        &kotlinc_options,
+    )
+    .expect("the reference compiler");
+    let classes = compile_with_rewrite(DIAGRAMS_ONLY, classpath).expect("krusty compiles");
+    let written = classes
+        .iter()
+        .find(|(name, _)| name == "MainKt")
+        .map(|(_, bytes)| bytes);
+    assert!(
+        written == Some(&reference.reference_bytes),
+        "MainKt must be byte-identical to kotlinc's:\n{}",
+        reference.reference
     );
 }

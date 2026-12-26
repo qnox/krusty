@@ -3,8 +3,11 @@
 use super::candidate_applicability::ApplicabilityLevel;
 use super::*;
 
+/// How well a lexical callable fits a call; the larger rank is the more specific fit.
+pub(super) type LocalCallRank = (usize, std::cmp::Reverse<usize>, bool);
+
 pub(super) struct ScoredLocalCall {
-    pub(super) rank: (usize, std::cmp::Reverse<usize>, bool),
+    pub(super) rank: LocalCallRank,
     pub(super) signature: Signature,
     pub(super) bindings: crate::symbol_resolver::GSigBinds,
 }

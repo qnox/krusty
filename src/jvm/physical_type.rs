@@ -75,6 +75,16 @@ impl FieldSlot {
     }
 }
 
+/// The physical type of a declared slot: `ty`, or its box where `descriptor` names a class for a
+/// type that otherwise denotes a scalar carrier.
+pub(super) fn declared_slot_ty(descriptor: &str, ty: Ty) -> Ty {
+    if field_slot(descriptor).reference && ty.is_jvm_scalar() {
+        Ty::nullable(ty)
+    } else {
+        ty
+    }
+}
+
 pub fn method_return_slot(descriptor: &str) -> FieldSlot {
     let ret = descriptor.rsplit(')').next().unwrap_or("V");
     field_slot(ret)

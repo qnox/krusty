@@ -10,7 +10,6 @@
 //! [`IrCheckedOperation::AtomicField`] on that field. An access that reaches anything else, and a
 //! designation no access consumes, decline the body.
 
-use crate::fx_hash::HashSet;
 use crate::ir::{ExprId, IrCheckedOperation, IrExpr, IrFile};
 use crate::libraries::AtomicOperation;
 
@@ -157,10 +156,12 @@ fn reachable(ir: &IrFile) -> Vec<ExprId> {
         .filter(|(function, _)| !ir.inline_only_fns.contains(&(*function as u32)))
         .filter_map(|(_, function)| function.body)
         .collect::<Vec<_>>();
-    let mut seen = HashSet::default();
+    // Every expression of the file is a candidate, and the walk visits most of them, so the
+    // visited set is a dense table indexed by expression id.
+    let mut seen = vec![false; ir.exprs.len()];
     let mut found = Vec::new();
     while let Some(expression) = pending.pop() {
-        if !seen.insert(expression) {
+        if std::mem::replace(&mut seen[expression as usize], true) {
             continue;
         }
         found.push(expression);

@@ -267,6 +267,7 @@ pub(super) fn read_parameter_nullability(
     cp: &[C],
     out: &mut Vec<Option<JavaNullability>>,
     identities: &mut Vec<Option<TypeName>>,
+    others: &mut Vec<Vec<TypeName>>,
 ) -> Result<(), ReadError> {
     let utf8 = |index: u16| match cp.get(index as usize) {
         Some(C::Utf8(value)) => value.as_str(),
@@ -275,6 +276,7 @@ pub(super) fn read_parameter_nullability(
     let mut r = Reader { b: body, i: 0 };
     let parameter_count = r.u1()? as usize;
     out.resize(out.len().max(parameter_count), None);
+    others.resize(others.len().max(parameter_count), Vec::new());
     for (slot_index, slot) in out.iter_mut().take(parameter_count).enumerate() {
         let annotation_count = r.u2()?;
         for _ in 0..annotation_count {
@@ -286,6 +288,8 @@ pub(super) fn read_parameter_nullability(
                     identities.resize(slot_index + 1, None);
                 }
                 identities[slot_index] = Some(identity);
+            } else {
+                others[slot_index].extend(super::descriptor_classifier(descriptor));
             }
         }
     }

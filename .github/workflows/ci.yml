@@ -79,7 +79,7 @@ jobs:
       # Only the jobs ready when the run starts: everything after build-tool-bins is placed by its
       # last step, when those jobs are released, on the queues as they are then.
       - id: route
-        uses: infragnite/route-runner@8250bb2ba7237ccbcd01788e91d4b45da1db8c8a # main
+        uses: infragnite/route-runner@edc16f507e4757ae65a8accb5a748d61326fa67a # main
         with:
           workflow: .github/workflows/ci.yml
           asking: route
@@ -831,7 +831,7 @@ jobs:
       # ready. A failed ask leaves the answer empty and every job keeps its own labels.
       - id: route
         continue-on-error: true
-        uses: infragnite/route-runner@8250bb2ba7237ccbcd01788e91d4b45da1db8c8a # main
+        uses: infragnite/route-runner@edc16f507e4757ae65a8accb5a748d61326fa67a # main
         with:
           workflow: .github/workflows/ci.yml
           asking: build-tool-bins
@@ -2054,16 +2054,18 @@ jobs:
             echo 'enabled=true' >> "$GITHUB_OUTPUT"
           fi
       # The SDK is installed into a directory of this job alone, but its contents depend only on the
-      # packages below. actions/cache versions an entry by its path, so the cache lives at one fixed
-      # path and is copied into the job's directory, where setup-android then downloads nothing.
-      # Saved by a master run once the install has filled it, like every cache here.
+      # packages below, which the cache key names. Build-Tools is the version the tests' Android
+      # Gradle plugin asks for: left out, the plugin fetches it from Google inside a test, where one
+      # corrupt archive fails the lane. actions/cache versions an entry by its path, so the cache lives
+      # at one fixed path and is copied into the job's directory, where setup-android then downloads
+      # nothing. Saved by a master run once the install has filled it, like every cache here.
       - name: restore the Android integration SDK
         id: android-sdk
         if: steps.android.outputs.enabled == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/krusty-android-sdk
-          key: android-sdk-v1-${{ runner.os }}-${{ runner.arch }}-platforms-android-36
+          key: android-sdk-v1-${{ runner.os }}-${{ runner.arch }}-platforms-android-36-build-tools-36.0.0
       - name: seed the job's Android SDK from the cache
         if: steps.android.outputs.enabled == 'true' && steps.android-sdk.outputs.cache-hit == 'true'
         env:
@@ -2081,7 +2083,7 @@ jobs:
           ANDROID_HOME: ${{ runner.temp }}/krusty-android/${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}/sdk
           ANDROID_USER_HOME: ${{ runner.temp }}/krusty-android/${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}/user
         with:
-          packages: 'platforms;android-36'
+          packages: 'platforms;android-36 build-tools;36.0.0'
       - name: stage the Android SDK at the cache path
         if: steps.android.outputs.enabled == 'true' && github.ref == 'refs/heads/master' && steps.android-sdk.outputs.cache-hit != 'true'
         env:

@@ -409,6 +409,17 @@ pub(super) struct RuntimeEntry<'c> {
     pub(super) answer: Ty,
 }
 
+/// The runtime entry that answers `symbol` as a bare scalar when the call site asks for one: an
+/// element read at an `Int` site hands over the number rather than a box the site would unbox. The
+/// two entries answer identically; only what travels between them differs, so any list the
+/// generic entry reads, this one reads.
+pub(super) fn scalar_answer_entry(symbol: &str, ret: Ty) -> Option<&'static str> {
+    Some(match (symbol, ret) {
+        ("kt_list_get", Ty::Int) => "kt_list_get_int",
+        _ => return None,
+    })
+}
+
 impl BodyLowering<'_, '_, '_> {
     /// Realize the selected provider's storage plan, never a callable spelling or substituted
     /// physical parameter. Packed mutable storage copies the array; readonly storage wraps it.
@@ -596,12 +607,27 @@ impl BodyLowering<'_, '_, '_> {
     }
 
     /// `listOf(x)`: the one-element array the list needs, since this overload hands over no array.
+    ///
+    /// Kotlin/Native's standard library answers `arrayListOf(x)` here, a list the program can add
+    /// to. This runtime answers the read-only list every other `listOf` is, unless the program
+    /// asks for kotlinc-native's
+    /// ([`krusty::kotlin_version::Quirk::SingleElementListIsArrayList`]).
     fn list_single(&mut self, element: u32) -> Result<Option<Value>, Unsupported> {
         let value = self.reference(element)?;
         if self.terminated {
             return Ok(None);
         }
-        self.runtime_call("kt_list_single", &[any()], any(), &[value])
+        let symbol = if self
+            .file
+            .ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::SingleElementListIsArrayList)
+        {
+            "kt_mutable_list_single"
+        } else {
+            "kt_list_single"
+        };
+        self.runtime_call(symbol, &[any()], any(), &[value])
     }
 
     /// `values.size` — a checked read of a dependency property whose getter the runtime answers.
@@ -1192,6 +1218,10 @@ impl BodyLowering<'_, '_, '_> {
         if self.terminated {
             return Ok(None);
         }
+        let (symbol, answer) = match scalar_answer_entry(symbol, ret) {
+            Some(scalar) => (scalar, ret),
+            None => (symbol, answer),
+        };
         let Some(value) = self.runtime_call(symbol, carried, answer, &operands)? else {
             return Ok(None);
         };

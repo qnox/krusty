@@ -34,6 +34,7 @@ use crate::java_source::{
 use crate::java_source::parse_source_file;
 
 mod constant_links;
+mod declared_annotations;
 mod member_types;
 
 pub(crate) use constant_links::{JavaConstantReference, JavaSourceConstantLink};
@@ -199,6 +200,16 @@ fn build_stub_headers(
     let mut constant_links = Vec::new();
     let mut emitted: HashSet<&str> = HashSet::default();
     for (ctx, decls) in &parsed {
+        let package = Resolver {
+            ctx,
+            resolve: &resolve_all,
+            mode,
+            owner: None,
+            declarations_by_internal: &declarations_by_internal,
+            contexts_by_internal: &contexts_by_internal,
+            member_types: &member_types,
+        };
+        out.extend(package.package_info());
         for raw in decls {
             if (raw.outer_internal.is_some() && raw.access & ACC_PRIVATE != 0)
                 || !emitted.insert(raw.internal.as_str())
@@ -387,94 +398,6 @@ fn classfile_header_access(d: &RawDecl, declaration_access: u16) -> u16 {
 }
 
 impl Resolver<'_> {
-    /// The nullability annotation qualifying the outermost `ty`, as the field descriptor of the
-    /// annotation type its spelling resolves to. Stub classfiles publish this normalized provider
-    /// fact as a declaration annotation; annotations on array components and nested arguments stay
-    /// on their own source type-use paths and therefore cannot qualify the enclosing type.
-    fn nullability_annotation(&self, ty: &SrcType) -> Option<String> {
-        for annotation in ty.modifier_annotations() {
-            let Some((qualifier, descriptor)) = self.resolved_nullability_annotation(annotation)
-            else {
-                continue;
-            };
-            // A type-use-only qualifier written in the modifier prefix applies to the component
-            // type of an array. Declaration-site qualifiers instead apply to the member itself.
-            if qualifier.permits_declaration_site || ty.array == 0 {
-                return Some(descriptor);
-            }
-        }
-        let nested_depth = self
-            .internal_of_with_depth(&ty.name)
-            .map_or(0, |resolved| resolved.nested_depth);
-        ty.outer_type_annotations(nested_depth)
-            .find_map(|annotation| {
-                self.resolved_nullability_annotation(annotation)
-                    .map(|(_, descriptor)| descriptor)
-            })
-    }
-
-    /// The nullability qualifiers on the types written inside `ty`'s type arguments, as the type
-    /// annotations a classfile states them with: `Holder<@Nullable String, ? extends @NonNull T>`
-    /// qualifies `[Argument(0)]` and `[Argument(1), WildcardBound]`. A classifier a qualifying type
-    /// encloses (`Outer<A>.Inner<B>`) and an array element are addressed by path steps the stub does
-    /// not write, so their arguments stay unqualified.
-    fn argument_type_annotations(
-        &self,
-        ty: &SrcType,
-        target: TypeAnnotationTarget,
-    ) -> Vec<TypeAnnotation> {
-        let mut annotations = Vec::new();
-        self.collect_argument_type_annotations(ty, target, &mut Vec::new(), &mut annotations);
-        annotations
-    }
-
-    fn collect_argument_type_annotations(
-        &self,
-        ty: &SrcType,
-        target: TypeAnnotationTarget,
-        path: &mut Vec<TypeAnnotationStep>,
-        out: &mut Vec<TypeAnnotation>,
-    ) {
-        // The arguments belong to the last written segment; a package-qualified spelling
-        // (`java.util.List<...>`) has segments before it. A nested classifier or an enclosing
-        // type with arguments of its own is addressed by path steps the stub does not write.
-        let (Some((segment, enclosing)), 0, true) = (
-            ty.segments.split_last(),
-            ty.array,
-            self.written_through_static_members(&ty.name),
-        ) else {
-            return;
-        };
-        if enclosing.iter().any(|segment| !segment.args.is_empty()) {
-            return;
-        }
-        for (index, argument) in segment.args.iter().enumerate() {
-            let Ok(index) = u8::try_from(index) else {
-                return;
-            };
-            let depth = path.len();
-            path.push(TypeAnnotationStep::Argument(index));
-            if argument.wildcard.is_some() {
-                path.push(TypeAnnotationStep::WildcardBound);
-            }
-            let nested_depth = self
-                .internal_of_with_depth(&argument.name)
-                .map_or(0, |resolved| resolved.nested_depth);
-            if let Some((_, descriptor)) = argument
-                .outer_type_annotations(nested_depth)
-                .find_map(|annotation| self.resolved_nullability_annotation(annotation))
-            {
-                out.push(TypeAnnotation {
-                    target,
-                    path: path.clone(),
-                    annotation: descriptor,
-                });
-            }
-            self.collect_argument_type_annotations(argument, target, path, out);
-            path.truncate(depth);
-        }
-    }
-
     /// Whether `name` reaches its classifier through static member classes only (`Api.Holder`,
     /// not `Outer<A>.Inner`). A static member contributes no `type_path` step, so the arguments of
     /// `Api.Holder<@Nullable String>` are addressed exactly like those of a top-level class; an
@@ -498,29 +421,6 @@ impl Resolver<'_> {
             internal = outer;
         }
         true
-    }
-
-    fn resolved_nullability_annotation(
-        &self,
-        annotation: &crate::java_source::SrcAnnotation,
-    ) -> Option<(
-        super::java_nullability_qualifiers::NullabilityQualifier,
-        String,
-    )> {
-        let internal = self.internal_of(&annotation.spelling)?;
-        let identity = crate::types::type_name(&internal);
-        let qualifier = super::java_nullability_qualifiers::nullability_qualifier(
-            identity,
-            annotation.when.as_deref(),
-        )?;
-        // The stub writes the annotation without its elements, so a `when` that states something
-        // else than the bare annotation is published as the annotation that states it.
-        let bare = super::java_nullability_qualifiers::nullability_qualifier(identity, None);
-        let descriptor = match bare {
-            Some(bare) if bare.nullability == qualifier.nullability => format!("L{internal};"),
-            _ => super::java_nullability_qualifiers::JSR305_NULLABLE_DESCRIPTOR.to_owned(),
-        };
-        Some((qualifier, descriptor))
     }
 
     fn internal_of(&self, name: &str) -> Option<String> {
@@ -963,6 +863,8 @@ impl Resolver<'_> {
             }
         }
 
+        w.set_runtime_annotations(&self.declared_annotations(&d.annotations));
+
         for c in &d.enum_constants {
             w.add_field_sig(
                 ACC_PUBLIC | ACC_STATIC | ACC_FINAL | ACC_ENUM,
@@ -1008,6 +910,7 @@ impl Resolver<'_> {
                 constant,
                 nullability.as_deref(),
             );
+            w.set_last_late_field_annotations(&self.member_annotations(ty));
             w.set_member_type_annotations(
                 name,
                 &desc,
@@ -1246,6 +1149,14 @@ impl Resolver<'_> {
             let parameters = parameters.iter().map(Option::as_deref).collect::<Vec<_>>();
             w.set_method_nullability(&m.name, &desc, result.as_deref(), &parameters);
         }
+        if let Some(ty) = &m.ret {
+            w.set_method_annotations(&m.name, &desc, &self.member_annotations(ty));
+        }
+        let parameters = std::iter::repeat_n(None, if enum_constructor { 2 } else { 0 })
+            .chain(m.params.iter().map(Some))
+            .map(|ty| ty.map_or_else(Default::default, |ty| self.member_annotations(ty)))
+            .collect::<Vec<_>>();
+        w.set_method_param_annotations(&m.name, &desc, &parameters);
         if !enum_constructor {
             let annotations = m
                 .ret
