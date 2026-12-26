@@ -905,7 +905,10 @@ impl Checker<'_> {
         let target = site.kotlin_target();
         let unavailable = match site {
             crate::types::PropertyAnnotationSite::ValueParameter if !constructor_parameter => {
-                Some("'@param:' annotations can only be applied to primary constructor parameters.")
+                Some((
+                    crate::diag::names::INAPPLICABLE_PARAM_TARGET,
+                    "'@param:' annotations can only be applied to primary constructor parameters.",
+                ))
             }
             crate::types::PropertyAnnotationSite::Property
             | crate::types::PropertyAnnotationSite::Getter
@@ -913,36 +916,50 @@ impl Checker<'_> {
             | crate::types::PropertyAnnotationSite::SetterParameter
                 if !is_property =>
             {
-                Some(match site {
-                    crate::types::PropertyAnnotationSite::Property => {
-                        "'@property:' annotations can only be applied to property declarations."
-                    }
-                    crate::types::PropertyAnnotationSite::Getter => {
-                        "'@get:' annotations can only be applied to property declarations."
-                    }
-                    crate::types::PropertyAnnotationSite::Setter => {
-                        "'@set:' annotations can only be applied to property declarations."
-                    }
-                    crate::types::PropertyAnnotationSite::SetterParameter => {
-                        "'@setparam:' annotations can only be applied to property declarations."
-                    }
-                    _ => unreachable!("matched a property-only annotation use-site"),
-                })
+                Some((
+                    crate::diag::names::INAPPLICABLE_TARGET_ON_PROPERTY,
+                    match site {
+                        crate::types::PropertyAnnotationSite::Property => {
+                            "'@property:' annotations can only be applied to property declarations."
+                        }
+                        crate::types::PropertyAnnotationSite::Getter => {
+                            "'@get:' annotations can only be applied to property declarations."
+                        }
+                        crate::types::PropertyAnnotationSite::Setter => {
+                            "'@set:' annotations can only be applied to property declarations."
+                        }
+                        crate::types::PropertyAnnotationSite::SetterParameter => {
+                            "'@setparam:' annotations can only be applied to property declarations."
+                        }
+                        _ => unreachable!("matched a property-only annotation use-site"),
+                    },
+                ))
             }
-            crate::types::PropertyAnnotationSite::Setter if !mutable => {
-                Some("'@set:' annotations can only be applied to mutable properties.")
-            }
-            crate::types::PropertyAnnotationSite::SetterParameter if !mutable => {
-                Some("'@setparam:' annotations can only be applied to mutable properties.")
-            }
+            crate::types::PropertyAnnotationSite::Setter if !mutable => Some((
+                crate::diag::names::INAPPLICABLE_TARGET_PROPERTY_IMMUTABLE,
+                "'@set:' annotations can only be applied to mutable properties.",
+            )),
+            crate::types::PropertyAnnotationSite::SetterParameter if !mutable => Some((
+                crate::diag::names::INAPPLICABLE_TARGET_PROPERTY_IMMUTABLE,
+                "'@setparam:' annotations can only be applied to mutable properties.",
+            )),
             _ => None,
         };
-        if let Some(message) = unavailable {
-            self.diags.error(
+        if let Some((name, message)) = unavailable {
+            self.diags.error_named(
                 Span::new(annotation.at, annotation.span.hi),
+                name,
                 message.to_string(),
             );
         }
+        // kotlinc names the declaration the use-site target cannot reach as well, except when the
+        // annotation names a parameter, a setter or its parameter the declaration does not have:
+        // that one report is the whole finding.
+        let finding_is_complete = matches!(
+            unavailable,
+            Some((name, _)) if name != crate::diag::names::INAPPLICABLE_TARGET_ON_PROPERTY
+                || site == crate::types::PropertyAnnotationSite::SetterParameter
+        );
         let host_valid = unavailable.is_none()
             && (site != crate::types::PropertyAnnotationSite::Field || has_backing_field);
         let suppressed = self.suppresses_diagnostic(wrong_target_suppression);
@@ -964,7 +981,7 @@ impl Checker<'_> {
                 ..
             }
         );
-        if suppressed || (unavailable.is_some() && targets.allows(target) && !targetless) {
+        if suppressed || (finding_is_complete && targets.allows(target) && !targetless) {
             self.discard_annotation_application(annotation);
             return false;
         }
