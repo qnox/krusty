@@ -189,6 +189,7 @@ pub(super) fn accept_active_debug_metadata(
                 ir.function_position_mut(ir_function).signature_line = Some(function.sig_line);
                 let position = ir.function_position_mut(ir_function);
                 position.signature_offset = Some(function.span.lo);
+                position.name_offset = Some(function.name_span.lo);
                 position.declaration_offset = file
                     .declaration_prefixes
                     .at(function.span.lo)
@@ -354,6 +355,7 @@ fn attach_specialized_copy_lines(ir: &mut IrFile) {
             (&mut taken.close_line, original.close_line),
             (&mut taken.end_line, original.end_line),
             (&mut taken.signature_offset, original.signature_offset),
+            (&mut taken.name_offset, original.name_offset),
         ] {
             if copied.is_none() {
                 *copied = line;

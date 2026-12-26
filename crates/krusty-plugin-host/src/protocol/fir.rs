@@ -4,7 +4,7 @@
 use std::io;
 
 use super::{malformed, put_list, put_str, Payload};
-use crate::fir::{ClassHeader, ClassKind, ClassStatus, Modality};
+use crate::fir::{ClassHeader, ClassKind, ClassStatus, MemberKind, MemberStatus, Modality};
 use krusty_plugin_api::ir::ClassName;
 
 pub(super) fn put_headers(payload: &mut Vec<u8>, headers: &[ClassHeader]) {
@@ -20,9 +20,15 @@ pub(super) fn put_headers(payload: &mut Vec<u8>, headers: &[ClassHeader]) {
         put_modality(payload, header.modality);
         put_list(payload, &header.annotations, put_class);
         put_list(payload, &header.supertypes, put_class);
-        put_list(payload, &header.functions, |payload, function| {
-            put_str(payload, &function.name);
-            put_modality(payload, function.modality);
+        put_list(payload, &header.members, |payload, member| {
+            payload.push(match member.kind {
+                MemberKind::Function => 0,
+                MemberKind::Property => 1,
+            });
+            put_str(payload, &member.name);
+            put_modality(payload, member.modality);
+            payload.push(u8::from(member.is_override));
+            put_list(payload, &member.annotations, put_class);
         });
     });
 }
@@ -59,7 +65,16 @@ pub(super) fn read_statuses(payload: &mut Payload) -> io::Result<Vec<ClassStatus
     payload.list(|payload| {
         Ok(ClassStatus {
             modality: read_modality(payload)?,
-            functions: payload.list(read_modality)?,
+            members: payload.list(|payload| {
+                Ok(MemberStatus {
+                    modality: read_modality(payload)?,
+                    is_override: match payload.byte()? {
+                        0 => false,
+                        1 => true,
+                        tag => return Err(malformed(format!("unknown override flag {tag}"))),
+                    },
+                })
+            })?,
         })
     })
 }
