@@ -533,6 +533,26 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             }
         }
     }
+    let mut source_typed_calls = Vec::new();
+    for use_ in uses {
+        match emitted_roots::source_typed_calls(use_.file) {
+            Ok(calls) => source_typed_calls.extend(calls),
+            Err(error) => {
+                diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
+                return Vec::new();
+            }
+        }
+    }
+    // What the target reads for the classes a `typeOf` call is bound to.
+    let target_bound_objects = backend
+        .common_ir_preparation()
+        .and_then(|preparation| preparation.target_calls)
+        .map(|calls| calls.bound_objects);
+    let bound_objects_of = |classes: &[crate::types::TypeName]| {
+        target_bound_objects
+            .map(|bound| bound(&getter_classifiers, classes))
+            .unwrap_or_default()
+    };
     let mut artifacts = Vec::new();
     for (requires_intrinsic_link, mut roots) in [(true, roots), (false, ordinary)] {
         // Intrinsic support may have emitted an ordinary root transitively in the preceding unit.
@@ -540,11 +560,40 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             !support_state.emitted.contains_key(root.identity())
                 && !support_state.in_progress.contains_key(root.identity())
         });
-        let root_objects: &[_] = if requires_intrinsic_link {
-            &[]
+        // A call of `typeOf` names its type argument only once a body binds it, through the calls
+        // that pass its type parameter along: the classes it ends up bound to are decided once,
+        // from the bodies reachable from the roots and the source's own calls, and the objects
+        // the target reads for them are roots like any other the unit reads.
+        let bound_companions = if requires_intrinsic_link {
+            Vec::new()
         } else {
-            &root_objects
+            emitted_roots::bound_companions(
+                platform,
+                bodies,
+                &roots,
+                &source_typed_calls,
+                &bound_objects_of,
+                &|companion| {
+                    support_state.materialized_classes.contains_key(&companion)
+                        || support_state.materializing_classes.contains_key(&companion)
+                        || redeclared.contains(&companion)
+                },
+            )
         };
+        let root_objects: Vec<_> = if requires_intrinsic_link {
+            Vec::new()
+        } else {
+            root_objects
+                .iter()
+                .cloned()
+                .chain(bound_companions.into_iter().filter(|companion| {
+                    !root_objects
+                        .iter()
+                        .any(|known| known.classifier == companion.classifier)
+                }))
+                .collect()
+        };
+        let root_objects: &[_] = &root_objects;
         let boxed_arrays: &[_] = if requires_intrinsic_link {
             &[]
         } else {
@@ -1095,11 +1144,42 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             anchor.module_name,
             anchor.source.raw()
         );
+        // A non-public class of a library that the unit names without lowering has no published
+        // declaration; the library's own declaration of it supplies the header a backend reads.
+        let mut library_local = crate::fx_hash::HashMap::default();
+        for name in crate::ir::referenced_classifiers::referenced_classifier_names(unit.ir()) {
+            if unit.ir().class_id_by_name(name).is_some()
+                || crate::backend::BackendClassifierSource::classifier(&classifiers, name).is_some()
+            {
+                continue;
+            }
+            match crate::klib_lowering::declared_supertypes(bodies, name) {
+                Ok(Some(supertypes)) => {
+                    library_local.insert(
+                        name,
+                        std::sync::Arc::new(
+                            crate::backend::BackendClassifierFact::library_local_class(supertypes),
+                        ),
+                    );
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    diags.internal_error(
+                        Span::new(0, 0),
+                        format!(
+                            "internal error: a library class this KLIB support unit names cannot be authenticated: {error:?}"
+                        ),
+                    );
+                    return Vec::new();
+                }
+            }
+        }
         let mut support = CheckedIrFile {
             ir: unit.into_ir(),
             kind: CheckedIrUnitKind::DependencySupport,
             source: anchor.source,
-            classifiers: CheckedBackendClassifiers::new(module_facts, platform),
+            classifiers: CheckedBackendClassifiers::new(module_facts, platform)
+                .with_library_local_classes(library_local),
             callables,
             klib_first_stage_inlining: false,
             klib_dependency_inline_bodies: None,
@@ -1109,6 +1189,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             program_module_name: anchor.program_module_name,
             stems: anchor.stems,
             origins: anchor.origins,
+            plugins_realized: false,
         };
 
         // Reserve only identities this concrete unit has already proved it will publish. The
@@ -1166,6 +1247,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 symbols.coroutine_runtime(),
                 symbols.enum_entries_factory(),
                 &dispatched_classes,
+                symbols.number_runtime(),
             ) {
                 release_unit_reservations(
                     support_state,

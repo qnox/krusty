@@ -435,7 +435,6 @@ pub(super) fn site(ir: &IrFile, fid: FunId) -> Option<Site> {
     let inline_declaration = (reachable_lambdas(ir, fid, true).len() > 1)
         .then(|| inline_scope::InlineScopes::new(ir).inline_scope(ir, fid))
         .flatten()
-        .filter(|scope| !scope.foreign)
         .map(|scope| scope.node);
     site_in_roots(ir, fid, true, inline_declaration, None).filter(|site| {
         matches!(
@@ -889,11 +888,20 @@ pub(super) fn realize(
                     // class its original gets, so realizing it here would declare it twice.
                     || (inline_scoped
                         && !fused_in_inline
-                        && (in_crossinline_literals.contains(&fid)
-                            || ir.specialized_functions.contains_key(&fid)))
+                        && (ir.specialized_functions.contains_key(&fid)
+                            // A callee a call site inlines from its compiled body keeps its own
+                            // class for such a lambda, which the call site regenerates; only an
+                            // expanded function's copy reuses the class its original gets.
+                            || (in_crossinline_literals.contains(&fid)
+                                && !inline_scope
+                                    .is_some_and(|scope| compiled_callees.contains(&scope.owner)))))
                     || (!ir.lambda_origins.contains_key(&fid) && !sam_reference)
                     || (modes.sam_conversions == crate::ir_emit::LambdaMode::Indy
                         && !inline_scoped
+                        // kotlinc converts a SAM lambda written in a `crossinline` literal to a
+                        // class, since the object that captures the literal is regenerated at
+                        // each call site and an `invokedynamic` cannot reach the caller's method.
+                        && !in_crossinline_literals.contains(&fid)
                         && !target.suspend
                         && !fun_interface_delegates.contains_key(&fid)
                         && !factory_adaptation::sam_conflict(ir, classifiers, &target)))

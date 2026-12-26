@@ -9,6 +9,7 @@ use super::{
     Classpath, ExternalCallableKind, ExternalCallableRealization, ExternalPropertyRealization,
 };
 use crate::fx_hash::HashMap;
+use crate::jvm::physical_type::declared_slot_ty;
 use crate::libraries::LibraryCallable;
 use crate::types::{SemanticCallableOwner, Ty, TypeName};
 
@@ -36,6 +37,22 @@ pub(super) struct JavaMemberParameterNames {
     method: String,
     descriptor: String,
     names: Vec<String>,
+}
+
+/// `callable` with physical types that name the slots its descriptor declares. A descriptor spells
+/// the box of an unsigned scalar as a class (`Lkotlin/ULong;` for `ULong?`), which the declaration
+/// parse reads as the scalar itself.
+fn with_physical_slots(callable: &LibraryCallable) -> LibraryCallable {
+    let mut callable = callable.clone();
+    if let Some((params, ret)) = crate::jvm::names::parse_method_descriptor(&callable.descriptor) {
+        callable.physical_ret = declared_slot_ty(ret, callable.physical_ret);
+        if params.len() == callable.physical_params.len() {
+            for (descriptor, ty) in params.into_iter().zip(&mut callable.physical_params) {
+                *ty = declared_slot_ty(descriptor, *ty);
+            }
+        }
+    }
+    callable
 }
 
 impl Classpath {
@@ -94,6 +111,7 @@ impl Classpath {
         kind: ExternalCallableKind,
         declaration_owner: Option<SemanticCallableOwner>,
     ) -> crate::fir::ExternalCallableId {
+        let callable = &with_physical_slots(callable);
         let key = ExternalCallableKey {
             owner: callable.owner,
             name: callable.physical_name().to_string(),
@@ -155,6 +173,8 @@ impl Classpath {
             declares_parameter_defaults: false,
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
+            synthetic_parameters: Default::default(),
+            klib_compiled_function_parameters: None,
             target_scheme: None,
         });
         self.records()
@@ -168,11 +188,17 @@ impl Classpath {
         &self,
         identity: crate::fir::ExternalCallableId,
     ) -> Option<ExternalCallableRealization> {
-        self.records()
+        let mut realization = self
+            .records()
             .external_callables
             .borrow()
             .get(identity.raw() as usize)
-            .cloned()
+            .cloned()?;
+        realization.synthetic_parameters = compiled_synthetic_parameters(
+            &realization.callable.descriptor,
+            realization.callable.params.len(),
+        );
+        Some(realization)
     }
 
     /// Intern the semantic property declaration represented by a provider's accessor pair. The
@@ -582,5 +608,45 @@ mod tests {
             cp.external_callable(identity).unwrap().declaration_owner,
             Some(owner)
         );
+    }
+}
+
+/// The parameters a compiled entry with `descriptor` takes after the `source` parameters the
+/// declaration states. The entry is the one the provider aligned with that declaration, so its first
+/// `source` parameters are the declaration's own, and what follows is the tail a compiler plugin
+/// appended. Empty when the entry has none, or does not begin with the source parameters.
+fn compiled_synthetic_parameters(descriptor: &str, source: usize) -> Box<[crate::types::Ty]> {
+    crate::jvm::jvm_libraries::parse_method_desc(descriptor)
+        .map(|(entry, _)| entry.into_iter().skip(source).collect())
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod compiled_synthetic_parameter_tests {
+    use super::compiled_synthetic_parameters;
+    use crate::types::Ty;
+
+    #[test]
+    fn the_parameters_after_the_source_ones_are_synthetic() {
+        let tail = compiled_synthetic_parameters("(Ljava/lang/String;JII)V", 1);
+        assert_eq!(&*tail, &[Ty::Long, Ty::Int, Ty::Int]);
+    }
+
+    #[test]
+    fn a_member_without_source_parameters_takes_its_whole_entry_as_synthetic() {
+        let tail = compiled_synthetic_parameters("(Landroidx/compose/runtime/Composer;I)V", 0);
+        assert_eq!(tail.len(), 2);
+        assert_eq!(tail[1], Ty::Int);
+    }
+
+    #[test]
+    fn an_entry_with_fewer_parameters_than_the_source_ones_has_none() {
+        assert!(compiled_synthetic_parameters("(J)V", 2).is_empty());
+        assert!(compiled_synthetic_parameters("not a descriptor", 1).is_empty());
+    }
+
+    #[test]
+    fn an_entry_of_only_the_source_parameters_has_none() {
+        assert!(compiled_synthetic_parameters("(Ljava/lang/String;)V", 1).is_empty());
     }
 }

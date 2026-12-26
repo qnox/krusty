@@ -143,7 +143,7 @@ pub(crate) fn splice_inline_body(
             }
             ir.set_debug_local_provenance(
                 declaration,
-                IrDebugLocalProvenance::inline_value(role, 1),
+                IrDebugLocalProvenance::inline_value_for(role, 1, function),
             );
         }
         statements.push(declaration);
@@ -322,6 +322,7 @@ fn finish_expansion(
     }
     let fallthrough = ir.add_expr(IrExpr::Break {
         label: Some(label.clone()),
+        inline_return: false,
     });
     let loop_body = ir.add_expr(IrExpr::Block {
         stmts: vec![cloned_root, fallthrough],

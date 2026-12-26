@@ -454,17 +454,28 @@ impl IrFile {
         &self,
         expression: ExprId,
     ) -> Option<(FunId, Vec<ExprId>, ExprId, usize)> {
+        // The selected declaration's call is then a suspension point of the template, which the
+        // coroutine pass places only in a literal's own inline body.
+        if matches!(self.expr(expression), IrExpr::CallableReference(reference) if reference.declaration_suspend)
+        {
+            return None;
+        }
+        self.callable_reference_body_template(expression)
+    }
+
+    /// The template of a callable reference whose adapter becomes the body of a class that
+    /// implements a functional interface. Unlike an inline argument, that body is a literal's own,
+    /// so a call to a suspend declaration stays a suspension point of the adapter.
+    pub fn callable_reference_body_template(
+        &self,
+        expression: ExprId,
+    ) -> Option<(FunId, Vec<ExprId>, ExprId, usize)> {
         let IrExpr::CallableReference(reference) = self.expr(expression) else {
             return None;
         };
         let TyKind::Fun(signature) = reference.function_type.non_null().kind() else {
             return None;
         };
-        // The selected declaration's call is then a suspension point of the template, which the
-        // coroutine pass places only in a literal's own inline body.
-        if reference.declaration_suspend {
-            return None;
-        }
         let function = self.functions.get(reference.adapter as usize)?;
         let body = function.body?;
         let returned = *self.callable_reference_adapter_results.get(&body)?;
@@ -557,8 +568,17 @@ impl IrFile {
         expression: ExprId,
     ) -> Option<(FunId, Vec<ExprId>, usize)> {
         let (implementation, captures, _, arity) =
-            self.callable_reference_inline_template(expression)?;
+            self.callable_reference_body_template(expression)?;
         let parameters = u8::try_from(arity).ok()?;
+        // A suspend function type's arity counts the continuation its implementation takes once
+        // a backend gives it the CPS signature; the generated parameter frame names only the
+        // declared values.
+        let suspend = matches!(
+            self.expr(expression),
+            IrExpr::CallableReference(reference)
+                if matches!(reference.function_type.non_null().kind(), TyKind::Fun(signature) if signature.suspend)
+        );
+        let values = parameters - u8::from(suspend);
         // A reference that binds values stores them as fields of the class the conversion fuses
         // it into, named for their position.
         // Several references that share one adapter reach this once each; the first one settled
@@ -585,7 +605,7 @@ impl IrFile {
                         None,
                     )
                 })
-                .chain((0..u32::from(parameters)).map(|ordinal| {
+                .chain((0..u32::from(values)).map(|ordinal| {
                     crate::ir::IrParameterIdentity::generated(
                         crate::ir::IrGeneratedParameterRole::ReferenceInvokeValue { ordinal },
                         None,
@@ -603,7 +623,7 @@ impl IrFile {
         // A capture-free reference has a complete generated parameter frame; it can use the
         // same typed SAM-class realization as a source lambda without inventing capture names.
         if captures.is_empty() {
-            let identities = (0..parameters)
+            let identities = (0..values)
                 .map(|ordinal| {
                     crate::ir::IrParameterIdentity::generated(
                         crate::ir::IrGeneratedParameterRole::ReferenceInvokeValue {

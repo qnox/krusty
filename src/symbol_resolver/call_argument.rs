@@ -63,7 +63,7 @@ impl CallArgKind {
         expected: Option<Ty>,
     ) -> Option<Ty> {
         let signature = signature?;
-        if expected.is_some() || !type_arguments.is_empty() || signature.receiver.is_some() {
+        if expected.is_some() || !type_arguments.is_empty() {
             return None;
         }
         let result_formals = signature

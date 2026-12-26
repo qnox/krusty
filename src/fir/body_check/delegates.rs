@@ -492,7 +492,7 @@ impl BodyFirChecker<'_> {
     ) -> Result<FirExprId, BodyCheckFailure> {
         let kind = match delegate.storage {
             DelegateStorage::ClassField(binding) => {
-                self.class_storage_read_kind(binding, origin)?
+                self.delegate_class_storage_read_kind(binding, origin)?
             }
             DelegateStorage::Local(storage) if depth == u32::MAX => {
                 FirExprKind::ValueRead(storage.value)
@@ -768,13 +768,11 @@ pub(super) fn property_delegate_plan(
     let storage_type = provide_delegate
         .as_ref()
         .map_or(delegate_type, |call| call.result);
-    let get_value = info
-        .delegate_getvalue(delegate)
-        .ok_or(BodyCheckFailure {
-            span,
-            kind: BodyCheckFailureKind::MissingStableCallTarget,
-        })
-        .and_then(|target| selected_delegate_call(index, span, storage_type, target))?;
+    let get_value_target = info.delegate_getvalue(delegate).ok_or(BodyCheckFailure {
+        span,
+        kind: BodyCheckFailureKind::MissingStableCallTarget,
+    })?;
+    let get_value = selected_delegate_call(index, span, storage_type, get_value_target)?;
     let set_value = mutable
         .then(|| {
             info.delegate_setvalue(delegate)
@@ -816,6 +814,7 @@ pub(super) fn property_delegate_plan(
         provide_delegate,
         get_value,
         set_value,
+        get_value_is_platform: get_value_target.platform_result_checked(),
     })
 }
 
@@ -1489,6 +1488,7 @@ mod tests {
             stable_declaration: None,
             applied_receiver: Ty::Int,
             bindings: Default::default(),
+            platform_result_checked: false,
         };
 
         let failure = selected_delegate_call(

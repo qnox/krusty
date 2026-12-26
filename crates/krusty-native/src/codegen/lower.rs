@@ -355,6 +355,7 @@ pub fn lower_file(
         dependency_bridges: 0,
         statics: Vec::new(),
         file_init: None,
+        file_init_flag: None,
         class_statics: class_statics::FileClassStatics::plan(ir)?,
         file_initialization: krusty::backend::file_initialization::FileInitializationPlan::new(ir),
         lambdas: HashMap::default(),
@@ -617,6 +618,10 @@ struct FileLowering<'a> {
     /// `kt_fileinit_<source>`, declared before any body so a body that touches one of the file's
     /// top-level properties can run the file's initialization first.
     file_init: Option<FuncId>,
+    /// The byte `kt_fileinit_<source>` keeps its state in: 0 before it ran, 1 once it started (running
+    /// or done), 2 once it failed. Declared with the function so a body of this file can skip the
+    /// call while the state is 1, which is every access after the first.
+    file_init_flag: Option<DataId>,
     /// Which statics wait for their class, and each class's emitted initializer.
     class_statics: class_statics::FileClassStatics,
     /// Which accesses initialize this file, and whether the program's start does.
@@ -1614,7 +1619,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             } => {
                 self.bottom_value(producer, completion.diverges_when_discarded())?;
             }
-            IrExpr::Break { label } => {
+            IrExpr::Break { label, .. } => {
                 let index = self.loop_index(label.as_deref(), "break")?;
                 let target = self.loops[index].break_block;
                 self.run_finallys_for_jump(index)?;

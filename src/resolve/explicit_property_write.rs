@@ -44,7 +44,7 @@ enum ExplicitPropertyWrite {
     MemberExtension(Box<MemberExtensionProperty>),
     MemberExtensionAmbiguous,
     Extension(Box<crate::libraries::PropertyInfo>),
-    ExtensionAmbiguous,
+    ExtensionAmbiguous(Vec<crate::libraries::PropertyInfo>),
     None,
 }
 
@@ -59,7 +59,7 @@ impl ExplicitPropertyWrite {
             Self::ReadOnlyMember(ty) => Some(*ty),
             Self::MemberExtension(property) => Some(property.ty),
             Self::Extension(property) => Some(property.ty),
-            Self::MemberExtensionAmbiguous | Self::ExtensionAmbiguous | Self::None => None,
+            Self::MemberExtensionAmbiguous | Self::ExtensionAmbiguous(_) | Self::None => None,
         }
     }
 }
@@ -142,7 +142,9 @@ impl Checker<'_> {
         match resolver.select_extension_property_for_write(rt, name) {
             Ok(Some(property)) => ExplicitPropertyWrite::Extension(Box::new(property)),
             Ok(None) => ExplicitPropertyWrite::None,
-            Err(_) => ExplicitPropertyWrite::ExtensionAmbiguous,
+            Err(crate::symbol_resolver::AmbiguousExtensionProperty(candidates)) => {
+                ExplicitPropertyWrite::ExtensionAmbiguous(candidates)
+            }
         }
     }
 
@@ -167,7 +169,7 @@ impl Checker<'_> {
                 ExplicitPropertyWrite::MemberExtension(_) => "member extension",
                 ExplicitPropertyWrite::MemberExtensionAmbiguous => "ambiguous member extension",
                 ExplicitPropertyWrite::Extension(_) => "extension",
-                ExplicitPropertyWrite::ExtensionAmbiguous => "ambiguous extension",
+                ExplicitPropertyWrite::ExtensionAmbiguous(_) => "ambiguous extension",
                 ExplicitPropertyWrite::None => "none",
             },
         );
@@ -242,9 +244,9 @@ impl Checker<'_> {
             ExplicitPropertyWrite::Extension(property) => {
                 self.write_extension_property(scope, &site, *property);
             }
-            ExplicitPropertyWrite::ExtensionAmbiguous => self.diags.error(
-                span,
-                format!("overload resolution ambiguity for extension property '{name}'"),
+            ExplicitPropertyWrite::ExtensionAmbiguous(candidates) => self.diags.report_error(
+                self.assignment_member_name_span(s, name),
+                Self::ambiguous_properties_message(&candidates),
             ),
             ExplicitPropertyWrite::None
                 if crate::assignable::can_be_null(self, rt)
@@ -334,10 +336,7 @@ impl Checker<'_> {
                     return;
                 }
                 Some(Err(_)) => {
-                    self.diags.error(
-                        target_span,
-                        format!("No context argument for '{}' found.", site.name),
-                    );
+                    self.no_context_argument(target_span, site.name);
                     return;
                 }
             };
@@ -458,10 +457,7 @@ impl Checker<'_> {
                 .get(..property.context_count)
                 .and_then(|context_types| self.select_context_arguments(scope, context_types))
             else {
-                self.diags.error(
-                    target_span,
-                    format!("No context argument for '{}' found.", site.name),
-                );
+                self.no_context_argument(target_span, site.name);
                 return;
             };
             context_args
@@ -511,17 +507,11 @@ impl Checker<'_> {
                 .as_ref()
                 .expect("a non-deferred writable property has a setter");
             let Some(context_types) = setter.params.get(..property.context_count) else {
-                self.diags.error(
-                    target_span,
-                    format!("No context argument for '{name}' found."),
-                );
+                self.no_context_argument(target_span, name);
                 return;
             };
             let Some(context_args) = self.select_context_arguments(scope, context_types) else {
-                self.diags.error(
-                    target_span,
-                    format!("No context argument for '{name}' found."),
-                );
+                self.no_context_argument(target_span, name);
                 return;
             };
             context_args

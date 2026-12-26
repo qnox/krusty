@@ -19,15 +19,28 @@ impl Emitter<'_> {
             update,
             post_test,
             label,
-            inline_return_frame: _,
+            inline_return_frame,
         } = self.ir.expr(expression).clone()
         else {
             unreachable!("emit_while is called on a loop");
         };
-        let loop_line = self.statement_line;
+        let loop_line = self
+            .ir
+            .source_line(expression)
+            .filter(|&line| line != 0)
+            .or(self.statement_line)
+            .filter(|_| !self.ir.is_positionless(expression));
         let start = code.new_label();
         let cont = code.new_label();
         let end = code.new_label();
+        let spills_operands = !inline_return_frame
+            && !self.ir.inline_return_frames.contains_key(&expression)
+            && code.stack_height() != 0;
+        let saved_stack = code.stack_height();
+        if spills_operands {
+            code.inline_call_marker(true);
+            code.save_inline_stack_prefix();
+        }
         let entry_stack_height = code.stack_height();
         self.bind(start, code);
         // A pre-test loop checks the condition before the body; a `do…while` skips this and
@@ -37,6 +50,10 @@ impl Emitter<'_> {
             // that would follow are unreachable — emitting them leaves frameless dead code
             // the verifier rejects. kotlinc emits no body for a never-entered loop either.
             self.bind(end, code);
+            if spills_operands {
+                code.inline_call_marker(false);
+                code.restore_inline_stack_prefix(saved_stack);
+            }
             return;
         }
         // `continue` targets `cont` (run the update / bottom test); `break` targets `end`.
@@ -131,7 +148,9 @@ impl Emitter<'_> {
         // non-overflowing counted loop puts its `if (i == end) break` here (before the increment)
         // so a `continue` lands on it too, instead of skipping straight to the wrapping `i++`.
         if let Some(u) = update {
-            debug_lines::mark_loop_control(loop_line, code);
+            if self.ir.source_line(u).is_none() {
+                debug_lines::mark_loop_control(loop_line, code);
+            }
             self.emit(u, code);
         }
         if post_test {
@@ -143,7 +162,7 @@ impl Emitter<'_> {
             //
             // The condition is inside this loop: `do { … } while (break)` leaves THIS loop.
             // Popping the loop first would make that transfer miss the loop it names.
-            if !self.ir.source_line(cond).is_some() {
+            if self.ir.source_line(cond).is_none() {
                 debug_lines::mark_loop_control(loop_line, code);
             }
             let _ = self.emit_cond_branch(cond, start, true, code);
@@ -173,6 +192,10 @@ impl Emitter<'_> {
             self.block_depth -= 1;
             self.restore_slot_scope(saved, code);
         }
+        if spills_operands {
+            code.inline_call_marker(false);
+            code.restore_inline_stack_prefix(saved_stack);
+        }
     }
 
     /// The synthetic `break` a `Unit` inline-return frame appends so the closing brace stays
@@ -193,7 +216,9 @@ impl Emitter<'_> {
         };
         let last = *stmts.last()?;
         match self.ir.expr(last) {
-            IrExpr::Break { label: Some(found) } if found == label => Some(last),
+            IrExpr::Break {
+                label: Some(found), ..
+            } if found == label => Some(last),
             _ => None,
         }
     }

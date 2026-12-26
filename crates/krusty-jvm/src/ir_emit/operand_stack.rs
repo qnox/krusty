@@ -121,27 +121,61 @@ impl Emitter<'_> {
     /// A transfer to a loop outside the subtree cannot see a value left on the stack, and a
     /// suspension cannot carry an unrecorded prefix. `try`/`catch` is not pre-spilled here:
     /// `emit_try` brackets its live entry stack with `saveStackBeforeTry`/`restoreStackInTryCatch`
-    /// so FixStack saves and reloads it into the body and typed handlers. An ordinary inline
-    /// branch is not such a boundary. A closure's template is not in this subtree either: it runs
-    /// in the closure method, so a `use` spliced there does not spill the receiver of the call
-    /// that creates the closure. An inline call that splices the template does, because the handler
-    /// is then in this method.
+    /// so FixStack saves and reloads it into the body and typed handlers. Loops entered with a live
+    /// stack save and restore it via FixStack markers as well, and transfers targeting inner loops
+    /// inside `e` keep the prefix saved by that loop's bracket or inline return frame. An ordinary
+    /// inline branch is not such a boundary. A closure's template is not in this subtree either:
+    /// it runs in the closure method, so a `use` spliced there does not spill the receiver of the
+    /// call that creates the closure. An inline call that splices the template does, because the
+    /// handler is then in this method.
     pub(super) fn must_spill_across(&self, e: u32) -> bool {
         let mut visited_finalizers = HashSet::default();
-        self.must_spill_across_with(e, &mut visited_finalizers)
+        self.must_spill_across_with(e, &mut visited_finalizers, &mut Vec::new())
     }
 
-    fn must_spill_across_with(&self, e: u32, visited_finalizers: &mut HashSet<u32>) -> bool {
+    fn must_spill_across_with<'a>(
+        &'a self,
+        e: u32,
+        visited_finalizers: &mut HashSet<u32>,
+        inner_loops: &mut Vec<Option<&'a str>>,
+    ) -> bool {
         if self.machine_suspensions.contains_key(&e) {
             return true;
         }
         match self.ir.expr(e) {
-            IrExpr::Break { label } | IrExpr::Continue { label } => {
-                self.loop_transfer_must_spill(label, visited_finalizers)
+            IrExpr::While {
+                cond,
+                body,
+                update,
+                post_test,
+                label,
+                ..
+            } => {
+                if !*post_test
+                    && self.must_spill_across_with(*cond, visited_finalizers, inner_loops)
+                {
+                    return true;
+                }
+                inner_loops.push(label.as_deref());
+                let spills = self.must_spill_across_with(*body, visited_finalizers, inner_loops)
+                    || update.is_some_and(|u| {
+                        self.must_spill_across_with(u, visited_finalizers, inner_loops)
+                    })
+                    || (*post_test
+                        && self.must_spill_across_with(*cond, visited_finalizers, inner_loops));
+                inner_loops.pop();
+                spills
             }
-            IrExpr::Lambda { captures, .. } => captures
-                .iter()
-                .any(|&capture| self.must_spill_across_with(capture, visited_finalizers)),
+            IrExpr::Break { label, .. } | IrExpr::Continue { label } => {
+                let targets_inner = match label.as_deref() {
+                    None => !inner_loops.is_empty(),
+                    Some(name) => inner_loops.contains(&Some(name)),
+                };
+                !targets_inner && self.loop_transfer_must_spill(label, visited_finalizers)
+            }
+            IrExpr::Lambda { captures, .. } => captures.iter().any(|&capture| {
+                self.must_spill_across_with(capture, visited_finalizers, inner_loops)
+            }),
             IrExpr::Call {
                 callee: call_callee,
                 dispatch_receiver,
@@ -158,17 +192,22 @@ impl Emitter<'_> {
                     .body(&owner.render(), name, descriptor)
                     .is_some_and(|body| !body.handlers.is_empty())
                     || dispatch_receiver.is_some_and(|receiver| {
-                        self.must_spill_across_with(receiver, visited_finalizers)
+                        self.must_spill_across_with(receiver, visited_finalizers, inner_loops)
                     })
                     || args.iter().any(|&argument| {
-                        self.must_spill_across_with(argument, visited_finalizers)
-                            || self.spliced_closure_must_spill(argument, visited_finalizers)
+                        self.must_spill_across_with(argument, visited_finalizers, inner_loops)
+                            || self.spliced_closure_must_spill(
+                                argument,
+                                visited_finalizers,
+                                inner_loops,
+                            )
                     })
             }
             _ => {
                 let mut spill = false;
                 krusty::ir::for_each_child(&self.ir.exprs, e, &mut |c| {
-                    spill = spill || self.must_spill_across_with(c, visited_finalizers);
+                    spill =
+                        spill || self.must_spill_across_with(c, visited_finalizers, inner_loops);
                 });
                 spill
             }
@@ -177,9 +216,10 @@ impl Emitter<'_> {
 
     /// Whether a `break`/`continue` must spill the live operand prefix below it.
     ///
-    /// A transfer to an open loop in the current frame pops live operands before jumping instead
-    /// of spilling, unless an enclosing `finally` it crosses itself clears the stack (e.g. contains
-    /// a `try`). Transfers leaving a lambda node or targeting an unopened inner loop still spill.
+    /// A transfer to an open loop in the current frame (or an inner loop inside the checked
+    /// operand subtree) pops live operands before jumping instead of forcing an outer spill,
+    /// unless an enclosing `finally` it crosses itself clears the stack (e.g. contains a `try`).
+    /// Transfers leaving a lambda node or targeting an unopened inner loop still spill.
     fn loop_transfer_must_spill(
         &self,
         label: &Option<String>,
@@ -191,7 +231,8 @@ impl Emitter<'_> {
                     if !visited_finalizers.insert(finalizer) {
                         continue;
                     }
-                    let spills = self.must_spill_across_with(finalizer, visited_finalizers);
+                    let spills =
+                        self.must_spill_across_with(finalizer, visited_finalizers, &mut Vec::new());
                     visited_finalizers.remove(&finalizer);
                     if spills {
                         return true;
@@ -205,16 +246,17 @@ impl Emitter<'_> {
 
     /// The template of a lambda argument an inline call splices into this method. Creating the
     /// lambda does not emit that template; the splice does.
-    fn spliced_closure_must_spill(
-        &self,
+    fn spliced_closure_must_spill<'a>(
+        &'a self,
         argument: u32,
         visited_finalizers: &mut HashSet<u32>,
+        inner_loops: &mut Vec<Option<&'a str>>,
     ) -> bool {
         match self.ir.expr(argument) {
             IrExpr::Lambda {
                 inline_body: Some(body),
                 ..
-            } => self.must_spill_across_with(*body, visited_finalizers),
+            } => self.must_spill_across_with(*body, visited_finalizers, inner_loops),
             _ => false,
         }
     }
@@ -224,12 +266,11 @@ impl Emitter<'_> {
     /// kotlinc keeps an operand prefix on the stack across ordinary branches in a later operand
     /// (an Elvis, a `when`, a comparison), and final-body dataflow carries it through every edge.
     /// Only a boundary that cannot carry it forces the spill: a handler, a suspension, or a
-    /// transfer to an enclosing loop (see `must_spill_across`). An inline call that loops or
-    /// branches does not spill the prefix here: the prefix stays on the stack while the call's
-    /// arguments are stored, and FixStack saves it above every local at the call's opening marker.
+    /// transfer to an enclosing loop (see `must_spill_across`). Loops and inline calls keep the
+    /// prefix on the stack while FixStack saves it at their markers.
     pub(super) fn spills_operand_prefix(&self, e: u32) -> bool {
         let mut visited_finalizers = HashSet::default();
-        self.must_spill_across_with(e, &mut visited_finalizers)
+        self.must_spill_across_with(e, &mut visited_finalizers, &mut Vec::new())
     }
 
     /// Whether an inline call's splice branches: its retained body has a jump, or an inlined

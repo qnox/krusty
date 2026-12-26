@@ -6,6 +6,7 @@ use krusty::types::TyKind;
 
 mod constructor_positions;
 mod declaration_types;
+mod declaration_wildcards;
 mod type_arguments;
 mod value_class_positions;
 
@@ -37,9 +38,16 @@ pub(crate) use type_arguments::makes_raw;
 pub(super) enum Wildcards {
     /// A parameter position: realize declaration-site variance as `+`/`-`.
     Declared,
+    /// A parameter or `var` field of a generic value class that stays boxed: invariant
+    /// arguments unbox inner value classes as in kotlinc's `getOptimalModeForSignaturePart`.
+    DeclaredBoxedValueClass,
     /// A return or field position, or below an invariant argument of a parameter: declaration-site
     /// variance is not written.
     Suppressed,
+    /// Below an invariant argument of a boxed generic value class parameter or `var` field:
+    /// declaration-site variance is skipped and value-class arguments expand unboxed until a
+    /// contravariant argument reopens wrapping or a value class is expanded.
+    SuppressedUnboxed,
     /// Below a contravariant argument of a return-like position: declaration-site variance is
     /// written, however the arguments below nest, unless it is redundant.
     Reopened,
@@ -49,12 +57,36 @@ pub(super) enum Wildcards {
     /// kotlinc's `GENERIC_ARGUMENT` mode, below a supertype's arguments and in a type parameter's
     /// bound: every declaration-site variance is written, redundant or not, at every depth.
     Generic,
+    /// Every position of a declaration under `@JvmSuppressWildcards`: declaration-site variance is
+    /// written nowhere, at any depth.
+    Omitted,
 }
 
 impl Wildcards {
     /// Whether declaration-site variance is written as a wildcard at this position.
     pub(super) fn writes_declaration_site(self) -> bool {
-        matches!(self, Self::Declared | Self::Reopened | Self::Generic)
+        matches!(
+            self,
+            Self::Declared | Self::DeclaredBoxedValueClass | Self::Reopened | Self::Generic
+        )
+    }
+
+    /// Whether declaration-site variance is suppressed at this return-like position.
+    pub(super) fn is_suppressed(self) -> bool {
+        matches!(self, Self::Suppressed | Self::SuppressedUnboxed)
+    }
+
+    /// Whether a value-class argument at this position expands to its unboxed representation.
+    pub(super) fn unboxes_value_classes(self) -> bool {
+        self == Self::SuppressedUnboxed
+    }
+
+    /// Re-enable value-class wrapping for the expansion of a value-class argument.
+    pub(super) fn wrap_value_class(self) -> Self {
+        match self {
+            Self::SuppressedUnboxed => Self::Suppressed,
+            other => other,
+        }
     }
 
     /// Whether a wildcard that cannot change what the type admits (`out` over a final class, `in`
@@ -68,8 +100,10 @@ impl Wildcards {
     pub(super) fn for_argument(self, variance: TypeVariance) -> Self {
         match (self, variance) {
             (Self::Declared, TypeVariance::Invariant) => Self::Suppressed,
-            (Self::Suppressed, TypeVariance::In) => Self::Reopened,
+            (Self::DeclaredBoxedValueClass, TypeVariance::Invariant) => Self::SuppressedUnboxed,
+            (Self::Suppressed | Self::SuppressedUnboxed, TypeVariance::In) => Self::Reopened,
             (Self::Supertype | Self::Generic, _) => Self::Generic,
+            (Self::Omitted, _) => Self::Omitted,
             (mode, _) => mode,
         }
     }
@@ -106,6 +140,8 @@ pub(super) struct JvmSignatureFormatter<'a> {
     ir: &'a IrFile,
     symbols: &'a dyn BackendClassifierSource,
     run: &'a EmitRun,
+    /// `@JvmSuppressWildcards` as the declaration being signed reads it.
+    suppress: Option<bool>,
 }
 
 /// One classifier's own parameters within the common own-first, then captured argument layout.
@@ -218,6 +254,7 @@ impl<'a> JvmSignatureFormatter<'a> {
             ir,
             symbols: env.signature_symbols,
             run: env.run,
+            suppress: None,
         }
     }
 
@@ -227,7 +264,12 @@ impl<'a> JvmSignatureFormatter<'a> {
         symbols: &'a dyn BackendClassifierSource,
         run: &'a EmitRun,
     ) -> Self {
-        Self { ir, symbols, run }
+        Self {
+            ir,
+            symbols,
+            run,
+            suppress: None,
+        }
     }
 
     fn current_class(&self, classifier: TypeName) -> Option<&krusty::ir::IrClass> {
@@ -497,13 +539,20 @@ impl<'a> JvmSignatureFormatter<'a> {
     /// parameter is `in`, and a `Nothing?` result leaves the continuation raw. Any other result's
     /// nullability is not written (`String?` signs as `-Ljava/lang/String;`).
     pub(super) fn continuation(&self, result: Ty, wildcards: Wildcards) -> Option<String> {
+        let wildcards = self.position(wildcards);
+        // A starred result is read as its bound, as the function type's own result is.
+        let result = match result.kind() {
+            TyKind::StarProjection(bound) => bound,
+            _ => result,
+        };
         if let Some(continuation) = Self::nothing_continuation(result) {
             return Some(continuation.to_string());
         }
         // Below a supertype's arguments every declaration-site variance is written, redundant or
         // not: `Function1<Continuation<-Object>;Object>`, the `in` over `Any` kept.
-        let wildcard = if wildcards != Wildcards::Generic
-            && self.wildcard_is_redundant(TypeVariance::In, result)?
+        let wildcard = if wildcards == Wildcards::Omitted
+            || (wildcards != Wildcards::Generic
+                && self.wildcard_is_redundant(TypeVariance::In, result)?)
         {
             ""
         } else {
@@ -617,9 +666,11 @@ impl<'a> JvmSignatureFormatter<'a> {
     /// type. This is a structural choice, not a recovery path after semantic formatting failed. A
     /// value class is spelled as the type it is carried as (see `value_class_positions`).
     pub(super) fn method_ty(&self, ty: &Ty, wildcards: Wildcards) -> Option<String> {
+        let wildcards = self.position(wildcards);
         if let Some((expanded, wildcards)) = self.value_class_position(*ty, wildcards) {
             return self.method_ty(&expanded, wildcards);
         }
+        let wildcards = self.boxed_generic_value_class_mode(*ty, wildcards);
         let semantic = ty.non_null();
         match semantic.kind() {
             TyKind::TyParam(..) | TyKind::Fun(_) | TyKind::DefinitelyNotNull(_) => {
@@ -659,6 +710,12 @@ impl<'a> JvmSignatureFormatter<'a> {
     /// use-site argument. Explicit Kotlin `in`/`out` projections already carry their own direction
     /// and take precedence.
     pub(super) fn ty_at(&self, ty: &Ty, wildcards: Wildcards) -> Option<String> {
+        let wildcards = self.position(wildcards);
+        if wildcards.unboxes_value_classes() {
+            if let Some(expanded) = self.unboxed_value_class_argument(*ty) {
+                return self.ty_at(&expanded, wildcards.wrap_value_class());
+            }
+        }
         if let TyKind::Nullable(inner)
         | TyKind::PlatformNullable(inner)
         | TyKind::MutabilityFlexible(inner)

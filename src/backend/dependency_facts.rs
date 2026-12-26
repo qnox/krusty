@@ -9,6 +9,7 @@
 //! already holds or its immutable inherited class headers selected. Header-only identities remain
 //! separate from executable body roots. There is no lookup by name, owner, or signature.
 
+mod first_seen_set;
 mod references;
 mod source_function;
 
@@ -30,9 +31,9 @@ pub use crate::libraries::DependencyGetterSignature;
 /// ([`super::Backend::represents_dependency_classifier`]).
 pub type DependencyClassifier = crate::types::TypeName;
 use crate::libraries::{
-    DefaultCallRealization, DirectCFunction, ExternalCallableKind, GenericSig, InlineKind,
-    KlibBodyCompanionReceiver, KlibDeclarationSignature, KlibDependencyCallable, MemberRealization,
-    NonvirtualCallRealization, SingletonDispatch,
+    DefaultCallRealization, DirectCFunction, ExternalCallableKind, ExternalDeclarationOrder,
+    GenericSig, InlineKind, KlibBodyCompanionReceiver, KlibDeclarationSignature,
+    KlibDependencyCallable, MemberRealization, NonvirtualCallRealization, SingletonDispatch,
 };
 use crate::symbol_source::SymbolSource;
 pub use crate::types::SemanticCallRole as BackendSemanticCallRole;
@@ -130,6 +131,12 @@ pub struct BackendCallableFact {
     pub default_parameters: crate::libraries::ParamFlags,
     /// Per logical parameter, whether its declared type is a function type annotated `@Composable`.
     pub composable_parameters: crate::libraries::ParamFlags,
+    /// The parameters the compiled entry takes after its source parameters, as the provider
+    /// published them; see [`ExternalCallableRealization::synthetic_parameters`].
+    pub synthetic_parameters: Box<[Ty]>,
+    /// Provider proof of the serialized parameters of a compiled KLIB function.
+    pub klib_compiled_function_parameters:
+        Option<std::sync::Arc<crate::libraries::KlibCompiledFunctionParameters>>,
     /// The applier scheme the compiled declaration records; see
     /// [`ExternalCallableRealization::target_scheme`].
     pub target_scheme: Option<Box<str>>,
@@ -144,6 +151,18 @@ pub struct BackendCallableFact {
 }
 
 impl BackendCallableFact {
+    /// This declaration's position among external declarations: the same for every program that
+    /// reaches it, unlike the number the provider assigned `identity`.
+    pub fn declaration_order(&self, identity: ExternalCallableId) -> ExternalDeclarationOrder {
+        ExternalDeclarationOrder::of(
+            identity,
+            self.dependency_callable.as_ref(),
+            self.semantic_role,
+            self.declaration_owner,
+            self.declaration_signature.is_some(),
+        )
+    }
+
     /// The selected declaration's virtual slot identity, including its authenticated accessor
     /// role when a serialized property accessor is represented as an ordinary IR call.
     pub fn member_slot_identity(&self) -> Option<Vec<u8>> {
@@ -359,6 +378,7 @@ impl BackendCallableFact {
                 compiler_intrinsic: self.compiler_operation(),
                 range_construction: self.member_realization.range_construction(),
                 declaration_modifiers: self.klib_body_declaration_modifiers,
+                compiled_parameters: self.klib_compiled_function_parameters.as_deref(),
                 class_contract,
                 accessor: self.klib_body_accessor.as_ref(),
                 contract: self.contract.as_deref(),
@@ -434,11 +454,45 @@ mod tests {
             declares_parameter_defaults: false,
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
+            synthetic_parameters: Default::default(),
+            klib_compiled_function_parameters: None,
             target_scheme: None,
             annotations: Box::new([]),
             signature_polymorphic: false,
             contract: None,
         }
+    }
+
+    #[test]
+    fn the_callables_an_owner_declares_follow_their_signatures_not_their_numbers() {
+        use crate::metadata::id_signature::KlibPublicIdSignature;
+        let owner = crate::types::type_name("sample/Owner");
+        let klib = |name: &str| KlibDependencyCallable {
+            module: "producer".into(),
+            declaration: KlibDeclarationSignature::Public(KlibPublicIdSignature::classifier(
+                crate::types::type_name(name),
+            )),
+        };
+        // The number a provider assigned runs against the signature order: whichever program
+        // touched `sample/Owner.b` first numbered it lower.
+        let mut facts = CheckedBackendCallables::default();
+        for (raw, name) in [
+            (1, "sample/Owner.b"),
+            (2, "sample/Owner.a"),
+            (3, "sample/Owner.c"),
+        ] {
+            let mut fact = extension_fact();
+            fact.declaration_owner = Some(SemanticCallableOwner::Classifier(owner));
+            fact.dependency_callable = Some(klib(name));
+            facts
+                .callables
+                .insert(ExternalCallableId::from_raw(raw), fact);
+        }
+        let declared: Vec<_> = facts
+            .declared_by(owner)
+            .map(|(identity, _)| identity.raw())
+            .collect();
+        assert_eq!(declared, vec![2, 1, 3]);
     }
 
     #[test]
@@ -903,6 +957,8 @@ mod tests {
             declares_parameter_defaults: false,
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
+            synthetic_parameters: Default::default(),
+            klib_compiled_function_parameters: None,
             target_scheme: None,
             annotations: Box::new([]),
             signature_polymorphic: false,
@@ -1024,7 +1080,7 @@ pub struct CheckedBackendCallables {
 }
 
 impl CheckedBackendCallables {
-    /// The callables this file holds that `owner` declares, in identity order.
+    /// The callables this file holds that `owner` declares, in declaration order.
     pub fn declared_by(
         &self,
         owner: TypeName,
@@ -1037,7 +1093,7 @@ impl CheckedBackendCallables {
             })
             .map(|(&identity, callable)| (identity, callable))
             .collect();
-        declared.sort_by_key(|&(identity, _)| identity);
+        declared.sort_by_cached_key(|&(identity, callable)| callable.declaration_order(identity));
         declared.into_iter()
     }
 
@@ -1130,11 +1186,12 @@ impl CheckedBackendCallables {
             .klib_body_callable_with_singleton(dispatch, class_contract)
     }
 
-    /// Selected KLIB callables in provider-identity order. Dependency-body lowering consumes this
-    /// frozen semantic view; deterministic ordering keeps generated support-unit symbols stable.
+    /// Selected KLIB callables in declaration order. Dependency-body lowering consumes this frozen
+    /// semantic view; an order that depends on the declarations alone keeps generated support-unit
+    /// symbols stable.
     pub(crate) fn klib_body_callables(&self) -> Vec<crate::libraries::KlibBodyCallable<'_>> {
         let mut callables = self.callables.iter().collect::<Vec<_>>();
-        callables.sort_unstable_by_key(|(identity, _)| identity.raw());
+        callables.sort_by_cached_key(|&(&identity, callable)| callable.declaration_order(identity));
         let mut selected = Vec::new();
         for (identity, callable) in callables {
             match self.singleton_selections.get(identity) {
@@ -1373,9 +1430,15 @@ impl CheckedBackendCallables {
                 self.record_sibling_inherited_default_holder(default, provider);
             }
         }
-        identities.sort_unstable();
-        identities.dedup();
+        let mut seen = std::collections::HashSet::new();
+        identities.retain(|&identity| seen.insert(identity));
         let mut callable = |identity| provider.external_callable(identity);
+        identities.sort_by_cached_key(|&identity| {
+            callable(identity).map_or(
+                ExternalDeclarationOrder::ProviderLocal(identity.raw()),
+                |realization| realization.declaration_order(identity),
+            )
+        });
         for identity in identities {
             if self.callables.contains_key(&identity) {
                 continue;
@@ -1822,6 +1885,7 @@ impl CheckedBackendCallables {
                 let declares_parameter_defaults = realization.declares_parameter_defaults;
                 let default_parameters = realization.default_parameters;
                 let composable_parameters = realization.composable_parameters;
+                let synthetic_parameters = realization.synthetic_parameters;
                 let target_scheme = realization.target_scheme;
                 let callable = realization.callable;
                 let signature_polymorphic = callable.signature_polymorphic;
@@ -1875,6 +1939,9 @@ impl CheckedBackendCallables {
                     declares_parameter_defaults,
                     default_parameters,
                     composable_parameters,
+                    synthetic_parameters,
+                    klib_compiled_function_parameters: realization
+                        .klib_compiled_function_parameters,
                     target_scheme,
                     annotations,
                     signature_polymorphic,
@@ -1931,14 +1998,32 @@ impl CheckedBackendCallables {
             })
     }
 
-    /// The source interface and dependency default of the first (in identity order) inherited
+    /// The position among external declarations of the one `identity` names, from whichever of
+    /// this file's frozen tables holds it. An identity none holds orders by its provider number,
+    /// after every declaration.
+    pub fn declaration_order_of(&self, identity: ExternalCallableId) -> ExternalDeclarationOrder {
+        self.callables
+            .get(&identity)
+            .or_else(|| self.superclass_override_declarations.get(&identity))
+            .or_else(|| self.sam_declarations.get(&identity))
+            .map_or(
+                ExternalDeclarationOrder::ProviderLocal(identity.raw()),
+                |callable| callable.declaration_order(identity),
+            )
+    }
+
+    /// The source interface and dependency default of the first (in declaration order) inherited
     /// default no holder decision can serve, for a backend to decline with.
     pub fn first_source_intermediate_default(&self) -> Option<(ExternalCallableId, TypeName)> {
         self.inherited_default_holders
             .iter()
             .filter(|(_, holder)| matches!(holder, InheritedDefaultHolder::SourceIntermediate))
             .map(|(&(identity, interface), _)| (identity, interface))
-            .min_by_key(|&(identity, _)| identity)
+            .min_by(|&(left, left_interface), &(right, right_interface)| {
+                self.declaration_order_of(left)
+                    .cmp(&self.declaration_order_of(right))
+                    .then_with(|| left_interface.path_cmp(right_interface))
+            })
     }
 
     /// A SAM declaration's frozen header, without selecting an executable dependency body.

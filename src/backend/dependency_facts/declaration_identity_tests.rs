@@ -218,9 +218,11 @@ fn external_holder_realization(
         klib_body_accessor: None,
         klib_body_vararg_index: None,
         klib_body_parameter_defaults: None,
+        klib_compiled_function_parameters: None,
         declares_parameter_defaults: false,
         default_parameters: Default::default(),
         composable_parameters: Default::default(),
+        synthetic_parameters: Default::default(),
         target_scheme: None,
     }
 }

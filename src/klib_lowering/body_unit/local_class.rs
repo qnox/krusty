@@ -5,13 +5,16 @@ use super::*;
 use crate::ir::{IrExpr, IrFile};
 use crate::metadata::klib_ir::KlibIrSignature;
 
+mod constructors;
+
 impl<'s> Linker<'_, 's> {
     pub(super) fn install_local_class(
         &mut self,
         ir: &mut IrFile,
         prepared: Box<super::super::same_library_class::PreparedLocalClass<'s>>,
+        selected: &KlibIrSignature,
     ) -> Result<super::super::same_library_class::LocalConstructor, KlibBodyDeclineReason> {
-        self.install_class(ir, prepared, None)
+        self.install_class(ir, prepared, selected, None)
     }
 
     /// Install `prepared` in this unit. A public class's `constructor` publishes its allocation,
@@ -20,7 +23,8 @@ impl<'s> Linker<'_, 's> {
     pub(super) fn install_class(
         &mut self,
         ir: &mut IrFile,
-        prepared: Box<super::super::same_library_class::PreparedLocalClass<'s>>,
+        mut prepared: Box<super::super::same_library_class::PreparedLocalClass<'s>>,
+        selected: &KlibIrSignature,
         constructor: Option<&KlibDependencyCallable>,
     ) -> Result<super::super::same_library_class::LocalConstructor, KlibBodyDeclineReason> {
         if ir.class_id_by_name(prepared.classifier).is_some() {
@@ -29,49 +33,43 @@ impl<'s> Linker<'_, 's> {
             ));
         }
         // A same-library superclass is installed first, and the class's constructor passes it the
-        // constructor parameters its delegation names.
+        // constructor parameters its delegation names. A class without a primary constructor
+        // delegates from each of its constructors that leaves the class.
         let superclass = match &prepared.superclass {
-            Some(superclass) => {
-                let (declaration, target) = match superclass.constructor {
-                    super::super::same_library_class::SuperclassConstructor::Local(signature) => (
-                        self.link_local_constructor(ir, signature)?.declaration,
-                        None,
-                    ),
-                    super::super::same_library_class::SuperclassConstructor::Library {
-                        signature,
-                        classifier,
-                    } => {
-                        // The superclass delegation must link to a constructor of the named library classifier,
-                        // which may be realized outside this unit.
-                        let linked = self.link_constructor(
-                            ir,
-                            signature,
-                            super::ConstructorRole::Delegation,
-                        )?;
-                        if linked.declaration.classifier != classifier {
-                            return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                                "a superclass delegation links to a constructor of another classifier",
-                            ));
-                        }
-                        (linked.declaration, linked.materialized)
-                    }
-                };
-                let params = declaration.declared_parameters().to_vec();
-                if params.len() != superclass.arguments.len() {
-                    return Err(KlibBodyDeclineReason::SignatureMismatch(
-                        "a superclass delegation passes another number of arguments".to_owned(),
-                    ));
-                }
-                Some((declaration.classifier, params, target))
-            }
+            Some(superclass) => Some(self.link_superclass(ir, superclass)?),
             None => None,
         };
+        let mut secondary_superclasses = Vec::with_capacity(prepared.secondaries.len());
+        for secondary in &prepared.secondaries {
+            secondary_superclasses.push(match &secondary.delegation {
+                super::super::same_library_class::SecondaryDelegation::Super(Some(superclass)) => {
+                    Some(self.link_superclass(ir, superclass)?)
+                }
+                _ => None,
+            });
+        }
         // The class's own library's non-public interfaces are installed before it, so its members
         // name the members they override.
         for interface in &prepared.local_interfaces {
             self.install_local_interface(ir, interface)?;
         }
         let mut class = super::super::same_library_class::installed_class(&prepared);
+        if !prepared.has_primary {
+            class.has_primary_ctor = false;
+            class.ctor_args.clear();
+            let mut names = secondary_superclasses
+                .iter()
+                .flatten()
+                .map(|(name, _, _)| *name);
+            if let Some(name) = names.next() {
+                if names.any(|other| other != name) {
+                    return Err(KlibBodyDeclineReason::SignatureMismatch(
+                        "constructors of a class delegate to different superclasses".to_owned(),
+                    ));
+                }
+                class.superclass = name;
+            }
+        }
         // The initializer lowers the arguments the constructor passes, as its body reads them.
         if let Some((name, params, target)) = superclass {
             class.superclass = name;
@@ -111,10 +109,14 @@ impl<'s> Linker<'_, 's> {
             ir.local_class_name_provenance.insert(class_id, naming);
         }
         ir.record_declared_class_self_type(prepared.classifier, prepared.self_type);
+        let mut constructors =
+            self.install_local_secondaries(ir, class_id, &mut prepared, secondary_superclasses)?;
         let constructor_signature = prepared.constructor_symbol.signature.clone();
         let identity = self.active_identity.clone();
         let init = declare_function(ir, &prepared.init_header);
         ir.set_method_visibility(init, crate::types::Visibility::Private);
+        let index = u32::try_from(ir.classes[class_id as usize].methods.len())
+            .expect("a method index fits u32");
         ir.classes[class_id as usize].methods.push(init);
         ir.note_class_method(class_id, init);
         let receiver = ir.add_expr(IrExpr::GetValue(0));
@@ -136,7 +138,7 @@ impl<'s> Linker<'_, 's> {
             .collect();
         let initialize = ir.add_expr(IrExpr::MethodCall {
             class: class_id,
-            index: 0,
+            index,
             receiver,
             args,
             type_arguments: Box::default(),
@@ -316,22 +318,30 @@ impl<'s> Linker<'_, 's> {
             &prepared.key.signature,
             prepared.classifier,
         )?;
-        let constructor = super::super::same_library_class::LocalConstructor {
-            declaration: prepared.declaration.clone(),
-            access: prepared.access,
-            object: prepared.object,
-        };
+        if prepared.has_primary {
+            constructors.insert(
+                constructor_signature,
+                super::super::same_library_class::LocalConstructor {
+                    declaration: prepared.declaration,
+                    target: crate::ir::IrConstructorTarget {
+                        ordinal: 0,
+                        access: prepared.access,
+                    },
+                    object: prepared.object,
+                },
+            );
+        }
+        let constructor = constructors.get(selected).cloned().ok_or_else(|| {
+            KlibBodyDeclineReason::SignatureMismatch(
+                "a selected constructor was not installed with its declaring class".to_owned(),
+            )
+        })?;
         self.local_classes.insert(
             prepared.key,
             super::super::same_library_class::MaterializedLocalClass {
                 class: class_id,
                 classifier: prepared.classifier,
-                construction: Some(super::super::same_library_class::LocalConstruction {
-                    constructor: constructor_signature,
-                    declaration: prepared.declaration,
-                    access: prepared.access,
-                    object: prepared.object,
-                }),
+                constructors,
                 formals: prepared.formals,
                 supertypes: prepared.supertypes,
                 self_type: prepared.self_type,
@@ -365,7 +375,13 @@ impl<'s> Linker<'_, 's> {
             };
             let declared = &ir.functions[member.function as usize];
             let implementation = &ir.functions[function as usize];
-            if declared.params != implementation.params || declared.ret != implementation.ret {
+            let parameters = super::super::klib_types::KlibTypeParameters::default();
+            let classes = self.declared_classes();
+            if !overrides_without_bridge(
+                &|sub, sup| classes.is_subtype(&parameters, sub, sup),
+                (&declared.params, declared.ret),
+                (&implementation.params, implementation.ret),
+            ) {
                 return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
                     "an override of a non-public interface member with another signature",
                 ));
@@ -404,7 +420,7 @@ impl<'s> Linker<'_, 's> {
         )? {
             super::super::same_library_class::LocalLink::Ready(constructor) => Ok(constructor),
             super::super::same_library_class::LocalLink::Prepared(prepared) => {
-                self.install_local_class(ir, prepared)
+                self.install_local_class(ir, prepared, callee)
             }
         }
     }
@@ -567,7 +583,7 @@ impl<'s> Linker<'_, 's> {
             super::super::same_library_class::MaterializedLocalClass {
                 class: class_id,
                 classifier: prepared.classifier,
-                construction: None,
+                constructors: HashMap::default(),
                 formals: prepared.formals,
                 supertypes: prepared.supertypes,
                 self_type: prepared.self_type,
@@ -590,11 +606,76 @@ impl<'s> Linker<'_, 's> {
             return Ok(());
         };
         let declared = &ir.classes[declared as usize];
-        if declared.type_params.is_empty() {
+        let names = declared.type_params.clone();
+        let supers = declared.supertypes.clone();
+        self.publish_owner_signature(ir, module, class, &names, supers, types)
+    }
+
+    /// A suspend member of a generic class builds a continuation frame that declares the class's
+    /// formals, so its owner publishes its signature as an installed class does: the materialized
+    /// value class the member belongs to, or the interface of a default-bodied member the unit
+    /// lowers as a function without materializing it.
+    pub(super) fn publish_suspend_member_owner(
+        &self,
+        ir: &mut IrFile,
+        module: &str,
+        header: &super::super::function_lowering::FunctionHeader,
+        (value_member, selected): (Option<&MemberClass<'s>>, Option<KlibBodyCallable<'s>>),
+    ) -> Result<(), KlibBodyDeclineReason> {
+        if !header.suspends() {
             return Ok(());
         }
-        let type_params = declared
-            .type_params
+        if let Some(member) = value_member {
+            return self.publish_continuation_owner(
+                ir,
+                module,
+                ir.classes[member.class as usize].fq_name_id(),
+                header.type_parameters(),
+            );
+        }
+        match selected
+            .and_then(KlibBodyCallable::class_contract)
+            .filter(|contract| contract.emits_default_members())
+        {
+            Some(contract) => {
+                self.publish_default_member_owner(ir, module, contract, header.type_parameters())
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// Publish the generic signature of the interface that owns a default-bodied suspend member
+    /// the unit lowers as a function without materializing the interface: its frame declares the
+    /// interface's formals, which the class contract names.
+    pub(super) fn publish_default_member_owner(
+        &self,
+        ir: &mut IrFile,
+        module: &str,
+        contract: &crate::libraries::KlibBodyClassContract,
+        types: &super::super::klib_types::KlibTypeParameters,
+    ) -> Result<(), KlibBodyDeclineReason> {
+        let names = contract
+            .parameters
+            .formals
+            .iter()
+            .filter_map(|formal| formal.ty_param_name().map(str::to_owned))
+            .collect::<Vec<_>>();
+        self.publish_owner_signature(ir, module, contract.classifier, &names, Vec::new(), types)
+    }
+
+    fn publish_owner_signature(
+        &self,
+        ir: &mut IrFile,
+        module: &str,
+        class: crate::types::TypeName,
+        names: &[String],
+        supers: Vec<Ty>,
+        types: &super::super::klib_types::KlibTypeParameters,
+    ) -> Result<(), KlibBodyDeclineReason> {
+        if names.is_empty() || ir.class_signature_name(class).is_some() {
+            return Ok(());
+        }
+        let type_params = names
             .iter()
             .map(|name| {
                 super::super::function_lowering::continuation_type_parameter(types, name, |bound| {
@@ -602,7 +683,6 @@ impl<'s> Linker<'_, 's> {
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let supers = declared.supertypes.clone();
         ir.insert_class_signature_name(
             class,
             crate::ir::IrGenericSig {
@@ -738,9 +818,58 @@ impl<'s> Linker<'_, 's> {
             self.install_local_interface(ir, &class.base.symbol.signature)?;
             return self.linked_local_member(ir, &key);
         }
-        let constructor = class_constructor(class_arena, class)?;
+        let constructor =
+            super::super::same_library_class::initializing_constructor(class_arena, class)?
+                .base
+                .symbol
+                .signature
+                .clone();
         self.link_local_constructor(ir, &constructor)?;
         self.linked_local_member(ir, &key)
+    }
+
+    /// The superclass constructor a delegation reaches: its class, its parameters, and its place
+    /// among that class's constructors when this unit lays the class out.
+    fn link_superclass(
+        &mut self,
+        ir: &mut IrFile,
+        superclass: &super::super::same_library_class::LocalSuperclass<'s>,
+    ) -> Result<
+        (
+            crate::types::TypeName,
+            Vec<crate::types::Ty>,
+            Option<crate::ir::IrConstructorTarget>,
+        ),
+        KlibBodyDeclineReason,
+    > {
+        let (declaration, target) = match superclass.constructor {
+            super::super::same_library_class::SuperclassConstructor::Local(signature) => {
+                let linked = self.link_local_constructor(ir, signature)?;
+                (linked.declaration, Some(linked.target))
+            }
+            super::super::same_library_class::SuperclassConstructor::Library {
+                signature,
+                classifier,
+            } => {
+                // The superclass delegation must link to a constructor of the named library
+                // classifier, which may be realized outside this unit.
+                let linked =
+                    self.link_constructor(ir, signature, super::ConstructorRole::Delegation)?;
+                if linked.declaration.classifier != classifier {
+                    return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                        "a superclass delegation links to a constructor of another classifier",
+                    ));
+                }
+                (linked.declaration, linked.materialized)
+            }
+        };
+        let params = declaration.declared_parameters().to_vec();
+        if params.len() != superclass.arguments.len() {
+            return Err(KlibBodyDeclineReason::SignatureMismatch(
+                "a superclass delegation passes another number of arguments".to_owned(),
+            ));
+        }
+        Ok((declaration.classifier, params, target))
     }
 
     /// The object a body of this library reads under the non-public `signature`, installed in
@@ -764,7 +893,11 @@ impl<'s> Linker<'_, 's> {
                 "a file-private object value",
             ));
         };
-        let constructor = class_constructor(arena, class)?;
+        let constructor = super::super::same_library_class::initializing_constructor(arena, class)?
+            .base
+            .symbol
+            .signature
+            .clone();
         if !self.link_local_constructor(ir, &constructor)?.object {
             return Err(KlibBodyDeclineReason::SignatureMismatch(
                 "an object value names a class other than an object".to_owned(),
@@ -881,16 +1014,20 @@ fn publish_overrides(
                         },
                     )
                     .collect(),
-                overridden_parameter_identities: edge
-                    .declared_parameters
-                    .iter()
-                    .enumerate()
-                    .map(
-                        |(ordinal, _)| crate::fir::ResolvedParameterIdentity::Unnamed {
-                            ordinal: u32::try_from(ordinal).expect("a parameter ordinal fits u32"),
-                        },
-                    )
-                    .collect(),
+                overridden_parameter_identities: if edge.declared_parameter_identities.is_empty() {
+                    edge.declared_parameters
+                        .iter()
+                        .enumerate()
+                        .map(
+                            |(ordinal, _)| crate::fir::ResolvedParameterIdentity::Unnamed {
+                                ordinal: u32::try_from(ordinal)
+                                    .expect("a parameter ordinal fits u32"),
+                            },
+                        )
+                        .collect()
+                } else {
+                    edge.declared_parameter_identities.clone()
+                },
                 implementation_result,
                 suspend: false,
                 has_kotlin_superclass_override: false,
@@ -928,31 +1065,6 @@ pub(super) fn registered_override_handle(
         .ok_or(KlibBodyDeclineReason::UnsupportedDeclaration(
             "an override whose declaration handle was not registered",
         ))
-}
-
-fn class_constructor(
-    arena: &crate::metadata::klib_ir::tree::KlibIrArena,
-    class: &crate::metadata::klib_ir::tree::KlibIrClass,
-) -> Result<KlibIrSignature, KlibBodyDeclineReason> {
-    let mut found = None;
-    for member in &class.members {
-        let crate::metadata::klib_ir::tree::KlibIrMember::Function(id) = member else {
-            continue;
-        };
-        let function = arena.function(*id);
-        if !function.constructor {
-            continue;
-        }
-        if found.is_some() {
-            return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                "a non-public class with another constructor",
-            ));
-        }
-        found = Some(function.base.symbol.signature.clone());
-    }
-    found.ok_or(KlibBodyDeclineReason::UnsupportedOperation(
-        "a call of a file-private declaration",
-    ))
 }
 
 impl<'s> Linker<'_, 's> {
@@ -1045,5 +1157,96 @@ pub(super) fn installed_identity(
     super::super::same_library_class::LocalIdentity {
         module: identity.module.clone(),
         signature,
+    }
+}
+
+/// Whether an override with the signature `implementation` takes the vtable slot of the installed
+/// interface member with `declared`: each parameter is the same type once type arguments are
+/// erased to their classifiers, and the result is that of the member or one of its subtypes (a
+/// covariant override), as `is_subtype` decides. The declarations apply the type parameters of
+/// their own classes, which erasure leaves aside as the backends do.
+fn overrides_without_bridge(
+    is_subtype: &dyn Fn(Ty, Ty) -> bool,
+    declared: (&[Ty], Ty),
+    implementation: (&[Ty], Ty),
+) -> bool {
+    fn erased(ty: Ty) -> Ty {
+        use crate::types::TyKind;
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let non_null = ty.non_null();
+        let erased = match non_null.kind() {
+            TyKind::Obj(name, arguments) => {
+                let stars = arguments
+                    .iter()
+                    .map(|_| Ty::star_projection(any))
+                    .collect::<Vec<_>>();
+                Ty::obj_args_name(name, &stars)
+            }
+            TyKind::TyParam(..) => non_null.ty_param_bound().map_or(any, erased),
+            _ => non_null,
+        };
+        if ty.is_nullable() {
+            Ty::nullable(erased)
+        } else {
+            erased
+        }
+    }
+    let (declared_params, declared_result) = declared;
+    let (implementation_params, implementation_result) = implementation;
+    declared_params.len() == implementation_params.len()
+        && declared_params
+            .iter()
+            .zip(implementation_params)
+            .all(|(declared, implementation)| erased(*declared) == erased(*implementation))
+        && {
+            let (declared, implementation) =
+                (erased(declared_result), erased(implementation_result));
+            declared == implementation || is_subtype(implementation, declared)
+        }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::overrides_without_bridge;
+    use crate::types::Ty;
+
+    fn applied(classifier: &str, argument: Ty) -> Ty {
+        Ty::obj_args(classifier, &[argument])
+    }
+
+    fn mutable_iterator_is_an_iterator(sub: Ty, sup: Ty) -> bool {
+        let is = |ty: Ty, name: &str| {
+            matches!(ty.non_null().kind(),
+                crate::types::TyKind::Obj(found, _) if found == crate::types::type_name(name))
+        };
+        is(sub, "kotlin/collections/MutableIterator") && is(sup, "kotlin/collections/Iterator")
+    }
+
+    #[test]
+    fn a_covariant_result_over_another_type_argument_takes_the_slot() {
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let declared = applied("kotlin/collections/Iterator", any);
+        let implementation = applied("kotlin/collections/MutableIterator", Ty::String);
+        assert!(overrides_without_bridge(
+            &mutable_iterator_is_an_iterator,
+            (&[], declared),
+            (&[], implementation),
+        ));
+    }
+
+    #[test]
+    fn another_parameter_or_an_unrelated_result_needs_a_bridge() {
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let iterator = applied("kotlin/collections/Iterator", any);
+        assert!(!overrides_without_bridge(
+            &|_, _| false,
+            (&[], iterator),
+            (&[], applied("kotlin/collections/MutableIterator", any)),
+        ));
+        assert!(!overrides_without_bridge(
+            &|_, _| true,
+            (&[Ty::Int], Ty::Unit),
+            (&[Ty::String], Ty::Unit),
+        ));
     }
 }
