@@ -3458,6 +3458,17 @@ fn the_kotlinc_wasm_js_program_runs_the_compose_else_if_chain_regression() {
     super::box_klib_bytes::assert_reference_composes_else_if_chain(TestTarget::WasmJs);
 }
 
+/// kotlinc-wasm-js runs `tests/fixtures/klib_compiled_property`'s producer and consumer as one
+/// two-module program: the producer's property, getter, setter and reader carry the composer and
+/// change mask in the callback's physical type, and the consumer's composition runs the stored
+/// callback. This is the reference answer the fixture's consumer must reproduce once krusty's own
+/// Compose pass runs on KLIB targets (a composable function type in a property is not supported
+/// there or on the JVM yet).
+#[test]
+fn the_kotlinc_wasm_js_program_runs_the_compose_property_callback_regression() {
+    super::box_klib_bytes::assert_reference_composes_property_callback(TestTarget::WasmJs);
+}
+
 #[test]
 fn wasm_links_a_library_function_that_reads_an_object_from_its_klib() {
     expect_wasm_klib_route(
