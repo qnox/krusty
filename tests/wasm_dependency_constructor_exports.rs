@@ -1423,3 +1423,14 @@ fn wasm_library_declares_a_local_suspend_function() {
         );
     }
 }
+
+/// An official producer's body hands a `var` its lambdas share to an inlined call, which the
+/// consumer's expansion binds to a local of its own: that local is the same cell.
+#[test]
+fn wasm_official_dependency_inline_receiver_is_captured_variable() {
+    run_against_official_producer_with(
+        include_str!("box_regressions/multimodule/dependencyInlineReceiverIsCapturedVariable.kt"),
+        "DependencyInlineReceiver",
+        &["-language-version", "2.2"],
+    );
+}

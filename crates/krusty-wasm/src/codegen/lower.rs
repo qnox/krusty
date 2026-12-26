@@ -1305,6 +1305,7 @@ impl<'a> Body<'a> {
                             let is_cell = matches!(
                                 init,
                                 Some(init) if body.ir.shared_cell_element(*init).is_some()
+                                    || body.shared_cell_slot_read(*init).is_some()
                             );
                             if !is_cell && carrier(*ty)?.is_some() {
                                 let declared =
@@ -1538,6 +1539,13 @@ impl<'a> Body<'a> {
                 ..
             } if self.ir.shared_cell_element(init).is_some() => {
                 self.shared_cell_variable(index, init)?
+            }
+            IrExpr::Variable {
+                index,
+                init: Some(init),
+                ..
+            } if self.shared_cell_slot_read(init).is_some() => {
+                self.shared_cell_alias(index, init)?
             }
             IrExpr::Variable {
                 index, ty, init, ..
