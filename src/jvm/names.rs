@@ -617,12 +617,12 @@ pub fn anewarray_element_class(element: Ty) -> String {
 /// arm therefore erases silently, which is how `Unit` came to answer `true` for every non-null
 /// value, so a Kotlin type with a runtime class of its own is named explicitly.
 ///
-/// `kotlin.Nothing` is deliberately absent: it has no runtime class at all (there is no
-/// `kotlin/Nothing.class` in kotlin-stdlib), so no name here could be right. Common lowering
-/// settles `is Nothing` before a backend sees it.
+/// `kotlin.Nothing` is tested against `java/lang/Void`, the class kotlinc gives it on the JVM
+/// (there is no `kotlin/Nothing.class` in kotlin-stdlib).
 pub fn instanceof_internal_name(t: Ty) -> String {
     match t.kind() {
         TyKind::STRING => "java/lang/String".to_string(),
+        TyKind::Nothing => "java/lang/Void".to_string(),
         TyKind::Nullable(inner) | TyKind::PlatformNullable(inner) if inner.is_unsigned() => {
             match inner {
                 Ty::UByte => "kotlin/UByte".to_string(),
