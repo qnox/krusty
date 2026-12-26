@@ -426,6 +426,11 @@ impl Body<'_> {
         if self.ir.classes[class as usize].is_value {
             return self.direct_method_call(class, function, receiver, args);
         }
+        // No class extends a final one, so its member with a body is the function that runs.
+        // The table read it replaces trapped on a null receiver, and so does this call.
+        if self.ir.is_final_class_member(class, function) {
+            return self.final_class_member_call(class, function, receiver, args);
+        }
         let tables = &self.file_classes()?.tables;
         // A private interface member reaches no implementor's table: it is the member itself
         // that runs.
@@ -485,6 +490,31 @@ impl Body<'_> {
         for (parameter, &arg) in args.iter().enumerate() {
             self.function_argument(function, parameter as u32, arg)?;
         }
+        let function = self.emitted_function(function)?;
+        self.code.call(function);
+        Ok(())
+    }
+
+    /// `receiver.function(args)` where `function` is the only implementation the call can reach.
+    /// The receiver is checked for null after the arguments are evaluated, where the table read
+    /// of a dispatched call checks it.
+    fn final_class_member_call(
+        &mut self,
+        class: ClassId,
+        function: FunId,
+        receiver: u32,
+        args: &[u32],
+    ) -> Result<(), Unsupported> {
+        if self.ir.functions[function as usize].params.len() != args.len() {
+            return Err("a call whose arguments do not match its parameters".into());
+        }
+        let this = self.local(REFERENCE);
+        self.value(receiver, self.object_type(class))?;
+        self.code.local_tee(this);
+        for (parameter, &arg) in args.iter().enumerate() {
+            self.function_argument(function, parameter as u32, arg)?;
+        }
+        self.code.local_get(this).ref_as_non_null().drop_();
         let function = self.emitted_function(function)?;
         self.code.call(function);
         Ok(())
