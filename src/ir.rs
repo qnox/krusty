@@ -61,6 +61,7 @@ pub use plugin_file_facts::PluginFileFacts;
 mod enums;
 mod fresh_values;
 mod host_imports;
+mod value_constructors;
 pub use host_imports::IrHostImport;
 mod js_externals;
 pub use js_externals::{

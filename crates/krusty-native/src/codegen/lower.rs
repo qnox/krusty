@@ -67,6 +67,7 @@ mod type_checks;
 use type_checks::CastFacts;
 mod type_of;
 mod unsigned;
+mod value_classes;
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::MemFlagsData;
