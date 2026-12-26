@@ -4198,6 +4198,8 @@ struct Emitter<'a> {
     /// Active `finally` bodies, outermost first. A source-level control transfer executes these
     /// before leaving its protected region; the stack carries exact IR identities, not syntax.
     return_finalizers: Vec<u32>,
+    /// The line of the inlined call whose cleanup a `finally` in `return_finalizers` is.
+    inlined_finalizer_lines: HashMap<u32, u32>,
     /// Protected-region accumulators for the active `try`s, outermost first. A copy of a finalizer
     /// must not lie inside the ranges of its own `try` or of any `try` nested in it, or an exception
     /// raised while the finalizer runs re-enters a handler the transfer has already left.
@@ -4335,6 +4337,7 @@ impl<'a> Emitter<'a> {
                 }),
             inline_scope_units: Vec::new(),
             return_finalizers: Vec::new(),
+            inlined_finalizer_lines: HashMap::default(),
             protected_regions: Vec::new(),
             terminal_statement_target: None,
             regeneration_site: None,
