@@ -93,33 +93,13 @@ impl<'a, 'b> Extraction<'a, 'b> {
     ) -> Result<ExprId, &'static str> {
         let evaluated = self.statements.len();
         let drawn = (self.marks.len(), self.values.len());
-        let value = match self.short_circuit(condition) {
-            // kotlinc's plugin reads `a && b` as `when { a -> b; true -> false }` and `a || b`
-            // as `when { a -> true; true -> b }`, and makes the call in every branch.
-            Some((left, right, stops_when)) => {
+        let value = match self.branches(condition) {
+            // kotlinc's plugin makes the call in every branch of an `if` or `when`, and reads
+            // `a && b` as `when { a -> b; true -> false }` and `a || b` as
+            // `when { a -> true; true -> b }`.
+            Some(branches) => {
                 self.branched = true;
-                let mut branch = |extraction: &mut Extraction<'a, 'b>, left_value: ExprId| {
-                    let holds = extraction.again(left_value)?;
-                    let drawn = (extraction.marks.len(), extraction.values.len());
-                    let then = if stops_when {
-                        extraction.constant_path(None, true, finish)?
-                    } else {
-                        extraction.nested_path(None, right, finish)?
-                    };
-                    extraction.forget(drawn);
-                    let otherwise = if stops_when {
-                        extraction.nested_path(Some(true), right, finish)?
-                    } else {
-                        extraction.constant_path(Some(true), false, finish)?
-                    };
-                    let fork = extraction.ir.add_expr(IrExpr::When {
-                        branches: vec![(Some(holds), then), (None, otherwise)],
-                        origin: IrWhenOrigin::Synthesized,
-                    });
-                    extraction.ir.set_logical_type(fork, Ty::Unit);
-                    Ok(fork)
-                };
-                self.paths(left, &mut branch)?
+                self.fork(&branches, finish)?
             }
             None => {
                 // Every path evaluates its own copy of what it reaches.
@@ -140,6 +120,47 @@ impl<'a, 'b> Extraction<'a, 'b> {
         });
         self.ir.set_logical_type(block, Ty::Unit);
         Ok(block)
+    }
+
+    /// Evaluate the first condition of `branches` and take the path its value selects.
+    fn fork(
+        &mut self,
+        branches: &[(Option<ExprId>, ExprId)],
+        finish: &mut Finish<'_, 'a, 'b>,
+    ) -> Result<ExprId, &'static str> {
+        let [(Some(condition), then), ref rest @ ..] = *branches else {
+            return Err("this condition");
+        };
+        let mut branch = |extraction: &mut Extraction<'a, 'b>, value: ExprId| {
+            let holds = extraction.again(value)?;
+            let drawn = (extraction.marks.len(), extraction.values.len());
+            let then = extraction.branch_path(None, then, finish)?;
+            extraction.forget(drawn);
+            let otherwise = match *rest {
+                [(None, otherwise)] => extraction.branch_path(Some(true), otherwise, finish)?,
+                _ => return Err("an `if` or `when` with more than one condition"),
+            };
+            let fork = extraction.ir.add_expr(IrExpr::When {
+                branches: vec![(Some(holds), then), (None, otherwise)],
+                origin: IrWhenOrigin::Synthesized,
+            });
+            extraction.ir.set_logical_type(fork, Ty::Unit);
+            Ok(fork)
+        };
+        self.paths(condition, &mut branch)
+    }
+
+    /// The path through a branch whose value is `result`.
+    fn branch_path(
+        &mut self,
+        guard: Option<bool>,
+        result: ExprId,
+        finish: &mut Finish<'_, 'a, 'b>,
+    ) -> Result<ExprId, &'static str> {
+        match self.ir.exprs[result as usize] {
+            IrExpr::Const(IrConst::Boolean(result)) => self.constant_path(guard, result, finish),
+            _ => self.nested_path(guard, result, finish),
+        }
     }
 
     /// The path through a branch of an `&&` or `||` that evaluates `condition`, after storing
@@ -230,23 +251,14 @@ impl<'a, 'b> Extraction<'a, 'b> {
         self.statements.push(declaration);
     }
 
-    /// The operands of the `&&` or `||` at `expression`, and the left value that decides it.
-    fn short_circuit(&self, expression: ExprId) -> Option<(ExprId, ExprId, bool)> {
-        let IrExpr::When { branches, .. } = &self.ir.exprs[expression as usize] else {
+    /// The branches of the `&&`, `||`, `if` or `when` at `expression`.
+    fn branches(&self, expression: ExprId) -> Option<Vec<(Option<ExprId>, ExprId)>> {
+        let IrExpr::When { branches, origin } = &self.ir.exprs[expression as usize] else {
             return None;
         };
-        let [(Some(left), then), (None, otherwise)] = branches[..] else {
-            return None;
-        };
-        let constant = |expression: ExprId| match self.ir.exprs[expression as usize] {
-            IrExpr::Const(IrConst::Boolean(value)) => Some(value),
-            _ => None,
-        };
-        match (constant(then), constant(otherwise)) {
-            (None, Some(false)) => Some((left, then, false)),
-            (Some(true), None) => Some((left, otherwise, true)),
-            _ => None,
-        }
+        let written = self.ir.short_circuits.contains_key(&expression)
+            || matches!(origin, IrWhenOrigin::If | IrWhenOrigin::When);
+        written.then(|| branches.clone())
     }
 
     /// Another read of the value an extracted expression left.
