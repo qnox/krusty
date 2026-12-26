@@ -442,7 +442,34 @@ fn realized_parents(
     let mut lambdas = (lambda_count == lambdas.len()).then(|| lambdas.into_iter());
     let mut parents = Vec::new();
     let mut changed = false;
-    for declaration in source.iter().rev() {
+    for (position, declaration) in source.iter().enumerate().rev() {
+        // A lambda that is a class of its own is `<no name provided>`, and the method its body
+        // lowers into (`invokeSuspend`) is a segment below it. The function written around the
+        // lambda keeps its own name above it.
+        if let (EnclosingDeclaration::Lambda, Some(LambdaParent::Class)) = (
+            declaration,
+            lambdas.as_ref().and_then(|lambdas| lambdas.clone().next()),
+        ) {
+            let outer = position.checked_sub(1).and_then(|outer| source.get(outer));
+            let method = match (named, outer) {
+                (Some((written, method)), Some(EnclosingDeclaration::Function(outer)))
+                    if written == outer =>
+                {
+                    Some(method)
+                }
+                _ => None,
+            };
+            if let Some(method) = method {
+                named = None;
+                lambdas.as_mut().and_then(Iterator::next);
+                changed = true;
+                parents.push(EnclosingDeclaration::Function(method.name.to_owned()));
+                parents.push(EnclosingDeclaration::Function(
+                    "<no name provided>".to_owned(),
+                ));
+                continue;
+            }
+        }
         let mut matched_elided_lambda = false;
         let parent = match declaration {
             EnclosingDeclaration::Lambda => match lambdas.as_mut().and_then(Iterator::next) {

@@ -265,7 +265,7 @@ impl IrFile {
             TyKind::Pending | TyKind::Var(..) => "<pending>".to_string(),
             TyKind::Obj(name, types) => format!(
                 "{}{}",
-                rendered_owner(name, qualify_root_classifier),
+                self.rendered_declaring_class(name, qualify_root_classifier),
                 arguments(&mut types.iter().copied())
             ),
             TyKind::Nullable(inner) => format!(

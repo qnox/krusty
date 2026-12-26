@@ -30,8 +30,8 @@ use crate::ast::{
     File, FunBody, FunDecl, LocalClassNameProvenance, PropDecl, Stmt, StmtId,
 };
 use crate::enclosing_declarations::EnclosingDeclaration::{
-    self, EnumEntry, Function, Getter, InstanceInitializer, Lambda, MemberInitializer, Setter,
-    StaticInitializer,
+    self, EnumEntry, Function, Getter, InstanceInitializer, Lambda, MemberInitializer,
+    SecondaryConstructor, Setter, StaticInitializer,
 };
 
 /// The names one walk invents for a file's local nodes.
@@ -654,7 +654,7 @@ impl Inventor<'_> {
         constructor: &crate::ast::SecondaryCtor,
         outer: &Chain,
     ) {
-        let chain = &outer.clone().inside(InstanceInitializer);
+        let chain = &outer.clone().inside(SecondaryConstructor);
         self.parameters(&constructor.params, chain);
         match &constructor.delegation {
             CtorDelegation::This(call) | CtorDelegation::Super(call) => {
