@@ -374,8 +374,19 @@ impl BodyGraph {
                     &identity.declaration,
                     crate::libraries::KlibDeclarationSignature::Accessor(_)
                 ) {
-                    let edge =
-                        klib_dependency_member_call_edge(source, owner, selected.name(), external)?;
+                    // A member of a hidden class (private to its class, or nested in a private one),
+                    // and a member private to its class, is published to no hierarchy, so no lookup
+                    // through its owner finds it; its realization is the declaration.
+                    let edge = if selected.class_contract().is_some_and(|class| class.hidden)
+                        || realization.callable.visibility == crate::types::Visibility::Private
+                    {
+                        CheckedMemberCallEdge {
+                            semantic_role: realization.callable.semantic_role,
+                            overridden: realization.callable.overridden_declarations.clone(),
+                        }
+                    } else {
+                        klib_dependency_member_call_edge(source, owner, selected.name(), external)?
+                    };
                     member_edges.insert(identity, edge);
                 }
             }
@@ -450,6 +461,16 @@ impl BodyGraph {
         // conversion members; no body calls them.
         for widening in super::range_runtime::unsigned_widenings(source) {
             note_member(source, members, implementations, widening.function.function)?;
+        }
+        // A target reads an asserted erased generic number through the selected `Number` member
+        // conversions (`IrNumberRuntime`); no body calls them.
+        for conversion in super::number_runtime::conversions(source) {
+            note_member(
+                source,
+                members,
+                implementations,
+                conversion.function.function,
+            )?;
         }
         Ok(())
     }

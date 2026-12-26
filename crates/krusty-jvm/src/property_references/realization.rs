@@ -101,6 +101,9 @@ pub(crate) struct PropertyReferenceRealization {
     /// Exact semantic payload of a selected compile-time constant property. The carrier returns
     /// this value directly, as kotlinc does, instead of inventing a getter or reading storage.
     pub getter_constant: Option<krusty::ir::IrConst>,
+    /// The line the constant's declaration is on in this file, or 0: kotlinc marks the constant
+    /// there, ahead of the reference's own line at the return.
+    pub getter_constant_line: u32,
     /// The storage the reference reads and writes directly, when the selected declaration is
     /// realized as a field (`@JvmField`, a dependency's field-backed property) rather than through
     /// accessors. Decided where the declaration was selected, from its own realization; nothing
