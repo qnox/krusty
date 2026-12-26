@@ -45,6 +45,12 @@ element and not for two.
   depends on such a detail compiles unchanged with the key.
 - Only a difference a program can observe is a quirk. A change that affects speed or memory alone
   needs no entry and no key.
+- A boxed primitive and a boxed value class have no identity a program can rely on. Whether two
+  boxes of equal values are the same object under `===`, and whether a value keeps one box as it
+  moves through `Any`, a generic or a nullable type, is not promised, so krusty may box, unbox and
+  share such values wherever that is faster. Every other object keeps its identity, a `data` class
+  instance included: `===` on it, and a write through one reference being seen through another,
+  are the same in both modes.
 - What Kotlin documents stays the same in both modes: the values a program computes, the exceptions
   the language and the library document, and the order of evaluation.
 
