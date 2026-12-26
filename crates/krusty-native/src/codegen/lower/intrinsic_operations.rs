@@ -40,6 +40,116 @@ impl BodyLowering<'_, '_, '_> {
         )
     }
 
+    /// A call of the standard library's `compareValues` whose operands both hold one builtin
+    /// scalar type before the call's reference parameters box them: that type's own `compareTo`
+    /// of the two scalars, with neither boxed. `None` for any other call, which is the
+    /// declaration's body's to answer.
+    ///
+    /// For two such values the body answers `a.compareTo(b)`: neither is `null`, and its
+    /// identity shortcut answers 0 only where `compareTo` does. So the scalars' own order is the
+    /// declaration's answer, with the same order of `NaN` and of the two zeros.
+    pub(super) fn compare_values_of_scalars(
+        &mut self,
+        realization: &krusty::backend::BackendCallableFact,
+        receiver: Option<u32>,
+        args: &[u32],
+        ret: Ty,
+    ) -> Option<Result<Option<Value>, Unsupported>> {
+        if realization.compiler_intrinsic
+            != Some(krusty::backend::BackendCompilerIntrinsic::CompareValues)
+        {
+            return None;
+        }
+        let (None, [left, right], Ty::Int) = (receiver, args, ret) else {
+            return None;
+        };
+        let scalar = self.scalar_beneath_boxing(*left)?;
+        if self.scalar_beneath_boxing(*right) != Some(scalar) {
+            return None;
+        }
+        Some(self.compare_scalars_beneath(scalar, *left, *right, ret))
+    }
+
+    /// The expression whose value `operand` answers through block results and implicit
+    /// coercions alone.
+    fn coerced_source(&self, mut operand: u32) -> u32 {
+        loop {
+            operand = match self.file.ir.expr(operand) {
+                IrExpr::Block {
+                    value: Some(value), ..
+                } => *value,
+                IrExpr::TypeOp {
+                    op: IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } => *arg,
+                _ => return operand,
+            };
+        }
+    }
+
+    fn scalar_beneath_boxing(&self, operand: u32) -> Option<Ty> {
+        let source = self.coerced_source(operand);
+        let scalar = self.physical_type(source)?;
+        (self.checked_type(source) == Some(scalar) && scalar_suffix(scalar).is_some())
+            .then_some(scalar)
+    }
+
+    /// `operand` evaluated as the `scalar` it holds beneath its boxing: the statements of each
+    /// block on the way run in order, and the value itself is never boxed.
+    fn scalar_beneath(&mut self, operand: u32, scalar: Ty) -> Result<Option<Value>, Unsupported> {
+        match self.file.ir.expr(operand).clone() {
+            IrExpr::Block {
+                stmts,
+                value: Some(value),
+            } => {
+                for statement in stmts {
+                    self.statement(statement)?;
+                    if self.terminated {
+                        return Ok(None);
+                    }
+                }
+                self.scalar_beneath(value, scalar)
+            }
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } => self.scalar_beneath(arg, scalar),
+            _ => self.coerce(operand, scalar),
+        }
+    }
+
+    /// `compareValues` of two operands that both hold `scalar`: that type's `compareTo`.
+    fn compare_scalars_beneath(
+        &mut self,
+        scalar: Ty,
+        left: u32,
+        right: u32,
+        ret: Ty,
+    ) -> Result<Option<Value>, Unsupported> {
+        let Some(suffix) = scalar_suffix(scalar) else {
+            return Err("`compareValues` of a non-scalar operand".into());
+        };
+        let left = self.scalar_beneath(left, scalar)?;
+        if self.terminated {
+            return Ok(None);
+        }
+        let right = self.scalar_beneath(right, scalar)?;
+        if self.terminated {
+            return Ok(None);
+        }
+        let (Some(left), Some(right)) = (left, right) else {
+            return Err("`compareValues` of `Unit`".into());
+        };
+        self.runtime_call(
+            &format!("kt_compare_{suffix}"),
+            &[scalar, scalar],
+            ret,
+            &[left, right],
+        )
+    }
+
     /// A compiler-selected operation on built-in types, realized by the runtime.
     pub(super) fn intrinsic(
         &mut self,
