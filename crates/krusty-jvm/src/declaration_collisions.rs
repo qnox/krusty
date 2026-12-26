@@ -64,7 +64,7 @@ pub(crate) fn facade_slots(
 ) -> Result<Vec<FacadeSlot>, ()> {
     package_method_diagnostics::facade_slots(ir, override_results).map_err(|errors| {
         for (span, message) in errors {
-            diags.error(span, message);
+            diags.internal_error(span, message);
         }
     })
 }
@@ -164,7 +164,7 @@ pub(super) fn validate(
         Ok(clashes) => clashes,
         Err(errors) => {
             for (span, message) in errors {
-                diags.error(span, message);
+                diags.internal_error(span, message);
             }
             return Err(());
         }
@@ -178,7 +178,7 @@ pub(super) fn validate(
         Ok(clashes) => clashes,
         Err(errors) => {
             for (span, message) in errors {
-                diags.error(span, message);
+                diags.internal_error(span, message);
             }
             return Err(());
         }
@@ -2178,5 +2178,56 @@ mod tests {
         assert_eq!(rendered_callable_name("π٢"), "π٢");
         assert_eq!(rendered_callable_name("Ⅻ"), "`Ⅻ`");
         assert_eq!(rendered_callable_name("²"), "`²`");
+    }
+
+    #[test]
+    fn a_package_function_without_an_ir_function_is_an_internal_invariant_not_a_source_error() {
+        let mut ir = IrFile::default();
+        ir.package_functions.push(krusty::ir::IrPackageFunction {
+            function: 7,
+            name: "f".to_string(),
+            params: Vec::new(),
+            ret: krusty::types::Ty::Unit,
+            receiver: None,
+            param_defaults: Vec::new(),
+            suspend: false,
+            inline: false,
+            operator: false,
+            infix: false,
+            tailrec: false,
+            has_function_typed_parameter: false,
+            companion: false,
+            contract: None,
+            type_params: Vec::new(),
+            context_count: 0,
+            vararg_index: None,
+            visibility: krusty::types::Visibility::Public,
+            spellings: Default::default(),
+            source_order: 0,
+            signature_span: Span::new(4, 9),
+            external: None,
+        });
+        let mut diags = DiagSink::new();
+        let result = validate(
+            &ir,
+            &crate::override_results::OverrideResults::default(),
+            &krusty::backend::CheckedBackendCallables::default(),
+            &crate::property_references::DelegatedPropertyArrays::default(),
+            &mut diags,
+        );
+        assert!(result.is_err());
+        let reported = diags
+            .diags
+            .iter()
+            .map(|diagnostic| (diagnostic.kind, diagnostic.span, diagnostic.msg.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            reported,
+            [(
+                krusty::diag::DiagnosticKind::InternalInvariant,
+                Span::new(4, 9),
+                "internal error: package function platform-clash validation has no IR function"
+            )]
+        );
     }
 }

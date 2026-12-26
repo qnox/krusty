@@ -139,7 +139,7 @@ impl MissingContextParameter {
     pub(super) fn display(self, names: &[String]) -> String {
         names
             .get(self.index)
-            .filter(|name| !name.is_empty() && name.as_str() != "_")
+            .filter(|name| !name.is_empty())
             .map_or_else(
                 || self.ty.source_name(),
                 |name| format!("{name}: {}", self.ty.source_name()),
