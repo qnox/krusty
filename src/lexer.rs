@@ -798,8 +798,12 @@ impl<'a> Lexer<'a> {
     }
 
     /// Decimal digits with `_` separators between them (`1_000`), as the fraction and the exponent of a
-    /// floating literal take them. A `_` that no digit follows is not part of the literal.
+    /// floating literal take them. The run must start with a digit (`1e_1` is not a literal) and a `_`
+    /// that no digit follows is not part of it.
     fn digits_with_separators(&mut self) {
+        if !self.b.get(self.i).is_some_and(u8::is_ascii_digit) {
+            return;
+        }
         while self.i < self.b.len() && (self.b[self.i].is_ascii_digit() || self.b[self.i] == b'_') {
             self.i += 1;
         }
@@ -1349,6 +1353,18 @@ mod tests {
         assert_eq!(kinds("1.5"), vec![DoubleLit, Eof]);
         assert_eq!(kinds("\"hi\\n\""), vec![StringLit, Eof]);
         assert_eq!(kinds("true false"), vec![KwTrue, KwFalse, Eof]);
+    }
+
+    #[test]
+    fn digit_separators_in_floating_literals() {
+        use TokenKind::*;
+        assert_eq!(
+            kinds("3_600_000.0 1.2_5 1_000.5e2 2_5e-1"),
+            vec![DoubleLit, DoubleLit, DoubleLit, DoubleLit, Eof]
+        );
+        // The exponent digits must begin with a digit: the `_1` after `1e` is not swallowed into the literal.
+        assert_eq!(kinds("1e_1"), vec![DoubleLit, Ident, Eof]);
+        assert_eq!(kinds("1.2e_3"), vec![DoubleLit, Ident, Eof]);
     }
 
     #[test]
