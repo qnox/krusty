@@ -373,7 +373,14 @@ impl Emitter<'_> {
         code: &mut CodeBuilder,
     ) {
         self.mark_value_expression_start(coercion, code);
+        // The consumer reads the slot an overridden-call realization leaves, so the call itself
+        // does not narrow it.
+        let leaves_realized_slot =
+            self.erased_override_result(producer).is_some() && self.erased_results.insert(producer);
         self.emit_value(producer, code);
+        if leaves_realized_slot {
+            self.erased_results.remove(&producer);
+        }
         if !code.is_dead() && self.operand_lines.omitted_evaluated_result_end != Some(coercion) {
             if let Some(line) = self.ir.evaluated_result_end_line(coercion) {
                 self.mark_expression_line(coercion, line, code);
@@ -510,6 +517,9 @@ impl Emitter<'_> {
                 // Any other narrower slot is a smart cast (`p.type` proven `Ref.Cls`), which this
                 // coercion itself checks. A slot the coercion rebuilds rather than narrows (an
                 // annotation's stored `Class` read as `KClass`) is a representation, not a bound.
+                // A call bound to a wider JVM signature than the provider declared (a class's
+                // `get(Object)` bridge over its typed `get(String)`) leaves that signature's
+                // result.
                 let slot = self
                     .erased_override_result(*arg)
                     .or_else(|| self.ir.physical_type(*arg))

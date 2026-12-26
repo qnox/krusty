@@ -1208,6 +1208,19 @@ impl Emitter<'_> {
                 .unwrap_or_else(|| self.value_ty(operand));
             return (physical, semantic);
         }
+        // A call bound to a wider JVM signature than its provider declared leaves that
+        // signature's result, which the type operation checks or casts itself.
+        if self.transformed_result(operand).is_none() {
+            if let Some(slot) = self.erased_override_result(operand) {
+                let inserted = self.erased_results.insert(operand);
+                self.emit_value(operand, code);
+                if inserted {
+                    self.erased_results.remove(&operand);
+                }
+                let semantic = self.ir.logical_type(operand).unwrap_or(slot);
+                return (slot, semantic);
+            }
+        }
         // Any other suspension point the transformer takes leaves its callee's declared result, not
         // the erased result the common IR records.
         let physical = match self.transformed_result(operand) {
