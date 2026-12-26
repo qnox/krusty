@@ -27,7 +27,9 @@ impl AccessPlan {
         facade: &str,
         jvm_default: super::JvmDefaultMode,
         facts: &AccessPlanFacts,
-    ) -> Self {
+    ) -> Result<Self, crate::member_dispatch::MissingClassifier> {
+        let classifiers =
+            crate::member_dispatch::CheckedDispatchClassifiers::new(ir, facts.signature_symbols);
         let class_member_fids = class_member_function_ids(ir, facts.generated_members);
         let contexts = static_accessors::emission_contexts(ir, &class_member_fids);
         let members = access_bridges::plan_member_bridges(
@@ -36,13 +38,17 @@ impl AccessPlan {
             jvm_default,
             facts.property_realizations,
             &contexts,
-        );
+            &classifiers,
+        )
+        .inspect_err(|unknown| {
+            krusty::trace_compiler!("emit", "JVM member access bridges: {unknown}");
+        })?;
         let candidates =
             static_accessors::plan_candidates(ir, facts, &members, &contexts, &class_member_fids);
-        Self {
+        Ok(Self {
             members,
             candidates,
-        }
+        })
     }
 }
 
@@ -79,5 +85,6 @@ impl AccessPlan {
                 generated_members: &Default::default(),
             },
         )
+        .expect("a hand-built file has every classifier its bridges need")
     }
 }

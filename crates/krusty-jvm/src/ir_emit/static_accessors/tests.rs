@@ -152,7 +152,8 @@ fn inline_published_default_bridges_follow_declared_methods_with_owner_debug_inf
             local_delegate_access: &local_delegate_access,
             generated_members: &generated_members,
         },
-    );
+    )
+    .unwrap();
     let run = EmitRun::default();
     let classes = crate::ir_emit::emit_all_with_checked_classifiers(
         &ir,
