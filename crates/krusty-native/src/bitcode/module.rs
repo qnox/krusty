@@ -11,11 +11,34 @@ const MODULE_BLOCK: u32 = 8;
 const CONSTANTS_BLOCK: u32 = 11;
 const FUNCTION_BLOCK: u32 = 12;
 const TYPE_BLOCK: u32 = 17;
+const PARAMATTR_BLOCK: u32 = 9;
+const PARAMATTR_GROUP_BLOCK: u32 = 10;
 const STRTAB_BLOCK: u32 = 23;
 
 const MODULE_CODE_VERSION: u32 = 1;
 const MODULE_CODE_GLOBALVAR: u32 = 7;
 const MODULE_CODE_FUNCTION: u32 = 8;
+/// The operand of a function record that names its attribute list, 1-based, 0 for none.
+const FUNCTION_PARAMATTR_OPERAND: usize = 6;
+/// `PARAMATTR_CODE_ENTRY`: the groups an attribute list holds.
+const PARAMATTR_CODE_ENTRY: u32 = 2;
+/// `PARAMATTR_GRP_CODE_ENTRY`: a group's id, the position it applies to, then its attributes.
+const PARAMATTR_GRP_CODE_ENTRY: u32 = 3;
+
+/// The attributes whose presence changes how a call is made on a C target: where an argument
+/// travels or how it is extended. A helper carrying one is refused rather than translated as if
+/// the value were passed plainly. `(LLVM attribute kind, name)`.
+const CALLING_CONVENTION_ATTRIBUTES: &[(u64, &str)] = &[
+    (3, "byval"),
+    (5, "inreg"),
+    (8, "nest"),
+    (24, "signext"),
+    (29, "sret"),
+    (34, "zeroext"),
+    (38, "inalloca"),
+    (65, "preallocated"),
+    (69, "byref"),
+];
 const STRTAB_BLOB: u32 = 1;
 
 const TYPE_CODE_VOID: u32 = 2;
@@ -232,6 +255,11 @@ struct Decoder {
     types: Vec<Type>,
     globals: Vec<Global>,
     functions: Vec<(Function, bool)>,
+    /// Why each function's attribute list refuses it, parallel to `functions`.
+    function_refusals: Vec<Option<String>>,
+    /// For each attribute list, 0-based: the attribute that changes the calling convention, or why
+    /// the list cannot be read.
+    attribute_lists: Vec<Result<Option<&'static str>, String>>,
     values: Vec<Value>,
 }
 
@@ -242,7 +270,56 @@ impl Decoder {
             types: Vec::new(),
             globals: Vec::new(),
             functions: Vec::new(),
+            function_refusals: Vec::new(),
+            attribute_lists: Vec::new(),
             values: Vec::new(),
+        }
+    }
+
+    /// Read the attribute groups and lists, which stand ahead of the function records.
+    fn attributes(&mut self, module: &Block) {
+        let mut groups = std::collections::HashMap::new();
+        for block in module
+            .blocks()
+            .filter(|block| block.id == PARAMATTR_GROUP_BLOCK)
+        {
+            for record in block
+                .records()
+                .filter(|r| r.code == PARAMATTR_GRP_CODE_ENTRY)
+            {
+                if let Some(&group) = record.operands.first() {
+                    groups.insert(group, group_attribute(&record.operands));
+                }
+            }
+        }
+        for block in module.blocks().filter(|block| block.id == PARAMATTR_BLOCK) {
+            for record in block.records().filter(|r| r.code == PARAMATTR_CODE_ENTRY) {
+                let mut changing = Ok(None);
+                for group in &record.operands {
+                    match groups.get(group) {
+                        Some(Ok(Some(name))) if changing == Ok(None) => changing = Ok(Some(*name)),
+                        Some(Err(why)) if changing == Ok(None) => changing = Err(why.clone()),
+                        None if changing == Ok(None) => {
+                            changing = Err("an attribute group it does not define".into());
+                        }
+                        _ => {}
+                    }
+                }
+                self.attribute_lists.push(changing);
+            }
+        }
+    }
+
+    /// Why the attribute list `id` (1-based, 0 for none) refuses a function or a call.
+    fn attribute_refusal(&self, id: u64) -> Option<String> {
+        let list = usize::try_from(id.checked_sub(1)?).ok()?;
+        match self.attribute_lists.get(list) {
+            Some(Ok(None)) => None,
+            Some(Ok(Some(name))) => Some(format!(
+                "it passes or returns a value with the `{name}` attribute, which changes the calling convention"
+            )),
+            Some(Err(why)) => Some(format!("its attributes cannot be read ({why})")),
+            None => Some("it names an attribute list the module does not hold".into()),
         }
     }
 
@@ -258,6 +335,7 @@ impl Decoder {
         for block in module.blocks().filter(|block| block.id == TYPE_BLOCK) {
             self.types(block)?;
         }
+        self.attributes(module);
         for record in module.records() {
             match record.code {
                 MODULE_CODE_GLOBALVAR => initializers.push(self.global(record)?),
@@ -274,8 +352,16 @@ impl Decoder {
         }
         let mut bodies = module.blocks().filter(|block| block.id == FUNCTION_BLOCK);
         let mut functions = Vec::new();
-        for (mut function, defined) in std::mem::take(&mut self.functions) {
-            if defined {
+        let refusals = std::mem::take(&mut self.function_refusals);
+        for ((mut function, defined), refusal) in std::mem::take(&mut self.functions)
+            .into_iter()
+            .zip(refusals)
+        {
+            if let (true, Some(why)) = (defined, refusal) {
+                // A body is still one block of the stream for each defined function.
+                bodies.next();
+                function.body = Err(why);
+            } else if defined {
                 let block = bodies
                     .next()
                     .ok_or_else(|| ModuleError::Unsupported("a function without a body".into()))?;
@@ -376,6 +462,8 @@ impl Decoder {
         else {
             return unsupported("a short function record");
         };
+        self.function_refusals
+            .push(operand(FUNCTION_PARAMATTR_OPERAND).and_then(|id| self.attribute_refusal(id)));
         self.values.push(Value {
             ty: TypeId(ty as u32),
             kind: ValueKind::Function(self.functions.len()),
@@ -505,6 +593,9 @@ impl Decoder {
                 .copied()
                 .ok_or_else(|| "a short call record".to_string())
         };
+        if let Some(why) = self.attribute_refusal(word(0)?) {
+            return Err(why);
+        }
         let flags = word(1)?;
         if (flags >> CALL_CCONV_SHIFT) & CALL_CCONV_MASK != C_CALLING_CONVENTION {
             return Err("it calls with a calling convention other than C".into());
@@ -550,6 +641,52 @@ impl Decoder {
         };
         Ok((self.types[result.0 as usize] != Type::Void).then_some(*result))
     }
+}
+
+/// The attribute of a group record that changes the calling convention, or why the group cannot
+/// be read. The record is the group id, the position it applies to, then each attribute: an enum
+/// attribute `0, kind`, an integer one `1, kind, value`, a string one `3, key, 0` or
+/// `4, key, 0, value, 0`, a type one `5, kind` or `6, kind, type`.
+fn group_attribute(operands: &[u64]) -> Result<Option<&'static str>, String> {
+    let mut at = 2;
+    let mut found = None;
+    while at < operands.len() {
+        let kind = match operands[at] {
+            0 | 5 => {
+                at += 2;
+                operands.get(at - 1)
+            }
+            1 | 6 => {
+                at += 3;
+                operands.get(at - 2)
+            }
+            3 | 4 => {
+                let strings = if operands[at] == 3 { 1 } else { 2 };
+                at += 1;
+                for _ in 0..strings {
+                    let end = operands[at.min(operands.len())..]
+                        .iter()
+                        .position(|&character| character == 0)
+                        .ok_or("a string attribute without its end")?;
+                    at += end + 1;
+                }
+                None
+            }
+            other => return Err(format!("an attribute record of kind {other}")),
+        };
+        if at > operands.len() {
+            return Err("a short attribute record".into());
+        }
+        if let Some(kind) = kind {
+            if found.is_none() {
+                found = CALLING_CONVENTION_ATTRIBUTES
+                    .iter()
+                    .find(|(id, _)| id == kind)
+                    .map(|(_, name)| *name);
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// How a function-block record that is not read is named in an error: the instruction when it is
