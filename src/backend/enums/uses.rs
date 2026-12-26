@@ -4,7 +4,7 @@ use crate::fx_hash::{HashMap, HashSet};
 use crate::ir::{Callee, ExprId, FunId, IrExpr, IrFile, IrIntrinsic};
 use crate::types::{Ty, TypeName};
 
-use super::initializer::{call, read_slot};
+use super::initializer::{initialize, read_slot};
 use super::Realized;
 
 /// Rewrite each use in an emitted body, the realization's own bodies included (a constant's
@@ -151,7 +151,7 @@ fn rewrite_one(ir: &mut IrFile, realized: &HashMap<TypeName, Realized>, expressi
                 })
                 .expect("a checked enum constant names one of its enum's constants");
             let slot = enum_class.slots[ordinal];
-            let build = call(ir, enum_class.initializer, Vec::new(), Ty::Unit);
+            let build = initialize(ir, enum_class.initializer, enum_class.ready_flag);
             let read = read_slot(ir, slot, Ty::obj_name(classifier));
             IrExpr::Block {
                 stmts: vec![build],

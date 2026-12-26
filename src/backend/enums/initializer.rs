@@ -42,7 +42,7 @@ pub(super) fn build(
     let list = static_slot(ir, format!("{owner}$entries"), Ty::nullable(entries_ty));
     let built_by_initializer = matches!(entries_list, EntriesList::Runtime);
 
-    let initializer = initializer(
+    let (initializer, ready_flag) = initializer(
         ir,
         class,
         &slots,
@@ -72,6 +72,7 @@ pub(super) fn build(
         values,
         value_of,
         entries,
+        ready_flag,
     }
 }
 
@@ -213,7 +214,7 @@ fn initializer(
     flag: u32,
     entries: Option<u32>,
     contract: Contract,
-) -> FunId {
+) -> (FunId, u32) {
     let declaration = &ir.classes[class as usize];
     let classifier = declaration.fq_name_id();
     let name = format!("{}$initEntries", declaration.fq_name());
@@ -371,6 +372,30 @@ fn initializer(
     });
     ir.set_logical_type(guarded, Ty::Unit);
 
+    let when = when_unbuilt(ir, flag, guarded);
+    let mut steps = Vec::new();
+    // A class-static phase owns the sticky failure flag. An enum without those phases has
+    // no class-static flag to inspect before its entry construction.
+    let checks_failure = (has_own_statics || has_after_companion)
+        && super::super::class_statics::remembers_initialization_failure(ir);
+    if checks_failure {
+        use crate::ir::IrClassActivationStep::CheckFailure;
+        steps.push(
+            ir.add_expr(IrExpr::RunClassActivation(Box::new([CheckFailure(
+                classifier,
+            )]))),
+        );
+    }
+    steps.push(when);
+    let body = unit_block(ir, steps);
+    let initializer = function(ir, name, Vec::new(), Ty::Unit, body);
+    // A set flag is a call that returns at once: the failure check only matters while the flag is
+    // clear, since a constant or a static that throws resets it.
+    (initializer, flag)
+}
+
+/// `when (flag == false) { run }`: `run` only while the enum at `flag` is not built.
+fn when_unbuilt(ir: &mut IrFile, flag: u32, run: ExprId) -> ExprId {
     let ready = ir.add_expr(IrExpr::GetStatic(flag));
     ir.set_logical_type(ready, Ty::Boolean);
     let unset = constant(ir, IrConst::Boolean(false), Ty::Boolean);
@@ -382,26 +407,19 @@ fn initializer(
     });
     ir.set_logical_type(pending, Ty::Boolean);
     let when = ir.add_expr(IrExpr::When {
-        branches: vec![(Some(pending), guarded)],
+        branches: vec![(Some(pending), run)],
         origin: crate::ir::IrWhenOrigin::Synthesized,
     });
     ir.set_logical_type(when, Ty::Unit);
-    let mut steps = Vec::new();
-    // A class-static phase owns the sticky failure flag. An enum without those phases has
-    // no class-static flag to inspect before its entry construction.
-    if (has_own_statics || has_after_companion)
-        && super::super::class_statics::remembers_initialization_failure(ir)
-    {
-        use crate::ir::IrClassActivationStep::CheckFailure;
-        steps.push(
-            ir.add_expr(IrExpr::RunClassActivation(Box::new([CheckFailure(
-                classifier,
-            )]))),
-        );
-    }
-    steps.push(when);
-    let body = unit_block(ir, steps);
-    function(ir, name, Vec::new(), Ty::Unit, body)
+    when
+}
+
+/// A use of the enum whose initializer is `initializer`: the call, made only while the enum is
+/// not built (`ready` is its flag). A use that runs the call every time pays for a call whose
+/// answer is already known.
+pub(super) fn initialize(ir: &mut IrFile, initializer: FunId, ready: u32) -> ExprId {
+    let build = call(ir, initializer, Vec::new(), Ty::Unit);
+    when_unbuilt(ir, ready, build)
 }
 
 /// `values()`: run the initializer, then answer a fresh array of the constants.
