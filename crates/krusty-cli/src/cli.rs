@@ -220,6 +220,7 @@ pub struct Options {
     pub assertions: Option<String>,
     /// `-Xstring-concat`: how a string concatenation is built.
     pub string_concat: StringConcatMode,
+    pub jsr305: krusty::jvm::jsr305::Jsr305Settings,
     pub when_expressions: WhenExpressionMode,
     /// `-Xuse-inline-scopes-numbers` (kotlinc's `USE_INLINE_SCOPES_NUMBERS` configuration): name
     /// inlined locals by their inline scope's number instead of `$iv` suffixes.
@@ -302,6 +303,7 @@ impl Default for Options {
             return_value_checker: None,
             assertions: None,
             string_concat: StringConcatMode::default(),
+            jsr305: Default::default(),
             when_expressions: WhenExpressionMode::default(),
             inline_scopes_numbers: false,
             actualizes_past_frontend_errors: false,
