@@ -50,6 +50,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
         mut file_class_names,
         user_defined,
         user_base_classes,
+        bootstrap_symbols,
     } = universe;
     let DeclaredClassifierInventory {
         legacy_anonymous_lexical_scopes,
@@ -65,11 +66,12 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
         &file_class_names,
         &user_defined,
     );
+    let bootstrap_source = bootstrap_symbols.over(&*libraries);
     let inheritance = InheritedNestedClassifiers {
         direct_supertypes: &source_direct_supertypes,
         interfaces: &source_interfaces,
         visibility: &source_classifier_visibility,
-        libraries: &*libraries,
+        source: &bootstrap_source,
     };
     // Nested alias templates need this inventory: a right-hand side may name a nested classifier
     // inherited from a supertype, which the file scope does not contain.
@@ -1951,17 +1953,11 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                         };
                         if compact_headers.is_some() {
                             let flags = property_header.flags;
-                            validate_member_property_shape(
+                            validate_member_property_header_shape(
                                 property_header.span,
                                 owner_is_interface,
                                 property_header.getter_declared,
-                                flags.has(crate::fir::DeclarationFlags::CUSTOM_GETTER),
-                                flags.has(crate::fir::DeclarationFlags::HAS_INITIALIZER),
-                                flags.has(crate::fir::DeclarationFlags::DELEGATED),
-                                flags.has(crate::fir::DeclarationFlags::LATEINIT),
-                                flags.has(crate::fir::DeclarationFlags::ABSTRACT),
-                                flags.has(crate::fir::DeclarationFlags::EXTERNAL),
-                                flags.has(crate::fir::DeclarationFlags::EXPECT),
+                                flags,
                                 diags,
                             );
                             validate_context_property_shape(
@@ -2765,7 +2761,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             ret_shape: self_shape,
                             visibility: copy_annotations.copy_visibility(
                                 respects_ctor_visibility,
-                                c.primary_ctor_visibility,
+                                c.primary_ctor_modifiers.visibility,
                             ),
                             stable_declaration: compact_generated_member_declaration(
                                 compact_headers,
@@ -2809,7 +2805,9 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                                     diags.report_error(
                                         // An unresolved supertype is diagnosed at its own source span.
                                         supertype_reference_span(&classifier_header, c.span, s),
-                                        crate::diagnostic_wording::unresolved_reference(segment),
+                                        crate::diagnostic_wording::unresolved_type_reference(
+                                            &segment.name,
+                                        ),
                                     );
                                 }
                                 s.to_string()

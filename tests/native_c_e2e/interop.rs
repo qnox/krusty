@@ -46,7 +46,7 @@ pub(super) const SUM_IMPLEMENTATION: &str =
 
 /// The C implementation of `krusty_fixture_pointer`: a null argument answers address 4096 and any
 /// other pointer the address one past it, so the result shows which address crossed.
-const POINTER_IMPLEMENTATION: &str = "\
+pub(super) const POINTER_IMPLEMENTATION: &str = "\
 void *krusty_fixture_pointer(void *value) {
     return value == 0 ? (void *)4096 : (void *)((char *)value + 1);
 }
@@ -74,7 +74,8 @@ impl Drop for Scratch {
 }
 
 pub(super) fn fixture() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/native_cinterop/direct_call.klib")
+    Path::new(krusty::toolchain::checkout_root())
+        .join("tests/fixtures/native_cinterop/direct_call.klib")
 }
 
 fn libraries(target: NativeTarget) -> Option<krusty_native::NativeKlibInputs> {
@@ -428,20 +429,26 @@ long long krusty_shared_scale(long long value, int factor) { return value * fact
 const SHARED_LIBRARY: &str = "libkrusty_shared_call.so";
 
 fn shared_fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/native_cinterop")
+    Path::new(krusty::toolchain::checkout_root()).join("tests/fixtures/native_cinterop")
 }
 
 /// Build the C implementation of `shared_call.h` as the shared library [`SHARED_LIBRARY`] in
 /// `directory`, named by that soname.
 fn shared_library(compiler: &str, directory: &Path) {
-    let source = directory.join("shared_call.c");
-    std::fs::write(&source, SHARED_IMPLEMENTATION).expect("write the C implementation");
+    build_shared_library(compiler, directory, SHARED_LIBRARY, SHARED_IMPLEMENTATION);
+}
+
+/// Build the C `implementation` of a fixture header as the shared library named `soname` in
+/// `directory`.
+fn build_shared_library(compiler: &str, directory: &Path, soname: &str, implementation: &str) {
+    let source = directory.join(format!("{soname}.c"));
+    std::fs::write(&source, implementation).expect("write the C implementation");
     let output = Command::new(compiler)
         .args(["-std=c11", "-O0", "-shared", "-fPIC", "-I"])
         .arg(shared_fixtures())
-        .arg(format!("-Wl,-soname,{SHARED_LIBRARY}"))
+        .arg(format!("-Wl,-soname,{soname}"))
         .arg("-o")
-        .arg(directory.join(SHARED_LIBRARY))
+        .arg(directory.join(soname))
         .arg(&source)
         .output()
         .expect("run the C compiler");
@@ -631,6 +638,159 @@ fn a_program_against_a_krusty_built_interop_klib_links_and_calls_its_shared_libr
             String::new()
         ),
         "the program calls both C functions through the imported shared library"
+    );
+}
+
+const FIXED_DOUBLE_SOURCE: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import fixture.fixeddouble.krusty_fixed_double_sum
+
+fun box(): String {
+    if (krusty_fixed_double_sum(0.5, 0) != 0.5) return \"wrong empty sum\"
+    if (krusty_fixed_double_sum(0.5, 3, 1.0, 2.5f, 3.0) != 7.0) return \"wrong sum\"
+    if (krusty_fixed_double_sum(1.0, 9, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0) != 46.0) return \"wrong stack sum\"
+    return \"OK\"
+}
+";
+
+const FIXED_DOUBLE_IMPLEMENTATION: &str = "\
+#include <stdarg.h>
+#include \"variadic_fixed_double.h\"
+
+double krusty_fixed_double_sum(double base, int count, ...) {
+    va_list values;
+    va_start(values, count);
+    double total = base;
+    for (int index = 0; index < count; index++) total += va_arg(values, double);
+    va_end(values);
+    return total;
+}
+";
+
+/// A variadic C function whose fixed part holds a floating-point parameter: the vector registers it
+/// uses count toward the number the call announces in `%al`, so the callee's `va_arg` reads every
+/// variable `double` from the registers the call filled.
+#[test]
+fn a_fixed_double_before_floating_variable_arguments_is_counted_in_the_vector_registers() {
+    let Some(target) = NativeTarget::host()
+        .filter(|target| target.arch == Arch::X86_64 && krusty_native::can_link(*target))
+    else {
+        return;
+    };
+    let Some(stdlib) = krusty::toolchain::kotlin_stdlib_klib(
+        krusty::compilation_target::CompilationTarget::Native,
+    ) else {
+        assert!(
+            std::env::var_os("KRUSTY_REQUIRE_KLIB").is_none(),
+            "required Native stdlib KLIB is unavailable"
+        );
+        return;
+    };
+    if !native_sysroot_installed(target) {
+        return;
+    }
+    let scratch = Scratch::new();
+    let soname = "libkrusty_fixed_double.so";
+    build_shared_library(
+        &c_compiler().expect("a host C compiler"),
+        &scratch.0,
+        soname,
+        FIXED_DOUBLE_IMPLEMENTATION,
+    );
+    let klib = scratch.0.join("variadic_fixed_double.klib");
+    let built = Command::new(common::krusty_binary())
+        .arg("cinterop")
+        .arg("-def")
+        .arg(shared_fixtures().join("variadic_fixed_double.def"))
+        .arg("-compiler-option")
+        .arg(format!("-I{}", shared_fixtures().display()))
+        .arg("-linker-option")
+        .arg(format!("-L{}", scratch.0.display()))
+        .arg("-o")
+        .arg(&klib)
+        .output()
+        .expect("run krusty cinterop");
+    assert_eq!(
+        (
+            built.status.code(),
+            String::from_utf8_lossy(&built.stdout).into_owned(),
+            String::from_utf8_lossy(&built.stderr).into_owned()
+        ),
+        (Some(0), String::new(), String::new()),
+        "krusty cinterop builds the interop KLIB silently"
+    );
+    let loaded = scratch.0.join("loaded");
+    std::fs::create_dir_all(&loaded).expect("create the loader's library directory");
+    std::fs::rename(scratch.0.join(soname), loaded.join(soname))
+        .expect("move the shared library out of the link's reach");
+    let (libraries, imports) = krusty_native::NativeKlibInputs::open(
+        &[
+            krusty::klib_libraries::KlibLibraryInput::dependency(klib),
+            krusty::klib_libraries::KlibLibraryInput::platform_stdlib(
+                stdlib,
+                krusty::klib_libraries::KlibStdlibSemantics::Native,
+            ),
+        ],
+        target,
+        krusty::klib_libraries::KlibSignatureLink::default(),
+    )
+    .expect("assemble the interop KLIB and Native stdlib KLIB")
+    .into_parts();
+    let inputs = [SourceInput::kotlin(FIXED_DOUBLE_SOURCE).with_file_stem("fixedDouble")];
+    let stems = ["fixedDouble".to_owned()];
+    let mut diags = DiagSink::new();
+    let backend = CraneliftBackend::new(target)
+        .with_entry(Entry::Box)
+        .verified();
+    let analysis = krusty::frontend::analyze_source_set_streaming(
+        &inputs,
+        krusty::frontend::PlatformProvider::new(backend.compilation_target(), Box::new(libraries)),
+        &Session::new(
+            krusty::features::LangFeatures::from_environment(),
+            "fixed-double",
+        ),
+        &mut diags,
+    );
+    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
+    assert_eq!(
+        diags.render_all(
+            &[("fixedDouble.kt", FIXED_DOUBLE_SOURCE)],
+            krusty::diag::DiagnosticNames::Hidden
+        ),
+        ""
+    );
+    let objects = artifacts
+        .iter()
+        .filter(|(name, _)| name.ends_with(".o"))
+        .map(|(_, bytes)| bytes.as_slice())
+        .collect::<Vec<_>>();
+    let image = krusty_native::link_program_with_libraries(&objects, &imports, target)
+        .expect("link the Native program with its imported library");
+    let executable = scratch.0.join("program");
+    std::fs::write(&executable, image).expect("write the Native program");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755))
+            .expect("make the Native program executable");
+    }
+    let output = common::run_freshly_written(
+        Command::new(&executable)
+            .env_clear()
+            .env("LD_LIBRARY_PATH", &loaded),
+    )
+    .expect("run the Native program");
+    assert_eq!(
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned()
+        ),
+        (
+            Some(0),
+            format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+            String::new()
+        )
     );
 }
 

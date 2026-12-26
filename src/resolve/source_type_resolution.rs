@@ -6,7 +6,7 @@
 
 use crate::ast::{File, TypeRef};
 use crate::diag::DiagSink;
-use crate::diagnostic_wording::unresolved_reference;
+use crate::diagnostic_wording::unresolved_type_reference;
 use crate::types::{type_name, FnAnnotation, FnAnnotationSite, Ty, TyKind, TypeName};
 
 use super::{Checker, CheckerScope, ClassNames, ClassifierBindingError, SymbolTable, TParams};
@@ -265,18 +265,10 @@ fn apply_alias_expansion(
     if alias.target != resolved {
         return base;
     }
-    if alias.formals.len() != args.len() {
-        // A wrong argument count has no expansion. The signature pass reports the application at
-        // its written argument list (`type_argument_arity`), which this name-keyed table lacks.
+    let Some(expansion) = alias.apply(args) else {
+        // The signature pass reports the bad argument count at its written argument list.
         return Ty::Error;
-    }
-    let bindings = alias
-        .formals
-        .iter()
-        .map(crate::types::TyParamName::from)
-        .zip(args.iter().copied())
-        .collect::<crate::symbol_resolver::GSigBinds>();
-    let expansion = crate::types::ty_subst_alias_expansion(alias.expansion, &bindings);
+    };
     crate::trace_compiler!(
         "signature",
         "apply typealias spelling={} identity={:?} target={:?} formals={:?} arguments={args:?} template={:?} expansion={expansion:?}",
@@ -468,10 +460,10 @@ pub(super) fn ty_of_ref_with(
             // The signature pass reports an ambiguous classifier with its candidates.
             Some(ClassifierBindingError::Ambiguous(_)) => {}
             Some(ClassifierBindingError::Unresolved(segment)) => {
-                diags.report_error(reference.span, unresolved_reference(segment));
+                diags.report_error(reference.span, unresolved_type_reference(&segment.name));
             }
             None => {
-                diags.report_error(reference.span, unresolved_reference(&reference.name));
+                diags.report_error(reference.span, unresolved_type_reference(&reference.name));
             }
         }
         Ty::Error

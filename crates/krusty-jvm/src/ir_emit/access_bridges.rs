@@ -6,6 +6,35 @@
 use super::inherited_member_target::InheritedMemberTarget;
 use super::*;
 
+/// The `access$<name>` bridges the callable references to `class`'s private functions call, which
+/// kotlinc appends to the class after its declared members. Each is the function the JVM lowered it
+/// into, emitted as any other method.
+pub(super) fn emit_function_reference_bridges(
+    ir: &IrFile,
+    class: &krusty::ir::IrClass,
+    facade: &str,
+    cw: &mut ClassWriter,
+    env: &EmitEnv,
+) {
+    for &target in &class.methods {
+        let Some(bridge) = env.generated_members.function_reference_bridge(target) else {
+            continue;
+        };
+        emit_method(
+            ir,
+            bridge,
+            MethodSlot {
+                static_owner: StaticOwner::Class(class.fq_name),
+                instance: false,
+            },
+            &class.fq_name(),
+            facade,
+            cw,
+            env,
+        );
+    }
+}
+
 pub(super) fn emit_function_reference_access_bridge(
     ir: &IrFile,
     fid: u32,
@@ -416,9 +445,10 @@ fn exported_source_property_bridge(
 /// and lives in another package.
 fn enclosing_protected_subclass(
     ir: &IrFile,
+    classifiers: &crate::member_dispatch::CheckedDispatchClassifiers<'_>,
     caller: krusty::ir::ClassId,
     target: krusty::types::TypeName,
-) -> Option<krusty::types::TypeName> {
+) -> Result<Option<krusty::types::TypeName>, crate::member_dispatch::MissingClassifier> {
     let mut pending = std::collections::VecDeque::from([caller]);
     let mut seen = krusty::fx_hash::HashSet::default();
     seen.insert(caller);
@@ -427,17 +457,19 @@ fn enclosing_protected_subclass(
             if !seen.insert(next) {
                 continue;
             }
-            let next_name = ir.classes.get(next as usize)?.fq_name;
+            let Some(next_name) = ir.classes.get(next as usize).map(|class| class.fq_name) else {
+                return Ok(None);
+            };
             if next_name != target
                 && next_name.namespace() != target.namespace()
-                && extends_target(ir, next, target)
+                && crate::member_dispatch::inherits(classifiers, next_name, target)?
             {
-                return Some(next_name);
+                return Ok(Some(next_name));
             }
             pending.push_back(next);
         }
     }
-    None
+    Ok(None)
 }
 
 /// Every exact classifier edge out of `class`'s lexical enclosure. A function can be attached to
@@ -455,17 +487,20 @@ pub(super) fn enclosing_classes(
         return Vec::new();
     };
     match enclosure {
-        krusty::ir::IrEnclosure::Function(function) | krusty::ir::IrEnclosure::Lambda(function) => {
-            ir.class_method_owners
-                .get(&function)
-                .into_iter()
-                .flatten()
-                .copied()
-                .filter(|&owner| owner != class)
-                .collect()
-        }
+        krusty::ir::IrEnclosure::Function(function)
+        | krusty::ir::IrEnclosure::DefaultFunction(function)
+        | krusty::ir::IrEnclosure::VersionWrapper { function, .. }
+        | krusty::ir::IrEnclosure::Lambda(function) => ir
+            .class_method_owners
+            .get(&function)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|&owner| owner != class)
+            .collect(),
         krusty::ir::IrEnclosure::ClassInitializer(owner)
         | krusty::ir::IrEnclosure::Constructor { class: owner, .. }
+        | krusty::ir::IrEnclosure::DefaultConstructor { class: owner, .. }
         | krusty::ir::IrEnclosure::Classifier(owner) => vec![owner],
         krusty::ir::IrEnclosure::PropertyAccessor { property, setter } => {
             let function = super::property_accessor_function(ir, property, setter);
@@ -479,33 +514,6 @@ pub(super) fn enclosing_classes(
         }
         krusty::ir::IrEnclosure::File => Vec::new(),
     }
-}
-
-fn extends_target(
-    ir: &IrFile,
-    class: krusty::ir::ClassId,
-    target: krusty::types::TypeName,
-) -> bool {
-    let mut current = class;
-    let mut seen = krusty::fx_hash::HashSet::default();
-    while seen.insert(current) {
-        let Some(declared) = ir.classes.get(current as usize) else {
-            return false;
-        };
-        if declared.superclass == target
-            || declared
-                .interfaces
-                .iter_ids()
-                .any(|interface| interface == target)
-        {
-            return true;
-        }
-        let Some(superclass) = ir.class_id_by_name(declared.superclass) else {
-            return false;
-        };
-        current = superclass;
-    }
-    false
 }
 
 /// The local-variable names of a protected property accessor's parameters: the setter's value is
@@ -540,15 +548,26 @@ pub(super) fn plan_member_bridges(
     opts: &EmitOptions,
     contexts: &[static_accessors::EmissionContext],
 ) {
-    let private_calls = cross_owner_member_calls(
+    let bridges = cross_owner_member_calls(
         ir,
         facade,
         contexts,
         opts.jvm_default != JvmDefaultMode::Disable,
         env.property_realizations,
-    )
-    .publish(env.run);
-    *env.run.private_member_bridge_calls.borrow_mut() = private_calls;
+        &env.dispatch_classifiers,
+    );
+    match bridges {
+        Ok(bridges) => {
+            let private_calls = bridges.publish(env.run);
+            *env.run.private_member_bridge_calls.borrow_mut() = private_calls;
+        }
+        Err(unknown) => {
+            krusty::trace_compiler!("emit", "JVM member access bridges: {unknown}");
+            env.run.set_emit_error(
+                "member access bridges are missing a checked backend classifier fact".to_string(),
+            );
+        }
+    }
 }
 
 /// Find private instance calls whose caller and declaration are different JVM classes, and
@@ -563,11 +582,13 @@ pub(super) fn cross_owner_member_calls(
     contexts: &[static_accessors::EmissionContext],
     private_interface_bodies_are_members: bool,
     realizations: &crate::property_realizations::PropertyRealizations,
-) -> MemberAccessBridges {
+    classifiers: &crate::member_dispatch::CheckedDispatchClassifiers<'_>,
+) -> Result<MemberAccessBridges, crate::member_dispatch::MissingClassifier> {
     let exporting = static_accessors::inline_functions_exporting_private_access(ir, contexts);
     let mut private = krusty::fx_hash::HashSet::default();
     let mut private_calls = krusty::fx_hash::HashMap::default();
     let mut protected = krusty::fx_hash::HashMap::default();
+    let mut missing = None;
     let mut scan = |owner: &str,
                     caller: Option<krusty::ir::ClassId>,
                     root: krusty::ir::ExprId,
@@ -957,7 +978,16 @@ pub(super) fn cross_owner_member_calls(
                             // and expression-owner spellings may name the anonymous caller; neither is
                             // an alternate source of subclass identity.
                             let bridge_owner = caller.and_then(|caller| {
-                                enclosing_protected_subclass(ir, caller, dependency.owner)
+                                enclosing_protected_subclass(
+                                    ir,
+                                    classifiers,
+                                    caller,
+                                    dependency.owner,
+                                )
+                                .unwrap_or_else(|unknown| {
+                                    missing = Some(unknown);
+                                    None
+                                })
                             });
                             if let Some(bridge_owner) = bridge_owner {
                                 krusty::trace_compiler!(
@@ -1001,10 +1031,13 @@ pub(super) fn cross_owner_member_calls(
             );
         }
     }
-    MemberAccessBridges {
-        private,
-        private_calls,
-        protected,
+    match missing {
+        Some(unknown) => Err(unknown),
+        None => Ok(MemberAccessBridges {
+            private,
+            private_calls,
+            protected,
+        }),
     }
 }
 
@@ -1337,7 +1370,7 @@ pub(super) fn emit_selected_member_call(
     cw: &mut ClassWriter,
     code: &mut CodeBuilder,
     call: &SelectedMemberCall<'_>,
-) {
+) -> Option<u16> {
     match select_member_invocation(
         ir,
         run,
@@ -1347,18 +1380,22 @@ pub(super) fn emit_selected_member_call(
         call.protected.is_some(),
         call.export_private_calls,
     ) {
-        MemberInvocation::ProtectedBridge => emit_protected_member_invocation(
-            cw,
-            code,
-            call.protected
-                .expect("a protected-bridge invocation carries its bridge"),
-            call,
-        ),
+        MemberInvocation::ProtectedBridge => {
+            emit_protected_member_invocation(
+                cw,
+                code,
+                call.protected
+                    .expect("a protected-bridge invocation carries its bridge"),
+                call,
+            );
+            None
+        }
         MemberInvocation::PrivateExtensionBridge => {
-            emit_private_member_extension_call(cw, code, call)
+            emit_private_member_extension_call(cw, code, call);
+            None
         }
         MemberInvocation::DirectPrivateAccessor => {
-            emit_direct_private_accessor_call(cw, code, call)
+            Some(emit_direct_private_accessor_call(cw, code, call))
         }
         MemberInvocation::Virtual if call.interface_owner => {
             let method = cw.interface_methodref(call.owner, call.name, call.descriptor);
@@ -1367,6 +1404,7 @@ pub(super) fn emit_selected_member_call(
                 call.argument_words,
                 physical_call_result_words(call.result),
             );
+            Some(method)
         }
         MemberInvocation::Virtual => {
             let method = cw.methodref(call.owner, call.name, call.descriptor);
@@ -1375,6 +1413,7 @@ pub(super) fn emit_selected_member_call(
                 call.argument_words,
                 physical_call_result_words(call.result),
             );
+            Some(method)
         }
     }
 }
@@ -1403,7 +1442,7 @@ fn emit_direct_private_accessor_call(
     cw: &mut ClassWriter,
     code: &mut CodeBuilder,
     call: &SelectedMemberCall<'_>,
-) {
+) -> u16 {
     let method = if call.interface_owner {
         cw.interface_methodref(call.owner, call.name, call.descriptor)
     } else {
@@ -1414,6 +1453,7 @@ fn emit_direct_private_accessor_call(
         call.argument_words,
         physical_call_result_words(call.result),
     );
+    method
 }
 
 /// `invokestatic access$<name>(Owner, …)` for a private member reached from another class.

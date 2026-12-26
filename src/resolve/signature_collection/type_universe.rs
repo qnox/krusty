@@ -8,12 +8,35 @@
 
 use super::*;
 use crate::spelling::Spelled;
+use crate::symbol_resolver::qualified_classifiers::UnresolvedSegment;
 
-struct BootstrapSymbolSource<'a> {
+pub(in crate::resolve) struct BootstrapSymbolSource<'a> {
     declarations: &'a crate::fx_hash::HashSet<TypeName>,
     aliases: &'a crate::fx_hash::HashSet<TypeName>,
     enclosing_names: &'a crate::fx_hash::HashSet<TypeName>,
     libraries: &'a dyn SymbolSource,
+}
+
+/// Module declarations and aliases ready to overlay a library [`SymbolSource`] during Pass-1
+/// signature collection.
+pub(in crate::resolve) struct SourceBootstrapSymbols {
+    declarations: crate::fx_hash::HashSet<TypeName>,
+    aliases: crate::fx_hash::HashSet<TypeName>,
+    enclosing_names: crate::fx_hash::HashSet<TypeName>,
+}
+
+impl SourceBootstrapSymbols {
+    pub(in crate::resolve) fn over<'a>(
+        &'a self,
+        libraries: &'a dyn SymbolSource,
+    ) -> BootstrapSymbolSource<'a> {
+        BootstrapSymbolSource {
+            declarations: &self.declarations,
+            aliases: &self.aliases,
+            enclosing_names: &self.enclosing_names,
+            libraries,
+        }
+    }
 }
 
 /// Every name enclosing a source declaration or alias, indexed once for package probes while the
@@ -147,6 +170,8 @@ pub(in crate::resolve) struct SourceTypeUniverse {
     /// Identities this module declares as a base class, for classifying a parenless supertype
     /// before `ModuleSymbols` can exist.
     pub(in crate::resolve) user_base_classes: crate::fx_hash::HashSet<TypeName>,
+    /// Source declarations and aliases ready to overlay libraries during Pass-1 inheritance walks.
+    pub(in crate::resolve) bootstrap_symbols: SourceBootstrapSymbols,
 }
 
 pub(in crate::resolve) fn source_type_universe(
@@ -343,6 +368,11 @@ pub(in crate::resolve) fn source_type_universe(
         bootstrap_declarations.insert(generated.identity);
         class_names.insert_name(generated.source_name.clone(), generated.identity);
     }
+    let bootstrap_symbols = SourceBootstrapSymbols {
+        enclosing_names: bootstrap_enclosing_names(&bootstrap_declarations, &source_aliases),
+        declarations: bootstrap_declarations,
+        aliases: source_aliases,
+    };
     // (The library set's `seed` already merged the intrinsic Kotlin built-in → target class mapping,
     // e.g. the ported `JavaToKotlinClassMap`, beneath any classpath/user declarations.)
 
@@ -361,7 +391,6 @@ pub(in crate::resolve) fn source_type_universe(
             HashMap::default();
         let source_count = compact_headers.map_or(files.len(), |headers| headers.sources.len());
         let mut imports_by_file = Vec::with_capacity(source_count);
-        let enclosing_names = bootstrap_enclosing_names(&bootstrap_declarations, &source_aliases);
         for file_index in 0..source_count {
             let mut imap: HashMap<String, Vec<String>> = HashMap::default();
             for import in source_imports[file_index]
@@ -374,12 +403,7 @@ pub(in crate::resolve) fn source_type_universe(
                     paths.push(path);
                 }
             }
-            let source = BootstrapSymbolSource {
-                declarations: &bootstrap_declarations,
-                aliases: &source_aliases,
-                enclosing_names: &enclosing_names,
-                libraries,
-            };
+            let source = bootstrap_symbols.over(libraries);
             let own = source_package_ids[file_index];
             let explicit_star = source_imports[file_index]
                 .iter()
@@ -461,7 +485,7 @@ pub(in crate::resolve) fn source_type_universe(
                     let root = source_name.split('.').next().unwrap_or_default();
                     match classifier_from_imports(root, &imap, &levels, &source) {
                         InheritedNestedClassifier::Ambiguous => {
-                            (None, Some(root.to_string()), None)
+                            (None, Some(UnresolvedSegment::new(root, 0)), None)
                         }
                         scoped_root => {
                             match classifier_path_with_binding_identity(
@@ -472,12 +496,18 @@ pub(in crate::resolve) fn source_type_universe(
                                 Ok((classifier, _, segment)) => {
                                     (Some(classifier), None, Some(segment))
                                 }
-                                Err(QualifierError::UnresolvedSegment { name, .. })
-                                | Err(QualifierError::AmbiguousRoot { name, .. }) => {
-                                    (None, Some(name), None)
+                                Err(QualifierError::UnresolvedSegment {
+                                    name, segment, ..
+                                }) => (
+                                    None,
+                                    Some(UnresolvedSegment::new(name, segment.unwrap_or(0))),
+                                    None,
+                                ),
+                                Err(QualifierError::AmbiguousRoot { name, .. }) => {
+                                    (None, Some(UnresolvedSegment::new(name, 0)), None)
                                 }
                                 Err(QualifierError::NotANameChain { .. }) => {
-                                    (None, Some(root.to_string()), None)
+                                    (None, Some(UnresolvedSegment::new(root, 0)), None)
                                 }
                             }
                         }
@@ -490,21 +520,26 @@ pub(in crate::resolve) fn source_type_universe(
                         }
                         selected => {
                             let classifier = selected.found();
-                            let unresolved = classifier.is_none().then(|| source_name.clone());
+                            let unresolved = classifier
+                                .is_none()
+                                .then(|| UnresolvedSegment::new(source_name.as_str(), 0));
                             let classifier_segment = classifier.map(|_| 0);
                             (classifier, unresolved, classifier_segment)
                         }
                     }
                 };
                 let full = full.map(|full| libraries.canonical_source_type_name(full));
-                if let Some(identity) = full.filter(|identity| source_aliases.contains(identity)) {
+                if let Some(identity) =
+                    full.filter(|identity| bootstrap_symbols.aliases.contains(identity))
+                {
                     file_source_aliases.insert(name.clone(), identity);
                 }
                 // A structural alias has no classifier facet to install in `ClassNames`; its
                 // selected template below is the binding. A class-target alias keeps its temporary
                 // classifier edge so legacy signature collection and the compact graph agree.
                 let full = full.filter(|identity| {
-                    !source_aliases.contains(identity) || classifier_aliases.contains(identity)
+                    !bootstrap_symbols.aliases.contains(identity)
+                        || classifier_aliases.contains(identity)
                 });
                 if let Some(segment) = unresolved {
                     file_unresolved.insert(name.clone(), segment);
@@ -773,6 +808,7 @@ pub(in crate::resolve) fn source_type_universe(
         file_class_names,
         user_defined,
         user_base_classes,
+        bootstrap_symbols,
     }
 }
 

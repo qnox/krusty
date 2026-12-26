@@ -19,9 +19,8 @@ impl JvmSignatureFormatter<'_> {
     ) -> Option<String> {
         // In a return-like position a projection that only restates the parameter's declared
         // variance is declaration-site variance too, and is not written.
-        let restated = |projection: TypeVariance| {
-            wildcards == Wildcards::Suppressed && declaration == projection
-        };
+        let restated =
+            |projection: TypeVariance| wildcards.is_suppressed() && declaration == projection;
         match argument.kind() {
             TyKind::StarProjection(_) => Some("*".to_string()),
             _ if is_star(declaration, argument) => Some("*".to_string()),
@@ -31,14 +30,22 @@ impl JvmSignatureFormatter<'_> {
             TyKind::OutProjection(inner) if restated(TypeVariance::Out) => {
                 self.ty_at(&inner, wildcards.for_argument(TypeVariance::Out))
             }
-            TyKind::InProjection(inner) => Some(format!(
-                "-{}",
-                self.ty_at(&inner, wildcards.for_argument(TypeVariance::In))?
-            )),
-            TyKind::OutProjection(inner) => Some(format!(
-                "+{}",
-                self.ty_at(&inner, wildcards.for_argument(TypeVariance::Out))?
-            )),
+            TyKind::InProjection(inner) => {
+                let wildcard =
+                    self.projection_wildcard(declaration, TypeVariance::In, inner, wildcards)?;
+                Some(format!(
+                    "{wildcard}{}",
+                    self.ty_at(&inner, wildcards.for_argument(TypeVariance::In))?
+                ))
+            }
+            TyKind::OutProjection(inner) => {
+                let wildcard =
+                    self.projection_wildcard(declaration, TypeVariance::Out, inner, wildcards)?;
+                Some(format!(
+                    "{wildcard}{}",
+                    self.ty_at(&inner, wildcards.for_argument(TypeVariance::Out))?
+                ))
+            }
             _ => {
                 let mut signature = String::new();
                 if wildcards.writes_declaration_site()
@@ -55,6 +62,30 @@ impl JvmSignatureFormatter<'_> {
                 Some(signature)
             }
         }
+    }
+
+    /// The wildcard an explicit `in`/`out` projection is written with. A projection that only
+    /// restates the parameter's declared variance is declaration-site variance, so kotlinc drops it
+    /// where it cannot change what the argument admits (`List<out String>`, `out` over a final
+    /// class); a projection that narrows an invariant parameter always stays.
+    fn projection_wildcard(
+        &self,
+        declaration: TypeVariance,
+        variance: TypeVariance,
+        inner: Ty,
+        wildcards: Wildcards,
+    ) -> Option<&'static str> {
+        if declaration == variance
+            && wildcards.drops_redundant()
+            && self.wildcard_is_redundant(variance, inner)?
+        {
+            return Some("");
+        }
+        Some(match variance {
+            TypeVariance::In => "-",
+            TypeVariance::Out => "+",
+            TypeVariance::Invariant => "",
+        })
     }
 
     /// Whether `owner<arguments>` is written raw. `None` once an emit error is recorded for a

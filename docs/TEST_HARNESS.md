@@ -86,7 +86,12 @@ when the test step fails. These are outputs of the original attempt, not diagnos
 - `gate` is a Cargo *profile* (`--profile gate`), never a target directory. `--target-dir target/gate`
   or `CARGO_TARGET_DIR=target/gate` silently builds the *dev* profile into `target/gate/debug`; the
   harness refuses that shape. It also prunes orphan `*.rcgu.o` codegen temporaries (left by any rustc
-  killed mid-build) older than six hours before building — cargo never garbage-collects `target/`
+  killed mid-build) older than six hours before building, and old incremental sessions: per
+  `<profile>/incremental/<crate>-<hash>/` it keeps the newest finalized session and any younger than
+  `KRUSTY_TARGET_PRUNE_SESSION_HOURS` (default 24), and deletes the rest. It never touches a `-working`
+  session, a session whose rustc `s-<stamp>-<id>.lock` is held (probed with `flock -n`), a symlink, or
+  anything outside the target dir. `KRUSTY_TARGET_PRUNE_DRY_RUN=1` lists what would go without deleting
+  (`scripts/test-target-hygiene.sh`, run by `just lint-tests`). Cargo never garbage-collects `target/`
   itself, so stale profile/feature variants still need an occasional
   `cargo clean -p krusty -p krusty-cli -p krusty-lsp --profile gate` (drops only workspace crates,
   keeps third-party deps).
@@ -429,9 +434,9 @@ updated entries via `scripts/kotlinc-cache-delta.py`, and queue runs upload incr
 merged into master's caches by `.github/workflows/kotlinc-cache.yml` regardless of job outcome.
 The outer key names only the Kotlin version: a change to how references are planned, invoked, or
 laid out bumps `REF_CACHE_SALT` in `tests/box_reference_classes.rs`, which re-keys every entry,
-while any other harness edit keeps the cache. A read refreshes an entry's `OK`/`REJECTED` marker
-time, and `scripts/kotlinc-cache-delta.py` drops entries unread for a week, so the cache
-tracks the current suite instead of growing with every input it ever compiled. The Native and Wasm
+while any other harness edit keeps the cache. A read refreshes the time of an entry's marker
+(`OK`, or `REJECTED`, `REFUSED` or `JAVAC_REFUSED` for a failure that is the case's own), and
+`scripts/kotlinc-cache-delta.py` drops entries unread for a week, so the cache tracks the current suite instead of growing with every input it ever compiled. The Native and Wasm
 rows keep their own copy (`box-reference-classes-<target>-<version>-…`) for the JVM oracles of their
 focused tests. A row without one starts from the JVM row's cache, and only the entries that row read
 or compiled are pruned/saved or uploaded as deltas. Each entry additionally uses the recorded-byte archive's process-memoized content
@@ -502,6 +507,20 @@ same default the tests read; export one value for both), with
 retries, and fails when one cannot be fetched. A test process fetches a missing jar lazily under one
 shared download budget, so a slow transfer there starves every later case; the conformance rows run
 this script first, with a cache keyed by the descriptors.
+
+`scripts/smoke.sh` runs `scripts/smoke-provision.sh` after building the test binaries and before the
+lib tests, because a few lib tests read downloads they do not provision themselves and an empty cache
+(a fresh checkout, or a sandbox restarted with its caches gone) made them fail like a real regression.
+It runs the script above, then the krusty lib test binary's ignored
+`toolchain::tests::provision_lib_test_downloads`, which resolves the coroutines runtime and the target
+stdlib KLIBs through the same `crate::toolchain` functions the tests call, so the coordinates live in
+one place. Cached artifacts are skipped, so a warm cache prints nothing. A download that fails prints
+`smoke: environment: could not download <artifact> (<reason>); lib tests that need it will fail` and
+smoke keeps going: the lib tests that do not need it still run, a test that does fails with its own
+message, and a failing lib run after such a line ends with an `environment` summary line, so a missing
+download is not mistaken for a test failure. `KRUSTY_SMOKE_PROVISION=0` skips the step and
+`KRUSTY_SMOKE_PROVISION_TIMEOUT_SECONDS` (default 3600) bounds each of its two sources.
+`just smoke-provision-tests` covers it offline.
 
 ## CLI Corpus Ratchet
 
@@ -696,8 +715,12 @@ Do not use `--release` for tests. The release build cycle takes longer than it s
 
 The `ci` workflow's `ci-and-conformance` job is the single check for master's ruleset to require.
 It needs the independent `lint` job, the `ci` job that runs the own test suites and the KLIB
-implementation coverage, the `e2e` job, the shared conformance matrix, `build-gradle-plugin`, and
-the whole `gradle` compatibility matrix. Every
+implementation coverage, the `e2e` job, the shared conformance matrix, the whole `gradle`
+compatibility matrix, and the two jobs that fold the short checks: `plugin-host` (the plugin host
+tests, the Gradle and Maven plugin builds and the Analysis API session provider) and `tool-checks`
+(the Build Tools API implementation for every Kotlin version, the Maven verify goal and both Bazel
+lanes). A folded check is a step with its own outcome that never stops the next one, and the gate
+names each outcome and requires every one to be `success`. Every
 supported Kotlin version has distinct JVM, Native and Wasm conformance
 rows. The KLIB decoder, value-class and kotlinc-native oracle tests are ordinary e2e and unit tests
 that the `ci` and `e2e` jobs run against the maximum-version Native distribution, while
@@ -926,6 +949,25 @@ Performance-relevant harness state:
   stops another pool's server that has been idle for five seconds, or waits. A cold run that reaches
   every oracle at once otherwise holds six server JVMs beside the test process.
   `KRUSTY_SERVER_MEMORY_MIB=<n>` sets the budget, `0` removes it.
+- `scripts/smoke.sh` bounds cargo's job count (`CARGO_BUILD_JOBS`) by the memory free when each of
+  its cargo runs starts (`scripts/memory-workers.sh --available`, MemAvailable), at 2048 MiB a job
+  beside a 2048 MiB reservation. The footprint is measured: building every test binary the smoke
+  check runs peaked at 8.4 GiB of rustc resident memory with 4 jobs on a 4-CPU host, while the lib
+  tests are one process of 1.3 GiB. A 16 GiB host that is otherwise idle keeps one job per CPU; a
+  sandbox whose memory other builds share gets fewer jobs instead of the kernel's OOM kill. An
+  explicit `CARGO_BUILD_JOBS` is kept.
+- `scripts/smoke.sh` holds a machine-wide advisory lock (`flock` on
+  `${XDG_RUNTIME_DIR:-/tmp}/krusty-build.lock`, or `KRUSTY_BUILD_LOCK`) around each of its heavy cargo
+  runs (the test binaries, the CLI, the clippy baseline; `scripts/build-lock.sh`), so smoke runs that
+  share a machine build one after another instead of together: the job bound above looks at free
+  memory only when a build starts, and two builds that start while memory looks free are both killed.
+  A run that has to wait prints `smoke: waiting for another build ...`. The lock is on a file
+  descriptor, so the kernel drops it when its holder dies; it is held around a build, never across a
+  run, so conformance lanes are not queued behind another run's build. The wait is the length of the
+  build in front: minutes after a cold build, seconds after a warm incremental one, and a run that only
+  needs a warm rebuild still waits for a cold one ahead of it. `KRUSTY_SMOKE_NO_BUILD_LOCK=1` skips
+  the lock; a host without `flock` builds unlocked after a note. `run-tests.sh` and the dev loops do
+  not take it.
 - Directory classpath entries are shipped into the box runner's per-request classloader, so lib
   static state is fresh per `box()` call and runner JVMs are shared across tests.
 

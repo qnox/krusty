@@ -113,7 +113,7 @@ fn render(ir: &IrFile, expression: ExprId) -> String {
                 .map(|receiver| format!("{}.", render(ir, receiver)))
                 .unwrap_or_default();
             let callee = match &**callee {
-                Callee::Local(function) => format!("fun{function}"),
+                Callee::Local { function, .. } => format!("fun{function}"),
                 Callee::ClassStatic { owner, function } => {
                     format!("{}.fun{function}", owner.render())
                 }
@@ -133,6 +133,7 @@ fn render(ir: &IrFile, expression: ExprId) -> String {
             index,
             receiver,
             args,
+            ..
         } => format!(
             "{}.method{class}:{index}({})",
             render(ir, *receiver),
@@ -214,6 +215,64 @@ fn an_exported_dependency_declaration_publishes_its_entry_without_a_caller() {
             fill(1, 1, 0, "7")
         )
     );
+}
+
+#[test]
+fn an_entry_declares_the_type_parameters_of_its_declaration() {
+    let mut ir = IrFile::default();
+    let unit = ir.add_expr(IrExpr::Block {
+        stmts: Vec::new(),
+        value: None,
+    });
+    let function = declare(
+        &mut ir,
+        "generic",
+        vec![Ty::Int],
+        Ty::Unit,
+        Some(unit),
+        None,
+    );
+    let default = int(&mut ir, 7);
+    with_defaults(&mut ir, function, vec![Some(default)]);
+    ir.signatures.insert(
+        function,
+        crate::ir::IrGenericSig {
+            type_params: vec![crate::ir::IrTypeParameter {
+                name: "T".to_owned(),
+                semantic_name: "T".to_owned(),
+                bounds: Vec::new(),
+                variance: crate::types::TypeVariance::Invariant,
+                reified: false,
+                captured_from_enclosing: false,
+                erased_upper_bound: None,
+            }],
+            params: vec![Ty::Int],
+            ret: Some(Ty::Unit),
+            supers: Vec::new(),
+        },
+    );
+    ir.checked_callable_functions
+        .insert(CallableId::from_raw(5), function);
+
+    realize(
+        &mut ir,
+        &mut CheckedBackendCallables::default(),
+        |_| false,
+        |_| false,
+        &[],
+    );
+
+    let entry = ir.default_entries[&function];
+    let signature = &ir.signatures[&entry];
+    assert_eq!(
+        signature
+            .type_params
+            .iter()
+            .map(|parameter| parameter.semantic_name.as_str())
+            .collect::<Vec<_>>(),
+        ["T"]
+    );
+    assert_eq!(signature.params, ir.functions[entry as usize].params);
 }
 
 #[test]
@@ -306,6 +365,7 @@ fn a_default_reads_an_earlier_parameter_and_its_own_locals_move_past_the_masks()
         callee: Box::new(Callee::LocalWithDefaults {
             function,
             defaults: Box::new([1]),
+            type_arguments: Box::default(),
         }),
         dispatch_receiver: None,
         args: vec![supplied],
@@ -356,6 +416,7 @@ fn an_entry_receives_a_shared_cell_parameter_as_the_declaration_does() {
         callee: Box::new(Callee::LocalWithDefaults {
             function,
             defaults: Box::new([1]),
+            type_arguments: Box::default(),
         }),
         dispatch_receiver: None,
         args: vec![supplied],
@@ -456,6 +517,7 @@ fn the_entry_of_a_suspend_function_is_a_suspend_function() {
         callee: Box::new(Callee::LocalWithDefaults {
             function,
             defaults: Box::new([0]),
+            type_arguments: Box::default(),
         }),
         dispatch_receiver: None,
         args: Vec::new(),
@@ -504,6 +566,7 @@ fn a_member_entry_takes_the_receiver_and_dispatches_through_the_method() {
         index: 0,
         receiver,
         args: vec![None],
+        type_arguments: Box::default(),
     });
     let caller = declare(
         &mut ir,
@@ -561,6 +624,7 @@ fn a_direct_member_call_leaving_a_default_calls_the_members_entry_with_its_recei
         callee: Box::new(Callee::LocalWithDefaults {
             function,
             defaults: Box::new([0]),
+            type_arguments: Box::default(),
         }),
         dispatch_receiver: Some(receiver),
         args: Vec::new(),
@@ -738,6 +802,7 @@ fn a_value_class_member_entry_calls_the_member_directly() {
         index: 0,
         receiver,
         args: vec![None],
+        type_arguments: Box::default(),
     });
     let caller = declare(
         &mut ir,
@@ -1354,6 +1419,8 @@ impl crate::symbol_source::SymbolSource for SingletonMember {
             declares_parameter_defaults: false,
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
+            synthetic_parameters: Default::default(),
+            klib_compiled_function_parameters: None,
             target_scheme: None,
         })
     }
@@ -1372,6 +1439,7 @@ fn an_entry_keeps_the_checked_facts_frozen_for_its_defaults() {
     // `fun take(id: Int = Registry.next())`, whose receiver the dependency erases.
     let next = ir.add_expr(IrExpr::Call {
         callee: Box::new(Callee::External {
+            delegated_forwarder: None,
             target,
             default_provider: None,
             params: Vec::new(),
@@ -1427,6 +1495,110 @@ fn an_entry_keeps_the_checked_facts_frozen_for_its_defaults() {
     });
     assert_eq!(facts.singleton_dispatch(call), dispatch);
     assert_eq!(facts.singleton_dispatch(next), dispatch);
+}
+
+#[test]
+fn generic_default_entries_forward_declared_type_arguments() {
+    let mut ir = IrFile::default();
+    let any = Ty::nullable(Ty::obj("kotlin/Any"));
+    let t_param = crate::ir::IrTypeParameter {
+        name: "T".to_owned(),
+        semantic_name: "fn::T".to_owned(),
+        bounds: vec![(any, false)],
+        variance: crate::types::TypeVariance::Invariant,
+        reified: false,
+        captured_from_enclosing: false,
+        erased_upper_bound: Some(any),
+    };
+    let captured_outer = crate::ir::IrTypeParameter {
+        name: "Outer".to_owned(),
+        semantic_name: "outer::O".to_owned(),
+        bounds: vec![(any, false)],
+        variance: crate::types::TypeVariance::Invariant,
+        reified: false,
+        captured_from_enclosing: true,
+        erased_upper_bound: Some(any),
+    };
+    let formal_ty = t_param.ty();
+    let default_val = int(&mut ir, 7);
+
+    let body = int(&mut ir, 0);
+    let top = declare(
+        &mut ir,
+        "top",
+        vec![formal_ty, Ty::Int],
+        Ty::Unit,
+        Some(body),
+        None,
+    );
+    with_defaults(&mut ir, top, vec![None, Some(default_val)]);
+    ir.signatures.insert(
+        top,
+        crate::ir::IrGenericSig {
+            type_params: vec![captured_outer, t_param.clone()],
+            params: vec![formal_ty, Ty::Int],
+            ret: Some(Ty::Unit),
+            supers: Vec::new(),
+        },
+    );
+    ir.checked_callable_functions
+        .insert(CallableId::from_raw(1), top);
+
+    let owner = type_name("demo/Host");
+    let member_body = int(&mut ir, 0);
+    let member = declare(
+        &mut ir,
+        "member",
+        vec![formal_ty, Ty::Int],
+        Ty::Unit,
+        Some(member_body),
+        Some(owner),
+    );
+    with_defaults(&mut ir, member, vec![None, Some(default_val)]);
+    ir.signatures.insert(
+        member,
+        crate::ir::IrGenericSig {
+            type_params: vec![t_param],
+            params: vec![formal_ty, Ty::Int],
+            ret: Some(Ty::Unit),
+            supers: Vec::new(),
+        },
+    );
+    ir.checked_callable_functions
+        .insert(CallableId::from_raw(2), member);
+    method_of(&mut ir, "demo/Host", member);
+
+    realize(
+        &mut ir,
+        &mut CheckedBackendCallables::default(),
+        |_| false,
+        |_| false,
+        &[],
+    );
+
+    assert_eq!(ir.validate_semantic_contracts(), Ok(()));
+
+    let top_entry = ir.default_entries[&top];
+    let top_body = ir.functions[top_entry as usize].body.unwrap();
+    let IrExpr::Block { stmts, .. } = ir.expr(top_body) else {
+        panic!("expected entry block");
+    };
+    assert!(matches!(
+        ir.expr(*stmts.last().unwrap()),
+        IrExpr::Call { callee, .. }
+            if matches!(&**callee, Callee::Local { function, type_arguments }
+                if *function == top && type_arguments.as_ref() == [formal_ty])
+    ));
+
+    let member_entry = ir.default_entries[&member];
+    let member_body = ir.functions[member_entry as usize].body.unwrap();
+    let IrExpr::Block { stmts, .. } = ir.expr(member_body) else {
+        panic!("expected member entry block");
+    };
+    assert!(matches!(
+        ir.expr(*stmts.last().unwrap()),
+        IrExpr::MethodCall { type_arguments, .. } if type_arguments.as_ref() == [formal_ty]
+    ));
 }
 
 mod constructors;

@@ -23,13 +23,19 @@ pub(super) struct Body {
     arrivals: HashSet<LabelId>,
     /// Labels a line number starts at, or a local's range starts or ends at.
     marks: HashSet<LabelId>,
-    /// Labels a local's range starts or ends at. A local-variable boundary defeats kotlinc's
-    /// adjacent store/load fold even when no control-flow edge reaches it; a line label does not.
+    /// Labels a local's range starts or ends at, used by `line_only_labelled` so post-coroutine
+    /// safe-call receiver reloads do not cross a local-variable boundary.
     local_marks: HashSet<LabelId>,
     /// Where each protected range starts, and where each ends or is handled.
     protected_starts: HashSet<LabelId>,
     protected_ends: HashSet<LabelId>,
     handlers: HashSet<LabelId>,
+    /// Labels the code generator placed that nothing names: unused labels go before the rules
+    /// match, but the first sweep sees them.
+    unnamed_labels: HashSet<LabelId>,
+    /// `nop`s the first sweep leaves alone: the ones a splice put into a body that kotlinc folds
+    /// before it exists.
+    spliced_nops: HashSet<NodeId>,
 }
 
 impl Body {
@@ -87,7 +93,23 @@ impl Body {
             protected_starts,
             protected_ends,
             handlers,
+            unnamed_labels: method.unnamed_labels.iter().copied().collect(),
+            spliced_nops: HashSet::default(),
         }
+    }
+
+    /// Leave every `nop` now in the body to the caller's own sweep.
+    pub(super) fn keep_present_nops(&mut self) {
+        self.spliced_nops = self
+            .list
+            .ids()
+            .into_iter()
+            .filter(|&id| matches!(self.list.node(id), Node::Insn(Insn::Op(0x00))))
+            .collect();
+    }
+
+    pub(super) fn is_spliced_nop(&self, id: NodeId) -> bool {
+        self.spliced_nops.contains(&id)
     }
 
     pub(super) fn insn(&self, id: NodeId) -> &Insn {
@@ -198,6 +220,11 @@ impl Body {
             })
     }
 
+    /// Whether `label` is one the code generator placed that nothing names.
+    pub(super) fn is_unnamed_label(&self, label: LabelId) -> bool {
+        self.unnamed_labels.contains(&label)
+    }
+
     /// Whether kotlinc's `processLabels` keeps this label before temporary elimination. Labels
     /// used by control flow, debug tables or protected ranges remain in the raw instruction list;
     /// an unused label is removed and cannot interrupt an adjacency match.
@@ -221,13 +248,6 @@ impl Body {
         self.labels_before(id)
             .iter()
             .any(|label| self.marks.contains(label))
-    }
-
-    /// Whether a local-variable range begins or ends in front of `id`.
-    pub(super) fn local_marked(&self, id: NodeId) -> bool {
-        self.labels_before(id)
-            .iter()
-            .any(|label| self.local_marks.contains(label))
     }
 
     /// Whether a protected range starts in front of instruction `id`.

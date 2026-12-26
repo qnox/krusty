@@ -222,6 +222,7 @@ impl ExistingLibrary {
                 annotation_targets: None,
                 mapped_collection: None,
                 mapped_builtin: false,
+                is_external: false,
                 annotation_element_defaults: Vec::new(),
                 deprecation: None,
             })
@@ -779,7 +780,7 @@ fn conflicting_overload_diagnostics_sort_candidate_displays_stably() {
             "Conflicting overloads:\n\
                  fun namedPair(left: Int, right: String): Int\n\
                  fun namedPair(left: Int, right: String): String",
-            "no parameter with name 'unknown' found.",
+            "No parameter with name 'unknown' found.",
             "none of the following candidates is applicable:\n\n\
                  fun namedPair(left: Int, right: String): Int\n\
                  fun namedPair(left: Int, right: String): String\n\
@@ -946,7 +947,7 @@ fn exhausted_conflict_display_budget_preserves_qualified_call_diagnostics() {
         .filter(|diagnostic| diagnostic.file == 0)
         .map(|diagnostic| diagnostic.msg.as_str())
         .collect::<Vec<_>>();
-    assert!(target_messages.contains(&"no parameter with name 'unknown' found."));
+    assert!(target_messages.contains(&"No parameter with name 'unknown' found."));
     assert!(!target_messages.contains(&"none of the following candidates is applicable:"));
     assert!(!target_messages
         .iter()
@@ -972,7 +973,7 @@ fn unrelated_inferred_return_arity_diagnostic_keeps_return_type() {
     assert!(diagnostics
         .diags
         .iter()
-        .any(|diagnostic| { diagnostic.msg == "too many arguments for 'fun inferred(): Int'." }));
+        .any(|diagnostic| { diagnostic.msg == "Too many arguments for 'fun inferred(): Int'." }));
 }
 
 #[test]
@@ -1070,7 +1071,7 @@ fn unavailable_context_of_the_only_mapped_candidate_is_reported() {
         [
             "Conflicting overloads:\ncontext(scope: Scope) fun choose(other: Int): String",
             "Conflicting overloads:\ncontext(scope: Scope) fun choose(value: Int): Int",
-            "no context argument for 'scope: Scope' found.",
+            "No context argument for 'scope: Scope' found.",
         ]
     );
 }
@@ -2001,6 +2002,7 @@ fn preexisting_warning_does_not_mark_a_source_as_unparseable() {
         msg: "existing warning".to_string(),
         identity: None,
         file: 0,
+        notes: Vec::new(),
     });
     let inputs = [SourceInput::kotlin("fun value(): Int = 1")];
     let analysis = analyze_source_set_in(
@@ -2123,7 +2125,7 @@ fn preinferred_local_enum_keeps_its_semantic_owner() {
             .map(|diagnostic| diagnostic.msg.as_str())
             .collect::<Vec<_>>(),
         [
-            "modifier 'enum' is not applicable to 'local class'.",
+            "Modifier 'enum' is not applicable to 'local class'.",
             "Unresolved reference 'Missing'.",
             "Unresolved reference 'Choice'.",
         ]

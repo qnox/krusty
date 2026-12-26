@@ -112,6 +112,18 @@ pub struct Actualization {
     pub pairs: Vec<ActualizedDeclarationPair>,
     pub(crate) alias_callables:
         crate::fx_hash::HashMap<DeclarationId, crate::source::ActualizedAliasCallable>,
+    /// What the matching found wrong, read by every diagnostic about an expect/actual pair.
+    pub mismatches: ExpectActualMismatches,
+    /// Classifier pairs that disagree only in their number of type parameters. They are not
+    /// actualized, yet the reference compiler still treats the two as a pair — it names no
+    /// redeclaration and reports the incompatibility on the implementation.
+    pub incompatible_classifiers: Vec<ActualizedDeclarationPair>,
+}
+
+/// Every disagreement between an `expect` and the implementation written for it that matching
+/// found, kept together so each diagnostic reads one result.
+#[derive(Clone, Debug, Default)]
+pub struct ExpectActualMismatches {
     /// Top-level implementations that did NOT write `actual`.
     ///
     /// A declaration sharing an `expect`'s package, kind, name, receiver and arity is the
@@ -148,13 +160,23 @@ pub struct Actualization {
     /// declarations it was compared with and why each was rejected. The reference compiler lists
     /// them beneath the implementation's own error.
     pub incompatible_actuals: Vec<IncompatibleActual>,
-    /// Classifier pairs that disagree only in their number of type parameters. They are not
-    /// actualized, yet the reference compiler still treats the two as a pair — it names no
-    /// redeclaration and reports the incompatibility on the implementation.
-    pub incompatible_classifiers: Vec<ActualizedDeclarationPair>,
-    /// The header of each `expect` in [`Self::incompatible_classifiers`], rendered from resolved
+    /// The header of each `expect` in [`Actualization::incompatible_classifiers`], rendered from resolved
     /// identities. Absent when a written type could not be read back.
     pub expect_classifier_headers: crate::fx_hash::HashMap<DeclarationId, RenderedClassifierHeader>,
+    /// `expect` members several `actual` members implement equally well.
+    pub ambiguous_expects: Vec<AmbiguousExpect>,
+    /// Each `actual` callable or property whose written result type is not its `expect`'s, with
+    /// the `expect` it was paired with. The pair stands; the implementation is what is wrong.
+    pub incompatible_results: crate::fx_hash::HashMap<DeclarationId, DeclarationId>,
+}
+
+/// An `expect` member that several compatible `actual` declarations implement, so none can be
+/// chosen.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AmbiguousExpect {
+    pub expect: DeclarationId,
+    /// The `actual` classifier or alias whose scope holds the competing members.
+    pub actual: DeclarationId,
 }
 
 /// One rejected comparison of a top-level implementation with an `expect` declaration.
@@ -198,6 +220,8 @@ impl ShapeMismatch {
 /// One `actual` classifier and the `expect` members it never implemented.
 #[derive(Clone, Debug)]
 pub struct UnactualizedMembers {
+    /// The `expect` classifier whose members are owed.
+    pub expect: DeclarationId,
     pub classifier: DeclarationId,
     pub expected: Vec<OwedMember>,
 }
@@ -892,6 +916,84 @@ pub fn actualization(
         ShapeMismatch::of(bounds_match, inputs_match)
     }
 
+    /// Whether an `actual` callable or property declares the result type its `expect` does.
+    ///
+    /// The reference compiler pairs two declarations by their inputs and only then checks the rest
+    /// of them, so a pair whose result types differ is still a pair: the disagreement is reported
+    /// on the implementation and the `expect` stays actualized. Only a result both declarations
+    /// wrote is compared; one that is inferred or implicitly `Unit` says nothing the header can
+    /// prove.
+    /// `Some(true)` when both sides wrote a result type and the two are not the same type.
+    fn results_differ(
+        headers: &StreamedHeaderModule,
+        bindings: &ActualizationTypeBindings,
+        aliases: &[ActualizedAlias],
+        pair: ActualizedDeclarationPair,
+    ) -> Option<bool> {
+        let expect = headers.syntax.declaration(pair.expect)?;
+        let actual = headers.syntax.declaration(pair.actual)?;
+        let (expect_result, expect_type_parameters, actual_result, actual_type_parameters) =
+            match (expect.kind, actual.kind) {
+                (
+                    HeaderDeclarationKind::Callable {
+                        result: HeaderResultType::Explicit(expect_result),
+                        type_parameters: expect_type_parameters,
+                        ..
+                    },
+                    HeaderDeclarationKind::Callable {
+                        result: HeaderResultType::Explicit(actual_result),
+                        type_parameters: actual_type_parameters,
+                        ..
+                    },
+                ) => (
+                    expect_result,
+                    expect_type_parameters,
+                    actual_result,
+                    actual_type_parameters,
+                ),
+                (
+                    HeaderDeclarationKind::Property {
+                        declared_type: Some(expect_result),
+                        type_parameters: expect_type_parameters,
+                        ..
+                    },
+                    HeaderDeclarationKind::Property {
+                        declared_type: Some(actual_result),
+                        type_parameters: actual_type_parameters,
+                        ..
+                    },
+                ) => (
+                    expect_result,
+                    expect_type_parameters,
+                    actual_result,
+                    actual_type_parameters,
+                ),
+                _ => return None,
+            };
+        let own = headers
+            .syntax
+            .type_parameters(expect_type_parameters)
+            .iter()
+            .zip(headers.syntax.type_parameters(actual_type_parameters))
+            .map(|(expect, actual)| (expect.name, actual.name))
+            .collect::<Vec<_>>();
+        let type_parameters = positional_type_parameters(headers, pair.expect, pair.actual, &own)?;
+        let scope = MatchScope {
+            bindings,
+            expect: headers.declarations.anchor(pair.expect)?.source,
+            candidate: headers.declarations.anchor(pair.actual)?.source,
+            type_parameters: TypeParameterScope::Declared,
+        };
+        Some(!type_shape_matches(
+            headers,
+            expect_result,
+            actual_result,
+            &type_parameters,
+            aliases,
+            scope,
+        ))
+    }
+
     fn callable_parameter_shapes_match(
         headers: &StreamedHeaderModule,
         expect: DeclarationId,
@@ -1455,6 +1557,7 @@ pub fn actualization(
     let mut alias_callables = crate::fx_hash::HashMap::default();
     let mut incompatible_members = crate::fx_hash::HashMap::default();
     let mut incompatible_actuals = Vec::new();
+    let mut ambiguous_expects: Vec<AmbiguousExpect> = Vec::new();
     // Classifier pairs that disagree only in their type-parameter count. They are never
     // actualized, but the reference compiler still compares their nested classifiers.
     let mut incompatible_classifier_pairs = Vec::new();
@@ -1756,6 +1859,13 @@ pub fn actualization(
                     }
                     true
                 }
+                dependency_members::Discharge::Ambiguous => {
+                    ambiguous_expects.push(AmbiguousExpect {
+                        expect: child.id,
+                        actual: pair.actual,
+                    });
+                    true
+                }
                 dependency_members::Discharge::Unprovable => dependency_alias_target,
                 dependency_members::Discharge::Owed => {
                     dependency_alias_target
@@ -1861,6 +1971,7 @@ pub fn actualization(
         }
         if !owed.is_empty() {
             unactualized_members.push(UnactualizedMembers {
+                expect: pair.expect,
                 classifier: pair.actual,
                 expected: owed,
             });
@@ -1940,6 +2051,11 @@ pub fn actualization(
             .expect("a classifier pair has an expect root")
         })
     });
+    let incompatible_results = pairs
+        .iter()
+        .filter(|pair| results_differ(headers, bindings, &actualized_aliases, **pair) == Some(true))
+        .map(|pair| (pair.actual, pair.expect))
+        .collect();
     let mut lexical_classifiers = declaration_pairs::with_nominal_aliases(
         headers,
         bindings,
@@ -1954,13 +2070,17 @@ pub fn actualization(
         lexical_classifiers,
         pairs,
         alias_callables,
-        unmarked,
-        unactualized_members,
-        incompatible_members,
-        incompatible_actuals,
         incompatible_classifiers,
-        expect_classifier_headers,
-        incompatible,
+        mismatches: ExpectActualMismatches {
+            unmarked,
+            incompatible,
+            unactualized_members,
+            incompatible_members,
+            incompatible_actuals,
+            expect_classifier_headers,
+            ambiguous_expects,
+            incompatible_results,
+        },
     }
 }
 
@@ -2336,9 +2456,9 @@ mod tests {
         );
         let matched = actualization(&headers, &bindings);
         assert!(
-            matched.unactualized_members.is_empty(),
+            matched.mismatches.unactualized_members.is_empty(),
             "generated members are not missing expect members: {:?}",
-            matched.unactualized_members
+            matched.mismatches.unactualized_members
         );
         assert!(matched.pairs.iter().any(|pair| {
             pair.expect == expect_to_string.id && pair.actual == actual_to_string.id
@@ -2431,6 +2551,20 @@ mod tests {
         actual_members: &str,
         inherited: impl Fn(crate::types::Ty, crate::types::Ty) -> Vec<InheritedDependencyMember>,
     ) -> usize {
+        mismatches_with_actual_members(expect_members, actual_members, inherited)
+            .unactualized_members
+            .iter()
+            .map(|owed| owed.expected.len())
+            .sum()
+    }
+
+    /// The matching result for an actual class that declares `actual_members` and inherits the
+    /// dependency members `inherited` builds.
+    fn mismatches_with_actual_members(
+        expect_members: &str,
+        actual_members: &str,
+        inherited: impl Fn(crate::types::Ty, crate::types::Ty) -> Vec<InheritedDependencyMember>,
+    ) -> ExpectActualMismatches {
         let headers = headers(&[
             (
                 "Common",
@@ -2477,11 +2611,7 @@ mod tests {
                 crate::types::Ty::obj_name(other),
             ),
         );
-        actualization(&headers, &bindings)
-            .unactualized_members
-            .iter()
-            .map(|owed| owed.expected.len())
-            .sum()
+        actualization(&headers, &bindings).mismatches
     }
 
     fn inherited_function(
@@ -2584,16 +2714,19 @@ mod tests {
         assert_eq!(owed, 1);
     }
 
-    /// Two inherited members the hierarchy kept apart are a conflict, not a choice.
+    /// Two inherited members the hierarchy kept apart are a conflict, not a choice: neither
+    /// implements the member, and it is reported as ambiguous rather than as missing.
     #[test]
-    fn two_inherited_members_that_both_qualify_implement_nothing() {
-        let owed = owed_with_inherited("fun pick(from: Token): Token", |token, _| {
-            vec![
-                inherited_function("pick", &[token], token),
-                inherited_function("pick", &[token], token),
-            ]
-        });
-        assert_eq!(owed, 1);
+    fn two_inherited_members_that_both_qualify_are_ambiguous() {
+        let mismatches =
+            mismatches_with_actual_members("fun pick(from: Token): Token", "", |token, _| {
+                vec![
+                    inherited_function("pick", &[token], token),
+                    inherited_function("pick", &[token], token),
+                ]
+            });
+        assert_eq!(mismatches.unactualized_members.len(), 0);
+        assert_eq!(mismatches.ambiguous_expects.len(), 1);
     }
 
     /// A source overload of the same name and arity that does not implement the `expect` member

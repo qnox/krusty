@@ -215,6 +215,22 @@ impl<'a> BodyLowering<'a, '_, '_> {
             };
             return Some(self.c_integer_conversion(receiver, operand, ret));
         }
+        if let Some(access) = realization
+            .declared_signature()
+            .and_then(krusty::backend::DependencyCallableSignature::native_memory_access)
+        {
+            return Some(self.native_memory_access(access, args, ret));
+        }
+        if realization
+            .declared_signature()
+            .is_some_and(krusty::backend::DependencyCallableSignature::is_native_pointer_size)
+        {
+            if !args.is_empty() || ret != Ty::Int {
+                return Some(Err("a pointer size with malformed operands".into()));
+            }
+            // Every Native target addresses with one 64-bit word.
+            return Some(Ok(Some(self.builder.ins().iconst(types::I32, 8))));
+        }
         let intrinsic = realization
             .compiler_intrinsic
             .or(realization.member_realization.compiler_intrinsic())
@@ -767,6 +783,20 @@ impl<'a> BodyLowering<'a, '_, '_> {
                     _ => {
                         return Some(Err("an exact `countLeadingZeroBits` of another type".into()))
                     }
+                };
+                return Some(self.scalar_runtime_call(symbol, operand, value, ret));
+            }
+            Some(krusty::backend::BackendCompilerIntrinsic::CountOneBits { operand }) => {
+                let Some(value) = scalar_extension_operand(operand) else {
+                    return Some(Err("an exact `countOneBits` with malformed operands".into()));
+                };
+                if ret != Ty::Int {
+                    return Some(Err("an exact `countOneBits` with a non-Int result".into()));
+                }
+                let symbol = match operand {
+                    Ty::Int => "kt_count_one_bits_int",
+                    Ty::Long => "kt_count_one_bits_long",
+                    _ => return Some(Err("an exact `countOneBits` of another type".into())),
                 };
                 return Some(self.scalar_runtime_call(symbol, operand, value, ret));
             }

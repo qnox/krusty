@@ -269,6 +269,7 @@ impl MachineStorage for ContinuationFields {
         let result = self.read(ir, self.result);
         let rethrown = ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::External {
+                delegated_forwarder: None,
                 target: self.runtime.throw_on_failure,
                 default_provider: None,
                 params: vec![self.runtime.throw_on_failure_receiver],
@@ -374,9 +375,11 @@ impl MachineStorage for ContinuationFields {
                     unreachable!("a copied call retains its node kind")
                 };
                 match &mut **callee {
-                    Callee::Local(function) | Callee::ClassStatic { function, .. }
+                    Callee::Local { function, .. } | Callee::ClassStatic { function, .. }
                         if self.suspend_functions.contains(function) => {}
-                    Callee::External { params, ret, .. } => {
+                    // A `super.f()` call of a suspend member takes the continuation like any other
+                    // call of a declaration outside the current module's suspend set.
+                    Callee::External { params, ret, .. } | Callee::Super { params, ret, .. } => {
                         params.push(continuation_ty);
                         *ret = any;
                     }
@@ -394,7 +397,13 @@ impl MachineStorage for ContinuationFields {
                         params.push(continuation_ty);
                         *ret = any;
                     }
-                    _ => return Err(ReentryDecline::unsupported_call_shape()),
+                    other => {
+                        crate::trace_compiler!(
+                            "suspend",
+                            "suspension {call} calls an unsupported callee: {other:?}"
+                        );
+                        return Err(ReentryDecline::unsupported_call_shape());
+                    }
                 }
                 args.push(completion);
                 copied

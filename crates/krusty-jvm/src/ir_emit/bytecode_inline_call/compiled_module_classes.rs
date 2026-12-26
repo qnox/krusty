@@ -154,7 +154,10 @@ impl<'a> ModuleClassBodies<'a> {
 
 impl MethodBodies for ModuleClassBodies<'_> {
     fn body(&self, owner: &str, name: &str, descriptor: &str) -> Option<MethodCode> {
-        self.dependencies.body(owner, name, descriptor)
+        match self.run.compiled_inline_callees.classes.file(owner) {
+            Some(bytes) => krusty::jvm::classreader::read_method_code(&bytes, name, descriptor),
+            None => self.dependencies.body(owner, name, descriptor),
+        }
     }
 
     fn class_file(&self, internal: &str) -> Option<Vec<u8>> {
@@ -162,6 +165,10 @@ impl MethodBodies for ModuleClassBodies<'_> {
             Some(bytes) => Some(bytes.as_ref().clone()),
             None => self.dependencies.class_file(internal),
         }
+    }
+
+    fn is_when_mappings(&self, internal: &str) -> bool {
+        self.dependencies.is_when_mappings(internal)
     }
 
     fn regenerated_class(&self, internal: &str) -> Option<RegeneratedClass> {

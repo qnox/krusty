@@ -14,8 +14,9 @@ use krusty::jvm::bytecode_passes::redundant_boxing::ValueClassDescriptors;
 use krusty::jvm::class_node::ClassNode;
 use krusty::jvm::inline::RegeneratedClass;
 use krusty::jvm::inliner::{
-    copy_sam_wrapper, regenerate, AnonymousObjects, CallSite, CallSiteSource, ClassNameGenerators,
-    InlineError, ObjectLambda, RegeneratedObject, Regeneration, RegenerationError,
+    copy_sam_wrapper, copy_when_mapping, regenerate, AnonymousObjects, CallSite, CallSiteSource,
+    ClassNameGenerators, InlineError, ObjectLambda, RegeneratedObject, Regeneration,
+    RegenerationError,
 };
 use krusty::jvm::reified_arguments::ReifiedArguments;
 use krusty::jvm::source_map::SourceMap;
@@ -256,15 +257,17 @@ impl<'a> RegenerationSite<'a> {
             name.clone()
         };
         // A copy is public ABI when the code it is written in is (`isInPublicInlineScope`): a
-        // non-private inline function, or a lambda class that function's ABI publishes.
-        let public_inline = (ir.inline_fns.contains(&function)
-            && !ir.method_visibility(function).is_private())
-            || ir.classes.iter().any(|class| {
-                class
-                    .lambda
-                    .as_ref()
-                    .is_some_and(|lambda| lambda.invoke == function && lambda.public_inline_abi)
-            });
+        // non-private inline function, a class declared in one, or a lambda class that function's
+        // ABI publishes.
+        let public_inline = super::super::metadata_policy::in_public_inline_scope(
+            ir,
+            Some(krusty::ir::IrEnclosure::Function(function)),
+        ) || ir.classes.iter().any(|class| {
+            class
+                .lambda
+                .as_ref()
+                .is_some_and(|lambda| lambda.invoke == function && lambda.public_inline_abi)
+        });
         Some(RegenerationSite {
             method,
             descriptor,
@@ -301,12 +304,17 @@ impl<'a> RegenerationSite<'a> {
     }
 
     /// The site of a constructor. kotlinc numbers its regenerated objects under `$special` and
-    /// points `EnclosingMethod` at `<init>` with `descriptor`.
+    /// points `EnclosingMethod` at `<init>` with `descriptor`. `public_inline` is whether the
+    /// class is declared in a public inline function's scope, which its constructor code shares.
     pub(in crate::ir_emit) fn constructor(
         descriptor: &str,
+        public_inline: bool,
         symbols: &'a dyn BackendClassifierSource,
     ) -> RegenerationSite<'a> {
-        Self::special("<init>", descriptor, symbols)
+        RegenerationSite {
+            public_inline,
+            ..Self::special("<init>", descriptor, symbols)
+        }
     }
 
     /// The site of a JVM special method. Copies are numbered under `$special` and retain this
@@ -568,6 +576,48 @@ impl AnonymousObjects for CallObjects<'_> {
             lambda_order: regenerated.lambda_order,
             reified_parameters_remain: regenerated.reified_parameters_remain,
         })
+    }
+
+    fn regenerate_when_mapping(
+        &mut self,
+        class: &str,
+        field: &str,
+    ) -> Result<Option<String>, InlineError> {
+        let unsupported =
+            |reason| InlineError::Regeneration(RegenerationError::Unsupported(reason));
+        let site = self
+            .site
+            .as_ref()
+            .ok_or(unsupported("a table read inlined outside a named function"))?;
+        let owner = site.owner.clone().unwrap_or_else(|| self.owner.clone());
+        let bytes = self.bodies.class_file(class).ok_or(unsupported(
+            "a `$WhenMappings` class whose class file is not on the classpath",
+        ))?;
+        let original = ClassNode::read(&bytes)
+            .map_err(|_| unsupported("a `$WhenMappings` class that does not read"))?;
+        let kotlin_name = (!site.special).then(|| {
+            site.spliced_lambdas
+                .get(&self.call_expression)
+                .map_or(site.function.as_str(), String::as_str)
+        });
+        let mut names = self.run.regenerated_object_names.0.borrow_mut();
+        let object = names
+            .entry(owner.clone())
+            .or_default()
+            .for_function(&owner, kotlin_name)
+            .for_inlined_method(&self.callee)
+            .next_object()
+            .class()
+            .to_string();
+        let simple = class.rsplit('/').next().unwrap_or(class);
+        let new_class = format!("{object}$wm${simple}");
+        let copy = copy_when_mapping(&original, field, &new_class, self.version)
+            .map_err(InlineError::Regeneration)?;
+        self.run
+            .machine_classes
+            .borrow_mut()
+            .push((new_class.clone(), copy));
+        Ok(Some(new_class))
     }
 
     fn regenerate_singleton(

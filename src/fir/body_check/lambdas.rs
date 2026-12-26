@@ -233,6 +233,7 @@ impl BodyFirChecker<'_> {
             // bound at the construction site, before the instance exists. The prefix rule therefore
             // follows the lambda in, and the capture it needs is carried in as a capture parameter.
             constructor_prefix_capture_access: self.constructor_prefix_capture_access,
+            property_reference_delegate: false,
             hoist_anonymous_super_argument: self.hoist_anonymous_super_argument,
             construction_site_receiver_frames: self.construction_site_receiver_frames.clone(),
             operator_selection: None,
@@ -277,7 +278,7 @@ impl BodyFirChecker<'_> {
         // function result on the FIR node. In particular, an effect-only block (`{ while (…) {} }`)
         // has source type `Unit`; when selected as `() -> Any?`, lowering must materialize the Unit
         // value before returning it instead of treating the effect-only root as an Object value.
-        let result = nested.value_at_selected_boundary(root, result_type)?;
+        let result = nested.lambda_result_at_coerced_boundary(root, result_type)?;
         let result_origin = nested.expression_origin(root)?;
         let statement = nested.body.add_statement(FirStatement {
             origin: result_origin,

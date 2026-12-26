@@ -5,8 +5,6 @@ module=6:stdlib accessor property{package=2[6:kotlin,3:jvm] declaration=2[14:Jvm
 module=6:stdlib accessor property{package=2[6:kotlin,3:jvm] declaration=2[14:JvmPackageName,4:name] member=4231860309499509769 mask=1} name=10:<get-name> member=5879344792307730109 mask=1
 module=6:stdlib accessor property{package=2[6:kotlin,3:jvm] declaration=2[20:JvmSuppressWildcards,8:suppress] member=15323165639594827163 mask=1} name=14:<get-suppress> member=6548270838644338413 mask=1
 module=6:stdlib accessor property{package=2[6:kotlin,3:jvm] declaration=2[7:JvmName,4:name] member=4231860309499509769 mask=1} name=10:<get-name> member=5879344792307730109 mask=1
-module=6:stdlib public package=1[6:kotlin] declaration=1[12:countOneBits] member=8679383371692314069 mask=0
-module=6:stdlib public package=1[6:kotlin] declaration=1[12:countOneBits] member=9100127058063304337 mask=0
 module=6:stdlib public package=1[6:kotlin] declaration=2[3:Int,3:dec] member=13285654550061492453 mask=0
 module=6:stdlib public package=1[6:kotlin] declaration=2[3:Int,3:inc] member=12041752761119811655 mask=0
 module=6:stdlib public package=1[6:kotlin] declaration=2[4:Byte,3:dec] member=13285654550061492453 mask=0
@@ -144,7 +142,6 @@ module=6:stdlib public package=2[6:kotlin,6:native] declaration=1[11:setUShortAt
 module=6:stdlib public package=2[6:kotlin,6:native] declaration=1[11:toByteArray] member=9066543123725242054 mask=0
 module=6:stdlib public package=2[6:kotlin,6:native] declaration=1[12:toUByteArray] member=11718232564903223263 mask=0
 module=6:stdlib public package=2[6:kotlin,6:native] declaration=1[15:immutableBlobOf] member=3143324480924071126 mask=0
-module=6:stdlib public package=2[6:kotlin,6:native] declaration=1[25:processUnhandledException] member=17523971183375129743 mask=0
 module=6:stdlib public package=2[6:kotlin,6:native] declaration=1[31:terminateWithUnhandledException] member=17322365668526680910 mask=0
 module=6:stdlib public package=2[6:kotlin,6:native] declaration=1[8:getIntAt] member=15061082021382402644 mask=0
 module=6:stdlib public package=2[6:kotlin,6:native] declaration=1[8:setIntAt] member=7547316739067620315 mask=0
@@ -168,7 +165,6 @@ module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[12:getMesse
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[12:getObjCClass] member=6763173872103634567 mask=0
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[12:objc_release] member=5817402585512959494 mask=0
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[13:getRawPointer] member=13358632860653994462 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[14:getPointerSize] member=16053035397266032727 mask=0
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[15:objCGetSelector] member=7226938156896272892 mask=0
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[15:staticCFunction] member=10702180802402939445 mask=0
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[15:staticCFunction] member=12038640903749901503 mask=0
@@ -234,21 +230,7 @@ module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[8:readBits]
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[8:vectorOf] member=7734274369772429028 mask=0
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[8:vectorOf] member=857077051536834926 mask=0
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[9:writeBits] member=8832636636418271070 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=2[14:nativeMemUtils,12:getNativePtr] member=1380203463919942035 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=2[14:nativeMemUtils,12:putNativePtr] member=16593536388182332438 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=2[14:nativeMemUtils,6:getInt] member=6659844205807611599 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=2[14:nativeMemUtils,6:putInt] member=6876288198007378516 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=2[14:nativeMemUtils,7:getByte] member=12491066912308990800 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=2[14:nativeMemUtils,7:getLong] member=10173497530406926047 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=2[14:nativeMemUtils,7:putByte] member=1586471865443675427 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=2[14:nativeMemUtils,7:putLong] member=11165161945148437636 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=2[14:nativeMemUtils,8:getFloat] member=10381018320418279183 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=2[14:nativeMemUtils,8:getShort] member=9839691550934983108 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=2[14:nativeMemUtils,8:putFloat] member=3352517078727222023 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=2[14:nativeMemUtils,8:putShort] member=14970080303418335883 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=2[14:nativeMemUtils,9:getDouble] member=16719853696645630799 mask=0
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=2[14:nativeMemUtils,9:getVector] member=104729773784137700 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=2[14:nativeMemUtils,9:putDouble] member=10512400337848353987 mask=0
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=2[14:nativeMemUtils,9:putVector] member=14104674878359301737 mask=0
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=2[21:ObjCWeakReferenceImpl,3:get] member=5453051481459130259 mask=0
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=2[9:Vector128,10:getFloatAt] member=2926069538772942668 mask=0
@@ -265,10 +247,8 @@ module=6:stdlib public package=3[6:kotlin,4:text,5:regex] declaration=1[24:getDe
 module=6:stdlib public package=3[6:kotlin,4:text,5:regex] declaration=1[25:getCanonicalClassInternal] member=3592724885948915691 mask=0
 module=6:stdlib public package=3[6:kotlin,4:text,5:regex] declaration=1[39:hasSingleCodepointDecompositionInternal] member=17672076246703043346 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[12:versionToken] member=13025634938854379709 mask=0
-module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[13:startInternal] member=2440428751785065787 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[15:executeInternal] member=10096362834220958049 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[16:waitForAnyFuture] member=5712883629044221548 mask=0
-module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[21:waitWorkerTermination] member=10311171996184752946 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[24:getActiveWorkersInternal] member=3019804756712243006 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,10:concurrent] declaration=1[27:getPlatfromThreadIdInternal] member=3384985136431418974 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,7:runtime] declaration=2[2:GC,8:schedule] member=18202290275918702170 mask=0

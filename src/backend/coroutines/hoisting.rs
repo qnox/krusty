@@ -15,7 +15,7 @@
 
 use crate::fx_hash::{HashMap, HashSet};
 
-use crate::ir::{ExprId, IrExpr, IrFile};
+use crate::ir::{ExprId, IrExpr, IrFile, IrTypeOp};
 use crate::types::Ty;
 
 use super::block_splicing::{
@@ -408,6 +408,18 @@ fn hoist_stmt(
     value_types: &mut HashMap<u32, Ty>,
     out: &mut Vec<ExprId>,
 ) {
+    // A statement's value is discarded, so the coercion that would adapt it never runs: the
+    // statement is its operand. The splitter reads it the same way, so a suspension nested in the
+    // operand has to be hoisted from there.
+    if let IrExpr::TypeOp {
+        op: IrTypeOp::ImplicitCoercion,
+        arg,
+        ..
+    } = ir.exprs[stmt as usize]
+    {
+        hoist_stmt(ir, arg, suspend_set, typing, value_types, out);
+        return;
+    }
     if let Some(statements) = diverging_value_consumer_statements(ir, &ir.exprs[stmt as usize]) {
         for statement in statements {
             hoist_stmt(ir, statement, suspend_set, typing, value_types, out);
@@ -557,15 +569,44 @@ fn hoist_stmt(
             // temporaries inside a value-bearing block on the condition itself so they run on EVERY
             // test (and, for a post-test loop, only after the first body iteration). The state flattener
             // turns that block into the header's state sequence below.
-            let cond = if expr_calls_suspend(ir, cond, suspend_set) {
+            let (cond, body) = if expr_calls_suspend(ir, cond, suspend_set) {
                 let mut prelude = Vec::new();
                 let value = hoist_expr(ir, cond, suspend_set, typing, value_types, &mut prelude);
-                ir.add_expr(IrExpr::Block {
-                    stmts: prelude,
-                    value: Some(value),
-                })
+                if post_test {
+                    let cond = ir.add_expr(IrExpr::Block {
+                        stmts: prelude,
+                        value: Some(value),
+                    });
+                    (cond, body)
+                } else {
+                    // A pre-test loop whose condition suspends tests at the top of its body, as
+                    // kotlinc's coroutine lowering does: `while (c()) body` is
+                    // `while (true) { val t = c(); if (!t) break; body }`. The suspension is then
+                    // a statement of the body, which a resumed activation can re-enter, and a
+                    // `continue` reaches the test again through the loop's top.
+                    let proceed = ir.add_expr(IrExpr::Block {
+                        stmts: Vec::new(),
+                        value: None,
+                    });
+                    let leave = ir.add_expr(IrExpr::Break {
+                        label: label.clone(),
+                        inline_return: false,
+                    });
+                    let test = ir.add_expr(IrExpr::When {
+                        branches: vec![(Some(value), proceed), (None, leave)],
+                        origin: crate::ir::IrWhenOrigin::Synthesized,
+                    });
+                    ir.set_logical_type(test, Ty::Unit);
+                    prelude.extend([test, body]);
+                    let body = ir.add_expr(IrExpr::Block {
+                        stmts: prelude,
+                        value: None,
+                    });
+                    let always = ir.add_expr(IrExpr::Const(crate::ir::IrConst::Boolean(true)));
+                    (always, body)
+                }
             } else {
-                cond
+                (cond, body)
             };
             ir.exprs[stmt as usize] = IrExpr::While {
                 cond,
@@ -1100,54 +1141,12 @@ fn hoist_expr(
             };
             e
         }
-        // A NON-suspend call/member-access whose receiver (or arguments) suspends
-        // (`return r.all().size` — the suspend `r.all()` is the receiver of the `.size` read): the
-        // receiver and arguments evaluate UNCONDITIONALLY and left-to-right before the access, so hoist
-        // each suspension there to a preceding bound temp (`val tmp = r.all(); return tmp.size`), which
-        // the flattener handles. A suspend call in this position was already intercepted above.
-        IrExpr::Call { .. } => {
-            // Use the same ordered-call reconstruction as the suspension-point path. Keeping one
-            // implementation matters here: both direct suspension calls and ordinary calls that
-            // merely CONTAIN one obey the identical receiver-then-arguments evaluation contract.
+        // A call, member call, or function-value invocation whose receiver/callee or arguments
+        // suspend evaluates left-to-right before the invocation itself: hoist each suspension and
+        // snapshot any preceding effectful operand via `hoist_call_operands_in_order`. Direct
+        // suspension points enter the same helper from `hoist_stmt` / `hoist_expr`.
+        IrExpr::Call { .. } | IrExpr::MethodCall { .. } | IrExpr::InvokeFunction { .. } => {
             hoist_call_operands_in_order(ir, e, suspend_set, typing, value_types, prelude);
-            e
-        }
-        IrExpr::MethodCall { .. } => {
-            hoist_call_operands_in_order(ir, e, suspend_set, typing, value_types, prelude);
-            e
-        }
-        // Function-value invocation has the same receiver-first evaluation order as a member call:
-        // evaluate the function object, then each argument from left to right. Treat it as one
-        // ordered operand list so nested suspension points become bound statements without moving
-        // an effectful function expression or earlier argument across a later suspension.
-        IrExpr::InvokeFunction {
-            func,
-            args,
-            params,
-            ret,
-            owner,
-        } => {
-            let mut operands: Vec<Option<ExprId>> = vec![Some(func)];
-            operands.extend(args.iter().map(|&arg| Some(arg)));
-            let Some(mut operands) =
-                hoist_operands_in_order(ir, &operands, suspend_set, typing, value_types, prelude)
-            else {
-                return e;
-            };
-            let func = operands
-                .remove(0)
-                .expect("function invocation always has a function operand");
-            let args = operands
-                .into_iter()
-                .map(|arg| arg.expect("function invocation arguments have no holes"))
-                .collect();
-            ir.exprs[e as usize] = IrExpr::InvokeFunction {
-                func,
-                args,
-                params,
-                ret,
-                owner,
-            };
             e
         }
         // Constructors obey the same ordered-operand contract as calls and string concatenation.
@@ -1247,6 +1246,7 @@ fn hoist_expr(
             ty,
             interface,
             operation,
+            declaration,
         } => {
             let nr = receiver.map(|receiver| {
                 hoist_expr(ir, receiver, suspend_set, typing, value_types, prelude)
@@ -1258,6 +1258,7 @@ fn hoist_expr(
                 ty,
                 interface,
                 operation,
+                declaration,
             };
             e
         }
@@ -1404,6 +1405,37 @@ fn hoist_call_operands_in_order(
             {
                 *r = nr;
                 *a = no;
+            }
+            true
+        }
+        IrExpr::InvokeFunction { func, args, .. } => {
+            let mut operands: Vec<Option<ExprId>> = vec![Some(func)];
+            operands.extend(args.iter().map(|&arg| Some(arg)));
+            let Some(mut reordered) =
+                hoist_operands_in_order(ir, &operands, suspend_set, typing, value_types, prelude)
+            else {
+                return false;
+            };
+            let new_func = reordered
+                .remove(0)
+                .expect("function invocation always has a function operand");
+            let new_args: Vec<ExprId> = reordered
+                .into_iter()
+                .map(|arg| arg.expect("function invocation arguments have no holes"))
+                .collect();
+            crate::trace_compiler!(
+                "suspend",
+                "hoist invoke operands expression={e} func={func}->{new_func} args={args:?}->{new_args:?}"
+            );
+            crate::ir::rebind_declaration_argument_boundaries(ir, e, &args, &new_args);
+            if let IrExpr::InvokeFunction {
+                func: target_func,
+                args: target_args,
+                ..
+            } = &mut ir.exprs[e as usize]
+            {
+                *target_func = new_func;
+                *target_args = new_args;
             }
             true
         }
@@ -1877,6 +1909,126 @@ mod tests {
                 1,
                 "{shape} must expose its unconditional suspending operand"
             );
+        }
+    }
+
+    #[test]
+    fn suspending_invoke_function_hoists_nested_suspensions_and_snapshots_prior_operands() {
+        let mut ir = IrFile::default();
+        let suspend_fn2 = type_name("kotlin/coroutines/SuspendFunction2");
+        let effect_fn = ir.add_fun(crate::ir::IrFunction {
+            name: "effect".to_string(),
+            params: Vec::new(),
+            ret: Ty::Int,
+            body: None,
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: Vec::new(),
+        });
+        for shape in ["direct-var", "bare-stmt", "nested-return"] {
+            let func_expr = ir.add_expr(IrExpr::Const(IrConst::Null));
+            ir.set_logical_type(func_expr, Ty::nullable(Ty::obj_name(suspend_fn2)));
+            let prior_effect = ir.add_expr(IrExpr::Call {
+                callee: Box::new(crate::ir::Callee::Local {
+                    function: effect_fn,
+                    type_arguments: Box::default(),
+                }),
+                dispatch_receiver: None,
+                args: Vec::new(),
+            });
+            ir.set_logical_type(prior_effect, Ty::Int);
+            let inner_suspension = ir.add_expr(IrExpr::UnitInstance);
+            let point = IrIntrinsicSuspensionPoint {
+                result: Ty::String,
+                kept_call: None,
+            };
+            ir.intrinsic_suspension_points
+                .insert(inner_suspension, point);
+            let invoke = ir.add_expr(IrExpr::InvokeFunction {
+                func: func_expr,
+                args: vec![prior_effect, inner_suspension],
+                params: vec![Ty::Int, Ty::String],
+                ret: Ty::String,
+                owner: Some(suspend_fn2),
+            });
+            ir.suspend_calls.insert(invoke, Ty::String);
+            ir.set_logical_type(invoke, Ty::String);
+
+            let stmt = match shape {
+                "direct-var" => ir.add_expr(IrExpr::Variable {
+                    index: 0,
+                    ty: Ty::String,
+                    init: Some(invoke),
+                    named: true,
+                }),
+                "bare-stmt" => invoke,
+                "nested-return" => {
+                    let coerced = ir.add_expr(IrExpr::type_op(
+                        IrTypeOp::ImplicitCoercion,
+                        invoke,
+                        Ty::String,
+                    ));
+                    ir.add_expr(IrExpr::Return(Some(coerced)))
+                }
+                _ => unreachable!(),
+            };
+            let body = ir.add_expr(IrExpr::Block {
+                stmts: vec![stmt],
+                value: None,
+            });
+
+            crate::ir::make_expression_children_unique(&mut ir, body);
+            hoist_suspensions(
+                &mut ir,
+                body,
+                &HashSet::default(),
+                &typing(),
+                &mut HashMap::default(),
+            );
+
+            let IrExpr::Block { stmts, .. } = &ir.exprs[body as usize] else {
+                panic!("hoisting must retain the function body block");
+            };
+            let &tail_stmt = stmts.last().expect("tail statement remains");
+            let lowered_invoke = match (shape, &ir.exprs[tail_stmt as usize]) {
+                (
+                    "direct-var",
+                    IrExpr::Variable {
+                        init: Some(init), ..
+                    },
+                ) => *init,
+                ("bare-stmt", IrExpr::InvokeFunction { .. }) => tail_stmt,
+                ("nested-return", IrExpr::Return(Some(returned))) => {
+                    let IrExpr::TypeOp { arg, .. } = ir.exprs[*returned as usize] else {
+                        panic!("{shape}: expected type-op return value");
+                    };
+                    assert!(matches!(ir.exprs[arg as usize], IrExpr::GetValue(_)));
+                    let &binding = stmts.get(stmts.len() - 2).expect("hoisted invoke binding");
+                    let IrExpr::Variable {
+                        init: Some(init), ..
+                    } = ir.exprs[binding as usize]
+                    else {
+                        panic!("{shape}: expected invoke binding before return: {stmts:?}");
+                    };
+                    init
+                }
+                (_, other) => panic!("{shape}: unexpected tail statement {other:?}"),
+            };
+            let IrExpr::InvokeFunction { args, .. } = ir.exprs[lowered_invoke as usize].clone()
+            else {
+                panic!("invoke node must stay an InvokeFunction");
+            };
+            assert!(
+                args.iter()
+                    .all(|&arg| !expr_calls_suspend(&ir, arg, &HashSet::default())),
+                "{shape}: suspending InvokeFunction keeps nested suspension in args: {stmts:?}"
+            );
+            assert!(matches!(ir.exprs[args[0] as usize], IrExpr::GetValue(_)));
+            assert!(stmts.iter().any(|&statement| matches!(
+                ir.exprs[statement as usize],
+                IrExpr::Variable { init: Some(init), .. }
+                    if ir.intrinsic_suspension_points.contains_key(&init)
+            )));
         }
     }
 }

@@ -9,6 +9,7 @@
 //! already holds or its immutable inherited class headers selected. Header-only identities remain
 //! separate from executable body roots. There is no lookup by name, owner, or signature.
 
+mod first_seen_set;
 mod references;
 mod source_function;
 
@@ -30,9 +31,9 @@ pub use crate::libraries::DependencyGetterSignature;
 /// ([`super::Backend::represents_dependency_classifier`]).
 pub type DependencyClassifier = crate::types::TypeName;
 use crate::libraries::{
-    DefaultCallRealization, DirectCFunction, ExternalCallableKind, GenericSig, InlineKind,
-    KlibBodyCompanionReceiver, KlibDeclarationSignature, KlibDependencyCallable, MemberRealization,
-    NonvirtualCallRealization, SingletonDispatch,
+    DefaultCallRealization, DirectCFunction, ExternalCallableKind, ExternalDeclarationOrder,
+    GenericSig, InlineKind, KlibBodyCompanionReceiver, KlibDeclarationSignature,
+    KlibDependencyCallable, MemberRealization, NonvirtualCallRealization, SingletonDispatch,
 };
 use crate::symbol_source::SymbolSource;
 pub use crate::types::SemanticCallRole as BackendSemanticCallRole;
@@ -67,6 +68,11 @@ pub struct BackendCallableFact {
     /// Exact declarations this declaration overrides, as checked FIR froze them from the member
     /// hierarchy. A target keys a specially implemented language declaration on them.
     pub overridden_declarations: Box<[crate::types::OverriddenDeclaration]>,
+    /// The slot identities of the interface members a serialized class member overrides, from the
+    /// serialized declaration. A final class member that implements an interface member is
+    /// reached through that member's stub by any receiver of the class, including an object a
+    /// unit or module this one cannot see made.
+    pub overridden_interface_slots: Box<[Vec<u8>]>,
     /// For a member of a supertype of builtin classes (`CharSequence.length`, `Number.toLong`,
     /// `Comparable.compareTo`), or a property's getter of one, what each such class runs when a
     /// value of it is the receiver, as the member hierarchy proves. A target carrying the builtin
@@ -125,6 +131,12 @@ pub struct BackendCallableFact {
     pub default_parameters: crate::libraries::ParamFlags,
     /// Per logical parameter, whether its declared type is a function type annotated `@Composable`.
     pub composable_parameters: crate::libraries::ParamFlags,
+    /// The parameters the compiled entry takes after its source parameters, as the provider
+    /// published them; see [`ExternalCallableRealization::synthetic_parameters`].
+    pub synthetic_parameters: Box<[Ty]>,
+    /// Provider proof of the serialized parameters of a compiled KLIB function.
+    pub klib_compiled_function_parameters:
+        Option<std::sync::Arc<crate::libraries::KlibCompiledFunctionParameters>>,
     /// The applier scheme the compiled declaration records; see
     /// [`ExternalCallableRealization::target_scheme`].
     pub target_scheme: Option<Box<str>>,
@@ -134,9 +146,23 @@ pub struct BackendCallableFact {
     /// The JVM resolves a call to this declaration against the call site's descriptor
     /// (`MethodHandle.invoke`), as the provider recorded from the declaration.
     pub signature_polymorphic: bool,
+    /// The declaration's contract, as its provider decoded it.
+    pub contract: Option<std::sync::Arc<crate::libraries::Contract>>,
 }
 
 impl BackendCallableFact {
+    /// This declaration's position among external declarations: the same for every program that
+    /// reaches it, unlike the number the provider assigned `identity`.
+    pub fn declaration_order(&self, identity: ExternalCallableId) -> ExternalDeclarationOrder {
+        ExternalDeclarationOrder::of(
+            identity,
+            self.dependency_callable.as_ref(),
+            self.semantic_role,
+            self.declaration_owner,
+            self.declaration_signature.is_some(),
+        )
+    }
+
     /// The selected declaration's virtual slot identity, including its authenticated accessor
     /// role when a serialized property accessor is represented as an ordinary IR call.
     pub fn member_slot_identity(&self) -> Option<Vec<u8>> {
@@ -352,8 +378,10 @@ impl BackendCallableFact {
                 compiler_intrinsic: self.compiler_operation(),
                 range_construction: self.member_realization.range_construction(),
                 declaration_modifiers: self.klib_body_declaration_modifiers,
+                compiled_parameters: self.klib_compiled_function_parameters.as_deref(),
                 class_contract,
                 accessor: self.klib_body_accessor.as_ref(),
+                contract: self.contract.as_deref(),
             },
             singleton_dispatch,
             self.klib_body_companion_receiver.as_ref(),
@@ -391,6 +419,7 @@ mod tests {
             compiler_intrinsic: None,
             semantic_role: None,
             overridden_declarations: Box::new([]),
+            overridden_interface_slots: Box::new([]),
             builtin_implementations: Box::new([]),
             member_realization: MemberRealization::Dispatch,
             params: params.clone(),
@@ -425,10 +454,45 @@ mod tests {
             declares_parameter_defaults: false,
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
+            synthetic_parameters: Default::default(),
+            klib_compiled_function_parameters: None,
             target_scheme: None,
             annotations: Box::new([]),
             signature_polymorphic: false,
+            contract: None,
         }
+    }
+
+    #[test]
+    fn the_callables_an_owner_declares_follow_their_signatures_not_their_numbers() {
+        use crate::metadata::id_signature::KlibPublicIdSignature;
+        let owner = crate::types::type_name("sample/Owner");
+        let klib = |name: &str| KlibDependencyCallable {
+            module: "producer".into(),
+            declaration: KlibDeclarationSignature::Public(KlibPublicIdSignature::classifier(
+                crate::types::type_name(name),
+            )),
+        };
+        // The number a provider assigned runs against the signature order: whichever program
+        // touched `sample/Owner.b` first numbered it lower.
+        let mut facts = CheckedBackendCallables::default();
+        for (raw, name) in [
+            (1, "sample/Owner.b"),
+            (2, "sample/Owner.a"),
+            (3, "sample/Owner.c"),
+        ] {
+            let mut fact = extension_fact();
+            fact.declaration_owner = Some(SemanticCallableOwner::Classifier(owner));
+            fact.dependency_callable = Some(klib(name));
+            facts
+                .callables
+                .insert(ExternalCallableId::from_raw(raw), fact);
+        }
+        let declared: Vec<_> = facts
+            .declared_by(owner)
+            .map(|(identity, _)| identity.raw())
+            .collect();
+        assert_eq!(declared, vec![2, 1, 3]);
     }
 
     #[test]
@@ -858,6 +922,7 @@ mod tests {
             compiler_intrinsic: None,
             semantic_role: None,
             overridden_declarations: Box::new([]),
+            overridden_interface_slots: Box::new([]),
             builtin_implementations: Box::new([]),
             member_realization: MemberRealization::Dispatch,
             params: vec![Ty::Int],
@@ -892,9 +957,12 @@ mod tests {
             declares_parameter_defaults: false,
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
+            synthetic_parameters: Default::default(),
+            klib_compiled_function_parameters: None,
             target_scheme: None,
             annotations: Box::new([]),
             signature_polymorphic: false,
+            contract: None,
         };
         assert!(fact.matches_dependency_body_call(&[Ty::Int], None, true));
         assert!(!fact.matches_dependency_body_call(&[Ty::Int], None, false));
@@ -944,6 +1012,22 @@ struct SingletonEdge {
     class_contract: Option<crate::libraries::KlibBodyClassContract>,
 }
 
+/// The holder a class's forwarder of an inherited dependency default calls, decided once when the
+/// dependency facts are frozen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InheritedDefaultHolder {
+    /// The dependency interface the class inherits the default through republishes it on a holder
+    /// of its own.
+    Republished(crate::libraries::NonvirtualCallRealization),
+    /// The declaring interface's own holder is the only body: the class inherits the default
+    /// through the declaring interface itself, or through a dependency interface that does not
+    /// republish it.
+    Declaring,
+    /// The class inherits the default through an interface of this module. kotlinc forwards to that
+    /// interface's own holder, which is not written for a dependency default.
+    SourceIntermediate,
+}
+
 /// The physical method header of a dependency member, as its provider realized it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DependencyMemberHeader {
@@ -982,10 +1066,37 @@ pub struct CheckedBackendCallables {
     /// The runtime declarations native plugins selected at the handoff for their generated code,
     /// with the parameters a plugin's transform appended to each.
     plugin_runtime: HashMap<ExternalCallableId, Box<[Ty]>>,
+    /// Where each dependency holder default a class inherits is called, keyed by the default and
+    /// the direct superinterface the class inherits it through.
+    inherited_default_holders: HashMap<(ExternalCallableId, TypeName), InheritedDefaultHolder>,
+    /// Holder decisions for dependency holder defaults inherited by sibling-file source classes
+    /// (superclasses/superinterfaces for bridge planning, or value classes for inherited-default
+    /// static calls). Kept apart from `inherited_default_holders` so
+    /// `first_source_intermediate_default` declines only the file whose own classes inherit a
+    /// default through a source intermediate interface.
+    sibling_inherited_default_holders:
+        HashMap<(ExternalCallableId, TypeName), InheritedDefaultHolder>,
     char_sequence_protocol: Option<CharSequenceProtocol>,
 }
 
 impl CheckedBackendCallables {
+    /// The callables this file holds that `owner` declares, in declaration order.
+    pub fn declared_by(
+        &self,
+        owner: TypeName,
+    ) -> impl Iterator<Item = (ExternalCallableId, &BackendCallableFact)> + '_ {
+        let mut declared: Vec<_> = self
+            .callables
+            .iter()
+            .filter(move |(_, callable)| {
+                callable.declaration_owner == Some(SemanticCallableOwner::Classifier(owner))
+            })
+            .map(|(&identity, callable)| (identity, callable))
+            .collect();
+        declared.sort_by_cached_key(|&(identity, callable)| callable.declaration_order(identity));
+        declared.into_iter()
+    }
+
     /// The classifiers declaring the member callables this file selected: the classes whose
     /// layout a call of one of them dispatches through.
     pub fn declaring_classifiers(&self) -> impl Iterator<Item = TypeName> + '_ {
@@ -1148,6 +1259,61 @@ impl CheckedBackendCallables {
         Ok(facts)
     }
 
+    fn resolve_inherited_default_holder(
+        default: &crate::fir::ResolvedInheritedDefault,
+        provider: &dyn SymbolSource,
+    ) -> Option<(ExternalCallableId, TypeName, InheritedDefaultHolder)> {
+        let crate::fir::InheritedDefaultBody::DependencyHolder(identity) = default.body else {
+            return None;
+        };
+        let holder = if default.dispatch_interface == default.declaring_interface {
+            InheritedDefaultHolder::Declaring
+        } else if let Some(holder) =
+            provider.republished_default_holder(default.dispatch_interface, identity)
+        {
+            InheritedDefaultHolder::Republished(holder)
+        } else if provider.classifier(default.dispatch_interface).is_some() {
+            InheritedDefaultHolder::Declaring
+        } else {
+            InheritedDefaultHolder::SourceIntermediate
+        };
+        Some((identity, default.dispatch_interface, holder))
+    }
+
+    fn record_sibling_inherited_default_holder(
+        &mut self,
+        default: &crate::fir::ResolvedInheritedDefault,
+        provider: &dyn SymbolSource,
+    ) {
+        if let Some((identity, dispatch_interface, holder)) =
+            Self::resolve_inherited_default_holder(default, provider)
+        {
+            if !self
+                .inherited_default_holders
+                .contains_key(&(identity, dispatch_interface))
+            {
+                self.sibling_inherited_default_holders
+                    .insert((identity, dispatch_interface), holder);
+            }
+        }
+    }
+
+    /// Freeze the one holder decision of every dependency holder default a class inherits.
+    fn freeze_inherited_default_holders(
+        &mut self,
+        ir: &crate::ir::IrFile,
+        provider: &dyn SymbolSource,
+    ) {
+        for default in ir.inherited_defaults.values().flatten() {
+            if let Some((identity, dispatch_interface, holder)) =
+                Self::resolve_inherited_default_holder(default, provider)
+            {
+                self.inherited_default_holders
+                    .insert((identity, dispatch_interface), holder);
+            }
+        }
+    }
+
     fn freeze_superclass_override_declarations(
         &mut self,
         ir: &crate::ir::IrFile,
@@ -1158,66 +1324,120 @@ impl CheckedBackendCallables {
             InheritedDefaultBody, ResolvedDelegatedMember, ResolvedFunctionOverrideTarget,
             ResolvedPropertyOverrideTarget,
         };
-        let local_classes: HashSet<TypeName> =
-            ir.classes.iter().map(|class| class.fq_name).collect();
-        let mut seen = HashSet::default();
-        let mut identities = Vec::new();
+        let local_class_index: HashMap<TypeName, usize> = ir
+            .classes
+            .iter()
+            .enumerate()
+            .map(|(index, class)| (class.fq_name, index))
+            .collect();
+        let mut seen_classifiers = HashSet::default();
+        let mut sibling_classifiers = Vec::new();
         for class in &ir.classes {
             for &superclass in ir.superclass_chain(class.fq_name) {
-                if local_classes.contains(&superclass) || !seen.insert(superclass) {
-                    continue;
+                if !local_class_index.contains_key(&superclass)
+                    && seen_classifiers.insert(superclass)
+                {
+                    sibling_classifiers.push(superclass);
                 }
-                let Some(members) = classifiers.module().source_class_members(superclass) else {
-                    continue;
-                };
-                for edge in &members.function_overrides {
-                    for target in [edge.implementation, edge.overridden] {
-                        if let ResolvedFunctionOverrideTarget::External(identity) = target {
-                            identities.push(identity);
-                        }
+            }
+            if class.is_interface {
+                let mut seen_interfaces = HashSet::default();
+                let mut work: Vec<TypeName> = class.interfaces.iter().collect();
+                while let Some(interface) = work.pop() {
+                    if !seen_interfaces.insert(interface) {
+                        continue;
                     }
-                }
-                for edge in &members.property_overrides {
-                    for target in [edge.implementation, edge.overridden] {
-                        if let ResolvedPropertyOverrideTarget::External(identity) = target {
-                            identities.push(identity);
-                        }
+                    if let Some(&cid) = local_class_index.get(&interface) {
+                        work.extend(ir.classes[cid].interfaces.iter());
+                        continue;
                     }
-                }
-                for delegation in &members.interface_delegations {
-                    for member in &delegation.members {
-                        match member {
-                            ResolvedDelegatedMember::Function(function) => {
-                                for overridden in &function.overridden {
-                                    if let ResolvedFunctionOverrideTarget::External(identity) =
-                                        overridden.target
-                                    {
-                                        identities.push(identity);
-                                    }
-                                }
-                            }
-                            ResolvedDelegatedMember::Property(property) => {
-                                for overridden in &property.overridden {
-                                    if let ResolvedPropertyOverrideTarget::External(identity) =
-                                        overridden.target
-                                    {
-                                        identities.push(identity);
-                                    }
-                                }
-                            }
-                        }
+                    if let Some(fact) = classifiers.module().classifier(interface) {
+                        work.extend(fact.supertypes.iter().copied());
                     }
-                }
-                for default in &members.inherited_defaults {
-                    if let InheritedDefaultBody::DependencyInterfaceMethod(identity)
-                    | InheritedDefaultBody::DependencyHolder(identity) = default.body
-                    {
-                        identities.push(identity);
+                    if seen_classifiers.insert(interface) {
+                        sibling_classifiers.push(interface);
                     }
                 }
             }
         }
+        let mut identities = Vec::new();
+        for classifier in sibling_classifiers {
+            let Some(members) = classifiers.module().source_class_members(classifier) else {
+                continue;
+            };
+            for edge in &members.function_overrides {
+                for target in [edge.implementation, edge.overridden] {
+                    if let ResolvedFunctionOverrideTarget::External(identity) = target {
+                        identities.push(identity);
+                    }
+                }
+            }
+            for edge in &members.property_overrides {
+                for target in [edge.implementation, edge.overridden] {
+                    if let ResolvedPropertyOverrideTarget::External(identity) = target {
+                        identities.push(identity);
+                    }
+                }
+            }
+            for delegation in &members.interface_delegations {
+                for member in &delegation.members {
+                    match member {
+                        ResolvedDelegatedMember::Function(function) => {
+                            for overridden in &function.overridden {
+                                if let ResolvedFunctionOverrideTarget::External(identity) =
+                                    overridden.target
+                                {
+                                    identities.push(identity);
+                                }
+                            }
+                        }
+                        ResolvedDelegatedMember::Property(property) => {
+                            for overridden in &property.overridden {
+                                if let ResolvedPropertyOverrideTarget::External(identity) =
+                                    overridden.target
+                                {
+                                    identities.push(identity);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for default in &members.inherited_defaults {
+                if let InheritedDefaultBody::DependencyInterfaceMethod(identity)
+                | InheritedDefaultBody::DependencyHolder(identity) = default.body
+                {
+                    identities.push(identity);
+                }
+                self.record_sibling_inherited_default_holder(default, provider);
+            }
+        }
+        for &value_class in classifiers.module().source_value_classes().keys() {
+            if local_class_index.contains_key(&value_class) || !ir.is_value_class_name(value_class)
+            {
+                continue;
+            }
+            let Some(defaults) = classifiers.module().inherited_defaults(value_class) else {
+                continue;
+            };
+            for default in defaults {
+                if let InheritedDefaultBody::DependencyInterfaceMethod(identity)
+                | InheritedDefaultBody::DependencyHolder(identity) = default.body
+                {
+                    identities.push(identity);
+                }
+                self.record_sibling_inherited_default_holder(default, provider);
+            }
+        }
+        identities.sort_unstable();
+        identities.dedup();
         let mut callable = |identity| provider.external_callable(identity);
+        identities.sort_by_cached_key(|&identity| {
+            callable(identity).map_or(
+                ExternalDeclarationOrder::ProviderLocal(identity.raw()),
+                |realization| realization.declaration_order(identity),
+            )
+        });
         for identity in identities {
             if self.callables.contains_key(&identity) {
                 continue;
@@ -1336,6 +1556,7 @@ impl CheckedBackendCallables {
                 Self::freeze_callable_in(&mut facts.sam_declarations, identity, &mut callable)?;
             }
         }
+        facts.freeze_inherited_default_holders(ir, provider);
         let mut singleton_dispatches = ir
             .external_singleton_dispatches
             .iter()
@@ -1366,6 +1587,23 @@ impl CheckedBackendCallables {
             if let Some(fact) = facts.callables.get_mut(identity) {
                 fact.overridden_declarations = overridden.clone();
             }
+        }
+        for fact in facts.callables.values_mut() {
+            if fact.owner_is_interface || !fact.is_member_function() {
+                continue;
+            }
+            let Some(callable) = fact.dependency_callable.as_ref() else {
+                continue;
+            };
+            let slots = provider
+                .klib_overridden_callables(callable)
+                .iter()
+                .filter_map(|overridden| provider.external_callable_by_dependency(overridden))
+                .filter(|(_, realization)| realization.callable.owner_is_interface)
+                .filter_map(|(_, realization)| realization.dependency_callable)
+                .map(|linked| super::interface_identity::member_identity(&linked))
+                .collect::<Vec<_>>();
+            fact.overridden_interface_slots = slots.into_boxed_slice();
         }
         Ok(facts)
     }
@@ -1646,9 +1884,11 @@ impl CheckedBackendCallables {
                 let declares_parameter_defaults = realization.declares_parameter_defaults;
                 let default_parameters = realization.default_parameters;
                 let composable_parameters = realization.composable_parameters;
+                let synthetic_parameters = realization.synthetic_parameters;
                 let target_scheme = realization.target_scheme;
                 let callable = realization.callable;
                 let signature_polymorphic = callable.signature_polymorphic;
+                let contract = callable.contract.clone();
                 let annotations = callable.annotations.into_boxed_slice();
                 slot.insert(BackendCallableFact {
                     name: callable.name,
@@ -1664,6 +1904,7 @@ impl CheckedBackendCallables {
                     compiler_intrinsic: callable.compiler_intrinsic,
                     semantic_role: callable.semantic_role,
                     overridden_declarations: Box::new([]),
+                    overridden_interface_slots: Box::new([]),
                     builtin_implementations: Box::new([]),
                     member_realization: callable.member_realization,
                     params: callable.params,
@@ -1697,9 +1938,13 @@ impl CheckedBackendCallables {
                     declares_parameter_defaults,
                     default_parameters,
                     composable_parameters,
+                    synthetic_parameters,
+                    klib_compiled_function_parameters: realization
+                        .klib_compiled_function_parameters,
                     target_scheme,
                     annotations,
                     signature_polymorphic,
+                    contract,
                 })
             }
         };
@@ -1735,6 +1980,49 @@ impl CheckedBackendCallables {
         self.callables
             .get(&identity)
             .or_else(|| self.superclass_override_declarations.get(&identity))
+    }
+
+    /// The holder decision frozen for the dependency default `identity` a class inherits through
+    /// the direct superinterface `dispatch_interface`.
+    pub fn inherited_default_holder(
+        &self,
+        identity: ExternalCallableId,
+        dispatch_interface: TypeName,
+    ) -> Option<&InheritedDefaultHolder> {
+        self.inherited_default_holders
+            .get(&(identity, dispatch_interface))
+            .or_else(|| {
+                self.sibling_inherited_default_holders
+                    .get(&(identity, dispatch_interface))
+            })
+    }
+
+    /// The position among external declarations of the one `identity` names, from whichever of
+    /// this file's frozen tables holds it. An identity none holds orders by its provider number,
+    /// after every declaration.
+    pub fn declaration_order_of(&self, identity: ExternalCallableId) -> ExternalDeclarationOrder {
+        self.callables
+            .get(&identity)
+            .or_else(|| self.superclass_override_declarations.get(&identity))
+            .or_else(|| self.sam_declarations.get(&identity))
+            .map_or(
+                ExternalDeclarationOrder::ProviderLocal(identity.raw()),
+                |callable| callable.declaration_order(identity),
+            )
+    }
+
+    /// The source interface and dependency default of the first (in declaration order) inherited
+    /// default no holder decision can serve, for a backend to decline with.
+    pub fn first_source_intermediate_default(&self) -> Option<(ExternalCallableId, TypeName)> {
+        self.inherited_default_holders
+            .iter()
+            .filter(|(_, holder)| matches!(holder, InheritedDefaultHolder::SourceIntermediate))
+            .map(|(&(identity, interface), _)| (identity, interface))
+            .min_by(|&(left, left_interface), &(right, right_interface)| {
+                self.declaration_order_of(left)
+                    .cmp(&self.declaration_order_of(right))
+                    .then_with(|| left_interface.path_cmp(right_interface))
+            })
     }
 
     /// A SAM declaration's frozen header, without selecting an executable dependency body.

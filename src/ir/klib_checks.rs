@@ -81,8 +81,20 @@ impl IrFile {
         let unchecked_parameter_cast =
             IrKlibChecks::reproducing(profile, Quirk::NullCastToNonNullTypeParameterIsUnchecked);
         let unbox_traps = IrKlibChecks::reproducing(profile, Quirk::NullablePrimitiveUnboxTraps);
+        self.primitive_bound_crashes = IrKlibChecks {
+            native: profile.has_on(
+                Quirk::PrimitiveBoundAfterInterfaceBoundCrashes,
+                KotlincPlatform::Native,
+            ),
+            wasm: profile.has_on(
+                Quirk::WasmPrimitiveBoundAfterInterfaceBoundIsInvalid,
+                KotlincPlatform::WasmJs,
+            ),
+        };
         self.null_receiver_is_unchecked =
             IrKlibChecks::reproducing(profile, Quirk::NullReceiverIsNotChecked);
+        self.equality_receiver_is_unchecked =
+            IrKlibChecks::reproducing(profile, Quirk::NativeEqualityReceiverIsNotChecked);
         for position in 0..self.exprs.len() {
             let id = position as ExprId;
             match &self.exprs[position] {
@@ -90,9 +102,10 @@ impl IrFile {
                     op,
                     arg,
                     type_operand,
+                    erased,
                     ..
                 } => {
-                    let (op, arg, type_operand) = (*op, *arg, *type_operand);
+                    let (op, arg, type_operand, erased) = (*op, *arg, *type_operand, *erased);
                     let to_type_parameter =
                         op == IrTypeOp::CastNonNull && type_operand.non_null().is_ty_param();
                     let unboxes = self.unboxes_nullable_primitive(arg, op, type_operand);
@@ -115,7 +128,12 @@ impl IrFile {
                                 ),
                                 null_is_class_cast: null_is_class_cast
                                     && !to_type_parameter
-                                    && self.rejects_null_as_class_cast(id, op, type_operand),
+                                    && self.rejects_null_as_class_cast(
+                                        id,
+                                        op,
+                                        type_operand,
+                                        erased,
+                                    ),
                                 null_passes_to_type_parameter: unchecked && to_type_parameter,
                                 nullable_primitive_unbox,
                             }
@@ -248,11 +266,18 @@ impl IrFile {
     /// Whether the operation `id` rejects a `null` operand at all: a non-null `as`, or the
     /// coercion of a generic declaration's result to its non-null substitution, which kotlinc-wasm
     /// casts as well.
-    fn rejects_null_as_class_cast(&self, id: ExprId, op: IrTypeOp, target: Ty) -> bool {
+    fn rejects_null_as_class_cast(
+        &self,
+        id: ExprId,
+        op: IrTypeOp,
+        target: Ty,
+        erased: Option<Ty>,
+    ) -> bool {
         match op {
             IrTypeOp::CastNonNull => true,
             IrTypeOp::ImplicitCoercion => {
-                self.declaration_result_coercions.contains(&id) && rejects_null_at(target)
+                self.declaration_result_coercions.contains(&id)
+                    && (rejects_null_at(target) || rejects_null_at_intersection(target, erased))
             }
             _ => false,
         }
@@ -265,6 +290,14 @@ fn rejects_null_at(ty: Ty) -> bool {
     !ty.is_nullable()
         && !ty.non_null().is_ty_param()
         && !matches!(ty.non_null().kind(), TyKind::Intersection(_))
+}
+
+/// Whether a read at the intersection `ty` is cast to the one type the checker selected for it,
+/// as kotlinc-wasm erases the intersection: `erasure`, unless that is no type to cast to.
+fn rejects_null_at_intersection(ty: Ty, erasure: Option<Ty>) -> bool {
+    !ty.is_nullable()
+        && matches!(ty.kind(), TyKind::Intersection(_))
+        && erasure.is_some_and(|erasure| !erasure.is_semantic_top())
 }
 
 #[cfg(test)]
@@ -431,6 +464,28 @@ mod tests {
             record(Ty::intersection(&[bound, Ty::obj("kotlin/Comparable")])),
             [false, false]
         );
+    }
+
+    #[test]
+    fn a_generic_result_of_an_intersection_rejects_null_at_the_type_the_checker_selected() {
+        let intersection = Ty::intersection(&[Ty::Int, Ty::String]);
+        let record = |erasure: Option<Ty>| {
+            let mut ir = IrFile::default();
+            let operand = ir.add_expr(IrExpr::Const(IrConst::Null));
+            let coercion = ir.add_expr(
+                IrExpr::type_op(IrTypeOp::ImplicitCoercion, operand, intersection)
+                    .with_erased(erasure),
+            );
+            ir.declaration_result_coercions.insert(coercion);
+            ir.record_klib_checks();
+            match ir.expr(coercion) {
+                IrExpr::TypeOp { klib, .. } => klib.wasm.null_is_class_cast,
+                _ => panic!("a type operation stays a type operation"),
+            }
+        };
+        assert!(record(Some(Ty::obj("kotlin/Comparable"))));
+        assert!(!record(Some(Ty::obj("kotlin/Any"))));
+        assert!(!record(None));
     }
 
     #[test]

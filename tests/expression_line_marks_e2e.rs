@@ -568,7 +568,13 @@ fn a_multi_line_function_value_invocation_returns_to_its_line() {
          )\n",
         "FunctionValueDispatchKt",
         "int run(kotlin.jvm.functions.Function2<? super java.lang.Integer, ? super java.lang.Integer, java.lang.Integer>, int)",
-        &["line 1: 6", "line 2: 7", "line 3: 11", "line 1: 17", "line 4: 28"],
+        &[
+            "line 1: 6",
+            "line 2: 7",
+            "line 3: 11",
+            "line 1: 17",
+            "line 4: 28",
+        ],
     );
 }
 
@@ -870,3 +876,171 @@ fn the_node_kind_line_rule_program_runs_like_kotlincs() {
 }
 
 const KIND_LINE_RULE: &str = include_str!("box_regressions/nodeKindLineRule.kt");
+
+/// A value-class template part is rendered by a `toString-impl` call that kotlinc builds at the
+/// concatenation's offsets, so the concatenation's line returns before that call even when the
+/// part sits on a later line.
+// PLATFORM-SPECIFIC: complete JVM class bytes and line tables; the whole runtime program is shared.
+#[test]
+fn a_value_class_template_part_is_rendered_at_the_concatenations_line() {
+    let source = &common::portable_sources::for_jvm(VALUE_CLASS_TEMPLATE_PART_LINE);
+    common::byte_diff_against_kotlinc_cp(
+        "ValueClassTemplatePartLine",
+        source,
+        "ValueClassTemplatePartLineKt",
+        &[common::stdlib_jar()],
+    )
+    .expect("the reference kotlinc is provisioned")
+    .unwrap_or_else(|why| panic!("{why}"));
+    common::expect_box_same_as_kotlinc(source, "ValueClassTemplatePartLineBox");
+}
+
+const VALUE_CLASS_TEMPLATE_PART_LINE: &str =
+    include_str!("box_regressions/valueClassTemplatePartLine.kt");
+
+/// A single-operand template is a call of `String.valueOf` at the template's offsets: it marks the
+/// template's line before its invoke, which an inlined operand made the mapper forget.
+// PLATFORM-SPECIFIC: complete JVM class bytes and line tables; the whole runtime program is shared.
+#[test]
+fn a_single_operand_template_marks_its_line_before_its_conversion() {
+    let source = TEMPLATE_CONVERSION_LINE;
+    common::byte_diff_against_kotlinc_cp(
+        "TemplateConversionLine",
+        source,
+        "TemplateConversionLineKt",
+        &[common::stdlib_jar()],
+    )
+    .expect("the reference kotlinc is provisioned")
+    .unwrap_or_else(|why| panic!("{why}"));
+    common::expect_box_same_as_kotlinc(source, "TemplateConversionLineBox");
+}
+
+const TEMPLATE_CONVERSION_LINE: &str =
+    include_str!("box_regressions/templateConversionLineAfterInline.kt");
+
+/// The store of an interface delegate is positioned at the delegate expression after `by`, which
+/// kotlinc marks before the constructor's own line returns.
+// PLATFORM-SPECIFIC: complete JVM class bytes and line tables; the whole runtime program is shared.
+#[test]
+fn an_interface_delegate_store_is_marked_at_its_delegate_expression() {
+    let source = INTERFACE_DELEGATE_STORE_LINE;
+    for class in ["Delegated", "Delegating"] {
+        common::byte_diff_against_kotlinc_cp(
+            "InterfaceDelegateStoreLine",
+            source,
+            class,
+            &[common::stdlib_jar()],
+        )
+        .expect("the reference kotlinc is provisioned")
+        .unwrap_or_else(|why| panic!("{why}"));
+    }
+    common::expect_box_same_as_kotlinc(source, "InterfaceDelegateStoreLineBox");
+}
+
+const INTERFACE_DELEGATE_STORE_LINE: &str =
+    include_str!("box_regressions/interfaceDelegateStoreLine.kt");
+
+/// A reified class literal is a class reference: it marks no line, so the member read on it marks
+/// its own line at its invoke.
+// PLATFORM-SPECIFIC: complete JVM class bytes and line tables; the whole runtime program is shared.
+#[test]
+fn a_reified_class_literal_leaves_its_line_to_the_member_read() {
+    let source = CLASS_LITERAL_RECEIVER_LINE;
+    for class in [
+        "ClassLiteralReceiverLineKt",
+        "ClassLiteralReceiverLineKt$a$1",
+    ] {
+        common::byte_diff_against_kotlinc_cp(
+            "ClassLiteralReceiverLine",
+            source,
+            class,
+            &[common::stdlib_jar()],
+        )
+        .expect("the reference kotlinc is provisioned")
+        .unwrap_or_else(|why| panic!("{why}"));
+    }
+    common::expect_box_same_as_kotlinc(source, "ClassLiteralReceiverLineBox");
+}
+
+const CLASS_LITERAL_RECEIVER_LINE: &str =
+    include_str!("box_regressions/classLiteralReceiverLine.kt");
+
+/// A local function's `$default` stub maps to the line its declaration starts on, as a top-level
+/// function's does, not to the line of an expression body that starts later.
+// PLATFORM-SPECIFIC: complete JVM class bytes and line tables; the whole runtime program is shared.
+#[test]
+fn a_local_default_stub_maps_to_its_declaration_line() {
+    let source = LOCAL_DEFAULT_STUB_LINE;
+    common::byte_diff_against_kotlinc_cp(
+        "LocalDefaultStubLine",
+        source,
+        "LocalDefaultStubLineKt",
+        &[common::stdlib_jar()],
+    )
+    .expect("the reference kotlinc is provisioned")
+    .unwrap_or_else(|why| panic!("{why}"));
+    common::expect_box_same_as_kotlinc(source, "LocalDefaultStubLineBox");
+}
+
+const LOCAL_DEFAULT_STUB_LINE: &str = include_str!("box_regressions/localDefaultStubLine.kt");
+
+/// The loop of an array constructor is built without offsets, so its increment marks no line, even
+/// where a statement line is in effect around it.
+// PLATFORM-SPECIFIC: complete JVM class bytes and line tables; the whole runtime program is shared.
+#[test]
+fn an_array_constructor_loop_marks_no_line_of_its_own() {
+    let source = ARRAY_CONSTRUCTOR_LOOP_LINES;
+    common::byte_diff_against_kotlinc_cp(
+        "ArrayConstructorLoopLines",
+        source,
+        "ArrayConstructorLoopLinesKt",
+        &[common::stdlib_jar()],
+    )
+    .expect("the reference kotlinc is provisioned")
+    .unwrap_or_else(|why| panic!("{why}"));
+    common::expect_box_same_as_kotlinc(source, "ArrayConstructorLoopLinesBox");
+}
+
+const ARRAY_CONSTRUCTOR_LOOP_LINES: &str =
+    include_str!("box_regressions/arrayConstructorLoopLines.kt");
+
+/// A `for` loop that is the last expression of a lambda is not a statement of its enclosing
+/// function: its control returns to the loop's own line, never to the line of the call the lambda
+/// is inlined into.
+// PLATFORM-SPECIFIC: complete JVM class bytes and line tables; the whole runtime program is shared.
+#[test]
+fn a_for_loop_closing_an_inlined_lambda_returns_to_its_own_line() {
+    let source = NULLABLE_LET_FOR_LOOP_LINES;
+    common::byte_diff_against_kotlinc_cp(
+        "NullableLetForLoopLines",
+        source,
+        "NullableLetForLoopLinesKt",
+        &[common::stdlib_jar()],
+    )
+    .expect("the reference kotlinc is provisioned")
+    .unwrap_or_else(|why| panic!("{why}"));
+    common::expect_box_same_as_kotlinc(source, "NullableLetForLoopLinesBox");
+}
+
+const NULLABLE_LET_FOR_LOOP_LINES: &str =
+    include_str!("box_regressions/nullableLetForLoopLines.kt");
+
+/// A literal piece of a multi-line template is a constant at its own offsets: it marks the line its
+/// text starts on, and the append that follows goes back to the template's line.
+// PLATFORM-SPECIFIC: complete JVM class bytes and line tables; the whole runtime program is shared.
+#[test]
+fn a_template_literal_piece_marks_the_line_its_text_starts_on() {
+    let source = MULTILINE_TEMPLATE_LITERAL_LINE;
+    common::byte_diff_against_kotlinc_cp(
+        "MultilineTemplateLiteralLine",
+        source,
+        "MultilineTemplateLiteralLineKt",
+        &[common::stdlib_jar()],
+    )
+    .expect("the reference kotlinc is provisioned")
+    .unwrap_or_else(|why| panic!("{why}"));
+    common::expect_box_same_as_kotlinc(source, "MultilineTemplateLiteralLineBox");
+}
+
+const MULTILINE_TEMPLATE_LITERAL_LINE: &str =
+    include_str!("box_regressions/multilineTemplateLiteralLine.kt");

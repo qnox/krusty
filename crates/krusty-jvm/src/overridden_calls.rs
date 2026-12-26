@@ -8,6 +8,7 @@ use krusty::backend::CheckedBackendCallables;
 use krusty::fir::ResolvedFunctionOverrideTarget;
 use krusty::ir::{Callee, IrExpr, IrFile, IrVirtualTarget};
 use krusty::jvm::jvm_class_map::type_names_map_to_same_jvm_internal;
+use krusty::jvm::method_descriptors::{jvm_declared_ty, jvm_tys};
 use krusty::libraries::{OverriddenCallKind, OverriddenCallRealization};
 use krusty::types::TypeName;
 
@@ -118,7 +119,7 @@ fn property_getter_candidates(
                     ir.property_overrides
                         .values()
                         .flatten()
-                        .filter(|edge| edge.implementation == current)
+                        .filter(|edge| edge.implementation.checked() == Some(current))
                         .map(|edge| edge.overridden),
                 );
             }
@@ -164,17 +165,683 @@ fn function_is_value_class_mangled(
                 |function| ir.value_class_mangle_suffixes.contains_key(function),
             )
         }
-        ResolvedFunctionOverrideTarget::External(external) => {
-            callables.callable(external).is_some_and(|fact| {
+        ResolvedFunctionOverrideTarget::External(external) => callables
+            .callable_declaration(external)
+            .is_some_and(|fact| {
                 fact.visibility != krusty::types::Visibility::Internal
                     && crate::value_classes::member_signature_is_mangled(
                         ir,
                         fact.source_receiver.iter().chain(&fact.params),
                         &fact.ret,
                     )
-            })
+            }),
+    }
+}
+
+fn preorder_rank(preorder: &[TypeName], owner: TypeName) -> Option<usize> {
+    preorder
+        .iter()
+        .position(|&supertype| type_names_map_to_same_jvm_internal(supertype, owner))
+}
+
+fn external_declared_owner(
+    callables: &CheckedBackendCallables,
+    external: krusty::fir::ExternalCallableId,
+) -> Option<TypeName> {
+    let fact = callables.callable_declaration(external)?;
+    match fact.declaration_owner {
+        Some(krusty::types::SemanticCallableOwner::Classifier(owner)) => Some(owner),
+        _ => Some(fact.physical_owner),
+    }
+}
+
+fn virtual_target_declared_owner(
+    ir: &IrFile,
+    callables: &CheckedBackendCallables,
+    target: &IrVirtualTarget,
+) -> Option<TypeName> {
+    match target {
+        IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::External(ext))
+        | IrVirtualTarget::PropertyGetter(krusty::fir::ResolvedPropertyOverrideTarget::External(
+            ext,
+        ))
+        | IrVirtualTarget::PropertySetter(krusty::fir::ResolvedPropertyOverrideTarget::External(
+            ext,
+        )) => external_declared_owner(callables, *ext),
+        IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::Module(callable)) => ir
+            .referenced_module_callables
+            .get(callable)
+            .and_then(|decl| decl.owner),
+        IrVirtualTarget::PropertyGetter(krusty::fir::ResolvedPropertyOverrideTarget::Module(
+            property,
+        ))
+        | IrVirtualTarget::PropertySetter(krusty::fir::ResolvedPropertyOverrideTarget::Module(
+            property,
+        )) => ir
+            .referenced_module_properties
+            .get(property)
+            .and_then(|decl| decl.owner),
+        IrVirtualTarget::DelegatedFunction { .. }
+        | IrVirtualTarget::DelegatedPropertyGetter { .. }
+        | IrVirtualTarget::DelegatedPropertySetter { .. } => None,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TargetOverrideKind {
+    Function(ResolvedFunctionOverrideTarget),
+    PropertyGetter(krusty::fir::ResolvedPropertyOverrideTarget),
+    PropertySetter(krusty::fir::ResolvedPropertyOverrideTarget),
+}
+
+fn function_jvm_signature(
+    ir: &IrFile,
+    callables: &CheckedBackendCallables,
+    override_results: &crate::override_results::OverrideResults,
+    target: ResolvedFunctionOverrideTarget,
+) -> Option<(String, String)> {
+    match target {
+        ResolvedFunctionOverrideTarget::External(ext) => {
+            if let Some(fact) = callables.callable_declaration(ext) {
+                if fact.descriptor.is_empty()
+                    || function_is_value_class_mangled(ir, callables, target)
+                {
+                    return None;
+                }
+                let physical_name = fact.physical_name.as_deref().unwrap_or(&fact.name);
+                return Some((
+                    krusty::jvm::names::mapped_builtin_virtual_name(
+                        fact.physical_owner,
+                        physical_name,
+                        &fact.descriptor,
+                    )
+                    .to_owned(),
+                    fact.descriptor.clone(),
+                ));
+            }
+            let header = callables.member_header(ext)?;
+            if header.descriptor.is_empty() {
+                return None;
+            }
+            Some((
+                krusty::jvm::names::mapped_builtin_virtual_name(
+                    header.physical_owner,
+                    header.physical_name(),
+                    &header.descriptor,
+                )
+                .to_owned(),
+                header.descriptor,
+            ))
+        }
+        ResolvedFunctionOverrideTarget::Module(callable) => {
+            if let Some(&fid) = ir.checked_callable_functions.get(&callable) {
+                if ir.value_class_mangle_suffixes.contains_key(&fid) {
+                    return None;
+                }
+                return Some((
+                    ir.functions[fid as usize].name.clone(),
+                    crate::ir_emit::function_descriptor(ir, override_results, fid),
+                ));
+            }
+            let declaration = ir.referenced_module_callables.get(&callable)?;
+            if crate::internal_names::module_callable_is_mangled(declaration) {
+                return None;
+            }
+            let name = crate::module_calls::header_jvm_name(&declaration.annotations)
+                .ok()?
+                .map_or_else(|| declaration.name.to_string(), str::to_owned);
+            if crate::value_classes::module_member_jvm_name(
+                ir,
+                &name,
+                &declaration.parameters,
+                &declaration.result,
+                declaration.is_suspend(),
+            ) != name
+            {
+                return None;
+            }
+            let mut parameters = declaration
+                .parameters
+                .iter()
+                .map(|&ty| krusty::jvm::bridge_erasure::bridge_erasure(ty))
+                .collect::<Vec<_>>();
+            let ret = if declaration.is_suspend() {
+                parameters.push(krusty::types::Ty::obj("kotlin/coroutines/Continuation"));
+                krusty::types::Ty::nullable(krusty::types::Ty::obj("kotlin/Any"))
+            } else if let Some(primitive) = override_results.boxed_callable_result(ir, callable) {
+                jvm_declared_ty(&krusty::types::Ty::nullable(primitive))
+            } else {
+                jvm_declared_ty(&krusty::jvm::bridge_erasure::bridge_erasure(
+                    declaration.result,
+                ))
+            };
+            Some((
+                name,
+                krusty::jvm::names::method_descriptor(&jvm_tys(&parameters), ret),
+            ))
         }
     }
+}
+
+#[derive(Clone, Copy)]
+struct FakeOverrideContext<'a> {
+    ir: &'a IrFile,
+    classifiers: &'a CheckedDispatchClassifiers<'a>,
+    callables: &'a CheckedBackendCallables,
+    override_results: &'a crate::override_results::OverrideResults,
+}
+
+fn external_overridden_signature(
+    context: FakeOverrideContext<'_>,
+    fact: &krusty::backend::BackendCallableFact,
+    decl: &krusty::types::OverriddenDeclaration,
+    expected_name: &str,
+    jvm_name: String,
+    is_property_getter: bool,
+) -> Option<(String, String)> {
+    let FakeOverrideContext {
+        ir, classifiers, ..
+    } = context;
+    if fact.context_count > 0
+        || fact.physical_name.is_some()
+        || fact.visibility == krusty::types::Visibility::Internal
+        || fact.name != expected_name
+    {
+        return None;
+    }
+    if crate::value_classes::member_signature_is_mangled(
+        ir,
+        decl.receiver.iter().chain(&decl.params),
+        &decl.ret,
+    ) {
+        return None;
+    }
+    let is_suspend = !is_property_getter
+        && fact
+            .descriptor
+            .ends_with("Lkotlin/coroutines/Continuation;)Ljava/lang/Object;");
+    let mut parameters = decl
+        .receiver
+        .into_iter()
+        .chain(decl.params.iter().copied())
+        .map(krusty::jvm::bridge_erasure::bridge_erasure)
+        .collect::<Vec<_>>();
+    let ret = if is_suspend {
+        parameters.push(krusty::types::Ty::obj("kotlin/coroutines/Continuation"));
+        krusty::types::Ty::nullable(krusty::types::Ty::obj("kotlin/Any"))
+    } else if decl.ret.is_jvm_scalar()
+        && !decl.ret.is_unsigned()
+        && fact.overridden_declarations.iter().any(|other| {
+            other.owner != decl.owner
+                && other.ret != decl.ret
+                && !other.ret.is_jvm_scalar()
+                && super::member_dispatch::inherits(classifiers, decl.owner, other.owner)
+                    .unwrap_or(false)
+        })
+    {
+        jvm_declared_ty(&krusty::types::Ty::nullable(decl.ret))
+    } else {
+        jvm_declared_ty(&krusty::jvm::bridge_erasure::bridge_erasure(decl.ret))
+    };
+    Some((
+        jvm_name,
+        krusty::jvm::names::method_descriptor(&jvm_tys(&parameters), ret),
+    ))
+}
+
+fn consider_candidate(
+    rank: Option<usize>,
+    owner: TypeName,
+    sig: Option<(String, String)>,
+    best: &mut Option<(usize, TypeName, (String, String))>,
+    limit_rank: usize,
+) {
+    let Some(rank) = rank else {
+        return;
+    };
+    let best_rank = best.as_ref().map_or(limit_rank, |(r, _, _)| *r);
+    if rank >= best_rank {
+        return;
+    }
+    if let Some(sig) = sig {
+        *best = Some((rank, owner, sig));
+    }
+}
+
+fn fake_override_function_realization(
+    context: FakeOverrideContext<'_>,
+    owner: TypeName,
+    declared_owner: TypeName,
+    target: ResolvedFunctionOverrideTarget,
+) -> Result<Option<OverriddenCallRealization>, MissingClassifier> {
+    let FakeOverrideContext {
+        ir,
+        classifiers,
+        callables,
+        override_results,
+    } = context;
+    if type_names_map_to_same_jvm_internal(owner, declared_owner) {
+        return Ok(None);
+    }
+    let preorder = super::member_dispatch::supertype_preorder(classifiers, owner)?;
+    let Some(target_rank) = preorder_rank(&preorder, declared_owner) else {
+        return Ok(None);
+    };
+    let Some(target_sig) = function_jvm_signature(ir, callables, override_results, target) else {
+        return Ok(None);
+    };
+    let mut best: Option<(usize, TypeName, (String, String))> = None;
+    let mut pending = vec![target];
+    let mut seen = krusty::fx_hash::HashSet::default();
+    if let Some(families) = ir.function_slot_families.get(&owner) {
+        for slot in families
+            .iter()
+            .flat_map(|family| family.slots.iter())
+            .filter(|slot| {
+                !slot
+                    .first()
+                    .is_some_and(|member| member.declared_by_classifier)
+                    && slot.iter().any(|member| member.target == target)
+            })
+        {
+            for member in slot.iter() {
+                if member.target == target {
+                    continue;
+                }
+                pending.push(member.target);
+                consider_candidate(
+                    preorder_rank(&preorder, member.owner),
+                    member.owner,
+                    function_jvm_signature(ir, callables, override_results, member.target),
+                    &mut best,
+                    target_rank,
+                );
+            }
+        }
+    }
+    while let Some(current) = pending.pop() {
+        if !seen.insert(current) {
+            continue;
+        }
+        match current {
+            ResolvedFunctionOverrideTarget::Module(callable) => {
+                for edge in ir
+                    .function_overrides
+                    .values()
+                    .flatten()
+                    .filter(|edge| edge.implementation == current)
+                {
+                    pending.push(edge.overridden);
+                    consider_candidate(
+                        preorder_rank(&preorder, edge.overridden_owner),
+                        edge.overridden_owner,
+                        function_jvm_signature(ir, callables, override_results, edge.overridden),
+                        &mut best,
+                        target_rank,
+                    );
+                }
+                if let Some(record) = ir.referenced_module_callables.get(&callable) {
+                    for decl in &record.overridden_declarations {
+                        pending.push(decl.target);
+                        let sig =
+                            function_jvm_signature(ir, callables, override_results, decl.target);
+                        consider_candidate(
+                            preorder_rank(&preorder, decl.owner),
+                            decl.owner,
+                            sig,
+                            &mut best,
+                            target_rank,
+                        );
+                    }
+                }
+            }
+            ResolvedFunctionOverrideTarget::External(ext) => {
+                let Some(fact) = callables.callable_declaration(ext) else {
+                    continue;
+                };
+                for decl in &fact.overridden_declarations {
+                    let sig = external_overridden_signature(
+                        context,
+                        fact,
+                        decl,
+                        decl.name.as_ref(),
+                        decl.name.to_string(),
+                        false,
+                    );
+                    consider_candidate(
+                        preorder_rank(&preorder, decl.owner),
+                        decl.owner,
+                        sig,
+                        &mut best,
+                        target_rank,
+                    );
+                }
+            }
+        }
+    }
+    let Some((_, best_owner, best_sig)) = best else {
+        return Ok(None);
+    };
+    if best_sig == target_sig {
+        return Ok(None);
+    }
+    Ok(Some(OverriddenCallRealization {
+        kind: OverriddenCallKind::Function,
+        declaration_owner: best_owner,
+        physical_name: best_sig.0,
+        descriptor: best_sig.1,
+    }))
+}
+
+fn property_jvm_signature(
+    ir: &IrFile,
+    callables: &CheckedBackendCallables,
+    override_results: &crate::override_results::OverrideResults,
+    target: krusty::fir::ResolvedPropertyOverrideTarget,
+    setter: bool,
+) -> Option<(String, String)> {
+    match target {
+        krusty::fir::ResolvedPropertyOverrideTarget::External(ext) => {
+            if setter {
+                None
+            } else {
+                function_jvm_signature(
+                    ir,
+                    callables,
+                    override_results,
+                    ResolvedFunctionOverrideTarget::External(ext),
+                )
+            }
+        }
+        krusty::fir::ResolvedPropertyOverrideTarget::Module(property) => {
+            if let Some(layout) = ir.local_property_layouts.get(&property) {
+                match layout {
+                    krusty::ir::IrLocalPropertyLayout::MemberExtension {
+                        getter,
+                        setter: set_fn,
+                        ..
+                    } => {
+                        let fid = if setter { (*set_fn)? } else { *getter };
+                        if ir.value_class_mangle_suffixes.contains_key(&fid) {
+                            return None;
+                        }
+                        return Some((
+                            ir.functions[fid as usize].name.clone(),
+                            crate::ir_emit::function_descriptor(ir, override_results, fid),
+                        ));
+                    }
+                    krusty::ir::IrLocalPropertyLayout::Member {
+                        owner,
+                        getter,
+                        setter: set_fn,
+                        name,
+                        ty,
+                        mutable,
+                        context_parameters,
+                        property: prop_idx,
+                        ..
+                    } => {
+                        if setter && !*mutable {
+                            return None;
+                        }
+                        let fid = if setter { *set_fn } else { *getter };
+                        if let Some(fid) = fid {
+                            if ir.value_class_mangle_suffixes.contains_key(&fid) {
+                                return None;
+                            }
+                            return Some((
+                                ir.functions[fid as usize].name.clone(),
+                                crate::ir_emit::function_descriptor(ir, override_results, fid),
+                            ));
+                        }
+                        if crate::value_classes::member_signature_is_mangled(
+                            ir,
+                            context_parameters.iter(),
+                            ty,
+                        ) {
+                            return None;
+                        }
+                        let side = if setter {
+                            krusty::ir::JvmAccessorSide::Setter
+                        } else {
+                            krusty::ir::JvmAccessorSide::Getter
+                        };
+                        let accessor_name = ir
+                            .jvm_property_accessor_name(*owner, *prop_idx, side)
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| {
+                                if setter {
+                                    krusty::names::property_setter_name(name)
+                                } else {
+                                    krusty::names::property_getter_name(name)
+                                }
+                            });
+                        let mut params = context_parameters
+                            .iter()
+                            .map(|&t| krusty::jvm::bridge_erasure::bridge_erasure(t))
+                            .collect::<Vec<_>>();
+                        let ret = if setter {
+                            params.push(krusty::jvm::bridge_erasure::bridge_erasure(*ty));
+                            krusty::types::Ty::Unit
+                        } else if let Some(primitive) =
+                            override_results.boxed_property_result(ir, property)
+                        {
+                            jvm_declared_ty(&krusty::types::Ty::nullable(primitive))
+                        } else {
+                            jvm_declared_ty(&krusty::jvm::bridge_erasure::bridge_erasure(*ty))
+                        };
+                        return Some((
+                            accessor_name,
+                            krusty::jvm::names::method_descriptor(&jvm_tys(&params), ret),
+                        ));
+                    }
+                    krusty::ir::IrLocalPropertyLayout::TopLevelStorage { .. }
+                    | krusty::ir::IrLocalPropertyLayout::TopLevelAccessor { .. } => return None,
+                }
+            }
+            let declaration = ir.referenced_module_properties.get(&property)?;
+            if setter && !declaration.mutable {
+                return None;
+            }
+            if (!setter && crate::internal_names::module_getter_is_mangled(declaration))
+                || (setter && crate::internal_names::module_setter_is_mangled(declaration))
+            {
+                return None;
+            }
+            let accessor_name =
+                crate::module_calls::module_property_accessor_name(declaration, setter).ok()?;
+            let mut value_params = declaration.context_parameters.clone();
+            if let Some(receiver) = declaration.extension_receiver {
+                value_params.push(receiver);
+            }
+            let (check_params, check_ret) = if setter {
+                value_params.push(declaration.ty);
+                (value_params.as_slice(), krusty::types::Ty::Unit)
+            } else {
+                (value_params.as_slice(), declaration.ty)
+            };
+            if crate::value_classes::module_member_jvm_name(
+                ir,
+                &accessor_name,
+                check_params,
+                &check_ret,
+                false,
+            ) != accessor_name
+            {
+                return None;
+            }
+            let params = check_params
+                .iter()
+                .map(|&ty| krusty::jvm::bridge_erasure::bridge_erasure(ty))
+                .collect::<Vec<_>>();
+            let ret = if setter {
+                krusty::types::Ty::Unit
+            } else if let Some(primitive) = override_results.boxed_property_result(ir, property) {
+                jvm_declared_ty(&krusty::types::Ty::nullable(primitive))
+            } else {
+                jvm_declared_ty(&krusty::jvm::bridge_erasure::bridge_erasure(declaration.ty))
+            };
+            Some((
+                accessor_name,
+                krusty::jvm::names::method_descriptor(&jvm_tys(&params), ret),
+            ))
+        }
+    }
+}
+
+fn property_edge_overridden_signature(
+    ir: &IrFile,
+    callables: &CheckedBackendCallables,
+    override_results: &crate::override_results::OverrideResults,
+    edge: &krusty::ir::IrPropertyOverride,
+    setter: bool,
+) -> Option<(String, String)> {
+    match edge.overridden {
+        krusty::fir::ResolvedPropertyOverrideTarget::Module(_) => {
+            property_jvm_signature(ir, callables, override_results, edge.overridden, setter)
+        }
+        krusty::fir::ResolvedPropertyOverrideTarget::External(ext) => {
+            if !setter {
+                return property_jvm_signature(
+                    ir,
+                    callables,
+                    override_results,
+                    edge.overridden,
+                    false,
+                );
+            }
+            let fact = callables.callable_declaration(ext)?;
+            let getter_name = krusty::names::property_getter_name(&edge.name);
+            if fact.visibility == krusty::types::Visibility::Internal
+                || fact.physical_name.is_some()
+                || fact.name != getter_name
+            {
+                return None;
+            }
+            let mut params = edge.declared_contexts.clone();
+            if let Some(receiver) = edge.declared_receiver {
+                params.push(receiver);
+            }
+            params.push(edge.declared_type);
+            if crate::value_classes::member_signature_is_mangled(
+                ir,
+                params.iter(),
+                &krusty::types::Ty::Unit,
+            ) {
+                return None;
+            }
+            let erased = params
+                .into_iter()
+                .map(krusty::jvm::bridge_erasure::bridge_erasure)
+                .collect::<Vec<_>>();
+            Some((
+                krusty::names::property_setter_name(&edge.name),
+                krusty::jvm::names::method_descriptor(&jvm_tys(&erased), krusty::types::Ty::Unit),
+            ))
+        }
+    }
+}
+
+fn fake_override_property_realization(
+    context: FakeOverrideContext<'_>,
+    owner: TypeName,
+    declared_owner: TypeName,
+    target: krusty::fir::ResolvedPropertyOverrideTarget,
+    setter: bool,
+) -> Result<Option<OverriddenCallRealization>, MissingClassifier> {
+    let FakeOverrideContext {
+        ir,
+        classifiers,
+        callables,
+        override_results,
+    } = context;
+    if type_names_map_to_same_jvm_internal(owner, declared_owner) {
+        return Ok(None);
+    }
+    let preorder = super::member_dispatch::supertype_preorder(classifiers, owner)?;
+    let Some(target_rank) = preorder_rank(&preorder, declared_owner) else {
+        return Ok(None);
+    };
+    let Some(target_sig) = property_jvm_signature(ir, callables, override_results, target, setter)
+    else {
+        return Ok(None);
+    };
+    let mut best: Option<(usize, TypeName, (String, String))> = None;
+    let mut pending = vec![target];
+    let mut seen = krusty::fx_hash::HashSet::default();
+    while let Some(current) = pending.pop() {
+        if !seen.insert(current) {
+            continue;
+        }
+        match current {
+            krusty::fir::ResolvedPropertyOverrideTarget::Module(_) => {
+                for edge in ir
+                    .property_overrides
+                    .values()
+                    .flatten()
+                    .filter(|edge| edge.implementation == current.into())
+                {
+                    if setter && edge.overridden_setter_value.is_none() {
+                        continue;
+                    }
+                    pending.push(edge.overridden);
+                    consider_candidate(
+                        preorder_rank(&preorder, edge.overridden_owner),
+                        edge.overridden_owner,
+                        property_edge_overridden_signature(
+                            ir,
+                            callables,
+                            override_results,
+                            edge,
+                            setter,
+                        ),
+                        &mut best,
+                        target_rank,
+                    );
+                }
+            }
+            krusty::fir::ResolvedPropertyOverrideTarget::External(ext) if !setter => {
+                let Some(fact) = callables.callable_declaration(ext) else {
+                    continue;
+                };
+                for decl in &fact.overridden_declarations {
+                    let expected_getter = krusty::names::property_getter_name(&decl.name);
+                    let sig = external_overridden_signature(
+                        context,
+                        fact,
+                        decl,
+                        &expected_getter,
+                        expected_getter.clone(),
+                        true,
+                    );
+                    consider_candidate(
+                        preorder_rank(&preorder, decl.owner),
+                        decl.owner,
+                        sig,
+                        &mut best,
+                        target_rank,
+                    );
+                }
+            }
+            krusty::fir::ResolvedPropertyOverrideTarget::External(_) => {}
+        }
+    }
+    let Some((_, best_owner, best_sig)) = best else {
+        return Ok(None);
+    };
+    if best_sig == target_sig {
+        return Ok(None);
+    }
+    Ok(Some(OverriddenCallRealization {
+        kind: if setter {
+            OverriddenCallKind::Function
+        } else {
+            OverriddenCallKind::PropertyGetter
+        },
+        declaration_owner: best_owner,
+        physical_name: best_sig.0,
+        descriptor: best_sig.1,
+    }))
 }
 
 /// Select dependency call-site realizations after JVM transforms have finalized call owners.
@@ -183,6 +850,7 @@ pub(super) fn realize(
     classifiers: &dyn krusty::backend::BackendClassifierSource,
     callables: &CheckedBackendCallables,
     property_realizations: &crate::property_realizations::PropertyRealizations,
+    override_results: &crate::override_results::OverrideResults,
 ) -> Result<(), MissingClassifier> {
     let dispatch = CheckedDispatchClassifiers::new(ir, classifiers);
     let source_callables = ir
@@ -193,26 +861,73 @@ pub(super) fn realize(
     let mut plans = Vec::new();
     for (raw, expression) in ir.exprs.iter().enumerate() {
         let id = u32::try_from(raw).expect("too many common IR expressions");
-        let (plan_expression, owner, candidates) = match expression {
+        let (plan_expression, owner, declared_owner, candidates, fake_override) = match expression {
             IrExpr::Call {
                 callee: call_callee,
                 ..
-            } if let Callee::Virtual { owner, target, .. } = &**call_callee => {
-                let candidates = match target {
+            } if let Callee::Virtual {
+                owner,
+                interface,
+                params,
+                target,
+                ..
+            } = &**call_callee =>
+            {
+                let (dispatch_owner, declared_owner) = if params.is_some() {
+                    let is_iface = *interface
+                        || dispatch
+                            .classifier(*owner)
+                            .is_some_and(|class| class.interface);
+                    (
+                        super::member_dispatch::call_owner(
+                            &dispatch,
+                            *owner,
+                            is_iface,
+                            ir.dispatch_classes.get(&id).copied(),
+                        )?
+                        .0,
+                        Some(*owner),
+                    )
+                } else {
+                    (
+                        *owner,
+                        target.as_ref().and_then(|target| {
+                            virtual_target_declared_owner(ir, callables, target)
+                        }),
+                    )
+                };
+                let (candidates, fake_override) = match target {
                     Some(IrVirtualTarget::Function(target))
                         if !function_is_value_class_mangled(ir, callables, *target) =>
                     {
-                        function_candidates(ir, callables, *target)
+                        (
+                            function_candidates(ir, callables, *target),
+                            Some(TargetOverrideKind::Function(*target)),
+                        )
                     }
-                    Some(IrVirtualTarget::Function(_)) => Vec::new(),
-                    Some(IrVirtualTarget::PropertyGetter(target)) => {
-                        property_getter_candidates(ir, callables, *target)
-                    }
-                    // Every JVM special property is read-only; an overriding source setter has no
-                    // overridden declaration whose getter policy could apply to it.
-                    Some(IrVirtualTarget::PropertySetter(_)) | None => Vec::new(),
+                    Some(
+                        IrVirtualTarget::Function(_)
+                        | IrVirtualTarget::DelegatedFunction { .. }
+                        | IrVirtualTarget::DelegatedPropertyGetter { .. }
+                        | IrVirtualTarget::DelegatedPropertySetter { .. },
+                    ) => (Vec::new(), None),
+                    Some(IrVirtualTarget::PropertyGetter(target)) => (
+                        property_getter_candidates(ir, callables, *target),
+                        Some(TargetOverrideKind::PropertyGetter(*target)),
+                    ),
+                    Some(IrVirtualTarget::PropertySetter(target)) => (
+                        Vec::new(),
+                        Some(TargetOverrideKind::PropertySetter(*target)),
+                    ),
+                    None => (Vec::new(), None),
                 };
-                (id, *owner, candidates)
+                (
+                    id,
+                    dispatch_owner,
+                    declared_owner,
+                    candidates,
+                    fake_override,
+                )
             }
             IrExpr::MethodCall { class, index, .. } => {
                 let Some(declaration) = ir.classes.get(*class as usize) else {
@@ -227,22 +942,19 @@ pub(super) fn realize(
                 let Some(target) = source_callables.get(function) else {
                     continue;
                 };
+                let declared_owner = declaration.fq_name_id();
                 let owner = super::member_dispatch::call_owner(
                     &dispatch,
-                    declaration.fq_name_id(),
+                    declared_owner,
                     declaration.is_interface || declaration.is_annotation,
                     ir.dispatch_classes.get(&id).copied(),
                 )?
                 .0;
-                (
-                    id,
-                    owner,
-                    function_candidates(
-                        ir,
-                        callables,
-                        ResolvedFunctionOverrideTarget::Module(*target),
-                    ),
-                )
+                let override_target = ResolvedFunctionOverrideTarget::Module(*target);
+                let candidates = function_candidates(ir, callables, override_target);
+                let fake_override = (!ir.method_visibility(*function).is_private())
+                    .then_some(TargetOverrideKind::Function(override_target));
+                (id, owner, Some(declared_owner), candidates, fake_override)
             }
             IrExpr::PropertyRead {
                 owner,
@@ -255,29 +967,93 @@ pub(super) fn realize(
                 else {
                     continue;
                 };
+                let declared_owner = *owner;
                 let owner = super::member_dispatch::call_owner(
                     &dispatch,
-                    *owner,
+                    declared_owner,
                     *interface,
-                    ir.dispatch_classes.get(&id).copied(),
+                    ir.dispatch_classes
+                        .get(operation)
+                        .or_else(|| ir.dispatch_classes.get(&id))
+                        .copied(),
+                )?
+                .0;
+                let override_target = krusty::fir::ResolvedPropertyOverrideTarget::Module(*target);
+                (
+                    *operation,
+                    owner,
+                    Some(declared_owner),
+                    property_getter_candidates(ir, callables, override_target),
+                    Some(TargetOverrideKind::PropertyGetter(override_target)),
+                )
+            }
+            IrExpr::PropertyWrite {
+                owner,
+                interface,
+                operation: Some(operation),
+                ..
+            } => {
+                let Some(crate::property_realizations::PropertyRealization::Local(target)) =
+                    property_realizations.get(*operation)
+                else {
+                    continue;
+                };
+                let declared_owner = *owner;
+                let owner = super::member_dispatch::call_owner(
+                    &dispatch,
+                    declared_owner,
+                    *interface,
+                    ir.dispatch_classes
+                        .get(operation)
+                        .or_else(|| ir.dispatch_classes.get(&id))
+                        .copied(),
                 )?
                 .0;
                 (
                     *operation,
                     owner,
-                    property_getter_candidates(
-                        ir,
-                        callables,
+                    Some(declared_owner),
+                    Vec::new(),
+                    Some(TargetOverrideKind::PropertySetter(
                         krusty::fir::ResolvedPropertyOverrideTarget::Module(*target),
-                    ),
+                    )),
                 )
             }
             _ => continue,
         };
-        if candidates.is_empty() {
-            continue;
-        }
-        if let Some(realization) = select(&dispatch, owner, candidates)? {
+        let realization = if let Some(realization) = select(&dispatch, owner, candidates)? {
+            Some(realization)
+        } else if let (Some(declared_owner), Some(override_kind)) = (declared_owner, fake_override)
+        {
+            let context = FakeOverrideContext {
+                ir,
+                classifiers: &dispatch,
+                callables,
+                override_results,
+            };
+            match override_kind {
+                TargetOverrideKind::Function(target) => {
+                    fake_override_function_realization(context, owner, declared_owner, target)?
+                }
+                TargetOverrideKind::PropertyGetter(target) => fake_override_property_realization(
+                    context,
+                    owner,
+                    declared_owner,
+                    target,
+                    false,
+                )?,
+                TargetOverrideKind::PropertySetter(target) => fake_override_property_realization(
+                    context,
+                    owner,
+                    declared_owner,
+                    target,
+                    true,
+                )?,
+            }
+        } else {
+            None
+        };
+        if let Some(realization) = realization {
             plans.push((plan_expression, realization));
         }
     }
@@ -368,6 +1144,111 @@ mod tests {
         assert_eq!(
             select(&classifiers, owner, vec![expected.clone()]),
             Ok(Some(expected))
+        );
+    }
+
+    #[test]
+    fn fake_override_selects_earlier_supertype_signature_when_different() {
+        let foo = krusty::types::type_name("review/Foo");
+        let foo2 = krusty::types::type_name("review/Foo2");
+        let foo3 = krusty::types::type_name("review/Foo3");
+        let base = krusty::types::type_name("review/Base");
+
+        let mut facts = Facts::default();
+        let iface = |supertypes: &[TypeName]| {
+            let mut fact = (*class(supertypes)).clone();
+            fact.kind = krusty::libraries::TypeKind::Interface;
+            Arc::new(fact)
+        };
+        facts.0.insert(foo, iface(&[]));
+        facts.0.insert(foo2, iface(&[foo]));
+        facts.0.insert(foo3, iface(&[foo, foo2]));
+        facts.0.insert(base, class(&[foo3]));
+
+        let mut ir = IrFile::default();
+        let target_callable = krusty::fir::CallableId::from_raw(1);
+        let overridden_callable = krusty::fir::CallableId::from_raw(2);
+        let module_source = krusty::ir::IrModuleSource {
+            source: krusty::fir::SourceFileId::from_raw(0),
+            package: krusty::types::type_name("review"),
+        };
+        let make_callable =
+            |owner: TypeName, param: krusty::types::Ty| krusty::ir::IrModuleCallable {
+                source: module_source,
+                name: Box::from("test"),
+                owner: Some(owner),
+                owner_kind: Some(krusty::ir::IrClassifierKind::Interface),
+                visibility: krusty::types::Visibility::Public,
+                flags: krusty::fir::DeclarationFlags::default(),
+                parameters: Box::from([param]),
+                vararg_parameter: None,
+                default_parameters: Box::default(),
+                type_parameters: Box::default(),
+                owner_type_parameters: Box::default(),
+                parameter_identities: Box::default(),
+                result: krusty::types::Ty::obj("java/lang/String"),
+                annotations: Box::default(),
+                placement: krusty::ir::IrStaticPlacement::Package,
+                overridden_results: Box::default(),
+                overridden_declarations: Box::default(),
+            };
+        let mut target_record = make_callable(foo2, krusty::types::Ty::obj("java/lang/String"));
+        target_record.overridden_declarations = Box::from([krusty::ir::IrOverriddenFunction {
+            target: ResolvedFunctionOverrideTarget::Module(overridden_callable),
+            owner: foo,
+            name: Box::from("test"),
+            parameters: Box::from([krusty::types::Ty::ty_param(
+                "T",
+                krusty::types::Ty::obj("kotlin/Any"),
+            )]),
+            result: krusty::types::Ty::obj("java/lang/String"),
+        }]);
+        let overridden_record = make_callable(
+            foo,
+            krusty::types::Ty::ty_param("T", krusty::types::Ty::obj("kotlin/Any")),
+        );
+        ir.referenced_module_callables
+            .insert(target_callable, target_record);
+        ir.referenced_module_callables
+            .insert(overridden_callable, overridden_record);
+
+        let classifiers = CheckedDispatchClassifiers::new(&ir, &facts);
+        let callables = CheckedBackendCallables::default();
+        let override_results = crate::override_results::OverrideResults::default();
+        let target = ResolvedFunctionOverrideTarget::Module(target_callable);
+        let context = FakeOverrideContext {
+            ir: &ir,
+            classifiers: &classifiers,
+            callables: &callables,
+            override_results: &override_results,
+        };
+
+        assert_eq!(
+            fake_override_function_realization(context, base, foo2, target),
+            Ok(Some(OverriddenCallRealization {
+                kind: OverriddenCallKind::Function,
+                declaration_owner: foo,
+                physical_name: "test".to_string(),
+                descriptor: "(Ljava/lang/Object;)Ljava/lang/String;".to_string(),
+            }))
+        );
+        assert_eq!(
+            fake_override_function_realization(context, foo2, foo2, target),
+            Ok(None)
+        );
+
+        let reversed = krusty::types::type_name("review/Reversed");
+        facts.0.insert(reversed, class(&[foo2, foo]));
+        let classifiers = CheckedDispatchClassifiers::new(&ir, &facts);
+        let context = FakeOverrideContext {
+            ir: &ir,
+            classifiers: &classifiers,
+            callables: &callables,
+            override_results: &override_results,
+        };
+        assert_eq!(
+            fake_override_function_realization(context, reversed, foo2, target),
+            Ok(None)
         );
     }
 }

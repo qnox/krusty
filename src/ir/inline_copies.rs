@@ -150,6 +150,18 @@ impl IrFile {
         )
     }
 
+    /// Whether `expression` was synthesized as a plugin expression operand (not written or mapped
+    /// directly in the caller's source signature).
+    pub fn is_plugin_operand(&self, expression: ExprId) -> bool {
+        matches!(
+            self.fir_origins.get(&expression),
+            Some(IrNodeOrigin::Synthetic {
+                kind: crate::fir::SyntheticOriginKind::PluginOperand,
+                ..
+            })
+        )
+    }
+
     pub fn is_inline_copy(&self, expression: ExprId) -> bool {
         self.inline_expansions.copies.contains(&expression)
     }
@@ -183,6 +195,53 @@ impl IrFile {
     pub fn erased_inline_declaration_type(&self, declaration: ExprId) -> Option<Ty> {
         self.inline_declared_type(declaration)
             .filter(|declared| declared.non_null().is_ty_param())
+    }
+
+    /// The declaration result a result-boundary wrapper has to check.
+    ///
+    /// A call or property read carries that type on itself. Blocks are transparent because
+    /// argument ordering may have wrapped the producer in its evaluation statements. An inlined
+    /// function whose result is an unreified type parameter records that parameter on the frame
+    /// instead: the copied body may already be the template's own result coercion, or a producer
+    /// whose recorded type was specialized, and neither of those still says the result is erased.
+    pub fn declared_call_result(&self, mut expression: ExprId) -> Option<Ty> {
+        let mut erased_inline = None;
+        loop {
+            if erased_inline.is_none() {
+                erased_inline = self.erased_inline_declaration_type(expression);
+            }
+            match self.expr(expression) {
+                IrExpr::Call { .. }
+                | IrExpr::MethodCall { .. }
+                | IrExpr::GetField { .. }
+                | IrExpr::PropertyRead { .. } => {
+                    return self.erased_or_recorded_result(expression, erased_inline);
+                }
+                IrExpr::Checked(operation)
+                    if matches!(**operation, super::IrCheckedOperation::PropertyRead { .. }) =>
+                {
+                    return self.erased_or_recorded_result(expression, erased_inline);
+                }
+                IrExpr::Block {
+                    value: Some(value), ..
+                } => expression = *value,
+                _ => return erased_inline,
+            }
+        }
+    }
+
+    /// A recorded type parameter is the declaration result. Once specialization has replaced it
+    /// with the call's substitution, the frame's erased parameter is the one the check still uses.
+    fn erased_or_recorded_result(
+        &self,
+        expression: ExprId,
+        erased_inline: Option<Ty>,
+    ) -> Option<Ty> {
+        let recorded = self.call_declared_ret.get(&expression).copied();
+        match recorded {
+            Some(recorded) if recorded.non_null().is_ty_param() => Some(recorded),
+            _ => erased_inline.or(recorded),
+        }
     }
 
     /// The slot of every inlined declaration in `root`'s value namespace that keeps a type
@@ -249,6 +308,18 @@ impl IrFile {
             self.fir_origins.get(&binding),
             Some(IrNodeOrigin::Synthetic {
                 kind: crate::fir::SyntheticOriginKind::InlineLocalOperand,
+                ..
+            })
+        )
+    }
+
+    /// Whether `expression` is the `Unit` value a checked coercion produced after its effect,
+    /// rather than a `Unit` the source wrote.
+    pub fn is_unit_coercion_value(&self, expression: ExprId) -> bool {
+        matches!(
+            self.fir_origins.get(&expression),
+            Some(IrNodeOrigin::Synthetic {
+                kind: crate::fir::SyntheticOriginKind::UnitCoercion,
                 ..
             })
         )

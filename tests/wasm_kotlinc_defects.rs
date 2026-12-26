@@ -20,7 +20,8 @@
 //! `WasmFusedFunInterfaceReferenceIgnoresContexts` (a reference converted in place to a fun
 //! interface leaves the contexts it binds out of its equality and hash), and
 //! `WasmSafeCallAlsoReboxesPrimitive` (a nullable primitive safe call through `also` re-boxes its
-//! returned integer).
+//! returned integer), and `GenericNumberAssertionChecksExactWrapper` (`f<T>()!!` of a `Long` read
+//! as `Int` throws).
 //! `wasmThrowableCapturesJavaScriptHostFrames` observes JavaScript host frames on `wasm-js`.
 //! `tests/kotlinc_defects_e2e.rs` pins kotlinc's answer on every platform and krusty's on the JVM
 //! and Native, through krusty's CLI. krusty compiles Kotlin/Wasm in process only, so this owning
@@ -39,6 +40,8 @@ enum Observed {
     Answer(&'static str),
     /// The program traps before `box()` answers.
     Trap,
+    /// The program ends with this uncaught exception class before `box()` answers.
+    Throws(&'static str),
 }
 
 /// One defect's program, what kotlinc-wasm's program observes, and the targets that have it.
@@ -148,6 +151,12 @@ const DEFECTS: &[WasmDefect] = &[
         observed: Observed::Answer("[false, true, false, true]"),
         targets: BOTH,
     },
+    WasmDefect {
+        stem: "wasmGenericNumberAssertionExactWrapper",
+        source: include_str!("kotlinc_defects/genericNumberAssertion.kt"),
+        observed: Observed::Throws("kotlin.ClassCastException"),
+        targets: BOTH,
+    },
 ];
 
 fn compilation_target(target: WasmTarget) -> CompilationTarget {
@@ -245,6 +254,28 @@ fn wasi_throwable_names_follow_the_release() {
     );
 }
 
+/// Kotlin/Wasm 2.4's string conversions to `Double` and `Float` have no hexadecimal grammar.
+#[test]
+fn hexadecimal_floating_point_text_parses_on_wasm_from_2_5() {
+    use krusty::kotlin_version::{environment_release, Quirk, ReferenceProfile};
+
+    let has = ReferenceProfile::of_release(environment_release())
+        .has(Quirk::WasmStringToFloatingPointHasNoHexadecimalGrammar);
+    let defect = WasmDefect {
+        stem: "wasmHexadecimalFloatingPointText",
+        source: include_str!("kotlinc_defects/hexadecimalFloatingPointText.kt"),
+        observed: Observed::Answer(if has {
+            "none null none null"
+        } else {
+            "3.0 3.0 3.0 3.0"
+        }),
+        targets: BOTH,
+    };
+    for &target in defect.targets {
+        reproduces(&defect, target);
+    }
+}
+
 #[test]
 fn legacy_contextual_extension_receiver_runs_on_wasm() {
     use krusty::kotlin_version::{environment_release, Quirk, ReferenceProfile};
@@ -323,6 +354,14 @@ fn reproduces(defect: &WasmDefect, target: WasmTarget) {
             );
             "a trap"
         }
+        (Observed::Throws(class), Err(error)) => {
+            assert!(
+                error.contains(class) || error.contains("WebAssembly.Exception"),
+                "kotlinc-wasm {} no longer ends with an uncaught {class} in {stem}: {error}",
+                target.name()
+            );
+            "an exception"
+        }
         (observed, reference) => panic!(
             "kotlinc-wasm {} no longer has the behaviour {stem} shows: expected {observed:?}, \
              got {reference:?}",
@@ -353,6 +392,13 @@ fn reproduces(defect: &WasmDefect, target: WasmTarget) {
             matches!(&outcome, Outcome::Failed(reason)
                 if reason.contains("RuntimeError") && !reason.contains("box() answered")),
             "{stem} on {} must trap as the reference does, got {outcome:?}",
+            target.name()
+        ),
+        Observed::Throws(class) => assert!(
+            matches!(&outcome, Outcome::Failed(reason)
+                if reason.contains("WebAssembly.Exception")
+                    && !reason.contains("box() answered")),
+            "{stem} on {} must end with an uncaught {class} as the reference does, got {outcome:?}",
             target.name()
         ),
     }
@@ -760,7 +806,7 @@ fn signed_long_remainder_messages_follow_the_wasm_oracle() {
 fn equal_signatures_of_two_libraries_link_to_the_first_library() {
     use krusty::kotlin_version::{environment_release, KotlinVersion, Quirk, ReleaseRecords};
 
-    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    let file = std::path::Path::new(krusty::toolchain::checkout_root())
         .join("tests/kotlinc_defects/equalSignaturesOfTwoLibraries.kt");
     let source = include_str!("kotlinc_defects/equalSignaturesOfTwoLibraries.kt");
     let stem = "wasmEqualSignaturesOfTwoLibraries";
@@ -932,4 +978,42 @@ fn safe_call_also_preserves_boxed_identity_under_jvm_platform_behavior() {
         }
         std::fs::remove_dir_all(work).unwrap();
     }
+}
+
+#[test]
+fn an_asserted_generic_number_reads_through_number_with_the_defect_fixed() {
+    use krusty::features::LangFeatures;
+    use krusty::kotlin_version::QuirkFixes;
+
+    let fixes = QuirkFixes::from_argument("-Xfix-kotlinc-defects")
+        .unwrap()
+        .unwrap();
+    let features = LangFeatures::from_environment().with_fixes(fixes);
+    let stem = "wasmGenericNumberAssertionFixed";
+    let source = include_str!("kotlinc_defects/genericNumberAssertion.kt");
+    let work = std::env::temp_dir().join(format!("{stem}-{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+    let inputs = [(stem.to_owned(), source.to_owned())];
+    for &target in BOTH {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        let backend = lane.backend("").unwrap();
+        let compiled = super::box_lane::compile_with_features(
+            &inputs,
+            source,
+            lane.test_target(),
+            &backend,
+            "box",
+            super::DECLINE_PREFIX,
+            &features,
+        )
+        .unwrap();
+        assert_eq!(
+            lane.run_artifacts(&work, stem, "jvm", source, compiled),
+            Outcome::Pass,
+            "{} reads the asserted generic number through Number ({stem})",
+            target.name()
+        );
+    }
+    std::fs::remove_dir_all(work).unwrap();
 }

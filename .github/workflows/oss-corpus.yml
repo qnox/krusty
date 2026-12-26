@@ -76,14 +76,14 @@ jobs:
         with:
           toolchain: 1.100.0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: just
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
           java-version: '17.0.21+0.3.1'
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           cache-provider: basic
       - name: build krusty and its Gradle plugin
@@ -149,22 +149,11 @@ jobs:
           name: corpus-tools
           path: corpus-tools
       # Only the warm-up build downloads; both measured builds run offline from what it left, so
-      # kotlinc and krusty always see the same dependencies whatever this cache supplied. Each
-      # project keeps its own entry of dependencies, wrapper distributions and downloaded JDKs,
-      # restored from the newest earlier one when the pins changed. Only master saves
-      # it (an entry is never saved again once its key hits), so a manual run on another branch
-      # reads master's entries without crowding them out of the repository cache.
-      - name: restore ${{ matrix.project }}'s Gradle downloads
-        id: gradle-downloads
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.gradle/caches/modules-2
-            ~/.gradle/wrapper/dists
-            ~/.gradle/jdks
-          key: corpus-gradle-${{ matrix.project }}-${{ hashFiles('scripts/oss-corpus/projects.tsv') }}
-          restore-keys: |
-            corpus-gradle-${{ matrix.project }}-
+      # kotlinc and krusty always see the same dependencies. Nothing here is cached across runs:
+      # a project's downloads are 0.3 to 2.8 GB, and sixteen of them saved per night (16.5 GB) once
+      # pushed the conformance reference caches out of the repository's 10 GB, which made every
+      # Wasm and Native conformance job rebuild its kotlinc references cold. Nor did the entries
+      # pay for themselves: the last four nightly runs found none of the ones they looked for.
       - name: free disk space for a Bazel project
         # A Bazel build keeps its whole output tree and every external repository (toolchains,
         # libraries) on disk; the runner's preinstalled SDKs it does not use make room for them.
@@ -207,15 +196,6 @@ jobs:
             scripts/oss-corpus/run.sh "${{ matrix.project }}" "$RUNNER_TEMP/corpus" \
             "$PWD/corpus-tools/krusty" \
             "$PWD/corpus-tools/krusty-gradle-plugin-$version/repository" "$version"
-      - name: save ${{ matrix.project }}'s Gradle downloads
-        if: always() && github.ref == 'refs/heads/master' && steps.gradle-downloads.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.gradle/caches/modules-2
-            ~/.gradle/wrapper/dists
-            ~/.gradle/jdks
-          key: ${{ steps.gradle-downloads.outputs.cache-primary-key }}
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

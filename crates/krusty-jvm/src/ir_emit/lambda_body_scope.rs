@@ -95,6 +95,7 @@ impl Emitter<'_> {
             return Some(local);
         }
         local.explicit_end.get_or_insert(end);
+        local.lambda_outermost = body_local;
         scope.closed.push(local);
         None
     }
@@ -136,7 +137,9 @@ impl Emitter<'_> {
                     if let Some(name) = crate::debug_local_names::declared_name(self.ir, expr)
                         .filter(|name| !name.is_empty() && name != "_")
                     {
-                        let descriptor = super::declaration_types::local_variable_desc(slot_ty);
+                        let debug_ty =
+                            super::declaration_types::void_declaration_ty(ty).unwrap_or(slot_ty);
+                        let descriptor = super::declaration_types::local_variable_desc(debug_ty);
                         code.add_local_entry(pc, Some(0), slot, &name, &descriptor);
                     }
                 }

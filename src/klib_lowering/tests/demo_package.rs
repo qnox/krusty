@@ -51,6 +51,7 @@ pub(super) enum T {
     NullableAny,
     NullableBoolean,
     NullableInt,
+    NullableDouble,
     NullableString,
     /// `Nothing?`, the type of `null`.
     NullableNothing,
@@ -135,6 +136,7 @@ impl T {
             T::NullableAny => "Any",
             T::NullableBoolean => "Boolean",
             T::NullableInt => "Int",
+            T::NullableDouble => "Double",
             T::NullableString => "String",
             T::NullableNothing => "Nothing",
             T::ListString | T::ListNullableAny | T::ListP => "List",
@@ -260,6 +262,7 @@ impl T {
             T::NullableAny
                 | T::NullableBoolean
                 | T::NullableInt
+                | T::NullableDouble
                 | T::NullableString
                 | T::NullableNothing
                 | T::NullableCharSequence
@@ -274,6 +277,7 @@ impl T {
                 name: formal.name.to_owned(),
                 id: KotlinTypeParameterId(formal.id),
                 nullable: self.nullable(),
+                type_annotations: Box::default(),
             };
         }
         KotlinType::Class {
@@ -668,6 +672,22 @@ impl Body {
         type_arguments: &[T],
         ty: T,
     ) -> KlibIrExprId {
+        self.generic_call_omitting(
+            name,
+            arguments.into_iter().map(Some).collect(),
+            type_arguments,
+            ty,
+        )
+    }
+
+    /// [`Self::generic_call_with`] leaving the arguments `None` names to their defaults.
+    pub(super) fn generic_call_omitting(
+        &mut self,
+        name: &str,
+        arguments: Vec<Option<KlibIrExprId>>,
+        type_arguments: &[T],
+        ty: T,
+    ) -> KlibIrExprId {
         let signature = self.signatures[name].clone();
         let type_arguments = type_arguments
             .iter()
@@ -678,7 +698,7 @@ impl Body {
             KlibIrExprKind::Call {
                 access: KlibIrMemberAccess {
                     symbol: public_symbol(KlibIrSymbolKind::Function, signature),
-                    arguments: KlibIrArguments::Flat(arguments.into_iter().map(Some).collect()),
+                    arguments: KlibIrArguments::Flat(arguments),
                     type_arguments,
                     origin: None,
                 },
@@ -1029,6 +1049,28 @@ pub(super) fn demo_suspend_inlining(
     Demo { facts, bodies }
 }
 
+/// [`demo`], declaring the last parameter of each function `vararg` names a `vararg` of `Int`.
+pub(super) fn demo_varargs(
+    shapes: &[Shape],
+    vararg: &[&str],
+    build: impl Fn(&str, &mut Body) -> Option<Vec<KlibIrStatement>>,
+) -> Demo {
+    let (facts, trees) = demo_module(
+        "demo",
+        shapes,
+        Vec::new(),
+        |_| true,
+        Modifiers {
+            vararg,
+            ..Modifiers::default()
+        },
+        build,
+    );
+    let bodies = KlibDeclarationBodies::from_libraries(vec![("demo".to_owned(), trees)])
+        .expect("one library");
+    Demo { facts, bodies }
+}
+
 /// [`demo`], with an exact provider/archive module identity chosen by the test.
 pub(super) fn demo_in_module(
     module: &str,
@@ -1099,6 +1141,8 @@ struct Modifiers<'a> {
     inline: &'a [&'a str],
     suspend: &'a [&'a str],
     file_private: &'a [&'a str],
+    /// The functions whose last parameter is a `vararg` of `Int`, packed as an `IntArray`.
+    vararg: &'a [&'a str],
 }
 
 fn demo_module(
@@ -1116,6 +1160,7 @@ fn demo_module(
         inline,
         suspend,
         file_private,
+        vararg,
     } = modifiers;
     let libraries = KlibLibraries::from_named_packages(
         module,
@@ -1127,6 +1172,9 @@ fn demo_module(
                     .map(|&shape| KotlinFunction {
                         is_inline: inline.contains(&shape.0),
                         is_suspend: suspend.contains(&shape.0),
+                        vararg: vararg
+                            .contains(&shape.0)
+                            .then(|| shape.1.len().saturating_sub(1)),
                         ..declaration(shape)
                     })
                     .collect(),
@@ -1218,7 +1266,9 @@ fn demo_module(
                     base: base(symbol.clone()),
                     name: name.to_owned(),
                     ty: body.ty(*ty),
-                    vararg_element_type: None,
+                    vararg_element_type: (vararg.contains(&name)
+                        && index + 1 == params_shape.len())
+                    .then(|| body.ty(T::Int)),
                     default_value: body.defaults.get(&index).copied(),
                 })
                 .collect();

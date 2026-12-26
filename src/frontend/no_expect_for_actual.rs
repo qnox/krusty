@@ -33,6 +33,12 @@
 //! identity, and the syntax it is found in is not the syntax the classifier itself is found in —
 //! and they live in [`members`].
 
+mod ambiguous;
+mod ir_incompatibility;
+pub(super) use ambiguous::{report as report_ambiguous_actuals, ModuleNames};
+pub(super) use ir_incompatibility::{
+    report_incompatible_classifiers, report_ir_unactualized_members, report_mismatched_callables,
+};
 mod candidates;
 mod expected;
 mod members;
@@ -66,6 +72,10 @@ pub(in crate::frontend) struct Counterparts<'a> {
     /// Each `expect` classifier's own name and shape, for an incompatibility with its `actual`.
     pub(in crate::frontend) expect_classifiers:
         &'a crate::fx_hash::HashMap<crate::fir::DeclarationId, ExpectClassifier>,
+    /// Each `actual` callable or property whose result type is not its `expect`'s, with that
+    /// `expect`.
+    pub(in crate::frontend) incompatible_results:
+        &'a crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::fir::DeclarationId>,
     /// The type-parameter list and supertypes of each incompatible `expect` classifier.
     pub(in crate::frontend) expect_headers: &'a crate::fx_hash::HashMap<
         crate::fir::DeclarationId,
@@ -222,34 +232,57 @@ pub(super) fn report_unmarked_implementations(
         let Some(source) = files.get(file as usize) else {
             continue;
         };
-        // A file declaration answers through the positional record; a type ALIAS rides a list of
-        // its own, and the inventory interns it at its position in that list.
-        let name = slots
-            .get(file as usize)
-            .and_then(|slots| slots.get(&declaration))
-            .and_then(|slot| source.decls.get(*slot))
-            .map(|parsed| match source.decl(*parsed) {
-                Decl::Fun(function) => function.name_span,
-                Decl::Property(property) => property.name_span,
-                Decl::Class(class) => class.name_span,
-            })
-            .or_else(|| {
-                (anchor.kind == crate::fir::DeclarationKind::TypeAlias)
-                    .then(|| {
-                        source
-                            .type_alias_decls
-                            .get(anchor.sibling as usize)
-                            .map(|alias| alias.name_span)
-                    })
-                    .flatten()
-            });
+        // A file declaration answers through the positional record.
+        let declaration_slot = |declaration| {
+            slots
+                .get(file as usize)
+                .and_then(|slots| slots.get(&declaration))
+                .and_then(|slot| source.decls.get(*slot))
+        };
+        let name = if anchor.kind == crate::fir::DeclarationKind::Constructor {
+            // A constructor has no name: kotlinc points at its signature, or at the whole
+            // declaration of a secondary one.
+            anchor
+                .owner
+                .and_then(declaration_slot)
+                .and_then(|parsed| match source.decl(*parsed) {
+                    Decl::Class(class) => match anchor.sibling {
+                        0 => class.primary_constructor_signature_span,
+                        sibling => class
+                            .secondary_ctors
+                            .get(sibling as usize - 1)
+                            .map(|constructor| constructor.declaration_span),
+                    },
+                    _ => None,
+                })
+        } else {
+            declaration_slot(declaration)
+                .map(|parsed| match source.decl(*parsed) {
+                    Decl::Fun(function) => function.name_span,
+                    Decl::Property(property) => property.name_span,
+                    Decl::Class(class) => class.name_span,
+                })
+                // A type ALIAS rides a list of its own, and the inventory interns it at its
+                // position in that list.
+                .or_else(|| {
+                    (anchor.kind == crate::fir::DeclarationKind::TypeAlias)
+                        .then(|| {
+                            source
+                                .type_alias_decls
+                                .get(anchor.sibling as usize)
+                                .map(|alias| alias.name_span)
+                        })
+                        .flatten()
+                })
+        };
         let Some(name) = name else {
             continue;
         };
         diags.set_file(file);
-        diags.error(
+        diags.error_named(
             name,
-            "declaration must be marked with 'actual'.".to_string(),
+            crate::diag::names::ACTUAL_MISSING,
+            "Declaration must be marked with 'actual'.".to_string(),
         );
     }
 }
@@ -470,9 +503,6 @@ pub(in crate::frontend) fn expect_members(
         let source = crate::fir::SourceFileId::from_raw(index as u32);
         let identities = headers.source_declarations(source);
         for expectation in &file.expect_decls {
-            let Decl::Class(class) = file.decl(expectation.declaration) else {
-                continue;
-            };
             let Some(owner) = file
                 .decls
                 .iter()
@@ -480,6 +510,30 @@ pub(in crate::frontend) fn expect_members(
                 .and_then(|slot| identities.get(slot).copied())
             else {
                 continue;
+            };
+            let class = match file.decl(expectation.declaration) {
+                Decl::Class(class) => class,
+                // A top-level callable has no owner to take a modality from: it is `final`.
+                Decl::Fun(function) => {
+                    rendered.insert(
+                        owner,
+                        format!(
+                            "{} final {}",
+                            visibility(function.visibility),
+                            expected::written_function(function, "expect"),
+                        ),
+                    );
+                    continue;
+                }
+                Decl::Property(property) => {
+                    if let Some(written) = expected::written_property(property, "expect") {
+                        rendered.insert(
+                            owner,
+                            format!("{} final {written}", visibility(property.visibility)),
+                        );
+                    }
+                    continue;
+                }
             };
             let interface =
                 class.kind == crate::ast::ClassKind::Interface || class.is_fun_interface;
@@ -773,11 +827,12 @@ pub(super) fn report_unactualized_members(
             (subject, _) => subject,
         };
         match subject {
-            Ok(rendered) => diags.error(
+            Ok(rendered) => diags.error_named(
                 actual.name,
+                crate::diag::names::NO_ACTUAL_CLASS_MEMBER_FOR_EXPECTED_CLASS,
                 crate::diagnostic_wording::no_actual_class_members(&rendered, &listing),
             ),
-            Err(unreachable) => diags.error(
+            Err(unreachable) => diags.internal_error(
                 actual.name,
                 format!("internal error: this actual declaration {unreachable}"),
             ),
@@ -810,6 +865,14 @@ pub(super) fn report(
         // internal error at its own name, so a declaration the source wrote never disappears
         // because a lookup returned nothing.
         let stable = actual.declaration;
+        if let Some((stable, &expect)) = stable.and_then(|stable| {
+            counterparts
+                .incompatible_results
+                .get_key_value(&stable)
+                .map(|(_, expect)| (stable, expect))
+        }) {
+            actual.report_incompatible_result(stable, expect, counterparts, &declarations, diags);
+        }
         match stable
             .ok_or("has no stable declaration identity")
             .and_then(|stable| {
@@ -830,7 +893,7 @@ pub(super) fn report(
             {
                 match actual.incompatible_classifier(&rendered, counterparts) {
                     Ok((name, message)) => diags.error_named(actual.name, name, message),
-                    Err(unreachable) => diags.error(
+                    Err(unreachable) => diags.internal_error(
                         actual.name,
                         format!("internal error: this actual declaration {unreachable}"),
                     ),
@@ -841,17 +904,18 @@ pub(super) fn report(
                     candidates::expect_listing(stable, counterparts.rejected, counterparts.written)
                 });
                 match listing {
-                    Ok(listing) => diags.error(
+                    Ok(listing) => diags.error_named(
                         actual.name,
+                        crate::diag::names::ACTUAL_WITHOUT_EXPECT,
                         crate::diagnostic_wording::actual_without_expect(&rendered, &listing),
                     ),
-                    Err(unreachable) => diags.error(
+                    Err(unreachable) => diags.internal_error(
                         actual.name,
                         format!("internal error: this actual declaration {unreachable}"),
                     ),
                 }
             }
-            Err(unreachable) => diags.error(
+            Err(unreachable) => diags.internal_error(
                 actual.name,
                 format!("internal error: this actual declaration {unreachable}"),
             ),
@@ -888,6 +952,40 @@ fn type_parameter_mismatch_expect(
 }
 
 impl UnmatchedActual {
+    /// This declaration is paired with `expect` and writes another result type than it.
+    fn report_incompatible_result(
+        &self,
+        stable: crate::fir::DeclarationId,
+        expect: crate::fir::DeclarationId,
+        counterparts: &Counterparts<'_>,
+        declarations: &ResolvedDeclarations<'_>,
+        diags: &mut DiagSink,
+    ) {
+        let rendered = self.render(stable, declarations).and_then(|actual| {
+            counterparts
+                .expect_members
+                .get(&expect)
+                .cloned()
+                .ok_or("has an expect counterpart whose syntax was not read")
+                .map(|expect| (expect, actual))
+        });
+        match rendered {
+            Ok((expect, actual)) => diags.error_named(
+                self.name,
+                crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_RETURN_TYPE,
+                crate::diagnostic_wording::expect_actual_incompatible(
+                    &expect,
+                    &actual,
+                    "the return types are different",
+                ),
+            ),
+            Err(unreachable) => diags.internal_error(
+                self.name,
+                format!("internal error: this actual declaration {unreachable}"),
+            ),
+        }
+    }
+
     /// The incompatibility between this classifier, already rendered as `actual`, and the
     /// `expect` it declares another number of type parameters than.
     fn incompatible_classifier(
@@ -908,7 +1006,7 @@ impl UnmatchedActual {
             ),
             _ => (
                 crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_CLASS_TYPE_PARAMETER_COUNT,
-                "the number of type parameters is different",
+                crate::diagnostic_wording::CLASS_TYPE_PARAMETER_COUNT_REASON,
             ),
         };
         let written = counterparts

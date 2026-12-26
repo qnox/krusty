@@ -46,13 +46,31 @@ impl SelectedExternalMembers {
         });
     }
 
-    /// Every declaration recorded so far, in a stable order.
-    pub(super) fn snapshot(&self) -> Vec<SelectedExternal> {
+    /// Every declaration recorded so far, in an order that depends on the declarations alone:
+    /// callables, then default providers, then properties, each by its position among external
+    /// declarations. A property sits where its getter does.
+    pub(super) fn snapshot(
+        &self,
+        provider: &dyn crate::symbol_source::SymbolSource,
+    ) -> Vec<SelectedExternal> {
+        let order = |identity: crate::fir::ExternalCallableId| {
+            provider.external_callable(identity).map_or(
+                crate::libraries::ExternalDeclarationOrder::ProviderLocal(identity.raw()),
+                |realization| realization.declaration_order(identity),
+            )
+        };
         let mut selected = self.0.borrow().iter().copied().collect::<Vec<_>>();
-        selected.sort_unstable_by_key(|external| match *external {
-            SelectedExternal::Callable(identity) => (0, identity.raw()),
-            SelectedExternal::DefaultProvider(identity) => (1, identity.raw()),
-            SelectedExternal::Property(identity) => (2, identity.raw()),
+        selected.sort_by_cached_key(|external| match *external {
+            SelectedExternal::Callable(identity) => (0, order(identity), 0),
+            SelectedExternal::DefaultProvider(identity) => (1, order(identity), 0),
+            SelectedExternal::Property(identity) => (
+                2,
+                provider.external_property(identity).map_or(
+                    crate::libraries::ExternalDeclarationOrder::ProviderLocal(identity.raw()),
+                    |property| order(property.getter),
+                ),
+                identity.raw(),
+            ),
         });
         selected
     }
@@ -401,7 +419,14 @@ impl SelectsExternalMembers for ExprLowering {
                 property.selected_external_members(record);
                 kind.selected_external_members(record);
             }
-            Self::PluginExpression(plan) => plan.synthesized.selected_external_members(record),
+            Self::PluginExpression(plan) => match plan.as_ref() {
+                crate::plugins::PluginExpressionPlan::Operation(plan) => {
+                    plan.synthesized.selected_external_members(record)
+                }
+                crate::plugins::PluginExpressionPlan::Synthesized(operand) => {
+                    operand.selected_external_members(record)
+                }
+            },
             Self::ConstructorCaptures(_)
             | Self::BuiltinUnaryCall { .. }
             | Self::RuntimeTypeTest { .. }
@@ -499,6 +524,9 @@ impl SelectsExternalMembers for IteratorProtocolTarget {
         self.iterator.selected_external_members(record);
         self.has_next.selected_external_members(record);
         self.next.selected_external_members(record);
+        if let Some(receiver_next) = &self.receiver_next {
+            receiver_next.selected_external_members(record);
+        }
     }
 }
 
@@ -566,17 +594,10 @@ impl SelectsExternalMembers for InlineBodyPlan {
         match self {
             Self::ReifiedTypeTest { .. } => {}
             Self::InvokeLambda {
-                prologue,
-                cleanup,
-                recovery,
-                ..
+                prologue, cleanup, ..
             } => {
                 prologue.selected_external_members(record);
                 cleanup.selected_external_members(record);
-                if let Some(recovery) = recovery {
-                    recovery.constructor.selected_external_members(record);
-                    recovery.failure.selected_external_members(record);
-                }
             }
             Self::Iteration {
                 index, traversal, ..

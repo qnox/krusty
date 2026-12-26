@@ -180,6 +180,7 @@ fn shift_value_indices_shifts_lambda_captures_not_inline_body() {
         variable: 1,
         variable_name: Some("item".into()),
         destructuring_container: false,
+        variable_ty: Ty::Int,
         counter: Ty::Int,
         source: crate::ir::IrProgressionSource::Literal {
             operation: crate::fir::FirRangeOperation::Through,
@@ -508,16 +509,15 @@ fn toplevel_default_stub_safe_value_class_param_pre_mangling() {
 }
 
 #[test]
-fn default_stub_trusts_value_construction_provenance_not_helper_spelling() {
-    // A generated-looking JVM name is not proof that a call came from value-class lowering: source
-    // and dependency declarations can use escaped identifiers. Keep the call rejected until the
-    // value-class pass explicitly records that this expression replaced a semantic construction.
+fn default_stub_re_emits_a_call_whatever_its_callee_is_named() {
+    // A dependency function with a value-class parameter has a mangled JVM name. kotlinc writes the
+    // `$default` wrapper of a default calling it like any other, so the spelling gates nothing.
     let mut f = IrFile::default();
     let fid = add_toplevel_fn(&mut f, "consume", Ty::Int);
     let call = f.add_expr(IrExpr::Call {
         callee: Box::new(Callee::Static {
-            owner: crate::types::type_name("example/Wrapper"),
-            name: "constructor-impl".to_string(),
+            owner: crate::types::type_name("example/LibKt"),
+            name: "make-abc123".to_string(),
             descriptor: "(I)I".to_string(),
             inline: InlineKind::None,
         }),
@@ -526,9 +526,6 @@ fn default_stub_trusts_value_construction_provenance_not_helper_spelling() {
     });
     f.facts_mut(fid).params = Some(FnParamInfo::source_defaults(Vec::new(), vec![Some(call)]));
 
-    assert!(!toplevel_default_stub_safe(&f, fid));
-
-    f.record_erased_value_construction(call, crate::types::type_name("example/Wrapper"), Ty::Int);
     assert!(toplevel_default_stub_safe(&f, fid));
 }
 
@@ -600,6 +597,7 @@ fn a_checked_range_declaration_reserves_its_value_slot() {
         variable: 7,
         variable_name: None,
         destructuring_container: false,
+        variable_ty: crate::types::Ty::UInt,
         counter: crate::types::Ty::UInt,
         source: IrProgressionSource::Literal {
             operation: crate::fir::FirRangeOperation::Through,

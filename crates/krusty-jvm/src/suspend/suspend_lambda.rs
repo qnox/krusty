@@ -20,6 +20,7 @@ use super::cps::{
     SuspendLambdaParameters, TransformedMachine,
 };
 use super::cps_returns::ensure_fallthrough_return;
+use super::lambda_placement::recorded_placement;
 use super::{append_continuation, box_returns, continuation_ty, int_ty};
 use crate::lambda_classes::{site, suspend_site_requires_reification, Site};
 use krusty::fx_hash::HashSet;
@@ -424,11 +425,30 @@ fn layout(
     }
     let mut counts: Vec<(String, usize)> = Vec::new();
     let mut parameters = Vec::new();
+    // An anonymous context parameter is spelled as kotlinc labels it (`$context-Box`), numbered
+    // when its label repeats within the lambda's own parameters.
+    let mut context_labels = crate::anonymous_context_labels::disambiguated(
+        identities
+            .iter()
+            .enumerate()
+            .skip(own_from)
+            .map(|(parameter, identity)| {
+                matches!(
+                    identity.role,
+                    IrParameterRole::AnonymousContextParameter { .. }
+                )
+                .then_some(function.params[parameter])
+            })
+            .collect(),
+    )
+    .into_iter();
     for (parameter, identity) in identities.iter().enumerate().skip(own_from) {
         let ty = function.params[parameter];
         let receiver = identity.role == IrParameterRole::ExtensionReceiver;
+        let context_label = context_labels.next().flatten();
         let name = match (&identity.source_name, receiver) {
             (Some(name), _) => Some(name.clone()),
+            (None, false) if context_label.is_some() => context_label,
             (None, true) => Some(crate::parameter_names::lambda_receiver(
                 ir.lambda_origins
                     .get(&fid)
@@ -642,7 +662,7 @@ fn enclose_in_invoke_suspend(ir: &mut IrFile, fid: u32) {
     for enclosure in enclosures.filter(|enclosure| **enclosure == lambda) {
         *enclosure = invoke_suspend;
     }
-    ir.lambda_enclosures.remove(&fid);
+    ir.facts_mut(fid).written_in = None;
 }
 
 /// Whether `body`, or a body an inline call splices into it, builds the value of a suspend lambda
@@ -663,7 +683,11 @@ fn builds_unrealized_suspend_lambda(ir: &IrFile, body: ExprId) -> bool {
                 ..
             } = &ir.exprs[expression as usize]
             {
-                if ir.suspend_funs.contains(impl_fn) {
+                // A lambda an inline call places in the object it constructs is realized in that
+                // object, as its member: no lifted function or continuation class stays here.
+                let retained = recorded_placement(ir, expression)
+                    .is_some_and(krusty::ir::InlineLambdaPlacement::runs_in_object);
+                if ir.suspend_funs.contains(impl_fn) && !retained {
                     return true;
                 }
                 pending.extend(inline_body.iter().copied());
@@ -721,10 +745,7 @@ fn become_invoke_suspend(ir: &mut IrFile, fid: u32, class: TypeName) {
             Some("$result".to_string()),
         ),
     ]));
-    for owner in &mut ir.classes {
-        owner.methods.retain(|&method| method != fid);
-    }
-    ir.class_method_owners.remove(&fid);
+    ir.detach_class_method(fid);
     let function = &mut ir.functions[fid as usize];
     function.name = "invokeSuspend".to_string();
     function.params = vec![object];

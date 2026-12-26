@@ -126,6 +126,39 @@ pub(super) fn is_number(internal: TypeName) -> bool {
     is_identity(internal, &["kotlin/Number"])
 }
 
+/// Each library classifier whose instances the runtime makes, with the runtime descriptor that
+/// stands for it. One table: a check against the classifier, a class's membership in it, and a
+/// class's superclass of it all name the same descriptor. `runtime_rows_name_their_declarations`
+/// authenticates every row against the runtime's own definition of its descriptor.
+const RUNTIME_PROVIDED: &[(&str, &str)] = &[
+    ("kotlin/Comparable", "kt_type_comparable"),
+    ("kotlin/CharSequence", "kt_type_char_sequence"),
+    ("kotlin/text/StringBuilder", "kt_type_string_builder"),
+    ("kotlin/collections/ArrayList", "kt_type_mutable_list"),
+    ("kotlin/collections/HashMap", "kt_type_hash_map"),
+    (
+        "kotlin/collections/RandomAccess",
+        "kt_type_random_access_interface",
+    ),
+    ("kotlin/collections/HashSet", "kt_type_hash_set"),
+    ("kotlin/reflect/KClass", "kt_type_kclass"),
+    ("kotlin/ranges/IntRange", "kt_type_int_range"),
+    ("kotlin/ranges/ClosedRange", "kt_type_closed_range"),
+    ("kotlin/enums/EnumEntries", "kt_type_enum_entries_interface"),
+];
+
+/// The runtime's own descriptor of a standard-library classifier whose instances the runtime makes.
+///
+/// Type identity at run time is one descriptor address per classifier, so a check against one of
+/// these, and an implementor's membership in one, name the descriptor the runtime stamps on its
+/// own objects. A nominal descriptor derived from the declaration is a second address for the same
+/// classifier, and the runtime would have to join the two by comparing their names.
+pub(super) fn runtime_provided_descriptor(internal: TypeName) -> Option<&'static str> {
+    RUNTIME_PROVIDED
+        .iter()
+        .find_map(|(name, symbol)| is_identity(internal, &[name]).then_some(*symbol))
+}
+
 pub(super) fn is_char_sequence(internal: TypeName) -> bool {
     is_identity(internal, &["kotlin/CharSequence"])
 }
@@ -137,11 +170,17 @@ pub(super) fn is_string_builder(internal: TypeName) -> bool {
 /// The classes the runtime makes whose members runtime functions realize, each with the descriptor
 /// its instances carry. An instance stands behind every interface its class implements, where no
 /// class of the program recorded an implementation for a call through that interface to reach.
-pub(super) fn runtime_member_classes() -> [(TypeName, &'static str); 1] {
-    [(
-        krusty::types::type_name("kotlin/text/StringBuilder"),
-        "kt_type_string_builder",
-    )]
+pub(super) fn runtime_member_classes() -> [(TypeName, &'static str); 2] {
+    [
+        (
+            krusty::types::type_name("kotlin/text/StringBuilder"),
+            "kt_type_string_builder",
+        ),
+        (
+            krusty::types::type_name("kotlin/collections/HashMap$EntryRef"),
+            "kt_type_map_entry_ref",
+        ),
+    ]
 }
 
 /// The descriptor and element representation of each integral range the runtime builds.
@@ -555,7 +594,7 @@ pub(super) fn function_type_descriptor(
                 function_check_descriptor(TypeCheckRole::FunctionOfArity(physical))
             })
         }
-        ClassifierRole::MappedCollection(_) => None,
+        ClassifierRole::MappedCollection(_) | ClassifierRole::ExternalInterface => None,
     }
 }
 
@@ -616,9 +655,8 @@ fn runtime_interface_descriptors(
             Some(ClassifierRole::FunctionOfArity(arity)) => {
                 function_check_descriptor(TypeCheckRole::FunctionOfArity(arity))
             }
-            Some(ClassifierRole::SuspendFunctionOfArity(_)) | None => {
-                standard_interface_descriptor(internal)
-            }
+            Some(ClassifierRole::SuspendFunctionOfArity(_) | ClassifierRole::ExternalInterface)
+            | None => standard_interface_descriptor(internal),
         }
     }
 
@@ -804,15 +842,25 @@ impl<'a> FileLowering<'a> {
             } else if slots.has_next != 0 && slots.next != 0 {
                 Some(CollectionShape::Iterator)
             } else {
-                None
+                self.library_superclass_walk_shape(id)
             };
             if let Some(shape) = shape {
                 let name = self.ir.classes[id as usize].fq_name;
                 self.walkable_classes.insert(name, shape);
             }
         }
-        let mut record = |owner: &TypeName, overridden| {
+        let mut record = |owner: &TypeName, overridden: TypeName| {
             if self.walkable_classes.contains_key(owner) {
+                return;
+            }
+            // An abstract class is never an object of its own: the concrete class below it that
+            // answers the abstract members is the one the runtime walks, and it is judged by its
+            // own overrides.
+            if self
+                .ir
+                .class_id_by_name(*owner)
+                .is_some_and(|id| self.ir.classes[id as usize].is_abstract)
+            {
                 return;
             }
             self.unwalkable_collections
@@ -840,28 +888,37 @@ impl<'a> FileLowering<'a> {
         }
     }
 
+    /// The shape a class is walked as through the library class it extends: one this file does
+    /// not declare, so its descriptor carries no thunk of its own, but whose own thunks the runtime
+    /// reads through the superclass chain (`KT_WALK`). A library class answering for an iterable
+    /// or an iterator walks its subclasses through their own `iterator()`, `hasNext` and `next`.
+    fn library_superclass_walk_shape(&self, class: ClassId) -> Option<CollectionShape> {
+        let mut at = class;
+        while let Some(parent) = self.model.layout(at).superclass {
+            at = parent;
+        }
+        let superclass = self.ir.classes[at as usize].superclass;
+        if self.ir.class_id_by_name(superclass).is_some() {
+            return None;
+        }
+        self.collection_shape(superclass)
+            .filter(|shape| matches!(shape, CollectionShape::Iterable | CollectionShape::Iterator))
+    }
+
     pub(super) fn walkable_shape(&self, ty: Ty) -> Option<CollectionShape> {
         let internal = ty.non_null().obj_internal()?;
         self.walkable_classes.get(&internal).copied()
     }
 
+    /// Whether a class of this file could stand behind `ty` without the runtime being able to walk
+    /// it. An array is a final classifier no class implements, so it never is one, whatever
+    /// other collections the unit declares.
     pub(super) fn implements_unwalkable_collection_of(&self, ty: Ty) -> bool {
-        self.collection_shape_of(ty)
-            .is_some_and(|shape| self.unwalkable_collections.contains(&shape))
-    }
-
-    pub(super) fn implements_collection_of(&self, ty: Ty) -> bool {
-        // `ArrayList`, `HashMap` and `HashSet` are the runtime's own objects. A file that also
-        // implements `Collection` cannot put one of its classes behind those final types, so a
-        // receiver statically typed as one of them still has the runtime representation. The
-        // interface (`List`, `MutableCollection`) keeps the shape check: an object of the file
-        // can stand behind it.
-        let internal = ty.non_null().obj_internal();
-        if internal.is_some_and(|name| standard_collection_implementation(name).is_some()) {
+        if ty.non_null().is_array() {
             return false;
         }
         self.collection_shape_of(ty)
-            .is_some_and(|shape| self.implemented_collections.contains(&shape))
+            .is_some_and(|shape| self.unwalkable_collections.contains(&shape))
     }
 }
 
@@ -933,6 +990,56 @@ mod tests {
             integral_range_element(type_name("sample/UIntProgression")),
             None
         );
+    }
+
+    /// The runtime's own definition of `symbol`: the quoted strings after its first definition.
+    fn runtime_declared_name(sources: &[String], symbol: &str) -> Option<String> {
+        for source in sources {
+            let mut from = 0;
+            while let Some(at) = source[from..].find(symbol) {
+                let start = from + at;
+                from = start + symbol.len();
+                let before = source[..start].chars().last();
+                let after = source[from..].chars().next();
+                let token = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+                if token(before) || token(after) {
+                    continue;
+                }
+                let window = &source[from..(from + 200).min(source.len())];
+                let quoted: Vec<&str> = window.split('"').skip(1).step_by(2).take(2).collect();
+                match quoted.as_slice() {
+                    [package, name] if package.ends_with('.') => {
+                        return Some(format!("{package}{name}"));
+                    }
+                    [name, ..] if !name.contains(' ') && !name.is_empty() => {
+                        return Some((*name).to_owned());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn runtime_rows_name_their_declarations() {
+        let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime");
+        let sources: Vec<String> = std::fs::read_dir(directory)
+            .expect("read the runtime sources")
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "c"))
+            .map(|path| std::fs::read_to_string(path).expect("read a runtime source"))
+            .collect();
+        for (identity, symbol) in RUNTIME_PROVIDED {
+            let declared = runtime_declared_name(&sources, symbol)
+                .unwrap_or_else(|| panic!("the runtime defines no descriptor `{symbol}`"));
+            let expected = identity.replace('/', ".");
+            assert!(
+                expected == declared || expected.ends_with(&format!(".{declared}")),
+                "`{symbol}` is the runtime's `{declared}`, but the table says it stands for `{expected}`"
+            );
+        }
     }
 
     #[test]

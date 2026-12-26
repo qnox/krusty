@@ -51,6 +51,7 @@ fn read(ir: &mut IrFile, classifier: &str, name: &str) -> ExprId {
     ir.add_expr(IrExpr::EnumEntry {
         classifier: type_name(classifier),
         name: name.into(),
+        self_receiver: None,
     })
 }
 
@@ -134,7 +135,7 @@ fn factory() -> crate::fir::EnumEntriesFactory {
 fn local_callee(ir: &IrFile, expression: ExprId) -> Option<FunId> {
     match ir.expr(expression) {
         IrExpr::Call { callee, .. } => match **callee {
-            Callee::Local(function) => Some(function),
+            Callee::Local { function, .. } => Some(function),
             _ => None,
         },
         _ => None,
@@ -394,7 +395,7 @@ fn calls_initializer(ir: &IrFile, statement: ExprId, initializer: FunId) -> bool
     matches!(
         ir.expr(statement),
         IrExpr::Call { callee, args, .. }
-            if matches!(**callee, Callee::Local(function) if function == initializer)
+            if matches!(**callee, Callee::Local { function, .. } if function == initializer)
                 && args.is_empty()
     )
 }

@@ -11,6 +11,7 @@ mod checked_types;
 mod city_hash;
 mod mangling;
 mod metadata_declarations;
+mod signature_tree;
 
 pub(crate) use checked_types::{kotlin_class_path, kotlin_qualified_name};
 pub use mangling::{
@@ -20,15 +21,22 @@ pub use mangling::{
     DeclarationContainer, ManglingError, Placement, PropertyShape, SignatureType,
     TypeParameterShape, TypeView,
 };
+pub(crate) use metadata_declarations::compiled_property_setter_signature;
 pub use metadata_declarations::{
-    constructor_signature, enum_class_member_signatures, member_property_accessor_signature,
-    member_signature, metadata_class_signature, metadata_enum_entry_signature,
-    package_function_signature, package_property_accessor_signature, package_property_signature,
+    compiled_constructor_signature, compiled_function_signature, constructor_signature,
+    enum_class_member_signatures, member_property_accessor_signature, member_signature,
+    metadata_class_signature, metadata_enum_entry_signature, package_function_signature,
+    package_property_accessor_signature, package_property_signature, CompiledSignatureTypes,
     EnumClassMemberSignatures, MetadataAccessor, MetadataClass, MetadataContainer,
 };
+pub use signature_tree::SignatureTree;
+
+/// The signature mask flag kotlinc sets on every declaration a Native interop library serializes
+/// (`IdSignature.Flags.IS_NATIVE_INTEROP_LIBRARY`).
+const NATIVE_INTEROP_LIBRARY_MASK: u64 = 0b100;
 
 /// One exact qualified path in a public KLIB signature.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct KlibNamePath {
     /// Shared, so the many references a body makes to one declaration do not each copy its path.
     segments: std::sync::Arc<[String]>,
@@ -62,7 +70,7 @@ pub(crate) struct KlibDeclarationPath {
 ///
 /// Both qualified paths, the member id, and the semantic mask participate in equality and hashing.
 /// A member-id collision therefore cannot alias two declarations with different exact paths.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct KlibPublicIdSignature {
     package: KlibNamePath,
     declaration: KlibNamePath,
@@ -125,6 +133,15 @@ impl KlibPublicIdSignature {
         })
     }
 
+    /// This identity as a library that is not a Native interop library serializes it: the same
+    /// declaration without the interop flag its mask carries when an interop library does.
+    pub(crate) fn outside_interop_library(&self) -> Self {
+        Self {
+            mask: self.mask & !NATIVE_INTEROP_LIBRARY_MASK,
+            ..self.clone()
+        }
+    }
+
     /// The function `name` that this class declares, identified by its mangled signature as
     /// kotlinc writes it (`invoke(1:0;1:1){}`). The mask is that of a declaration that is not
     /// `expect`.
@@ -167,14 +184,11 @@ impl KlibPublicIdSignature {
     /// as metadata. This conversion stays at that serialization boundary and walks the interned
     /// nesting relation; it never renders a name and parses it back for lookup.
     pub(crate) fn classifier(classifier: crate::types::TypeName) -> Self {
-        let mut classes = vec![classifier.nested_segment_ref().to_owned()];
-        let mut outer = classifier;
-        while let Some(parent) = outer.nested_owner() {
-            classes.push(parent.nested_segment_ref().to_owned());
-            outer = parent;
-        }
-        classes.reverse();
-        let package = outer
+        let classes = checked_types::kotlin_class_path(classifier)
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let package = classifier
             .package()
             .split('/')
             .filter(|segment| !segment.is_empty())
@@ -270,7 +284,7 @@ impl KlibPublicIdSignature {
 
 /// Kotlin's `AccessorIdSignature`: a getter or setter of a public property, named by the
 /// property's identity, the accessor's name (`<get-size>`) and the accessor's own member id.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct KlibAccessorIdSignature {
     property: KlibPublicIdSignature,
     name: std::sync::Arc<str>,
@@ -295,6 +309,16 @@ impl KlibAccessorIdSignature {
 
     pub fn property(&self) -> &KlibPublicIdSignature {
         &self.property
+    }
+
+    /// This identity as a library that is not a Native interop library serializes it: see
+    /// [`KlibPublicIdSignature::outside_interop_library`].
+    pub(crate) fn outside_interop_library(&self) -> Self {
+        Self {
+            property: self.property.outside_interop_library(),
+            mask: self.mask & !NATIVE_INTEROP_LIBRARY_MASK,
+            ..self.clone()
+        }
     }
 
     /// This accessor's exact identity as a member of `class`, whose property keeps its member id:
@@ -326,7 +350,7 @@ impl KlibAccessorIdSignature {
 /// A function, property, or class carries its public signature; a property accessor carries the
 /// accessor signature nested in its property's. This is the join key between a selected metadata
 /// declaration and its decoded IR body; it is never derived from a declaration spelling.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum KlibDeclarationSignature {
     Public(KlibPublicIdSignature),
     Accessor(KlibAccessorIdSignature),

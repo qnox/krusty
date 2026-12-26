@@ -15,7 +15,7 @@ pub use crate::metadata::id_signature::KlibDeclarationSignature;
 /// A public IdSignature is unique inside a KLIB, not across an arbitrary dependency graph:
 /// unrelated modules may legally declare identical internal signatures. Target linkage therefore
 /// joins both the provider-owned module identity and the serialized declaration identity.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct KlibDependencyCallable {
     pub module: String,
     pub declaration: KlibDeclarationSignature,
@@ -30,6 +30,7 @@ pub struct DirectCFunction {
     symbol: Box<str>,
     abi: CFunctionAbi,
     variadic: bool,
+    dereferenced: bool,
 }
 
 /// A member accessor of a C struct class an interop library declares. The accessor reads or
@@ -74,7 +75,22 @@ impl DirectCFunction {
             symbol: symbol.into(),
             abi,
             variadic: false,
+            dereferenced: false,
         }
+    }
+
+    /// A C global read by calling the function that returns its address (`*errno_location()`):
+    /// the property's value is what the call's result points to, not the result itself.
+    pub(crate) fn dereferenced(symbol: &str) -> Self {
+        Self {
+            dereferenced: true,
+            ..Self::new(symbol)
+        }
+    }
+
+    /// Whether the value is what the call's result points to rather than the result itself.
+    pub fn is_dereferenced(&self) -> bool {
+        self.dereferenced
     }
 
     /// The C function takes a variable argument list (`...`), which the declaration spells as a
@@ -152,10 +168,10 @@ pub enum ExternalCallableKind {
 
 /// The semantic declaration facts needed to lower one selected KLIB body.
 ///
-/// This deliberately excludes every target-realization field carried by
-/// [`ExternalCallableRealization`] and the backend handoff: physical owners, descriptors, ABI
-/// parameter types and physical names do not participate in common-IR lowering. The exact KLIB
-/// module-qualified signature remains the only join key.
+/// The exact module-qualified signature joins the selected declaration to its KLIB body. The
+/// provider also records the serialized parameter contract of an entry transformed by a compiler
+/// plugin. Physical owners, machine parameter representations, and descriptors belong to the
+/// target realization carried by [`ExternalCallableRealization`].
 #[derive(Clone, Copy)]
 pub struct KlibBodyCallable<'a> {
     name: &'a str,
@@ -179,8 +195,10 @@ pub struct KlibBodyCallable<'a> {
     /// The range operator an exact builtin `rangeTo`/`rangeUntil` member constructs.
     range_construction: Option<crate::fir::FirRangeOperation>,
     declaration_modifiers: Option<super::KlibBodyDeclarationModifiers>,
+    compiled_parameters: Option<&'a super::KlibCompiledFunctionParameters>,
     class_contract: Option<&'a super::KlibBodyClassContract>,
     accessor: Option<&'a super::KlibBodyAccessor>,
+    contract: Option<&'a crate::contracts::Contract>,
     /// Exact singleton dispatch receiver selected for this call edge. Common KLIB body lowering
     /// uses its semantic type to validate and consume the serialized receiver; target storage
     /// remains outside this target-free contract.
@@ -214,8 +232,10 @@ pub(crate) struct KlibBodyCallableShape<'a> {
     pub(crate) compiler_intrinsic: Option<CompilerIntrinsic>,
     pub(crate) range_construction: Option<crate::fir::FirRangeOperation>,
     pub(crate) declaration_modifiers: Option<super::KlibBodyDeclarationModifiers>,
+    pub(crate) compiled_parameters: Option<&'a super::KlibCompiledFunctionParameters>,
     pub(crate) class_contract: Option<&'a super::KlibBodyClassContract>,
     pub(crate) accessor: Option<&'a super::KlibBodyAccessor>,
+    pub(crate) contract: Option<&'a crate::contracts::Contract>,
 }
 
 impl<'a> KlibBodyCallable<'a> {
@@ -244,8 +264,10 @@ impl<'a> KlibBodyCallable<'a> {
             compiler_intrinsic,
             range_construction,
             declaration_modifiers,
+            compiled_parameters,
             class_contract,
             accessor,
+            contract,
         } = shape;
         Some(Self {
             name,
@@ -265,8 +287,10 @@ impl<'a> KlibBodyCallable<'a> {
             compiler_intrinsic,
             range_construction,
             declaration_modifiers,
+            compiled_parameters,
             class_contract,
             accessor,
+            contract,
             singleton_dispatch: singleton.map(SingletonDispatch::ty),
             singleton_classifier: singleton.map(|dispatch| dispatch.classifier),
             companion_receiver,
@@ -347,8 +371,37 @@ impl<'a> KlibBodyCallable<'a> {
         })
     }
 
+    /// The positions, among a call's receivers and arguments, of the operands the declaration's
+    /// contract promises non-null once a call returns normally. A top-level declaration's operands
+    /// are its extension receiver, if any, then its value parameters; a member's or a
+    /// context-taking declaration's layout is not read from here, so it names none.
+    pub(crate) fn non_null_after_return(self) -> Vec<usize> {
+        use crate::contracts::ParamRef;
+        let extension = match self.kind {
+            ExternalCallableKind::TopLevel => 0,
+            ExternalCallableKind::Extension => 1,
+            _ => return Vec::new(),
+        };
+        if self.context_count != 0 {
+            return Vec::new();
+        }
+        self.contract
+            .map(crate::contracts::Contract::non_null_after_return)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|param| match param {
+                ParamRef::Receiver => (extension == 1).then_some(0),
+                ParamRef::Param(index) => Some(extension + index),
+            })
+            .collect()
+    }
+
     pub(crate) fn params(self) -> &'a [Ty] {
         self.params
+    }
+
+    pub(crate) fn compiled_parameters(self) -> Option<&'a super::KlibCompiledFunctionParameters> {
+        self.compiled_parameters
     }
 
     pub(crate) fn ret(self) -> Ty {
@@ -476,6 +529,7 @@ impl<'a> KlibBodyCallable<'a> {
             && self.compiler_intrinsic == other.compiler_intrinsic
             && self.range_construction == other.range_construction
             && self.declaration_modifiers == other.declaration_modifiers
+            && self.compiled_parameters == other.compiled_parameters
             && self.declaring_class_contracts_agree(other)
             && self.companion_receiver == other.companion_receiver
             && self.declaration_owner == other.declaration_owner
@@ -555,6 +609,15 @@ pub struct ExternalCallableRealization {
     pub default_parameters: crate::libraries::ParamFlags,
     /// Per logical parameter, whether its declared type is a function type annotated `@Composable`.
     pub composable_parameters: crate::libraries::ParamFlags,
+    /// The parameters the declaration's compiled entry takes after its source parameters, which a
+    /// compiler plugin's transformation appended (Compose's composer, `$changed` and `$default`).
+    /// Each provider publishes them from the compiled declaration it reads: the JVM provider from
+    /// the classfile entry, a KLIB provider from the serialized IR function. Empty when the entry
+    /// takes none, so a consumer never reads them off a physical descriptor.
+    pub synthetic_parameters: Box<[Ty]>,
+    /// Proof of the serialized parameter types from the provider's compiled KLIB entry.
+    pub klib_compiled_function_parameters:
+        Option<std::sync::Arc<super::KlibCompiledFunctionParameters>>,
     /// The applier scheme a Compose compiler recorded on the compiled declaration
     /// (`@ComposableInferredTarget`'s scheme, or `@ComposableTarget`'s applier as a one-applier
     /// scheme), which a caller's applier inference reads. `None` when it recorded none.
@@ -589,13 +652,93 @@ impl ExternalCallableRealization {
                     .or(self.callable.member_realization.compiler_intrinsic()),
                 range_construction: self.callable.member_realization.range_construction(),
                 declaration_modifiers: self.klib_body_declaration_modifiers,
+                compiled_parameters: self.klib_compiled_function_parameters.as_deref(),
                 class_contract: self.klib_body_class_contract.as_ref(),
                 accessor: self.klib_body_accessor.as_ref(),
+                contract: self.callable.contract.as_deref(),
             },
             singleton,
             self.klib_body_companion_receiver.as_ref(),
             self.declaration_owner,
             self.dependency_callable.as_ref(),
+        )
+    }
+}
+
+/// A position among external declarations that does not depend on the order a provider numbered
+/// them in. An external identity is an opaque number assigned when a declaration is first
+/// touched, so which declaration is lower depends on which program touched it first; anything that
+/// orders declarations for emission orders by this instead.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ExternalDeclarationOrder {
+    /// A serialized declaration, by its module and exact signature.
+    Klib(KlibDependencyCallable),
+    /// The compiler-owned `invoke` of a language function classifier, by that classifier.
+    LanguageInvoke(TypeName),
+    /// A declaration of a provider that numbers its identities once per compilation, in an order
+    /// that compilation alone determines. Only a provider with no shared numbering answers this.
+    ProviderLocal(u32),
+}
+
+impl ExternalDeclarationOrder {
+    /// The position of the declaration `identity` names, from what its realization publishes.
+    pub fn of(
+        identity: crate::fir::ExternalCallableId,
+        dependency_callable: Option<&KlibDependencyCallable>,
+        semantic_role: Option<crate::types::SemanticCallRole>,
+        declaration_owner: Option<SemanticCallableOwner>,
+        has_declaration_signature: bool,
+    ) -> Self {
+        if let Some(dependency) = dependency_callable {
+            return Self::Klib(dependency.clone());
+        }
+        match (semantic_role, declaration_owner) {
+            (
+                Some(crate::types::SemanticCallRole::KotlinFunctionInvoke),
+                Some(SemanticCallableOwner::Classifier(owner)),
+            ) if !has_declaration_signature => Self::LanguageInvoke(owner),
+            _ => Self::ProviderLocal(identity.raw()),
+        }
+    }
+
+    fn rank(&self) -> u8 {
+        match self {
+            Self::Klib(_) => 0,
+            Self::LanguageInvoke(_) => 1,
+            Self::ProviderLocal(_) => 2,
+        }
+    }
+}
+
+impl Ord for ExternalDeclarationOrder {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (Self::Klib(left), Self::Klib(right)) => left.cmp(right),
+            (Self::LanguageInvoke(left), Self::LanguageInvoke(right)) => left.path_cmp(*right),
+            (Self::ProviderLocal(left), Self::ProviderLocal(right)) => left.cmp(right),
+            _ => self.rank().cmp(&other.rank()),
+        }
+    }
+}
+
+impl PartialOrd for ExternalDeclarationOrder {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl ExternalCallableRealization {
+    /// The position of the declaration `identity` names among external declarations.
+    pub fn declaration_order(
+        &self,
+        identity: crate::fir::ExternalCallableId,
+    ) -> ExternalDeclarationOrder {
+        ExternalDeclarationOrder::of(
+            identity,
+            self.dependency_callable.as_ref(),
+            self.callable.semantic_role,
+            self.declaration_owner,
+            self.declaration_signature.is_some(),
         )
     }
 }

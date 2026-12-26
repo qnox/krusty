@@ -77,10 +77,12 @@ impl Linker<'_, '_> {
                 .declare_with_types(ir, &identity, None, arena, declaration, types)
                 .map_err(callee_declined)?,
         };
+        self.file_private_identities
+            .insert(function, identity.clone());
         let parameter_defaults = parameter_defaults(declaration);
         let declared = &ir.functions[function as usize];
         Ok(LinkedCallee {
-            callee: Callee::Local(function),
+            callee: Callee::local(function),
             receiver: None,
             params: declared.params.clone(),
             ret: declared.ret,
@@ -90,6 +92,7 @@ impl Linker<'_, '_> {
             type_parameter_bounds: Some(type_parameter_bounds),
             class_type_parameters: Vec::new(),
             parameter_defaults,
+            vararg: super::parameter_vararg(declaration),
             edge: super::super::CallEdge::default(),
         })
     }

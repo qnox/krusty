@@ -151,6 +151,15 @@ fn equals_member_facts(
 }
 
 impl Checker<'_> {
+    /// Report an operator declaration kotlinc rejects under `INAPPLICABLE_OPERATOR_MODIFIER`.
+    fn inapplicable_operator_modifier(&mut self, span: Span, message: impl Into<String>) {
+        self.diags.error_named(
+            span,
+            crate::diag::names::INAPPLICABLE_OPERATOR_MODIFIER,
+            message,
+        );
+    }
+
     pub(super) fn selected_any_equals_override(
         &self,
         declaration: crate::fir::DeclarationId,
@@ -343,13 +352,13 @@ impl Checker<'_> {
                 );
             }
             "hasNext" if !matches!(ret.canonical_semantic(), Ty::Boolean | Ty::Error) => {
-                self.diags.error(
+                self.inapplicable_operator_modifier(
                     operator,
                     "'operator' modifier is not applicable to function: must return 'Boolean'.",
                 );
             }
             "equals" => match site {
-                OperatorDeclarationSite::NonMember(_) => self.diags.error(
+                OperatorDeclarationSite::NonMember(_) => self.inapplicable_operator_modifier(
                     operator,
                     "'operator' modifier is not applicable to function: must be a member function.",
                 ),
@@ -420,7 +429,7 @@ impl Checker<'_> {
                             &message,
                         );
                     } else {
-                        self.diags.error(operator, message);
+                        self.inapplicable_operator_modifier(operator, message);
                     }
                 }
             },

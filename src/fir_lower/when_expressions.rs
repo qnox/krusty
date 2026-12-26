@@ -8,8 +8,9 @@
 //! backend's bytecode temporaries pass, never to this module.
 
 use crate::fir::{
-    FirExprId, FirExpressionDebugLines, FirRuntimeFunction, FirWhenBranch, FirWhenCondition,
-    FirWhenSubjectNumericEquality, LocalValueId, OriginId, ResolvedTy,
+    FirConversion, FirConversionKind, FirExprId, FirExprKind, FirExpressionDebugLines,
+    FirRuntimeFunction, FirWhenBranch, FirWhenCondition, FirWhenSubjectNumericEquality,
+    LocalValueId, OriginId, ResolvedTy,
 };
 use crate::ir::{Callee, ExprId, IrBinOp, IrExpr, IrIntrinsic, IrTypeOp};
 use crate::types::Ty;
@@ -29,6 +30,138 @@ pub(super) struct CheckedWhen<'a> {
 }
 
 impl BodyLowering<'_> {
+    /// Lower an `if` / `else if` chain into a single `IrWhenOrigin::If` expression, matching
+    /// fir2ir, distributing outer widening/unit conversions onto each leaf arm and stopping before
+    /// any `else` that carries another conversion, constant-folds, or wraps a block.
+    pub(super) fn conditional_expression(
+        &mut self,
+        expression_id: FirExprId,
+        result_ty: Ty,
+    ) -> Result<ExprId, FirLoweringFailure> {
+        let mut branches = Vec::new();
+        let mut outer_conversions: Vec<FirConversion> = Vec::new();
+        let mut current = expression_id;
+        let mut root_deeply_exhaustive = None;
+        loop {
+            let expression = self
+                .body
+                .expr(current)
+                .ok_or(FirLoweringFailure::MissingExpression(current))?;
+            let FirExprKind::Conditional {
+                condition,
+                then_branch,
+                then_conversion,
+                else_branch,
+                else_conversion,
+                deeply_exhaustive,
+            } = &expression.kind
+            else {
+                unreachable!("conditional_expression only visits FirExprKind::Conditional");
+            };
+            let root_exhaustive = *root_deeply_exhaustive.get_or_insert(*deeply_exhaustive);
+            let drops_outer_widening = result_ty == Ty::Unit || !root_exhaustive;
+
+            let condition = self.expression(*condition)?;
+            self.ir.mark_early_inline_result_adaptation(condition);
+            let then_branch =
+                self.lower_conditional_branch(*then_branch, *then_conversion, &outer_conversions)?;
+            branches.push((Some(condition), then_branch));
+
+            let distributable_else_conversion = match else_conversion
+                .map(|conversion| conversion.kind)
+            {
+                None
+                | Some(
+                    FirConversionKind::NullabilityWidening { .. } | FirConversionKind::CoerceToUnit,
+                ) => true,
+                Some(_) => false,
+            };
+            if distributable_else_conversion
+                && self.constants.fold(self.body, *else_branch).is_none()
+                && matches!(
+                    self.body.expr(*else_branch).map(|expr| &expr.kind),
+                    Some(FirExprKind::Conditional { .. })
+                )
+            {
+                if let Some(conversion) = *else_conversion {
+                    let keep = match conversion.kind {
+                        FirConversionKind::NullabilityWidening { .. } => !drops_outer_widening,
+                        FirConversionKind::CoerceToUnit => true,
+                        _ => false,
+                    };
+                    if keep {
+                        outer_conversions.push(conversion);
+                    }
+                }
+                current = *else_branch;
+                continue;
+            }
+
+            let else_branch =
+                self.lower_conditional_branch(*else_branch, *else_conversion, &outer_conversions)?;
+            branches.push((None, else_branch));
+            break;
+        }
+        let conditional = self.ir.add_expr(IrExpr::When {
+            branches,
+            origin: crate::ir::IrWhenOrigin::If,
+        });
+        // The checker decided whether fir2ir types this `if` by its checked result; a `Unit` one
+        // is a statement, whatever its branches' values.
+        if result_ty == Ty::Unit || !root_deeply_exhaustive.unwrap_or(false) {
+            self.ir.whens.exhaustive.insert(conditional, Ty::Unit);
+        }
+        Ok(conditional)
+    }
+
+    fn lower_conditional_branch(
+        &mut self,
+        branch: FirExprId,
+        conversion: Option<FirConversion>,
+        outer_conversions: &[FirConversion],
+    ) -> Result<ExprId, FirLoweringFailure> {
+        if let Some(coercion) = conversion
+            .filter(|conversion| matches!(conversion.kind, FirConversionKind::CoerceToUnit))
+        {
+            let lowered = self.expression(branch)?;
+            let first_conversion = self.ir.exprs.len();
+            let positioned = self.converted_type(branch, None)?.canonical_semantic() != Ty::Unit;
+            let converted = self.unit_value_after_effect(lowered, positioned, coercion.origin);
+            self.ir
+                .settle_positions_of(first_conversion..self.ir.exprs.len(), lowered);
+            return Ok(converted);
+        }
+        let mut lowered = self.expression_with_conversion(branch, conversion)?;
+        let mut current_ty = self.converted_type(branch, conversion)?;
+        for &outer in outer_conversions.iter().rev() {
+            match outer.kind {
+                FirConversionKind::NullabilityWidening { to } => {
+                    if crate::types::value_conversion(current_ty, to.get())
+                        == Some(crate::types::ValueConversion::NullabilityWidening)
+                    {
+                        let prev = lowered;
+                        let first_conversion = self.ir.exprs.len();
+                        lowered = self.lowered_with_conversion(prev, current_ty, Some(outer))?;
+                        self.ir
+                            .settle_positions_of(first_conversion..self.ir.exprs.len(), prev);
+                        current_ty = to.get();
+                    }
+                }
+                FirConversionKind::CoerceToUnit => {
+                    let prev = lowered;
+                    let first_conversion = self.ir.exprs.len();
+                    let positioned = current_ty.canonical_semantic() != Ty::Unit;
+                    lowered = self.unit_value_after_effect(prev, positioned, outer.origin);
+                    self.ir
+                        .settle_positions_of(first_conversion..self.ir.exprs.len(), prev);
+                    current_ty = Ty::Unit;
+                }
+                _ => unreachable!("only distributable conversions enter outer_conversions"),
+            }
+        }
+        Ok(lowered)
+    }
+
     pub(super) fn when_expression(
         &mut self,
         checked: CheckedWhen<'_>,
@@ -114,6 +247,7 @@ impl BodyLowering<'_> {
                             }),
                         };
                         if line != 0 {
+                            self.ir.set_source_line(read, line);
                             self.ir.set_source_line(subject, line);
                             self.ir.set_source_line(comparison, line);
                         }
@@ -180,6 +314,7 @@ impl BodyLowering<'_> {
                 };
                 let call = self.ir.add_expr(IrExpr::Call {
                     callee: Box::new(Callee::External {
+                        delegated_forwarder: None,
                         target: function.function,
                         default_provider: None,
                         params: function.parameters.to_vec(),

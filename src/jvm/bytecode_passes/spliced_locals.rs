@@ -11,7 +11,8 @@ use super::analysis::{analyze_liveness_with_graph, ControlFlowGraph, VariableLiv
 use super::insn_list::EditableMethod;
 use super::optimization_limits::fits_optimization;
 use crate::jvm::inliner::local_sorter::{instruction_slot, local_width, Sorter};
-use crate::jvm::method_node::{Insn, LabelId, MethodNode, Node};
+
+use crate::jvm::method_node::{InlineLocalRange, Insn, LabelId, LocalVariable, MethodNode, Node};
 
 struct Positions {
     labels: Vec<usize>,
@@ -76,9 +77,14 @@ fn remap_range(
     nodes: Range<usize>,
     first_local: u16,
     liveness: &mut Option<BoundaryLiveness>,
+    preprocessed_order: Option<&[(u16, u16)]>,
 ) -> Option<Remap> {
     let body = positions.instructions(nodes.clone());
     let mut sorter = Sorter::new(first_local);
+    // The inliner's sorter first meets the body as `preprocessNodeBeforeInline` left it.
+    for &(slot, width) in preprocessed_order.unwrap_or_default() {
+        sorter.remap(slot, width)?;
+    }
     let mut moved = BTreeSet::new();
     let mut instructions = Vec::new();
     for (offset, node) in method.nodes[nodes.clone()].iter().enumerate() {
@@ -136,9 +142,40 @@ fn remap_range(
     })
 }
 
+/// The slots a spliced body accesses, in the order the inliner's sorter first meets them once
+/// `preprocessNodeBeforeInline` has removed dead code and the body's temporaries: instruction
+/// accesses in node order, then the debug locals that survive inside the body. The range's labels
+/// are never removed by either pass, so they always place in the preprocessed copy.
+fn preprocessed_slot_order(method: &MethodNode, scope: &InlineLocalRange) -> Vec<(u16, u16)> {
+    let mut copy = method.clone();
+    // `false` means the analysis does not model this body and kotlinc leaves it as is.
+    super::dead_code::eliminate(&mut copy);
+    super::temporaries::eliminate_before_inlining(&mut copy, &(0..scope.first_local));
+    let positions = Positions::new(&copy);
+    let nodes = positions.nodes(scope.start, scope.end);
+    let body = positions.instructions(nodes.clone());
+    let mut order = Vec::new();
+    for node in &copy.nodes[nodes] {
+        let Node::Insn(original) = node else {
+            continue;
+        };
+        let mut scratch = original.clone();
+        if let Some((slot, width)) = instruction_slot(&mut scratch) {
+            order.push((*slot, width));
+        }
+    }
+    for local in &copy.local_variables {
+        let range = positions.instructions(positions.nodes(local.start, local.end));
+        if body.start <= range.start && range.end <= body.end {
+            order.push((local.slot, local_width(local)));
+        }
+    }
+    order
+}
+
 /// Apply the ranges in close order. An inner lambda's laid-out slots become inputs to the outer
 /// lambda's sorter, as when the inliner inserts its node before visiting the enclosing body.
-fn sort_ranges(method: &mut MethodNode) -> (bool, BTreeSet<LabelId>) {
+fn sort_ranges(method: &mut MethodNode, preprocess: bool) -> (bool, BTreeSet<LabelId>) {
     let ranges = std::mem::take(&mut method.inline_local_ranges);
     if ranges.is_empty() {
         return (false, BTreeSet::new());
@@ -167,12 +204,14 @@ fn sort_ranges(method: &mut MethodNode) -> (bool, BTreeSet<LabelId>) {
         }) {
             continue;
         }
+        let order = preprocess.then(|| preprocessed_slot_order(method, &scope));
         let Some(remap) = remap_range(
             method,
             &positions,
             nodes.clone(),
             scope.first_local,
             &mut liveness,
+            order.as_deref(),
         ) else {
             continue;
         };
@@ -188,12 +227,177 @@ fn sort_ranges(method: &mut MethodNode) -> (bool, BTreeSet<LabelId>) {
     (!applied.is_empty(), boundaries)
 }
 
-pub(crate) fn sort_scoped_locals(method: &mut MethodNode) -> bool {
-    let (changed, boundaries) = sort_ranges(method);
+fn sort_scoped_locals_with_mode(method: &mut MethodNode, preprocess: bool) -> bool {
+    let (changed, boundaries) = sort_ranges(method, preprocess);
     if !boundaries.is_empty() {
         method
             .nodes
             .retain(|node| !matches!(node, Node::Label(label) if boundaries.contains(label)));
+    }
+    changed
+}
+
+pub(crate) fn sort_scoped_locals(method: &mut MethodNode) -> bool {
+    sort_scoped_locals_with_mode(method, false)
+}
+
+/// Lay out spliced inline-body locals as kotlinc's `LocalVariablesSorter` sees them after
+/// `preprocessNodeBeforeInline`, before `OptimizationMethodVisitor` transforms temporaries.
+pub(crate) fn sort_scoped_locals_before_optimization(method: &mut MethodNode) -> bool {
+    let preprocessed = preprocess_spliced_bodies(method);
+    sort_scoped_locals_with_mode(method, true) || preprocessed
+}
+
+/// `items` with the ones `is_inside` selects replaced by their counterpart in `replacement`
+/// (the entry that `same` pairs with it), each standing where the original stood: a debug table
+/// lists entries in declaration order, which a body's neighbours outside it share. Entries the
+/// replacement adds follow the last one replaced; one it lacks is dropped.
+fn replace_in_place<T>(
+    items: Vec<T>,
+    is_inside: impl Fn(&T) -> bool,
+    same: impl Fn(&T, &T) -> bool,
+    mut replacement: Vec<T>,
+) -> Vec<T> {
+    let last_inside = items.iter().rposition(&is_inside);
+    let mut out = Vec::with_capacity(items.len());
+    for (at, item) in items.into_iter().enumerate() {
+        if !is_inside(&item) {
+            out.push(item);
+        } else if let Some(found) = replacement.iter().position(|new| same(&item, new)) {
+            out.push(replacement.remove(found));
+        }
+        if Some(at) == last_inside {
+            out.append(&mut replacement);
+        }
+    }
+    out.append(&mut replacement);
+    out
+}
+
+/// kotlinc preprocesses an inlined body as a node of its own (`preprocessNodeBeforeInline`) and
+/// only then splices it, so the body's temporaries are folded before the caller's own pass sees
+/// them. A structurally spliced body is folded here the same way: as a standalone method over
+/// its range, with the caller's locals below the range's first local left alone. The range's
+/// labels stay. A body the analysis does not model, or a rewrite that would drop a label a table
+/// outside the body still names, is left as it is.
+fn preprocess_spliced_bodies(method: &mut MethodNode) -> bool {
+    let ranges = method.inline_local_ranges.clone();
+    let mut changed = false;
+    for scope in ranges {
+        let positions = Positions::new(method);
+        let nodes = positions.nodes(scope.start, scope.end);
+        if nodes.start >= nodes.end || nodes.end >= method.nodes.len() {
+            continue;
+        }
+        let region = nodes.start..nodes.end + 1;
+        let inside: BTreeSet<LabelId> = method.nodes[region.clone()]
+            .iter()
+            .filter_map(|node| match node {
+                Node::Label(label) => Some(*label),
+                _ => None,
+            })
+            .collect();
+        let mut body = method.clone();
+        body.inline_local_ranges.clear();
+        body.marker_ends.clear();
+        body.dead_arrival_labels.clear();
+        body.nodes = method.nodes[region.clone()].to_vec();
+        body.try_catch_blocks = method
+            .try_catch_blocks
+            .iter()
+            .filter(|block| {
+                inside.contains(&block.start)
+                    && inside.contains(&block.end)
+                    && inside.contains(&block.handler)
+            })
+            .cloned()
+            .collect();
+        body.local_variables = method
+            .local_variables
+            .iter()
+            .filter(|local| inside.contains(&local.start) && inside.contains(&local.end))
+            .cloned()
+            .collect();
+        // A jump that leaves the region has no target in the standalone copy.
+        let jumps_out = body.nodes.iter().any(|node| match node {
+            Node::Insn(insn) => insn
+                .jump_targets()
+                .into_iter()
+                .any(|label| !inside.contains(&label)),
+            Node::Line { .. } | Node::Label(_) => false,
+        });
+        if jumps_out {
+            continue;
+        }
+        // A variable that starts in the body and ends after it still keeps a `nop` at its start.
+        // It joins the standalone copy with the body's end for that, and does not come back.
+        let kept_open: Vec<_> = method
+            .local_variables
+            .iter()
+            .filter(|local| inside.contains(&local.start) && !inside.contains(&local.end))
+            .cloned()
+            .collect();
+        body.local_variables
+            .extend(kept_open.iter().cloned().map(|local| LocalVariable {
+                end: scope.end,
+                ..local
+            }));
+        let before = body.nodes.clone();
+        super::temporaries::eliminate_spliced_body(&mut body, &(0..scope.first_local));
+        if body.nodes == before {
+            continue;
+        }
+        body.local_variables.retain(|local| {
+            !kept_open.iter().any(|open| {
+                open.name == local.name && open.desc == local.desc && open.start == local.start
+            })
+        });
+        let mut folded = method.clone();
+        folded.nodes.splice(region, body.nodes);
+        // Entries of the standalone copy replace the originals it was built from, where the
+        // first of them stood.
+        folded.local_variables = replace_in_place(
+            std::mem::take(&mut folded.local_variables),
+            |local| inside.contains(&local.start) && inside.contains(&local.end),
+            |old, new| old.name == new.name && old.desc == new.desc,
+            body.local_variables,
+        );
+        folded.try_catch_blocks = replace_in_place(
+            std::mem::take(&mut folded.try_catch_blocks),
+            |block| {
+                inside.contains(&block.start)
+                    && inside.contains(&block.end)
+                    && inside.contains(&block.handler)
+            },
+            |old, new| old.start == new.start && old.handler == new.handler,
+            body.try_catch_blocks,
+        );
+        let defined: BTreeSet<LabelId> = folded
+            .nodes
+            .iter()
+            .filter_map(|node| match node {
+                Node::Label(label) => Some(*label),
+                _ => None,
+            })
+            .collect();
+        let named_elsewhere = folded
+            .referenced_labels()
+            .into_iter()
+            .chain(
+                folded
+                    .inline_local_ranges
+                    .iter()
+                    .flat_map(|range| [range.start, range.end]),
+            )
+            .chain(folded.marker_ends.iter().copied())
+            .chain(folded.dead_arrival_labels.iter().copied());
+        if named_elsewhere
+            .into_iter()
+            .all(|label| defined.contains(&label))
+        {
+            *method = folded;
+            changed = true;
+        }
     }
     changed
 }
@@ -205,7 +409,7 @@ pub(super) fn sort_after_fix_stack(body: &mut EditableMethod) {
         return;
     }
     let mut method = body.snapshot();
-    let (changed, boundaries) = sort_ranges(&mut method);
+    let (changed, boundaries) = sort_ranges(&mut method, false);
     body.method.inline_local_ranges.clear();
     for (id, node) in body.insns.ids().into_iter().zip(method.nodes) {
         if matches!(&node, Node::Label(label) if boundaries.contains(label)) {

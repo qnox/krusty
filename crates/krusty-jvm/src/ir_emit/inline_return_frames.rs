@@ -31,6 +31,12 @@ pub(super) struct InlineReturnState {
     /// ends with the method's return, or a body placed into its caller's code, which ends with the
     /// value it leaves for the caller.
     lambda_bodies: Vec<LambdaBody>,
+    /// The last value-producing frame loop's exit was bound where no code fell into it: only the
+    /// frame's returns reach it, and each of those is the return kotlinc's inliner turns into a
+    /// `nop; goto`.
+    exit_reached_by_returns_only: bool,
+    /// Stores of a spliced lambda's result into its frame, with the tail each one returns.
+    lambda_return_stores: HashMap<u32, u32>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -57,6 +63,23 @@ struct TrailingUnitReturn {
 }
 
 impl InlineReturnState {
+    pub(super) fn defer_lambda_return(&mut self, store: u32, returned: u32) {
+        self.lambda_return_stores.insert(store, returned);
+    }
+
+    /// The tail whose lambda return `store` writes, once.
+    pub(super) fn take_lambda_return(&mut self, store: u32) -> Option<u32> {
+        self.lambda_return_stores.remove(&store)
+    }
+
+    pub(super) fn note_frame_exit(&mut self, reached_by_returns_only: bool) {
+        self.exit_reached_by_returns_only = reached_by_returns_only;
+    }
+
+    pub(super) fn take_frame_exit_reached_by_returns_only(&mut self) -> bool {
+        std::mem::take(&mut self.exit_reached_by_returns_only)
+    }
+
     fn insert_result(&mut self, frame: String, value: u32, ty: Ty) {
         self.results.insert(frame, (value, ty));
     }
@@ -290,7 +313,9 @@ impl Emitter<'_> {
     pub(super) fn unit_return_fallthrough(&self, transfer: ExprId, frame: &str) -> Option<Label> {
         let (trailing, fallthrough) = self.inline_returns.fallthrough_for(frame, transfer)?;
         match self.ir.expr(trailing) {
-            IrExpr::Break { label: Some(found) } if found == frame => Some(fallthrough),
+            IrExpr::Break {
+                label: Some(found), ..
+            } if found == frame => Some(fallthrough),
             _ => None,
         }
     }
@@ -306,6 +331,48 @@ impl Emitter<'_> {
             .activate_deferred(super::frame_map::FrameKey::Value(value));
         self.slots.insert(value, (slot, ty));
         slot
+    }
+
+    /// The operand of an assignment, converted to the slot's type. A scalar the inline-return
+    /// frame's erased result slot boxes is boxed inside the inlined lambda, as kotlinc's lambda
+    /// returns it, so the lambda frame's closing line follows the box.
+    pub(super) fn emit_adapted_assignment_operand(
+        &mut self,
+        value: ExprId,
+        slot_ty: Ty,
+        frame_result: bool,
+        code: &mut CodeBuilder,
+    ) {
+        let owner =
+            (frame_result && slot_ty.is_reference() && self.value_ty(value).is_jvm_scalar())
+                .then(|| self.inline_result_coercion_owner(value, code.stack_height()))
+                .flatten();
+        let enclosing = self.inline_coercions.replace_pending(owner);
+        let (source, keep_erased_invoke) = self.emit_assignment_operand(value, slot_ty, code);
+        if !keep_erased_invoke {
+            self.adapt_physical_operand_for(value, source, slot_ty, code);
+        }
+        if owner.is_some() && !self.finish_pending_inline_stack_coercion(code) && !code.is_dead() {
+            self.run.set_emit_error(
+                "an inline-result coercion did not reach its spliced lambda block".to_string(),
+            );
+        }
+        self.inline_coercions.restore_pending(enclosing);
+    }
+
+    /// Store the value on the stack into `slot` for the assignment `store`, then write the lambda
+    /// return it carries, if any.
+    pub(super) fn store_frame_result(
+        &mut self,
+        store_expression: ExprId,
+        ty: Ty,
+        slot: u16,
+        code: &mut CodeBuilder,
+    ) {
+        store(ty, slot, code);
+        if let Some(returned) = self.inline_returns.take_lambda_return(store_expression) {
+            self.mark_lambda_return(returned, code);
+        }
     }
 
     /// Store `value` as the result of the enclosing inline-return frame `frame`.

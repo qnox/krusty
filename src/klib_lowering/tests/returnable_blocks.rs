@@ -68,7 +68,7 @@ fn conditional_block_returns_store_their_values_and_leave_only_the_exact_frame()
         .exprs
         .iter()
         .filter_map(|expression| match expression {
-            IrExpr::Break { label } => Some(label.clone()),
+            IrExpr::Break { label, .. } => Some(label.clone()),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -316,7 +316,7 @@ fn a_value_frame_ending_in_a_nothing_call_never_completes_without_a_value() {
         panic!("expected the call and the frame's exit, got {stmts:?}");
     };
     assert_eq!(ir.logical_type(*call), Some(crate::types::Ty::Nothing));
-    assert!(matches!(ir.expr(*exit), IrExpr::Break { label: exit } if exit == label));
+    assert!(matches!(ir.expr(*exit), IrExpr::Break { label: exit, .. } if exit == label));
     assert!(!ir
         .exprs
         .iter()

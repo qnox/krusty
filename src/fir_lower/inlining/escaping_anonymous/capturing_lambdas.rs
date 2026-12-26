@@ -59,14 +59,12 @@ pub(super) fn consume_parameterized_lambdas(
         pending_property_roots: &roots,
         constructor_forest: &forest,
     };
+    let inline_callee = super::InlineFrameCallee {
+        source_name: &spec.inline_callee_source_name,
+        function: super::module_inline_function(ir, spec.inline_callee),
+    };
     for lambda in lifts.iter().rev() {
-        lift_capturing_lambda(
-            ir,
-            &site,
-            lambda,
-            class_name,
-            &spec.inline_callee_source_name,
-        )?;
+        lift_capturing_lambda(ir, &site, lambda, class_name, inline_callee)?;
     }
     let after = ir.classes[copy_id as usize].fields.len();
     let omitted = u32::try_from(before.saturating_sub(after)).map_err(|_| malformed(class_name))?;
@@ -105,7 +103,7 @@ pub(super) fn lift_capturing_lambda(
     site: &CopySite<'_>,
     lambda: &InlineLambdaArgument,
     class_name: TypeName,
-    inline_callee: &str,
+    inline_callee: super::InlineFrameCallee<'_>,
 ) -> Result<(), super::super::super::FirLoweringFailure> {
     let class = site.class;
     let IrExpr::Lambda { captures, .. } = ir.expr(lambda.expression).clone() else {
@@ -334,6 +332,7 @@ pub(super) fn append_lifted_captures(
                         receiver: None,
                         crossinline_parameter: None,
                         inlined: true,
+                        shared_cell: false,
                     }),
                     provenance: crate::ir::IrCtorParameterProvenance::Capture,
                     capture_identity: None,
@@ -442,7 +441,7 @@ pub(super) fn splice_lifted_body(
     lambda: &InlineLambdaArgument,
     field_base: u32,
     class: ClassId,
-    inline_callee: &str,
+    inline_callee: super::InlineFrameCallee<'_>,
 ) -> Result<(), super::super::super::FirLoweringFailure> {
     let (invocation, receiver) = invocation;
     let class_name = ir.classes[class as usize].fq_name;
@@ -587,14 +586,16 @@ fn spliced_lambda_frame(
     ir: &mut crate::ir::IrFile,
     spliced: ExprId,
     implementation: FunId,
-    inline_callee: &str,
+    inline_callee: super::InlineFrameCallee<'_>,
     mut bindings: Vec<ExprId>,
 ) -> IrExpr {
     let marker = ir.add_expr(IrExpr::InlineFrameMarker);
-    ir.value_names.insert(marker, inline_callee.to_owned());
+    ir.value_names
+        .insert(marker, inline_callee.source_name.to_owned());
     ir.set_debug_local_provenance(
         marker,
         crate::ir::IrDebugLocalProvenance::LambdaFrameMarker {
+            callee: inline_callee.function,
             implementation,
             depth: 0,
             default_entry: false,

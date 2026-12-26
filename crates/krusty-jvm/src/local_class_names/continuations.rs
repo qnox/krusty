@@ -41,6 +41,17 @@ fn same_name_ordinal(ir: &IrFile, fid: u32) -> usize {
 /// not its own identity: its continuation keeps the implementation name it was lifted under, so it
 /// cannot take the `<owner>$<enclosing>$N` name of the enclosing function's own classes.
 pub(crate) fn continuation_source_name(ir: &IrFile, fid: u32) -> &str {
+    if let Some((_, site)) = ir.lifted_functions.get(&fid) {
+        // A local function's continuation is named after the method it is lifted into
+        // (`outer$step`), which lifting has numbered but not yet applied to the function.
+        if let Some(lifted) = ir
+            .lifted_names
+            .get(&fid)
+            .filter(|_| site.is_local_function())
+        {
+            return lifted;
+        }
+    }
     if ir.lambda_origins.contains_key(&fid) || ir.lifted_functions.contains_key(&fid) {
         return &ir.functions[fid as usize].name;
     }
@@ -104,12 +115,30 @@ pub(crate) fn continuation_class_name(owner: &str, function: &str, ordinal: usiz
     format!("{owner}${function}${ordinal}")
 }
 
+/// The enclosing function name `kotlinc`'s `ClassCodegen` uses in `declaration_paths` for
+/// `InnerClasses` ordering: value-class mangling and `$suspendImpl` apply, whereas `@JvmName` and
+/// internal module mangling do not.
+fn continuation_declaration_name(ir: &IrFile, fid: u32, source_name: &str) -> String {
+    let base = if ir.lambda_origins.contains_key(&fid) || ir.lifted_functions.contains_key(&fid) {
+        source_name
+    } else {
+        super::ir_declaration_function_name(ir, fid)
+    };
+    if crate::suspend_impls::moves_to_suspend_impl(ir, fid) {
+        crate::suspend_impls::suspend_impl_name(base)
+    } else {
+        base.to_owned()
+    }
+}
+
 /// Name the continuation class of suspend function `fid` under `owner`, its dispatch receiver
 /// `host`'s internal name or the file facade's, and record kotlinc's `fqNameWhenAvailable` of it:
 /// kotlinc declares a continuation class in the function it drives (`Task.run.<no name provided>`).
 ///
-/// The name uses the recorded SOURCE function name, never the value-class-mangled JVM name. A
-/// backticked source identifier may itself contain `-`, so physical spelling cannot recover it.
+/// The classfile name uses the recorded SOURCE function name, never the value-class-mangled JVM
+/// name. A backticked source identifier may itself contain `-`, so physical spelling cannot
+/// recover it. Its `declaration_paths` entry uses kotlinc's lowered IR function name so
+/// `InnerClasses` ordering matches kotlinc across value-class-mangled and `$suspendImpl` methods.
 pub(crate) fn name_continuation(
     ir: &mut IrFile,
     fid: u32,
@@ -119,8 +148,9 @@ pub(crate) fn name_continuation(
 ) -> String {
     let function = continuation_source_name(ir, fid);
     let name = continuation_class_name(owner, function, continuation_ordinal(ir, fid));
+    let declaration = continuation_declaration_name(ir, fid, function);
     let path = format!(
-        "{}.{function}.<no name provided>",
+        "{}.{declaration}.<no name provided>",
         super::host_path(ir, host, facade)
     );
     ir.declaration_paths.insert(type_name(&name), path);
@@ -154,5 +184,104 @@ mod tests {
 
         assert_eq!(same_name_ordinal(&ir, 1), 0);
         assert_eq!(continuation_ordinal(&ir, 1), 1);
+    }
+
+    #[test]
+    fn continuation_declaration_paths_follow_mangled_and_suspend_impl_names() {
+        let mut ir = IrFile::default();
+        let owner_name = type_name("sample/Base");
+        let mut base = krusty::ir::IrClass::synthetic(owner_name);
+        base.is_open = true;
+        ir.add_class(base);
+
+        let mangled = ir.add_fun(IrFunction {
+            name: "ext--4ihOnM".into(),
+            params: Vec::new(),
+            ret: Ty::Unit,
+            body: None,
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: Vec::new(),
+        });
+        ir.facts_mut(mangled).source_name = Some("ext".into());
+        ir.facts_mut(mangled).continuation_ordinal = Some(1);
+        ir.suspend_funs.push(mangled);
+
+        let unit = ir.add_expr(IrExpr::UnitInstance);
+        let open_mangled = ir.add_fun(IrFunction {
+            name: "f-iN4I1gs".into(),
+            params: Vec::new(),
+            ret: Ty::Unit,
+            body: Some(unit),
+            is_static: false,
+            dispatch_receiver: Some(owner_name),
+            param_checks: Vec::new(),
+        });
+        ir.facts_mut(open_mangled).source_name = Some("f".into());
+        ir.facts_mut(open_mangled).continuation_ordinal = Some(2);
+        ir.suspend_funs.push(open_mangled);
+        ir.open_methods.insert(open_mangled);
+
+        let jvm_named = ir.add_fun(IrFunction {
+            name: "aaaSusp".into(),
+            params: Vec::new(),
+            ret: Ty::Unit,
+            body: None,
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: Vec::new(),
+        });
+        ir.facts_mut(jvm_named).source_name = Some("zzzSusp".into());
+        ir.facts_mut(jvm_named).continuation_ordinal = Some(1);
+        ir.suspend_funs.push(jvm_named);
+        ir.function_annotations.insert(
+            jvm_named,
+            krusty::ir::DeclarationAnnotations::new(vec![krusty::ir::RetainedAnnotation {
+                retention: krusty::ir::AnnoRetention::Binary,
+                annotation: krusty::ir::AppliedAnnotation {
+                    internal: krusty::types::wk::jvm_name(),
+                    values: vec![(
+                        "name".to_string(),
+                        krusty::ir::AnnoValue::Const(krusty::ir::IrConst::String("aaaSusp".into())),
+                    )],
+                    written_order: None,
+                },
+                facts: Default::default(),
+            }]),
+        );
+
+        let mangled_class =
+            name_continuation(&mut ir, mangled, "sample/TestKt", None, "sample/TestKt");
+        let open_class = name_continuation(
+            &mut ir,
+            open_mangled,
+            "sample/Base",
+            Some(owner_name),
+            "sample/TestKt",
+        );
+        let jvm_named_class =
+            name_continuation(&mut ir, jvm_named, "sample/TestKt", None, "sample/TestKt");
+
+        assert_eq!(mangled_class, "sample/TestKt$ext$1");
+        assert_eq!(
+            ir.declaration_paths
+                .get(&type_name(&mangled_class))
+                .map(String::as_str),
+            Some("sample.TestKt.ext--4ihOnM.<no name provided>")
+        );
+        assert_eq!(open_class, "sample/Base$f$2");
+        assert_eq!(
+            ir.declaration_paths
+                .get(&type_name(&open_class))
+                .map(String::as_str),
+            Some("sample.Base.f-iN4I1gs$suspendImpl.<no name provided>")
+        );
+        assert_eq!(jvm_named_class, "sample/TestKt$zzzSusp$1");
+        assert_eq!(
+            ir.declaration_paths
+                .get(&type_name(&jvm_named_class))
+                .map(String::as_str),
+            Some("sample.TestKt.zzzSusp.<no name provided>")
+        );
     }
 }

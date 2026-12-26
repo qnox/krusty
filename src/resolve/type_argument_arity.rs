@@ -12,18 +12,24 @@
 
 use super::{candidate_display, function_type_ref_shape, Checker, ExprId};
 use crate::ast::TypeRef;
-use crate::diag::Span;
+use crate::diag::{names, NamedMessage, Span};
 use crate::spelling::Spelled;
 use crate::symbol_source::SymbolSource as _;
 use crate::types::{Ty, TyKind, TypeName};
 
 /// kotlinc's message for an application of a declaration with `expected` type parameters whose
 /// header renders as `declaration`: `one type argument expected for 'class Box<T> : Any'.`
-pub(super) fn wrong_type_argument_count_message(expected: usize, declaration: &str) -> String {
-    format!(
-        "{} for '{declaration}'.",
-        candidate_display::type_argument_count_wording(expected)
-    )
+pub(super) fn wrong_type_argument_count_message(
+    expected: usize,
+    declaration: &str,
+) -> NamedMessage {
+    NamedMessage {
+        name: names::WRONG_NUMBER_OF_TYPE_ARGUMENTS,
+        message: format!(
+            "{} for '{declaration}'.",
+            candidate_display::type_argument_count_wording(expected)
+        ),
+    }
 }
 
 impl Checker<'_> {
@@ -59,7 +65,7 @@ impl Checker<'_> {
     }
 
     /// Report the explicit type arguments of `call` against a callable that declares `expected`
-    /// type parameters and renders as `declaration`, one past the callee's name as kotlinc does.
+    /// type parameters and renders as `declaration`, on the written `<…>` list as kotlinc does.
     /// Which counts are wrong stays with the caller: a constructor of a local class also lists the
     /// enclosing parameters it captures, so a shorter list is not judged.
     pub(super) fn report_call_type_argument_count(
@@ -68,9 +74,17 @@ impl Checker<'_> {
         expected: usize,
         declaration: &str,
     ) {
-        let callee = self.call_callee_name_span(call);
-        self.diags.error(
-            Span::new(callee.hi, callee.hi.saturating_add(1)),
+        // A call that wrote no list has too few arguments only in principle; its callee is the
+        // position left to report at.
+        let span = self.file.call_type_args.get(&call.0).map_or_else(
+            || {
+                let callee = self.call_callee_name_span(call);
+                Span::new(callee.hi, callee.hi.saturating_add(1))
+            },
+            |list| list.span,
+        );
+        self.diags.report_error(
+            span,
             wrong_type_argument_count_message(expected, declaration),
         );
     }
@@ -81,12 +95,13 @@ impl Checker<'_> {
 pub(super) fn report_wrong_type_argument_count(
     diags: &mut crate::diag::DiagSink,
     span: Span,
-    message: String,
+    report: NamedMessage,
 ) {
-    diags.error_with_identity(
+    diags.error_with(
         span,
-        crate::diag::DiagnosticIdentity::TypeArgumentCount { reference: span },
-        message,
+        Some(report.name),
+        Some(crate::diag::DiagnosticIdentity::TypeArgumentCount { reference: span }),
+        report.message,
     );
 }
 
@@ -98,7 +113,7 @@ pub(super) fn alias_arity_report(
     identity: TypeName,
     formals: &[String],
     expansion: Ty,
-) -> (Span, crate::diag::DiagnosticIdentity, String) {
+) -> (Span, crate::diag::DiagnosticIdentity, NamedMessage) {
     let span = headers
         .type_argument_list(source, reference.span)
         .unwrap_or(reference.span);

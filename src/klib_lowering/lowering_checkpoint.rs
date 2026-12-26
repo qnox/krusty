@@ -62,6 +62,7 @@ impl LoweringCheckpoint {
             ir.superclass_chains.remove(&class);
             ir.function_overrides.remove(&class);
             ir.property_overrides.remove(&class);
+            ir.remove_external_value_class_name(class);
         }
         ir.restore_declared_class_self_type_owners(&self.class_self_types);
         ir.class_method_owners
@@ -77,6 +78,7 @@ impl LoweringCheckpoint {
         ir.inline_only_fns.retain(|function| *function < first);
         ir.suspend_funs.retain(|function| *function < first);
         ir.truncate_declared_parameters(first);
+        ir.truncate_lambda_type_parameters(first);
         ir.function_facts.truncate(first);
         ir.singleton_extension_unread_receivers
             .retain(|function, _| *function < first);
@@ -116,6 +118,21 @@ mod tests {
     }
 
     #[test]
+    fn rollback_forgets_a_value_class_a_declined_lowering_installed() {
+        let mut ir = IrFile::default();
+        let checkpoint = LoweringCheckpoint::of(&ir);
+        let class = crate::ir::IrClass::synthetic(crate::types::type_name("fixture/Meters"));
+        let name = class.fq_name;
+        ir.add_class(class);
+        ir.insert_external_value_class_name(name, Ty::Int);
+
+        checkpoint.restore(&mut ir);
+
+        assert!(!ir.has_external_value_class_name(name));
+        assert!(ir.classes.is_empty());
+    }
+
+    #[test]
     fn rollback_forgets_an_inline_function_a_declined_lowering_declared() {
         let mut ir = IrFile::default();
         let checkpoint = LoweringCheckpoint::of(&ir);
@@ -128,5 +145,20 @@ mod tests {
         // A retry reuses the id for an ordinary callable, which must stay emitted.
         assert!(!ir.inline_fns.contains(&declared));
         assert!(!ir.inline_only_fns.contains(&declared));
+    }
+
+    #[test]
+    fn rollback_forgets_the_type_parameters_of_a_lambda_a_declined_lowering_declared() {
+        let mut ir = IrFile::default();
+        let checkpoint = LoweringCheckpoint::of(&ir);
+        let declared = ir.functions.len() as crate::ir::FunId;
+        ir.record_lambda_type_parameters(declared, Vec::new());
+        ir.record_lambda_closure_type_parameters(declared, Vec::new());
+
+        checkpoint.restore(&mut ir);
+
+        // A retry reuses the id for another lambda, which records its own once.
+        ir.record_lambda_type_parameters(declared, Vec::new());
+        ir.record_lambda_closure_type_parameters(declared, Vec::new());
     }
 }

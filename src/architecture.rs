@@ -100,6 +100,8 @@ mod tests {
         assert_allowed_crate_modules_in_tree(
             "src/backend",
             &[
+                // A dependency declaration's contract is the common contract model.
+                "contracts",
                 "diag",
                 "fir",
                 "frontend",
@@ -310,6 +312,9 @@ mod tests {
         let allowed = [
             "ast",
             "backend",
+            // The reporter every declaration check reports through; the JVM registers the checks
+            // that need its physical signatures with it and brings no facts of its own to core.
+            "checker_registry",
             // The JVM backend names the target it emits for.
             "compilation_target",
             "contracts",
@@ -860,6 +865,10 @@ mod tests {
         // analyze a source set against the provisioned stdlib KLIB.
         // `language_version` is the compilation's API level. A property's `@SinceKotlin` gate is
         // that fact, the same comparison the JVM provider uses, and it names no target.
+        // `plugins` is in budget for one question: whether a compiled function type's appended
+        // operands are the frame a bundled plugin adds to a type it marks (Compose's
+        // `@Composable`). That is a fact about the library's compiled shape, published as a
+        // declaration, not a plugin's state.
         let provider = [
             "contracts",
             "fir",
@@ -867,6 +876,7 @@ mod tests {
             "language_version",
             "libraries",
             "metadata",
+            "plugins",
             "symbol_source",
             "types",
         ];
@@ -897,7 +907,7 @@ mod tests {
                 assert_allowed_crate_modules_in_file(&path, &budget);
             } else if path == source_path("src/klib_libraries/shared_trees.rs")
                 || path == source_path("src/klib_libraries/shared_libraries.rs")
-                || path == source_path("src/klib_libraries/shared_signed.rs")
+                || path == source_path("src/klib_libraries/shared_archive_indexes.rs")
             {
                 // Decoded archive trees, signed archive fragments and the builds of whole input
                 // sets stay resident in the byte-bounded cache, and the prepared-inline selections
@@ -920,6 +930,9 @@ mod tests {
         // provider (`symbol_source`) and consumes the class hierarchy facts frozen by resolution.
         let allowed = [
             "assignable",
+            // A library body's contract is the common contract model the provider decodes, a
+            // leaf data module over `types`.
+            "contracts",
             // A library body's cast plans its erasure with the rule the resolver plans a source
             // cast with.
             "erased_upper_bound",
@@ -930,6 +943,9 @@ mod tests {
             "klib_libraries",
             // The unit lowers under the reference profile its compilation was checked against.
             "kotlin_version",
+            // A constant folded into a string template is rendered by Kotlin's `String` value
+            // model, the one rule checked lowering folds a source template constant with.
+            "kt_string",
             "libraries",
             "metadata",
             "symbol_source",

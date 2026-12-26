@@ -20,6 +20,10 @@ pub struct IrNodeTypes {
     pub logical: Option<Ty>,
     /// The physical type before a semantic read coercion.
     pub physical: Option<Ty>,
+    /// The value carries kotlinc's `EnhancedNullability`: a Java result enhanced to not-null by
+    /// the declarations it overrides (`ArrayList<Int>.get`). The checker decides it; a target maps
+    /// it to its representation. A copy of the node keeps it.
+    pub enhanced: bool,
 }
 
 /// The types of every expression node, by [`ExprId`].
@@ -70,8 +74,13 @@ impl IrNodeTypeColumn {
 
 impl InheritedFacts for IrNodeTypeColumn {
     fn inherit(&mut self, source: ExprId, target: ExprId) {
-        let IrNodeTypes { logical, physical } = self.get(source);
+        let IrNodeTypes {
+            logical,
+            physical,
+            enhanced,
+        } = self.get(source);
         let copy = self.get_mut(target);
+        copy.enhanced |= enhanced;
         if logical.is_some() {
             copy.logical = logical;
         }
@@ -114,6 +123,23 @@ impl IrFile {
     /// The physical type `expression` has before a semantic read coercion.
     pub fn physical_type(&self, expression: ExprId) -> Option<Ty> {
         self.types.get(expression).physical
+    }
+
+    /// The type `expression`'s value is carried at: its physical type when a backend or a lowering
+    /// recorded one, otherwise its logical type. Target-neutral rewrites that keep a value in a new
+    /// temporary read this one type.
+    pub fn carried_type(&self, expression: ExprId) -> Option<Ty> {
+        let types = self.types.get(expression);
+        types.physical.or(types.logical)
+    }
+
+    /// Whether `expression`'s value carries `EnhancedNullability`.
+    pub fn is_enhanced_value(&self, expression: ExprId) -> bool {
+        self.types.get(expression).enhanced
+    }
+
+    pub fn mark_enhanced_value(&mut self, expression: ExprId) {
+        self.types.get_mut(expression).enhanced = true;
     }
 
     pub fn set_logical_type(&mut self, expression: ExprId, ty: Ty) {

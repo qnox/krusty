@@ -37,6 +37,7 @@ use krusty::jvm::names::method_descriptor;
 use krusty::types::{ty_subst, wk, CollectionKind, Ty, TypeName, Visibility};
 
 mod jdk_mutable_members;
+pub(crate) use jdk_mutable_members::is_mutable_only_jdk_member;
 
 /// kotlinc's `preComputedStubs` order: a class's applicable faces contribute their stubs in this
 /// order.

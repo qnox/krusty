@@ -19,11 +19,17 @@ use crate::metadata::semantic::{
 };
 use crate::types::{type_name, Ty, TypeName};
 
-use super::declaration_signatures::SignedFunction;
+pub(super) use package_facts::LoadedIntrinsics;
+
+use super::declaration_signatures::LoadedFunction;
 
 mod atomic_array_elements;
+mod bit_counts;
 mod char_array_text;
 mod ir_annotation_arguments;
+mod native_memory_access;
+pub(crate) use native_memory_access::is_native_memory_access_ir;
+mod package_facts;
 mod runtime_bindings;
 pub(crate) use runtime_bindings::{
     is_runtime_entry_ir, runtime_entry_symbol, runtime_export_symbol,
@@ -90,8 +96,13 @@ impl KlibIntrinsicCallable {
 }
 
 /// Authenticated intrinsic declarations keyed only by exact KLIB module plus serialized identity.
+///
+/// The serialized IR authenticates some of them when the libraries open. The metadata of a package
+/// authenticates the others, and is consulted only when an identity of that package is asked for.
 #[derive(Clone, Debug, Default)]
 pub struct KlibIntrinsicFacts {
+    /// Authenticated from the metadata of the package each identity names.
+    loaded: Option<package_facts::LoadedIntrinsicsHandle>,
     callables: HashMap<KlibDependencyCallable, KlibIntrinsicCallable>,
     /// Native's atomic accesses through a property reference to a backing field. The reference is
     /// not a value, so these never become ordinary calls: body lowering realizes the field access.
@@ -110,8 +121,8 @@ impl KlibIntrinsicFacts {
         EMPTY.get_or_init(Self::default)
     }
 
-    pub(super) fn insert(&mut self, signed: &SignedFunction) {
-        let (Some(module), Some(shape)) = (&signed.module, &signed.target_intrinsic) else {
+    pub(super) fn insert(&mut self, loaded: &LoadedFunction) {
+        let (Some(module), Some(shape)) = (&loaded.module, &loaded.target_intrinsic) else {
             return;
         };
         // `GCUnsafeCall` predicates are exact Native realizations, not operations shared by KLIB
@@ -130,7 +141,7 @@ impl KlibIntrinsicFacts {
         }
         let identity = KlibDependencyCallable {
             module: module.clone(),
-            declaration: KlibDeclarationSignature::Public(signed.signature.clone()),
+            declaration: KlibDeclarationSignature::Public(loaded.signature.clone()),
         };
         self.callables.insert(
             identity.clone(),
@@ -210,7 +221,9 @@ impl KlibIntrinsicFacts {
     }
 
     pub(crate) fn get(&self, identity: &KlibDependencyCallable) -> Option<&KlibIntrinsicCallable> {
-        self.callables.get(identity)
+        self.callables
+            .get(identity)
+            .or_else(|| self.published_callable(identity))
     }
 
     #[cfg(test)]
@@ -254,15 +267,17 @@ impl KlibIntrinsicFacts {
 
     #[cfg(test)]
     pub(crate) fn all_callables(&self) -> impl Iterator<Item = &KlibIntrinsicCallable> {
-        self.callables.values()
+        self.every_callable().into_iter()
     }
 
+    /// How many declarations are authenticated. Loads every package.
     pub fn len(&self) -> usize {
-        self.callables.len()
+        self.every_callable().len()
     }
 
+    /// Whether none is authenticated. Loads every package.
     pub fn is_empty(&self) -> bool {
-        self.callables.is_empty()
+        self.every_callable().is_empty()
     }
 }
 
@@ -753,6 +768,7 @@ fn native_continuation(
                             receiver: false,
                             context_count: 0,
                             suspend: false,
+                            ..
                         },
                     } if internal == "kotlin/coroutines/Continuation"
                         && matches!(args.as_slice(), [argument] if names_formal(argument))
@@ -801,6 +817,7 @@ fn is_nullable_any(ty: &KotlinType) -> bool {
                 receiver: false,
                 context_count: 0,
                 suspend: false,
+                ..
             },
         } if internal == "kotlin/Any" && args.is_empty()
     )
@@ -879,6 +896,7 @@ fn wasm_intercepted_continuation(
                     receiver: false,
                     context_count: 0,
                     suspend: false,
+                    ..
                 },
             } if internal == "kotlin/coroutines/Continuation"
                 && matches!(
@@ -1121,30 +1139,6 @@ fn adjacent_floating(
     })
 }
 
-/// The external `countLeadingZeroBits(value: Int): Int` and `(value: Long): Int` in `kotlin` that
-/// the public `Int.countLeadingZeroBits()` and `Long.countLeadingZeroBits()` extensions call.
-fn count_leading_zero_bits(
-    placement: crate::libraries::CallablePlacement,
-    declaration: &KotlinFunction,
-    operand: Ty,
-) -> Option<KlibIntrinsicShape> {
-    let classifier = match operand {
-        Ty::Int => "kotlin/Int",
-        Ty::Long => "kotlin/Long",
-        _ => return None,
-    };
-    (placement == crate::libraries::CallablePlacement::Package(type_name("kotlin"))
-        && declaration.receiver.is_none()
-        && exact_signature(declaration, classifier, "kotlin/Int"))
-    .then(|| KlibIntrinsicShape {
-        operation: CompilerIntrinsic::CountLeadingZeroBits { operand },
-        kind: ExternalCallableKind::TopLevel,
-        receiver: None,
-        params: vec![operand],
-        ret: Ty::Int,
-    })
-}
-
 fn native(
     placement: crate::libraries::CallablePlacement,
     declaration: &KotlinFunction,
@@ -1207,10 +1201,16 @@ fn native(
                 )
             }
             "Kotlin_Int_countLeadingZeroBits" => {
-                return count_leading_zero_bits(placement, declaration, Ty::Int)
+                return bit_counts::count_leading_zero_bits(placement, declaration, Ty::Int)
             }
             "Kotlin_Long_countLeadingZeroBits" => {
-                return count_leading_zero_bits(placement, declaration, Ty::Long)
+                return bit_counts::count_leading_zero_bits(placement, declaration, Ty::Long)
+            }
+            "Kotlin_Int_countOneBits" => {
+                return bit_counts::count_one_bits(placement, declaration, Ty::Int)
+            }
+            "Kotlin_Long_countOneBits" => {
+                return bit_counts::count_one_bits(placement, declaration, Ty::Long)
             }
             "Kotlin_Char_isHighSurrogate" => {
                 return char_is_surrogate(placement, declaration, SurrogateHalf::High)
@@ -1425,7 +1425,7 @@ fn native(
         ("ARE_EQUAL_BY_VALUE", crate::libraries::CallablePlacement::Package(package))
             if package == type_name("kotlin/native/internal") =>
         {
-            let operand = integral_scalar_pair(declaration)?;
+            let operand = bit_counts::integral_scalar_pair(declaration)?;
             return Some(KlibIntrinsicShape {
                 operation: CompilerIntrinsic::ScalarInstruction(ScalarInstruction::Compare(
                     ScalarComparison::Equal,
@@ -1474,26 +1474,6 @@ fn assertion_switch(
         receiver: None,
         params: Vec::new(),
         ret: Ty::Boolean,
-    })
-}
-
-/// The one integral scalar both parameters of `declaration` are, when it answers `Boolean`.
-fn integral_scalar_pair(declaration: &KotlinFunction) -> Option<Ty> {
-    let [first, second] = declaration.params.as_slice() else {
-        return None;
-    };
-    if !exact_type(&declaration.ret, "kotlin/Boolean") {
-        return None;
-    }
-    [
-        ("kotlin/Byte", Ty::Byte),
-        ("kotlin/Short", Ty::Short),
-        ("kotlin/Int", Ty::Int),
-        ("kotlin/Long", Ty::Long),
-    ]
-    .into_iter()
-    .find_map(|(classifier, scalar)| {
-        (exact_type(first, classifier) && exact_type(second, classifier)).then_some(scalar)
     })
 }
 
@@ -1574,6 +1554,7 @@ fn exact_type(ty: &KotlinType, classifier: &str) -> bool {
                 receiver: false,
                 context_count: 0,
                 suspend: false,
+                ..
             },
         } if internal == classifier && args.is_empty()
     )
@@ -2413,6 +2394,59 @@ mod tests {
     }
 
     #[test]
+    fn native_gc_unsafe_count_one_bits_requires_the_exact_entry_package_and_shape() {
+        let gc_unsafe = |callee: &str| AnnotationApplication {
+            identity: type_name("kotlin/native/internal/GCUnsafeCall"),
+            arguments: vec![(
+                "callee".to_owned(),
+                AnnotationArgument::String(callee.to_owned()),
+            )],
+        };
+        let native = Some(TargetIntrinsicPlatform::Native);
+        let kotlin = crate::libraries::CallablePlacement::Package(type_name("kotlin"));
+        let counter = |entry: &str, receiver: &str, result: &str| {
+            let mut function = declaration("countOneBits", &[], result, gc_unsafe(entry));
+            function.receiver = Some(KotlinType::class(receiver));
+            function
+        };
+        for (entry, receiver, operand) in [
+            ("Kotlin_Int_countOneBits", "kotlin/Int", Ty::Int),
+            ("Kotlin_Long_countOneBits", "kotlin/Long", Ty::Long),
+        ] {
+            assert_eq!(
+                authenticate(native, kotlin, &counter(entry, receiver, "kotlin/Int")),
+                Some(KlibIntrinsicShape {
+                    operation: CompilerIntrinsic::CountOneBits { operand },
+                    kind: ExternalCallableKind::Extension,
+                    receiver: Some(operand),
+                    params: vec![operand],
+                    ret: Ty::Int,
+                })
+            );
+            assert_eq!(
+                authenticate(
+                    native,
+                    crate::libraries::CallablePlacement::Package(type_name("spoof")),
+                    &counter(entry, receiver, "kotlin/Int"),
+                ),
+                None
+            );
+            assert_eq!(
+                authenticate(
+                    native,
+                    kotlin,
+                    &counter(entry, "kotlin/Short", "kotlin/Int")
+                ),
+                None
+            );
+            assert_eq!(
+                authenticate(native, kotlin, &counter(entry, receiver, "kotlin/Long")),
+                None
+            );
+        }
+    }
+
+    #[test]
     fn native_gc_unsafe_surrogate_predicates_require_the_exact_entry_package_and_shape() {
         let gc_unsafe = |callee: &str| AnnotationApplication {
             identity: type_name("kotlin/native/internal/GCUnsafeCall"),
@@ -2612,6 +2646,7 @@ mod tests {
             name: "T".to_owned(),
             id: element,
             nullable: false,
+            type_annotations: Box::default(),
         };
         let generic = |name: &str, annotation: AnnotationApplication| {
             let mut copy = declaration(
@@ -2672,6 +2707,7 @@ mod tests {
             name: "T".to_owned(),
             id: element,
             nullable: true,
+            type_annotations: Box::default(),
         };
         assert!(authenticate(wasm, internal, &nullable).is_none());
         let mut bounded = generic("wasm_array_copy", excluded.clone());
@@ -2703,12 +2739,14 @@ mod tests {
                 receiver: false,
                 context_count: 0,
                 suspend: false,
+                ..KotlinFunctionTypeShape::default()
             },
         };
         let formal = KotlinType::Param {
             name: "T".to_owned(),
             id: result,
             nullable: false,
+            type_annotations: Box::default(),
         };
         let generic = |name: &str, annotation: AnnotationApplication| {
             let mut intercepted = declaration(name, &["kotlin/Int"], "kotlin/Int", annotation);
@@ -2763,6 +2801,7 @@ mod tests {
                 receiver: false,
                 context_count: 0,
                 suspend: false,
+                ..KotlinFunctionTypeShape::default()
             },
         };
         assert!(authenticate(wasm, internal, &nullable).is_none());

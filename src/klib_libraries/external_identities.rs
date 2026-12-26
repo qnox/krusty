@@ -2,7 +2,7 @@
 
 use crate::fx_hash::HashMap;
 
-use super::declaration_signatures::{SignedFunction, SignedProperty};
+use super::declaration_signatures::{LoadedFunction, LoadedProperty};
 use crate::fir::{ExternalCallableId, ExternalPropertyId, ResolvedParameterIdentity};
 use crate::language_version::LanguageVersion;
 use crate::libraries::{
@@ -11,7 +11,7 @@ use crate::libraries::{
     KlibDeclarationSignature, KlibDependencyCallable, LibraryCallable, LibraryMember, PropertyInfo,
 };
 use crate::metadata::id_signature::KlibPublicIdSignature;
-use crate::types::{SemanticCallableOwner, TypeName};
+use crate::types::{SemanticCallableOwner, Ty, TypeName};
 use crate::worker_cells::SharedCell;
 
 #[derive(Default)]
@@ -21,6 +21,7 @@ struct BodyContract {
     companion_receiver: Option<KlibBodyCompanionReceiver>,
     type_parameters: Box<[crate::types::Ty]>,
     declaration_modifiers: Option<KlibBodyDeclarationModifiers>,
+    compiled_parameters: Option<std::sync::Arc<crate::libraries::KlibCompiledFunctionParameters>>,
 }
 
 /// The declaration recorded the first time a signature is published.
@@ -32,6 +33,12 @@ struct PublishedDeclaration<'a> {
     module: Option<&'a str>,
     body: BodyContract,
     direct_c_function: Option<crate::libraries::DirectCFunction>,
+    /// The parameters the declaration's compiled entry takes after its source parameters.
+    synthetic_parameters: Box<[Ty]>,
+    /// The applier scheme the plugin recorded on the compiled declaration.
+    target_scheme: Option<Box<str>>,
+    /// Per logical parameter, whether its declared type is a `@Composable` function type.
+    composable_parameters: crate::libraries::ParamFlags,
     struct_member: Option<crate::libraries::CStructMember>,
 }
 
@@ -106,6 +113,8 @@ impl ExternalIdentities {
             declares_parameter_defaults: false,
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
+            synthetic_parameters: Default::default(),
+            klib_compiled_function_parameters: None,
             target_scheme: None,
         });
         self.language_invokes.borrow_mut().insert(owner, identity);
@@ -115,26 +124,27 @@ impl ExternalIdentities {
     /// realization, of shape `kind`, the first time its signature is seen.
     pub(super) fn assign_function(
         &self,
-        signed: &SignedFunction,
+        loaded: &LoadedFunction,
         kind: ExternalCallableKind,
         enclosing: &crate::libraries::EnclosingBounds,
         function: &mut FunctionInfo,
     ) {
         let companion_receiver = function
             .associated_classifier
-            .filter(|_| signed.declaration.receiver.is_some())
+            .filter(|_| loaded.declaration.receiver.is_some())
             .map(KlibBodyCompanionReceiver::new);
         self.assign_callable(
             PublishedDeclaration {
-                signature: match signed.file_local {
+                signature: match loaded.file_local {
                     Some((file, slot)) => KlibDeclarationSignature::FileLocal { file, slot },
-                    None => KlibDeclarationSignature::Public(signed.signature.clone()),
+                    None => KlibDeclarationSignature::Public(loaded.signature.clone()),
                 },
                 kind,
-                parameters: &signed.parameters.physical,
-                internal_friend: signed.internal_friend,
-                module: signed.module.as_deref(),
+                parameters: &loaded.parameters.physical,
+                internal_friend: loaded.internal_friend,
+                module: loaded.module.as_deref(),
                 body: BodyContract {
+                    compiled_parameters: loaded.compiled_parameters.clone(),
                     vararg_index: function.call_sig.vararg_index.map(|index| {
                         index
                             + usize::from(
@@ -145,15 +155,18 @@ impl ExternalIdentities {
                     companion_receiver,
                     parameter_defaults: Some(function.call_sig.param_defaults),
                     declaration_modifiers: Some(KlibBodyDeclarationModifiers::function(
-                        &signed.declaration,
+                        &loaded.declaration,
                     )),
                     type_parameters: crate::libraries::declared_formal_types(
-                        &signed.declaration.formals,
+                        &loaded.declaration.formals,
                         enclosing,
-                        &signed.type_parameters,
+                        &loaded.type_parameters,
                     ),
                 },
-                direct_c_function: signed.direct_c_function.clone(),
+                direct_c_function: loaded.direct_c_function.clone(),
+                synthetic_parameters: loaded.synthetic_parameters.clone(),
+                target_scheme: loaded.target_scheme.clone(),
+                composable_parameters: function.call_sig.composable_params,
                 struct_member: None,
             },
             &mut function.callable,
@@ -165,79 +178,87 @@ impl ExternalIdentities {
     /// realization joins the two accessor identities.
     pub(super) fn assign_property(
         &self,
-        signed: &SignedProperty,
+        loaded: &LoadedProperty,
         kind: ExternalCallableKind,
         enclosing: &crate::libraries::EnclosingBounds,
         property: &mut PropertyInfo,
     ) {
         let companion_receiver = property
             .associated_classifier
-            .filter(|_| signed.declaration.receiver.is_some())
+            .filter(|_| loaded.declaration.receiver.is_some())
             .map(KlibBodyCompanionReceiver::new);
         self.assign_callable(
             PublishedDeclaration {
-                signature: KlibDeclarationSignature::Accessor(signed.getter.clone()),
+                signature: KlibDeclarationSignature::Accessor(loaded.getter.clone()),
                 kind,
-                parameters: &signed.parameters.getter,
-                internal_friend: signed.internal_friend,
-                module: signed.module.as_deref(),
+                parameters: &loaded.parameters.getter,
+                internal_friend: loaded.internal_friend,
+                module: loaded.module.as_deref(),
                 body: BodyContract {
                     vararg_index: None,
+                    compiled_parameters: loaded.compiled_getter.clone(),
                     companion_receiver: companion_receiver.clone(),
                     parameter_defaults: None,
                     declaration_modifiers: Some(KlibBodyDeclarationModifiers::accessor(
-                        &signed.declaration,
-                        &signed.declaration.getter_modifiers,
+                        &loaded.declaration,
+                        &loaded.declaration.getter_modifiers,
                     )),
                     type_parameters: crate::libraries::declared_formal_types(
-                        &signed.declaration.formals,
+                        &loaded.declaration.formals,
                         enclosing,
-                        &signed.type_parameters,
+                        &loaded.type_parameters,
                     ),
                 },
-                direct_c_function: None,
-                struct_member: signed.getter_member,
+                direct_c_function: loaded.getter_dereference.clone(),
+                synthetic_parameters: Box::default(),
+                target_scheme: None,
+                composable_parameters: Default::default(),
+                struct_member: loaded.getter_member,
             },
             &mut property.getter,
         );
         if let Some(setter) = &mut property.setter {
-            let signature = signed
+            let signature = loaded
                 .setter
                 .clone()
-                .expect("a normalized setter is a signed `var` setter");
-            let parameters = signed
+                .expect("a normalized setter is a loaded `var` setter");
+            let parameters = loaded
                 .parameters
                 .setter
                 .as_deref()
-                .expect("a signed `var` has setter parameter identities");
+                .expect("a loaded `var` has setter parameter identities");
             self.assign_callable(
                 PublishedDeclaration {
                     signature: KlibDeclarationSignature::Accessor(signature),
                     kind,
                     parameters,
-                    internal_friend: signed.internal_friend,
-                    module: signed.module.as_deref(),
+                    internal_friend: loaded.internal_friend,
+                    module: loaded.module.as_deref(),
                     body: BodyContract {
                         vararg_index: None,
+                        compiled_parameters: loaded.compiled_setter.clone(),
                         companion_receiver,
                         parameter_defaults: None,
                         declaration_modifiers: Some(KlibBodyDeclarationModifiers::accessor(
-                            &signed.declaration,
-                            &signed.declaration.setter_modifiers,
+                            &loaded.declaration,
+                            &loaded.declaration.setter_modifiers,
                         )),
                         type_parameters: crate::libraries::declared_formal_types(
-                            &signed.declaration.formals,
+                            &loaded.declaration.formals,
                             enclosing,
-                            &signed.type_parameters,
+                            &loaded.type_parameters,
                         ),
                     },
                     direct_c_function: None,
-                    struct_member: signed.setter_member,
+                    synthetic_parameters: Box::default(),
+                    target_scheme: None,
+                    composable_parameters: Default::default(),
+                    struct_member: loaded.setter_member,
                 },
                 setter,
             );
         }
-        let identity = self.intern_property(signed, property);
+        let identity = self.intern_property(loaded, property);
         // Each accessor's realization names its property, as the published accessor does.
         let mut realizations = self.realizations.borrow_mut();
         for (accessor, role) in std::iter::once((
@@ -294,6 +315,9 @@ impl ExternalIdentities {
                     ..Default::default()
                 },
                 direct_c_function: None,
+                synthetic_parameters: Box::default(),
+                target_scheme: None,
+                composable_parameters: Default::default(),
                 struct_member: None,
             },
             &mut callable,
@@ -325,6 +349,9 @@ impl ExternalIdentities {
                 module,
                 body: BodyContract::default(),
                 direct_c_function: None,
+                synthetic_parameters: Box::default(),
+                target_scheme: None,
+                composable_parameters: Default::default(),
                 struct_member: None,
             },
             &mut callable,
@@ -335,14 +362,14 @@ impl ExternalIdentities {
 
     fn intern_property(
         &self,
-        signed: &SignedProperty,
+        loaded: &LoadedProperty,
         property: &PropertyInfo,
     ) -> ExternalPropertyId {
         let mut properties = self.properties.borrow_mut();
         if let Some(identity) = self
             .properties_by_signature
             .borrow()
-            .get(&(signed.module.clone(), signed.signature.clone()))
+            .get(&(loaded.module.clone(), loaded.signature.clone()))
             .copied()
         {
             return identity;
@@ -366,7 +393,7 @@ impl ExternalIdentities {
         });
         self.properties_by_signature
             .borrow_mut()
-            .insert((signed.module.clone(), signed.signature.clone()), identity);
+            .insert((loaded.module.clone(), loaded.signature.clone()), identity);
         identity
     }
 
@@ -379,6 +406,9 @@ impl ExternalIdentities {
             module,
             body,
             direct_c_function,
+            synthetic_parameters,
+            target_scheme,
+            composable_parameters,
             struct_member,
         } = published;
         let key = (module.map(str::to_owned), signature.clone());
@@ -417,6 +447,7 @@ impl ExternalIdentities {
             klib_body_companion_receiver: body.companion_receiver,
             klib_body_type_parameters: body.type_parameters,
             klib_body_declaration_modifiers: body.declaration_modifiers,
+            klib_compiled_function_parameters: body.compiled_parameters,
             klib_body_class_contract: None,
             klib_body_accessor: None,
             klib_body_vararg_index: body.vararg_index,
@@ -425,8 +456,9 @@ impl ExternalIdentities {
                 .parameter_defaults
                 .is_some_and(|defaults| defaults.as_slice().contains(&true)),
             default_parameters: body.parameter_defaults.unwrap_or_default(),
-            composable_parameters: Default::default(),
-            target_scheme: None,
+            composable_parameters,
+            synthetic_parameters,
+            target_scheme,
         });
         self.by_signature.borrow_mut().insert(key, identity);
     }

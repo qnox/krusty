@@ -20,6 +20,9 @@ pub struct IrExternalFrameLine {
     /// A line of the same body its table opens again where this declaration stores its value
     /// (kotlinc restated it there after an inlined call), copied as the inliner copies it.
     pub store_line: Option<u32>,
+    /// The line is written again even when it is the one already marked, as the body's own
+    /// table restates it there and the inliner copies every entry.
+    pub restate: bool,
 }
 
 /// Where the `return` a `Unit` body is completed with takes its source line.
@@ -144,6 +147,12 @@ impl IrFile {
 
     pub fn dispatch_line(&self, call: ExprId) -> Option<u32> {
         self.generated_lines.dispatches.get(&call).copied()
+    }
+
+    pub fn move_dispatch_line(&mut self, source: ExprId, target: ExprId) {
+        if let Some(line) = self.generated_lines.dispatches.remove(&source) {
+            self.generated_lines.dispatches.insert(target, line);
+        }
     }
 
     pub fn mark_positionless(&mut self, expression: ExprId) {

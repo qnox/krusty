@@ -1,14 +1,16 @@
-//! Null checks over an erased call or property-read result.
+//! Null checks over an erased call, property-read, or shared-cell read result.
 //!
 //! A generic call returns its JVM erasure (`Object` for `Cell<String>.read()`), and checked IR
 //! narrows that slot to the substituted type with a coercion directly over the call. A generic
-//! property read leaves its accessor's erasure the same way. kotlinc checks
-//! the value in the slot the call produced and only then casts the checked value, so a `!!` or a
-//! platform-type assertion over such a coercion moves beneath it: `checkNotNull` reads the `Object`,
-//! and the `checkcast` follows.
+//! property read leaves its accessor's erasure the same way, and a captured `var` stored in a
+//! `Ref$ObjectRef` cell reads its `element` as `Object`. kotlinc checks the value in the slot
+//! that produced it and only then casts or unboxes the checked value, so a `!!` or a
+//! platform-type assertion over such a coercion moves beneath it: `checkNotNull` reads the raw
+//! slot, and the `checkcast` or unboxing follows.
 
 use krusty::ir::{ExprId, IrExpr, IrFile, IrTypeOp};
 use krusty::jvm::physical_type::ir_ty_to_jvm;
+use krusty::types::Ty;
 
 pub(super) fn check_before_result_coercion(ir: &mut IrFile) {
     materialize_unnamed_checks_before_result_coercion(ir);
@@ -27,7 +29,7 @@ pub(super) fn check_before_result_coercion(ir: &mut IrFile) {
                 coercion = value;
             }
             let IrExpr::TypeOp {
-                op: IrTypeOp::ImplicitCoercion,
+                op,
                 arg,
                 type_operand,
                 ..
@@ -35,35 +37,73 @@ pub(super) fn check_before_result_coercion(ir: &mut IrFile) {
             else {
                 return None;
             };
-            let slot = ir_ty_to_jvm(&match crate::call_result_boundaries::terminal_call(
-                &ir.exprs, arg,
-            ) {
-                Some(call) => crate::call_result_boundaries::checked_result_slot(ir, call)?,
-                None => generic_property_read_slot(ir, coercion, arg)?,
-            });
+            let (slot, from_shared_cell) = match op {
+                IrTypeOp::ImplicitCoercion => {
+                    match crate::call_result_boundaries::terminal_call(&ir.exprs, arg) {
+                        Some(call) => (
+                            crate::call_result_boundaries::checked_result_slot(ir, call)?,
+                            false,
+                        ),
+                        None => match generic_property_read_slot(ir, coercion, arg) {
+                            Some(slot) => (slot, false),
+                            None => (shared_cell_read_slot(ir, arg)?, true),
+                        },
+                    }
+                }
+                IrTypeOp::Cast if !ir.written_casts.contains(&coercion) => {
+                    (shared_cell_read_slot(ir, arg)?, true)
+                }
+                _ => return None,
+            };
+            let slot = ir_ty_to_jvm(&slot);
             let target = ir_ty_to_jvm(&type_operand);
-            (slot.is_reference() && target.is_reference() && slot != target)
-                .then_some((assertion, root, coercion))
+            (slot.is_reference()
+                && ((target.is_reference() && slot != target)
+                    || (from_shared_cell && target.is_jvm_scalar())))
+            .then_some((assertion, root, coercion, from_shared_cell))
         })
         .collect::<Vec<_>>();
-    for (assertion, root, coercion) in placements {
+    for (assertion, root, coercion, from_shared_cell) in placements {
         let IrExpr::NotNullAssert { check, .. } = ir.exprs[assertion as usize].clone() else {
             unreachable!("a collected placement is a null assertion");
         };
-        let IrExpr::TypeOp {
-            arg, type_operand, ..
-        } = ir.exprs[coercion as usize]
-        else {
-            unreachable!("a collected placement asserts over a coercion");
+        let (op, arg, type_operand, same_erased_upper_bound) = match ir.exprs[coercion as usize] {
+            IrExpr::TypeOp {
+                op,
+                arg,
+                type_operand,
+                same_erased_upper_bound,
+                ..
+            } => (op, arg, type_operand, same_erased_upper_bound),
+            _ => unreachable!("a collected placement asserts over a coercion"),
+        };
+        let (operand, same_erased_upper_bound) = if from_shared_cell {
+            if let IrExpr::RefGet { holder, elem } = ir.exprs[arg as usize] {
+                if !is_value_class_or_unsigned(ir, elem)
+                    && !is_value_class_or_unsigned(ir, type_operand)
+                    && ir_ty_to_jvm(&elem) != Ty::obj("java/lang/Object")
+                {
+                    let raw_read = ir.add_expr(IrExpr::RefGet {
+                        holder,
+                        elem: Ty::nullable(Ty::obj("kotlin/Any")),
+                    });
+                    ir.copy_position(arg, raw_read);
+                    ir.copy_inline_copy_mark(arg, raw_read);
+                    (raw_read, false)
+                } else {
+                    (arg, same_erased_upper_bound)
+                }
+            } else {
+                (arg, same_erased_upper_bound)
+            }
+        } else {
+            (arg, same_erased_upper_bound)
         };
         // The assertion keeps its identity as the consumer's operand, now as the coercion; the
-        // former coercion node becomes the assertion over the call's own slot.
-        ir.exprs[coercion as usize] = IrExpr::NotNullAssert {
-            operand: arg,
-            check,
-        };
-        ir.exprs[assertion as usize] =
-            IrExpr::type_op(IrTypeOp::ImplicitCoercion, root, type_operand);
+        // former coercion node becomes the assertion over the producer's own slot.
+        ir.exprs[coercion as usize] = IrExpr::NotNullAssert { operand, check };
+        ir.exprs[assertion as usize] = IrExpr::type_op(op, root, type_operand)
+            .with_same_erased_upper_bound(same_erased_upper_bound);
         if ir.declaration_result_coercions.remove(&coercion) {
             ir.declaration_result_coercions.insert(assertion);
         }
@@ -86,6 +126,32 @@ fn generic_property_read_slot(
         return None;
     };
     matches!(ty.non_null().kind(), krusty::types::TyKind::TyParam(..)).then_some(*ty)
+}
+
+fn is_value_class_or_unsigned(ir: &IrFile, ty: Ty) -> bool {
+    let base = ty.non_null();
+    base.is_unsigned()
+        || base
+            .obj_internal()
+            .is_some_and(|name| ir.is_value_class_name(name))
+}
+
+/// The `Object` slot read from a captured `Ref$ObjectRef.element` before smart-cast narrowing
+/// or unboxing. Non-null value-class cells are excluded because value-class erasure runs later.
+fn shared_cell_read_slot(ir: &IrFile, read: ExprId) -> Option<Ty> {
+    let IrExpr::RefGet { elem, .. } = ir.exprs.get(read as usize)? else {
+        return None;
+    };
+    let (_, descriptor) = crate::shared_captures::holder_class(elem);
+    if descriptor != "Ljava/lang/Object;" || !ir_ty_to_jvm(elem).is_reference() {
+        return None;
+    }
+    if !elem.is_nullable() && is_value_class_or_unsigned(ir, *elem) {
+        return None;
+    }
+    Some(krusty::jvm::physical_type::descriptor_operand_ty(
+        descriptor,
+    ))
 }
 
 /// Common lowering gives `!!` a separate coercion from its nullable input to its non-null
@@ -272,7 +338,7 @@ mod tests {
                 param_checks: Vec::new(),
             });
             let call = ir.add_expr(IrExpr::Call {
-                callee: Box::new(Callee::Local(function)),
+                callee: Box::new(Callee::local(function)),
                 dispatch_receiver: None,
                 args: Vec::new(),
             });
@@ -329,7 +395,7 @@ mod tests {
             param_checks: Vec::new(),
         });
         let call = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(function)),
+            callee: Box::new(Callee::local(function)),
             dispatch_receiver: None,
             args: Vec::new(),
         });
@@ -379,5 +445,119 @@ mod tests {
                 type_operand, .. } if *arg == result && *type_operand == set
         ));
         assert!(!ir.declaration_result_coercions.contains(&initial_coercion));
+    }
+
+    #[test]
+    fn source_assertion_moves_before_shared_cell_narrowing_and_unboxing() {
+        let holder = 0;
+        let base = Ty::obj("Base");
+        let sub = Ty::obj("Sub");
+        let erased_any = Ty::nullable(Ty::obj("kotlin/Any"));
+        for (op, written, elem, target, should_move, expected_elem) in [
+            (
+                IrTypeOp::Cast,
+                false,
+                Ty::nullable(Ty::String),
+                Ty::String,
+                true,
+                erased_any,
+            ),
+            (
+                IrTypeOp::Cast,
+                false,
+                Ty::nullable(base),
+                sub,
+                true,
+                erased_any,
+            ),
+            (
+                IrTypeOp::Cast,
+                true,
+                erased_any,
+                Ty::nullable(Ty::String),
+                false,
+                erased_any,
+            ),
+            (
+                IrTypeOp::ImplicitCoercion,
+                false,
+                Ty::nullable(Ty::Int),
+                Ty::Int,
+                true,
+                erased_any,
+            ),
+            (
+                IrTypeOp::ImplicitCoercion,
+                false,
+                erased_any,
+                Ty::Int,
+                true,
+                erased_any,
+            ),
+            (
+                IrTypeOp::ImplicitCoercion,
+                false,
+                Ty::Int,
+                Ty::Int,
+                false,
+                Ty::Int,
+            ),
+        ] {
+            let mut ir = IrFile::default();
+            let holder_read = ir.add_expr(IrExpr::GetValue(holder));
+            let cell_read = ir.add_expr(IrExpr::RefGet {
+                holder: holder_read,
+                elem,
+            });
+            let coercion = ir.add_expr(IrExpr::type_op(op, cell_read, target));
+            if written {
+                ir.written_casts.insert(coercion);
+            }
+            let assertion = ir.add_expr(IrExpr::NotNullAssert {
+                operand: coercion,
+                check: NullCheck::Source,
+            });
+
+            check_before_result_coercion(&mut ir);
+
+            if should_move {
+                assert!(matches!(
+                    ir.expr(coercion),
+                    IrExpr::NotNullAssert {
+                        operand,
+                        check: NullCheck::Source
+                    } if matches!(
+                        ir.expr(*operand),
+                        IrExpr::RefGet { elem: actual, .. } if *actual == expected_elem
+                    )
+                ));
+                assert!(matches!(
+                    ir.expr(assertion),
+                    IrExpr::TypeOp {
+                        op: outer_op,
+                        arg,
+                        type_operand,
+                        ..
+                    } if *outer_op == op && *arg == coercion && *type_operand == target
+                ));
+            } else {
+                assert!(matches!(
+                    ir.expr(coercion),
+                    IrExpr::TypeOp {
+                        op: inner_op,
+                        arg,
+                        type_operand,
+                        ..
+                    } if *inner_op == op && *arg == cell_read && *type_operand == target
+                ));
+                assert!(matches!(
+                    ir.expr(assertion),
+                    IrExpr::NotNullAssert {
+                        operand,
+                        check: NullCheck::Source
+                    } if *operand == coercion
+                ));
+            }
+        }
     }
 }

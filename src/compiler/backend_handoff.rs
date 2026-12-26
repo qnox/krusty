@@ -53,7 +53,16 @@ pub(super) fn checked_ir_file<'a>(
 ) -> Option<CheckedIrFile<'a>> {
     let mut ir = completed.ir;
     if let Some(defaults) = module.source_annotation_defaults {
-        defaults.place_copied_defaults(&mut ir, source, module.text);
+        if let Err(interface) = defaults.place_copied_defaults(&mut ir, source, module.text) {
+            diags.error(
+                Span::new(0, 0),
+                format!(
+                    "internal error: annotation construction of '{}' is missing its selected module constructor",
+                    interface.render()
+                ),
+            );
+            return None;
+        }
     }
     let classifiers = CheckedBackendClassifiers::new(module_facts, symbols.semantic_platform());
     // Plugin-generated declarations are part of the file every target receives.
@@ -79,7 +88,7 @@ pub(super) fn checked_ir_file<'a>(
     ) {
         Ok(callables) => callables,
         Err(error) => {
-            diags.error(
+            diags.internal_error(
                 Span::new(0, 0),
                 format!("internal error: cannot freeze dependency declaration facts: {error:?}"),
             );
@@ -91,7 +100,7 @@ pub(super) fn checked_ir_file<'a>(
             if let Err(error) =
                 callables.freeze_char_sequence_protocol(protocol, symbols.semantic_platform())
             {
-                diags.error(
+                diags.internal_error(
                     Span::new(0, 0),
                     format!("internal error: cannot freeze the CharSequence members: {error:?}"),
                 );
@@ -105,7 +114,7 @@ pub(super) fn checked_ir_file<'a>(
         module.dispatched_classes,
         &source_read_objects(&ir),
     ) {
-        diags.error(Span::new(0, 0), format!("internal error: {error}"));
+        diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
         return None;
     }
     if let Err(identity) = super::builtin_implementations::record_checked(
@@ -116,7 +125,7 @@ pub(super) fn checked_ir_file<'a>(
             module.dispatched_classes,
         ),
     ) {
-        diags.error(
+        diags.internal_error(
             Span::new(0, 0),
             format!(
                 "internal error: checked IR has no builtin implementation facts for external member {identity:?}"
@@ -131,7 +140,8 @@ pub(super) fn checked_ir_file<'a>(
         .unwrap_or_default();
     let mut parameters = completed.checked_parameters.into_iter().collect::<Vec<_>>();
     parameters.sort_unstable_by_key(|(span, _)| (span.lo, span.hi));
-    let mut runtime = plugin_handoff::HandoffRuntime::new(symbols.plugin_runtime(), &classifiers);
+    let mut runtime =
+        plugin_handoff::HandoffRuntime::new(symbols.plugin_runtime(), &classifiers, source);
     let rejections = crate::plugins::record_enabled_source_facts(
         &mut ir,
         symbols.native_plugins(),
@@ -168,7 +178,7 @@ pub(super) fn checked_ir_file<'a>(
             provider.external_callable(identity)
         })
     {
-        diags.error(
+        diags.internal_error(
             Span::new(0, 0),
             format!("internal error: cannot freeze plugin runtime declaration facts: {error:?}"),
         );
@@ -199,6 +209,7 @@ pub(super) fn checked_ir_file<'a>(
         program_module_name: module.module_name,
         stems: module.stems,
         origins: module.origins,
+        plugins_realized: false,
     })
 }
 
@@ -256,9 +267,7 @@ pub(super) fn record_checked_klib_dependency_facts(
         represented,
         read_objects,
     )
-    .map_err(|identity| {
-        format!("checked KLIB body graph has no exact member facts for {identity:?}")
-    })?;
+    .map_err(|error| error.to_string())?;
     callables
         .record_klib_dependency_facts(checked)
         .map_err(|identity| {
@@ -277,6 +286,7 @@ pub(super) fn prepare_common_ir(
     coroutine_runtime: Option<crate::ir::IrCoroutineRuntime>,
     enum_entries_factory: Option<crate::fir::EnumEntriesFactory>,
     represented: &[crate::types::TypeName],
+    numbers: &crate::ir::number_runtime::IrNumberRuntime,
 ) -> Result<(), crate::backend::CommonIrPreparationError> {
     // Resolution selected the coroutine runtime declarations once; a unit whose preparation
     // lowers a suspend function records that saved selection.
@@ -285,13 +295,7 @@ pub(super) fn prepare_common_ir(
     }
     // The plugins realize what they declared at the handoff before any other preparation reads
     // it. A KLIB target names no JVM type descriptor for them.
-    crate::plugins::complete_enabled(
-        &mut file.ir,
-        file.native_plugins,
-        file.module_name,
-        |_| None,
-        &file.classifiers,
-    );
+    file.realize_plugins();
     crate::backend::source_atomic_fields::realize_source_atomic_fields(&mut file.ir, provider)
         .map_err(crate::backend::CommonIrPreparationError::Invariant)?;
     if preparation.property_reference_values {
@@ -303,6 +307,17 @@ pub(super) fn prepare_common_ir(
         &file.classifiers,
         preparation.counted_loops,
     );
+    let exact_wrapper = file
+        .ir
+        .reference
+        .has(crate::kotlin_version::Quirk::GenericNumberAssertionChecksExactWrapper);
+    crate::backend::number_reads::realize(
+        &mut file.ir,
+        preparation.number_reads,
+        exact_wrapper,
+        numbers,
+    )
+    .map_err(crate::backend::CommonIrPreparationError::Invariant)?;
     crate::backend::enums::publish_constants(&mut file.ir, &mut file.dependency_exports);
     let entries_factory = enum_entries_factory.map(|factory| {
         let identity = provider
@@ -321,6 +336,17 @@ pub(super) fn prepare_common_ir(
         &mut file.dependency_exports,
     )
     .map_err(crate::backend::CommonIrPreparationError::Invariant)?;
+    if let Some(calls) = preparation.target_calls {
+        let type_of_targets = crate::backend::target_calls::type_of_targets(&file.ir, provider);
+        (calls.realize)(
+            &mut file.ir,
+            &crate::backend::target_calls::TargetCallFacts {
+                type_of_targets: &type_of_targets,
+                classifiers: &file.classifiers,
+            },
+        )
+        .map_err(crate::backend::CommonIrPreparationError::Invariant)?;
+    }
     let classifiers = file.classifiers.module();
     let module_name = file.module_name;
     let exported_constructors = file

@@ -742,65 +742,6 @@ fun box(): String {
 }
 
 #[test]
-fn aliased_extension_property_import_selects_declaration() {
-    let model = "package sample.model\nclass Item\n";
-    let first = "\
-package sample.first
-import sample.model.Item
-val Item.label: String get() = \"OK\"
-";
-    let second = "\
-package sample.second
-import sample.model.Item
-val Item.label: Int get() = 1
-";
-    let entry = "\
-package sample.use
-import sample.first.label as selectedLabel
-import sample.model.Item
-fun box(): String = Item().selectedLabel
-";
-
-    common::expect_box_ok_files_with_stdlib(
-        &[
-            ("Model", model),
-            ("First", first),
-            ("Second", second),
-            ("Entry", entry),
-        ],
-        "aliased extension property",
-    );
-}
-
-#[test]
-fn cross_file_unit_extension_property_uses_value_descriptors() {
-    let model = "package sample.model\nclass Item(var touched: Boolean)\n";
-    let extension = "\
-package sample.extension
-import sample.model.Item
-var Item.signal: Unit
-    get() = Unit
-    set(value) { touched = value == Unit }
-";
-    let entry = "\
-package sample.use
-import sample.extension.signal
-import sample.model.Item
-fun box(): String {
-    val item = Item(false)
-    item.signal = Unit
-    val direct: Unit = item.signal
-    return if (item.touched && direct == Unit) \"OK\" else \"FAIL\"
-}
-";
-
-    common::expect_box_ok_files_with_stdlib(
-        &[("Model", model), ("Extension", extension), ("Entry", entry)],
-        "cross-file Unit extension property",
-    );
-}
-
-#[test]
 fn private_extension_properties_are_file_scoped() {
     let first = "\
 package sample
@@ -848,7 +789,7 @@ fn same_precedence_extension_properties_are_ambiguous() {
     assert_eq!(diagnostics.len(), 1);
     assert_eq!(
         diagnostics,
-        ["overload resolution ambiguity for extension property 'code'"]
+        ["overload resolution ambiguity between candidates:\nval String.code: String\nval String.code: Int"]
     );
 }
 

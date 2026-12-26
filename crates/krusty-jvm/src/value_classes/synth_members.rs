@@ -65,25 +65,32 @@ pub(super) fn enclose_in_constructor_impls(ir: &mut IrFile, realized: &Synthesiz
         krusty::ir::IrEnclosure::Constructor { class, ordinal } => realized
             .constructor_impls
             .get(&(names[class as usize], ordinal))
-            .copied(),
+            .copied()
+            .map(krusty::ir::IrEnclosure::Function),
+        krusty::ir::IrEnclosure::DefaultConstructor { class, ordinal } => realized
+            .constructor_impls
+            .get(&(names[class as usize], ordinal))
+            .copied()
+            .map(krusty::ir::IrEnclosure::DefaultFunction),
         krusty::ir::IrEnclosure::ClassInitializer(class) => realized
             .constructor_impls
             .get(&(names[class as usize], 0))
-            .copied(),
+            .copied()
+            .map(krusty::ir::IrEnclosure::Function),
         _ => None,
     };
     for declaration in &mut ir.classes {
-        if let Some(function) = constructor_impl(declaration.enclosure) {
-            declaration.enclosure = Some(krusty::ir::IrEnclosure::Function(function));
+        if let Some(updated) = constructor_impl(declaration.enclosure) {
+            declaration.enclosure = Some(updated);
         }
     }
-    for enclosure in ir
-        .callable_reference_enclosures
-        .values_mut()
-        .chain(ir.lambda_enclosures.values_mut())
-    {
-        if let Some(function) = constructor_impl(Some(*enclosure)) {
-            *enclosure = krusty::ir::IrEnclosure::Function(function);
+    for enclosure in ir.callable_reference_enclosures.values_mut().chain(
+        ir.function_facts
+            .iter_mut()
+            .filter_map(|facts| facts.written_in.as_mut()),
+    ) {
+        if let Some(updated) = constructor_impl(Some(*enclosure)) {
+            *enclosure = updated;
         }
     }
     for entry in ir
@@ -91,8 +98,8 @@ pub(super) fn enclose_in_constructor_impls(ir: &mut IrFile, realized: &Synthesiz
         .values_mut()
         .flat_map(|entries| entries.values_mut())
     {
-        if let Some(function) = constructor_impl(entry.container) {
-            entry.container = Some(krusty::ir::IrEnclosure::Function(function));
+        if let Some(updated) = constructor_impl(entry.container) {
+            entry.container = Some(updated);
         }
     }
 }
@@ -452,15 +459,21 @@ pub(super) fn synth_value_members(
                 init: Some(parameter),
                 named: false,
             }));
-            match ir.exprs[init_root as usize].clone() {
-                IrExpr::Block { stmts: bs, value } => stmts.extend(bs.into_iter().chain(value)),
-                _ => stmts.push(init_root),
+            if is_initializer_container(ir, init_root) {
+                let mut next_local = 2;
+                push_initializer_statements(ir, init_root, &mut next_local, &mut stmts);
+            } else {
+                match ir.exprs[init_root as usize].clone() {
+                    IrExpr::Block { stmts: bs, value } => stmts.extend(bs.into_iter().chain(value)),
+                    _ => stmts.push(init_root),
+                }
             }
             result = 1;
         }
         let arg = ir.add_expr(IrExpr::GetValue(result));
         stmts.push(ir.add_expr(IrExpr::Return(Some(arg))));
         let body = ir.add_expr(IrExpr::Block { stmts, value: None });
+        ir.callable_scopes.insert(body);
         let cfid = add_static(ir, "constructor-impl", vec![u_ir], u_ir, body);
         // The moved `init` block's own locals, and the markers of what it inlines, are the
         // method's debug locals, as in any source body.
@@ -899,6 +912,7 @@ pub(super) fn synth_value_members(
             }
             stmts.push(fall_through);
             let body = ir.add_expr(IrExpr::Block { stmts, value: None });
+            ir.callable_scopes.insert(body);
             let constructor = add_static(ir, "constructor-impl", sc.params.clone(), u_ir, body);
             // Preserve the source constructor's entry contract on its static JVM realization.
             // The later representation pass removes a guard when the selected carrier is
@@ -1329,6 +1343,101 @@ pub(super) fn shift_slots(ir: &mut IrFile, root: ExprId) {
     }
 }
 
+/// Flatten `init` block boundaries (and the synthetic initializer wrappers enclosing them)
+/// directly into a `constructor-impl` body while keeping nested user blocks intact so top-level
+/// `init` locals live through `return tmp0` with disjoint local indices across sibling `init`
+/// blocks.
+fn push_initializer_statements(
+    ir: &mut IrFile,
+    expression: ExprId,
+    next_local: &mut u32,
+    out: &mut Vec<ExprId>,
+) {
+    if ir.initializer_blocks.contains(&expression) {
+        offset_initializer_locals(ir, expression, next_local);
+        match ir.exprs[expression as usize].clone() {
+            IrExpr::Block { stmts, value } => out.extend(stmts.into_iter().chain(value)),
+            _ => out.push(expression),
+        }
+        return;
+    }
+    if is_initializer_container(ir, expression) {
+        let IrExpr::Block { stmts, value } = ir.exprs[expression as usize].clone() else {
+            out.push(expression);
+            return;
+        };
+        for statement in stmts.into_iter().chain(value) {
+            push_initializer_statements(ir, statement, next_local, out);
+        }
+        return;
+    }
+    out.push(expression);
+}
+
+fn offset_initializer_locals(ir: &mut IrFile, initializer: ExprId, next_local: &mut u32) {
+    let mut reach = HashSet::default();
+    collect_reachable_scoped(&ir.exprs, initializer, &mut reach);
+    let mut max_local = None;
+    for &id in &reach {
+        match &ir.exprs[id as usize] {
+            IrExpr::GetValue(index)
+            | IrExpr::SetValue { var: index, .. }
+            | IrExpr::Variable { index, .. }
+                if *index >= 2 =>
+            {
+                max_local = Some(max_local.map_or(*index, |max: u32| max.max(*index)));
+            }
+            IrExpr::Try { catches, .. } => {
+                for catch in catches {
+                    if catch.var >= 2 {
+                        max_local =
+                            Some(max_local.map_or(catch.var, |max: u32| max.max(catch.var)));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let offset = next_local.saturating_sub(2);
+    if offset > 0 {
+        for &id in &reach {
+            match &mut ir.exprs[id as usize] {
+                IrExpr::GetValue(index)
+                | IrExpr::SetValue { var: index, .. }
+                | IrExpr::Variable { index, .. }
+                    if *index >= 2 =>
+                {
+                    *index += offset;
+                }
+                IrExpr::Try { catches, .. } => {
+                    for catch in catches {
+                        if catch.var >= 2 {
+                            catch.var += offset;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if let Some(max) = max_local {
+        *next_local = max + offset + 1;
+    }
+}
+
+/// Whether `expression` is an `init` block itself or a synthetic effect wrapper enclosing one.
+fn is_initializer_container(ir: &IrFile, expression: ExprId) -> bool {
+    if ir.initializer_blocks.contains(&expression) {
+        return true;
+    }
+    let IrExpr::Block { stmts, value: None } = &ir.exprs[expression as usize] else {
+        return false;
+    };
+    stmts
+        .iter()
+        .any(|&statement| is_initializer_container(ir, statement))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1346,8 +1455,7 @@ mod tests {
         );
         ir.callable_reference_enclosures
             .insert(3, krusty::ir::IrEnclosure::Lambda(2));
-        ir.lambda_enclosures
-            .insert(2, krusty::ir::IrEnclosure::ClassInitializer(class));
+        ir.facts_mut(2).written_in = Some(krusty::ir::IrEnclosure::ClassInitializer(class));
         let mut realized = SynthesizedValueMembers::default();
         realized.constructor_impls.insert((owner, 0), primary_impl);
         realized
@@ -1361,8 +1469,8 @@ mod tests {
             Some(&krusty::ir::IrEnclosure::Function(secondary_impl))
         );
         assert_eq!(
-            ir.lambda_enclosures.get(&2),
-            Some(&krusty::ir::IrEnclosure::Function(primary_impl))
+            ir.lambda_written_in(2),
+            Some(krusty::ir::IrEnclosure::Function(primary_impl))
         );
         assert_eq!(
             ir.callable_reference_enclosures.get(&3),
@@ -1419,5 +1527,79 @@ mod tests {
             ir.any_member_overrides(owner),
             HashMap::from_iter([(function, krusty::ir::IrValueClassAnyMember::Equals)])
         );
+    }
+
+    #[test]
+    fn value_constructor_flattens_init_blocks_while_keeping_nested_blocks() {
+        let mut ir = IrFile::default();
+        let init_one_var = ir.add_expr(IrExpr::Variable {
+            index: 2,
+            ty: Ty::Int,
+            init: None,
+            named: true,
+        });
+        let init_one_read = ir.add_expr(IrExpr::GetValue(2));
+        let nested_stmt = ir.add_expr(IrExpr::Const(krusty::ir::IrConst::Int(2)));
+        let nested_block = ir.add_expr(IrExpr::Block {
+            stmts: vec![nested_stmt],
+            value: None,
+        });
+        let init_one = ir.add_expr(IrExpr::Block {
+            stmts: vec![init_one_var, init_one_read, nested_block],
+            value: None,
+        });
+        ir.initializer_blocks.insert(init_one);
+
+        let init_one_wrapper = ir.add_expr(IrExpr::Block {
+            stmts: vec![init_one],
+            value: None,
+        });
+
+        let init_two_var = ir.add_expr(IrExpr::Variable {
+            index: 2,
+            ty: Ty::Int,
+            init: None,
+            named: true,
+        });
+        let init_two_read = ir.add_expr(IrExpr::GetValue(2));
+        let init_two = ir.add_expr(IrExpr::Block {
+            stmts: vec![init_two_var, init_two_read],
+            value: None,
+        });
+        ir.initializer_blocks.insert(init_two);
+        let init_two_wrapper = ir.add_expr(IrExpr::Block {
+            stmts: vec![init_two],
+            value: None,
+        });
+
+        let init_root = ir.add_expr(IrExpr::Block {
+            stmts: vec![init_one_wrapper, init_two_wrapper],
+            value: None,
+        });
+
+        let mut next_local = 2;
+        let mut out = Vec::new();
+        push_initializer_statements(&mut ir, init_root, &mut next_local, &mut out);
+        assert_eq!(
+            out,
+            vec![
+                init_one_var,
+                init_one_read,
+                nested_block,
+                init_two_var,
+                init_two_read,
+            ]
+        );
+        assert!(matches!(
+            ir.expr(init_one_var),
+            IrExpr::Variable { index: 2, .. }
+        ));
+        assert!(matches!(ir.expr(init_one_read), IrExpr::GetValue(2)));
+        assert!(matches!(
+            ir.expr(init_two_var),
+            IrExpr::Variable { index: 3, .. }
+        ));
+        assert!(matches!(ir.expr(init_two_read), IrExpr::GetValue(3)));
+        assert_eq!(next_local, 4);
     }
 }

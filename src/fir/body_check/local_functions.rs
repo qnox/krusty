@@ -70,6 +70,7 @@ impl BodyFirChecker<'_> {
                     .unwrap_or(0),
             );
         }
+        body.set_header_line(function.sig_line);
         body.set_debug_name(function.name.clone());
         body.set_type_parameters(self.local_function_type_parameters(function)?);
         if let Some(site) = self.file.local_function_lifting_sites.get(&statement) {
@@ -169,6 +170,7 @@ impl BodyFirChecker<'_> {
                 .chain(self.outer_receiver_frames.iter().cloned())
                 .collect(),
             constructor_prefix_capture_access: false,
+            property_reference_delegate: false,
             hoist_anonymous_super_argument: false,
             construction_site_receiver_frames: self.construction_site_receiver_frames.clone(),
             operator_selection: None,
@@ -181,7 +183,7 @@ impl BodyFirChecker<'_> {
         {
             if let Some(default) = parameter.default {
                 let target = nested.resolved_type(parameter.ty.span, params[ordinal])?;
-                let value = nested.value_at_selected_boundary(default, target)?;
+                let value = nested.value_at_coerced_boundary(default, target)?;
                 let default_origin = nested.expression_origin(default)?;
                 nested.body.add_default_value(FirDefaultValue {
                     origin: default_origin,
@@ -238,13 +240,15 @@ impl BodyFirChecker<'_> {
             }
         }
         let result = if implicit_return {
-            nested.value_at_selected_boundary(
-                root,
-                nested
-                    .body
-                    .result_type()
-                    .expect("local function result was installed before body checking"),
-            )?
+            let expected = nested
+                .body
+                .result_type()
+                .expect("local function result was installed before body checking");
+            if function.ret.is_some() {
+                nested.value_at_coerced_boundary(root, expected)?
+            } else {
+                nested.value_at_selected_boundary(root, expected)?
+            }
         } else {
             nested.expression(root)?
         };
@@ -339,7 +343,11 @@ impl BodyFirChecker<'_> {
         }
         let cause = self.expression_origin(expression)?;
         let target = self
-            .local_callable_ref(selected.stmt_id, cause)?
+            .local_callable_ref(
+                selected.stmt_id,
+                cause,
+                crate::resolve::capture_field_order::CaptureReadSite::Expr(expression),
+            )?
             .ok_or_else(|| {
                 self.failure(
                     self.file.expr_span(expression),
@@ -392,6 +400,10 @@ impl BodyFirChecker<'_> {
             )?,
             parameter_types: self
                 .published_parameter_types(self.file.expr_span(expression), &selected.sig.params)?,
+            type_arguments: self.published_parameter_types(
+                self.file.expr_span(expression),
+                &selected.type_arguments,
+            )?,
         })
     }
 
@@ -403,6 +415,7 @@ impl BodyFirChecker<'_> {
         &mut self,
         span: Option<Span>,
         cause: OriginId,
+        site: crate::resolve::capture_field_order::CaptureReadSite,
         selected: &ResolvedLocalFunctionCall,
         receiver: FirExprId,
         operands: &[ExprId],
@@ -414,7 +427,7 @@ impl BodyFirChecker<'_> {
             return Err(self.failure(span, BodyCheckFailureKind::UnsupportedCallShape));
         }
         let target = self
-            .local_callable_ref(selected.stmt_id, cause)?
+            .local_callable_ref(selected.stmt_id, cause, site)?
             .ok_or_else(|| self.failure(span, BodyCheckFailureKind::MissingStableCallTarget))?;
         let context_count = selected.sig.context_count.min(selected.sig.params.len());
         if selected.context_args.len() != context_count
@@ -483,6 +496,7 @@ impl BodyFirChecker<'_> {
             }),
             arguments: arguments.into_boxed_slice(),
             parameter_types: self.published_parameter_types(span, &selected.sig.params)?,
+            type_arguments: self.published_parameter_types(span, &selected.type_arguments)?,
         })
     }
 
@@ -497,6 +511,7 @@ impl BodyFirChecker<'_> {
         &mut self,
         statement: StmtId,
         origin: OriginId,
+        site: crate::resolve::capture_field_order::CaptureReadSite,
     ) -> Result<Option<FirLocalCallableRef>, BodyCheckFailure> {
         let Some(declaration) =
             body_local_callable_declaration(self.file, self.index, self.body.owner(), statement)
@@ -555,13 +570,26 @@ impl BodyFirChecker<'_> {
                 // A shared capture parameter carries the cell holder, not its Kotlin element. The
                 // enclosing class field already is that holder, so suppress the ordinary semantic
                 // dereference while publishing this physical closure operand.
-                let kind = self.class_storage_read_kind(
-                    ClassCaptureBinding {
-                        shared_cell: false,
-                        ..binding
-                    },
-                    origin,
-                )?;
+                let kind = if binding.shared_cell {
+                    self.class_storage_holder_read_kind(binding, origin)?
+                } else {
+                    use crate::resolve::capture_field_order::{CaptureReadSite, ConstructionRead};
+                    let span = match site {
+                        CaptureReadSite::Expr(expression) => self.file.expr_span(expression),
+                        CaptureReadSite::Stmt(statement) => {
+                            self.file.stmt_spans.get(statement.0 as usize).copied()
+                        }
+                    };
+                    self.capture_read_kind_at(
+                        ConstructionRead::LocalCallable {
+                            site,
+                            callable: statement,
+                        },
+                        origin,
+                        span,
+                        binding,
+                    )?
+                };
                 arguments.push(self.body.add_expr(FirExpr {
                     origin,
                     ty: required.ty,

@@ -16,7 +16,7 @@ mod annotation_classes;
 mod annotation_values;
 mod anonymous_functions;
 mod class_recovery;
-mod comment_binding;
+pub(crate) mod comment_binding;
 mod companion_declarations;
 mod constructors;
 mod context_clause;
@@ -42,6 +42,7 @@ mod nesting;
 mod primary_constructor_parameters;
 mod properties;
 mod qualified_type_arguments;
+mod qualified_type_name;
 mod return_labels;
 mod scripts;
 mod statements;
@@ -992,6 +993,7 @@ impl<'a> Parser<'a> {
         declaration_index: usize,
     ) {
         declaration.visibility = visibility_of(modifiers);
+        declaration.is_external = modifiers.iter().any(|modifier| modifier == "external");
         let id = self.file.add_decl(Decl::Class(declaration));
         self.file.decls.insert(declaration_index, id);
         self.file
@@ -1783,8 +1785,7 @@ impl<'a> Parser<'a> {
         self.restore_lexical_type_parameter_scope(lexical_scope);
         let declaration = ClassDecl {
             name_span,
-            primary_ctor_visibility: Visibility::Public,
-            primary_ctor_visibility_span: None,
+            primary_ctor_modifiers: PrimaryConstructorModifiers::default(),
             name,
             visibility: visibility_of(modifiers),
             annotations,
@@ -1795,6 +1796,7 @@ impl<'a> Parser<'a> {
                 Vec::new(),
             ),
             context_params: Vec::new(),
+            rejected_context: None,
             lexical_type_parameter_captures: Vec::new(),
             props: Vec::new(),
             methods,
@@ -1810,6 +1812,7 @@ impl<'a> Parser<'a> {
             primary_constructor_signature_span: None,
             enum_entries: Vec::new(),
             is_fun_interface: false,
+            is_external: false,
             modality: crate::ast::Modality::Final,
             final_modifier: false,
             inner_of: None,
@@ -1846,7 +1849,7 @@ impl<'a> Parser<'a> {
     fn parse_enum_inner(&mut self) -> ClassDecl {
         let annotations = self.take_pending_annotations();
         let annotation_args = self.take_pending_annotation_args();
-        let context_params = std::mem::take(&mut self.pending_context_params);
+        let (context_params, rejected_context) = self.take_class_context_params();
         let start = self.tok().span;
         self.bump(); // 'enum'
         self.bump(); // 'class'
@@ -1956,8 +1959,7 @@ impl<'a> Parser<'a> {
         let end = self.t[self.i.saturating_sub(1)].span;
         let has_primary_ctor = has_primary_ctor || secondary_ctors.is_empty();
         ClassDecl {
-            primary_ctor_visibility: primary_constructor_prefix.visibility,
-            primary_ctor_visibility_span: primary_constructor_prefix.visibility_span,
+            primary_ctor_modifiers: primary_constructor_prefix.modifiers,
             name,
             name_span,
             visibility: Visibility::Public,
@@ -1969,6 +1971,7 @@ impl<'a> Parser<'a> {
                 Vec::new(),
             ),
             context_params,
+            rejected_context,
             lexical_type_parameter_captures: Vec::new(),
             props,
             methods,
@@ -1984,6 +1987,7 @@ impl<'a> Parser<'a> {
             singleton: false,
             enum_entries: entries,
             is_fun_interface: false,
+            is_external: false,
             modality: crate::ast::Modality::Final,
             final_modifier: false,
             inner_of: None,
@@ -2380,6 +2384,7 @@ impl<'a> Parser<'a> {
             self.lexical_type_parameters = enclosing_type_parameters;
         }
 
+        nested.is_external = modifiers.iter().any(|modifier| modifier == "external");
         if matches!(nested.kind, ClassKind::Class | ClassKind::Interface) {
             nested.modality = modality_from_modifiers(modifiers);
             nested.final_modifier = modifiers.iter().any(|modifier| modifier == "final");
@@ -2445,7 +2450,7 @@ impl<'a> Parser<'a> {
         let annotation_parameters = std::mem::take(&mut self.annotation_class_header);
         let annotations = self.take_pending_annotations();
         let annotation_args = self.take_pending_annotation_args();
-        let context_params = std::mem::take(&mut self.pending_context_params);
+        let (context_params, rejected_context) = self.take_class_context_params();
         let start = self.tok().span;
         // `class`, then the name — the grammar lets it follow on a later line (`value class⏎N(…)`).
         self.bump();
@@ -2466,8 +2471,7 @@ impl<'a> Parser<'a> {
         let lexical_type_param_lens =
             self.push_lexical_type_params(&type_params, &type_param_bounds);
         let primary_constructor_prefix = self.parse_primary_constructor_prefix();
-        let primary_ctor_visibility = primary_constructor_prefix.visibility;
-        let primary_ctor_visibility_span = primary_constructor_prefix.visibility_span;
+        let primary_ctor_modifiers = primary_constructor_prefix.modifiers;
         let primary_constructor_annotations = primary_constructor_prefix.annotations;
         let primary_constructor_annotation_args = primary_constructor_prefix.annotation_args;
         let mut ctor_open_offset = primary_constructor_prefix.open_offset;
@@ -2591,8 +2595,7 @@ impl<'a> Parser<'a> {
         self.pop_lexical_type_params(lexical_type_param_lens);
         ClassDecl {
             name_span,
-            primary_ctor_visibility,
-            primary_ctor_visibility_span,
+            primary_ctor_modifiers,
             name,
             visibility: Visibility::Public,
             annotations,
@@ -2603,6 +2606,7 @@ impl<'a> Parser<'a> {
                 type_param_variances,
             ),
             context_params,
+            rejected_context,
             lexical_type_parameter_captures: Vec::new(),
             props,
             methods,
@@ -2618,6 +2622,7 @@ impl<'a> Parser<'a> {
             singleton: false,
             enum_entries: Vec::new(),
             is_fun_interface: false,
+            is_external: false,
             modality: crate::ast::Modality::Final,
             final_modifier: false,
             inner_of: None,
@@ -2638,11 +2643,11 @@ impl<'a> Parser<'a> {
             secondary_ctors,
             type_aliases,
             span: Span::new(start.lo, end.hi),
-            primary_ctor_lines: PrimaryCtorLines {
-                open_line: ctor_open_offset,
-                decl_line: ctor_decl_offset,
-                close_line: ctor_close_lo,
-            },
+            primary_ctor_lines: PrimaryCtorLines::parsed(
+                ctor_open_offset,
+                ctor_decl_offset,
+                ctor_close_lo,
+            ),
             companion_block_members: companions.block_members,
             decl_line: 0,
             decl_start_line: 0,
@@ -2654,7 +2659,7 @@ impl<'a> Parser<'a> {
     fn parse_interface_inner(&mut self) -> ClassDecl {
         let annotations = self.take_pending_annotations();
         let annotation_args = self.take_pending_annotation_args();
-        let context_params = std::mem::take(&mut self.pending_context_params);
+        let (context_params, rejected_context) = self.take_class_context_params();
         let start = self.tok().span;
         self.bump(); // 'interface'
         let name = self.ident_or_error("interface name");
@@ -2755,8 +2760,7 @@ impl<'a> Parser<'a> {
         self.pop_lexical_type_params(lexical_type_param_lens);
         ClassDecl {
             name_span,
-            primary_ctor_visibility: Visibility::Public,
-            primary_ctor_visibility_span: None,
+            primary_ctor_modifiers: PrimaryConstructorModifiers::default(),
             name,
             visibility: Visibility::Public,
             annotations,
@@ -2767,6 +2771,7 @@ impl<'a> Parser<'a> {
                 type_param_variances,
             ),
             context_params,
+            rejected_context,
             lexical_type_parameter_captures: Vec::new(),
             props: Vec::new(),
             methods,
@@ -2782,6 +2787,7 @@ impl<'a> Parser<'a> {
             singleton: false,
             enum_entries: Vec::new(),
             is_fun_interface: false,
+            is_external: false,
             modality: crate::ast::Modality::Final,
             final_modifier: false,
             inner_of: None,
@@ -2875,8 +2881,7 @@ impl<'a> Parser<'a> {
         let (methods, body_props, init_order, type_aliases) = self.parse_object_body(&name);
         let end = self.t[self.i.saturating_sub(1)].span;
         let synth = ClassDecl {
-            primary_ctor_visibility: Visibility::Public,
-            primary_ctor_visibility_span: None,
+            primary_ctor_modifiers: PrimaryConstructorModifiers::default(),
             name: name.clone(),
             name_span: span,
             visibility: Visibility::Public,
@@ -2884,6 +2889,7 @@ impl<'a> Parser<'a> {
             annotation_args: Vec::new(),
             type_parameters: crate::ast::ClassTypeParameters::default(),
             context_params: Vec::new(),
+            rejected_context: None,
             lexical_type_parameter_captures: self.current_lexical_type_params(),
             props: Vec::new(),
             methods,
@@ -2899,6 +2905,7 @@ impl<'a> Parser<'a> {
             singleton: false,
             enum_entries: Vec::new(),
             is_fun_interface: false,
+            is_external: false,
             modality: crate::ast::Modality::Final,
             final_modifier: false,
             inner_of: None,
@@ -2937,7 +2944,7 @@ impl<'a> Parser<'a> {
     fn parse_object_inner(&mut self) -> ClassDecl {
         let annotations = self.take_pending_annotations();
         let annotation_args = self.take_pending_annotation_args();
-        let context_params = std::mem::take(&mut self.pending_context_params);
+        let (context_params, rejected_context) = self.take_class_context_params();
         let start = self.tok().span;
         self.bump(); // 'object'
         let name = self.ident_or_error("object name");
@@ -3009,8 +3016,7 @@ impl<'a> Parser<'a> {
         let end = self.t[self.i.saturating_sub(1)].span;
         ClassDecl {
             name_span,
-            primary_ctor_visibility: Visibility::Public,
-            primary_ctor_visibility_span: None,
+            primary_ctor_modifiers: PrimaryConstructorModifiers::default(),
             name,
             visibility: Visibility::Public,
             annotations,
@@ -3021,6 +3027,7 @@ impl<'a> Parser<'a> {
                 Vec::new(),
             ),
             context_params,
+            rejected_context,
             lexical_type_parameter_captures: Vec::new(),
             props: Vec::new(),
             methods,
@@ -3036,6 +3043,7 @@ impl<'a> Parser<'a> {
             singleton: true,
             enum_entries: Vec::new(),
             is_fun_interface: false,
+            is_external: false,
             modality: crate::ast::Modality::Final,
             final_modifier: false,
             inner_of: None,
@@ -3225,54 +3233,14 @@ impl<'a> Parser<'a> {
                 Self::error_type_ref(span)
             }
         } else if self.at(TokenKind::Ident) {
-            let mut name = self.text().to_string();
-            let mut segment = 0;
-            self.bump();
-            // A qualified type name — a nested class `Outer.Inner` (registered as `Outer.Inner`) or a
-            // package-qualified type (`kotlin.reflect.KClass`). Consume the dotted path.
-            while self.at_qualified_type_segment() {
-                self.bump(); // '.'
-                name.push('.');
-                name.push_str(self.text());
-                self.bump();
-                segment += 1;
-            }
-            // Every classifier uses the same type-argument structure. Projection semantics belong to
-            // resolution; the parser retains exactly what was written.
-            let mut qualifier_arguments = Vec::new();
-            let mut targs = self.parse_segment_type_arguments(segment, &mut qualifier_arguments);
-            let arg = None;
-            // A generic-qualified nested type `Outer<A>.Inner<B>.Innermost<C>`: the dotted-path loop
-            // above stops at the `<` after `Outer`, so continue consuming `.Nested` segments. The
-            // final classifier's semantic application is ordered own arguments then captured
-            // arguments, nearest owner first: `[C, B, A]`. Descriptors erase these, but resolution
-            // must retain them so an inner classifier/property is specialized before FIR.
-            while self.at_qualified_type_segment() {
-                self.bump(); // '.'
-                name.push('.');
-                name.push_str(self.text());
-                self.bump(); // nested type name
-                segment += 1;
-                let mut segment_targs =
-                    self.parse_segment_type_arguments(segment, &mut qualifier_arguments);
-                segment_targs.extend(targs);
-                targs = segment_targs;
-            }
-            // The last segment's list is the classifier's own.
-            if let Some(own) = qualifier_arguments
-                .iter()
-                .find(|list: &&QualifierSegmentArguments| list.segment == segment)
-            {
-                self.file.type_argument_list_spans.insert(span, own.span);
-            }
-            qualifier_arguments.retain(|list: &QualifierSegmentArguments| list.segment != segment);
+            let (name, targs, qualifier_arguments) = self.parse_qualified_type_name(span);
             let nullable = self.eat_type_nullable(); // `T?`
             let base = TypeRef {
                 name,
                 flags: TrFlags::default()
                     .with_nullable(nullable)
                     .with_definitely_non_null(false),
-                arg,
+                arg: None,
                 targs,
                 span,
                 fun_params: Box::new([]),
@@ -3977,6 +3945,28 @@ mod tests {
         assert_eq!(class.name, "Test");
         assert_eq!(methods, ["context", "suspend", "after"]);
         assert_eq!(steps, ["statement", "statement", "$$result"]);
+    }
+
+    #[test]
+    fn a_safe_call_increment_generates_locals_that_no_source_declares() {
+        let src = "class A { var n: Int = 0 }\nfun f(a: A?) { a?.n++ }";
+        let mut diagnostics = DiagSink::new();
+        let tokens = lex(src, &mut diagnostics);
+        let file = parse(src, &tokens, &mut diagnostics);
+        assert!(!diagnostics.has_errors());
+        let mut generated = file
+            .generated_locals
+            .iter()
+            .map(|&statement| match file.stmt(statement) {
+                Stmt::Local { name, .. } => name.as_str(),
+                other => panic!("a generated local is a local declaration, not {other:?}"),
+            })
+            .collect::<Vec<_>>();
+        generated.sort_unstable();
+        assert_eq!(
+            generated,
+            ["$$incDecOriginal", "$$incDecReceiver", "$$incDecValue"]
+        );
     }
 
     #[test]

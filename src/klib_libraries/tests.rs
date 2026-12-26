@@ -1,5 +1,6 @@
 mod accessor_modifiers;
 mod declaration_names;
+mod declaration_order;
 mod signature_links;
 
 use super::*;
@@ -70,7 +71,7 @@ fn package_of(functions: Vec<KotlinFunction>) -> KotlinPackage {
 }
 
 #[test]
-fn a_signed_function_carries_whether_metadata_declares_it_inline() {
+fn a_loaded_function_carries_whether_metadata_declares_it_inline() {
     let parameter = KotlinTypeParameter {
         id: KotlinTypeParameterId(1),
         name: "T".to_owned(),
@@ -313,6 +314,7 @@ fn property_reference_get_value() -> KotlinFunction {
         name: "V".to_owned(),
         id: parameter,
         nullable: false,
+        type_annotations: Box::default(),
     };
     let mut get_value = function(
         "getValue",
@@ -387,7 +389,7 @@ fn a_companion_extension_reverse_joins_by_its_exact_module_and_signature() {
     )])
     .expect("the companion extension is signable");
 
-    let (placement, signed) = inventory
+    let (placement, loaded) = inventory
         .dependency_function(&identity)
         .expect("the exact companion extension identity reverse-joins");
     assert_eq!(
@@ -398,8 +400,8 @@ fn a_companion_extension_reverse_joins_by_its_exact_module_and_signature() {
             access_owner: None,
         }
     );
-    assert!(signed.compiler_builtin_owner);
-    assert_eq!(signed.module.as_deref(), Some("stdlib"));
+    assert!(loaded.compiler_builtin_owner);
+    assert_eq!(loaded.module.as_deref(), Some("stdlib"));
 }
 
 #[test]
@@ -428,15 +430,15 @@ fn a_private_external_reverse_joins_by_its_public_identity_but_names_nothing() {
     )])
     .expect("the private declarations are signable");
 
-    let (placement, signed) = inventory
+    let (placement, loaded) = inventory
         .dependency_function(&external_identity)
         .expect("a private external is serialized under its public identity");
     assert_eq!(
         placement,
         crate::libraries::CallablePlacement::Package(type_name("kotlin/text"))
     );
-    assert_eq!(signed.declaration.name, "rangeEquals");
-    assert_eq!(signed.module.as_deref(), Some("stdlib"));
+    assert_eq!(loaded.declaration.name, "rangeEquals");
+    assert_eq!(loaded.module.as_deref(), Some("stdlib"));
     // A bodyful private function has a file-local identity; no public one joins it.
     assert!(inventory.dependency_function(&bodyful_identity).is_none());
     // Neither is a candidate of its package: only its own file may call it.
@@ -464,14 +466,14 @@ fn a_dependency_function_joins_only_under_its_declaring_module() {
     )])
     .expect("the function is signable");
 
-    let (placement, signed) = inventory
+    let (placement, loaded) = inventory
         .dependency_function(&declared)
         .expect("the declaring module's identity joins");
     assert_eq!(
         placement,
         crate::libraries::CallablePlacement::Package(type_name("lib"))
     );
-    assert_eq!(signed.declaration.name, "helper");
+    assert_eq!(loaded.declaration.name, "helper");
     // An identical signature serialized by another module names a different declaration.
     assert!(inventory.dependency_function(&elsewhere).is_none());
 }
@@ -763,7 +765,7 @@ fn an_unsignable_declaration_rejects_the_library_set() {
     );
     assert_eq!(
         error.to_string(),
-        "cannot sign KLIB declaration println in package `kotlin.io`: \
+        "cannot load KLIB declaration println in package `kotlin.io`: \
          function println has 2 context parameters but 1 parameters"
     );
 }
@@ -1344,6 +1346,7 @@ fn same_spelled_function_and_property_type_parameters_keep_distinct_identities()
         name: "T".to_owned(),
         id: KotlinTypeParameterId(id),
         nullable: false,
+        type_annotations: Box::default(),
     };
     let mut identity = function("identity", None, vec![parameter_ty(11)]);
     identity.ret = parameter_ty(11);
@@ -1563,7 +1566,7 @@ fn a_declaration_without_a_role_per_context_parameter_is_rejected() {
             .expect("a declaration with inconsistent parameters cannot be published");
     assert_eq!(
         error.to_string(),
-        "cannot sign KLIB declaration contextual in package `p`: \
+        "cannot load KLIB declaration contextual in package `p`: \
          function contextual declares 1 context parameters with 0 roles among 1 parameters"
     );
 }
@@ -1571,14 +1574,18 @@ fn a_declaration_without_a_role_per_context_parameter_is_rejected() {
 mod analysis;
 mod builtin_operations;
 mod classes;
+mod compiled_entries;
+mod composable_parameters;
 mod file_private_intrinsics;
 mod implementation_coverage;
 mod implementation_inventory;
+mod lazy_packages;
 mod properties;
 mod serialized_references;
 mod shared_inline_trees;
 mod shared_libraries;
 mod top_level_storage;
+pub(crate) mod unrecorded_members;
 
 /// Kotlin/Wasm imports `kotlin.js.*` into every file on both targets, so `JsAny` resolves
 /// without an import.

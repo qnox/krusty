@@ -8,6 +8,7 @@
 //! checked call to a dependency: no owner, physical name or descriptor crosses the boundary.
 
 use crate::ir::ExternalCallableId;
+use crate::ir::{ExprId, IrFile};
 use crate::types::{ClassifierDeclarationKind, ResolvedAnnotation, Ty, TypeName};
 
 /// A runtime function a plugin's generated code calls.
@@ -32,6 +33,9 @@ pub enum RuntimeDeclaration {
     /// A top-level extension function of this package. Its receiver is the first of the declared
     /// parameters.
     PackageExtension(TypeName),
+    /// The getter of a top-level extension property of this package; the requirement's name is the
+    /// property's and its one declared parameter is the receiver.
+    PackageExtensionGetter(TypeName),
     /// A member function this classifier declares.
     Member(TypeName),
     /// The getter of a member property this classifier declares; the requirement's name is the
@@ -58,6 +62,14 @@ pub struct RuntimeRequirement {
     pub ret: Ty,
 }
 
+/// Every top-level function a package declares under one name, which a plugin asks for when which
+/// overload it calls depends on the call it rewrites.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct RuntimeOverloads {
+    pub package: TypeName,
+    pub name: String,
+}
+
 /// The requirements a plugin's binding code asks for, recorded by running that code against a
 /// runtime that answers every request. A plugin declares its requirements this way so the list can
 /// never drift from the functions its binding selects.
@@ -71,6 +83,7 @@ pub fn record_requirements(
             self.0.push(function.requirement());
             Ok(BoundRuntimeFunction {
                 target: ExternalCallableId::from_raw(0),
+                type_parameters: Vec::new(),
                 params: function.params.clone(),
                 ret: function.ret,
             })
@@ -81,6 +94,20 @@ pub fn record_requirements(
         }
 
         fn appended_parameters(&mut self, _target: ExternalCallableId, _appended: Vec<Ty>) {}
+
+        fn overloads(&self, _package: TypeName, _name: &str) -> Vec<BoundRuntimeFunction> {
+            Vec::new()
+        }
+
+        fn record_overload_call(&mut self, _overload: &BoundRuntimeFunction) {}
+
+        fn lambda(
+            &mut self,
+            _ir: &mut IrFile,
+            _lambda: PluginLambda,
+        ) -> Result<(ExprId, u32), &'static str> {
+            unreachable!("no plugin lambda is written here")
+        }
     }
 
     let mut recording = Recording(Vec::new());
@@ -92,6 +119,10 @@ pub fn record_requirements(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoundRuntimeFunction {
     pub target: ExternalCallableId,
+    /// The selected declaration's type parameters, in its declared order. When non-empty, `params`
+    /// and `ret` are the declaration's own signature over them; the type arguments of a call are
+    /// bound to them by position.
+    pub type_parameters: Vec<crate::types::TyParamName>,
     pub params: Vec<Ty>,
     pub ret: Ty,
 }
@@ -109,6 +140,33 @@ pub trait PluginRuntime {
     /// `target` when its library was compiled, so the calls the plugin rewrote pass them after the
     /// declared arguments. The target checks them against the compiled declaration.
     fn appended_parameters(&mut self, target: ExternalCallableId, appended: Vec<Ty>);
+
+    /// The overloads of a function an enabled plugin asked for with [`RuntimeOverloads`].
+    fn overloads(&self, package: TypeName, name: &str) -> Vec<BoundRuntimeFunction>;
+
+    /// Record that the plugin's generated code calls `overload`, one of [`Self::overloads`].
+    fn record_overload_call(&mut self, overload: &BoundRuntimeFunction);
+
+    /// The lambda expression over `lambda`, carrying the facts a source literal carries, and its
+    /// implementation function.
+    fn lambda(
+        &mut self,
+        ir: &mut IrFile,
+        lambda: PluginLambda,
+    ) -> Result<(ExprId, u32), &'static str>;
+}
+
+/// A lambda literal a plugin's transform writes at a call.
+pub struct PluginLambda {
+    /// The call the lambda is written at; it takes the call's source position.
+    pub at: ExprId,
+    /// The name of the function whose body the call is in.
+    pub enclosing: String,
+    /// The locals the body reads, with their types and names. The body reads them as its values
+    /// `0..captures.len()`.
+    pub captures: Vec<(u32, Ty, String)>,
+    pub body: ExprId,
+    pub result: Ty,
 }
 
 /// The facts a plugin reads about a classifier the file does not declare, normalized at the
@@ -153,7 +211,8 @@ impl RuntimeFunction {
     pub fn described(&self) -> String {
         let owner = match self.declaration {
             RuntimeDeclaration::Package(package)
-            | RuntimeDeclaration::PackageExtension(package) => package,
+            | RuntimeDeclaration::PackageExtension(package)
+            | RuntimeDeclaration::PackageExtensionGetter(package) => package,
             RuntimeDeclaration::Member(owner)
             | RuntimeDeclaration::MemberGetter(owner)
             | RuntimeDeclaration::Static(owner)

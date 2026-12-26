@@ -703,6 +703,175 @@ fun use() { two(1); P(y = 2); listOf(1).subList(0) }
                 "Missing.kt:5:41: error: [NO_VALUE_FOR_PARAMETER] No value passed for parameter 'toIndex'.",
             ],
         },
+        // An argument beyond the callee's parameters: kotlinc reports the first surplus argument,
+        // quoting the function's or constructor's declaration.
+        Case {
+            file: "TooMany.kt",
+            source: "\
+fun two(a: Int, b: Int = 0) = a + b
+class P(val x: Int)
+fun Int.ext(a: Int): Int = a
+fun use() { two(1, 2, 3); P(1, 2); 5.ext(1, 2) }
+",
+            arguments: &[],
+            diagnostics: &[
+                "TooMany.kt:4:23: error: [TOO_MANY_ARGUMENTS] Too many arguments for 'fun two(a: Int, b: Int = ...): Int'.",
+                "TooMany.kt:4:32: error: [TOO_MANY_ARGUMENTS] Too many arguments for 'constructor(x: Int): P'.",
+                "TooMany.kt:4:45: error: [TOO_MANY_ARGUMENTS] Too many arguments for 'fun Int.ext(a: Int): Int'.",
+            ],
+        },
+        // Surplus arguments next to a mapping error of another kind, on one function and on a
+        // constructor: kotlinc reports both and quotes the declaration in the surplus one.
+        Case {
+            file: "TooManyAndNamed.kt",
+            source: "\
+fun one(a: Int) = a
+class Q(val x: Int)
+fun use() { one(1, 2, b = 3); Q(1, 2, y = 3) }
+",
+            arguments: &[],
+            diagnostics: &[
+                "TooManyAndNamed.kt:3:20: error: [TOO_MANY_ARGUMENTS] Too many arguments for 'fun one(a: Int): Int'.",
+                "TooManyAndNamed.kt:3:23: error: [NAMED_PARAMETER_NOT_FOUND] No parameter with name 'b' found.",
+                "TooManyAndNamed.kt:3:36: error: [TOO_MANY_ARGUMENTS] Too many arguments for 'constructor(x: Int): Q'.",
+                "TooManyAndNamed.kt:3:39: error: [NAMED_PARAMETER_NOT_FOUND] No parameter with name 'y' found.",
+            ],
+        },
+        // Type arguments whose count the classifier, typealias, function or constructor does not declare: kotlinc names each one and quotes the declaration.
+        Case {
+            file: "WrongTypeArgs.kt",
+            source: "\
+class Box<T>(val t: T)
+fun <T> ident(x: T) = x
+fun f(b: Box) {}
+fun g() = ident<Int, Int>(1)
+fun k() = Box<Int, Int>(1)
+typealias A<T> = List<T>
+fun h(a: A) {}
+",
+            arguments: &[],
+            diagnostics: &[
+                "WrongTypeArgs.kt:3:10: error: [WRONG_NUMBER_OF_TYPE_ARGUMENTS] One type argument expected for 'class Box<T> : Any'.",
+                "WrongTypeArgs.kt:4:16: error: [WRONG_NUMBER_OF_TYPE_ARGUMENTS] One type argument expected for 'fun <T> ident(x: T): T'.",
+                "WrongTypeArgs.kt:5:14: error: [WRONG_NUMBER_OF_TYPE_ARGUMENTS] One type argument expected for 'constructor<T>(t: T): Box<T>'.",
+                "WrongTypeArgs.kt:7:10: error: [WRONG_NUMBER_OF_TYPE_ARGUMENTS] One type argument expected for 'typealias A<T> = List<T>'.",
+            ],
+        },
+        // A delegation call with an unknown named argument leaves its required parameters unfilled:
+        // kotlinc reports each at the `super` keyword, then the unknown name.
+        Case {
+            file: "DelegationMissing.kt",
+            source: "\
+open class A(val x: Int, val y: Int)
+class B : A {
+    constructor() : super(z = 1)
+}
+",
+            arguments: &[],
+            diagnostics: &[
+                "DelegationMissing.kt:3:21: error: [NO_VALUE_FOR_PARAMETER] No value passed for parameter 'x'.",
+                "DelegationMissing.kt:3:21: error: [NO_VALUE_FOR_PARAMETER] No value passed for parameter 'y'.",
+                "DelegationMissing.kt:3:27: error: [NAMED_PARAMETER_NOT_FOUND] No parameter with name 'z' found.",
+            ],
+        },
+        // A reference to an overloaded top-level function that nothing expected narrows: kotlinc
+        // reports the ambiguity on the name and lists every candidate.
+        Case {
+            file: "AmbiguousReference.kt",
+            source: "\
+fun foo(a: Int) {}
+fun foo(a: String) {}
+val r = ::foo
+fun use(f: (Int) -> Unit) {}
+fun g() { use(::foo) }
+",
+            arguments: &[],
+            diagnostics: &[
+                "AmbiguousReference.kt:3:11: error: [OVERLOAD_RESOLUTION_AMBIGUITY] Overload resolution ambiguity between candidates:",
+                "fun foo(a: Int): Unit",
+                "fun foo(a: String): Unit",
+            ],
+        },
+        // A supertype's nested classifier is not a member of the qualifier: `D::M` and `E::K` are
+        // unresolved, while the inherited inner class `D::In` resolves.
+        Case {
+            file: "InheritedNestedReference.kt",
+            source: "\
+open class S { class M; inner class In }
+class D : S()
+val a = D::M
+val b = D::In
+interface J { class K }
+class E : J
+val d = E::K
+interface I1 { class N }
+interface I2 { class N }
+class F : I1, I2
+val e = F::N
+open class S2 { class Alias; inner class In }
+typealias Alias = S2.In
+class G : S2()
+val g = G::Alias
+",
+            arguments: &[],
+            diagnostics: &[
+                "InheritedNestedReference.kt:3:12: error: [UNRESOLVED_REFERENCE] Unresolved reference 'M'.",
+                "InheritedNestedReference.kt:7:12: error: [UNRESOLVED_REFERENCE] Unresolved reference 'K'.",
+                "InheritedNestedReference.kt:11:12: error: [UNRESOLVED_REFERENCE] Unresolved reference 'N'.",
+            ],
+        },
+        // A reference to a property name that two explicit imports bring in: kotlinc reports the
+        // ambiguity on the name and lists each property declaration.
+        Case {
+            file: "AmbiguousPropertyReference.kt",
+            source: "\
+import A.p
+import B.p
+object A { val p: Int = 1 }
+object B { val p: String = \"\" }
+val r = ::p
+",
+            arguments: &[],
+            diagnostics: &[
+                "AmbiguousPropertyReference.kt:5:11: error: [OVERLOAD_RESOLUTION_AMBIGUITY] Overload resolution ambiguity between candidates:",
+                "val p: Int",
+                "val p: String",
+            ],
+        },
+        // Two extension properties that import equally: kotlinc reports the ambiguity on the name
+        // and lists every candidate, for a read and for a write.
+        Case {
+            file: "ExtensionPropertyAmbiguity.kt",
+            source: "\
+import A.q
+import B.q
+import A.w
+import B.w
+object A {
+    val String.q: Int get() = 1
+    var String.w: Int
+        get() = 1
+        set(v) {}
+}
+object B {
+    val String.q: Int get() = 2
+    var String.w: Int
+        get() = 2
+        set(v) {}
+}
+fun f(s: String): Int = s.q
+fun g(s: String) { s.w = 1 }
+",
+            arguments: &[],
+            diagnostics: &[
+                "ExtensionPropertyAmbiguity.kt:17:27: error: [OVERLOAD_RESOLUTION_AMBIGUITY] Overload resolution ambiguity between candidates:",
+                "val String.q: Int",
+                "val String.q: Int",
+                "ExtensionPropertyAmbiguity.kt:18:22: error: [OVERLOAD_RESOLUTION_AMBIGUITY] Overload resolution ambiguity between candidates:",
+                "var String.w: Int",
+                "var String.w: Int",
+            ],
+        },
         // A block body that can reach its end where a value is required: kotlinc reports it at the
         // body's closing brace, for functions, accessors and local functions alike.
         Case {
@@ -788,6 +957,22 @@ fun p() = (kotlin).collections.listOf(1)
 ",
             arguments: &["-language-version", "2.5"],
             diagnostics: &forbidden,
+        },
+        // An anonymous function's grammar takes type parameters and default values; both are rejected
+        // by the checker rather than by a syntax error.
+        Case {
+            file: "AnonymousFunctionParameters.kt",
+            source: "\
+fun main() {
+    val a = fun <T>(x: T): T = x
+    val b = fun(x: Int = 1): Int = x
+}
+",
+            arguments: &[],
+            diagnostics: &[
+                "AnonymousFunctionParameters.kt:2:17: error: [TYPE_PARAMETERS_NOT_ALLOWED] Type parameters are prohibited here.",
+                "AnonymousFunctionParameters.kt:3:26: error: [ANONYMOUS_FUNCTION_PARAMETER_WITH_DEFAULT_VALUE] Anonymous functions cannot specify default values for their parameters.",
+            ],
         },
     ];
 

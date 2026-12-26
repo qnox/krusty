@@ -42,7 +42,7 @@ pub(super) fn remove_nops(body: &mut Body) -> bool {
     let mut cursor = body.first_insn();
     while let Some(nop) = cursor {
         let next = body.next_insn(nop);
-        if !is_op(body.insn(nop), NOP) {
+        if !is_op(body.insn(nop), NOP) || body.is_spliced_nop(nop) {
             cursor = next;
             continue;
         }
@@ -65,7 +65,11 @@ fn separated(body: &Body, instruction: NodeId) -> bool {
         match body.list.node(node) {
             Node::Insn(_) => return false,
             Node::Line { .. } => return true,
-            Node::Label(label) if body.kept_by_process_labels(*label) => return true,
+            Node::Label(label)
+                if body.kept_by_process_labels(*label) || body.is_unnamed_label(*label) =>
+            {
+                return true
+            }
             Node::Label(_) => previous = body.list.prev(node),
         }
     }

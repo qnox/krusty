@@ -581,6 +581,7 @@ impl BodyEncoder<'_, '_> {
                 extension_receiver,
                 context_arguments,
                 substitutions,
+                ..
             } => {
                 if extension_receiver.is_some()
                     || !context_arguments.is_empty()
@@ -614,6 +615,7 @@ impl BodyEncoder<'_, '_> {
                 value,
                 conversion,
                 substitutions,
+                ..
             } => {
                 if extension_receiver.is_some()
                     || !context_arguments.is_empty()
@@ -1504,6 +1506,7 @@ fn conversion_kind(kind: &FirConversionKind) -> &'static str {
         FirConversionKind::Sam(_) => "SAM conversion",
         FirConversionKind::PlatformNarrowing { .. } => "platform-type narrowing",
         FirConversionKind::FunctionValue { .. } => "function value conversion",
+        FirConversionKind::BottomNotNullAssertion { .. } => "bottom not-null assertion narrowing",
         FirConversionKind::CoerceToUnit => "coercion to Unit",
     }
 }

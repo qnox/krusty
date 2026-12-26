@@ -8,41 +8,14 @@
 
 use super::common;
 
-const SRC: &str = r#"@JvmInline value class Id(val value: String)
-
-class Registry {
-    private val ids = mapOf("a" to "x")
-    fun find(slug: String): Id? = ids[slug]?.let { Id(it) }
-}
-
-fun viaLet(s: String): Id = s.let { Id(it) }
-fun viaSafeLet(s: String?): Id? = s?.let { Id(it) }
-fun viaRun(s: String): Id = s.run { Id(this) }
-fun viaWith(s: String): Id = with(s) { Id(this) }
-fun mapped(xs: List<String>): List<Id> = xs.map { Id(it) }
-fun alsoId(s: String): Id = Id(s).also { it.value.length }
-fun stored(s: String?): Id? {
-    val id = s?.let { Id(it) }
-    return id
-}
-
-fun box(): String {
-    if (Registry().find("a") != Id("x")) return "find"
-    if (Registry().find("b") != null) return "find missing"
-    if (viaLet("l").value != "l") return "let"
-    if (viaSafeLet("s") != Id("s") || viaSafeLet(null) != null) return "safe let"
-    if (viaRun("r").value != "r") return "run"
-    if (viaWith("w").value != "w") return "with"
-    if (stored("v") != Id("v")) return "stored"
-    if (mapped(listOf("x", "y")) != listOf(Id("x"), Id("y"))) return "map"
-    if (alsoId("a") != Id("a")) return "also"
-    return "OK"
-}
-"#;
+const SRC: &str = include_str!("box_regressions/anInlinedLambdaValueClassResultRuns.kt");
 
 #[test]
 fn an_inlined_lambda_value_class_result_keeps_the_call_representation() {
-    let classes = common::classes_against_kotlinc_module(&[("InlineLambdaValueClass.kt", SRC)]);
+    let classes = common::classes_against_kotlinc_module(&[(
+        "InlineLambdaValueClass.kt",
+        &common::portable_sources::for_jvm(SRC),
+    )]);
     assert_eq!(
         classes.krusty.keys().collect::<Vec<_>>(),
         classes.reference.keys().collect::<Vec<_>>()
@@ -55,7 +28,29 @@ fn an_inlined_lambda_value_class_result_keeps_the_call_representation() {
     }
 }
 
+/// A lambda whose function type returns a supertype of the value class its body produces boxes the
+/// value itself, as kotlinc's lambda method does, whether the inline function is in this module or
+/// a library. krusty left the carrier where the supertype was expected (moshi's
+/// `associateBy({ it.signature }, { Invokable.InvokableMethod(it) })`).
 #[test]
-fn an_inlined_lambda_value_class_result_runs() {
-    common::expect_box_same_as_kotlinc(SRC, "InlineLambdaValueClassResult");
+fn an_inlined_lambda_boxes_a_value_class_upcast_by_its_function_type() {
+    const UPCAST: &str = include_str!("box_regressions/anInlinedLambdaValueClassUpcastResult.kt");
+    common::expect_box_ok_with_stdlib(
+        &common::portable_sources::for_jvm(UPCAST),
+        "InlineLambdaValueClassUpcast",
+    );
+    let classes = common::classes_against_kotlinc_module(&[(
+        "InlineLambdaValueClassUpcast.kt",
+        &common::portable_sources::for_jvm(UPCAST),
+    )]);
+    assert_eq!(
+        classes.krusty.keys().collect::<Vec<_>>(),
+        classes.reference.keys().collect::<Vec<_>>()
+    );
+    for (class, reference) in &classes.reference {
+        assert!(
+            classes.krusty[class] == *reference,
+            "{class} differs from kotlinc"
+        );
+    }
 }

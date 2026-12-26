@@ -167,6 +167,62 @@ impl Checker<'_> {
         self.report_retained_member_extension_rejection(scope, call_args, site.name, site.expected)
     }
 
+    fn function_value_invoke_display(signature: &crate::types::FnSig) -> String {
+        let names = (1..=signature.params.len())
+            .map(|index| format!("p{index}"))
+            .collect::<Vec<_>>();
+        let parameters = Self::callable_ref_parameters(&signature.params, &names);
+        let suspend = if signature.suspend { "suspend " } else { "" };
+        format!(
+            "{suspend}fun invoke({parameters}): {}",
+            signature.ret.source_name()
+        )
+    }
+
+    /// Report type arguments written on a call of a function value: a function type's `invoke`
+    /// declares no type parameters.
+    pub(super) fn report_function_value_type_arguments(
+        &mut self,
+        call: ExprId,
+        signature: &crate::types::FnSig,
+    ) -> bool {
+        if !self.writes_type_arguments(call) {
+            return false;
+        }
+        self.report_call_type_argument_count(
+            call,
+            0,
+            &Self::function_value_invoke_display(signature),
+        );
+        true
+    }
+
+    /// `receiver.name<T>(…)` that nothing else answers while `name` is a function value taking
+    /// that receiver and those arguments: only the type arguments rule the value out.
+    pub(super) fn report_receiver_function_value_type_arguments(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        call: ExprId,
+        args: &[ExprId],
+        receiver: Ty,
+        name: &str,
+    ) -> bool {
+        let Some((signature, _)) = self.receiver_function_value(scope, name) else {
+            return false;
+        };
+        Self::receiver_function_parts(signature).is_some_and(|parts| {
+            parts.values.len() == args.len()
+                && self.receiver_is_assignable(receiver, parts.receiver)
+        }) && self.report_function_value_type_arguments(call, signature)
+    }
+
+    fn writes_type_arguments(&self, call: ExprId) -> bool {
+        self.file
+            .call_type_args
+            .get(&call.0)
+            .is_some_and(|arguments| !arguments.is_empty())
+    }
+
     /// Whether the explicit invoke form `value.invoke(args)` of the function value typed
     /// `value_ty` certainly cannot take `args`: an argument whose checked type is not assignable to
     /// its fixed parameter. A form whose shape is decided elsewhere (the implicit receiver form,
@@ -179,6 +235,10 @@ impl Checker<'_> {
         args: &[ExprId],
         implicit: Option<&ImplicitReceiverFunctionInvoke>,
     ) -> bool {
+        // Written type arguments make a function value inapplicable, like a wrong argument.
+        if self.writes_type_arguments(call) {
+            return self.declared_function_semantic_type(value_ty).is_fun();
+        }
         if matches!(implicit, Some(ImplicitReceiverFunctionInvoke::Applicable)) {
             return false;
         }
@@ -237,7 +297,8 @@ impl Checker<'_> {
     ) -> Ty {
         if matches!(
             deferred.origin,
-            ReceiverFnValueOrigin::ClassStorage(_)
+            ReceiverFnValueOrigin::Local
+                | ReceiverFnValueOrigin::ClassStorage(_)
                 | ReceiverFnValueOrigin::EnumEntryPropertyStorage { .. }
         ) {
             return self.expr_inner_name(scope, site.callee, site.name.to_string(), None);
@@ -274,14 +335,9 @@ impl Checker<'_> {
         invoke_sig.param_names = (1..=signature.params.len())
             .map(|index| format!("p{index}"))
             .collect();
-        let parameters = Self::callable_ref_parameters(&signature.params, &invoke_sig.param_names);
-        let suspend = if signature.suspend { "suspend " } else { "" };
         let Some(mut invoke) = self.rejected_type_mismatch_candidate(
             call_args,
-            format!(
-                "{suspend}fun invoke({parameters}): {}",
-                signature.ret.source_name()
-            ),
+            Self::function_value_invoke_display(signature),
             &signature.params,
             &signature.params,
             &invoke_sig,
@@ -615,7 +671,7 @@ impl Checker<'_> {
             let actual = arg_tys[source];
             if signature.parameter_admits(parameter, expected, actual)
                 && self.receiver_is_assignable(actual, expected)
-                && !self.function_value_rejected(args[source], expected, actual)
+                && !self.function_value_rejected(None, args[source], expected, actual)
             {
                 continue;
             }

@@ -10,7 +10,6 @@
 //! inherited method or a bridge.
 
 use super::{qualified_type_name, rendered_callable_name, source_type_name};
-use krusty::diag::{DiagSink, Span};
 use krusty::fir::{
     ResolvedFunctionOverrideTarget, ResolvedParameterIdentity, ResolvedSlotFunction,
 };
@@ -20,14 +19,30 @@ use krusty::jvm::names::method_descriptor;
 use krusty::types::Ty;
 
 /// What reading a slot member's JVM signature needs beyond the file's IR.
-pub(super) struct SlotSignatureFacts<'a> {
-    pub(super) override_results: &'a crate::override_results::OverrideResults,
-    pub(super) callables: &'a krusty::backend::CheckedBackendCallables,
+pub(crate) struct SlotSignatureFacts<'a> {
+    pub(crate) override_results: &'a crate::override_results::OverrideResults,
+    pub(crate) callables: &'a krusty::backend::CheckedBackendCallables,
 }
 
-/// Report every JVM signature two member slots of a class share. Returns whether any was reported.
-pub(super) fn report(ir: &IrFile, facts: &SlotSignatureFacts<'_>, diags: &mut DiagSink) -> bool {
-    let mut reports = Vec::<(u32, String)>::new();
+/// Which kotlinc diagnostic a shared slot signature is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SlotClashKind {
+    /// A declaration of the class takes the signature of another slot's method.
+    AccidentalOverride,
+    /// No declaration of the class does: the signature is an inherited method or a bridge.
+    ConflictingInherited,
+}
+
+/// One JVM signature that two member slots of a class share, at the offset kotlinc reports it.
+pub(crate) struct SlotClash {
+    pub(crate) kind: SlotClashKind,
+    pub(crate) offset: u32,
+    pub(crate) message: String,
+}
+
+/// Every JVM signature two member slots of a class share, in source order.
+pub(crate) fn clashes(ir: &IrFile, facts: &SlotSignatureFacts<'_>) -> Vec<SlotClash> {
+    let mut reports = Vec::<(u32, SlotClashKind, String)>::new();
     for (class_id, class) in ir.classes.iter().enumerate() {
         let Some(families) = ir.function_slot_families.get(&class.fq_name_id()) else {
             continue;
@@ -35,6 +50,9 @@ pub(super) fn report(ir: &IrFile, facts: &SlotSignatureFacts<'_>, diags: &mut Di
         let owner = class.fq_name.render().replace(['/', '$'], ".");
         let owner = owner.rsplit('.').next().unwrap_or(&owner).to_owned();
         for family in families {
+            if family.slots.len() < 2 {
+                continue;
+            }
             // A member whose JVM method the backend cannot name has no signature to compare;
             // the signatures of the others still are.
             let slots = family
@@ -118,8 +136,9 @@ pub(super) fn report(ir: &IrFile, facts: &SlotSignatureFacts<'_>, diags: &mut Di
                             super::class_clash_span(ir, class_id as u32).map_or(0, |span| span.lo);
                         reports.push((
                             offset,
+                            SlotClashKind::ConflictingInherited,
                             message(
-                                "inherited platform declarations clash",
+                                "Inherited platform declarations clash",
                                 name,
                                 descriptor,
                                 &listed,
@@ -132,19 +151,23 @@ pub(super) fn report(ir: &IrFile, facts: &SlotSignatureFacts<'_>, diags: &mut Di
                         };
                         reports.push((
                             offset,
-                            message("accidental override", name, descriptor, &listed),
+                            SlotClashKind::AccidentalOverride,
+                            message("Accidental override", name, descriptor, &listed),
                         ));
                     }
                 }
             }
         }
     }
-    reports.sort_by_key(|(offset, _)| *offset);
-    let found = !reports.is_empty();
-    for (offset, message) in reports {
-        diags.error(Span::new(offset, offset), message);
-    }
-    found
+    reports.sort_by_key(|(offset, _, _)| *offset);
+    reports
+        .into_iter()
+        .map(|(offset, kind, message)| SlotClash {
+            kind,
+            offset,
+            message,
+        })
+        .collect()
 }
 
 fn declaration_offset(ir: &IrFile, function: &ResolvedSlotFunction) -> Option<u32> {

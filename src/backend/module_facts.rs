@@ -168,8 +168,8 @@ pub struct BackendClassifierFact {
     /// The classifier a source class's static `CREATOR` field is declared as: a `@JvmField`
     /// property named `CREATOR` of its companion. Dependencies publish none.
     pub creator_field_type: Option<TypeName>,
-    /// For an annotation class its provider published, the elements its constructor declares.
-    /// A source annotation class does not publish them here yet.
+    /// For an annotation class, the elements its constructor declares: published by its provider
+    /// for a dependency and read from the primary constructor for a source declaration.
     pub annotation_constructor: Option<AnnotationConstructorFact>,
 }
 
@@ -221,7 +221,71 @@ struct SourceDeclaration {
     enum_entries: Option<Vec<crate::types::EnumEntryFacts>>,
 }
 
+/// The elements the primary constructor of the source annotation class `declaration` declares, in
+/// declaration order. `None` while its constructor or any parameter type is not published.
+fn source_annotation_constructor(
+    index: &crate::fir::ResolvedModuleIndex,
+    declaration: crate::fir::DeclarationId,
+) -> Option<AnnotationConstructorFact> {
+    let constructor = index
+        .owned_declarations(declaration)
+        .iter()
+        .copied()
+        .find(|&child| {
+            index.declaration_anchor(child).is_some_and(|anchor| {
+                anchor.kind == crate::fir::DeclarationKind::Constructor && anchor.sibling == 0
+            })
+        })?;
+    let callable = index.callable_for_declaration(constructor)?;
+    let signature = index.signature(constructor)?;
+    let mut elements = Vec::with_capacity(signature.parameters.len());
+    let mut vararg = None;
+    for (ordinal, parameter) in signature.parameters.iter().enumerate() {
+        let header = index.callable_parameter(callable.id, ordinal as u32)?;
+        let name = index.callable_parameter_name(callable.id, ordinal as u32)?;
+        let mut ty = parameter.get();
+        if header.flags().is_vararg() {
+            vararg = Some(ordinal);
+            ty = ty.declared_vararg()?;
+        }
+        elements.push((Box::from(name), ty));
+    }
+    Some(AnnotationConstructorFact {
+        elements: elements.into_boxed_slice(),
+        vararg,
+    })
+}
+
 impl BackendClassifierFact {
+    /// The header of a non-public class a library declares: a final class with the direct
+    /// supertypes its declaration lists, which is all a backend asks of a class it never lowers.
+    pub fn library_local_class(supertypes: Vec<TypeName>) -> Self {
+        Self {
+            klib_identity: None,
+            runtime_exception: None,
+            declaration_name: None,
+            access: crate::libraries::ClassifierAccess::Private,
+            is_kotlin: true,
+            mapped_builtin: false,
+            source: false,
+            outer_instance: None,
+            kind: crate::libraries::TypeKind::Class,
+            is_abstract: false,
+            is_extensible: false,
+            supertypes: supertypes.into_boxed_slice(),
+            annotations: Box::default(),
+            own_type_parameter_count: 0,
+            type_param_variances: Box::default(),
+            value_underlying: None,
+            value_declaration: None,
+            role: None,
+            companion: None,
+            enum_entries_accessor: None,
+            creator_field_type: None,
+            annotation_constructor: None,
+        }
+    }
+
     fn from_library(classifier: TypeName, shape: &LibraryType) -> Self {
         Self {
             klib_identity: shape.klib_identity.clone(),
@@ -591,8 +655,10 @@ impl BackendModuleFacts {
                 type_param_variances,
                 value_underlying,
                 value_declaration,
-                // A source declaration is neither a mapped collection builtin nor a `FunctionN`.
-                role: None,
+                // A source declaration is neither a mapped collection builtin nor a `FunctionN`;
+                // only an `external` interface plays a role in a cast.
+                role: (is_interface && flags.has(crate::fir::DeclarationFlags::EXTERNAL))
+                    .then_some(crate::types::ClassifierRole::ExternalInterface),
                 companion: companion.clone(),
                 enum_entries_accessor: (kind == crate::libraries::TypeKind::Enum).then(|| {
                     EnumEntriesAccessor::from_member(
@@ -603,7 +669,9 @@ impl BackendModuleFacts {
                     )
                 }),
                 creator_field_type,
-                annotation_constructor: None,
+                annotation_constructor: (kind == crate::libraries::TypeKind::Annotation)
+                    .then(|| source_annotation_constructor(index, declaration))
+                    .flatten(),
             };
             source_declarations.insert(
                 classifier.classifier,
@@ -800,6 +868,7 @@ impl BackendModuleFacts {
                 .classifiers
                 .get(classifier)
                 .is_some_and(|fact| fact.source && !fact.is_interface()),
+            super::instance_links::InstanceEntry::DependencySupport(_) => false,
         }
     }
 
@@ -900,6 +969,25 @@ impl BackendModuleFacts {
         classifier: TypeName,
     ) -> Option<&[crate::fir::ResolvedInheritedDefault]> {
         self.inherited_defaults.get(&classifier).map(Box::as_ref)
+    }
+
+    #[cfg(test)]
+    pub(super) fn publish_test_source_class_members(
+        &mut self,
+        classifier: TypeName,
+        members: super::source_class_members::SourceClassMembers,
+    ) {
+        self.source_class_members.insert(classifier, members);
+    }
+
+    #[cfg(test)]
+    pub(super) fn publish_test_inherited_defaults(
+        &mut self,
+        classifier: TypeName,
+        defaults: Vec<crate::fir::ResolvedInheritedDefault>,
+    ) {
+        self.inherited_defaults
+            .insert(classifier, defaults.into_boxed_slice());
     }
 
     /// Each instantiable source class of the module, whichever file declares it, that can be an
@@ -1054,6 +1142,10 @@ fn source_creator_field_type(
 pub struct CheckedBackendClassifiers<'a> {
     module: &'a BackendModuleFacts,
     dependencies: &'a dyn SymbolSource,
+    /// The headers of the non-public classes a library declares and a unit names without
+    /// lowering. No provider publishes them for source name resolution; they are keyed by the
+    /// identity their file-local signature gives, which no source spelling can write.
+    library_local: HashMap<TypeName, Arc<BackendClassifierFact>>,
     /// Dependency facts already validated and built by this view, so each classifier crosses the
     /// boundary once however often the backend asks for it.
     dependency_facts: std::sync::Mutex<HashMap<TypeName, Arc<BackendClassifierFact>>>,
@@ -1064,8 +1156,18 @@ impl<'a> CheckedBackendClassifiers<'a> {
         Self {
             module,
             dependencies,
+            library_local: HashMap::default(),
             dependency_facts: Default::default(),
         }
+    }
+
+    /// This view with the headers of the non-public library classes a unit names, by identity.
+    pub fn with_library_local_classes(
+        mut self,
+        classes: HashMap<TypeName, Arc<BackendClassifierFact>>,
+    ) -> Self {
+        self.library_local = classes;
+        self
     }
 
     pub fn module(&self) -> &BackendModuleFacts {
@@ -1109,6 +1211,9 @@ impl BackendClassifierSource for CheckedBackendClassifiers<'_> {
         }
         if self.module.is_body_local(classifier) {
             return None;
+        }
+        if let Some(fact) = self.library_local.get(&classifier) {
+            return Some(fact.clone());
         }
         let mut cache = self.dependency_facts.lock().unwrap();
         if let Some(fact) = cache.get(&classifier) {
@@ -1488,19 +1593,11 @@ fn visit_default_realization(realization: &DefaultCallRealization, visit: &mut i
 
 fn visit_inline_plan(plan: &InlineBodyPlan, visit: &mut impl FnMut(Ty)) {
     if let InlineBodyPlan::InvokeLambda {
-        prologue,
-        cleanup,
-        recovery,
-        ..
+        prologue, cleanup, ..
     } = plan
     {
         for call in prologue.iter().chain(cleanup) {
             visit_callable(&call.callable, &mut *visit);
-        }
-        if let Some(recovery) = recovery {
-            visit(recovery.caught);
-            visit_member(&recovery.constructor, &mut *visit);
-            visit_callable(&recovery.failure.callable, &mut *visit);
         }
     }
 }
@@ -1585,6 +1682,28 @@ mod tests {
     use super::*;
     use crate::symbol_source::SymbolSource;
     use crate::types::ClassifierFactSource;
+
+    #[test]
+    fn a_library_local_class_header_answers_the_backend_and_no_source_lookup() {
+        let facts = classifier_name_snapshot("class A");
+        let dependencies = crate::libraries::EmptySymbolSource;
+        let hidden = crate::types::type_name("$klib-local$lib/0/1");
+        let other = crate::types::type_name("$klib-local$other/0/1");
+        let parent = crate::types::type_name("lib/Parent");
+        let view = CheckedBackendClassifiers::new(&facts, &dependencies)
+            .with_library_local_classes(HashMap::from_iter([(
+                hidden,
+                Arc::new(BackendClassifierFact::library_local_class(vec![parent])),
+            )]));
+        let header =
+            BackendClassifierSource::classifier(&view, hidden).expect("a published header");
+        assert_eq!(&*header.supertypes, &[parent]);
+        assert_eq!(header.kind, crate::libraries::TypeKind::Class);
+        // The same file and slot of another library is another declaration, and the header is
+        // no declaration a source name can reach.
+        assert!(BackendClassifierSource::classifier(&view, other).is_none());
+        assert!(dependencies.classifier(hidden).is_none());
+    }
 
     fn classifier_name_snapshot(source: &str) -> BackendModuleFacts {
         let mut diagnostics = crate::diag::DiagSink::new();

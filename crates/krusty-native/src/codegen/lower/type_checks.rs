@@ -97,7 +97,8 @@ impl<'a> FileLowering<'a> {
             }
             krusty::backend::CheckedIrUnitKind::DependencySupport => {
                 self.exported.contains(&class)
-                    || self.dependency_signatures.classifier(class).is_some()
+                    || (self.dependency_signatures.classifier(class).is_some()
+                        && !self.runtime_owns_instances(class))
             }
         };
         if !named {
@@ -115,6 +116,13 @@ impl<'a> FileLowering<'a> {
         Ok((descriptor, Some(symbol)))
     }
 
+    /// Whether the runtime, not this file, makes the instances of `class`: an unsigned array's
+    /// instances are the runtime's views, which wear the runtime's descriptor even when this file
+    /// declares the class to lower the library's members of it.
+    fn runtime_owns_instances(&self, class: ClassId) -> bool {
+        Ty::obj_name(self.ir.classes[class as usize].fq_name).is_unsigned_array()
+    }
+
     /// The descriptor of the class of this file that `target` names. An unsigned array names none:
     /// its instances are the runtime's views, which wear the runtime's descriptor even when this
     /// file declares the class to lower the library's members of it.
@@ -128,6 +136,21 @@ impl<'a> FileLowering<'a> {
         Some(self.classes[class as usize].descriptor)
     }
 
+    /// Whether `ty` is a library object that no unit of the program materialized, so that
+    /// [`Self::type_descriptor`] found no descriptor published for it. Its one instance is made
+    /// where its class is emitted, so with no class emitted there is no instance to test, and a
+    /// type test of it answers `false`.
+    pub(super) fn is_unmaterialized_library_object(&self, ty: Ty) -> bool {
+        ty.non_null()
+            .obj_internal()
+            .and_then(|name| self.classifiers.classifier(name))
+            .is_some_and(|fact| {
+                fact.kind == krusty::libraries::TypeKind::Object
+                    && !fact.source
+                    && fact.klib_identity.is_some()
+            })
+    }
+
     /// The runtime descriptor for a represented type: a class of this file or of another file of
     /// the module, or a built-in.
     pub(super) fn type_descriptor(&mut self, ty: Ty) -> Result<Option<DataId>, Unsupported> {
@@ -139,6 +162,22 @@ impl<'a> FileLowering<'a> {
             .and_then(|name| super::representation::runtime_value_box(self.classifiers, name))
         {
             return self.import_data(runtime.descriptor).map(Some);
+        }
+        // `kotlin.Number` is laid out from the stdlib KLIB for subclass vtables, while its runtime
+        // marker `kt_type_number` is the shared ancestor of both laid-out `Number` subclasses and
+        // boxed primitives. Type checks and `Number::class` must therefore name `kt_type_number`
+        // even when `kotlin.Number` has a published layout.
+        if target
+            .obj_internal()
+            .is_some_and(super::classifier_shapes::is_number)
+        {
+            return self.import_data("kt_type_number").map(Some);
+        }
+        if let Some(symbol) = target
+            .obj_internal()
+            .and_then(super::classifier_shapes::runtime_provided_descriptor)
+        {
+            return self.import_data(symbol).map(Some);
         }
         if let Some(descriptor) = self.declared_class_descriptor(target) {
             return Ok(Some(descriptor));
@@ -205,15 +244,6 @@ impl<'a> FileLowering<'a> {
             Ty::UShort => "kt_type_ushort",
             Ty::UInt => "kt_type_uint",
             Ty::ULong => "kt_type_ulong",
-            // Kotlin's two built-in supertypes of the value types. Neither has instances of its
-            // own, so each is a descriptor the boxes point at — which is why naming one here is
-            // enough for `is` and needs nothing at the site.
-            _ if target
-                .obj_internal()
-                .is_some_and(super::classifier_shapes::is_number) =>
-            {
-                "kt_type_number"
-            }
             // `Unit` reaches a type check spelled as the object it is rather than as the carrier
             // `Ty::Unit` names, and it is one type either way.
             _ if target
@@ -321,37 +351,27 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
 
     /// Realize `x!!`: evaluate the receiver once, reject `null`, and otherwise pass its value
     /// through. A nullable primitive is unboxed after the check.
-    ///
-    /// An asserted nullable substitution of an erased generic number is one boundary, not a
-    /// stored wrapper followed by an assertion. It consumes the physical reference before the
-    /// declaration coercion can check it as that wrapper; after the null check Kotlin reads it
-    /// through `Number.toX`.
     pub(super) fn not_null_assert(&mut self, operand: u32) -> Result<Option<Value>, Unsupported> {
         let ty = self.physical_type(operand);
-        let (value, primitive) = match self.asserted_declaration_number(operand) {
-            Some((produced, primitive)) => (self.reference(produced)?, Some(primitive)),
-            None => match ty {
-                // Preserve the expression's representation across `!!`. In particular, a value
-                // class over a reference carrier is already a nullable pointer, but coercing it
-                // to `Any` here would allocate its value-class box and hand that box to a
-                // consumer which still expects the underlying carrier.
-                Some(_) => {
-                    let Some(value) = self.expression(operand)? else {
-                        return Ok(None);
-                    };
-                    (value, None)
-                }
-                None => (self.reference(operand)?, None),
-            },
+        let value = match ty {
+            // Preserve the expression's representation across `!!`. In particular, a value
+            // class over a reference carrier is already a nullable pointer, but coercing it
+            // to `Any` here would allocate its value-class box and hand that box to a
+            // consumer which still expects the underlying carrier.
+            Some(_) => {
+                let Some(value) = self.expression(operand)? else {
+                    return Ok(None);
+                };
+                value
+            }
+            None => self.reference(operand)?,
         };
         if self.terminated {
             return Ok(None);
         }
-        // The erased generic-number boundary above is always a reference. Every other reference
-        // carrier can be null and is checked in place; a scalar cannot represent null, so `!!`
-        // is only the identity operation for it.
-        let checked = if primitive.is_some() || ty.is_none_or(|ty| self.carrier(ty) == Carrier::Ref)
-        {
+        // A reference carrier can be null and is checked in place; a scalar cannot represent
+        // null, so `!!` is only the identity operation for it.
+        let checked = if ty.is_none_or(|ty| self.carrier(ty) == Carrier::Ref) {
             self.runtime_call("kt_not_null", &[any()], any(), &[value])?
                 .expect("`kt_not_null` returns its argument")
         } else {
@@ -359,9 +379,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         };
         if self.terminated {
             return Ok(None);
-        }
-        if let Some(primitive) = primitive {
-            return self.number_result(checked, primitive);
         }
         // `!!` changes the semantic occurrence from nullable to non-null even when both happen to
         // use a reference carrier. That distinction matters for value classes: `Outer?` may be a
@@ -580,7 +597,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         // This coercion converts a declaration result to its selected use-site type. A getter
         // read records its declaration type like a call does. A bare type parameter returns a reference, but
         // the operation that reads it depends on the selected result. Kotlin discards a `Unit`
-        // result, reads a non-null number through `Number.toX`, and checks every other concrete
+        // result, and checks every other concrete
         // result against its own runtime type before adapting the representation. A nullable
         // primitive remains in that last group: storing `f<T>()` into `Int?` checks the `Integer`
         // wrapper rather than accepting an arbitrary `Number`.
@@ -595,12 +612,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         {
             if type_operand == Ty::Unit {
                 return self.coerce(arg, type_operand);
-            }
-            if !type_operand.is_nullable() && type_operand.is_numeric() {
-                let Some(value) = self.receiver(arg)? else {
-                    return Ok(None);
-                };
-                return self.number_result(value, type_operand);
             }
             return self.type_operation(
                 IrTypeOp::Cast,
@@ -628,6 +639,16 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     return self.language_instance_check(op, arg, settled);
                 }
                 let Some(descriptor) = self.instance_check_descriptor(tested)? else {
+                    // A library object the program never emitted has no instance to test, as
+                    // for a `catch` of one: `is` answers `false` (`null` only for `is X?`).
+                    if self.file.is_unmaterialized_library_object(tested) {
+                        let settled = if tested.is_nullable() {
+                            Settled::Null
+                        } else {
+                            Settled::Never
+                        };
+                        return self.language_instance_check(op, arg, settled);
+                    }
                     return Err(declined!(
                         "an `is` check against `{}`",
                         type_name_of(type_operand)
@@ -798,115 +819,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     }
 
     /// The declaration result a result-boundary wrapper has to check.
-    ///
-    /// A call or property read carries that type on itself. Blocks are transparent because
-    /// argument ordering may have wrapped the producer in its evaluation statements. An inlined
-    /// function whose result is an unreified type parameter records that parameter on the frame
-    /// instead: the copied body may already be the template's own result coercion, or a producer
-    /// whose recorded type was specialized, and neither of those still says the result is erased.
-    fn declared_call_result(&self, mut expression: u32) -> Option<Ty> {
-        let mut erased_inline = None;
-        loop {
-            if erased_inline.is_none() {
-                erased_inline = self.file.ir.erased_inline_declaration_type(expression);
-            }
-            match self.file.ir.expr(expression) {
-                IrExpr::Call { .. }
-                | IrExpr::MethodCall { .. }
-                | IrExpr::GetField { .. }
-                | IrExpr::PropertyRead { .. } => {
-                    return self.erased_or_recorded(expression, erased_inline);
-                }
-                IrExpr::Checked(operation)
-                    if matches!(**operation, IrCheckedOperation::PropertyRead { .. }) =>
-                {
-                    return self.erased_or_recorded(expression, erased_inline);
-                }
-                IrExpr::Block {
-                    value: Some(value), ..
-                } => expression = *value,
-                _ => return erased_inline,
-            }
-        }
-    }
-
-    /// A recorded type parameter is the declaration result. Once specialization has replaced it
-    /// with the call's substitution, the frame's erased parameter is the one the check still uses.
-    fn erased_or_recorded(&self, expression: u32, erased_inline: Option<Ty>) -> Option<Ty> {
-        let recorded = self.file.ir.call_declared_ret.get(&expression).copied();
-        match recorded {
-            Some(recorded) if recorded.non_null().is_ty_param() => Some(recorded),
-            _ => erased_inline.or(recorded),
-        }
-    }
-
-    /// The erased call result beneath `f<T>()!!` when the selected nullable substitution is a
-    /// numeric primitive. The assertion consumes the call's reference directly: the intermediate
-    /// nullable wrapper was never a stored or explicitly cast value, so checking it as (for
-    /// example) `Integer` would reject the `Long` that Kotlin's following `Number.intValue`
-    /// accepts.
-    pub(super) fn asserted_declaration_number(&self, expression: u32) -> Option<(u32, Ty)> {
-        if !self
-            .file
-            .ir
-            .declaration_result_coercions
-            .contains(&expression)
-        {
-            return None;
-        }
-        let IrExpr::TypeOp {
-            op: IrTypeOp::ImplicitCoercion,
-            arg,
-            type_operand,
-            ..
-        } = self.file.ir.expr(expression)
-        else {
-            return None;
-        };
-        let primitive = type_operand.nullable_primitive()?;
-        if !primitive.is_numeric()
-            || !self
-                .declared_call_result(*arg)
-                .is_some_and(|declared| declared.non_null().is_ty_param())
-        {
-            return None;
-        }
-        Some((*arg, primitive))
-    }
-
-    /// Read an erased reference as a non-null Kotlin number. The cast to `Number` is observable:
-    /// an unchecked generic result can hold a string, which must raise `ClassCastException`
-    /// rather than reaching the runtime conversion as an impossible descriptor.
-    pub(super) fn number_result(
-        &mut self,
-        value: Value,
-        target: Ty,
-    ) -> Result<Option<Value>, Unsupported> {
-        debug_assert!(target.is_numeric() && !target.is_nullable());
-        let descriptor = self
-            .file
-            .type_descriptor(Ty::obj("kotlin/Number"))?
-            .expect("the native runtime defines kotlin.Number");
-        let descriptor = self.data_address(descriptor);
-        let Some(number) = self.runtime_call(
-            "kt_cast_non_null",
-            &[any(), any()],
-            any(),
-            &[value, descriptor],
-        )?
-        else {
-            return Ok(None);
-        };
-        if self.terminated {
-            return Ok(None);
-        }
-        let suffix = scalar_suffix(target).expect("a numeric primitive has a scalar suffix");
-        self.runtime_call(
-            &format!("kt_number_to_{suffix}"),
-            &[any()],
-            target,
-            &[number],
-        )
+    fn declared_call_result(&self, expression: u32) -> Option<Ty> {
+        self.file.ir.declared_call_result(expression)
     }
 
     /// `value as T` for an erased `T`: `null` raises the NullPointerException naming `T`, and

@@ -151,6 +151,26 @@ impl Checker<'_> {
             && self.semantic_sam_signature(target.non_null()).is_none()
     }
 
+    /// Whether a lambda literal's own syntax fixes its function shape: it writes every parameter
+    /// type, so its natural function type is evidence for the callee's variables before
+    /// selection. Not so for an anonymous function, which kotlinc checks against the expected
+    /// function type, nor when the parameter's shape carries a receiver or context parameters that
+    /// written value-parameter types do not supply; the lambda then stays postponed for the
+    /// selected parameter. `expected` is the parameter's function shape, when it has one.
+    pub(super) fn lambda_syntax_fixes_function_shape(
+        &self,
+        argument: ExprId,
+        expected: Option<Ty>,
+    ) -> bool {
+        matches!(self.file.expr(argument), Expr::Lambda { .. })
+            && !self.file.anon_fun_lambdas.contains(&argument.0)
+            && !self.lambda_parameters_are_contextual(argument)
+            && !expected.is_some_and(|shape| {
+                matches!(shape.kind(), TyKind::Fun(function)
+                    if function.has_receiver || function.context_count > 0)
+            })
+    }
+
     /// Whether a lambda argument of `call` is inlined by an inline-only overload of its
     /// top-level family: the shared argument mapper admits the call's arguments against that
     /// overload's parameters, and one of them is function-shaped. An unrelated inline-only overload
@@ -400,6 +420,10 @@ impl Checker<'_> {
         let selected = match mapped.as_slice() {
             [] => return None,
             [_] => 0,
+            // `+EagerLambdaAnalysis` analyzes a lambda before the candidates are compared, so
+            // several applicable candidates leave it unshaped here; eager analysis narrows the
+            // family from the lambda's own result.
+            _ if self.file.language.eager_lambda_analysis => return None,
             _ => {
                 let arg_tys = partial
                     .iter()
@@ -440,6 +464,7 @@ impl Checker<'_> {
             candidate.call_sig.lambda_receiver_params,
         );
         let semantic = candidate.semantic_signature();
+        let mut bounded_formals = Vec::new();
         let mut binds = self.mapped_generic_call_bindings(
             candidate,
             None,
@@ -457,9 +482,10 @@ impl Checker<'_> {
                 .ok()?;
             // Result context completes open variables; explicit, receiver and ordinary-argument
             // bindings remain authoritative and final applicability checks their compatibility.
-            for (formal, actual) in inferred {
-                binds.entry(formal).or_insert(actual);
-            }
+            // A variable only this bound solved stays open to the lambdas that produce it: the
+            // expected type is an upper constraint on it, not its value.
+            bounded_formals =
+                super::lambda_returns::merge_expected_result_bindings(&mut binds, None, inferred);
         }
         let is_packed = |index: usize, parameter| {
             is_packed_vararg_argument(
@@ -515,7 +541,7 @@ impl Checker<'_> {
                 } else {
                     param
                 };
-                functional_argument_expectation(
+                let mut expectation = functional_argument_expectation(
                     self.libraries,
                     &self.fed_source(),
                     &candidate.call_sig,
@@ -523,7 +549,12 @@ impl Checker<'_> {
                     parameter_index,
                     param,
                     Some(&semantic),
-                )
+                )?;
+                expectation.result_bounded = matches!(
+                    packed_vararg_element(declared, packed).non_null().kind(),
+                    TyKind::Fun(function) if crate::types::ty_mentions_param(function.ret, &bounded_formals)
+                );
+                Some(expectation)
             })
             .collect();
         let selected_parameters = argument_parameters
@@ -578,7 +609,7 @@ impl Checker<'_> {
             })
             .find_map(|o| {
                 let semantic = o.semantic_signature();
-                let mut binds = crate::fx_hash::HashMap::default();
+                let mut binds = crate::types::TyParamBindings::default();
                 if let Some(recv_sig) = semantic.receiver {
                     crate::symbol_resolver::unify_ty(recv_sig, receiver, &mut binds);
                 }
@@ -1054,6 +1085,7 @@ impl Checker<'_> {
             !semantic.formals.iter().any(|declared| declared == formal)
                 || fixed_expectation_formals.contains(formal)
         });
+        let mut expected_only_formals = Vec::new();
         if let Some(expected) = result_constraint.expected() {
             let contextual = self
                 .contextual_lambda_result_bindings(&result_semantic, expected)
@@ -1068,11 +1100,14 @@ impl Checker<'_> {
             );
             for (formal, actual) in self.expected_result_bindings(
                 &result_semantic,
-                evidence,
+                evidence.clone(),
                 (Some(argument_map), args),
                 contextual,
             ) {
                 if !fixed_expectation_formals.contains(&formal) {
+                    if !evidence.contains_key(formal.as_str()) {
+                        expected_only_formals.push(formal);
+                    }
                     binds.insert(formal, actual);
                     expectation_binds.insert(formal, actual);
                     fixed_expectation_formals.insert(formal);
@@ -1245,6 +1280,28 @@ impl Checker<'_> {
                 })
             })
             .collect::<Vec<_>>();
+        let bounded_results = fixed_expected_types
+            .iter()
+            .enumerate()
+            .map(|(argument, fixed)| {
+                let declared_return = argument_parameters.get(argument).and_then(|parameter| {
+                    match parameter.non_null().kind() {
+                        TyKind::Fun(function) => Some(function.ret),
+                        _ => None,
+                    }
+                });
+                fixed.is_some()
+                    && declared_return.is_some_and(|declared_return| {
+                        let mentioned = semantic.formals.iter().filter(|formal| {
+                            ty_mentions_param(declared_return, std::slice::from_ref(*formal))
+                        });
+                        mentioned
+                            .clone()
+                            .all(|formal| expected_only_formals.contains(formal))
+                            && mentioned.count() > 0
+                    })
+            })
+            .collect::<Vec<_>>();
         // Presence of a function-typed parameter is the expectation. Its input list may legitimately
         // be empty (`() -> T`); using `!parameters.is_empty()` erased that distinction and caused a
         // selected zero-argument inline lambda to be checked as an unlabelled standalone closure.
@@ -1268,6 +1325,7 @@ impl Checker<'_> {
             shape.param_types = Some(param_types);
             shape.expected_types = Some(expected_types);
             shape.fixed_expected_types = Some(fixed_expected_types);
+            shape.bounded_results = Some(bounded_results);
         }
         // The parameter's own function TYPE (already substituted into `param_types`) carries the
         // receiver's type ARGUMENTS (`Config<T>.() -> Unit` with `T` bound by this call) and the
@@ -1447,7 +1505,8 @@ impl Checker<'_> {
         vararg_index: Option<usize>,
         (parameter_indices, args): (Option<&[usize]>, &[ExprId]),
     ) -> crate::symbol_resolver::GSigBinds {
-        crate::symbol_resolver::infer_generic_call_bindings(
+        crate::symbol_resolver::infer_generic_call_bindings_from_symbols(
+            &self.fed_source(),
             signature,
             partial.iter().enumerate().filter_map(|(argument, actual)| {
                 let actual = (*actual)?;
@@ -1666,8 +1725,9 @@ impl Checker<'_> {
     /// inputs for it, kotlinc cannot analyze the lambda before choosing, and the call is ambiguous
     /// between those candidates (`Err`).
     pub(super) fn receiverless_lambda_shape(
-        &self,
+        &mut self,
         lexical_scope: &CheckerScope<'_>,
+        call_expr: ExprId,
         overloads: &[crate::libraries::FunctionInfo],
         name: &str,
         call: UntypedLambdaCall<'_>,
@@ -1719,6 +1779,67 @@ impl Checker<'_> {
                 .into_iter()
                 .map(|(overload, _)| overload.clone())
                 .collect());
+        }
+        // A tie the lambda's result refines (`@OverloadResolutionByLambdaReturnType`) is decided as
+        // an extension call's is: the call's own selection leaves the tied candidates, and the
+        // shared tie choice refines them by what the lambda produces.
+        if shaped.len() > 1
+            && shaped.iter().any(|(overload, _)| {
+                crate::symbol_resolver::postponed_lambda_selection::refines_by_lambda_result(
+                    overload,
+                )
+            })
+        {
+            let arg_tys = call
+                .partial
+                .iter()
+                .zip(call.args)
+                .map(|(ty, &argument)| match (ty, self.file.expr(argument)) {
+                    (Some(ty), _) => *ty,
+                    (None, Expr::Lambda { .. }) => Ty::Error,
+                    (None, _) => Ty::Pending,
+                })
+                .collect::<Vec<_>>();
+            let selection = self.select_callable_candidate(
+                lexical_scope,
+                CallArgs {
+                    call: call_expr,
+                    args: call.args,
+                    arg_tys: &arg_tys,
+                },
+                call.type_args,
+                None,
+                CallResultConstraint::direct(call.expected),
+                shaped
+                    .iter()
+                    .map(|(overload, _)| (*overload).clone())
+                    .collect(),
+            );
+            let positions = match selection {
+                Some(
+                    CallableCandidateSelection::Selected(selected)
+                    | CallableCandidateSelection::MissingContext(selected),
+                ) => selected.candidate_index.into_iter().collect::<Vec<_>>(),
+                Some(CallableCandidateSelection::Ambiguous(_, positions)) => positions,
+                None => Vec::new(),
+            };
+            let tied = positions
+                .iter()
+                .filter_map(|&position| shaped.get(position))
+                .map(|(overload, shape)| (shape.clone(), *overload))
+                .collect::<Vec<_>>();
+            if let LambdaTieChoice::Refine { lambda, tied } =
+                self.lambda_tie_choice(call.args, tied)
+            {
+                return Ok(self
+                    .refined_lambda_tie_shape(
+                        lexical_scope,
+                        name,
+                        (lambda, call.args[lambda]),
+                        tied,
+                    )
+                    .selected());
+            }
         }
         Ok(shaped.into_iter().next().map(|(_, shape)| shape))
     }
@@ -1982,14 +2103,11 @@ impl Checker<'_> {
             .iter()
             .map(|&position| (shaped[position].1.clone(), &shaped[position].0))
             .collect::<Vec<_>>();
-        match self.extension_tie_choice(untyped.args, tied) {
-            ExtensionShapeChoice::Decided(shape) => shape,
-            ExtensionShapeChoice::Refine { lambda, tied } => self.refined_extension_lambda_shape(
-                scope,
-                name,
-                (lambda, untyped.args[lambda]),
-                tied,
-            ),
+        match self.lambda_tie_choice(untyped.args, tied) {
+            LambdaTieChoice::Decided(shape) => shape,
+            LambdaTieChoice::Refine { lambda, tied } => {
+                self.refined_lambda_tie_shape(scope, name, (lambda, untyped.args[lambda]), tied)
+            }
         }
     }
 
@@ -2016,6 +2134,7 @@ impl Checker<'_> {
             ),
             expected_types: None,
             fixed_expected_types: None,
+            bounded_results: None,
             receivers: None,
             context_counts: None,
             boxes_captures: None,
@@ -2090,11 +2209,10 @@ impl Checker<'_> {
     }
 
     /// The shape of a tie that the lambda's result refines. The lambda is probed against the first
-    /// tied candidate's fixed expectation, and the first candidate whose result accepts the
-    /// probed results shapes the lambda with its own fixed expectation. Without fixed
-    /// expectations, or when none accepts the results, the lambda is checked with an open result
-    /// and call resolution refines the tie.
-    fn refined_extension_lambda_shape(
+    /// tied candidate's expectation, and the first candidate whose result accepts the probed
+    /// results shapes the lambda. Without expectations, or when none accepts the results, the
+    /// lambda is checked with an open result and call resolution refines the tie.
+    fn refined_lambda_tie_shape(
         &mut self,
         scope: &CheckerScope<'_>,
         name: &str,
@@ -2104,12 +2222,8 @@ impl Checker<'_> {
         let expectations = tied
             .iter()
             .map(|shape| {
-                let fixed = shape
-                    .fixed_expected_types
-                    .as_ref()?
-                    .get(position)
-                    .copied()??;
-                match fixed.non_null().kind() {
+                let expected = shape.expected_types.as_ref()?.get(position).copied()??;
+                match expected.non_null().kind() {
                     TyKind::Fun(signature) => Some(signature),
                     _ => None,
                 }
@@ -2145,29 +2259,24 @@ impl Checker<'_> {
     /// (`@OverloadResolutionByLambdaReturnType` on a tied candidate, exactly one lambda argument,
     /// and tied function types with the same inputs). Any other tie is an ambiguity that claims
     /// the call without shaping its lambdas.
-    fn extension_tie_choice(
+    fn lambda_tie_choice(
         &self,
         args: &[ExprId],
         tied: Vec<(
             crate::symbol_resolver::LambdaCallShape,
             &crate::libraries::FunctionInfo,
         )>,
-    ) -> ExtensionShapeChoice {
+    ) -> LambdaTieChoice {
         let Some(((first, _), others)) = tied.split_first() else {
-            return ExtensionShapeChoice::Decided(MemberExtensionLambdaShape::Absent);
+            return LambdaTieChoice::Decided(MemberExtensionLambdaShape::Absent);
         };
         if others.iter().all(|(shape, _)| shape == first) {
-            return ExtensionShapeChoice::Decided(MemberExtensionLambdaShape::Selected(Box::new(
+            return LambdaTieChoice::Decided(MemberExtensionLambdaShape::Selected(Box::new(
                 first.clone(),
             )));
         }
         let refinable = tied.iter().any(|(_, overload)| {
-            overload
-                .callable
-                .annotations
-                .contains(&crate::types::type_name(
-                    "kotlin/OverloadResolutionByLambdaReturnType",
-                ))
+            crate::symbol_resolver::postponed_lambda_selection::refines_by_lambda_result(overload)
         });
         let mut lambdas = args
             .iter()
@@ -2175,38 +2284,26 @@ impl Checker<'_> {
             .filter(|(_, &argument)| matches!(self.file.expr(argument), Expr::Lambda { .. }))
             .map(|(position, _)| position);
         let (Some(lambda), None) = (lambdas.next(), lambdas.next()) else {
-            return ExtensionShapeChoice::Decided(MemberExtensionLambdaShape::Ambiguous);
+            return LambdaTieChoice::Decided(MemberExtensionLambdaShape::Ambiguous);
         };
-        let inputs = |shape: &crate::symbol_resolver::LambdaCallShape| {
-            let parameter = shape
-                .expected_types
-                .as_ref()?
-                .get(lambda)
-                .copied()
-                .flatten()?;
-            match parameter.non_null().kind() {
-                TyKind::Fun(signature) => Some((
-                    signature.params.clone(),
-                    signature.context_count,
-                    signature.has_receiver,
-                    signature.suspend,
-                )),
-                _ => None,
-            }
-        };
-        let same_inputs = inputs(first).is_some_and(|first_inputs| {
-            others
-                .iter()
-                .all(|(shape, _)| inputs(shape).as_ref() == Some(&first_inputs))
-        });
+        let inputs = tied
+            .iter()
+            .map(|(shape, _)| {
+                crate::symbol_resolver::postponed_lambda_selection::lambda_inputs(
+                    shape.expected_types.as_ref()?.get(lambda).copied()??,
+                )
+            })
+            .collect::<Vec<_>>();
+        let same_inputs =
+            crate::symbol_resolver::postponed_lambda_selection::same_lambda_inputs(&inputs);
         crate::trace_compiler!(
             "lambda_shape",
             "extension tie refinable={refinable} same_inputs={same_inputs}"
         );
         if !refinable || !same_inputs {
-            return ExtensionShapeChoice::Decided(MemberExtensionLambdaShape::Ambiguous);
+            return LambdaTieChoice::Decided(MemberExtensionLambdaShape::Ambiguous);
         }
-        ExtensionShapeChoice::Refine {
+        LambdaTieChoice::Refine {
             lambda,
             tied: tied.into_iter().map(|(shape, _)| shape).collect(),
         }
@@ -2214,7 +2311,7 @@ impl Checker<'_> {
 }
 
 /// What an extension call's pre-lambda selection decides for its lambdas.
-enum ExtensionShapeChoice {
+enum LambdaTieChoice {
     Decided(MemberExtensionLambdaShape),
     /// A tie that the result of the lambda argument at `lambda` refines.
     Refine {
@@ -2374,7 +2471,36 @@ pub(super) struct CallLambdaShaping {
     pub(super) provider_parameters: Option<Vec<Option<Ty>>>,
 }
 
+/// Whether receiver member shaping includes standalone inner-classifier constructors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ValueMemberFamilyScope {
+    MemberLevel,
+    ExplicitReceiver,
+}
+
 impl Checker<'_> {
+    /// The member family `receiver.name(...)` selects from: the receiver's member overloads, joined
+    /// by the inner-classifier constructors `family_scope` exposes beside them.
+    pub(super) fn value_member_family(
+        &self,
+        receiver: Ty,
+        name: &str,
+        family_scope: ValueMemberFamilyScope,
+    ) -> ProviderMemberFamily {
+        let mut members = self.resolver().member_overloads(receiver, name);
+        if family_scope == ValueMemberFamilyScope::ExplicitReceiver || !members.is_empty() {
+            members.splice(
+                0..0,
+                self.member_level_constructor_candidates(receiver, name),
+            );
+        }
+        ProviderMemberFamily {
+            result_constraint: CallResultConstraint::None,
+            receiver,
+            members,
+        }
+    }
+
     /// Decide, ONCE, where each lambda argument of a member call gets its shape — including the
     /// safe-call arguments typed from the selected receiver callable.
     ///
@@ -2386,7 +2512,7 @@ impl Checker<'_> {
         &mut self,
         scope: &CheckerScope<'_>,
         call: ExprId,
-        (receiver, name): (Ty, &str),
+        (receiver, name, family_scope): (Ty, &str, ValueMemberFamilyScope),
         untyped: UntypedLambdaCall<'_>,
         result_constraint: CallResultConstraint,
         module_member: Option<(&crate::libraries::LibraryMember, Option<&GenericMemberPlan>)>,
@@ -2428,7 +2554,7 @@ impl Checker<'_> {
                     call,
                     ProviderMemberFamily {
                         result_constraint,
-                        ..self.value_member_family(receiver, name)
+                        ..self.value_member_family(receiver, name, family_scope)
                     },
                     name,
                     (args, partial),

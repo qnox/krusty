@@ -258,9 +258,14 @@ impl ProductionSignatureSemantics<'_> {
             return self.record_source_diagnostic_at(owner.0, owner.1, span, message);
         }
         let segment = match miss {
-            Some(crate::symbol_resolver::ClassifierMiss::Unresolved(segment)) => segment,
+            Some(crate::symbol_resolver::ClassifierMiss::Unresolved(segment)) => segment.name,
             _ => spelling.to_string(),
         };
-        self.record_unresolved_reference_at(owner.0, owner.1, span, &segment)
+        self.record_source_diagnostic_at(
+            owner.0,
+            owner.1,
+            span,
+            crate::diagnostic_wording::unresolved_type_reference(&segment),
+        )
     }
 }

@@ -3,11 +3,29 @@
 use crate::ir::{
     Callee, FnParamInfo, IrFile, IrFunction, IrGeneratedParameterRole, IrParameterIdentity,
 };
-use crate::libraries::KlibDependencyCallable;
+use crate::libraries::{KlibDeclarationSignature, KlibDependencyCallable};
+use crate::metadata::klib_ir::KlibIrSignature;
 
 use super::super::body_lowering::LinkedCallee;
 
 impl super::Linker<'_, '_> {
+    /// The constructor or method of an external class private to this file that `callee` names,
+    /// which is the host's operation.
+    pub(super) fn file_local_js_external(
+        &mut self,
+        ir: &mut IrFile,
+        callee: &KlibIrSignature,
+    ) -> Option<LinkedCallee> {
+        let &KlibIrSignature::FileLocal { file, slot } = callee else {
+            return None;
+        };
+        let identity = KlibDependencyCallable {
+            module: self.active_module.clone(),
+            declaration: KlibDeclarationSignature::FileLocal { file, slot },
+        };
+        self.js_external(ir, &identity)
+    }
+
     pub(super) fn js_external(
         &mut self,
         ir: &mut IrFile,
@@ -45,7 +63,7 @@ impl super::Linker<'_, '_> {
             function
         });
         Some(LinkedCallee {
-            callee: Callee::Local(function),
+            callee: Callee::local(function),
             receiver: declaration.receiver,
             params: declaration.params.clone(),
             ret: declaration.ret,
@@ -55,6 +73,7 @@ impl super::Linker<'_, '_> {
             type_parameter_bounds: None,
             class_type_parameters: Vec::new(),
             parameter_defaults: Vec::new(),
+            vararg: None,
             edge: Default::default(),
         })
     }

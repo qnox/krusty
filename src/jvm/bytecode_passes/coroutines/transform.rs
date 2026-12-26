@@ -408,7 +408,9 @@ pub(crate) fn transform_named_function(
         }
         drop_suspension_markers(&mut method);
         drop_unbox_inline_class_markers(&mut method, &points);
-        return Ok(Transformed::TailCalls(finish_method(method, owner)?));
+        return Ok(Transformed::TailCalls(Box::new(finish_method(
+            method, owner,
+        )?)));
     }
 
     let data_index = method.method.max_locals;

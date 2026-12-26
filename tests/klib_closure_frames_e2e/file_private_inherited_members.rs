@@ -10,6 +10,28 @@ fn dependency_file_private_classes_call_the_members_they_inherit() {
     );
 }
 
+/// A file-private class applies another file-private class to its generic superclass, so the
+/// members it inherits are fake overrides whose parameter is that private class.
+#[test]
+fn dependency_fake_overrides_apply_a_class_private_to_their_file() {
+    assert_file_private_inheritance(
+        include_str!(
+            "../box_regressions/multimodule/dependencyFakeOverrideAppliesFilePrivateClass.kt"
+        ),
+        "DependencyFakeOverrideAppliesFilePrivateClass",
+    );
+}
+
+/// A file-private class inherits a member with a type parameter of its own, so the fake override's
+/// id numbers that parameter after the class's.
+#[test]
+fn dependency_fake_overrides_keep_the_type_parameters_of_their_member() {
+    assert_file_private_inheritance(
+        include_str!("../box_regressions/multimodule/dependencyFakeOverrideOfGenericMember.kt"),
+        "DependencyFakeOverrideOfGenericMember",
+    );
+}
+
 /// A file-private abstract base keeps its constructor property and abstract member, and the
 /// file-private classes extending it inherit and implement them.
 #[test]

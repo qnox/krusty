@@ -2,6 +2,10 @@ use crate::ir::{ExprId, IrCheckedArgument, IrDeclarationArgumentBoundary, IrExpr
 use crate::types::Ty;
 
 /// Whether source-order operands already follow declaration parameter order.
+///
+/// `preceding_parameter` is the parameter of an extension receiver the call evaluates itself. The
+/// context arguments declared before it come from the enclosing scope and are evaluated ahead of
+/// that receiver, as kotlinc orders a call's operands: they do not count as out of order.
 pub(in super::super) fn follow_parameter_order(
     arguments: &[IrCheckedArgument],
     preceding_parameter: Option<u32>,
@@ -17,6 +21,9 @@ pub(in super::super) fn follow_parameter_order(
             } if !elements.is_empty() => *parameter,
             IrCheckedArgument::Default { .. } | IrCheckedArgument::Vararg { .. } => continue,
         };
+        if preceding_parameter.is_some_and(|extension| parameter < extension) {
+            continue;
+        }
         if previous.is_some_and(|previous| parameter < previous) {
             return false;
         }
@@ -29,11 +36,12 @@ pub(in super::super) fn follow_parameter_order(
 ///
 /// The edge is the checked argument-to-parameter identity. Whether that parameter's class bound
 /// later needs a platform carrier is a target decision. Omitted defaults never acquire an edge.
-pub(super) fn record(
+pub(in super::super) fn record(
     ir: &mut IrFile,
     call: ExprId,
     declaration_parameters: &[Ty],
     omitted: &[u32],
+    boundary_coercions: &[ExprId],
 ) {
     let omitted = omitted
         .iter()
@@ -60,14 +68,7 @@ pub(super) fn record(
                     argument,
                     parameter,
                     declaration,
-                    retarget_coercion: match ir.expr(argument) {
-                        IrExpr::TypeOp {
-                            op: crate::ir::IrTypeOp::ImplicitCoercion,
-                            type_operand,
-                            ..
-                        } => crate::types::ty_mentions_any_param(*type_operand),
-                        _ => false,
-                    },
+                    retarget_coercion: boundary_coercions.contains(&argument),
                 },
             )
         })

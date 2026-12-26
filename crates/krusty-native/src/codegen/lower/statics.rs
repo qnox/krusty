@@ -133,6 +133,12 @@ impl<'a> FileLowering<'a> {
             .declare_function(&symbol, linkage, &void)
             .map_err(|error| format!("declaring `{symbol}` ({error})"))?;
         self.file_init = Some(id);
+        let flag_name = format!("kt_fileinit_done_{}", source.raw());
+        let flag = self
+            .module
+            .declare_data(&flag_name, Linkage::Local, true, false)
+            .map_err(|error| format!("declaring `{flag_name}` ({error})"))?;
+        self.file_init_flag = Some(flag);
         Ok(())
     }
 
@@ -151,11 +157,10 @@ impl<'a> FileLowering<'a> {
         let id = self
             .file_init
             .ok_or_else(|| "a file initializer defined before it was declared".to_string())?;
-        let flag_name = format!("kt_fileinit_done_{}", source.raw());
         let flag = self
-            .module
-            .declare_data(&flag_name, Linkage::Local, true, false)
-            .map_err(|error| format!("declaring `{flag_name}` ({error})"))?;
+            .file_init_flag
+            .ok_or_else(|| "a file initializer defined before it was declared".to_string())?;
+        let flag_name = format!("kt_fileinit_done_{}", source.raw());
         let mut description = DataDescription::new();
         description.define(Box::new([0u8]));
         description.set_align(1);
@@ -306,28 +311,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         }
     }
 
-    pub(super) fn top_level_write(
-        &mut self,
-        target: &krusty::fir::PropertyId,
-        value: u32,
-    ) -> Result<(), Unsupported> {
-        match self.top_level(target, true)? {
-            TopLevel::Slot(index) => self.static_write(index, value),
-            TopLevel::Accessor(function) => {
-                let ty = self.file.ir.functions[function as usize].params[0];
-                let value = self.coerce(value, ty)?;
-                if self.terminated {
-                    return Ok(());
-                }
-                let Some(value) = value else {
-                    return Err("a `Unit` value assigned to a top-level property".into());
-                };
-                self.accessor_call(function, &[value])?;
-                Ok(())
-            }
-        }
-    }
-
     /// The carrier a write of a top-level property must produce.
     pub(super) fn top_level_written_ty(
         &mut self,
@@ -387,17 +370,10 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
 }
 
 impl BodyLowering<'_, '_, '_> {
-    /// Read or write a property that has a receiver its owner does not supply: an extension
-    /// property (`val Foo.bar get() = …`) or one with context parameters.
-    ///
-    /// There is no storage to reach — an extension property cannot have a backing field, because
-    /// there is no object of its own to keep one in — so every such access is a call to the
-    /// accessor the checked lowering already built. What that lowering also recorded is the
-    /// accessor's parameter ORDER, and it is the one Kotlin declares: the context parameters,
-    /// then the extension receiver, then (for a setter) the value. Reading the order back from
-    /// `IrFile::local_property_layouts` is the point of that table; deriving it from the
-    /// accessor's name or arity would be guessing at what is already written down.
-    pub(super) fn receiver_property(
+    /// Read (`value: None`) or write a property another file of the module declares, through the
+    /// entry points that file exports. Every property this file declares was realized as an
+    /// accessor call or a storage access before lowering.
+    pub(super) fn imported_property(
         &mut self,
         target: &krusty::fir::PropertyId,
         dispatch_receiver: Option<u32>,
@@ -405,68 +381,20 @@ impl BodyLowering<'_, '_, '_> {
         context_arguments: &[u32],
         value: Option<u32>,
     ) -> Result<Option<Value>, Unsupported> {
-        let Some(layout) = self.file.ir.local_property_layouts.get(target).cloned() else {
-            if !self.file.is_imported_property(target) {
-                return Err("an extension or context property with no realization".into());
-            }
-            // Another file of the module declares it and exports its accessors' entry points.
-            let declared = context_arguments
-                .iter()
-                .copied()
-                .chain(extension_receiver)
-                .collect::<Vec<_>>();
-            return match value {
-                None => self.module_property_read(target, dispatch_receiver, &declared),
-                Some(value) => self
-                    .module_property_write(target, dispatch_receiver, &declared, value)
-                    .map(|()| None),
-            };
-        };
-        // Which accessor, and whether it belongs to an owner — a member accessor is an instance
-        // method and may be overridden, so it is reached through the owner's vtable slot rather
-        // than called directly. The layout says which shape this is; nothing here derives it from
-        // an accessor's name or arity.
-        let accessors =
-            krusty::backend::receiver_property_accessors::ReceiverAccessors::of_layout(&layout)?;
-        let (function, owner) = (accessors.accessor(value.is_some())?, accessors.owner);
-        let parameters = self.file.ir.functions[function as usize].params.clone();
-        let supplied = context_arguments
+        if !self.file.is_imported_property(target) {
+            return Err("a property access with no realization".into());
+        }
+        let declared = context_arguments
             .iter()
             .copied()
             .chain(extension_receiver)
-            .chain(value)
             .collect::<Vec<_>>();
-        if supplied.len() != parameters.len() {
-            return Err(declined!(
-                "an accessor taking {} operands for {} parameters",
-                supplied.len(),
-                parameters.len()
-            ));
+        match value {
+            None => self.module_property_read(target, dispatch_receiver, &declared),
+            Some(value) => self
+                .module_property_write(target, dispatch_receiver, &declared, value)
+                .map(|()| None),
         }
-        let mut arguments = Vec::with_capacity(supplied.len());
-        // The owner's instance is the accessor's first operand, exactly as it is for any other
-        // instance method; the declared parameters follow in the order the layout recorded.
-        let dispatch = match owner {
-            None => None,
-            Some(owner) => {
-                let receiver = dispatch_receiver
-                    .ok_or_else(|| "a member accessor with no receiver".to_string())?;
-                let Some(object) = self.receiver(receiver)? else {
-                    return Ok(None);
-                };
-                Some((owner, object))
-            }
-        };
-        for (operand, ty) in supplied.iter().zip(&parameters) {
-            let Some(argument) = self.coerce(*operand, *ty)? else {
-                return Err("a `Unit` operand of a property accessor".into());
-            };
-            if self.terminated {
-                return Ok(None);
-            }
-            arguments.push(argument);
-        }
-        self.call_receiver_accessor(function, dispatch, &arguments)
     }
 
     /// Call `function`, the accessor of a property with a receiver or context parameters, with its

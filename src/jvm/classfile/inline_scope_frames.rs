@@ -183,9 +183,14 @@ impl CodeBuilder {
     pub fn named_local_entries(&self) -> Cow<'_, [LocalEntry]> {
         let numbered = !self.inline_scope_frames().is_empty();
         let split = !self.inline_scopes.finalizer_ranges.is_empty();
-        if !numbered && !split {
+        let has_dead = self
+            .local_entry_placements
+            .iter()
+            .any(|placement| matches!(placement, LocalEntryPlacement::Dead));
+        if !numbered && !split && !has_dead {
             return Cow::Borrowed(&self.local_entries);
         }
+        let end_pc = u16::try_from(self.bytes.len()).unwrap_or(u16::MAX);
         let mut names = numbered.then(|| Naming::new(self).names().into_iter());
         let mut entries = Vec::with_capacity(self.local_entries.len());
         let mut resumed = Vec::new();
@@ -194,6 +199,10 @@ impl CodeBuilder {
             let mut entry = entry.clone();
             if let Some(name) = name {
                 entry.3 = name;
+            }
+            if matches!(placement, LocalEntryPlacement::Dead) {
+                entry.0 = end_pc;
+                entry.1 = Some(0);
             }
             // Number the complete lexical table first. A resumed range keeps the lexical
             // declaration's name. Resumed rows follow the original body locals.
@@ -494,6 +503,7 @@ impl<'c> Naming<'c> {
                     let at = self.code.local_entries[entry].0;
                     at >= start && at < end
                 }
+                LocalEntryPlacement::Dead => false,
             };
             if inside {
                 body.push(entry);
@@ -538,6 +548,7 @@ impl<'c> Naming<'c> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::jvm::classfile::InlineLocalScope;
 
     fn entry(start: u16, length: u16, name: &str) -> LocalEntry {
         (start, Some(length), 0, name.to_string(), "I".to_string())
@@ -576,11 +587,15 @@ mod tests {
             depth: 0,
             placed: true,
         };
-        code.insert_inline_frame_marker(1, true, entry(55, 5, "$i$a$-forEach-K$total$1"));
-        code.add_inline_frame_local(1, entry(52, 8, "n"));
-        code.add_inline_frame_local(0, entry(42, 19, "element$iv"));
-        code.insert_inline_frame_marker(0, false, entry(15, 50, "$i$f$forEach"));
-        code.add_inline_frame_local(0, entry(13, 52, "$this$forEach$iv"));
+        code.insert_inline_frame_marker(1, 0, true, entry(55, 5, "$i$a$-forEach-K$total$1"));
+        code.add_inline_frame_local(1, InlineLocalScope::Block(0), entry(52, 8, "n"));
+        code.add_inline_frame_local(0, InlineLocalScope::Block(0), entry(42, 19, "element$iv"));
+        code.insert_inline_frame_marker(0, 0, false, entry(15, 50, "$i$f$forEach"));
+        code.add_inline_frame_local(
+            0,
+            InlineLocalScope::Block(0),
+            entry(13, 52, "$this$forEach$iv"),
+        );
         code.add_local_entry(8, Some(59), 1, "sum", "I");
         let mut callee = frame(0, InlineScopeFrameKind::Function, None, 5);
         callee.scope = 1;
@@ -611,11 +626,11 @@ mod tests {
             depth: 0,
             placed: true,
         };
-        code.insert_inline_frame_marker(2, true, entry(65, 4, "$i$a$-let-K$g$1$1"));
-        code.add_inline_frame_local(2, entry(62, 7, "it"));
-        code.insert_inline_frame_marker(1, true, entry(55, 23, "$i$a$-forEach-K$g$1"));
-        code.add_inline_frame_local(1, entry(52, 26, "n"));
-        code.insert_inline_frame_marker(0, false, entry(15, 70, "$i$f$forEach"));
+        code.insert_inline_frame_marker(2, 0, true, entry(65, 4, "$i$a$-let-K$g$1$1"));
+        code.add_inline_frame_local(2, InlineLocalScope::Block(0), entry(62, 7, "it"));
+        code.insert_inline_frame_marker(1, 0, true, entry(55, 23, "$i$a$-forEach-K$g$1"));
+        code.add_inline_frame_local(1, InlineLocalScope::Block(0), entry(52, 26, "n"));
+        code.insert_inline_frame_marker(0, 0, false, entry(15, 70, "$i$f$forEach"));
         let mut callee = frame(0, InlineScopeFrameKind::Function, None, 12);
         callee.scope = 1;
         let mut outer = frame(1, lambda, Some(0), 19);

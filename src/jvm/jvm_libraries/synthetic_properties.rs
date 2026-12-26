@@ -243,6 +243,143 @@ impl super::JvmLibraries {
         }
         self.flexibly_equal(left, right)
     }
+
+    /// Project JavaBean accessor methods inherited through a Java classifier hierarchy into
+    /// semantic Kotlin properties, interning each external accessor pair without marking the
+    /// underlying Java methods themselves as Kotlin property accessors.
+    pub(super) fn inherited_accessor_properties_for(
+        &self,
+        source: &dyn SymbolSource,
+        receiver: Ty,
+        property: &str,
+    ) -> crate::libraries::PropertySet {
+        self.accessor_properties_through(source, receiver, property, false)
+    }
+
+    /// The writable face of the Java synthetic property `property` seen through a Kotlin
+    /// receiver. kotlinc pairs the Java getter with the `set` function of the receiver's whole
+    /// scope, so a Kotlin subclass that declares `fun setLoader(...)` beside the inherited Java
+    /// `getLoader()` makes `loader` a `var` there.
+    pub(super) fn kotlin_receiver_synthetic_setter(
+        &self,
+        source: &dyn SymbolSource,
+        receiver: Ty,
+        property: &crate::libraries::PropertyInfo,
+    ) -> Option<crate::libraries::PropertyInfo> {
+        self.accessor_properties_through(source, receiver, &property.name, true)
+            .overloads
+            .into_iter()
+            .find(|paired| paired.getter.name == property.getter.name && paired.setter.is_some())
+    }
+
+    fn accessor_properties_through(
+        &self,
+        source: &dyn SymbolSource,
+        receiver: Ty,
+        property: &str,
+        through_kotlin_receiver: bool,
+    ) -> crate::libraries::PropertySet {
+        let Some(classifier) = receiver
+            .non_null()
+            .kotlin_class_internal()
+            .and_then(|owner| source.classifier(owner))
+        else {
+            return crate::libraries::PropertySet::default();
+        };
+        if classifier.is_kotlin != through_kotlin_receiver {
+            return crate::libraries::PropertySet::default();
+        }
+
+        let accessors = hierarchy_inventory(source, receiver, &|internal| {
+            self.cp
+                .find_name(internal)
+                .and_then(|class| class.record_components.clone())
+        });
+        let mut overloads = Vec::new();
+        for getter_name in accessors.getters(property) {
+            let getter_callables =
+                crate::symbol_resolver::members_in_hierarchy(source, receiver, getter_name);
+            for function in getter_callables.functions().iter().cloned() {
+                if !function.semantic_params().is_empty() {
+                    continue;
+                }
+                let mut getter = function.callable.clone();
+                let ty = function
+                    .generic_sig
+                    .as_ref()
+                    .map(|signature| signature.ret)
+                    .unwrap_or_else(|| function.ret.apply(getter.ret));
+                if ty == Ty::Unit {
+                    continue;
+                }
+                getter.ret = ty;
+                let setter = paired_setter_name(getter_name).and_then(|setter_name| {
+                    crate::symbol_resolver::members_in_hierarchy(source, receiver, &setter_name)
+                        .functions()
+                        .iter()
+                        .find(|setter| self.pairs_java_setter(ty, &setter.semantic_params()))
+                        .cloned()
+                });
+                let getter_declaration = function.stable_declaration;
+                let setter_declaration =
+                    setter.as_ref().and_then(|setter| setter.stable_declaration);
+                let setter_visibility = setter
+                    .as_ref()
+                    .map_or(function.visibility, |setter| setter.visibility);
+                let mut setter = setter.map(|setter| setter.callable);
+                if let Some(getter_id) = getter.external_identity {
+                    let setter_id = setter.as_ref().and_then(|setter| setter.external_identity);
+                    let identity = self
+                        .cp
+                        .intern_external_property(property, getter_id, setter_id, false, None);
+                    getter.external_property_identity = Some(identity);
+                    if let Some(setter) = &mut setter {
+                        if setter.external_identity.is_some() {
+                            setter.external_property_identity = Some(identity);
+                        }
+                    }
+                }
+                overloads.push(crate::libraries::PropertyInfo {
+                    stores_backing_field: false,
+                    return_value_status: None,
+                    name: property.to_owned(),
+                    kind: crate::libraries::PropKind::Member,
+                    receiver: Some(receiver),
+                    associated_classifier: None,
+                    associated_access_owner: None,
+                    companion_associated: false,
+                    formals: Vec::new(),
+                    ty,
+                    context_count: 0,
+                    context_param_names: Vec::new(),
+                    context_parameter_identities: Vec::new(),
+                    getter,
+                    setter: setter.map(Box::new),
+                    setter_visibility,
+                    setter_parameter_name: None,
+                    is_const: false,
+                    implicit_integer_coercion: false,
+                    compile_time_constant: None,
+                    metadata_constant_read: false,
+                    deprecated_hidden: false,
+                    accessor_availability: Default::default(),
+                    is_final: false,
+                    visibility: function.visibility,
+                    owner: function.callable.owner,
+                    receiver_rank: 0,
+                    source_key: None,
+                    stable_declaration: None,
+                    source_visible: true,
+                    getter_declaration,
+                    setter_declaration,
+                    source_member: None,
+                    producer: crate::libraries::PropertyProducer::JavaAccessor,
+                    read_stability: crate::libraries::PropertyReadStability::Unstable,
+                });
+            }
+        }
+        crate::libraries::PropertySet { overloads }
+    }
 }
 
 fn is_use_site_projection(ty: Ty) -> bool {

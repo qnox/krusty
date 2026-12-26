@@ -14,6 +14,18 @@ use rejection_plan::{
     MappedRejectionCandidate, MappedRejectionPlan, RejectedArgumentInput, RejectedArgumentSite,
 };
 
+/// A receiver-less call whose every candidate rejected the source arguments.
+pub(super) struct InapplicableTopLevelCall<'a> {
+    pub(super) scope: &'a CheckerScope<'a>,
+    pub(super) call: ExprId,
+    pub(super) name: &'a str,
+    pub(super) args: &'a [ExprId],
+    pub(super) argument_names: Option<&'a [Option<String>]>,
+    pub(super) trailing_lambda: bool,
+    pub(super) mapping_error_reported: bool,
+    pub(super) explicit_type_args: Vec<Ty>,
+}
+
 /// The generic declaration and the formal whose contextual result constraints disagree.
 pub(super) struct ContextualFormal<'a> {
     pub(super) signature: &'a crate::libraries::GenericSig,
@@ -145,7 +157,7 @@ impl Checker<'_> {
                     "Condition type mismatch: inferred type is '{actual}' but '{expected}' was expected."
                 ),
             ),
-            "interface delegation" => (
+            "interface delegation" | "loop variable" => (
                 names::TYPE_MISMATCH,
                 format!("Type mismatch: inferred type is '{actual}', but '{expected}' was expected."),
             ),
@@ -190,7 +202,8 @@ impl Checker<'_> {
         if expected.mentions_pending() || actual.mentions_pending() {
             return None;
         }
-        let context = [expected, actual];
+        // The written value comes first in the message, so its captures are numbered first.
+        let context = [actual, expected];
         let actual_name = match actual.kind() {
             TyKind::Null => "Nothing?".to_string(),
             _ => self.diagnostic_type_name(actual, &context),
@@ -1017,11 +1030,37 @@ impl Checker<'_> {
                 .report_finding(self.call_callee_name_span(call_args.call), message);
             return;
         }
+        if self.report_receiver_function_value_type_arguments(
+            scope,
+            call_args.call,
+            call_args.args,
+            constraints.receiver,
+            name,
+        ) {
+            return;
+        }
         let message =
             self.unresolved_member_diagnostic(scope, Some(receiver), name, constraints.receiver);
         self.diags
             .report_error(self.call_callee_name_span(call_args.call), message);
         self.report_unshaped_lambda_diagnostics(scope, call_args.args, Some(name));
+    }
+
+    /// Report `receiver?.name(…)` when no member of that name exists on the receiver.
+    pub(super) fn report_missing_safe_call_member(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        (call, args): (ExprId, &[ExprId]),
+        (receiver, receiver_ty): (ExprId, Ty),
+        name: &str,
+    ) {
+        if self.report_receiver_function_value_type_arguments(scope, call, args, receiver_ty, name)
+        {
+            return;
+        }
+        let message = self.unresolved_member_diagnostic(scope, Some(receiver), name, receiver_ty);
+        self.diags
+            .report_error(self.member_name_span(call, name), message);
     }
 
     /// The one candidate more specific than every other rejected one, a non-generic declaration

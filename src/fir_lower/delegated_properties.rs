@@ -155,6 +155,7 @@ pub(super) fn materialize_top_level_delegate(
             (property_reference, property_reference_ty),
         ],
     )?;
+    let read = checked_platform_result(ir, read, plan.get_value_is_platform);
     at_property_line(ir, getter_body, read, delegate_line);
     let getter = add_accessor_function(
         ir,
@@ -397,6 +398,7 @@ pub(super) fn materialize_member_delegate(
         receiver,
         vec![this_ref, (property_reference, property_reference_ty)],
     )?;
+    let read = checked_platform_result(ir, read, plan.get_value_is_platform);
     at_property_line(ir, getter_body, read, delegate_line);
     let getter = add_accessor_function(
         ir,
@@ -687,6 +689,7 @@ pub(super) fn materialize_member_extension_delegate(
             (property_reference, property_reference_ty),
         ],
     )?;
+    let read = checked_platform_result(ir, read, plan.get_value_is_platform);
     at_property_line(ir, getter_body, read, delegate_line);
     let getter = add_accessor_function(
         ir,
@@ -1087,11 +1090,19 @@ pub(super) fn delegated_call_with_dispatch(
                     ))? as u32;
                 let mut arguments = arguments;
                 arguments.insert(callable.shape.context_parameter_count as usize, receiver);
+                let type_arguments = super::source_calls::checked_local_call_type_arguments(
+                    ir,
+                    index,
+                    function,
+                    &call.substitutions,
+                )
+                .map_err(FirFileLoweringFailure::Body)?;
                 let expression = ir.add_expr(IrExpr::MethodCall {
                     class,
                     index: method,
                     receiver: dispatch,
                     args: arguments.into_iter().map(Some).collect(),
+                    type_arguments,
                 });
                 let mut selected_parameters = call
                     .parameters
@@ -1102,7 +1113,7 @@ pub(super) fn delegated_call_with_dispatch(
                     callable.shape.context_parameter_count as usize,
                     call.receiver.get(),
                 );
-                record_delegated_member_access(ir, expression, *target, selected_parameters);
+                record_delegated_member_access(ir, expression, call, *target, selected_parameters);
                 return Ok(materialize_delegated_result(
                     ir,
                     expression,
@@ -1125,15 +1136,25 @@ pub(super) fn delegated_call_with_dispatch(
                             .ok_or(FirFileLoweringFailure::MissingCallable(
                                 callable.declaration,
                             ))? as u32;
+                        let type_arguments =
+                            super::source_calls::checked_local_call_type_arguments(
+                                ir,
+                                index,
+                                function,
+                                &call.substitutions,
+                            )
+                            .map_err(FirFileLoweringFailure::Body)?;
                         let expression = ir.add_expr(IrExpr::MethodCall {
                             class,
                             index: method,
                             receiver,
                             args: arguments.into_iter().map(Some).collect(),
+                            type_arguments,
                         });
                         record_delegated_member_access(
                             ir,
                             expression,
+                            call,
                             *target,
                             call.parameters
                                 .iter()
@@ -1184,6 +1205,7 @@ pub(super) fn delegated_call_with_dispatch(
                     record_delegated_member_access(
                         ir,
                         expression,
+                        call,
                         *target,
                         call.parameters
                             .iter()
@@ -1236,7 +1258,16 @@ pub(super) fn delegated_call_with_dispatch(
             let function = ir.checked_callable_functions.get(target).copied();
             let declared_parameters = parameters.clone().into_boxed_slice();
             let callee = match function {
-                Some(function) => Callee::Local(function),
+                Some(function) => Callee::Local {
+                    function,
+                    type_arguments: super::source_calls::checked_local_call_type_arguments(
+                        ir,
+                        index,
+                        function,
+                        &call.substitutions,
+                    )
+                    .map_err(FirFileLoweringFailure::Body)?,
+                },
                 None => Callee::Module {
                     target: *target,
                     name: index
@@ -1325,6 +1356,22 @@ fn convention_dispatch(
     }
 }
 
+/// Static classifier of the dispatch receiver for a delegated convention call, matching
+/// [`super::member_dispatch::static_class`]: only a direct classifier type, never a type
+/// parameter's upper bound.
+pub(super) fn delegate_dispatch_class(call: &FirDelegateCall) -> Option<TypeName> {
+    let ty = if call.extension {
+        match call.dispatch_receiver.as_ref()? {
+            FirDelegateDispatchReceiver::Scoped { ty, .. }
+            | FirDelegateDispatchReceiver::ContextBinding { ty, .. } => *ty,
+            FirDelegateDispatchReceiver::Singleton { classifier, .. } => return Some(*classifier),
+        }
+    } else {
+        call.receiver
+    };
+    super::member_dispatch::static_class(Some(ty))
+}
+
 /// Publish a generated delegate convention through the same selected-member boundary as an
 /// ordinary checked call. The backend needs the stable declaration identity and its applied
 /// parameter shape to realize representation and access bridges; reconstructing either from the
@@ -1332,9 +1379,13 @@ fn convention_dispatch(
 fn record_delegated_member_access(
     ir: &mut IrFile,
     expression: ExprId,
+    call: &FirDelegateCall,
     target: crate::fir::CallableId,
     selected_parameters: Vec<Ty>,
 ) {
+    if let Some(class) = delegate_dispatch_class(call) {
+        ir.dispatch_classes.insert(expression, class);
+    }
     ir.module_member_accesses.insert(
         expression,
         crate::ir::IrModuleMemberAccess::Callable {
@@ -1440,6 +1491,22 @@ fn materialize_delegated_result(
         expression,
         result,
     ))
+}
+
+/// kotlinc's getter checks a platform `getValue` result where it returns it, naming the operator
+/// call (`getValue(...)`), before the cast to the property's type.
+fn checked_platform_result(ir: &mut IrFile, read: ExprId, platform: bool) -> ExprId {
+    if !platform {
+        return read;
+    }
+    ir.add_expr(IrExpr::NotNullAssert {
+        operand: read,
+        check: crate::ir::NullCheck::Named {
+            message: "getValue(...)".to_owned(),
+            kotlin_property: None,
+            site: crate::ir::NullCheckSite::Value,
+        },
+    })
 }
 
 #[cfg(test)]
@@ -1792,6 +1859,67 @@ mod tests {
                     type_operand, .. } if *arg == value && *type_operand == Ty::nullable(Ty::obj("kotlin/Any"))
             ),
             "the written value crosses into the slot the operator declares"
+        );
+    }
+
+    #[test]
+    fn delegate_conventions_record_static_dispatch_class() {
+        let ir = lower_single_source(
+            "interface PropDel {\n\
+                 operator fun getValue(thisRef: Any?, prop: Any?): Int = 1\n\
+                 operator fun setValue(thisRef: Any?, prop: Any?, value: Int) {}\n\
+             }\n\
+             class ImplDel : PropDel\n\
+             open class BaseHost {\n\
+                 operator fun String.getValue(thisRef: Any?, prop: Any?): String = this\n\
+             }\n\
+             class SubHost : BaseHost() {\n\
+                 var member: Int by ImplDel()\n\
+                 val anon: Int by object : PropDel {}\n\
+                 val ext: String by \"OK\"\n\
+             }\n\
+             class ParamDel<T : PropDel>(val d: T) {\n\
+                 val v: Int by d\n\
+             }\n",
+            "DelegateDispatchClasses",
+        );
+
+        let recorded = |name: &str| -> Option<TypeName> {
+            let function = ir
+                .functions
+                .iter()
+                .find(|function| function.name == name)
+                .unwrap_or_else(|| panic!("expected function {name}"));
+            let mut pending = vec![function.body.expect("body")];
+            while let Some(current) = pending.pop() {
+                if let Some(&class) = ir.dispatch_classes.get(&current) {
+                    return Some(class);
+                }
+                crate::ir::for_each_child(&ir.exprs, current, &mut |child| pending.push(child));
+            }
+            None
+        };
+
+        assert_eq!(
+            recorded("getMember"),
+            Some(crate::types::type_name("ImplDel"))
+        );
+        assert_eq!(
+            recorded("setMember"),
+            Some(crate::types::type_name("ImplDel"))
+        );
+        let anon_class = recorded("getAnon").expect("expected dispatch class in getAnon");
+        assert!(
+            ir.classes
+                .iter()
+                .any(|c| c.fq_name == anon_class && c.is_anonymous_object),
+            "anonymous delegate should record its anonymous IrClass, got {anon_class}"
+        );
+        assert_eq!(recorded("getExt"), Some(crate::types::type_name("SubHost")));
+        assert_eq!(
+            recorded("getV"),
+            None,
+            "type-parameter delegate must not record its bound as dispatch class"
         );
     }
 }

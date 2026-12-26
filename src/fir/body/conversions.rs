@@ -26,6 +26,9 @@ pub enum FirConversionKind {
     SmartCast {
         to: ResolvedTy,
         same_erased_upper_bound: bool,
+        /// The operand's type is already a subtype of `to` through the bounds its declaration
+        /// lists, so the value is read as it is: kotlinc inserts no cast for an upcast.
+        upcast: bool,
     },
     /// A type-parameter receiver whose member was selected through the bound `to` declaring it.
     /// The value is not converted (kotlinc writes no cast); `to` is only the class the member is
@@ -49,6 +52,12 @@ pub enum FirConversionKind {
         to: ResolvedTy,
         ordinal: u32,
         keeps_null: bool,
+    },
+    /// A `Nothing`-typed `NotNullAssertion` (directly, via an `Elvis` RHS chain, or at a lambda
+    /// block root) whose value crosses into a proper non-null expected type `to`. The assertion
+    /// keeps its checked `Nothing` type in FIR; lowering realizes it against `to`.
+    BottomNotNullAssertion {
+        to: ResolvedTy,
     },
     CoerceToUnit,
 }
