@@ -32,3 +32,14 @@ fn native_official_dependency_passes_a_star_projected_class() {
         "DependencyBodyPassesStarProjectedClass",
     );
 }
+
+/// A library call of a generic member that a file-private class inherits from a public class.
+#[test]
+fn native_official_dependency_calls_a_generic_member_inherited_through_a_private_class_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "../box_regressions/multimodule/DependencyCallsAGenericMemberInheritedThroughAPrivateClass.kt"
+        ),
+        "DependencyCallsAGenericMemberInheritedThroughAPrivateClass",
+    );
+}
