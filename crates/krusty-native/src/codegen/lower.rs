@@ -993,6 +993,7 @@ impl<'a> FileLowering<'a> {
                     scope: krusty::ir::IrEnclosure::File,
                     frame_objects: krusty::fx_hash::HashMap::default(),
                     frame_iterators: krusty::fx_hash::HashSet::default(),
+                    frame_iterator_site: false,
                     frame_fields: krusty::fx_hash::HashMap::default(),
                     enum_base: None,
                 };
@@ -1213,6 +1214,9 @@ struct BodyLowering<'a, 'b, 'c> {
     frame_objects: krusty::fx_hash::HashMap<u32, u32>,
     /// The `iterator()` calls whose iterator may live in this frame; see `frame_objects`.
     frame_iterators: krusty::fx_hash::HashSet<u32>,
+    /// Whether the `iterator()` call being lowered through an implementor split keeps its
+    /// iterator in this frame (prototype: to become an operand of the runtime entry).
+    frame_iterator_site: bool,
     /// The field variables of each local that holds a frame object.
     frame_fields: krusty::fx_hash::HashMap<u32, Vec<Variable>>,
     /// The enum constant whose construction is being lowered, taken by that construction: its

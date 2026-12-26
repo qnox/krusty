@@ -847,6 +847,24 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             };
             values.push(converted);
         }
+        if symbol == "kt_iterable_iterator" && self.frame_iterator_site && values.len() == 1 {
+            let slot = self.builder.create_sized_stack_slot(super::StackSlotData::new(
+                super::StackSlotKind::ExplicitSlot,
+                32,
+                3,
+            ));
+            let frame = self.builder.ins().stack_addr(super::types::I64, slot, 0);
+            let Some(produced) = self.runtime_call(
+                "kt_iterable_iterator_in_frame",
+                &[any(), any()],
+                any(),
+                &[frame, object],
+            )?
+            else {
+                return Ok(None);
+            };
+            return self.convert(produced, Some(runtime_answer), ret);
+        }
         let Some(produced) = self.runtime_call(symbol, carried, runtime_answer, &values)? else {
             return Ok(None);
         };

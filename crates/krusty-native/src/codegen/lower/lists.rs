@@ -828,7 +828,7 @@ impl BodyLowering<'_, '_, '_> {
     /// Whether the iterator the `iterator()` call at `site` makes never leaves its function, in a frame whose locals stay
     /// in the machine stack: a suspend function's locals live in its continuation across a
     /// suspension, and a pointer into the frame would not survive one.
-    fn keeps_loop_iterator_in_frame(&self, site: u32) -> bool {
+    pub(super) fn keeps_loop_iterator_in_frame(&self, site: u32) -> bool {
         self.frame_iterators.contains(&site)
             && matches!(self.scope, krusty::ir::IrEnclosure::Function(function)
                 if !self.file.ir.suspend_funs.contains(&function))
