@@ -73,6 +73,42 @@ stacks do not. Ending the lifetime removes those roots and frees the slots. This
 embedding contract: it does not detect exits of unregistered foreign threads, emit module TLS, or
 by itself implement Kotlin `@ThreadLocal` object lowering.
 
+## Runtime state and threads
+
+Today one lock, held by a thread while it runs Kotlin or the runtime (`krusty_threads.c`), makes
+every runtime global safe: at most one thread mutates the heap, and every other thread is parked at
+a recorded point. The aim is Kotlin code running on several cores. That cannot be one change, so the
+runtime is made ready first, and what new runtime code does must not make that harder.
+
+`crates/krusty-native/runtime/state.tsv` lists every mutable global the runtime defines, read from the
+compiled objects (a test fails on a global without a row and on a row without a global). The tag says
+how the global is kept consistent:
+
+- `lock`: written by threads that run Kotlin, safe only because of the mutator lock. Each one needs
+  its own answer (per-thread, atomic, or a narrower lock) before threads run in parallel.
+- `thread`: belongs to the running thread, such as the exception in flight.
+- `world-stopped`: touched only by the collecting thread while every other thread is stopped.
+- `init-once`: written before a second thread exists, constant afterwards.
+- `atomic`: accessed with C11 atomics, the memory order stated where it is used.
+
+Rules for new runtime code:
+
+1. A new mutable global gets a row in `state.tsv` with the tag that is true now; prefer `thread`,
+   `init-once` or `atomic` over `lock`.
+2. State of one thread lives in that thread's record, not in a new global.
+3. A read of a collection never writes its storage. A reader loads the storage pointer once, takes
+   the length from the storage itself and checks the index against that, so a program's data race
+   gives a wrong answer and never an access outside the array.
+4. A lazily computed value kept in an object is a pure function of immutable data, published with one
+   aligned word. A structure of several words is built completely and published through one pointer.
+5. A loop over data a program can change reads its bound once. A loop that can run for long is written
+   so a safepoint check can be added at its back edge.
+6. A word-sized reference store into the heap from runtime C is a plain aligned store, not a
+   multi-step update.
+7. Nothing waits for a lock while holding a reference the collector must see: wait only where the
+   thread has recorded its registers and stack.
+8. Do not rely on "only one thread runs" except through a global tagged `lock`.
+
 ## The linker
 
 The linker reads 64-bit little-endian ELF relocatables (`SHT_RELA` only) and writes an `ET_EXEC`
