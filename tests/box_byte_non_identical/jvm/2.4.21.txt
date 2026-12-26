@@ -357,7 +357,6 @@ inference/capturedSelfInsideIntersection.kt
 inference/capturedTypesSubstitutionIntoAbbreviation.kt
 inference/coercionToUnitWithLastLambdaExpression.kt
 inference/coerctionToUnitForLastExpressionWithStarProjection.kt
-inference/earlierReifiedFix.kt
 inference/earlierReifiedFixFlexible.kt
 inference/kt38664.kt
 inference/kt49838.kt

@@ -1642,27 +1642,33 @@ impl Emitter<'_> {
         value: krusty::ir::ExprId,
         code: &mut CodeBuilder,
     ) {
-        // kotlinc's `visitFieldAccess` marks a static store where it starts.
-        self.mark_expression_start(statement, code);
         let s = &self.ir.statics[index as usize];
+        let statement_line = self.ir.statement_line(statement);
         let initializer_line = self
             .ir
             .property_initializer_stores
             .contains(&statement)
-            .then(|| self.ir.statement_line(statement))
+            .then_some(statement_line)
             .flatten();
         let jt = jvm_declared_ty(&s.ty);
         let name = s.name.clone();
-        let is_const = s.is_const;
-        let is_lateinit = s.is_lateinit;
-        let directly_writable_lateinit = hoisted_lateinit_field_visibility(self.ir, index)
-            .is_some_and(|visibility| {
-                matches!(
-                    visibility,
-                    krusty::types::Visibility::Public | krusty::types::Visibility::Internal
-                )
-            });
+        let directly_writable_lateinit = matches!(
+            hoisted_lateinit_field_visibility(self.ir, index),
+            Some(krusty::types::Visibility::Public | krusty::types::Visibility::Internal)
+        );
         let facade = self.facade.clone();
+        enum StaticWriteTarget {
+            CompanionInitializer {
+                companion_name: String,
+                companion_field_name: String,
+                setter_name: String,
+            },
+            PrivateBridge(StaticOwner),
+            CompanionSetter(TypeName),
+            CompanionAccessBridge(TypeName),
+            Field(Option<TypeName>),
+            FacadeSetter,
+        }
         // A source assignment retained in the companion initializer still dispatches through the
         // public/internal companion setter. Ordinary writes may use the public field directly;
         // this declaration-owned initializer preserves kotlinc's receiver and setter boundary.
@@ -1684,61 +1690,21 @@ impl Emitter<'_> {
                         || self.ir.functions[setter as usize].name.clone(),
                         str::to_owned,
                     );
-                Some((
+                Some(StaticWriteTarget::CompanionInitializer {
                     companion_name,
-                    crate::companion_storage::field_name(
+                    companion_field_name: crate::companion_storage::field_name(
                         s.owner
                             .expect("a hoisted companion static has an outer owner"),
                         companion.fq_name,
                     )
                     .to_string(),
                     setter_name,
-                ))
+                })
             })
             .flatten();
-        if let Some((companion_name, companion_field_name, setter_name)) = initializer_setter {
-            let outer_name = s
-                .owner
-                .expect("a hoisted companion static has an outer owner")
-                .render();
-            let companion_field = self.cw.fieldref(
-                &outer_name,
-                &companion_field_name,
-                &format!("L{companion_name};"),
-            );
-            code.getstatic(companion_field, 1);
-            self.emit_value(value, code);
-            if self.diverges(value) {
-                return;
-            }
-            self.coerce_reference_on_stack(self.value_ty(value), jt, code);
-            super::debug_lines::restore_initializer_store_line(initializer_line, code);
-            let method = self.cw.methodref(
-                &companion_name,
-                &setter_name,
-                &format!("({})V", type_descriptor(jt)),
-            );
-            code.invokevirtual(method, slot_words(jt) as i32, 0);
-            return;
-        }
-        self.emit_value(value, code);
-        if self.diverges(value) {
-            return;
-        }
-        // The value is materialized at the property's type, as an instance field store does: a
-        // lambda singleton is cast to its function type before the field or setter receives it.
-        self.coerce_reference_on_stack(self.value_ty(value), jt, code);
-        super::debug_lines::restore_initializer_store_line(initializer_line, code);
-        // An inlined value leaves its own line in effect; kotlinc marks the statement's line
-        // again at the store, as an instance field store does.
-        if self.ir.source_line(value).is_some() {
-            if let Some(statement_line) = self.ir.statement_line(statement) {
-                self.mark_expression_line(statement, statement_line, code);
-            }
-        }
-        // A PRIVATE property's field, or the backing field of a source-declared setter, written
-        // from another class, goes through its owner's accessor.
-        if let Some(storage) = crate::private_static_access::bridged_setter(self.ir, index)
+        let target = if let Some(target) = initializer_setter {
+            target
+        } else if let Some(storage) = crate::private_static_access::bridged_setter(self.ir, index)
             .or_else(|| crate::private_static_access::declared_backing_setter(self.ir, index))
             .filter(|&storage| {
                 static_accessors::routes_through_field_accessor(
@@ -1749,39 +1715,13 @@ impl Emitter<'_> {
                 )
             })
         {
-            let m = static_accessors::static_methodref(
-                self.cw,
-                self.ir,
-                &facade,
-                storage.owner,
-                &format!("access${}$p", property_setter_name(&name)),
-                &format!("({})V", type_descriptor(jt)),
-            );
-            code.invokestatic(m, slot_words(jt) as i32, 0);
-            return;
-        }
-        // Within the facade write the field directly; from another class go through `setX()`.
-        // A static declaring an OWNER lives on that class (a companion property is a static
-        // field on the outer class). Within the owner write the (private) field directly;
-        // from another class — the companion's delegating setter — go through the owner's
-        // PUBLIC synthetic `access$set<X>$cp` bridge (kotlinc's hoisted-companion shape).
-        // A `@JvmField` static is a PUBLIC field with no bridges: every writer goes
-        // `putstatic` directly.
-        if let Some(owner) = self.ir.statics[index as usize].owner {
-            let owner_name = owner.render();
+            StaticWriteTarget::PrivateBridge(storage.owner)
+        } else if let Some(owner) = s.owner {
             let emitted_by_owner = self.static_owner == Some(StaticOwner::Class(owner));
-            if (!emitted_by_owner || is_lateinit) && companion_blocks::setter_owned(self.ir, index)
+            if (!emitted_by_owner || s.is_lateinit)
+                && companion_blocks::setter_owned(self.ir, index)
             {
-                let setter = self.ir.jvm_static_setter_name(index);
-                let m = companion_blocks::accessor_methodref(
-                    self.ir,
-                    self.cw,
-                    index,
-                    &owner_name,
-                    &setter,
-                    &format!("({})V", type_descriptor(jt)),
-                );
-                code.invokestatic(m, slot_words(jt) as i32, 0);
+                StaticWriteTarget::CompanionSetter(owner)
             } else if emitted_by_owner
                 || !self.ir.is_jvm_companion_hoisted_static(index)
                 || self.ir.is_jvm_field_static(index)
@@ -1789,40 +1729,126 @@ impl Emitter<'_> {
                 || hoisted_lateinit_field_visibility(self.ir, index)
                     == Some(krusty::types::Visibility::Protected)
             {
+                StaticWriteTarget::Field(Some(owner))
+            } else {
+                StaticWriteTarget::CompanionAccessBridge(owner)
+            }
+        } else if (self.facade_field_reachable(index) || s.is_const)
+            && !self.calls_facade_lateinit_setter(index)
+        {
+            StaticWriteTarget::Field(None)
+        } else {
+            StaticWriteTarget::FacadeSetter
+        };
+        if matches!(
+            target,
+            StaticWriteTarget::CompanionInitializer { .. } | StaticWriteTarget::Field(_)
+        ) {
+            // kotlinc's `visitFieldAccess` marks a static field store before evaluating `value`;
+            // a static setter call marks its dispatch right before `invokestatic`.
+            self.mark_expression_start(statement, code);
+        }
+        if let StaticWriteTarget::CompanionInitializer {
+            companion_name,
+            companion_field_name,
+            ..
+        } = &target
+        {
+            let outer_name = s
+                .owner
+                .expect("a hoisted companion static has an outer owner")
+                .render();
+            let companion_field = self.cw.fieldref(
+                &outer_name,
+                companion_field_name,
+                &format!("L{companion_name};"),
+            );
+            code.getstatic(companion_field, 1);
+        }
+        self.emit_value(value, code);
+        if self.diverges(value) {
+            return;
+        }
+        self.coerce_reference_on_stack(self.value_ty(value), jt, code);
+        super::debug_lines::restore_initializer_store_line(initializer_line, code);
+        let words = slot_words(jt) as i32;
+        match &target {
+            StaticWriteTarget::CompanionInitializer { .. } => {}
+            StaticWriteTarget::Field(_) => {
+                // An inlined value leaves its own line in effect; kotlinc marks the statement's line
+                // again at the store, as an instance field store does.
+                if self.ir.source_line(value).is_some() {
+                    if let Some(line) = statement_line {
+                        self.mark_expression_line(statement, line, code);
+                    }
+                }
+            }
+            _ => {
+                if self.ir.source_line(statement).is_some()
+                    || self.ir.dispatch_line(statement).is_some()
+                {
+                    self.mark_dispatch_line(statement, code);
+                } else if let Some(line) = statement_line {
+                    self.mark_expression_line(statement, line, code);
+                }
+            }
+        }
+        let setter_desc = format!("({})V", type_descriptor(jt));
+        let method = match target {
+            StaticWriteTarget::CompanionInitializer {
+                companion_name,
+                setter_name,
+                ..
+            } => {
+                let method = self
+                    .cw
+                    .methodref(&companion_name, &setter_name, &setter_desc);
+                code.invokevirtual(method, words, 0);
+                return;
+            }
+            StaticWriteTarget::Field(owner) => {
+                let field_owner = owner.map_or(facade, |owner| {
+                    companion_blocks::storage_class(self.ir, index, &owner.render())
+                });
                 let fref = self.cw.fieldref(
-                    &companion_blocks::storage_class(self.ir, index, &owner_name),
+                    &field_owner,
                     self.ir.static_field_jvm_name(index),
                     &type_descriptor(jt),
                 );
-                code.putstatic(fref, slot_words(jt) as i32);
-            } else {
-                let m = static_accessors::static_methodref(
-                    self.cw,
-                    self.ir,
-                    &facade,
-                    StaticOwner::Class(owner),
-                    &format!("access${}$cp", property_setter_name(&name)),
-                    &format!("({})V", type_descriptor(jt)),
-                );
-                code.invokestatic(m, slot_words(jt) as i32, 0);
+                code.putstatic(fref, words);
+                return;
             }
-        } else if (self.facade_field_reachable(index) || is_const)
-            && !self.calls_facade_lateinit_setter(index)
-        {
-            let fref = self.cw.fieldref(
+            StaticWriteTarget::PrivateBridge(bridge_owner) => static_accessors::static_methodref(
+                self.cw,
+                self.ir,
                 &facade,
-                self.ir.static_field_jvm_name(index),
-                &type_descriptor(jt),
-            );
-            code.putstatic(fref, slot_words(jt) as i32);
-        } else {
-            let m = self.cw.methodref(
+                bridge_owner,
+                &format!("access${}$p", property_setter_name(&name)),
+                &setter_desc,
+            ),
+            StaticWriteTarget::CompanionSetter(owner) => companion_blocks::accessor_methodref(
+                self.ir,
+                self.cw,
+                index,
+                &owner.render(),
+                &self.ir.jvm_static_setter_name(index),
+                &setter_desc,
+            ),
+            StaticWriteTarget::CompanionAccessBridge(owner) => static_accessors::static_methodref(
+                self.cw,
+                self.ir,
+                &facade,
+                StaticOwner::Class(owner),
+                &format!("access${}$cp", property_setter_name(&name)),
+                &setter_desc,
+            ),
+            StaticWriteTarget::FacadeSetter => self.cw.methodref(
                 &facade,
                 &self.ir.jvm_static_setter_name(index),
-                &format!("({})V", type_descriptor(jt)),
-            );
-            code.invokestatic(m, slot_words(jt) as i32, 0);
-        }
+                &setter_desc,
+            ),
+        };
+        code.invokestatic(method, words, 0);
     }
 
     /// Whether the code being emitted may name top-level property `index`'s facade field: it is
