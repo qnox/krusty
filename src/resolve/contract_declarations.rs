@@ -287,8 +287,39 @@ impl DescriptionBinder for CheckedDescriptionBinder<'_, '_> {
                     &selected.callable.name,
                 ))
             }
-            Some(ResolvedCall::MemberExtension { owner, name, .. }) => {
-                CallBinding::Foreign(member_callable_id(*owner, name))
+            Some(ResolvedCall::MemberExtension {
+                owner,
+                name,
+                extension_receiver,
+                params,
+                context_args,
+                ret,
+                ..
+            }) => {
+                // The extension receiver is the declaration's leading value parameter, as the
+                // DSL's `Boolean.holdsIn(lambda)` writes its condition.
+                let contexts = context_args.len();
+                let Some(values) = params.get(contexts..) else {
+                    return CallBinding::Unresolved;
+                };
+                let params = std::iter::once(*extension_receiver)
+                    .chain(values.iter().copied())
+                    .collect::<Vec<_>>();
+                let callable = crate::contracts::SelectedDslCallable {
+                    owner: *owner,
+                    name,
+                    dispatch_member: true,
+                    context_parameters: contexts,
+                    params: &params,
+                    ret: *ret,
+                };
+                self.checker
+                    .libraries
+                    .contract_dsl_member(&callable)
+                    .map_or_else(
+                        || CallBinding::Foreign(member_callable_id(*owner, name)),
+                        CallBinding::Dsl,
+                    )
             }
             _ => CallBinding::Unresolved,
         }
