@@ -47,15 +47,20 @@ pub(super) fn from_class_info(class: &ClassInfo) -> Option<ValueClassDeclaration
     })
 }
 
-/// Whether `stub` can be the source parameters of `constructor`'s `$default` overload, whose
-/// implementation takes `real`. The stub takes a defaulted value-class parameter as its box where
-/// the implementation takes the carrier: `class A(x: Id = Id(null))` over `Id(val v: String?)`.
-pub(super) fn default_stub_parameters_match(
+/// Whether `stub`, a `$default` overload's parameters after any outer receiver, is that overload
+/// of `constructor`, whose implementation takes `real`: the source parameters, `mask_count` masks,
+/// and the marker. The overload takes a defaulted value-class parameter as its box where the
+/// implementation takes the carrier: `class A(x: Id = Id(null))` over `Id(val v: String?)`.
+pub(super) fn default_stub_matches(
     constructor: &LibraryMember,
     real: &[Ty],
     stub: &[Ty],
+    mask_count: usize,
 ) -> bool {
-    real.len() == stub.len()
+    stub.len() == real.len() + mask_count + 1
+        && stub[real.len()..real.len() + mask_count]
+            .iter()
+            .all(|mask| *mask == Ty::Int)
         && real
             .iter()
             .zip(stub)

@@ -1829,8 +1829,6 @@ fn realize_expressions(
     Ok(())
 }
 
-/// Which operands of a defaulted dependency construction its realization synthesized: the
-/// placeholders for the omitted parameters and the ABI `suffix` of masks and marker.
 /// A `$default` overload that takes a value-class parameter as its box receives that argument
 /// boxed, which the parameter's nullable spelling says.
 fn take_boxed_stub_parameters(declared: &mut [krusty::types::Ty], stub: &[krusty::types::Ty]) {
@@ -1841,6 +1839,8 @@ fn take_boxed_stub_parameters(declared: &mut [krusty::types::Ty], stub: &[krusty
     }
 }
 
+/// Which operands of a defaulted dependency construction its realization synthesized: the
+/// placeholders for the omitted parameters and the ABI `suffix` of masks and marker.
 fn constructor_default_plan(
     arguments: &[ExprId],
     suffix: &[ExprId],
