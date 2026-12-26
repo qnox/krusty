@@ -214,7 +214,7 @@ fn initializer(
     flag: u32,
     entries: Option<u32>,
     contract: Contract,
-) -> (FunId, Option<u32>) {
+) -> (FunId, u32) {
     let declaration = &ir.classes[class as usize];
     let classifier = declaration.fq_name_id();
     let name = format!("{}$initEntries", declaration.fq_name());
@@ -389,8 +389,9 @@ fn initializer(
     steps.push(when);
     let body = unit_block(ir, steps);
     let initializer = function(ir, name, Vec::new(), Ty::Unit, body);
-    // With nothing but the flag consulted, a set flag is a call that returns at once.
-    (initializer, (!checks_failure).then_some(flag))
+    // A set flag is a call that returns at once: the failure check only matters while the flag is
+    // clear, since a constant or a static that throws resets it.
+    (initializer, flag)
 }
 
 /// `when (flag == false) { run }`: `run` only while the enum at `flag` is not built.
@@ -414,14 +415,11 @@ fn when_unbuilt(ir: &mut IrFile, flag: u32, run: ExprId) -> ExprId {
 }
 
 /// A use of the enum whose initializer is `initializer`: the call, made only while the enum is
-/// not built when `ready` names the flag that is all the initializer consults before it returns.
-/// A use that runs the call every time pays for a call whose answer is already known.
-pub(super) fn initialize(ir: &mut IrFile, initializer: FunId, ready: Option<u32>) -> ExprId {
+/// not built (`ready` is its flag). A use that runs the call every time pays for a call whose
+/// answer is already known.
+pub(super) fn initialize(ir: &mut IrFile, initializer: FunId, ready: u32) -> ExprId {
     let build = call(ir, initializer, Vec::new(), Ty::Unit);
-    match ready {
-        Some(flag) => when_unbuilt(ir, flag, build),
-        None => build,
-    }
+    when_unbuilt(ir, ready, build)
 }
 
 /// `values()`: run the initializer, then answer a fresh array of the constants.
