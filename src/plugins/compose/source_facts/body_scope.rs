@@ -82,7 +82,9 @@ impl BodyScope<'_> {
                     sibling,
                     argument.parameter,
                 ),
-                LambdaSite::Returned(_) => owner.path.returned_lambda_key(&argument.signature),
+                LambdaSite::Returned(_) | LambdaSite::Chosen(_) => owner
+                    .path
+                    .returned_lambda_key(&argument.signature, &argument.scopes),
             };
             let memoization = match (
                 argument
@@ -493,7 +495,9 @@ impl BodyScope<'_> {
                 identity.sibling,
                 argument.parameter,
             ),
-            LambdaSite::Returned(_) => identity.path.returned_lambda_path(&argument.signature),
+            LambdaSite::Returned(_) | LambdaSite::Chosen(_) => identity
+                .path
+                .returned_lambda_path(&argument.signature, &argument.scopes),
         };
         let inner_owner = match memoization {
             Memoization::Singleton => format!("{}.lambda${key}", self.singletons),
