@@ -271,6 +271,11 @@ impl<'a, 'b> Extraction<'a, 'b> {
     /// Evaluate `expression` into locals, leaving in its slot a read of the one holding its value.
     pub fn extract(&mut self, expression: ExprId) -> Result<(), &'static str> {
         let draw = self.visit(expression)?;
+        self.store(expression, draw)
+    }
+
+    /// Move the already visited `expression` into the local `draw` asks for.
+    fn store(&mut self, expression: ExprId, draw: Draw) -> Result<(), &'static str> {
         let drawn = match draw {
             // kotlinc's plugin stores a constant operand too, without drawing it.
             Draw::Nothing if matches!(self.ir.exprs[expression as usize], IrExpr::Const(_)) => None,
@@ -281,9 +286,8 @@ impl<'a, 'b> Extraction<'a, 'b> {
         let ty = self.type_of(expression)?;
         let local = self.next;
         self.next += 1;
-        let moved = self.ir.add_expr(self.ir.exprs[expression as usize].clone());
-        self.ir.copy_types(expression, moved);
-        self.ir.copy_position(expression, moved);
+        // Every fact of the operation, such as that its cast was written, moves with it.
+        let moved = crate::ir::relocate_with_operands(self.ir, expression, |operand| operand);
         self.declare_temporary(local, ty, moved);
         self.ir.exprs[expression as usize] = IrExpr::GetValue(local);
         // A read of a temporary is at the call, like its declaration.
@@ -397,21 +401,36 @@ impl<'a, 'b> Extraction<'a, 'b> {
                 Draw::Ordered
             }
             IrExpr::TypeOp {
-                op: IrTypeOp::ImplicitCoercion,
+                op,
                 arg,
+                same_erased_upper_bound,
+                narrowed_operand,
                 ..
             } => {
                 self.extract(arg)?;
-                Draw::Nothing
-            }
-            IrExpr::TypeOp {
-                op: IrTypeOp::Cast,
-                arg,
-                same_erased_upper_bound: true,
-                ..
-            } => {
-                self.extract(arg)?;
-                Draw::Nothing
+                // A written `is` or `!is` is drawn under its operator. A cast the program checks,
+                // written or smart, is stored without being drawn. A coercion is neither.
+                let written = match written_type_operator(op) {
+                    Some(token) => self.token_after(arg, expression, token)?,
+                    None => None,
+                };
+                if let Some(narrowed) = narrowed_operand {
+                    self.store_narrowed_operand(expression, narrowed)?;
+                }
+                match op {
+                    IrTypeOp::InstanceOf | IrTypeOp::NotInstanceOf => {
+                        written.map_or(Draw::Nothing, Draw::At)
+                    }
+                    IrTypeOp::Cast | IrTypeOp::CastNonNull
+                        if written.is_some() || !same_erased_upper_bound =>
+                    {
+                        Draw::Ordered
+                    }
+                    IrTypeOp::Cast
+                    | IrTypeOp::CastNonNull
+                    | IrTypeOp::SafeCast
+                    | IrTypeOp::ImplicitCoercion => Draw::Nothing,
+                }
             }
             IrExpr::Checked(operation) => {
                 let receiver = match &*operation {
@@ -515,6 +534,55 @@ impl<'a, 'b> Extraction<'a, 'b> {
         Err("an operator that is not written between its operands")
     }
 
+    /// A written cast keeps the smart cast of its operand on itself. kotlinc's plugin sees that
+    /// smart cast as an operand of its own and stores it first.
+    fn store_narrowed_operand(&mut self, cast: ExprId, narrowed: Ty) -> Result<(), &'static str> {
+        let IrExpr::TypeOp { arg, .. } = self.ir.exprs[cast as usize] else {
+            return Err("this cast");
+        };
+        let implicit =
+            self.ir
+                .add_expr(IrExpr::type_op(IrTypeOp::cast_to(narrowed), arg, narrowed));
+        self.ir.copy_position(arg, implicit);
+        self.store(implicit, Draw::Ordered)?;
+        if let IrExpr::TypeOp {
+            arg,
+            narrowed_operand,
+            ..
+        } = &mut self.ir.exprs[cast as usize]
+        {
+            *arg = implicit;
+            *narrowed_operand = None;
+        }
+        Ok(())
+    }
+
+    /// Where `token` is written after `operand`, inside `expression`.
+    fn token_after(
+        &self,
+        operand: ExprId,
+        expression: ExprId,
+        token: &str,
+    ) -> Result<Option<u32>, &'static str> {
+        let span = |expression| {
+            self.source
+                .expression_span(self.ir, expression)
+                .ok_or("an operand without a source position")
+        };
+        let (from, to) = (span(operand)?.hi as usize, span(expression)?.hi as usize);
+        let text = self.source.text.as_bytes();
+        let mut at = from;
+        while at < to {
+            at = skip_trivia(text, at);
+            // Only closing parentheses can stand between the operand and its operator.
+            if text.get(at) != Some(&b')') {
+                break;
+            }
+            at += 1;
+        }
+        Ok((at < to && text[at..].starts_with(token.as_bytes())).then_some(at as u32))
+    }
+
     fn type_of(&self, expression: ExprId) -> Result<Ty, &'static str> {
         if let Some(ty) = self.ir.logical_type(expression) {
             return Ok(ty);
@@ -522,6 +590,11 @@ impl<'a, 'b> Extraction<'a, 'b> {
         Ok(match &self.ir.exprs[expression as usize] {
             IrExpr::Equality { .. } => Ty::Boolean,
             IrExpr::StringConcat(..) => Ty::String,
+            IrExpr::TypeOp {
+                op: IrTypeOp::InstanceOf | IrTypeOp::NotInstanceOf,
+                ..
+            } => Ty::Boolean,
+            IrExpr::TypeOp { type_operand, .. } => *type_operand,
             IrExpr::Const(constant) => match constant {
                 IrConst::Boolean(_) => Ty::Boolean,
                 IrConst::Byte(_) => Ty::Byte,
@@ -560,5 +633,16 @@ impl<'a, 'b> Extraction<'a, 'b> {
             parts,
             crate::ir::IrConcatForm::Template,
         ))
+    }
+}
+
+/// How the source spells a type operation that it can write.
+fn written_type_operator(op: IrTypeOp) -> Option<&'static str> {
+    match op {
+        IrTypeOp::InstanceOf => Some("is"),
+        IrTypeOp::NotInstanceOf => Some("!is"),
+        IrTypeOp::Cast | IrTypeOp::CastNonNull => Some("as"),
+        // `as?` is lowered to a branch before it reaches a plugin.
+        IrTypeOp::SafeCast | IrTypeOp::ImplicitCoercion => None,
     }
 }
