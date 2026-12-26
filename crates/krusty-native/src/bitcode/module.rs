@@ -209,6 +209,20 @@ impl Module {
         &self.types[id.0 as usize]
     }
 
+    /// Every global that is initialized to a function, with that function: how a stub-mode cinterop
+    /// library names its helpers (`knifunptr_…` points at the wrapper a call reaches).
+    pub fn function_globals(&self) -> impl Iterator<Item = (&str, &Function)> + '_ {
+        self.globals.iter().filter_map(|global| {
+            let value = self.values.get(global.initializer? as usize)?;
+            match value.kind {
+                ValueKind::Function(index) => {
+                    Some((global.name.as_str(), self.functions.get(index)?))
+                }
+                _ => None,
+            }
+        })
+    }
+
     /// The function with this name, defined or only declared.
     pub fn function(&self, name: &str) -> Option<&Function> {
         self.functions.iter().find(|function| function.name == name)
@@ -550,6 +564,25 @@ impl Decoder {
         };
         Ok((self.types[result.0 as usize] != Type::Void).then_some(*result))
     }
+}
+
+/// Whether the module's string table mentions any of `names`, from the container alone: the cheap
+/// question that decides whether the module is worth decoding at all.
+pub fn mentions_any(
+    bytes: &[u8],
+    names: &std::collections::HashSet<String>,
+) -> Result<bool, ModuleError> {
+    let blocks = parse(bytes)?;
+    let strtab = blocks
+        .iter()
+        .find(|block| block.id == STRTAB_BLOCK)
+        .and_then(|block| block.records().find(|record| record.code == STRTAB_BLOB))
+        .and_then(|record| record.blob.as_deref())
+        .ok_or_else(|| ModuleError::Unsupported("no string table".into()))?;
+    Ok(names.iter().any(|name| {
+        let name = name.as_bytes();
+        !name.is_empty() && strtab.windows(name.len()).any(|window| window == name)
+    }))
 }
 
 /// How a function-block record that is not read is named in an error: the instruction when it is

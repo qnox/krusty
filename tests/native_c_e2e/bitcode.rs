@@ -2,7 +2,7 @@
 //! and the `cstubs.bc` of the stock platform libraries of a Kotlin/Native distribution.
 
 use super::interop::{c_compiler, Scratch};
-use krusty_native::bitcode::{parse, translate, Block, Module};
+use krusty_native::bitcode::{parse, translate, Block, Helper, Module};
 use krusty_native::NativeTarget;
 
 const IDENTIFICATION_BLOCK: u32 = 13;
@@ -180,14 +180,14 @@ fn translated_call_and_return_wrappers_behave_as_the_c_compilers_own() {
     let module = Module::parse(&std::fs::read(&bitcode).unwrap()).expect("decode the module");
     let object = translate(
         &module,
-        &[
+        &helpers(&[
             "wrapper_add",
             "wrapper_scale",
             "wrapper_record",
             "wrapper_quarter",
             "wrapper_identity",
             "wrapper_nested",
-        ],
+        ]),
         target,
     )
     .expect("translate the wrappers");
@@ -233,13 +233,14 @@ fn a_helper_with_more_than_calls_and_returns_is_an_error_that_names_it() {
         return;
     }
     let module = Module::parse(&std::fs::read(&bitcode).unwrap()).expect("decode the module");
-    let error = translate(&module, &["pick"], target).expect_err("a comparison is not read yet");
+    let error =
+        translate(&module, &helpers(&["pick"]), target).expect_err("a comparison is not read yet");
     assert_eq!(error.helper, "pick");
     assert_eq!(
         error.to_string(),
         "cannot translate the C helper `pick`: its integer or float comparison is not supported yet"
     );
-    let error = translate(&module, &["missing"], target).expect_err("no such helper");
+    let error = translate(&module, &helpers(&["missing"]), target).expect_err("no such helper");
     assert_eq!(
         error.to_string(),
         "cannot translate the C helper `missing`: the library has no such function"
@@ -278,8 +279,10 @@ fn an_unrelated_string_constant_does_not_stop_a_helper_that_never_uses_it() {
     ) else {
         return;
     };
-    translate(&module, &["wrapper"], target).expect("a wrapper that never reads the string");
-    let error = translate(&module, &["name"], target).expect_err("a global is not read yet");
+    translate(&module, &helpers(&["wrapper"]), target)
+        .expect("a wrapper that never reads the string");
+    let error =
+        translate(&module, &helpers(&["name"]), target).expect_err("a global is not read yet");
     assert_eq!(
         error.to_string(),
         "cannot translate the C helper `name`: it uses a global or a constant that is not a number, which is not supported yet"
@@ -302,7 +305,7 @@ fn the_most_negative_64_bit_integer_keeps_its_value() {
     ) else {
         return;
     };
-    let object = translate(&module, &["minimum"], target).expect("translate");
+    let object = translate(&module, &helpers(&["minimum"]), target).expect("translate");
     let main = scratch.0.join("main.c");
     std::fs::write(
         &main,
@@ -314,5 +317,54 @@ fn the_most_negative_64_bit_integer_keeps_its_value() {
     assert_eq!(
         run(&compiler, &[&translated, &main], &scratch.0.join("out")),
         "-9223372036854775805\n"
+    );
+}
+
+fn helpers<'a>(names: &[&'a str]) -> Vec<Helper<'a>> {
+    names.iter().map(|name| Helper::named(name)).collect()
+}
+
+#[test]
+fn two_names_for_one_helper_both_link() {
+    let Some(compiler) = c_compiler() else {
+        return;
+    };
+    let Some(target) = NativeTarget::host() else {
+        return;
+    };
+    let scratch = Scratch::new();
+    let Some(module) = bitcode_of(
+        &compiler,
+        &scratch,
+        "extern int bump(int);\nstatic int shared(int a) { return bump(a) ; }\nint (*first)(int) = shared;\nint (*second)(int) = shared;\n",
+    ) else {
+        return;
+    };
+    let names = module
+        .function_globals()
+        .map(|(global, function)| (global.to_owned(), function.name.clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(names.len(), 2, "two globals point at the one function");
+    let both = names
+        .iter()
+        .map(|(global, function)| Helper {
+            function,
+            symbol: global,
+        })
+        .collect::<Vec<_>>();
+    let object = translate(&module, &both, target).expect("translate both names");
+    let main = scratch.0.join("main.c");
+    // The names are the globals': link a program that calls through each.
+    let main_source = format!(
+        "#include <stdio.h>\nint bump(int a) {{ return a + 1; }}\nextern int {first}(int);\nextern int {second}(int);\nint main(void) {{ printf(\"%d %d\\n\", {first}(1), {second}(10)); return 0; }}\n",
+        first = names[0].0,
+        second = names[1].0
+    );
+    std::fs::write(&main, main_source).unwrap();
+    let translated = scratch.0.join("translated.o");
+    std::fs::write(&translated, object).unwrap();
+    assert_eq!(
+        run(&compiler, &[&translated, &main], &scratch.0.join("out")),
+        "2 11\n"
     );
 }
