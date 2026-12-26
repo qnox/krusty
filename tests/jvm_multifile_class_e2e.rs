@@ -214,3 +214,223 @@ fn distinct_facade_slots_compile_like_kotlinc() {
     let differences = classes.differences();
     assert!(differences.is_empty(), "{}", differences.join("\n"));
 }
+
+const SUSPEND_INLINE_FIRST_PART: &str = "\
+@file:JvmMultifileClass
+@file:JvmName(\"ChannelsKt\")
+package p
+
+interface Recv<E> {
+    suspend fun receive(): E
+}
+
+public suspend inline fun <E> Recv<E>.consumeEach(action: (E) -> Unit) {
+    action(receive())
+}
+
+public suspend inline fun <E> Recv<E>.consumeWithDefault(tag: Int = 1, action: (E) -> Unit) {
+    if (tag > 0) action(receive())
+}
+";
+
+const SUSPEND_INLINE_SECOND_PART: &str = "\
+@file:JvmMultifileClass
+@file:JvmName(\"ChannelsKt\")
+package p
+
+public suspend inline fun <E> Recv<E>.consumeTwice(action: (E) -> Unit) {
+    action(receive())
+    action(receive())
+}
+";
+
+const SUSPEND_INLINE_MID: &str = "\
+package p
+
+interface Pub<T> {
+    fun toRecv(): Recv<T>
+}
+
+public suspend inline fun <T> Pub<T>.collect(action: (T) -> Unit) {
+    toRecv().consumeEach(action)
+}
+
+public suspend inline fun <T> Pub<T>.collectDefault(action: (T) -> Unit) {
+    toRecv().consumeWithDefault(action = action)
+}
+
+public suspend inline fun <T> Pub<T>.collectTwice(action: (T) -> Unit) {
+    toRecv().consumeTwice(action)
+}
+";
+
+const SUSPEND_INLINE_APP: &str = "\
+package p
+
+import kotlin.coroutines.*
+
+private class SingleRecv(private val value: String) : Recv<String> {
+    override suspend fun receive(): String = value
+}
+
+private class SinglePub(private val value: String) : Pub<String> {
+    override fun toRecv(): Recv<String> = SingleRecv(value)
+}
+
+private suspend fun runAll(pub: Pub<String>): String {
+    var result = \"\"
+    pub.collect { result += it }
+    pub.collectDefault { result += \":\" + it }
+    pub.collectTwice { result += \"!\" + it }
+    return result
+}
+
+fun box(): String {
+    var outcome = \"\"
+    suspend { runAll(SinglePub(\"ok\")) }.startCoroutine(
+        Continuation(EmptyCoroutineContext) { outcome = it.getOrThrow() }
+    )
+    return if (outcome == \"ok:ok!ok!ok\") \"OK\" else outcome
+}
+";
+
+#[test]
+fn multifile_suspend_inline_forwarding_matches_kotlinc_and_round_trips() {
+    let lib_dir = common::kotlinc_lib_out(&[
+        ("ChannelsFirst.kt", SUSPEND_INLINE_FIRST_PART),
+        ("ChannelsSecond.kt", SUSPEND_INLINE_SECOND_PART),
+    ])
+    .expect("reference kotlinc unavailable");
+    let classpath = std::slice::from_ref(&lib_dir);
+
+    let classes =
+        common::classes_against_kotlinc_module_cp(&[("Mid.kt", SUSPEND_INLINE_MID)], classpath);
+    assert_eq!(
+        classes.reference.keys().collect::<Vec<_>>(),
+        classes.krusty.keys().collect::<Vec<_>>(),
+        "exact class inventory"
+    );
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+
+    let work = common::scratch_dir().expect("scratch dir");
+    let mid_src = work.join("Mid.kt");
+    let mid_dir = work.join("mid");
+    let app_dir = work.join("app");
+    std::fs::create_dir_all(&app_dir).expect("create app out dir");
+    std::fs::write(&mid_src, SUSPEND_INLINE_MID).expect("write Mid.kt");
+    let sep = if cfg!(windows) { ";" } else { ":" };
+    let mid_cp = format!(
+        "{}{}{}",
+        lib_dir.display(),
+        sep,
+        common::stdlib_jar().display()
+    );
+    let mid_out = std::process::Command::new(common::krusty_binary())
+        .arg("-d")
+        .arg(&mid_dir)
+        .arg("-cp")
+        .arg(&mid_cp)
+        .arg(&mid_src)
+        .output()
+        .expect("run krusty on Mid.kt");
+    assert_eq!(
+        (
+            mid_out.status.code(),
+            String::from_utf8_lossy(&mid_out.stderr).as_ref(),
+        ),
+        (Some(0), "")
+    );
+
+    let app_src = work.join("App.kt");
+    std::fs::write(&app_src, SUSPEND_INLINE_APP).expect("write App.kt");
+
+    let kotlinc_cp = format!(
+        "{}{}{}{}{}",
+        lib_dir.display(),
+        sep,
+        mid_dir.display(),
+        sep,
+        common::stdlib_jar().display()
+    );
+    let (code, stderr) = common::kotlinc_compile(&[
+        "-d".to_string(),
+        app_dir.to_string_lossy().into_owned(),
+        "-cp".to_string(),
+        kotlinc_cp,
+        app_src.to_string_lossy().into_owned(),
+    ])
+    .expect("reference kotlinc unavailable");
+    assert_eq!((code, stderr.as_str()), (0, ""));
+
+    let runner_cp = [lib_dir, mid_dir, app_dir, common::stdlib_jar()];
+    let got = common::run_box(&[], "p.AppKt", &runner_cp).expect("run AppKt");
+    let _ = std::fs::remove_dir_all(&work);
+    assert_eq!(got, "OK");
+}
+
+#[test]
+fn inline_call_forwarding_inline_parameter_refuses_to_emit_real_call() {
+    let lib_src = "\
+package p
+
+enum class Choice { A, B }
+
+public inline fun inner(choice: Choice, action: (Int) -> Unit) {
+    when (choice) {
+        Choice.A -> action(1)
+        Choice.B -> action(2)
+    }
+}
+";
+    let lib_dir =
+        common::kotlinc_lib_out(&[("Lib.kt", lib_src)]).expect("reference kotlinc unavailable");
+    let mid_src = "\
+package p
+
+public inline fun outer(choice: Choice, action: (Int) -> Unit) = inner(choice, action)
+";
+    let work = common::scratch_dir().expect("scratch dir");
+    let mid_src_path = work.join("Mid.kt");
+    let mid_out = work.join("mid");
+    std::fs::write(&mid_src_path, mid_src).expect("write Mid.kt");
+    let sep = if cfg!(windows) { ";" } else { ":" };
+    let cp = format!(
+        "{}{}{}",
+        lib_dir.display(),
+        sep,
+        common::stdlib_jar().display()
+    );
+    let output = std::process::Command::new(common::krusty_binary())
+        .arg("-d")
+        .arg(&mid_out)
+        .arg("-cp")
+        .arg(&cp)
+        .arg(&mid_src_path)
+        .output()
+        .expect("run krusty");
+    let published = std::fs::read_dir(&mid_out).map_or(0, |entries| entries.count());
+    let displayed_path = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| {
+            mid_src_path
+                .strip_prefix(&cwd)
+                .ok()
+                .map(std::path::Path::to_path_buf)
+        })
+        .unwrap_or_else(|| mid_src_path.clone());
+    let expected_stderr = format!(
+        "{}:1:1: error: krusty: JVM backend inline error: inline splice failed\n  while inlining p/LibKt.inner(Lp/Choice;Lkotlin/jvm/functions/Function1;)V\npackage p\n^\n",
+        displayed_path.display()
+    );
+    let _ = std::fs::remove_dir_all(&work);
+    assert_eq!(
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+            published,
+        ),
+        (Some(1), String::new(), expected_stderr, 0)
+    );
+}
