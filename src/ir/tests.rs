@@ -661,13 +661,11 @@ fn only_a_bodied_member_of_a_class_that_admits_no_subclass_is_final() {
     assert!(ir.is_final_class_member(other, foreign));
 
     type Mark = fn(&mut IrClass);
-    let subclassable: [(&str, Mark); 5] = [
+    let subclassable: [(&str, Mark); 4] = [
         ("open", |class| class.is_open = true),
         ("abstract", |class| class.is_abstract = true),
         ("sealed", |class| class.is_sealed = true),
         ("interface", |class| class.is_interface = true),
-        // An enum entry with a body is a subclass of its enum.
-        ("enum", |class| class.is_enum = true),
     ];
     for (kind, mark) in subclassable {
         let unmarked = ir.classes[class as usize].clone();
@@ -676,6 +674,20 @@ fn only_a_bodied_member_of_a_class_that_admits_no_subclass_is_final() {
         assert!(!ir.is_final_class_member(class, bodied), "{kind}");
         ir.classes[class as usize] = unmarked;
     }
+
+    // An enum is final until one of its entries has a body, which is a subclass of it.
+    ir.classes[class as usize].is_enum = true;
+    assert!(ir.is_final_class_member(class, bodied));
+    ir.classes[other as usize].is_enum_entry = true;
+    assert!(ir.is_final_class_member(class, bodied));
+    ir.classes[other as usize].superclass = ir.classes[class as usize].fq_name;
+    assert!(!ir.class_admits_no_subclass(class));
+    assert!(!ir.is_final_class_member(class, bodied));
+    // The entry itself is final.
+    assert!(ir.is_final_class_member(other, foreign));
+    ir.classes[other as usize] = blank_class("p/Other");
+    ir.classes[other as usize].methods.push(foreign);
+    ir.classes[class as usize].is_enum = false;
 
     // An object, a companion and an enum entry are final classes.
     for mark in [

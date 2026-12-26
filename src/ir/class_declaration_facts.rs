@@ -191,15 +191,22 @@ impl IrFile {
     }
 
     /// Whether `class` is final by declaration, so that no class anywhere extends it: it is not
-    /// `open`, `abstract` or `sealed`, not an interface, and not an enum, whose entries with a
-    /// body are subclasses of it.
+    /// `open`, `abstract` or `sealed`, not an interface, and not an enum one of whose entries has
+    /// a body, which is a subclass of it that the enum's own file declares.
     pub fn class_admits_no_subclass(&self, class: super::ClassId) -> bool {
         let declaration = &self.classes[class as usize];
-        !(declaration.is_open
+        if declaration.is_open
             || declaration.is_abstract
             || declaration.is_sealed
             || declaration.is_interface
-            || declaration.is_enum)
+        {
+            return false;
+        }
+        !declaration.is_enum
+            || !self
+                .classes
+                .iter()
+                .any(|entry| entry.is_enum_entry && entry.superclass == declaration.fq_name)
     }
 
     /// Whether a call naming `function` as a member of `class` can only run `function` itself:
