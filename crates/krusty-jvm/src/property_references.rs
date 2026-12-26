@@ -258,7 +258,7 @@ pub(super) fn realize(
                 let setter_name = written_setter.or(setter_name.as_deref()).map(str::to_owned);
                 let (written_getter, written_setter) =
                     (written_getter.is_some(), written_setter.is_some());
-                let (property_ref, mut realization) = module_property(
+                let (property_ref, realization) = module_property(
                     declaration,
                     file_classes,
                     property,
