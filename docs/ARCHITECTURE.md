@@ -140,7 +140,10 @@ cd tools/krusty-gradle
 ```
 
 The `lint` job checks every committed `gradle-wrapper.jar` against the checksum Gradle publishes
-for its wrapper's version (`scripts/check-gradle-wrappers.sh`).
+for its wrapper's version (`scripts/check-gradle-wrappers.sh`). Those checksums are pinned in
+`scripts/gradle-wrapper.sha256`; a wrapper upgrade adds the new version's `-wrapper.jar` and
+distribution rows, copied from `https://services.gradle.org/distributions/<file>.sha256`. CI
+downloads a published checksum only for a row the change adds or alters.
 
 Two kinds of `KotlinJvmCompile` stay with kotlinc, and the plugin logs each one at configuration
 (`krusty: task '…' is left to kotlinc: …`). A task with no `sourceSetName` belongs to no source-set
