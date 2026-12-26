@@ -224,6 +224,55 @@ fn without_restated_variance(classes: &dyn TypeOracle, ty: Ty, flow: Flow) -> Ty
     }
 }
 
+/// Binds the formals of a generic declaration by reading the type its call serializes against the
+/// declared result: `AtomicArray<T>` written as `AtomicArray<Any?>` binds `T` to `Any?`.
+///
+/// A producer plugin that rewrites a body (atomicfu's `atomicArrayOfNulls`) leaves the call's type
+/// arguments unset; kotlinc-native types such a call by its result. Only a formal the result names
+/// is bound, only where the result's shape matches the declared one, and a formal the result binds
+/// to two different types has no binding (`false`). A nullable `T?` binds `T` to the non-null type
+/// of a nullable result; a non-null result cannot come from a `T?` and binds nothing (`false`).
+pub(super) fn bind_formals_from_result(
+    declared: Ty,
+    actual: Ty,
+    formals: &[crate::types::TyParamName],
+    bindings: &mut crate::fx_hash::HashMap<crate::types::TyParamName, Ty>,
+) -> bool {
+    if let Some(name) = declared.non_null().ty_param_name() {
+        let formal = crate::types::TyParamName::new(name);
+        if formals.contains(&formal) {
+            let value = if declared.is_nullable() {
+                if !actual.is_nullable() {
+                    return false;
+                }
+                actual.non_null()
+            } else {
+                actual
+            };
+            return *bindings.entry(formal).or_insert(value) == value;
+        }
+    }
+    if declared.is_nullable() != actual.is_nullable() {
+        return false;
+    }
+    match (
+        declared.non_null().obj_parts(),
+        actual.non_null().obj_parts(),
+    ) {
+        (Some((declared_class, declared_arguments)), Some((actual_class, actual_arguments))) => {
+            declared_class == actual_class
+                && declared_arguments.len() == actual_arguments.len()
+                && declared_arguments
+                    .iter()
+                    .zip(actual_arguments)
+                    .all(|(declared, actual)| {
+                        bind_formals_from_result(*declared, *actual, formals, bindings)
+                    })
+        }
+        _ => declared == actual,
+    }
+}
+
 /// Whether `ty` is held as a reference on every target: a function type, or a class that is neither
 /// a primitive nor a value class, so its nullable and non-null values share one representation.
 pub(super) fn held_as_reference(source: &dyn crate::symbol_source::SymbolSource, ty: Ty) -> bool {
@@ -305,6 +354,52 @@ mod tests {
         assert!(held_as_reference(&source, action));
         assert!(held_as_reference(&source, Ty::nullable(action)));
         assert!(!held_as_reference(&source, Ty::Int));
+    }
+
+    #[test]
+    fn a_result_binds_the_formals_it_names() {
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let formal = crate::types::TyParamName::new("fixture/T");
+        let t = Ty::ty_param("fixture/T", any);
+        let formals = [formal];
+        let bind = |declared: Ty, actual: Ty| {
+            let mut bindings = crate::fx_hash::HashMap::default();
+            let bound = bind_formals_from_result(declared, actual, &formals, &mut bindings);
+            (bound, bindings.get(&formal).copied())
+        };
+        // `AtomicArray<T>` serialized as `AtomicArray<Any?>`, the atomicfu rewrite of
+        // `atomicArrayOfNulls<Any?>`.
+        let declared = Ty::obj_args("kotlin/concurrent/AtomicArray", &[t]);
+        let written = Ty::obj_args("kotlin/concurrent/AtomicArray", &[any]);
+        assert_eq!(bind(declared, written), (true, Some(any)));
+        // The result's arguments may be non-null or nested.
+        let string = Ty::String;
+        assert_eq!(
+            bind(
+                Ty::obj_args("fixture/Box", &[Ty::obj_args("fixture/Box", &[t])]),
+                Ty::obj_args("fixture/Box", &[Ty::obj_args("fixture/Box", &[string])]),
+            ),
+            (true, Some(string))
+        );
+        // `T?` takes the non-null type of a nullable result; a non-null result is no `T?`.
+        assert_eq!(
+            bind(Ty::nullable(t), Ty::nullable(string)),
+            (true, Some(string))
+        );
+        assert_eq!(bind(Ty::nullable(t), string), (false, None));
+        // Another class, another arity or a formal bound to two types binds nothing.
+        assert!(!bind(declared, Ty::obj_args("fixture/Other", &[any])).0);
+        assert!(!bind(declared, Ty::obj("kotlin/concurrent/AtomicArray")).0);
+        assert!(
+            !bind(
+                Ty::obj_args("fixture/Pair", &[t, t]),
+                Ty::obj_args("fixture/Pair", &[string, Ty::Int]),
+            )
+            .0
+        );
+        // A result that names no formal binds none.
+        assert_eq!(bind(Ty::Int, Ty::Int), (true, None));
+        assert!(!bind(Ty::Int, Ty::String).0);
     }
 
     #[test]

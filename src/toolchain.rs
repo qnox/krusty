@@ -283,7 +283,7 @@ pub fn kotlin_stdlib_klib_for_release(
             .ok_or_else(|| format!("the kotlinc {release} distribution is not provisioned"));
     }
     fetch_repository_artifact(
-        MAVEN_CENTRAL,
+        &maven_central(),
         "org.jetbrains.kotlin",
         artifact,
         &version,
@@ -495,7 +495,7 @@ pub fn ensure_maven_artifact(
     version: &str,
     extension: &str,
 ) -> Option<PathBuf> {
-    ensure_repository_artifact(MAVEN_CENTRAL, group, artifact, version, extension)
+    ensure_repository_artifact(&maven_central(), group, artifact, version, extension)
 }
 
 /// The common (`commonMain` metadata) stdlib KLIB of the reference release, the library kotlinc's
@@ -507,7 +507,7 @@ pub fn ensure_maven_artifact(
 pub fn kotlin_stdlib_common_klib() -> Result<PathBuf, String> {
     let version = reference_version();
     let metadata = fetch_repository_file(
-        MAVEN_CENTRAL,
+        &maven_central(),
         "org.jetbrains.kotlin",
         &MavenFile {
             artifact: "kotlin-stdlib",
@@ -564,6 +564,19 @@ fn repack_metadata_source_set(
 
 const MAVEN_CENTRAL: &str = "https://repo1.maven.org/maven2";
 
+/// Where Maven Central artifacts come from: `KRUSTY_MAVEN_REPOSITORY` when set, the mirror CI
+/// sends them through (the plugin host reads the same variable), else Maven Central itself.
+fn maven_central() -> String {
+    repository_from(std::env::var("KRUSTY_MAVEN_REPOSITORY").ok().as_deref())
+}
+
+fn repository_from(setting: Option<&str>) -> String {
+    setting
+        .filter(|value| !value.is_empty())
+        .map_or(MAVEN_CENTRAL, |value| value.trim_end_matches('/'))
+        .to_string()
+}
+
 /// Google's Maven repository, the only one that publishes the AndroidX artifacts (the Compose
 /// runtime among them).
 const GOOGLE_MAVEN: &str = "https://dl.google.com/android/maven2";
@@ -579,7 +592,7 @@ pub fn fetch_maven_or_reason(
     artifact: &str,
     version: &str,
 ) -> Result<PathBuf, String> {
-    fetch_repository_artifact(MAVEN_CENTRAL, group, artifact, version, "jar")
+    fetch_repository_artifact(&maven_central(), group, artifact, version, "jar")
 }
 
 /// A file of any extension from Maven Central, as [`fetch_maven_or_reason`] fetches a jar.
@@ -589,7 +602,7 @@ pub fn fetch_maven_artifact_or_reason(
     version: &str,
     extension: &str,
 ) -> Result<PathBuf, String> {
-    fetch_repository_artifact(MAVEN_CENTRAL, group, artifact, version, extension)
+    fetch_repository_artifact(&maven_central(), group, artifact, version, extension)
 }
 
 /// A file of any extension from Google's Maven repository, as [`fetch_maven_artifact_or_reason`]
@@ -877,11 +890,7 @@ fn classpath_jars_uncached(src: &str) -> Vec<PathBuf> {
     }
     if extra.coroutines {
         // Coroutines aren't in the dist; fetch the runtime jar from Maven.
-        if let Some(j) = ensure_maven(
-            "org.jetbrains.kotlinx",
-            "kotlinx-coroutines-core-jvm",
-            "1.9.0",
-        ) {
+        if let Ok(j) = coroutines_maven_jar_or_reason() {
             jars.push(j);
         }
     }
@@ -1005,13 +1014,19 @@ pub fn atomicfu_klib(
 
 /// Locate the coroutines runtime jar used by classpath suspend tests.
 pub fn coroutines_jar() -> Option<PathBuf> {
-    dist_jar("kotlinx-coroutines-core-jvm.jar").or_else(|| {
-        ensure_maven(
-            "org.jetbrains.kotlinx",
-            "kotlinx-coroutines-core-jvm",
-            "1.9.0",
-        )
-    })
+    dist_jar("kotlinx-coroutines-core-jvm.jar").or_else(|| coroutines_maven_jar_or_reason().ok())
+}
+
+/// The coroutines runtime jar from Maven Central, whatever the distribution ships: the one a
+/// `WITH_COROUTINES` classpath names. The `Err` is the URL and status or deadline of the failed
+/// download.
+pub fn coroutines_maven_jar_or_reason() -> Result<PathBuf, String> {
+    fetch_maven_artifact_or_reason(
+        "org.jetbrains.kotlinx",
+        "kotlinx-coroutines-core-jvm",
+        "1.9.0",
+        "jar",
+    )
 }
 
 /// The JDK `lib/modules` jimage (the bootclasspath the front-end resolves `java.*` against). Explicit
@@ -1085,6 +1100,38 @@ fn find_exact_jar(dir: &std::path::Path, expected: &str, depth: usize) -> Option
 
 #[cfg(test)]
 mod tests {
+    /// The downloads the lib tests read without provisioning them themselves, resolved by the code
+    /// they call, so `scripts/smoke-provision.sh` primes exactly what they need. It is ignored in
+    /// an ordinary run and silent when every artifact is cached; each failure is one
+    /// `environment: could not download <artifact> (<reason>)` line of the panic message.
+    #[test]
+    #[ignore = "downloads the artifacts the lib tests need; run by scripts/smoke-provision.sh"]
+    fn provision_lib_test_downloads() {
+        use crate::compilation_target::CompilationTarget;
+
+        let mut failures = Vec::new();
+        if let Err(reason) = coroutines_maven_jar_or_reason() {
+            failures.push(("kotlinx-coroutines-core-jvm".to_string(), reason));
+        }
+        for target in [
+            CompilationTarget::Js,
+            CompilationTarget::WasmJs,
+            CompilationTarget::WasmWasi,
+            CompilationTarget::Native,
+        ] {
+            if let Err(reason) = kotlin_stdlib_klib_or_reason(target) {
+                failures.push((format!("the {target:?} stdlib KLIB"), reason));
+            }
+        }
+        let report: Vec<String> = failures
+            .iter()
+            .map(|(artifact, reason)| {
+                format!("environment: could not download {artifact} ({reason})")
+            })
+            .collect();
+        assert!(report.is_empty(), "\n{}", report.join("\n"));
+    }
+
     #[test]
     fn the_jvm_has_no_stdlib_klib_and_says_so() {
         use crate::compilation_target::CompilationTarget;
@@ -1096,6 +1143,16 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn maven_artifacts_come_from_the_configured_repository_else_maven_central() {
+        assert_eq!(repository_from(None), "https://repo1.maven.org/maven2");
+        assert_eq!(repository_from(Some("")), "https://repo1.maven.org/maven2");
+        assert_eq!(
+            repository_from(Some("https://cache.example/maven/")),
+            "https://cache.example/maven"
+        );
+    }
 
     fn distribution_with(files: &[&str]) -> PathBuf {
         let root = std::env::temp_dir().join(format!(

@@ -18,6 +18,8 @@
 //! A class private to its enclosing class is linked the same way. Its signatures are public, but
 //! no provider publishes it and no other library names it.
 
+pub(crate) mod file_private;
+
 use super::class_initialization::{record_initializer, InitializationStep};
 use super::class_storage::{member_field, stored_field};
 use super::constructor_calls::{require_constructor_kind, ConstructorDeclaration};
@@ -232,6 +234,7 @@ pub(super) struct MemberOverride {
     pub(super) identity: KlibDependencyCallable,
     pub(super) owner: TypeName,
     pub(super) declared_parameters: Vec<Ty>,
+    pub(super) declared_parameter_identities: Vec<crate::fir::ResolvedParameterIdentity>,
     pub(super) declared_result: Ty,
     pub(super) applied_parameters: Vec<Ty>,
     pub(super) applied_result: Ty,
@@ -289,6 +292,7 @@ pub(super) fn substitute_applied_signature(
 pub(super) fn declared_override(
     identity: KlibDependencyCallable,
     declarations: &dyn crate::symbol_source::SymbolSource,
+    bodies: &KlibDeclarationBodies,
     supertypes: &[Ty],
     property: bool,
     applied_supertype: &dyn Fn(Ty, TypeName) -> Option<Ty>,
@@ -311,6 +315,7 @@ pub(super) fn declared_override(
     realized_member_override(
         identity,
         &realization,
+        bodies,
         property,
         supertypes,
         applied_supertype,
@@ -324,9 +329,10 @@ pub(super) fn declared_override(
 /// own type parameters with the arguments of the supertype whose hierarchy reaches it. A
 /// supertype is never selected by its position. `property` declines a getter whose declaration
 /// still has value parameters.
-pub(super) fn realized_member_override(
+fn realized_member_override(
     identity: KlibDependencyCallable,
     realization: &crate::libraries::ExternalCallableRealization,
+    bodies: &KlibDeclarationBodies,
     property: bool,
     supertypes: &[Ty],
     applied_supertype: &dyn Fn(Ty, TypeName) -> Option<Ty>,
@@ -345,7 +351,17 @@ pub(super) fn realized_member_override(
     {
         return Err(mismatch("an override's class contract names another owner"));
     }
-    let (declared_parameters, declared_result) = declared_member_signature(realization);
+    let compiled = match realization.klib_body_callable() {
+        Some(selected) => super::member_override_abi::MemberSignature::compiled(selected, bodies)?,
+        None => None,
+    };
+    let (declared_parameters, declared_result, declared_parameter_identities) = match compiled {
+        Some(signature) => (signature.params, signature.ret, signature.identities),
+        None => {
+            let (params, ret) = declared_member_signature(realization);
+            (params, ret, Vec::new())
+        }
+    };
     if property && !declared_parameters.is_empty() {
         return Err(mismatch(
             "an object literal overrides a property with parameters",
@@ -363,6 +379,7 @@ pub(super) fn realized_member_override(
         identity,
         owner,
         declared_parameters,
+        declared_parameter_identities,
         declared_result,
         applied_parameters,
         applied_result,
@@ -1444,7 +1461,7 @@ fn prepare_class<'a>(
         class_name,
         outer,
     } = declaration;
-    let naming = file_private_naming(source.bodies, &key);
+    let naming = file_private::file_private_naming(source.bodies, &key);
     if class
         .members
         .iter()
@@ -1740,33 +1757,6 @@ fn value_ctor_arg(name: String, ty: Ty) -> IrCtorArg {
         provenance: IrCtorParameterProvenance::Value,
         capture_identity: None,
     }
-}
-
-/// The naming provenance of the class `key` names when it is a class private to its file:
-/// rooted in that file's package, owned by the classes it is nested in, if any, with no ordinal.
-fn file_private_naming(
-    bodies: &KlibDeclarationBodies,
-    key: &LocalIdentity,
-) -> Option<crate::ir::IrLocalClassNameProvenance> {
-    let (package, enclosing, class) =
-        bodies.module_file_private_class(&key.module, &key.signature)?;
-    let package = package.iter().fold(TypeName::ROOT, |parent, segment| {
-        crate::types::type_name_child(parent, segment)
-    });
-    // A nested class is named inside its outer class's name, as the source declares it.
-    let lexical_owner = enclosing.split_first().map(|(first, nested)| {
-        crate::ir::IrLocalClassOwner::External(nested.iter().fold(
-            crate::types::type_name_child(package, first),
-            |parent, segment| crate::types::type_name_nested_child(parent, segment),
-        ))
-    });
-    Some(crate::ir::IrLocalClassNameProvenance {
-        source: crate::ir::IrLocalClassNameRoot::Dependency { package },
-        lexical_owner,
-        segments: Box::new([class.name.clone()]),
-        ordinal: None,
-        parents: Box::new([]),
-    })
 }
 
 /// A class's constructor delegation to the constructor of its same-library superclass, and what
@@ -2325,10 +2315,18 @@ fn member_overrides(
             &formals,
             arguments,
         )?;
+        let declared_parameter_identities = match realization.klib_body_callable() {
+            Some(selected) => {
+                super::member_override_abi::MemberSignature::compiled(selected, scope.bodies)?
+                    .map_or_else(Vec::new, |signature| signature.identities)
+            }
+            None => Vec::new(),
+        };
         overrides.push(MemberOverride {
             identity,
             owner: owner_name,
             declared_parameters: declared_signature.parameters,
+            declared_parameter_identities,
             declared_result: declared_signature.result,
             applied_parameters,
             applied_result,
