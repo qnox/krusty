@@ -98,7 +98,7 @@ impl Checker<'_> {
             unreachable!("a safe index element is an index expression");
         };
         self.check_expr_frame(element, |checker, _expected| {
-            checker.expr_inner_index(scope, element, array, indices, Some(member_ty))
+            checker.expr_inner_index(scope, element, array, indices, Some(member_ty), None)
         })
     }
 
