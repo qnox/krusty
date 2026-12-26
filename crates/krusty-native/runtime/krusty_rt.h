@@ -1450,6 +1450,8 @@ kt_double kt_abs_double(kt_double value);
    does not link: `krusty_math_*.c` carries them under the entry names the standard library binds
    them to with `@GCUnsafeCall`. Each takes and answers its own width. */
 kt_double Kotlin_math_exp(kt_double x);
+kt_double Kotlin_math_ln(kt_double x);
+kt_float Kotlin_math_lnf(kt_float x);
 kt_float Kotlin_math_expf(kt_float x);
 kt_double Kotlin_math_Double_pow(kt_double x, kt_double y);
 kt_float Kotlin_math_Float_pow(kt_float x, kt_float y);
