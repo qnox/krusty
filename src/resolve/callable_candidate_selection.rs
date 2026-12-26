@@ -685,6 +685,25 @@ impl Checker<'_> {
                     let widening_bindings = result_bindings
                         .iter()
                         .filter(|(formal, _)| !nullable_flexible_roots.contains(formal.as_str()))
+                        // Nor may it replace what the applied receiver already fixed: a formal
+                        // widens only while that receiver still fits its declared shape.
+                        .filter(|(formal, &binding)| {
+                            let (Some(shape), Some(&applied)) =
+                                (signature.receiver, receiver_bindings.get(formal.as_str()))
+                            else {
+                                return true;
+                            };
+                            let mut widened = receiver_bindings.clone();
+                            widened.insert(**formal, binding);
+                            applied == binding
+                                || self.receiver_is_assignable(
+                                    crate::symbol_resolver::ty_subst_keep_unbound(
+                                        shape,
+                                        &receiver_bindings,
+                                    ),
+                                    crate::symbol_resolver::ty_subst_keep_unbound(shape, &widened),
+                                )
+                        })
                         .map(|(formal, &binding)| (*formal, binding))
                         .collect::<crate::symbol_resolver::GSigBinds>();
                     crate::symbol_resolver::widen_invariant_expected_bindings(
