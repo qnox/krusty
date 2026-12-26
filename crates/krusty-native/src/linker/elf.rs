@@ -600,6 +600,31 @@ fn thread_local(name: &str) -> ProgramLinkError {
 }
 
 /// Link `inputs` into a static executable: no shared library is consulted.
+/// The symbols the objects reference without defining: what a link must still find elsewhere.
+pub fn undefined_symbols(
+    objects: &[&[u8]],
+    arch: Arch,
+) -> Result<HashSet<String>, ProgramLinkError> {
+    let mut undefined = HashSet::default();
+    let mut defined = HashSet::default();
+    for (index, bytes) in objects.iter().enumerate() {
+        let file = parse(&format!("program object {index}"), bytes, arch)?;
+        for symbol in file.symbols() {
+            if symbol.is_local() || symbol.name().map_or(true, str::is_empty) {
+                continue;
+            }
+            let name = symbol_name(&symbol)?.to_string();
+            if symbol.is_undefined() {
+                undefined.insert(name);
+            } else {
+                defined.insert(name);
+            }
+        }
+    }
+    undefined.retain(|name| !defined.contains(name));
+    Ok(undefined)
+}
+
 #[cfg(test)]
 pub(super) fn link_static(
     inputs: &[&[u8]],

@@ -23,7 +23,7 @@ mod libraries;
 mod reachability;
 mod relocate;
 
-pub use elf::{runtime_symbols, runtime_weak_symbols};
+pub use elf::{runtime_symbols, runtime_weak_symbols, undefined_symbols};
 pub use libraries::{Export, ExportKind, ImportLibrary};
 
 use super::prebuilt;
