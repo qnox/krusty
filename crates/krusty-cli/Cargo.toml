@@ -25,7 +25,7 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # 2 MiB page stays resident while any 4 KiB of it is in use. Without the request, a 32-file
 # module peaked at 201 MB instead of 270 MB, and eight such compiles took the same 44 s of CPU
 # on 4 cores either way.
-mimalloc = { version = "0.1", default-features = false, features = ["no_thp"] }
+mimalloc = { version = "3.7", default-features = false, features = ["no_thp"] }
 
 [features]
 # Compiler tracing (`trace_compiler!`, `KRUSTY_TRACE`) in the frontend and the JVM backend.
