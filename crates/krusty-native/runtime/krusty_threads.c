@@ -90,6 +90,16 @@ static void kt_unlock(void) {
    Every attached thread, changed only by the holder. */
 
 static KThread *kt_threads;
+bool kt_multi;
+
+void kt_threads_forget_leases(void) {
+    for (KThread *thread = kt_threads; thread != NULL; thread = thread->next) {
+        for (uint32_t i = 0; i < KT_ALLOC_CLASSES; i++) {
+            thread->alloc_lease[i] = NULL;
+        }
+    }
+}
+
 
 /* Raw mapped storage: stable slot addresses, owned and traced with one OS-thread lifetime. */
 typedef struct KThreadObjectSlot {
@@ -113,6 +123,9 @@ static KThread *kt_thread_new(uintptr_t stack_bottom, KThreadId tid) {
     KThread *thread = (KThread *)kt_map(sizeof(KThread));
     thread->stack_bottom = stack_bottom;
     thread->tid = tid;
+    if (kt_threads != NULL) {
+        kt_multi = true;
+    }
     thread->next = kt_threads;
     kt_threads = thread;
     return thread;
@@ -125,6 +138,7 @@ static void kt_thread_remove(KThread *thread) {
     }
     *link = thread->next;
     kt_workers_thread_ended(thread);
+    kt_gc_release_leases(thread);
     KThreadObjectSlot *slot = thread->object_slots;
     while (slot != NULL) {
         KThreadObjectSlot *next = slot->next;
