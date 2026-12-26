@@ -133,6 +133,12 @@ impl<'a> FileLowering<'a> {
             .declare_function(&symbol, linkage, &void)
             .map_err(|error| format!("declaring `{symbol}` ({error})"))?;
         self.file_init = Some(id);
+        let flag_name = format!("kt_fileinit_done_{}", source.raw());
+        let flag = self
+            .module
+            .declare_data(&flag_name, Linkage::Local, true, false)
+            .map_err(|error| format!("declaring `{flag_name}` ({error})"))?;
+        self.file_init_flag = Some(flag);
         Ok(())
     }
 
@@ -151,11 +157,10 @@ impl<'a> FileLowering<'a> {
         let id = self
             .file_init
             .ok_or_else(|| "a file initializer defined before it was declared".to_string())?;
-        let flag_name = format!("kt_fileinit_done_{}", source.raw());
         let flag = self
-            .module
-            .declare_data(&flag_name, Linkage::Local, true, false)
-            .map_err(|error| format!("declaring `{flag_name}` ({error})"))?;
+            .file_init_flag
+            .ok_or_else(|| "a file initializer defined before it was declared".to_string())?;
+        let flag_name = format!("kt_fileinit_done_{}", source.raw());
         let mut description = DataDescription::new();
         description.define(Box::new([0u8]));
         description.set_align(1);

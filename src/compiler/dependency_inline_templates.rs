@@ -146,8 +146,9 @@ pub(super) fn compiler_implemented(
                         crate::libraries::DependencyCallableSignature::native_c_integer_conversion,
                     )
                     .is_some()
-                || realization
-                    .declaration_owner
-                    .is_some_and(|owner| plugins.replaces_dependency_calls_of(owner))
+                || realization.declaration_owner.is_some_and(|owner| {
+                    plugins.replaces_dependency_calls_of(owner)
+                        || plugins.replaces_dependency_function(owner, &realization.callable.name)
+                })
         })
 }

@@ -17,10 +17,20 @@ const IRETURN: u8 = 0xac;
 const ARETURN: u8 = 0xb0;
 const RETURN: u8 = 0xb1;
 
+/// One caller value captured by an inlined lambda or callable reference.
+#[derive(Clone, Copy)]
+pub(super) struct LambdaCapture {
+    pub value: u32,
+    pub ty: Ty,
+    /// A callable reference's bound receiver is a source expression evaluated into a temporary
+    /// with its own source line; captured variable reads carry no line of their own.
+    pub marks_line: bool,
+}
+
 /// A lambda argument ready for the inliner, and the caller values it captures, in capture order.
 pub(super) struct LambdaArgument {
     pub lambda: inliner::Lambda,
-    pub captures: Vec<(u32, Ty)>,
+    pub captures: Vec<LambdaCapture>,
 }
 
 /// Where a lambda's node keeps its values: the parameters from slot 0, then the captured values,
@@ -120,6 +130,8 @@ struct LiteralLambda {
     parameter_coercions: Vec<InvokeCoercion>,
     /// The checked type of the body's value.
     result_semantic: Ty,
+    /// The result type of the literal's function type, which the lambda method returns.
+    declared_semantic: Ty,
     /// A suspend lambda returns its value as the `Object` of `invoke`, boxed within its own body.
     suspend: bool,
 }
@@ -179,13 +191,29 @@ impl Emitter<'_> {
             )?;
             // kotlinc places a bound reference as a lambda that captures its receiver at the
             // receiver expression's own type, not at the class that declares the member, so a
-            // synthetic accessor on the receiver's class takes it without a cast.
+            // synthetic accessor on the receiver's class takes it without a cast. Keep an erased
+            // value-class carrier when the adapter's bound-receiver parameter was unboxed from a
+            // value class, so a boxed receiver (for example after `!!` or a smart cast) unboxes
+            // into that carrier before the inline frame begins.
             if let IrExpr::CallableReference(reference) = self.ir.expr(argument) {
-                if let (Some(receiver), Some(capture)) =
-                    (reference.bound_receiver, literal.capture_types.last_mut())
-                {
+                let bound_index = reference.captures.len();
+                if let (Some(receiver), Some(capture)) = (
+                    reference.bound_receiver,
+                    literal.capture_types.get_mut(bound_index),
+                ) {
+                    let unboxed_value_class_capture = self
+                        .ir
+                        .vc_declared_sigs
+                        .get(&impl_fn)
+                        .and_then(|(_, params, _)| params.get(bound_index))
+                        .is_some_and(|&declared| {
+                            self.unboxed_value_class(declared, *capture).is_some()
+                        });
                     let receiver = self.value_ty(receiver);
-                    if capture.is_reference() && receiver.is_reference() {
+                    if !unboxed_value_class_capture
+                        && capture.is_reference()
+                        && receiver.is_reference()
+                    {
                         *capture = receiver;
                     }
                 }
@@ -206,7 +234,7 @@ impl Emitter<'_> {
         let split = captures.len().min(physical.len());
         let (capture_types, physical_parameters) = physical.split_at(split);
         let arity = usize::from(arity);
-        let (semantic, suspend) = match self
+        let (semantic, declared_semantic, suspend) = match self
             .ir
             .logical_type(argument)
             .map(|ty| ty.non_null())
@@ -226,6 +254,7 @@ impl Emitter<'_> {
                     ),
                 )
                 .ok_or("a placed lambda has no checked function type with each argument's type")?,
+                signature.ret,
                 signature.suspend,
             ),
             _ => {
@@ -252,6 +281,7 @@ impl Emitter<'_> {
                 parameter_types,
                 parameter_coercions,
                 result_semantic,
+                declared_semantic,
                 suspend,
             },
             arity,
@@ -306,6 +336,7 @@ impl Emitter<'_> {
                 parameter_types,
                 parameter_coercions,
                 result_semantic,
+                declared_semantic: signature.ret,
                 suspend: signature.suspend,
             },
             arity,
@@ -490,7 +521,7 @@ impl Emitter<'_> {
     }
 
     /// The value class of Kotlin type `semantic` when `carrier` is its unboxed representation.
-    fn unboxed_value_class(
+    pub(super) fn unboxed_value_class(
         &self,
         semantic: Ty,
         carrier: Ty,
@@ -678,7 +709,7 @@ impl Emitter<'_> {
             .iter()
             .zip(&lambda.capture_types)
             .all(|(&capture, &ty)| {
-                !self.captures_caller_local(capture)
+                !self.captures_caller_local(capture, ty)
                     || !matches!(
                         self.caller_local_binding(capture, ty),
                         Binding::CallerLocal {
@@ -700,9 +731,13 @@ impl Emitter<'_> {
         callee: &str,
         crossinline: bool,
     ) -> Result<LambdaArgument, &'static str> {
-        let reference_line = matches!(self.ir.expr(argument), IrExpr::CallableReference(_))
-            .then(|| self.ir.source_line(argument))
-            .flatten();
+        let is_callable_reference = matches!(self.ir.expr(argument), IrExpr::CallableReference(_));
+        let bound_receiver_index = match self.ir.expr(argument) {
+            IrExpr::CallableReference(reference) => {
+                reference.bound_receiver.map(|_| reference.captures.len())
+            }
+            _ => None,
+        };
         let (lambda, _) = self.literal_lambda(argument)?;
         let value_class_parameters = lambda
             .parameter_coercions
@@ -710,6 +745,7 @@ impl Emitter<'_> {
             .map(InvokeCoercion::value_class)
             .collect();
         let result_semantic = lambda.result_semantic;
+        let declared_semantic = lambda.declared_semantic;
         let LiteralLambda {
             impl_fn,
             captures,
@@ -793,9 +829,6 @@ impl Emitter<'_> {
         let mut scratch = CodeBuilder::new(args_size);
         scratch.push_int(0, self.cw);
         store(Ty::Int, args_size, &mut scratch);
-        if let Some(line) = reference_line {
-            self.mark_expression_line(argument, line, &mut scratch);
-        }
         let marker_start = u16::try_from(scratch.bytes.len())
             .map_err(|_| "an inline lambda's code is too long")?;
         let caller_machine = placed_machine
@@ -821,7 +854,7 @@ impl Emitter<'_> {
         {
             tail = *value;
         }
-        let omit_end_line = (reference_line.is_none()
+        let omit_end_line = (!is_callable_reference
             && declared_result != Ty::Unit
             && self.ir.checked_type(tail) != Some(Ty::Unit))
         .then_some(tail);
@@ -874,6 +907,28 @@ impl Emitter<'_> {
                 self.mark_expression_line(inline_body, line, &mut scratch);
             }
         }
+        // A value class leaving as a supertype is boxed by the lambda method itself, whose
+        // return type it is; only a result declared as that value class crosses `invoke`
+        // unboxed.
+        let upcast = match self.invoke_coercion(result_semantic, result).value_class() {
+            Some(coercion)
+                if !scratch.is_dead()
+                    && !declared_semantic
+                        .non_null()
+                        .kotlin_class_internal()
+                        .is_some_and(|class| class.matches(&coercion.class)) =>
+            {
+                Some(coercion.class)
+            }
+            _ => None,
+        };
+        let (result, result_semantic) = match upcast {
+            Some(class) => {
+                self.coerce_invoke_result(result_semantic, result, &mut scratch);
+                (Ty::obj(&class), declared_semantic)
+            }
+            None => (result, result_semantic),
+        };
         // A suspend lambda's `invoke` returns `Object`: its body boxes a primitive value and returns
         // `Unit.INSTANCE` for a `Unit` one, before its frame ends.
         let result = if suspend && !scratch.is_dead() {
@@ -914,7 +969,7 @@ impl Emitter<'_> {
                 .ir
                 .end_line(tail)
                 .or(expression_end)
-                .filter(|_| reference_line.is_none())
+                .filter(|_| !is_callable_reference)
             {
                 self.mark_expression_line(tail, line, &mut scratch);
             }
@@ -1134,6 +1189,12 @@ impl Emitter<'_> {
                 .iter()
                 .copied()
                 .zip(capture_types.iter().copied())
+                .enumerate()
+                .map(|(index, (value, ty))| LambdaCapture {
+                    value,
+                    ty,
+                    marks_line: bound_receiver_index == Some(index),
+                })
                 .collect(),
         })
     }
@@ -1219,8 +1280,12 @@ impl Emitter<'_> {
                         Some(format!("${}", identity.source_name.as_ref()?))
                     }
                     krusty::ir::IrParameterRole::CapturedReceiver { ordinal } => {
-                        crate::capture_names::lifted_receiver(self.ir, impl_fn, ordinal as usize)
-                            .map(|(name, _)| name)
+                        crate::capture_names::lifted_receiver_field(
+                            self.ir,
+                            impl_fn,
+                            ordinal as usize,
+                        )
+                        .map(|(name, _)| name)
                     }
                     _ => None,
                 }

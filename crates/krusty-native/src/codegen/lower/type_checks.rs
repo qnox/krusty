@@ -173,6 +173,12 @@ impl<'a> FileLowering<'a> {
         {
             return self.import_data("kt_type_number").map(Some);
         }
+        if let Some(symbol) = target
+            .obj_internal()
+            .and_then(super::classifier_shapes::runtime_provided_descriptor)
+        {
+            return self.import_data(symbol).map(Some);
+        }
         if let Some(descriptor) = self.declared_class_descriptor(target) {
             return Ok(Some(descriptor));
         }
@@ -633,6 +639,16 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     return self.language_instance_check(op, arg, settled);
                 }
                 let Some(descriptor) = self.instance_check_descriptor(tested)? else {
+                    // A library object the program never emitted has no instance to test, as
+                    // for a `catch` of one: `is` answers `false` (`null` only for `is X?`).
+                    if self.file.is_unmaterialized_library_object(tested) {
+                        let settled = if tested.is_nullable() {
+                            Settled::Null
+                        } else {
+                            Settled::Never
+                        };
+                        return self.language_instance_check(op, arg, settled);
+                    }
                     return Err(declined!(
                         "an `is` check against `{}`",
                         type_name_of(type_operand)
