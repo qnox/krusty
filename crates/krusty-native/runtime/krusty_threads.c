@@ -91,6 +91,10 @@ static void kt_unlock(void) {
 
 static KThread *kt_threads;
 bool kt_multi;
+/* `-Xnative-parallel`: set once at program start, before a second thread exists. Nothing reads it
+   yet; the pieces that run threads in parallel read it. */
+bool kt_parallel;
+void kt_runtime_parallel(void) { kt_parallel = true; }
 
 void kt_threads_forget_leases(void) {
     for (KThread *thread = kt_threads; thread != NULL; thread = thread->next) {
