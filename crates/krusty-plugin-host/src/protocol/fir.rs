@@ -3,12 +3,12 @@
 
 use std::io;
 
-use super::{malformed, put_list, put_str, Payload};
+use super::{malformed, put_list, put_str, put_type, Payload};
 use crate::fir::{
     ClassKind, ClassStatus, MemberHeader, MemberKind, MemberStatus, Modality, ModuleHeaders,
-    ModuleStatuses, Visibility,
+    ModuleStatuses, ParameterHeader, TypeParameterHeader, Variance, Visibility,
 };
-use krusty_plugin_api::ir::ClassName;
+use krusty_plugin_api::ir::{ClassName, TypeIdentity};
 
 pub(super) fn put_headers(payload: &mut Vec<u8>, headers: &ModuleHeaders) {
     put_list(payload, &headers.classes, |payload, header| {
@@ -28,7 +28,8 @@ pub(super) fn put_headers(payload: &mut Vec<u8>, headers: &ModuleHeaders) {
         put_visibility(payload, header.visibility);
         put_modality(payload, header.modality);
         put_list(payload, &header.annotations, put_class);
-        put_list(payload, &header.supertypes, put_class);
+        put_list(payload, &header.type_parameters, put_type_parameter);
+        put_list(payload, &header.supertypes, put_type);
         put_list(payload, &header.members, put_member);
     });
     put_list(payload, &headers.callables, |payload, header| {
@@ -50,6 +51,37 @@ fn put_member(payload: &mut Vec<u8>, member: &MemberHeader) {
     put_modality(payload, member.modality);
     payload.push(u8::from(member.is_override));
     put_list(payload, &member.annotations, put_class);
+    put_list(payload, &member.type_parameters, put_type_parameter);
+    put_list(payload, &member.context_parameters, put_parameter);
+    put_optional_type(payload, member.receiver.as_ref());
+    put_list(payload, &member.parameters, put_parameter);
+    put_optional_type(payload, member.ty.as_ref());
+}
+
+fn put_type_parameter(payload: &mut Vec<u8>, parameter: &TypeParameterHeader) {
+    put_str(payload, &parameter.name);
+    payload.push(match parameter.variance {
+        Variance::Invariant => 0,
+        Variance::In => 1,
+        Variance::Out => 2,
+    });
+    payload.push(u8::from(parameter.reified));
+    put_list(payload, &parameter.bounds, put_type);
+}
+
+fn put_parameter(payload: &mut Vec<u8>, parameter: &ParameterHeader) {
+    put_str(payload, &parameter.name);
+    put_type(payload, &parameter.ty);
+    payload.push(u8::from(parameter.vararg));
+    payload.push(u8::from(parameter.has_default));
+    put_list(payload, &parameter.annotations, put_class);
+}
+
+fn put_optional_type(payload: &mut Vec<u8>, ty: Option<&TypeIdentity>) {
+    payload.push(u8::from(ty.is_some()));
+    if let Some(ty) = ty {
+        put_type(payload, ty);
+    }
 }
 
 fn put_visibility(payload: &mut Vec<u8>, visibility: Visibility) {

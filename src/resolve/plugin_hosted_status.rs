@@ -15,6 +15,7 @@ use krusty_plugin_api::fir::{
     ClassHeader, ClassKind, ClassStatus, MemberHeader, MemberKind, MemberStatus, Modality,
     ModuleHeaders, ModuleStatuses, TopLevelHeader, Visibility as HeaderVisibility,
 };
+use krusty_plugin_api::ir::{Classifier, TypeIdentity};
 
 use super::plugin_status::OpenByDefault;
 use super::SymbolTable;
@@ -128,6 +129,7 @@ impl Sent {
             visibility: HeaderVisibility::Local,
             modality: None,
             annotations: Vec::new(),
+            type_parameters: Vec::new(),
             supertypes: Vec::new(),
             members: Vec::new(),
         });
@@ -348,13 +350,14 @@ impl Declarations<'_> {
                 .into_iter()
                 .map(class_name)
                 .collect(),
+            type_parameters: Vec::new(),
             supertypes: class
                 .map(|class| {
                     class
                         .super_internal
                         .into_iter()
                         .chain(class.interfaces.iter())
-                        .map(class_name)
+                        .map(unapplied)
                         .collect()
                 })
                 .unwrap_or_default(),
@@ -420,7 +423,24 @@ impl Declarations<'_> {
                     .map(class_name)
                     .collect()
             },
+            type_parameters: Vec::new(),
+            context_parameters: Vec::new(),
+            receiver: None,
+            parameters: Vec::new(),
+            ty: None,
         }
+    }
+}
+
+/// A supertype by its classifier alone: its type arguments are not sent yet.
+fn unapplied(classifier: TypeName) -> TypeIdentity {
+    TypeIdentity {
+        classifier: Classifier::Class {
+            class: class_name(classifier),
+            arguments: Vec::new(),
+        },
+        nullable: false,
+        annotations: Vec::new(),
     }
 }
 

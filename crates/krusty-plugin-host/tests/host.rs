@@ -4,11 +4,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use krusty_plugin_api::ir::ClassName;
+use krusty_plugin_api::ir::{
+    ClassName, Classifier, TypeArgument, TypeIdentity, TypeParameterOwner,
+};
 use krusty_plugin_host::{
     provision_artifact, ArtifactPin, ClassHeader, ClassKind, ClassStatus, Curl, Environment, Host,
     HostError, HostRuntime, LoadedPlugin, MemberHeader, MemberKind, MemberStatus, Modality,
-    ModuleHeaders, TopLevelHeader, Visibility,
+    ModuleHeaders, ParameterHeader, TopLevelHeader, TypeParameterHeader, Variance, Visibility,
 };
 use sha2::{Digest, Sha256};
 
@@ -641,6 +643,14 @@ fn demo(name: &str) -> ClassName {
     }
 }
 
+fn class_type(class: ClassName, arguments: Vec<TypeArgument>) -> TypeIdentity {
+    TypeIdentity {
+        classifier: Classifier::Class { class, arguments },
+        nullable: false,
+        annotations: vec![],
+    }
+}
+
 fn function(name: &str) -> MemberHeader {
     MemberHeader {
         kind: MemberKind::Function,
@@ -649,6 +659,11 @@ fn function(name: &str) -> MemberHeader {
         modality: None,
         is_override: false,
         annotations: vec![],
+        type_parameters: vec![],
+        context_parameters: vec![],
+        receiver: None,
+        parameters: vec![],
+        ty: None,
     }
 }
 
@@ -687,7 +702,11 @@ fn header(
         visibility: Visibility::Public,
         modality: None,
         annotations: annotations.iter().map(|name| demo(name)).collect(),
-        supertypes: supertypes.iter().map(|name| demo(name)).collect(),
+        type_parameters: vec![],
+        supertypes: supertypes
+            .iter()
+            .map(|name| class_type(demo(name), vec![]))
+            .collect(),
         members: functions.iter().map(|name| function(name)).collect(),
     }
 }
@@ -822,7 +841,10 @@ fn a_nested_class_whose_outer_class_was_not_sent_is_refused_by_name() {
 
 /// A plugin whose status transformer makes every property and constructor annotated `demo.Override`
 /// an `override`, a function annotated `demo.Open` `open`, and one annotated `demo.Hide` private.
-const OVERRIDING_PLUGIN: &str = r#"@file:OptIn(org.jetbrains.kotlin.compiler.plugin.ExperimentalCompilerApi::class)
+const OVERRIDING_PLUGIN: &str = r#"@file:OptIn(
+    org.jetbrains.kotlin.compiler.plugin.ExperimentalCompilerApi::class,
+    org.jetbrains.kotlin.fir.symbols.SymbolInternals::class,
+)
 package fixture
 
 import org.jetbrains.kotlin.compiler.plugin.CompilerPluginRegistrar
@@ -836,6 +858,8 @@ import org.jetbrains.kotlin.fir.declarations.FirDeclaration
 import org.jetbrains.kotlin.fir.declarations.FirDeclarationStatus
 import org.jetbrains.kotlin.fir.declarations.FirProperty
 import org.jetbrains.kotlin.fir.declarations.FirRegularClass
+import org.jetbrains.kotlin.fir.declarations.FirTypeParameterRef
+import org.jetbrains.kotlin.fir.declarations.FirValueParameter
 import org.jetbrains.kotlin.fir.declarations.impl.FirDeclarationStatusImpl
 import org.jetbrains.kotlin.fir.extensions.FirDeclarationPredicateRegistrar
 import org.jetbrains.kotlin.fir.extensions.FirExtensionRegistrar
@@ -844,19 +868,50 @@ import org.jetbrains.kotlin.fir.extensions.FirStatusTransformerExtension
 import org.jetbrains.kotlin.fir.extensions.predicate.DeclarationPredicate
 import org.jetbrains.kotlin.fir.extensions.predicateBasedProvider
 import org.jetbrains.kotlin.fir.symbols.impl.FirClassLikeSymbol
+import org.jetbrains.kotlin.fir.types.FirResolvedTypeRef
+import org.jetbrains.kotlin.fir.types.FirTypeRef
+import org.jetbrains.kotlin.fir.types.classId
+import org.jetbrains.kotlin.fir.types.coneType
 import org.jetbrains.kotlin.name.FqName
 
 private val OVERRIDE = DeclarationPredicate.create { annotated(FqName("demo.Override")) }
 private val OPEN = DeclarationPredicate.create { annotated(FqName("demo.Open")) }
 private val HIDE = DeclarationPredicate.create { annotated(FqName("demo.Hide")) }
+private val DESCRIBE = DeclarationPredicate.create { annotated(FqName("demo.Describe")) }
+
+private fun show(type: FirTypeRef): String =
+    if (type is FirResolvedTypeRef) "${type.coneType}" else "implicit"
+
+private fun show(parameter: FirTypeParameterRef): String {
+    val declared = parameter.symbol.fir
+    return "${declared.variance.label}${declared.name} : ${declared.bounds.joinToString { show(it) }}"
+}
+
+private fun show(parameter: FirValueParameter): String = listOfNotNull(
+    "vararg".takeIf { parameter.isVararg },
+    "${parameter.name}: ${show(parameter.returnTypeRef)}",
+    "=".takeIf { parameter.defaultValue != null },
+    parameter.annotations.joinToString { "@${it.annotationTypeRef.coneType.classId}" }.takeIf { it.isNotEmpty() },
+).joinToString(" ")
+
+/** Everything the headers say about [function] and the class it is in. */
+private fun describe(function: FirNamedFunction, owner: FirClassLikeSymbol<*>?): String {
+    val declaring = owner?.fir as? FirRegularClass
+    return listOf(
+        "class <${declaring?.typeParameters?.joinToString { show(it) }}> : ${declaring?.superTypeRefs?.joinToString { show(it) }}",
+        "context(${function.contextParameters.joinToString { show(it) }})",
+        "fun <${function.typeParameters.joinToString { show(it) }}> ${function.receiverParameter?.typeRef?.let(::show)}.",
+        "(${function.valueParameters.joinToString { show(it) }}): ${show(function.returnTypeRef)}",
+    ).joinToString("\n")
+}
 
 class Overriding(session: FirSession) : FirStatusTransformerExtension(session) {
     override fun FirDeclarationPredicateRegistrar.registerPredicates() {
-        register(OVERRIDE, OPEN, HIDE)
+        register(OVERRIDE, OPEN, HIDE, DESCRIBE)
     }
 
     override fun needTransformStatus(declaration: FirDeclaration): Boolean =
-        declaration !is FirRegularClass && listOf(OVERRIDE, OPEN, HIDE).any {
+        declaration !is FirRegularClass && listOf(OVERRIDE, OPEN, HIDE, DESCRIBE).any {
             session.predicateBasedProvider.matches(it, declaration)
         }
 
@@ -866,6 +921,9 @@ class Overriding(session: FirSession) : FirStatusTransformerExtension(session) {
         containingClass: FirClassLikeSymbol<*>?,
         isLocal: Boolean,
     ): FirDeclarationStatus = when {
+        // The host's refusal carries the message back, so the test reads what the plugin saw.
+        session.predicateBasedProvider.matches(DESCRIBE, function) ->
+            throw IllegalStateException(describe(function, containingClass))
         session.predicateBasedProvider.matches(HIDE, function) ->
             FirDeclarationStatusImpl(Visibilities.Private, status.modality)
         session.predicateBasedProvider.matches(OPEN, function) ->
@@ -1000,5 +1058,118 @@ fn a_status_change_krusty_cannot_apply_is_refused_by_name() {
                 "the plugin changed `visibility` of demo.secret, which krusty does not apply yet"
                     .into()
         }
+    );
+}
+
+fn typed(classifier: &str, arguments: Vec<TypeArgument>) -> TypeIdentity {
+    let (package, name) = classifier.rsplit_once('.').unwrap();
+    class_type(
+        ClassName {
+            package: package.into(),
+            classes: vec![name.into()],
+        },
+        arguments,
+    )
+}
+
+fn type_parameter(owner: TypeParameterOwner) -> TypeIdentity {
+    TypeIdentity {
+        classifier: Classifier::TypeParameter { owner, index: 0 },
+        nullable: false,
+        annotations: vec![],
+    }
+}
+
+fn nullable(ty: TypeIdentity) -> TypeIdentity {
+    TypeIdentity {
+        nullable: true,
+        ..ty
+    }
+}
+
+fn parameter(name: &str, ty: TypeIdentity) -> ParameterHeader {
+    ParameterHeader {
+        name: name.into(),
+        ty,
+        vararg: false,
+        has_default: false,
+        annotations: vec![],
+    }
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn a_status_transformer_reads_the_declared_types_of_a_header() {
+    let (mut host, _scratch) = overriding_host("describing");
+    let class_parameter = || type_parameter(TypeParameterOwner::Class(demo("Holder")));
+    let own = || type_parameter(TypeParameterOwner::Callable);
+    let mut holder = header("Holder", ClassKind::Class, &[], &[], &[]);
+    holder.type_parameters = vec![TypeParameterHeader {
+        name: "T".into(),
+        variance: Variance::Out,
+        reified: false,
+        bounds: vec![],
+    }];
+    holder.supertypes = vec![typed(
+        "demo.Base",
+        vec![TypeArgument::Invariant(class_parameter())],
+    )];
+    let mut probe = annotated(function("probe"), "Describe");
+    probe.type_parameters = vec![TypeParameterHeader {
+        name: "R".into(),
+        variance: Variance::Invariant,
+        reified: false,
+        bounds: vec![typed(
+            "kotlin.Comparable",
+            vec![TypeArgument::Invariant(own())],
+        )],
+    }];
+    probe.context_parameters = vec![parameter("scope", typed("kotlin.String", vec![]))];
+    probe.receiver = Some(nullable(typed(
+        "kotlin.collections.List",
+        vec![TypeArgument::Star],
+    )));
+    let mut rest = parameter("rest", typed("kotlin.IntArray", vec![]));
+    rest.vararg = true;
+    let mut block = parameter(
+        "block",
+        TypeIdentity {
+            annotations: vec![ClassName {
+                package: "kotlin".into(),
+                classes: vec!["ExtensionFunctionType".into()],
+            }],
+            ..typed(
+                "kotlin.Function1",
+                vec![
+                    TypeArgument::Invariant(class_parameter()),
+                    TypeArgument::Invariant(typed("kotlin.Unit", vec![])),
+                ],
+            )
+        },
+    );
+    block.has_default = true;
+    block.annotations = vec![demo("Mark")];
+    probe.parameters = vec![parameter("value", own()), rest, block];
+    probe.ty = Some(nullable(typed(
+        "kotlin.collections.Map",
+        vec![
+            TypeArgument::In(own()),
+            TypeArgument::Out(class_parameter()),
+        ],
+    )));
+    holder.members = vec![probe];
+    let refusal = host.fir_statuses(&classes(&[holder])).unwrap_err();
+    let HostError::Plugin { message } = refusal else {
+        panic!("{refusal:?}");
+    };
+    // The host appends where in the fixture the plugin threw.
+    let (seen, _location) = message.rsplit_once(" (at ").expect("a thrown location");
+    assert_eq!(
+        seen,
+        "java.lang.IllegalStateException: class <outT : kotlin/Any?> : demo/Base<T>\n\
+         context(scope: kotlin/String)\n\
+         fun <R : kotlin/Comparable<R>> kotlin/collections/List<*>?.\n\
+         (value: R, vararg rest: kotlin/IntArray, block: T.() -> kotlin/Unit = @demo/Mark): \
+         kotlin/collections/Map<in R, out T>?"
     );
 }

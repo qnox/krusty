@@ -3,5 +3,6 @@
 
 pub use krusty_plugin_api::fir::{
     ClassHeader, ClassKind, ClassStatus, MemberHeader, MemberKind, MemberStatus, Modality,
-    ModuleHeaders, ModuleStatuses, TopLevelHeader, Visibility,
+    ModuleHeaders, ModuleStatuses, ParameterHeader, TopLevelHeader, TypeParameterHeader, Variance,
+    Visibility,
 };
