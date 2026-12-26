@@ -11,7 +11,7 @@
 //! designation no access consumes, decline the body.
 
 use crate::fx_hash::HashSet;
-use crate::ir::{ExprId, IrCheckedOperation, IrExpr, IrFile};
+use crate::ir::{ExprId, IrCheckedOperation, IrExpr, IrFile, IrTypeOp};
 use crate::libraries::AtomicOperation;
 
 use super::decline::KlibBodyDeclineReason;
@@ -81,7 +81,13 @@ pub(super) fn resolve(ir: &mut IrFile, site: ExprId) -> Result<(), KlibBodyDecli
     let ty = ir
         .logical_type(site)
         .ok_or_else(|| mismatch("an atomic field access has no type"))?;
-    if ty != result {
+    // An atomicfu helper is shared by the atomics whose erased signatures it fits, so a helper
+    // declared for `Long` can read a reference atomic's `Any?` field, and one declared for `Any?`
+    // can read a `Long` field. kotlinc-native lowers the access at the field's storage type and
+    // Autoboxing's `useAs` adapts the value to the type the use declares; the value crosses with
+    // the same coercion.
+    let adapted = ty != result;
+    if adapted && !operation.returns_stored_value() {
         return Err(mismatch(
             "an atomic field access disagrees with its field's storage type",
         ));
@@ -103,14 +109,21 @@ pub(super) fn resolve(ir: &mut IrFile, site: ExprId) -> Result<(), KlibBodyDecli
         },
         operands,
     }));
-    if statements.is_empty() {
+    if statements.is_empty() && !adapted {
         ir.exprs[site as usize] = access;
     } else {
         let access = ir.add_expr(access);
-        ir.set_logical_type(access, ty);
+        ir.set_logical_type(access, result);
+        let value = if adapted {
+            let coerced = ir.add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, access, ty));
+            ir.set_logical_type(coerced, ty);
+            coerced
+        } else {
+            access
+        };
         ir.exprs[site as usize] = IrExpr::Block {
             stmts: statements,
-            value: Some(access),
+            value: Some(value),
         };
     }
     Ok(())
