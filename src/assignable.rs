@@ -385,6 +385,12 @@ fn assignable_inner(cx: &TypeRelation<'_>, oracle: &dyn TypeOracle, sub: Ty, sup
         if assignable_inner(cx, oracle, original, sup) {
             return true;
         }
+        // Excluding null from both sides keeps their order: `T <: C` gives `T & Any <: C & Any`.
+        if let TyKind::DefinitelyNotNull(target) = sup.kind() {
+            if assignable_inner(cx, oracle, original, target) {
+                return true;
+            }
+        }
         if let TyKind::TyParam(name, bound) | TyKind::Var(name, bound) = original.kind() {
             let tightened = declared_upper_bound(oracle, name.as_str(), bound, Ty::non_null);
             if tightened != original && assignable_inner(cx, oracle, tightened, sup) {
@@ -495,6 +501,13 @@ fn assignable_inner(cx: &TypeRelation<'_>, oracle: &dyn TypeOracle, sub: Ty, sup
         // nullable upper bound.
         if let TyKind::Nullable(sub_inner) = sub.kind() {
             return assignable_inner(cx, oracle, sub_inner, sup);
+        }
+        // What fits a capture's lower bound fits the capture, and so its `?`. Read this before a
+        // symbolic source is followed to its own bound, which never reaches the capture.
+        if let TyKind::Captured(_, bounds) = inner.kind() {
+            if bounds.lower != Ty::Nothing && assignable_inner(cx, oracle, sub, bounds.lower) {
+                return true;
+            }
         }
         // A symbolic source has the nullability of its upper bound. Follow that bound before
         // stripping the target's `?`: `<T : Any?>` is a subtype of `Any?` (and therefore fits a

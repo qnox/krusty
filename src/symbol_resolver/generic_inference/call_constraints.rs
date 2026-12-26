@@ -587,7 +587,7 @@ impl CallInferenceConstraints {
         // it was written as are one lower bound.
         let actual = if matches!(position, ConstraintPosition::Lower)
             && actual.mentions_capture()
-            && !actual.non_null().is_captured()
+            && !super::is_whole_capture(actual)
         {
             let oracle = crate::symbol_resolver::SourceOracle(source);
             actual.approximate_published_captures(&|classifier, index| {
