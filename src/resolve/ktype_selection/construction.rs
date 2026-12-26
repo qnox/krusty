@@ -4,55 +4,10 @@
 //! function making the arguments list. Each is found by its exact signature, once per
 //! compilation; a library that lacks one has no selection and the target declines `typeOf`.
 
-use crate::fir::ExternalCallableId;
+use crate::ir::{IrRuntimeConstruction, KTypeConstruction, ListFunction};
 use crate::libraries::FnKind;
-use crate::resolve::for_loop_iteration::RuntimeConstruction;
 use crate::symbol_source::{SymbolNamespace, SymbolSource};
 use crate::types::{type_name, Ty};
-
-/// A generic `kotlin.collections` function with the parameter types its declaration states.
-#[derive(Clone, Debug)]
-pub struct ListFunction {
-    pub function: ExternalCallableId,
-    pub parameters: Vec<Ty>,
-}
-
-impl ListFunction {
-    /// The parameter types with the function's one type parameter bound to `element`.
-    pub fn instantiated(&self, element: Ty) -> Vec<Ty> {
-        let mut names = crate::fx_hash::HashSet::default();
-        for parameter in &self.parameters {
-            crate::types::collect_type_parameters(*parameter, &mut names);
-        }
-        let bindings = names
-            .into_iter()
-            .map(|name| (crate::types::TyParamName::from(name), element))
-            .collect::<crate::fx_hash::HashMap<_, _>>();
-        self.parameters
-            .iter()
-            .map(|parameter| crate::types::ty_subst(*parameter, &bindings))
-            .collect()
-    }
-}
-
-/// The declarations a lowered `typeOf` calls.
-#[derive(Clone, Debug)]
-pub struct KTypeConstruction {
-    /// `KTypeImpl(KClassifier?, List<KTypeProjection>, Boolean)`.
-    pub ktype: RuntimeConstruction,
-    /// `KTypeProjection(KVariance?, KType?)`.
-    pub projection: RuntimeConstruction,
-    /// The library's own `KTypeParameter` implementation, `(name, upperBounds, variance,
-    /// isReified, containerFqName)`, when the library has one: Kotlin/Wasm's
-    /// `KTypeParameterImpl`.
-    pub type_parameter: Option<RuntimeConstruction>,
-    /// `kotlin.collections.emptyList<T>()`.
-    pub empty_list: ListFunction,
-    /// `kotlin.collections.listOf<T>(element: T)`.
-    pub single_list: ListFunction,
-    /// `kotlin.collections.listOf<T>(vararg elements: T)`.
-    pub list: ListFunction,
-}
 
 pub(crate) fn selected(source: &dyn SymbolSource) -> Option<KTypeConstruction> {
     let projection_ty = Ty::obj("kotlin/reflect/KTypeProjection");
@@ -103,7 +58,7 @@ fn constructor(
     source: &dyn SymbolSource,
     class: &str,
     parameters: &[Ty],
-) -> Option<RuntimeConstruction> {
+) -> Option<IrRuntimeConstruction> {
     let (namespace, name) = SymbolNamespace::classifier_key(type_name(class));
     let record = source.classifier_symbols(namespace, name);
     let (classifier_name, classifier) = (record.classifier_name?, record.classifier.clone()?);
@@ -114,10 +69,10 @@ fn constructor(
     let (Some(constructor), None) = (matching.next(), matching.next()) else {
         return None;
     };
-    Some(RuntimeConstruction {
+    Some(IrRuntimeConstruction {
         classifier: classifier_name,
         constructor: constructor.external_identity?,
-        parameters: constructor.params.clone().into_boxed_slice(),
+        parameters: constructor.params.clone(),
     })
 }
 
