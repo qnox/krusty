@@ -22593,19 +22593,13 @@ fn member_extension_function_with(
             },
         ));
     }
-    let maximal =
-        member_extension_selection::retain_ranked(source, &candidates, maximal, |candidate| {
-            &candidate.ranked
-        });
-    match maximal.as_slice() {
-        [index] => MemberExtensionFunctionSelection::Selected(Box::new(candidates[*index].clone())),
-        _ => MemberExtensionFunctionSelection::Ambiguous(
-            maximal
-                .into_iter()
-                .map(|index| candidates[index].clone())
-                .collect(),
-        ),
-    }
+    member_extension_selection::finish_selection(
+        source,
+        probes.lambda_syntax,
+        (args, arg_tys),
+        candidates,
+        maximal,
+    )
 }
 
 pub(crate) fn function_import_scope(
@@ -43441,6 +43435,7 @@ impl<'a> Checker<'a> {
             score_candidate: &|params, call_sig, slots| {
                 call_applicability::score(self, scope, params, call_sig, slots)
             },
+            lambda_syntax: Some(self.file),
         })
     }
 

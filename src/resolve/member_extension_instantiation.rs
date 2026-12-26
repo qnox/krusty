@@ -18,6 +18,9 @@ pub(crate) struct MemberExtensionProbes<'p> {
     pub(super) is_spread_arg: &'p dyn Fn(usize) -> bool,
     pub(super) unit_coerced_lambda: &'p dyn Fn(usize, Ty, Ty) -> Option<Ty>,
     pub(super) score_candidate: &'p CandidateScorer<'p>,
+    /// The call's syntax, for the lambda-return refinements. A caller with no source lambda
+    /// among its arguments has none.
+    pub(super) lambda_syntax: Option<&'p crate::ast::File>,
 }
 
 /// Scores one candidate's parameters against the call's argument slots; `None` is inapplicable.
@@ -43,6 +46,7 @@ pub(super) fn instantiate_member_extension_with(
         is_spread_arg,
         unit_coerced_lambda,
         score_candidate,
+        lambda_syntax: _,
     } = probes;
     let MemberExtensionCall {
         extension_receiver,
@@ -488,6 +492,7 @@ pub(super) fn instantiate_member_extension_with(
         ranked: RankedMemberExtension {
             score,
             preference: result_preference,
+            lambda_result_fits: applicability.lambda_result_fits,
             declaration: DeclarationShape {
                 params: supplied_declaration_parameters(
                     declared_params,
@@ -587,6 +592,9 @@ pub(super) struct RankedMemberExtension {
     pub(super) score: (usize, std::cmp::Reverse<usize>, bool),
     pub(super) preference: ResultPreference,
     pub(super) declaration: DeclarationShape,
+    /// Every checked lambda body's result fits its parameter; only the eager-fit and
+    /// lambda-return tie refinements consult it.
+    pub(super) lambda_result_fits: bool,
 }
 
 /// The declared parameters the call's arguments map to, in argument order: a parameter the call

@@ -1195,6 +1195,7 @@ impl ProductionSignatureSemantics<'_> {
                 },
                 is_spread_arg: &|argument| argument_kinds[argument].is_spread(),
                 unit_coerced_lambda: &|_, _, _| None,
+                lambda_syntax: None,
                 score_candidate: &|params, call_sig, slots| {
                     // Applicability is the shared per-argument rule: each argument must fit the
                     // parameter it maps to (a vararg's element unless the argument is spread).
@@ -1399,7 +1400,8 @@ impl ProductionSignatureSemantics<'_> {
                     shape = Some(*selected);
                     break;
                 }
-                super::super::member_extension_selection::MemberExtensionLambdaShape::Ambiguous => {
+                super::super::member_extension_selection::MemberExtensionLambdaShape::Ambiguous
+                | super::super::member_extension_selection::MemberExtensionLambdaShape::Tied(_) => {
                     return Some(crate::fir::SigCallArgumentExpectation::empty(
                         arguments.len(),
                     ));

@@ -2078,6 +2078,7 @@ impl Checker<'_> {
                         },
                         is_spread_arg: &|_| false,
                         unit_coerced_lambda: &|_, _, _| None,
+                        lambda_syntax: None,
                         score_candidate: &|params, call_sig, slots| {
                             let mapped = call_argument_parameter_indices(
                                 slots.args.len(),

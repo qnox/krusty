@@ -66,3 +66,9 @@ fn a_member_extension_that_omits_no_default_beats_one_that_omits_a_default() {
     let source = include_str!("box_regressions/memberExtensionOmitsNoDefault.kt");
     common::expect_box_same_as_kotlinc(source, "member_extension_omits_no_default");
 }
+
+#[test]
+fn a_member_extension_tie_is_refined_by_the_lambda_result_like_an_ordinary_call() {
+    let source = include_str!("box_regressions/memberExtensionLambdaResultRefinement.kt");
+    common::expect_box_same_as_kotlinc(source, "member_extension_lambda_result_refinement");
+}

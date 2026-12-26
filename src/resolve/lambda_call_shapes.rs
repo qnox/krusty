@@ -2608,6 +2608,22 @@ impl Checker<'_> {
         } else {
             member_extension_selection::MemberExtensionLambdaShape::Absent
         };
+        let member_extension = match member_extension {
+            member_extension_selection::MemberExtensionLambdaShape::Tied(tied) => {
+                match self.lambda_tie_choice(
+                    args,
+                    tied.iter()
+                        .map(|(shape, function)| (shape.clone(), function))
+                        .collect(),
+                ) {
+                    LambdaTieChoice::Decided(shape) => shape,
+                    LambdaTieChoice::Refine { lambda, tied } => {
+                        self.refined_lambda_tie_shape(scope, name, (lambda, args[lambda]), tied)
+                    }
+                }
+            }
+            other => other,
+        };
         let member_extension_claimed = !matches!(
             &member_extension,
             member_extension_selection::MemberExtensionLambdaShape::Absent

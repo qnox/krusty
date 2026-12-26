@@ -591,11 +591,20 @@ impl Checker<'_> {
                 &member_extensions,
                 |candidate| candidate.0.priority,
             );
-            let maximal = member_extension_selection::retain_ranked(
+            let maximal = member_extension_selection::most_specific_member_extensions(
                 &self.fed_source(),
+                Some(member_extension_selection::LambdaCall {
+                    file: self.file,
+                    args,
+                    arg_tys: &provisional,
+                }),
                 &member_extensions,
                 maximal,
-                |candidate| &candidate.1.ranked,
+                |candidate| member_extension_selection::MemberExtensionParts {
+                    ranked: &candidate.1.ranked,
+                    diagnostic_candidate: &candidate.0.diagnostic_candidate,
+                    visible_params: &candidate.1.visible_params,
+                },
             );
             let [selected] = maximal.as_slice() else {
                 return None;
