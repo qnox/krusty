@@ -1,6 +1,9 @@
 //! The compiler-known equality bound a receiver's `equals` declaration carries.
 
+mod operand_compatibility;
 mod use_site;
+
+pub(super) use operand_compatibility::equality_types_compatible;
 
 use super::{Checker, CheckerScope, Ty};
 use crate::ast::{AnnotationRef, Expr, ExprId, Param};
