@@ -531,9 +531,7 @@ compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/accidentalOverride
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/accidentalOverrides/traitPropertyOverriddenByFunctionNoImpl.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/finalMembersFromBuiltIns/enumMembers.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/finalMembersFromBuiltIns/waitNotifyGetClass.kt
-compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/javaInterop/charAtAndOverload.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/javaInterop/inheritFromJavaCollectionSubclassWithContainsOverload.kt
-compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/javaInterop/overridesBuiltinNoMagic.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/javaInterop/supertypeDifferentParameterNullability.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/jvmOverloads/jvmOverloads.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/jvmStatic/jjk.kt
@@ -739,7 +737,6 @@ compiler/testData/diagnostics/tests/override/clashesOnInheritance/inconsistentTy
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/kt13355.kt
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/kt13355viaJava.kt
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/kt88102.kt
-compiler/testData/diagnostics/tests/override/clashesOnInheritance/packagePrivateAndPublic.kt
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/returnTypeMismatch.kt
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/unrelatedInherited.kt
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/valTypeMismatch.kt

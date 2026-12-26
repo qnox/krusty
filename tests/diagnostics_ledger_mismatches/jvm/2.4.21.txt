@@ -3213,8 +3213,6 @@ compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/functionAndPropert
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/functionAndProperty/trait.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/inlineClasses/declarationClash.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/javaInterop/charAtAndOverload.kt
-compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/javaInterop/charAtAndOverloadWithAbstractGet.kt
-compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/javaInterop/charAtAndOverloadWithAbstractGetAndProxy.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/javaInterop/charAtAndOverloadWithAbstractGetOpenCharAt.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/javaInterop/charAtAndOverloadWithFinalGet.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/javaInterop/inheritFromJavaCollectionSubclassWithContainsOverload.kt
