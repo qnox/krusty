@@ -309,6 +309,10 @@ fun narrowed(value: Any) {
     require(value is String && value.length > 2)
 }
 
+fun narrowedCast(value: Any) {
+    require(value is String && (value as String).length > 2)
+}
+
 fun worded(count: Int) {
     require(count == 3) { "count was $count" }
 }
