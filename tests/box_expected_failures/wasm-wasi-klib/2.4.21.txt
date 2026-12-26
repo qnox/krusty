@@ -47,7 +47,6 @@ coroutines/defaultParameterLambdaInSuspend.kt
 coroutines/featureIntersection/breakWithNonEmptyStack.kt
 coroutines/featureIntersection/suspendInlineSuspendFinally.kt
 coroutines/inlineGenericFunCalledFromSubclass.kt
-coroutines/inlinedTryCatchFinally.kt
 coroutines/kt21080.kt
 coroutines/kt45377.kt
 coroutines/longRangeInSuspendCall.kt
@@ -56,7 +55,6 @@ coroutines/suspendFunctionAsCoroutine/superCallAbstractClass.kt
 coroutines/suspendFunctionAsCoroutine/superCallInterface.kt
 coroutines/suspendFunctionAsCoroutine/superCallOverload.kt
 coroutines/tailCallOptimizations/crossinline.kt
-coroutines/tryFinallyWithHandleResult.kt
 coroutines/varSpilling/fakeInlinerVariables.kt
 delegatedProperty/delegateToConstVal.kt
 delegatedProperty/delegatedOverride.kt
@@ -157,5 +155,3 @@ traits/kt5393_property.kt
 typeErasure/outerClassWithTypeParameterAndChainOfInnerClassesWithTypeParameters.kt
 typeErasure/outerClassWithTypeParameterAndInnerClassWithTypeParameter.kt
 unit/kt3634.kt
-wasm-new-exception-handling/tryFinallyWithHandleResult.kt
-wasm-old-exception-handling/tryFinallyWithHandleResult.kt
