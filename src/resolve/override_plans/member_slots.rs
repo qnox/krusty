@@ -3,7 +3,8 @@
 //! Every declaration the applied hierarchy declares under a name joins the slot of a declaration it
 //! is override-equivalent to there, and the classifier's own declaration joins the slot of each
 //! inherited declaration whose inputs it overrides. Only names that keep more than one slot are
-//! published: a single slot is one member on every target.
+//! published, with those whose slot holds a hidden renamed Java method: any other single slot is
+//! one member on every target.
 
 use super::{
     applied_parameters_with_receiver, declarations_by_target, declared_functions, function_target,
@@ -154,7 +155,11 @@ fn name_slots(
             None => slots.push((slot, vec![member.function])),
         }
     }
-    (slots.len() > 1).then(|| ResolvedFunctionSlotFamily {
+    let hidden_renamed = slots
+        .iter()
+        .flat_map(|(_, functions)| functions)
+        .any(|function| function.hidden_renamed);
+    (slots.len() > 1 || hidden_renamed).then(|| ResolvedFunctionSlotFamily {
         name: name.into(),
         slots: slots
             .into_iter()
@@ -212,6 +217,7 @@ fn declared_slot_function(
         applied_result: result,
         parameter_identities: identities,
         suspend: implementation.suspend,
+        hidden_renamed: false,
     }
 }
 
@@ -247,5 +253,6 @@ fn inherited_slot_function(
             "applied slot function result",
         ),
         suspend: applied.flags.suspend,
+        hidden_renamed: applied.flags.hidden_renamed && !applied.flags.is_final,
     })
 }

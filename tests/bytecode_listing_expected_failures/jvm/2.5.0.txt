@@ -94,7 +94,6 @@ jvm8/defaults/enable/specialization/primitiveAndNullable.kt
 jvmOverloadsExternal.kt
 jvmStatic/jvmStaticExternal.kt
 kt45853.kt
-localFunctions/inInitBlock.kt
 main/multifileSuspend.kt
 main/suspendMain.kt
 multifileClasses/jvmSynthetic.kt
