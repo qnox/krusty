@@ -15,6 +15,7 @@ krusty-jvm = { path = "../krusty-jvm" }
 krusty-native = { path = "../krusty-native" }
 krusty-wasm = { path = "../krusty-wasm" }
 krusty-plugin-host = { path = "../krusty-plugin-host" }
+krusty-plugin-api = { path = "../krusty-plugin-api" }
 # `krusty compilation-fingerprint`: the build layer's view of a compiled dependency, and digests.
 krusty-build = { path = "../krusty-build" }
 zip = { version = "9", default-features = false, features = ["deflate"] }

@@ -1208,6 +1208,30 @@ class Counter(start: Int, label: String, val step: Int) {
     );
 }
 
+/// A property of a generic class read after a null check is smart cast to `E & Any`, which
+/// kotlinc writes as a definitely-not-null type over the type parameter. A member that does so is
+/// written with its class.
+#[test]
+fn a_generic_class_property_smart_cast_to_definitely_not_null_is_written() {
+    let Some(lines) = written_class_ir(
+        r#"package plain
+class Slot<E>(val value: E) {
+    fun orElse(other: E): E = if (value == null) other else value
+}
+"#,
+    ) else {
+        return;
+    };
+    assert_eq!(
+        lines,
+        [
+            "Slot: constructor <init>(value)",
+            "Slot: property value",
+            "Slot: fun orElse(other)",
+        ]
+    );
+}
+
 #[test]
 fn a_value_class_is_written_with_the_members_kotlinc_generates() {
     let Some(written) = written_class_ir(
