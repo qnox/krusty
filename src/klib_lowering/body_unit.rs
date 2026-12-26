@@ -41,6 +41,7 @@ pub(super) use class_construction::OUTER_INSTANCE_FIELD;
 mod constructor_linking;
 mod default_forwarders;
 mod enum_materialization;
+mod exact_linking;
 mod fake_overrides;
 mod file_private_functions;
 mod host_imports;
@@ -1157,14 +1158,12 @@ impl<'s> CallLinker for Linker<'_, 's> {
         &self,
         signature: &KlibDeclarationSignature,
     ) -> Result<Option<crate::fir::FirRangeOperation>, KlibBodyDeclineReason> {
-        let bodies = self.sources.bodies;
-        match bodies.linked_origin(&self.active_module, signature) {
-            KlibCalleeOrigin::Exact(identity) => self
-                .sources
-                .callees
-                .called_range_construction(&identity, bodies),
-            KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => Ok(None),
-        }
+        let Some(identity) = self.exactly_linked(signature) else {
+            return Ok(None);
+        };
+        self.sources
+            .callees
+            .called_range_construction(&identity, self.sources.bodies)
     }
 
     fn intercepted_continuation(
@@ -1190,15 +1189,8 @@ impl<'s> CallLinker for Linker<'_, 's> {
         Option<super::continuation_intrinsics::ContinuationIntrinsicCall>,
         KlibBodyDeclineReason,
     > {
-        let identity = match self
-            .sources
-            .bodies
-            .linked_origin(&self.active_module, signature)
-        {
-            KlibCalleeOrigin::Exact(identity) => identity,
-            // An intrinsic is a positive fact about one exact declaration; the call's own
-            // linking reports the canonical producer-origin ambiguity.
-            KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => return Ok(None),
+        let Some(identity) = self.exactly_linked(signature) else {
+            return Ok(None);
         };
         self.sources.callees.continuation_intrinsic(&identity)
     }
@@ -1207,13 +1199,8 @@ impl<'s> CallLinker for Linker<'_, 's> {
         &self,
         signature: &KlibDeclarationSignature,
     ) -> Result<Option<super::enum_reflection::EnumReflectionCall>, KlibBodyDeclineReason> {
-        let identity = match self
-            .sources
-            .bodies
-            .linked_origin(&self.active_module, signature)
-        {
-            KlibCalleeOrigin::Exact(identity) => identity,
-            KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => return Ok(None),
+        let Some(identity) = self.exactly_linked(signature) else {
+            return Ok(None);
         };
         self.sources.callees.enum_reflection(&identity)
     }
@@ -1223,15 +1210,8 @@ impl<'s> CallLinker for Linker<'_, 's> {
         signature: &KlibDeclarationSignature,
     ) -> Result<Option<super::body_lowering::UninterceptedSuspensionCall>, KlibBodyDeclineReason>
     {
-        let identity = match self
-            .sources
-            .bodies
-            .linked_origin(&self.active_module, signature)
-        {
-            KlibCalleeOrigin::Exact(identity) => identity,
-            // An intrinsic is a positive fact about one exact declaration; the call's own
-            // linking reports the canonical producer-origin ambiguity.
-            KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => return Ok(None),
+        let Some(identity) = self.exactly_linked(signature) else {
+            return Ok(None);
         };
         self.sources
             .callees
