@@ -1498,27 +1498,27 @@ impl BodyFirChecker<'_> {
                         receiver
                     }
                 };
-                let external = getter.and_then(|getter| {
+                let external = getter.as_ref().and_then(|getter| {
                     getter
                         .external_property_identity
                         .map(|property| ExternalPropertyTarget {
                             declaring_receiver: None,
                             property,
                             receiver: Some(Ty::obj_name(getter.owner)),
-                            parameters: getter.params.clone(),
-                            result: getter.ret,
+                            parameters: Self::selected_params(getter, type_arguments.as_deref()),
+                            result: self.info.semantic_ty(expression),
                             extension_receiver_parameter: Some(
                                 u32::try_from(context_args.len())
                                     .expect("FIR parameter ordinals fit in u32"),
                             ),
-
                             metadata_constant_read: false,
                             semantic_role: getter.semantic_role,
                         })
                 });
-                let substitutions = self.member_extension_substitutions(
+                let substitutions = self.selected_member_extension_substitutions(
                     expression,
                     stable_declaration,
+                    getter.as_deref(),
                     type_arguments.as_deref(),
                 )?;
                 (
