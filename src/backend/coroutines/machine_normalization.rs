@@ -69,7 +69,6 @@ pub(super) fn normalize(
     owned_type_parameters: &[IrTypeParameter],
 ) {
     splice_return_blocks(ir, body);
-    super::statement_normalization::unwrap_diverging_assignments(ir, body);
     demote_unobserved_tail(ir, body, &function_result);
     // Every function's declared result, before the continuation pass gave a suspend one `Any?`.
     let orig_rets = (0..ir.functions.len() as u32)
@@ -91,6 +90,9 @@ pub(super) fn normalize(
     };
     let mut value_types = function_value_types(ir, function, body);
     hoist_suspensions(ir, body, suspend_functions, &typing, &mut value_types);
+    // After hoisting: an inlined suspension primitive's block ends in a return that the hoister
+    // turns into a suspension point, and only then is the block's divergence the body's own.
+    super::statement_normalization::unwrap_diverging_assignments(ir, body);
     desugar_value_try(
         ir,
         &representation,
