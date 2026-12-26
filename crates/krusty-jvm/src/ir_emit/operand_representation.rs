@@ -1000,7 +1000,11 @@ impl Emitter<'_> {
             ReferenceCoercion::Cast(internal) => {
                 // kotlinc's `StackValue.coerce` boxes the target as an ASM type without its type
                 // mapper, so a nested class only this cast names gets no `InnerClasses` row.
-                let class = self.cw.type_operand_class_ref(&internal);
+                let class = if self.inline_only_operand_cast {
+                    self.cw.type_operand_class_ref(&internal)
+                } else {
+                    self.cw.class_ref(&internal)
+                };
                 code.checkcast(class);
             }
             ReferenceCoercion::Carried => self.narrow_on_stack(source, target, code),

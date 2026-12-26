@@ -1115,6 +1115,8 @@ impl Emitter<'_> {
             if omits_line {
                 code.line_mapper().open_no_line_scope();
             }
+            let outer_cast =
+                std::mem::replace(&mut self.inline_only_operand_cast, target.inline_only);
             self.emit_call_operand(
                 call_expression,
                 leading_non_argument_operands,
@@ -1123,6 +1125,7 @@ impl Emitter<'_> {
                 index,
                 code,
             );
+            self.inline_only_operand_cast = outer_cast;
             if index < leading_non_argument_operands {
                 self.cast_dispatch_receiver(args[index], physical[index], code);
             }
