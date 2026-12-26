@@ -18,7 +18,9 @@ pub(super) fn primary_constructor_signature(
     ir: &IrFile,
     class: &IrClass,
 ) -> Option<String> {
-    formatter.constructor_signature(&primary_constructor_parameters(ir, class))
+    formatter
+        .for_class(class)
+        .constructor_signature(&primary_constructor_parameters(ir, class))
 }
 
 /// The `Signature` of a `@JvmOverloads` overload of the primary constructor that keeps the source
@@ -43,7 +45,9 @@ pub(super) fn primary_constructor_signature_keeping(
         .flatten()
         .chain(parameters)
         .collect::<Vec<_>>();
-    formatter.constructor_signature(&parameters)
+    formatter
+        .for_class(class)
+        .constructor_signature(&parameters)
 }
 
 /// An enum's constructor `Signature`: its source parameters behind the name and ordinal.
@@ -55,7 +59,9 @@ pub(super) fn enum_constructor_signature(
     let parameters = enum_prefix()
         .chain(primary_constructor_parameters(ir, class))
         .collect::<Vec<_>>();
-    formatter.constructor_signature(&parameters)
+    formatter
+        .for_class(class)
+        .constructor_signature(&parameters)
 }
 
 /// The `Signature` of an enum entry subclass's constructor over the entry's selected parameters.
