@@ -6,6 +6,9 @@
 //! fixture producer, which gates itself, would otherwise wait on its own permit.
 
 use std::cell::Cell;
+use std::io;
+use std::marker::PhantomData;
+use std::process::{Command, Output};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -20,8 +23,12 @@ pub struct LiveReferences {
     freed: Condvar,
 }
 
-/// A held permit; dropping it frees the slot.
-pub struct Permit(Option<(&'static LiveReferences, String)>);
+/// A held permit; dropping it frees the slot. It stays on the thread that took it, because the
+/// thread's own holding flag is what keeps a nested acquisition from waiting on itself.
+pub struct Permit(
+    Option<(&'static LiveReferences, String)>,
+    PhantomData<*const ()>,
+);
 
 thread_local! {
     static HOLDING: Cell<bool> = const { Cell::new(false) };
@@ -40,7 +47,7 @@ impl LiveReferences {
     /// Wait for a slot among `cap`, or fail naming the holders after `wait`.
     pub fn acquire(&'static self, cap: usize, label: &str, wait: Duration) -> Permit {
         if HOLDING.with(Cell::get) {
-            return Permit(None);
+            return Permit(None, PhantomData);
         }
         let deadline = Instant::now() + wait;
         let mut holders = held(&self.holders);
@@ -58,7 +65,7 @@ impl LiveReferences {
         }
         holders.push(label.to_owned());
         HOLDING.with(|holding| holding.set(true));
-        Permit(Some((self, label.to_owned())))
+        Permit(Some((self, label.to_owned())), PhantomData)
     }
 
     #[cfg(test)]
@@ -103,6 +110,23 @@ pub fn acquire_live_reference(label: &str) -> Permit {
         label,
         permit_wait_deadline(),
     )
+}
+
+/// How heavy a reference-compiler launch is. A Kotlin/Native compile is a whole JVM plus the
+/// native linker and takes a permit; the JS and Wasm compilers are far lighter and must not queue
+/// behind it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Weight {
+    Light,
+    Heavy,
+}
+
+/// Run a reference compiler to completion and collect its output: the one place a test launches
+/// one outside a persistent server, for the test binaries and the library's unit tests alike. A
+/// `Heavy` launch holds a permit while it runs; `label` names it to a waiter that gives up.
+pub fn run_reference(command: &mut Command, label: &str, weight: Weight) -> io::Result<Output> {
+    let _permit = (weight == Weight::Heavy).then(|| acquire_live_reference(label));
+    command.output()
 }
 
 /// How many persistent JVMs a pool that is not counted against the resident-server budget may
@@ -237,6 +261,25 @@ mod tests {
         assert_eq!(GATE.holders(), 1, "the nested release keeps the outer slot");
         drop(outer);
         assert_eq!(GATE.holders(), 0);
+    }
+
+    #[test]
+    fn a_permit_stays_on_its_thread() {
+        // This call is ambiguous, and does not compile, if `Permit` is `Send`.
+        trait AmbiguousIfSend<A> {
+            fn check() {}
+        }
+        impl<T: ?Sized> AmbiguousIfSend<()> for T {}
+        impl<T: ?Sized + Send> AmbiguousIfSend<u8> for T {}
+        <Permit as AmbiguousIfSend<_>>::check();
+    }
+
+    #[test]
+    fn a_light_launch_takes_no_permit_and_returns_the_output() {
+        let mut echo = Command::new("echo");
+        echo.arg("ok");
+        let output = run_reference(&mut echo, "echo", Weight::Light).expect("run echo");
+        assert_eq!(output.stdout, b"ok\n");
     }
 
     #[test]
