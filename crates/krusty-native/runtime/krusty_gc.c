@@ -657,6 +657,8 @@ void kt_gc_release_leases(KThread *thread) {
         if (thread->alloc_lease[i] != NULL) {
             thread->alloc_lease[i]->lessee = NULL;
             thread->alloc_lease[i] = NULL;
+            /* The chunk may have room, and the cursor may have passed it while it was leased. */
+            kt_class_cursor[i] = kt_class_chunks[i];
         }
     }
 }
@@ -681,15 +683,17 @@ __attribute__((noinline)) static void *kt_gc_allocate_slow(const KType *type, ui
         object_size = kt_size_classes[class_index];
         if (kt_multi) {
             /* A thread takes a whole chunk, which no other thread takes from until a collection:
-               a chunk another thread leases, full or not, is passed over. */
+               a chunk another thread leases, full or not, is passed over. The cursor moves on past
+               the chunks passed, as for one thread, and goes back to the head when a lease ends. */
             KThread *thread = kt_running;
-            for (KChunk *chunk = kt_class_chunks[class_index]; chunk != NULL;
+            for (KChunk *chunk = kt_class_cursor[class_index]; chunk != NULL;
                  chunk = chunk->next_in_class) {
                 if (chunk->lessee != NULL && chunk->lessee != thread) {
                     continue;
                 }
                 object = (uint8_t *)kt_take_from(chunk);
                 if (object != NULL) {
+                    kt_class_cursor[class_index] = chunk;
                     kt_lease(thread, class_index, chunk);
                     break;
                 }
@@ -698,6 +702,7 @@ __attribute__((noinline)) static void *kt_gc_allocate_slow(const KType *type, ui
                 KChunk *chunk = kt_new_chunk(object_size, KT_CHUNK_BYTES / object_size, false);
                 chunk->next_in_class = kt_class_chunks[class_index];
                 kt_class_chunks[class_index] = chunk;
+                kt_class_cursor[class_index] = chunk;
                 kt_lease(thread, class_index, chunk);
                 object = (uint8_t *)kt_take_from(chunk);
             }
