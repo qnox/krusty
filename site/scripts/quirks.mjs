@@ -25,10 +25,11 @@ function release(expr, where) {
 
 /**
  * What a quirk is: "output" (an output detail, always reproduced), "defect" (kotlinc compiles the
- * program wrongly) or "divergence" (a Native/Wasm behaviour that differs from the JVM's). The table
- * says it as `defect: bool` or as `kind: Kind::Name`.
+ * program wrongly), "divergence" (a Native/Wasm behaviour that differs from the JVM's) or "runtime"
+ * (a kotlinc-native runtime detail krusty leaves out by default). The table says it as
+ * `defect: bool` or as `kind: Kind::Name`.
  */
-const KINDS = { output: "output", outputdetail: "output", detail: "output", defect: "defect", divergence: "divergence", platformdivergence: "divergence", platformbehavior: "divergence" };
+const KINDS = { output: "output", outputdetail: "output", detail: "output", defect: "defect", divergence: "divergence", platformdivergence: "divergence", platformbehavior: "divergence", nativeruntime: "runtime" };
 function quirkKind(name, defect, kind) {
   if (kind !== undefined) {
     const k = KINDS[kind.split("::").pop().toLowerCase()];

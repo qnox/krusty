@@ -416,6 +416,7 @@ impl Emitter<'_> {
                 self.operand_lines.binds_external_operand = false;
                 if self.discarding_diverges(statement) {
                     self.record_dead_lambda_locals(&stmts[index + 1..], value, code);
+                    self.mark_dead_returns(&stmts[index + 1..], code);
                     dead = true;
                     break;
                 }
@@ -1994,6 +1995,7 @@ impl Emitter<'_> {
             self.operand_lines.binds_external_operand = false;
             if self.discarding_diverges(statement) {
                 self.record_dead_lambda_locals(&stmts[index + 1..], value, code);
+                self.mark_dead_returns(&stmts[index + 1..], code);
                 dead = true;
                 break;
             }
