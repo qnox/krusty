@@ -6,10 +6,14 @@
 
 use std::collections::BTreeMap;
 
-use super::selected_argument_commitment::CalleeDeclaration;
+use super::selected_argument_commitment::{
+    indexed_operator_argument_parameters, CalleeDeclaration,
+};
 use super::Checker;
 use crate::ast::ExprId;
+use crate::diag::Span;
 use crate::fx_hash::HashMap;
+use crate::libraries::FunctionInfo;
 use crate::types::{Ty, TyKind};
 
 /// The noted arguments by argument expression; a later commitment of one replaces the earlier.
@@ -17,6 +21,7 @@ pub(super) type JavaNullableArguments = BTreeMap<u32, JavaNullableArgument>;
 
 pub(super) struct JavaNullableArgument {
     call: ExprId,
+    span: Span,
     actual: Ty,
     expected: Ty,
     /// The callee's own type parameters, in the order the call's type arguments are recorded.
@@ -58,6 +63,7 @@ impl Checker<'_> {
             argument.0,
             JavaNullableArgument {
                 call,
+                span: self.java_operand_span(call, argument),
                 actual,
                 expected,
                 formals,
@@ -65,8 +71,66 @@ impl Checker<'_> {
         );
     }
 
+    /// [`Self::note_java_nullable_argument`] for the operands of a selected operator convention,
+    /// whose argument `i` fills `parameters[i]`. A vararg element is not reported.
+    pub(super) fn note_java_nullable_operands(
+        &mut self,
+        expression: ExprId,
+        selected: &FunctionInfo,
+        operands: &[ExprId],
+        parameters: impl IntoIterator<Item = (usize, Ty)>,
+    ) {
+        let context_count = selected.context_count;
+        for (&operand, (parameter, expected)) in operands.iter().zip(parameters) {
+            let declared = parameter + context_count;
+            if selected.call_sig.vararg_index != Some(declared)
+                && selected.call_sig.java_warning_nonnull_params.get(declared) == Some(&true)
+            {
+                let actual = self.expr_types[operand.0 as usize];
+                self.note_java_nullable_argument(
+                    expression,
+                    operand,
+                    CalleeDeclaration::Function(selected),
+                    actual,
+                    expected,
+                );
+            }
+        }
+    }
+
+    /// Where an operand is reported: at itself, or at the call when it is written before it, as
+    /// the subject of a `when` is for an `in` condition.
+    fn java_operand_span(&self, call: ExprId, argument: ExprId) -> Span {
+        let argument = self.file.expr_spans[argument.0 as usize];
+        let call = self.file.expr_spans[call.0 as usize];
+        if argument.hi <= call.lo {
+            call
+        } else {
+            argument
+        }
+    }
+
+    /// [`Self::note_java_nullable_operands`] for `a[i]`, or `a[i] = value` when `set`, whose
+    /// value fills the last parameter.
+    pub(super) fn note_java_nullable_indexed(
+        &mut self,
+        expression: ExprId,
+        selected: &FunctionInfo,
+        params: &[Ty],
+        vararg: Option<usize>,
+        operands: &[ExprId],
+        set: bool,
+    ) {
+        if let Some(parameters) =
+            indexed_operator_argument_parameters(params, vararg, operands.len(), set)
+        {
+            let parameters = parameters.into_iter().map(|index| (index, params[index]));
+            self.note_java_nullable_operands(expression, selected, operands, parameters);
+        }
+    }
+
     pub(super) fn report_java_nullable_arguments(&mut self) {
-        for (argument, noted) in std::mem::take(&mut self.java_nullable_arguments) {
+        for noted in std::mem::take(&mut self.java_nullable_arguments).into_values() {
             let solutions: HashMap<String, Ty> = self
                 .selected_generic_calls
                 .get(&noted.call)
@@ -93,7 +157,7 @@ impl Checker<'_> {
             let flexible = self.diagnostic_type_name(Ty::platform_nullable(expected), &context);
             let expected_name = flexible.strip_suffix('!').unwrap_or(&flexible);
             self.diags.warning_named(
-                self.file.expr_spans[argument as usize],
+                noted.span,
                 crate::diag::names::TYPE_MISMATCH_BASED_ON_JAVA_ANNOTATIONS,
                 format!(
                     "Java type mismatch: inferred type is '{actual_name}', but '{expected_name}' was expected."
