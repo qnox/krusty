@@ -75,12 +75,27 @@ fn original_field(
     capture: &AnonymousObjectCapture,
     identity: crate::fir::ClassCaptureIdentity,
 ) -> Option<usize> {
-    let mut fields = remap.original.iter().enumerate().filter(|(_, original)| {
+    let mut views = remap.original.iter().enumerate().filter(|(_, original)| {
         original.represents_identity(remap.owner, identity)
             && capture.receiver_role == original.receiver_role
     });
-    let (field, _) = fields.next()?;
-    fields.next().is_none().then_some(field)
+    let (field, _) = views.next()?;
+    if views.next().is_none() {
+        return Some(field);
+    }
+    // Several captures view this identity (the owner's own storage of an enclosing instance and
+    // the enclosing instance itself). Finalization keeps one realized capture of them.
+    let mut kept = remap
+        .original
+        .iter()
+        .enumerate()
+        .filter(|(field, original)| {
+            original.represents_identity(remap.owner, identity)
+                && capture.receiver_role == original.receiver_role
+                && remap.fields.get(*field).is_some_and(Option::is_some)
+        });
+    let (field, _) = kept.next()?;
+    kept.next().is_none().then_some(field)
 }
 
 fn remap_selected_sources(

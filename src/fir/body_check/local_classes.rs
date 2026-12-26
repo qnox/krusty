@@ -1173,7 +1173,11 @@ impl BodyFirChecker<'_> {
                 .is_some_and(|anchor| {
                     matches!(
                         anchor.kind,
-                        DeclarationKind::Function | DeclarationKind::Accessor
+                        DeclarationKind::Function
+                            | DeclarationKind::Accessor
+                            | DeclarationKind::Constructor
+                            | DeclarationKind::Initializer
+                            | DeclarationKind::Property
                     )
                 })
     }
@@ -1561,6 +1565,8 @@ impl BodyFirChecker<'_> {
                                     BodyCheckFailureKind::MissingStableCallTarget,
                                 )
                             })?
+                        } else if let Some(binding) = self.class_capture_binding(logical_identity) {
+                            binding
                         } else if let Some(binding) = capture
                             .storage_ty
                             .is_some()

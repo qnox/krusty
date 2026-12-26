@@ -710,6 +710,11 @@ impl<'a> Checker<'a> {
                     );
                     let ret = selected.signature.ret;
                     let generic = self.local_operator_generic_facts(&selected);
+                    self.record_local_function_receiver_uses_at(
+                        scope,
+                        super::capture_field_order::CaptureReadSite::Expr(site),
+                        selected.statement,
+                    );
                     let type_arguments =
                         super::local_call_applicability::bound_local_type_arguments(
                             &selected.signature,
@@ -1409,6 +1414,21 @@ impl Checker<'_> {
                     return Err(());
                 }
                 let generic = self.local_operator_generic_facts(&selected);
+                if let Some(site) = site {
+                    let read_site = match site {
+                        IncDecSite::Expression(expression) => {
+                            super::capture_field_order::CaptureReadSite::Expr(expression)
+                        }
+                        IncDecSite::Statement(statement) => {
+                            super::capture_field_order::CaptureReadSite::Stmt(statement)
+                        }
+                    };
+                    self.record_local_function_receiver_uses_at(
+                        scope,
+                        read_site,
+                        selected.statement,
+                    );
+                }
                 let type_arguments = super::local_call_applicability::bound_local_type_arguments(
                     &selected.signature,
                     &selected.bindings,
