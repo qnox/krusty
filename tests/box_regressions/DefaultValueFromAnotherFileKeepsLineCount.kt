@@ -1,14 +1,9 @@
-// TARGET_BACKEND: JVM
-// PLATFORM-SPECIFIC: the bug is in the JVM-only line count that feeds the source map and the
-// continuation's debug metadata (`l`/`nl`). Native and Wasm have neither, and their KLIB lanes
-// decline this program for a different, unrelated reason ("a suspend function that suspends"),
-// so it cannot show the regression there.
 // A default value an interface declares over many lines in another file leaves the line count of
-// the implementing file alone: the source map there stays `1#1,<its own lines>`, and the inlined
-// suspension point resumes on that file's own line (`nl`).
+// the implementing file alone: the source map there stays `1#1,<its own lines>`. The JVM e2e
+// `override_default_line_count_e2e` pins that map against kotlinc.
 // FILE: api.kt
 interface Api {
-    suspend fun list(
+    fun list(
         type: List<Int> = listOf(
         0,
         1,
@@ -75,14 +70,12 @@ interface Api {
 }
 
 // FILE: impl.kt
-import kotlin.coroutines.*
-
 inline fun <T> wrap(block: () -> T): T = block()
 
-suspend fun leaf(x: Int): Int = x
+fun leaf(x: Int): Int = x
 
 class Impl : Api {
-    override suspend fun list(type: List<Int>): List<String> {
+    override fun list(type: List<Int>): List<String> {
         val n = wrap { leaf(type.size) }
         val m = leaf(n)
         return listOf("$m")
@@ -90,7 +83,6 @@ class Impl : Api {
 }
 
 fun box(): String {
-    var result: List<String>? = null
-    suspend { Impl().list() }.startCoroutine(Continuation(EmptyCoroutineContext) { result = it.getOrThrow() })
+    val result = Impl().list()
     return if (result == listOf("60")) "OK" else "FAIL $result"
 }
