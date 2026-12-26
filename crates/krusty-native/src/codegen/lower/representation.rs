@@ -591,8 +591,9 @@ impl BodyLowering<'_, '_, '_> {
     }
 
     /// The payload of a runtime box read in place. A box is the header followed by its value, so
-    /// the read is one load; a `null` takes the runtime's own unbox, which raises Kotlin's
-    /// `NullPointerException` and is followed by the pending check every runtime call carries.
+    /// the read is one load, once the object is known to be that box: a `null` and an object of
+    /// another type both take the runtime's own unbox, which raises Kotlin's `NullPointerException`
+    /// or `ClassCastException` and is followed by the pending check every runtime call carries.
     fn unbox_payload(
         &mut self,
         object: Value,
@@ -600,13 +601,29 @@ impl BodyLowering<'_, '_, '_> {
         suffix: &str,
     ) -> Result<Option<Value>, Unsupported> {
         let clif = self.carrier(ty).clif().expect("a box holds a value");
+        let Some(descriptor) = self.file.type_descriptor(ty)? else {
+            return Ok(None);
+        };
         let is_null = self.is_null(object);
+        let typed = self.builder.create_block();
         let present = self.builder.create_block();
         let absent = self.builder.create_block();
         let merge = self.builder.create_block();
         self.builder.append_block_param(merge, clif);
         self.builder.set_cold_block(absent);
-        self.builder.ins().brif(is_null, absent, &[], present, &[]);
+        self.builder.ins().brif(is_null, absent, &[], typed, &[]);
+        self.continue_in(typed);
+        self.builder.seal_block(typed);
+        let actual = self
+            .builder
+            .ins()
+            .load(super::types::I64, trusted(), object, 0);
+        let expected = self.data_address(descriptor);
+        let is_box = self
+            .builder
+            .ins()
+            .icmp(super::IntCC::Equal, actual, expected);
+        self.builder.ins().brif(is_box, present, &[], absent, &[]);
         self.continue_in(present);
         self.builder.seal_block(present);
         let payload = self
