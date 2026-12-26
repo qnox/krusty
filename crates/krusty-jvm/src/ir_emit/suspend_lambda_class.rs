@@ -388,8 +388,10 @@ pub(super) fn emit_suspend_lambda_class(
     }
     // A captured value's field carries its type's generic `Signature`, as a shared cell's
     // `Ref$ObjectRef<T>` does.
+    // A copy regenerated at an inline call has its captures added by descriptor: none is signed.
+    let regenerated = is_regenerated_copy(ir, lambda);
     for Capture { field, semantic } in &shape.captures {
-        let signature = parameterized_sig(&formatter, semantic);
+        let signature = parameterized_sig(&formatter, semantic).filter(|_| !regenerated);
         cw.add_field_late_sig(
             0x1010,
             &field.name,
@@ -594,6 +596,14 @@ fn class_signature(formatter: &JvmSignatureFormatter, shape: &Shape, continuatio
     signature
 }
 
+/// Whether the class is a copy of a suspend lambda regenerated at an inline call, which consumed an
+/// inline capture.
+fn is_regenerated_copy(ir: &IrFile, lambda: &SuspendLambdaClass) -> bool {
+    ir.specialized_functions
+        .get(&lambda.invoke_suspend)
+        .is_some_and(|specialization| specialization.consumed_inline_capture)
+}
+
 /// `<init>(captures…, Continuation)`: store each captured value, then call
 /// `SuspendLambda(arity, completion)`. `-java-parameters` reflects each capture under its field's
 /// name, compiler-generated, also where the local-variable table calls it `$receiver`.
@@ -621,7 +631,8 @@ fn emit_constructor(
     } else {
         Vec::new()
     };
-    seed_header(cw, "<init>", &descriptor, Some(&signature), &reflected);
+    let signature = (!is_regenerated_copy(ir, lambda)).then_some(signature);
+    seed_header(cw, "<init>", &descriptor, signature.as_deref(), &reflected);
     let completion = 1 + shape.capture_words();
     let mut code = CodeBuilder::new(completion + 1);
     let mut slot = 1u16;
@@ -651,7 +662,7 @@ fn emit_constructor(
             &descriptor,
             &mut code,
             completion + 1,
-            Some(&signature),
+            signature.as_deref(),
         );
     } else {
         env.run.finish_code_sig::<0x0000>(
@@ -660,7 +671,7 @@ fn emit_constructor(
             &descriptor,
             &mut code,
             completion + 1,
-            Some(&signature),
+            signature.as_deref(),
         );
     }
     cw.set_method_debug("<init>", &descriptor, None, &locals);
