@@ -7,6 +7,10 @@ use crate::fir::SignatureScope;
 use crate::symbol_resolver::qualified_classifiers::UnresolvedSegment;
 
 impl ProductionSignatureSemantics<'_> {
+    pub(super) fn resolved(ty: Ty) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
+        crate::fir::ResolvedTy::new(ty).map_err(|_| Self::failure())
+    }
+
     /// The classifier a call spelling constructs: `lexical` when a nearer rung bound it, else the
     /// file/import tower's own selection. Either carries the alias declaration that named it.
     pub(super) fn constructed_classifier(

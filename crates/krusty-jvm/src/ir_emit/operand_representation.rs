@@ -135,6 +135,43 @@ impl Emitter<'_> {
         value
     }
 
+    /// Whether the consumer of `expression`, which converts it to `expected`, narrows the value
+    /// from the erased slot the call leaves instead of from the type the call is read at.
+    pub(super) fn consumer_narrows_erased_result(
+        &self,
+        expression: krusty::ir::ExprId,
+        expected: Ty,
+    ) -> bool {
+        matches!(
+            self.erased_reference_result(expression),
+            Some(
+                ErasedResult::Invocation
+                    | ErasedResult::Suspension
+                    | ErasedResult::CopiedSuspension { .. }
+                    | ErasedResult::SharedCell { .. }
+                    | ErasedResult::SharedCellAssertion
+                    | ErasedResult::OverriddenCall { .. }
+            )
+        ) || matches!(
+            self.erased_reference_result(expression),
+            Some(ErasedResult::Coerced { call, slot })
+                if !jvm_is_erased_top(ir_ty_to_jvm(&slot))
+                    || self.retains_declaration_result_slot(expression, call, slot)
+        ) || matches!(
+            self.erased_reference_result(expression),
+            Some(ErasedResult::BlockValue {
+                inner: ErasedBlockValue::Invocation | ErasedBlockValue::OverriddenCall { .. },
+                ..
+            })
+        ) || matches!(
+            self.erased_reference_result(expression),
+            Some(ErasedResult::BlockValue {
+                inner: ErasedBlockValue::Coerced { slot },
+                ..
+            }) if jvm_is_erased_top(ir_ty_to_jvm(&slot)) && ir_ty_to_jvm(&expected).is_reference()
+        )
+    }
+
     /// Emit `expression` and materialize it at the consumer's declared type.
     pub(super) fn emit_value_as(
         &mut self,
@@ -147,33 +184,7 @@ impl Emitter<'_> {
         // bound needs narrowing; eagerly emitting the coercion can cast `Comparable` to `String`
         // and then back to `Comparable` for a function that returns the bound itself.
         let mut distributed = false;
-        let source = if matches!(
-            self.erased_reference_result(expression),
-            Some(
-                ErasedResult::Invocation
-                    | ErasedResult::Suspension
-                    | ErasedResult::CopiedSuspension { .. }
-                    | ErasedResult::SharedCell { .. }
-                    | ErasedResult::SharedCellAssertion
-            )
-        ) || matches!(
-            self.erased_reference_result(expression),
-            Some(ErasedResult::Coerced { call, slot })
-                if !jvm_is_erased_top(ir_ty_to_jvm(&slot))
-                    || self.retains_declaration_result_slot(expression, call, slot)
-        ) || matches!(
-            self.erased_reference_result(expression),
-            Some(ErasedResult::BlockValue {
-                inner: ErasedBlockValue::Invocation,
-                ..
-            })
-        ) || matches!(
-            self.erased_reference_result(expression),
-            Some(ErasedResult::BlockValue {
-                inner: ErasedBlockValue::Coerced { slot },
-                ..
-            }) if jvm_is_erased_top(ir_ty_to_jvm(&slot)) && ir_ty_to_jvm(&expected).is_reference()
-        ) {
+        let source = if self.consumer_narrows_erased_result(expression, expected) {
             self.emit_consumed_operand(expression, code)
         } else {
             distributed = self.emit_value_distributing(expression, expected, code);
@@ -439,7 +450,8 @@ impl Emitter<'_> {
                 type_operand,
                 ..
             } => {
-                // `!!` gives its non-null result a coercion of its own over the nullable one. Over
+                // `!!` gives its non-null result a coercion of its own over the nullable one, and a
+                // non-null value reaching a nullable slot gets one over the non-null one. Over
                 // a call-result boundary that keeps one JVM representation, that boundary's erased
                 // result is what reaches the consumer. A coercion that unboxes (`Int?` to `int`)
                 // or changes a value class's carrier is a representation the consumer needs.
@@ -450,8 +462,8 @@ impl Emitter<'_> {
                     ..
                 } = self.ir.expr(*arg)
                 {
-                    if nullable.is_nullable()
-                        && nullable.non_null() == *type_operand
+                    if ((nullable.is_nullable() && nullable.non_null() == *type_operand)
+                        || (type_operand.is_nullable() && type_operand.non_null() == *nullable))
                         && ir_ty_to_jvm(nullable) == ir_ty_to_jvm(type_operand)
                         && self.is_call_result_boundary(*arg, *checked)
                     {
