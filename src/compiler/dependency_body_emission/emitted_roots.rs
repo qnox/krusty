@@ -2068,20 +2068,19 @@ fn walk_value_class_overrides(
     Ok(())
 }
 
-/// The constructors a target's rewrites build for the calls the bodies reachable from `roots`
-/// make, by the declarations `added` names for each callee. A rewrite introduces them after the
-/// body's serialized edges were read, so the unit roots them like any other constructor, which
-/// lays out their superclasses beside them.
-pub(super) fn rewrite_added_constructors(
+/// Whether a body reachable from `roots` makes a call the target rewrites into a construction of
+/// the constructors it adds. The rewrite introduces them after the body's serialized edges were
+/// read, so the unit roots them like any other constructor, which lays out their superclasses
+/// beside them.
+pub(super) fn reads_rewritten_call(
     platform: &dyn SemanticPlatform,
     bodies: &KlibDeclarationBodies,
     roots: &[KlibBodyCallable<'_>],
-    added: &dyn Fn(&ExternalCallableRealization) -> Vec<crate::fir::ExternalCallableId>,
-) -> Vec<ExternalCallableRealization> {
+    rewrites: &dyn Fn(&ExternalCallableRealization) -> bool,
+) -> bool {
     let mut seen: HashSet<KlibDependencyCallable> = HashSet::default();
     let mut pending: Vec<KlibDependencyCallable> =
         roots.iter().map(|root| root.identity().clone()).collect();
-    let mut constructors: Vec<crate::fir::ExternalCallableId> = Vec::new();
     while let Some(identity) = pending.pop() {
         if !seen.insert(identity.clone()) {
             continue;
@@ -2090,20 +2089,16 @@ pub(super) fn rewrite_added_constructors(
             continue;
         };
         for callee in &body.callables {
-            if let Some((_, realization)) = platform.external_callable_by_dependency(callee) {
-                for constructor in added(&realization) {
-                    if !constructors.contains(&constructor) {
-                        constructors.push(constructor);
-                    }
-                }
+            if platform
+                .external_callable_by_dependency(callee)
+                .is_some_and(|(_, realization)| rewrites(&realization))
+            {
+                return true;
             }
         }
         pending.extend(body.callables.iter().cloned());
     }
-    constructors
-        .into_iter()
-        .filter_map(|constructor| platform.external_callable(constructor))
-        .collect()
+    false
 }
 
 /// The objects the target reads for the classes the `typeOf` calls reachable from `roots` and
