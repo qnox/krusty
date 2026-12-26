@@ -13,6 +13,7 @@
 //! Env vars:
 //!   KRUSTY_PLUGIN_CORPUS_DIR   root holding `<plugin>/<kotlin version>/` checkouts
 //!                              (default `target/cache/plugin-corpus`; `just plugin-corpus <plugin>`)
+//!   KRUSTY_PLUGIN_CORPUS_ONLY=<plugin>  run only that plugin's corpus (blessing then rewrites only it)
 //!   KRUSTY_PLUGIN_CORPUS_REPORT=1    print why each case that does not pass fails
 //!   KRUSTY_BLESS_BOX_EXPECTATIONS=1  rewrite the plugin's inventories (full local run only)
 
@@ -32,7 +33,7 @@ use super::{box_reference_classes, common};
 const INCLUDED: &str = "included";
 const NOT_APPLICABLE: &str = "expected_not_applicable";
 /// The included cases whose classes are not byte-identical to the reference compiler's. Only a
-/// `check = box` corpus has one: a `check = classes` case passes by being byte-identical.
+/// `check = box` or `check = output` corpus has one: a `check = classes` case passes by being byte-identical.
 const BYTE_NON_IDENTICAL: &str = "byte_non_identical";
 const LANE: &str = "jvm";
 
@@ -138,6 +139,7 @@ fn run_case(case: &Case, check: CaseCheck, stubs: &[PathBuf]) -> CaseResult {
     match check {
         CaseCheck::Box => run_box_case(case, &prepared, stubs),
         CaseCheck::Classes => run_classes_case(case, &prepared, stubs),
+        CaseCheck::Output => run_output_case(case, &prepared, stubs),
     }
 }
 
@@ -175,6 +177,47 @@ fn run_box_case(case: &Case, prepared: &str, stubs: &[PathBuf]) -> CaseResult {
             Ok((Outcome::Pass, identical))
         }
         other => Err(format!("box() returned {other:?}")),
+    }
+}
+
+/// `box()` returns the same text under krusty as under the reference compiler and plugin. A case
+/// the reference compiler cannot compile and run is not applicable.
+fn run_output_case(case: &Case, prepared: &str, stubs: &[PathBuf]) -> CaseResult {
+    let Ok(reference) = box_reference_classes::reference_classes_with(prepared, &case.stem, stubs)
+    else {
+        return Ok((Outcome::NotApplicable, true));
+    };
+    let Ok(Some(expected)) =
+        box_reference_classes::reference_box_result(prepared, &case.stem, &reference, stubs)
+    else {
+        return Ok((Outcome::NotApplicable, true));
+    };
+    let mut classpath = common::classpath_jars_for(prepared);
+    classpath.extend_from_slice(stubs);
+    let jdk = common::jdk_modules();
+    let compiled = compile_box_case(
+        prepared,
+        &case.stem,
+        &classpath,
+        Some(jdk.as_path()),
+        &|_| {},
+    )
+    .map_err(|failure| format!("{failure:?}"))?;
+    let box_class = compiled
+        .box_class()
+        .ok_or_else(|| "no box() in the final module".to_string())?;
+    match common::run_box(&compiled.flat, &box_class, &classpath) {
+        Some(actual) if actual == expected => {
+            // As for a `box` case: failing to compile again after a pass is a harness fault.
+            let identical =
+                krusty_classes_against_reference(prepared, &case.stem, &classpath, &reference)
+                    .unwrap_or_else(|failure| panic!("{}: {failure}", case.key))
+                    .is_ok();
+            Ok((Outcome::Pass, identical))
+        }
+        actual => Err(format!(
+            "box() returned {actual:?}, the reference compiler's returned {expected:?}"
+        )),
     }
 }
 
@@ -248,6 +291,12 @@ fn run_corpus(corpus: &PluginCorpus) {
         })
         .collect();
     let mut cases = Vec::new();
+    // A corpus listing a directory and its subdirectories keys the nested cases `sub/Case.kt`.
+    let first = corpus
+        .upstream
+        .first()
+        .map(|dir| root.join(dir))
+        .unwrap_or_default();
     for upstream in &corpus.upstream {
         let dir = root.join(upstream);
         for file in cases_in(&dir) {
@@ -260,7 +309,8 @@ fn run_corpus(corpus: &PluginCorpus) {
                 .unwrap_or_else(|error| panic!("cannot read {}: {error}", file.display()));
             cases.push(Case {
                 key: file
-                    .strip_prefix(&dir)
+                    .strip_prefix(&first)
+                    .or_else(|_| file.strip_prefix(&dir))
                     .expect("case under its directory")
                     .to_string_lossy()
                     .into_owned(),
@@ -362,7 +412,7 @@ fn run_corpus(corpus: &PluginCorpus) {
             (INCLUDED, &passing, "pass and are part of the corpus"),
             (NOT_APPLICABLE, &not_applicable, "be not-applicable"),
         ];
-        if corpus.check == CaseCheck::Box {
+        if corpus.check != CaseCheck::Classes {
             inventories.push((
                 BYTE_NON_IDENTICAL,
                 &non_identical,
@@ -406,7 +456,7 @@ fn run_corpus(corpus: &PluginCorpus) {
         true,
     );
     let mut problems = Vec::new();
-    if corpus.check == CaseCheck::Box {
+    if corpus.check != CaseCheck::Classes {
         let expected = box_ratchet::load_path(
             &box_ratchet::read_path_in(&root, BYTE_NON_IDENTICAL, LANE, version),
             true,
@@ -503,6 +553,9 @@ fn plugin_box_corpora_match_their_inventories() {
     let runnable: Vec<&PluginCorpus> = plugin_corpus::all()
         .iter()
         .filter(|corpus| corpus.directive.is_some() && !corpus.upstream.is_empty())
+        .filter(|corpus| {
+            std::env::var("KRUSTY_PLUGIN_CORPUS_ONLY").map_or(true, |only| only == corpus.plugin)
+        })
         .collect();
     assert!(!runnable.is_empty(), "no plugin corpus is runnable");
     for corpus in runnable {

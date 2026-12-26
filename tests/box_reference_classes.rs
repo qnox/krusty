@@ -68,6 +68,23 @@ pub fn checked_prepared_box_with(
     extra: &[PathBuf],
 ) -> Result<ReferenceClasses, String> {
     let reference = reference_classes_with(src, stem, extra)?;
+    let answer = reference_box_result(src, stem, &reference, extra)?;
+    if answer.as_deref() != Some("OK") {
+        return Err(format!(
+            "{stem}: reference box() must return OK, got {answer:?}"
+        ));
+    }
+    Ok(reference)
+}
+
+/// What `box()` of the reference compiler's final module returns for a prepared case, with `extra`
+/// classpath entries after the ones its directives select.
+pub fn reference_box_result(
+    src: &str,
+    stem: &str,
+    reference: &ReferenceClasses,
+    extra: &[PathBuf],
+) -> Result<Option<String>, String> {
     let mut classpath = common::classpath_jars_for(src);
     classpath.extend_from_slice(extra);
     let units = plan_units(src, stem, krusty::conformance::COROUTINE_HELPERS)?;
@@ -91,13 +108,7 @@ pub fn checked_prepared_box_with(
         .collect::<BTreeMap<_, _>>();
     runtime.extend(entry_classes);
     let classes = runtime.into_iter().collect::<Vec<_>>();
-    let answer = common::run_box(&classes, &box_class, &classpath);
-    if answer.as_deref() != Some("OK") {
-        return Err(format!(
-            "{stem}: reference box() must return OK, got {answer:?}"
-        ));
-    }
-    Ok(reference)
+    Ok(common::run_box(&classes, &box_class, &classpath))
 }
 
 /// The reference compiler's classes for a case already prepared by a corpus runner, with `extra`

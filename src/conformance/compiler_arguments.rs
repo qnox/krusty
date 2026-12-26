@@ -254,7 +254,17 @@ fn case_cli_arguments(
     }
     // A plugin corpus's directive loads that plugin, with the options its descriptor names.
     for corpus in super::plugin_corpus::enabled_by(src) {
-        arguments.extend(corpus.compiler_arguments(compiler, target.compilation_target())?);
+        let plugin_arguments = corpus.compiler_arguments(compiler, target.compilation_target())?;
+        let loads_plugin = !plugin_arguments.is_empty();
+        arguments.extend(plugin_arguments);
+        if loads_plugin {
+            for option in corpus.directive_plugin_options(src) {
+                arguments.extend([
+                    "-P".to_string(),
+                    format!("plugin:{}:{}", option.plugin_id, option.option),
+                ]);
+            }
+        }
     }
     Ok(arguments)
 }
@@ -301,7 +311,7 @@ fn return_value_checker_argument(src: &str) -> Result<Option<String>, String> {
 }
 
 /// The trimmed payload of every `// <name>:` directive line, in source order.
-fn values<'a>(src: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+pub(super) fn values<'a>(src: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> + 'a {
     src.lines().enumerate().filter_map(move |(index, line)| {
         super::directive_line(index, line)
             .trim_start()
