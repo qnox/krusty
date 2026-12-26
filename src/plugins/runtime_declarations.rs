@@ -86,6 +86,7 @@ pub fn record_requirements(
                 type_parameters: Vec::new(),
                 params: function.params.clone(),
                 ret: function.ret,
+                extension_receiver_position: None,
             })
         }
 
@@ -125,6 +126,9 @@ pub struct BoundRuntimeFunction {
     pub type_parameters: Vec<crate::types::TyParamName>,
     pub params: Vec<Ty>,
     pub ret: Ty,
+    /// The position in `params` of the extension receiver, for a selected top-level extension
+    /// function. A call of one passes its receiver at that position, so the call records it.
+    pub extension_receiver_position: Option<u32>,
 }
 
 /// The handoff's selection of the runtime declarations one file's plugins call.

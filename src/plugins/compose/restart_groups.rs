@@ -909,6 +909,8 @@ fn intrinsic_remember(
     if let IrExpr::Call { callee, .. } = &mut ir.exprs[cache as usize] {
         if let Callee::External {
             substitutions: cached,
+            params,
+            ret,
             ..
         } = &mut **callee
         {
@@ -916,6 +918,24 @@ fn intrinsic_remember(
                 .into_iter()
                 .map(|substitution| substitution.rebound_to(runtime.cache.target))
                 .collect();
+            // A call checks at its instantiated signature: `cache`'s type variables are bound to
+            // the type arguments `remember` was applied to, by position.
+            let bindings = cached
+                .iter()
+                .filter_map(|substitution| {
+                    let crate::fir::FirTypeParameterRef::External { ordinal, .. } =
+                        substitution.parameter
+                    else {
+                        return None;
+                    };
+                    let formal = runtime.cache.type_parameters.get(ordinal as usize)?;
+                    Some((formal.clone(), substitution.value))
+                })
+                .collect::<crate::fx_hash::HashMap<_, _>>();
+            for parameter in params.iter_mut() {
+                *parameter = crate::types::ty_subst_keep_unbound(*parameter, &bindings);
+            }
+            *ret = crate::types::ty_subst_keep_unbound(*ret, &bindings);
         }
     }
     // Keep the checked application result of remember with the rebound cache substitutions.
@@ -2214,6 +2234,7 @@ mod tests {
             type_parameters: Vec::new(),
             params: vec![Ty::Int],
             ret: Ty::Int,
+            extension_receiver_position: None,
         }
     }
 
