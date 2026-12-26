@@ -216,7 +216,6 @@ coroutines/kt28844.kt
 coroutines/kt30858.kt
 coroutines/kt44781.kt
 coroutines/kt46813.kt
-coroutines/kt49168.kt
 coroutines/kt51530.kt
 coroutines/kt51718.kt
 coroutines/kt56407.kt
@@ -348,7 +347,6 @@ funInterface/kt46908_functionSupertype.kt
 funInterface/kt79092-sam.kt
 funInterface/nonAbstractMethod.kt
 funInterface/suspendFunInterfaceConversionCodegen.kt
-funInterface/suspendFunctionAndFunInterfaceSharedClassSplit.kt
 funInterface/typealiasedFunInterface.kt
 function/localFunction2.kt
 functions/functionExpression/functionExpression.kt
@@ -695,7 +693,6 @@ suspendConversion/suspendAndFunConversionInDisabledMode.kt
 suspendConversion/suspendConversionNullableArgumentStaysNull.kt
 suspendConversion/suspendConversionNullableCCE.kt
 suspendConversion/suspendConversionNullableNpe.kt
-suspendConversion/suspendConversionWithFunInterfaces.kt
 syntheticAccessors/accessorForPrivatePropertyReference.kt
 syntheticAccessors/inline.kt
 traits/doubleGenericDiamond.kt
