@@ -100,6 +100,8 @@ mod tests {
         assert_allowed_crate_modules_in_tree(
             "src/backend",
             &[
+                // A dependency declaration's contract is the common contract model.
+                "contracts",
                 "diag",
                 "fir",
                 "frontend",
@@ -863,6 +865,10 @@ mod tests {
         // analyze a source set against the provisioned stdlib KLIB.
         // `language_version` is the compilation's API level. A property's `@SinceKotlin` gate is
         // that fact, the same comparison the JVM provider uses, and it names no target.
+        // `plugins` is in budget for one question: whether a compiled function type's appended
+        // operands are the frame a bundled plugin adds to a type it marks (Compose's
+        // `@Composable`). That is a fact about the library's compiled shape, published as a
+        // declaration, not a plugin's state.
         let provider = [
             "contracts",
             "fir",
@@ -870,6 +876,7 @@ mod tests {
             "language_version",
             "libraries",
             "metadata",
+            "plugins",
             "symbol_source",
             "types",
         ];
@@ -923,6 +930,9 @@ mod tests {
         // provider (`symbol_source`) and consumes the class hierarchy facts frozen by resolution.
         let allowed = [
             "assignable",
+            // A library body's contract is the common contract model the provider decodes, a
+            // leaf data module over `types`.
+            "contracts",
             // A library body's cast plans its erasure with the rule the resolver plans a source
             // cast with.
             "erased_upper_bound",

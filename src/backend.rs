@@ -22,6 +22,7 @@ mod dependency_inline_bodies;
 mod dependency_metadata;
 pub mod fragment_actualization;
 pub mod kotlinc_crashes;
+pub mod number_reads;
 pub(crate) use constructor_initializers::initializer_declarations;
 pub use constructor_initializers::ConstructorInitializerDeclaration;
 mod dependency_signature;
@@ -223,6 +224,9 @@ pub struct CommonIrPreparation {
     /// ([`property_reference_values::realize`]) instead of leaving it to the target's own
     /// reference objects.
     pub property_reference_values: bool,
+    /// Realize the read of a number out of an erased generic result as a `Number` conversion
+    /// call ([`number_reads::realize`]) instead of leaving it to the target's own box reads.
+    pub number_reads: number_reads::NumberReads,
     /// The target's own rewrite of the calls it realizes itself, run once the common lowerings
     /// above have bound each call's type arguments: Native reads `kotlinx.cinterop.typeOf<T>()`
     /// as the companion of `T`. It runs ahead of the emission closure because the dependency

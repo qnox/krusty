@@ -9,7 +9,7 @@ mod arguments;
 pub(super) use arguments::ExternalRealizationError;
 use arguments::{
     copy_call_facts, materialize_constructor_defaults, materialize_omitted_arguments,
-    ExternalDependencyTarget,
+    zero_placeholders_for_descriptor, ExternalDependencyTarget,
 };
 
 pub(super) fn realize(
@@ -914,6 +914,8 @@ fn realize_expressions(
                     .map(DefaultCallOperand::synthesized_abi),
             );
             operand_plan.push(DefaultCallOperand::synthesized_abi(marker));
+            zero_placeholders_for_descriptor(ir, &operand_plan, &default.descriptor)
+                .ok_or(target)?;
             {
                 let IrExpr::Call { callee, args, .. } = &mut ir.exprs[index] else {
                     unreachable!()
@@ -1267,6 +1269,7 @@ fn realize_expressions(
                 | krusty::libraries::CompilerIntrinsic::FloatingIsInfinite { .. }
                 | krusty::libraries::CompilerIntrinsic::FloatingAdjacent { .. }
                 | krusty::libraries::CompilerIntrinsic::CountLeadingZeroBits { .. }
+                | krusty::libraries::CompilerIntrinsic::CountOneBits { .. }
                 | krusty::libraries::CompilerIntrinsic::CharIsSurrogate(_)
                 | krusty::libraries::CompilerIntrinsic::RadixToString { .. }
                 | krusty::libraries::CompilerIntrinsic::ArrayStorageCopy
@@ -2709,6 +2712,7 @@ mod tests {
             annotations: Box::new([]),
             signature_polymorphic: false,
             contract: None,
+            klib_compiled_function_parameters: None,
         };
 
         assert!(super::is_array_clone(
