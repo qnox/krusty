@@ -844,6 +844,17 @@ quirks! {
         kind: NativeRuntime,
         platforms: [Native],
     }
+    /// Kotlin/Native's `ArrayList.addAll(elements)` asks a collection of the program's own for its
+    /// `size`, then for its `iterator()`, and reads that many elements without asking `hasNext`;
+    /// `ArrayList(elements)` and `toMutableList()` ask the size once more, for the capacity.
+    /// krusty's Native runtime walks the collection until its iterator ends, and the copying
+    /// constructor asks the size once.
+    ArrayListAddAllAsksItsArgumentsSize {
+        since: None,
+        fixed_in: None,
+        kind: NativeRuntime,
+        platforms: [Native],
+    }
     /// Kotlin/Native and Kotlin/Wasm check no receiver for `null`: a member call, property access
     /// or array access on a `null` that an unchecked cast or kotlinc's own code let through as a
     /// non-null type reads through it, so a Native program dies of a segmentation fault and a Wasm

@@ -797,6 +797,29 @@ void kt_mutable_list_ensure_capacity(KRef self, kt_int minimum) {
    `c.toArray()` first, so the same call appends the range; `read_first` asks for that, under
    `-Xfix-kotlinc-defects`. Either way `xs.addAll(xs)` doubles the list: its walk starts after the
    room is made, and reads only the elements that were there. */
+/* Kotlin/Native's `addAllInternal`: room for `count` elements first, then that many read from the
+   argument's iterator, which is never asked `hasNext`. */
+static void kt_list_append_counted(KRef self, KRef elements, kt_int count) {
+    KMutableList *list = (KMutableList *)self;
+    kt_int at = list->size;
+    for (kt_int added = 0; added < count; added++) {
+        kt_mutable_list_reserve(self);
+        kt_elements_of(list->elements)[list->size++] = NULL;
+    }
+    list->modifications++;
+    KRef iterator = kt_iterable_iterator(elements);
+    if (kt_raised()) {
+        return;
+    }
+    for (kt_int read = 0; read < count; read++) {
+        KRef element = kt_iterator_next(iterator);
+        if (kt_raised()) {
+            return;
+        }
+        kt_elements_of(list->elements)[at + read] = element;
+    }
+}
+
 static void kt_list_append_all(KRef self, KRef elements, kt_boolean read_first) {
     if (kt_mutable_list_refuses_write(self)) {
         return;
@@ -808,21 +831,7 @@ static void kt_list_append_all(KRef self, KRef elements, kt_boolean read_first) 
             return;
         }
         if (!read_first && !kt_is_sub_list(self)) {
-            KMutableList *list = (KMutableList *)self;
-            kt_int at = list->size;
-            for (kt_int added = 0; added < count; added++) {
-                kt_mutable_list_reserve(self);
-                kt_elements_of(list->elements)[list->size++] = NULL;
-            }
-            list->modifications++;
-            KRef iterator = kt_iterable_iterator(elements);
-            for (kt_int read = 0; read < count; read++) {
-                KRef element = kt_iterator_next(iterator);
-                if (kt_raised()) {
-                    return;
-                }
-                kt_elements_of(list->elements)[at + read] = element;
-            }
+            kt_list_append_counted(self, elements, count);
             return;
         }
         /* The array is a root across the allocations the appends make. */
@@ -840,6 +849,20 @@ static void kt_list_append_all(KRef self, KRef elements, kt_boolean read_first) 
                 return;
             }
         }
+        return;
+    }
+    /* A collection of the program's own. This runtime walks it until its iterator ends and never
+       asks its size. A program that asks for kotlinc-native's runtime gets that library's calls:
+       `size`, then `iterator()`, then that many `next()`
+       (`Quirk::ArrayListAddAllAsksItsArgumentsSize`). */
+    if (kt_library_quirk(KT_LIBRARY_ADD_ALL_ASKS_ITS_ARGUMENTS_SIZE) && elements != NULL &&
+        !kt_is_sub_list(self) && !kt_is_runtime_collection(elements) &&
+        kt_is_instance(elements, &kt_type_collection_interface)) {
+        kt_int count = kt_collection_size(elements);
+        if (kt_raised()) {
+            return;
+        }
+        kt_list_append_counted(self, elements, count);
         return;
     }
     KRef iterator = kt_iterable_iterator(elements);
