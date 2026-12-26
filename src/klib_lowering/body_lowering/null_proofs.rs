@@ -146,7 +146,7 @@ impl BodyLowering<'_> {
                     self.collect_condition_proofs(first.condition, true, mutable, proofs);
                     self.collect_condition_proofs(first.result, true, mutable, proofs);
                 }
-                ("OROR", [first, second], false) => {
+                ("OROR" | "WHEN_COMMA", [first, second], false) => {
                     self.collect_condition_proofs(first.condition, false, mutable, proofs);
                     self.collect_condition_proofs(second.result, false, mutable, proofs);
                 }
