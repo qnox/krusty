@@ -116,6 +116,24 @@ impl KlibPublicIdSignature {
         self.mask
     }
 
+    /// The class that declares this member: the same package and the declaration path without
+    /// its last segment, as a class is identified (no member id, no mask). `None` for a
+    /// top-level declaration.
+    pub(crate) fn owner_class(&self) -> Option<Self> {
+        let (_, owner) = self.declaration.segments.split_last()?;
+        if owner.is_empty() {
+            return None;
+        }
+        Some(Self {
+            package: self.package.clone(),
+            declaration: KlibNamePath {
+                segments: owner.into(),
+            },
+            member_id: None,
+            mask: 0,
+        })
+    }
+
     /// This member's exact identity as a member of `class`: the same member segment, member id
     /// and mask under the class's paths. kotlinc's member ids hash the member's own mangled
     /// signature, never its owner, so an inherited member keeps them in every class.
