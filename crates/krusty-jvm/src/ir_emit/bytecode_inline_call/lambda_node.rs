@@ -845,7 +845,8 @@ impl Emitter<'_> {
         // A lambda written inside an expansion's copy is inlined once more with it, and kotlinc
         // suffixes its own locals with one more `$iv` per such level. One written in the caller's
         // own code, handed through the copy, is not part of it and keeps the names it was written
-        // with, as do the locals of an inline frame its body opens.
+        // with. The locals its body declares carry that depth already, from the copy; the marker
+        // and the parameters are the ones the node itself names.
         let copy_suffix = if caller_inline_scopes.is_some() {
             String::new()
         } else {
@@ -1085,11 +1086,6 @@ impl Emitter<'_> {
                 local.explicit_end = None;
                 local
             }));
-            for local in &mut locals {
-                if local.inline_frame.is_none() && !local.name.starts_with("$i$f$") {
-                    local.name.push_str(&copy_suffix);
-                }
-            }
             let marker = format!("{marker}{copy_suffix}");
             let add_marker = |scratch: &mut CodeBuilder| {
                 scratch.add_local_entry(
