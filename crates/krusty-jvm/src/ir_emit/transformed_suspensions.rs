@@ -310,15 +310,54 @@ impl Emitter<'_> {
             self.erased_results.remove(&tail);
             return true;
         }
-        if let Some(body) = self.erased_copied_body(e) {
-            // The body returns the point's erased result as it is, so a scalar coercion between
-            // it and the `Object` consumer has nothing to box again.
-            self.erased_results.insert(body);
-            self.emit_value(body, code);
-            self.erased_results.remove(&body);
-            return true;
+        self.emit_erased_copied_body(e, code)
+    }
+
+    /// Emit `e`, a value read through coercions from a copied inline body that returns a suspension
+    /// point's erased `Object` result as its declaration does, leaving that result as it is.
+    /// `false`, having emitted nothing, for any other value.
+    pub(super) fn emit_erased_copied_body(&mut self, e: ExprId, code: &mut CodeBuilder) -> bool {
+        let Some(body) = self.erased_copied_body(e) else {
+            return false;
+        };
+        // The body returns the point's erased result as it is, so no coercion between it and the
+        // `Object` consumer, or inside the body down to the point, has anything to box again.
+        let erased = self.erased_copied_chain(e, body);
+        self.erased_results.extend(erased.iter().copied());
+        self.emit_value(e, code);
+        for expression in erased {
+            self.erased_results.remove(&expression);
         }
-        false
+        true
+    }
+
+    /// The expressions that keep the erased reference of the copied body `body`, read through the
+    /// coercions of `value`: those above the body, the body itself, and those inside it down to
+    /// the point or the cell read.
+    fn erased_copied_chain(&self, value: ExprId, body: ExprId) -> Vec<ExprId> {
+        let mut erased = vec![body];
+        let mut coercion = value;
+        while coercion != body {
+            let IrExpr::TypeOp { arg, .. } = *self.ir.expr(coercion) else {
+                break;
+            };
+            erased.push(coercion);
+            coercion = arg;
+        }
+        let mut inner = body;
+        loop {
+            match *self.ir.expr(inner) {
+                IrExpr::TypeOp { arg, .. } => {
+                    erased.push(inner);
+                    inner = arg;
+                }
+                IrExpr::Block {
+                    value: Some(next), ..
+                } => inner = next,
+                _ => break,
+            }
+        }
+        erased
     }
 
     /// The copied inline body `e` reads, under implicit coercions, when the body returns a
