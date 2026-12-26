@@ -448,6 +448,42 @@ impl BodyLowering<'_, '_, '_> {
         self.binary(id, op, lhs, rhs, zero_divisor)
     }
 
+    /// A relational operator on two built-in signed integers or floating-point numbers, as the one
+    /// comparison it stands for. `None` when the operands are anything else, which keeps the
+    /// three-way call: an unsigned value orders by different bits than the signed carrier it
+    /// shares, and `Char` and `Boolean` orderings are declared calls, not comparison instructions.
+    fn direct_relational(
+        &mut self,
+        direct: krusty::ir::DirectPrimitiveCompare,
+    ) -> Result<Option<Option<Value>>, Unsupported> {
+        if !matches!(
+            direct.operand,
+            Ty::Byte | Ty::Short | Ty::Int | Ty::Long | Ty::Float | Ty::Double
+        ) || self
+            .checked_type(direct.receiver)
+            .map(Ty::non_null)
+            .is_some_and(|ty| ty.is_unsigned())
+        {
+            return Ok(None);
+        }
+        let left = self.coerce(direct.receiver, direct.operand)?;
+        let right = self.coerce(direct.argument, direct.operand)?;
+        if self.terminated {
+            return Ok(Some(None));
+        }
+        let (Some(left), Some(right)) = (left, right) else {
+            return Err("a relational operator on `Unit`".into());
+        };
+        let value = if matches!(direct.operand, Ty::Float | Ty::Double) {
+            let condition = float_comparison(direct.op).expect("a relational operator");
+            self.builder.ins().fcmp(condition, left, right)
+        } else {
+            let condition = comparison(direct.op, true).expect("a relational operator");
+            self.builder.ins().icmp(condition, left, right)
+        };
+        Ok(Some(Some(value)))
+    }
+
     /// A built-in binary operator, with Kotlin's semantics where the machine's differ.
     pub(super) fn binary(
         &mut self,
@@ -457,6 +493,20 @@ impl BodyLowering<'_, '_, '_> {
         rhs: u32,
         zero_divisor: Option<krusty::ir::ZeroDivisorCheck>,
     ) -> Result<Option<Value>, Unsupported> {
+        // `a < b` arrives as the three-way `compareTo` of its operands tested against zero. The test
+        // is the whole question, so it is asked of the operands directly, with no helper call
+        // between them and no `-1`, `0` or `1` made only to be compared.
+        if let Some(direct) = krusty::ir::direct_primitive_compare(
+            self.file.ir,
+            |expr| self.checked_type(expr).unwrap_or(Ty::Int),
+            op,
+            lhs,
+            rhs,
+        ) {
+            if let Some(value) = self.direct_relational(direct)? {
+                return Ok(value);
+            }
+        }
         let lhs_physical = self.physical_type(lhs);
         let rhs_physical = self.physical_type(rhs);
         let lhs_checked = self.checked_type(lhs);

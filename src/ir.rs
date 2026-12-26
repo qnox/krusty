@@ -31,7 +31,9 @@ pub type FunId = u32;
 pub type ClassId = u32;
 
 mod origin;
+mod primitive_comparison;
 pub use origin::IrNodeOrigin;
+pub use primitive_comparison::{direct_primitive_compare, DirectPrimitiveCompare};
 
 mod annotations;
 mod bindings;
