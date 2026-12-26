@@ -308,7 +308,7 @@ impl<'a> FileLowering<'a> {
                 linkable_symbol.zip(self.dependency_signatures.classifier(class).cloned());
             let published_descriptor =
                 published_descriptor.map(|(symbol, identity)| (identity, symbol));
-            let params: Vec<Ty> = std::iter::once(any())
+            let params: Vec<Ty> = std::iter::once(self.constructor_receiver(class))
                 .chain(constructor_parameters(self.ir, class))
                 .collect();
             for argument in &params[1..] {
@@ -1684,7 +1684,8 @@ impl<'a> FileLowering<'a> {
         let id = self.classes[class as usize]
             .constructor
             .expect("a primary constructor is defined only where one was declared");
-        let mut slots = vec![self.object_type(class)];
+        let on_its_value = self.constructs_on_its_value(class);
+        let mut slots = vec![self.constructor_receiver(class)];
         slots.extend(constructor_parameters(self.ir, class));
         let mut semantic_slots = vec![Ty::obj_name(declaration.fq_name)];
         semantic_slots.extend(declaration.ctor_args.iter().map(|argument| argument.ty));
@@ -1910,7 +1911,7 @@ impl<'a> FileLowering<'a> {
                     model::THROWABLE_CAUSE_OFFSET as i32,
                 );
             }
-            if !declaration.explicit_param_stores {
+            if !declaration.explicit_param_stores && !on_its_value {
                 let mut next_field = 0;
                 for (index, argument) in declaration.ctor_args.iter().enumerate() {
                     if !argument.is_field {
@@ -2172,24 +2173,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         self.load_field(object, class, index, ty)
     }
 
-    /// Whether `receiver` is the unboxed occurrence of the selected value class.
-    ///
-    /// Common IR keeps both facts needed here: the node shape gives the physical carrier and the
-    /// checked logical type says whose carrier it is. A constructor is the deliberate exception:
-    /// its `this` is a box being filled and `object_type` records that slot as physical `Any`, so
-    /// it must continue through object storage even when the checked expression names the class.
-    fn unboxed_value_receiver(&self, receiver: u32, classifier: TypeName) -> bool {
-        if !self.file.values.is_value_class(classifier) {
-            return false;
-        }
-        if self.physical_type(receiver) == Some(any()) {
-            return false;
-        }
-        self.checked_type(receiver)
-            .and_then(|ty| self.file.values.unboxed(ty))
-            == Some(classifier)
-    }
-
     /// Load a field, with the throw-if-null a `lateinit` one carries.
     ///
     /// Every path that reads a field goes through here, and there are three: the `GetField` node,
@@ -2326,6 +2309,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         index: u32,
         value: u32,
     ) -> Result<(), Unsupported> {
+        if self.drops_value_field_store(receiver, class, index, value)? {
+            return Ok(());
+        }
         let Some(object) = self.receiver(receiver)? else {
             return Ok(());
         };
@@ -2475,8 +2461,12 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         if self.terminated {
             return Ok(None);
         }
-        if self.constructs_as_its_value(class, ordinal, enum_base.is_some()) {
-            return self.value_of_construction(class, &arguments, params[0], &name);
+        if ordinal == 0 && enum_base.is_none() {
+            if let Some(value) =
+                self.value_class_construction(class, constructor, &arguments, &params)?
+            {
+                return Ok(value);
+            }
         }
         let object = match (&enum_base, placement) {
             // A constant published before its construction is constructed in place.
