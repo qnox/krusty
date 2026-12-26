@@ -1122,9 +1122,9 @@ fun screen() {
     let source_argument =
         "krusty's Compose compiler plugin does not support a source argument for \
         a composable callback with a result yet; compile this module with kotlinc";
-    let lambda = "krusty's Compose compiler plugin does not support a lambda in a composable \
-        function yet; compile this module with kotlinc";
-    assert_eq!(errors, [lambda, source_argument, source_argument]);
+    let lambda = "krusty's Compose compiler plugin does not support a lambda the composition \
+        keeps, passed after another argument of its call yet; compile this module with kotlinc";
+    assert_eq!(errors, [source_argument, source_argument, lambda]);
 }
 
 #[test]
