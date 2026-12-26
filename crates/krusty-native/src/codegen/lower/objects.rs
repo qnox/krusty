@@ -970,8 +970,7 @@ impl<'a> FileLowering<'a> {
         let declared = &self.ir.classes[class as usize];
         let instantiable = !(declared.is_interface || declared.is_abstract || declared.is_sealed);
         let itable = if self.ir.classes[class as usize].is_interface {
-            // An interface has no instances; its own table is the template a lambda converted to
-            // it starts from, and is read there rather than through this descriptor.
+            // An interface has no instances; a lambda converted to it starts from its own table.
             Vec::new()
         } else {
             self.table_functions(&layout.itable, layout.laid_out_superclass)?
