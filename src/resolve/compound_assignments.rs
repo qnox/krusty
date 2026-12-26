@@ -62,6 +62,7 @@ impl Checker<'_> {
                 scope,
                 site: receiver,
                 receiver: receiver_ty,
+                operand: Some(receiver),
                 name,
                 arg_tys: &[argument_ty],
                 arg_exprs: &[argument],

@@ -36569,12 +36569,11 @@ impl<'a> Checker<'a> {
             // `a[i]` / `recv[i, j, …]` — a subscript. A SINGLE index over an array is element access
             // (or `String.get`); otherwise (and for two-or-more indices) it is a `get(i, j, …)`
             // operator — a user member, a same-module extension, or a library member.
-            let at = self.indexed_operand(scope, e, array, selected_receiver);
-            let its: Vec<Ty> = indices.iter().map(|&i| self.expr(scope, i)).collect();
+            let (at, its, index_kinds) =
+                self.indexed_operands(scope, array, selected_receiver, &indices);
             if at == Ty::Error {
                 return Ty::Error;
             }
-            let index_kinds = self.checked_call_arg_kinds(scope, &indices);
             let (mut functions, properties) =
                 self.stable_receiver_callables(at, "get").into_parts();
             functions.overloads.retain(|candidate| {
