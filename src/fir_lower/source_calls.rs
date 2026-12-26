@@ -1351,7 +1351,13 @@ impl BodyLowering<'_> {
                 IrExpr::GetValue(source) => Some(*source),
                 IrExpr::Const(_) => None,
                 _ if index + 1 == statements.len()
-                    && (sole_receiver() || !self.operand_suspends(init)) =>
+                    && (sole_receiver()
+                        || !self.operand_suspends(init)
+                        || (receiver.is_some_and(|operand| {
+                            self.reads_slot_through_coercions(operand, slot)
+                        }) && args
+                            .iter()
+                            .all(|&argument| self.evaluates_nothing(argument)))) =>
                 {
                     None
                 }
@@ -1453,6 +1459,25 @@ impl BodyLowering<'_> {
             }
         }
         (statements, receiver, args)
+    }
+
+    /// Whether evaluating `operand` runs nothing: a constant, a local read, a lambda literal or a
+    /// callable reference that binds no value, under representation coercions. A suspending
+    /// receiver evaluated ahead of such operands stays in its operand position, as kotlinc
+    /// evaluates it, with nothing on the operand stack across its suspension.
+    fn evaluates_nothing(&self, operand: ExprId) -> bool {
+        match self.ir.expr(operand) {
+            IrExpr::Const(_) | IrExpr::GetValue(_) | IrExpr::Lambda { .. } => true,
+            IrExpr::CallableReference(reference) => {
+                reference.captures.is_empty() && reference.bound_receiver.is_none()
+            }
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } => self.evaluates_nothing(*arg),
+            _ => false,
+        }
     }
 
     /// Whether `operand` is a read of `slot`, possibly under representation coercions.
