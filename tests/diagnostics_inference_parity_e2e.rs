@@ -1285,8 +1285,7 @@ val <T : Any> KClass<T>.kind: Kind<T> get() = Kind(simpleName)
 fun <U> nameOf(kind: Kind<U>): String? = kind.name
 inline fun <reified X> literalName(): String = nameOf(X::class.kind)!!
 "#;
-    let result =
-        common::compiler_diagnostics(&[("ClassKind.kt", source)], &[common::stdlib_jar()]);
+    let result = common::compiler_diagnostics(&[("ClassKind.kt", source)], &[common::stdlib_jar()]);
     let code = common::for_reference(&[(KotlinVersion::V2_4_21, 1), (KotlinVersion::V2_5_0, 0)]);
     assert_eq!(result.reference_code, code, "{}", result.reference_stderr);
     assert_eq!(result.krusty_code, code, "{}", result.krusty_stderr);
