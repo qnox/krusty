@@ -9,16 +9,17 @@ use super::capture_order::physical;
 use super::declaration_types::class_ctor_jvm_tys;
 use super::signature_formatter::{ConstructorParameter, JvmSignatureFormatter};
 use super::type_descriptor;
-use krusty::ir::{IrClass, IrCtorParameterProvenance, IrFile};
+use krusty::ir::{ClassId, IrClass, IrCtorParameterProvenance, IrFile};
 use krusty::types::{Ty, TyKind};
 
 /// The primary constructor's `Signature`, or `None` when it needs none.
 pub(super) fn primary_constructor_signature(
     formatter: &JvmSignatureFormatter<'_>,
     ir: &IrFile,
+    class_id: ClassId,
     class: &IrClass,
 ) -> Option<String> {
-    formatter.constructor_signature(&primary_constructor_parameters(ir, class))
+    formatter.constructor_signature(&primary_constructor_parameters(ir, Some(class_id), class))
 }
 
 /// The `Signature` of a `@JvmOverloads` overload of the primary constructor that keeps the source
@@ -30,7 +31,7 @@ pub(super) fn primary_constructor_signature_keeping(
     kept: &[usize],
 ) -> Option<String> {
     let prefix = class.constructor_prefix_count as usize;
-    let parameters = primary_constructor_parameters(ir, class)
+    let parameters = primary_constructor_parameters(ir, None, class)
         .into_iter()
         .enumerate()
         .filter(|(position, _)| *position < prefix || kept.contains(&(position - prefix)))
@@ -53,7 +54,7 @@ pub(super) fn enum_constructor_signature(
     class: &IrClass,
 ) -> Option<String> {
     let parameters = enum_prefix()
-        .chain(primary_constructor_parameters(ir, class))
+        .chain(primary_constructor_parameters(ir, None, class))
         .collect::<Vec<_>>();
     formatter.constructor_signature(&parameters)
 }
@@ -91,7 +92,11 @@ fn enum_prefix() -> impl Iterator<Item = ConstructorParameter> {
     .into_iter()
 }
 
-fn primary_constructor_parameters(ir: &IrFile, class: &IrClass) -> Vec<ConstructorParameter> {
+fn primary_constructor_parameters(
+    ir: &IrFile,
+    class_id: Option<ClassId>,
+    class: &IrClass,
+) -> Vec<ConstructorParameter> {
     let descriptors = class_ctor_jvm_tys(ir, class);
     assert_eq!(
         class.ctor_args.len(),
@@ -109,11 +114,7 @@ fn primary_constructor_parameters(ir: &IrFile, class: &IrClass) -> Vec<Construct
                 };
                 return ConstructorParameter::OuterInstance(outer);
             }
-            if argument
-                .capture
-                .as_ref()
-                .is_some_and(|capture| capture.inlined)
-            {
+            if super::capture_is_added_by_descriptor(ir, class_id, argument) {
                 return ConstructorParameter::Descriptor(type_descriptor(descriptor));
             }
             ConstructorParameter::Regular {

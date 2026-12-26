@@ -1654,15 +1654,29 @@ fn assert_determined_member_signatures(ir: &IrFile, c: &krusty::ir::IrClass) {
     }
 }
 
-/// Whether the field stores a capture the inlined call supplies, which kotlinc adds to a
-/// regenerated object by descriptor, so it carries no generic signature.
-fn field_is_inlined_capture(c: &krusty::ir::IrClass, field_index: usize) -> bool {
+/// Whether kotlinc adds the capture parameter to the class by descriptor, so it carries no generic
+/// signature: a capture the inlined call supplies, or any capture of an anonymous object
+/// regenerated at an inline call.
+pub(super) fn capture_is_added_by_descriptor(
+    ir: &IrFile,
+    class_id: Option<ClassId>,
+    capture: &krusty::ir::IrCtorArg,
+) -> bool {
+    capture.capture.as_ref().is_some_and(|capture| {
+        capture.inlined
+            || class_id.is_some_and(|id| ir.specialized_anonymous_classes.contains_key(&id))
+    })
+}
+
+fn field_is_inlined_capture(
+    ir: &IrFile,
+    class_id: Option<ClassId>,
+    c: &krusty::ir::IrClass,
+    field_index: usize,
+) -> bool {
     c.ctor_args.iter().any(|argument| {
         argument.field_index == u32::try_from(field_index).ok()
-            && argument
-                .capture
-                .as_ref()
-                .is_some_and(|capture| capture.inlined)
+            && capture_is_added_by_descriptor(ir, class_id, argument)
     })
 }
 
@@ -1842,7 +1856,12 @@ fn emit_class(
             }
         })
         .or_else(|| {
-            constructor_signatures::primary_constructor_signature(&signature_formatter, ir, c)
+            constructor_signatures::primary_constructor_signature(
+                &signature_formatter,
+                ir,
+                class_id,
+                c,
+            )
         });
     let value_param_ctor = ir.has_value_param_ctor(&fq_name);
     let ctor_access =
@@ -1963,7 +1982,7 @@ fn emit_class(
                 field_visibility::backs_var_property(c, field_index),
             )
             .filter(|_| !field.is_property_delegate())
-            .filter(|_| !field_is_inlined_capture(c, field_index));
+            .filter(|_| !field_is_inlined_capture(ir, Some(class_id), c, field_index));
         let physical_name = instance_field_jvm_name(ir, env.run, c, field_index);
         let field_desc = type_descriptor(jvm_value_ty(ty));
         // Coroutine continuation fields are compiler-generated storage, visited eagerly with no
@@ -2899,7 +2918,7 @@ fn emit_enum_class(
                 field_visibility::backs_var_property(c, field_index),
             )
             .filter(|_| !f.is_property_delegate())
-            .filter(|_| !field_is_inlined_capture(c, field_index));
+            .filter(|_| !field_is_inlined_capture(ir, None, c, field_index));
         cw.add_field_late_sig(
             access,
             &physical_name,
