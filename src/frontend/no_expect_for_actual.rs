@@ -73,10 +73,9 @@ pub(in crate::frontend) struct Counterparts<'a> {
     /// Each `expect` classifier's own name and shape, for an incompatibility with its `actual`.
     pub(in crate::frontend) expect_classifiers:
         &'a crate::fx_hash::HashMap<crate::fir::DeclarationId, ExpectClassifier>,
-    /// Each `actual` callable or property whose result type is not its `expect`'s, with that
-    /// `expect`.
-    pub(in crate::frontend) incompatible_results:
-        &'a crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::fir::DeclarationId>,
+    /// Each paired `actual` that differs from its `expect` in a way checked after pairing.
+    pub(in crate::frontend) weak_incompatibilities:
+        &'a crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::fir::WeakIncompatibilities>,
     /// The type-parameter list and supertypes of each incompatible `expect` classifier.
     pub(in crate::frontend) expect_headers: &'a crate::fx_hash::HashMap<
         crate::fir::DeclarationId,
@@ -256,6 +255,39 @@ pub(super) fn report_unmarked_implementations(
                     },
                     _ => None,
                 })
+        } else if anchor.owner.is_some()
+            && matches!(
+                anchor.kind,
+                crate::fir::DeclarationKind::Function | crate::fir::DeclarationKind::Property
+            )
+        {
+            // A member is named at the name it wrote, found in its owner's own lists by the
+            // position the inventory interned it at.
+            anchor.owner.and_then(declaration_slot).and_then(|parsed| {
+                match source.decl(*parsed) {
+                    Decl::Class(class) => match anchor.kind {
+                        crate::fir::DeclarationKind::Function => class
+                            .methods
+                            .get(anchor.sibling as usize)
+                            .map(|function| function.name_span),
+                        // A constructor property and a body property are interned under
+                        // positions in lists of their own, so the range tells them apart.
+                        _ => class
+                            .props
+                            .iter()
+                            .find(|property| property.span == anchor.range)
+                            .map(|property| property.span)
+                            .or_else(|| {
+                                class
+                                    .body_props
+                                    .iter()
+                                    .find(|property| property.span == anchor.range)
+                                    .map(|property| property.name_span)
+                            }),
+                    },
+                    _ => None,
+                }
+            })
         } else {
             declaration_slot(declaration)
                 .map(|parsed| match source.decl(*parsed) {
@@ -866,13 +898,13 @@ pub(super) fn report(
         // internal error at its own name, so a declaration the source wrote never disappears
         // because a lookup returned nothing.
         let stable = actual.declaration;
-        if let Some((stable, &expect)) = stable.and_then(|stable| {
+        if let Some((stable, weak)) = stable.and_then(|stable| {
             counterparts
-                .incompatible_results
-                .get_key_value(&stable)
-                .map(|(_, expect)| (stable, expect))
+                .weak_incompatibilities
+                .get(&stable)
+                .map(|weak| (stable, weak))
         }) {
-            actual.report_incompatible_result(stable, expect, counterparts, &declarations, diags);
+            actual.report_weak_incompatibilities(stable, weak, counterparts, &declarations, diags);
         }
         match stable
             .ok_or("has no stable declaration identity")
@@ -953,11 +985,11 @@ fn type_parameter_mismatch_expect(
 }
 
 impl UnmatchedActual {
-    /// This declaration is paired with `expect` and writes another result type than it.
-    fn report_incompatible_result(
+    /// This declaration is paired with `weak.expect` and differs from it in every way `weak` lists.
+    fn report_weak_incompatibilities(
         &self,
         stable: crate::fir::DeclarationId,
-        expect: crate::fir::DeclarationId,
+        weak: &crate::fir::WeakIncompatibilities,
         counterparts: &Counterparts<'_>,
         declarations: &ResolvedDeclarations<'_>,
         diags: &mut DiagSink,
@@ -965,25 +997,24 @@ impl UnmatchedActual {
         let rendered = self.render(stable, declarations).and_then(|actual| {
             counterparts
                 .expect_members
-                .get(&expect)
+                .get(&weak.expect)
                 .cloned()
                 .ok_or("has an expect counterpart whose syntax was not read")
                 .map(|expect| (expect, actual))
         });
-        match rendered {
-            Ok((expect, actual)) => diags.error_named(
-                self.name,
-                crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_RETURN_TYPE,
-                crate::diagnostic_wording::expect_actual_incompatible(
-                    &expect,
-                    &actual,
-                    crate::diagnostic_wording::RETURN_TYPE_REASON,
+        for &reason in &weak.reasons {
+            let (name, text) = crate::diagnostic_wording::weak_incompatibility(reason);
+            match &rendered {
+                Ok((expect, actual)) => diags.error_named(
+                    self.name,
+                    name,
+                    crate::diagnostic_wording::expect_actual_incompatible(expect, actual, text),
                 ),
-            ),
-            Err(unreachable) => diags.internal_error(
-                self.name,
-                format!("internal error: this actual declaration {unreachable}"),
-            ),
+                Err(unreachable) => diags.internal_error(
+                    self.name,
+                    format!("internal error: this actual declaration {unreachable}"),
+                ),
+            }
         }
     }
 
