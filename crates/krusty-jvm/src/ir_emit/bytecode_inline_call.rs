@@ -1299,6 +1299,13 @@ impl Emitter<'_> {
         }
         let started_live = code.can_fall_through();
         self.write_inlined_node(&inlined, placement, code);
+        for argument in reified.classes.values() {
+            if let krusty::jvm::reified_arguments::ReifiedArgument::Class { internal, .. } =
+                argument
+            {
+                self.cw.claim_reified_class(internal);
+            }
+        }
         if let (Some((index, pc)), Some(line)) = (in_place_mark, call_mark) {
             code.mark_in_place_call_line(index, pc, line);
         }
