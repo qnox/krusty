@@ -14,7 +14,7 @@ use super::resident_budget::{cache_budget, retained_bytes};
 use crate::klib::{KlibArchive, KlibError};
 use crate::lru::LruCache;
 use crate::metadata::klib_ir::{
-    open_declaration_trees, read_inlinable_declaration_trees_where, KlibIrDecodeError,
+    open_declaration_trees, open_inlinable_declaration_trees_where, KlibIrDecodeError,
     KlibIrModuleTrees, KlibIrSignature,
 };
 use crate::weighted_lru::WeightedLru;
@@ -106,7 +106,7 @@ impl SharedTrees {
         };
         let wanted = |signature: &KlibIrSignature| matches!(signature, KlibIrSignature::Public(_));
         decode_once(&slot, || {
-            read_inlinable_declaration_trees_where(archive, wanted)
+            open_inlinable_declaration_trees_where(archive, wanted)
         })
     }
 }

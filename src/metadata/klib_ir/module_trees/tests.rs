@@ -86,3 +86,37 @@ fn a_tree_that_fails_to_decode_reports_when_asked_and_leaves_the_others_answerin
         .expect("another tree");
     assert!(lazy.tree(other).is_some());
 }
+
+#[test]
+fn the_structure_answers_whether_a_function_is_inline_as_its_decoded_tree_does() {
+    let archive = fixture();
+    let lazy = open_declaration_trees(&archive).expect("the fixture indexes");
+    let eager = read_declaration_trees(&archive).expect("the fixture decodes");
+    let signatures: Vec<_> = lazy.function_signatures().cloned().collect();
+    assert!(!signatures.is_empty());
+    for signature in &signatures {
+        let (_, function) = eager.function(signature).expect("the function decodes");
+        assert_eq!(
+            lazy.is_inline_function(signature),
+            Some(function.base.flags & crate::metadata::function_flags::IS_INLINE != 0),
+            "{signature:?}"
+        );
+    }
+    assert_eq!(
+        lazy.decoded_tree_count(),
+        0,
+        "the answer comes from the structure"
+    );
+}
+
+#[test]
+fn opening_the_prepared_inline_trees_decodes_no_tree() {
+    let archive = fixture();
+    if !archive.has_inlinable_ir() {
+        return;
+    }
+    let lazy = open_inlinable_declaration_trees_where(&archive, |_| true)
+        .expect("the prepared inline trees open");
+    assert_eq!(lazy.decoded_tree_count(), 0);
+    assert!(lazy.decode_failure().is_none());
+}
