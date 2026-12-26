@@ -6,6 +6,43 @@
 use crate::ir::{for_each_child, ExprId, IrExpr, IrFile};
 use crate::types::Ty;
 
+/// A statement that assigns a block that always returns or throws is that block: the assignment
+/// never runs. Inline expansion leaves such a statement when the expanded lambda returns from the
+/// enclosing function and the inline function's result is `Nothing`; the block's suspensions then
+/// belong to statement positions of their own. Traversal stops at lambdas, which own another
+/// value namespace.
+pub fn unwrap_diverging_assignments(ir: &mut IrFile, expression: ExprId) {
+    let unwrap = |ir: &IrFile, statement: ExprId| match ir.exprs[statement as usize] {
+        IrExpr::SetValue { value, .. }
+            if matches!(ir.exprs[value as usize], IrExpr::Block { .. })
+                && super::control_flow::stmt_diverges(ir, value) =>
+        {
+            value
+        }
+        _ => statement,
+    };
+    match ir.exprs[expression as usize].clone() {
+        IrExpr::Lambda { .. } => {}
+        IrExpr::Block { mut stmts, value } => {
+            for child in &mut stmts {
+                *child = unwrap(ir, *child);
+                unwrap_diverging_assignments(ir, *child);
+            }
+            if let Some(value) = value {
+                unwrap_diverging_assignments(ir, value);
+            }
+            ir.exprs[expression as usize] = IrExpr::Block { stmts, value };
+        }
+        _ => {
+            let mut children = Vec::new();
+            for_each_child(&ir.exprs, expression, &mut |child| children.push(child));
+            for child in children {
+                unwrap_diverging_assignments(ir, child);
+            }
+        }
+    }
+}
+
 /// Common IR retains the inferred expression type even when a `try` occurs in a statement region.
 /// Suspension normalization needs the consumer fact explicitly: only statement-position tries may
 /// discard branch values and become `Unit`; a try used by a return, assignment, call argument, or
