@@ -1150,4 +1150,6 @@ pub fn open_declaration_trees(
 }
 
 #[cfg(test)]
+mod body_local_function_tests;
+#[cfg(test)]
 mod tests;
