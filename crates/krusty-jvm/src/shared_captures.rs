@@ -21,7 +21,7 @@ pub(super) fn is_object_cell(name: TypeName) -> bool {
 
 /// The JVM holder class and its `element` field descriptor for one captured element type.
 pub(crate) fn holder_class(elem: &Ty) -> (&'static str, &'static str) {
-    use krusty::ir::shared_cell_holders::ElementCell;
+    use krusty::ir::shared_cell_aliases::holders::ElementCell;
     match ElementCell::of(elem) {
         ElementCell::Int => ("kotlin/jvm/internal/Ref$IntRef", "I"),
         ElementCell::Long => ("kotlin/jvm/internal/Ref$LongRef", "J"),
@@ -122,8 +122,8 @@ pub(super) fn lower_class_capture_slots(ir: &mut IrFile) {
 }
 
 /// The JVM's holder of each shared cell: one `Ref` class per primitive and the object cell.
-fn jvm_holders() -> krusty::ir::shared_cell_holders::CellHolders<'static> {
-    krusty::ir::shared_cell_holders::CellHolders {
+fn jvm_holders() -> krusty::ir::shared_cell_aliases::holders::CellHolders<'static> {
+    krusty::ir::shared_cell_aliases::holders::CellHolders {
         holder: &|element| holder_class(element).0,
         erased: OBJECT_REF,
         constructor_cell: &erased_cell_element,
@@ -131,15 +131,18 @@ fn jvm_holders() -> krusty::ir::shared_cell_holders::CellHolders<'static> {
 }
 
 /// Put a specialized shared cell back on the holder an uncloned escaping lambda still takes; see
-/// [`krusty::ir::shared_cell_holders`].
+/// [`krusty::ir::shared_cell_aliases::holders`].
 pub(crate) fn restore_erased_escaping_capture_holders(ir: &mut IrFile) {
-    krusty::ir::shared_cell_holders::restore_erased_escaping_capture_holders(ir, &jvm_holders());
+    krusty::ir::shared_cell_aliases::holders::restore_erased_escaping_capture_holders(
+        ir,
+        &jvm_holders(),
+    );
 }
 
 /// Reconcile a lambda class's captured parameters with their exact shared-cell contracts before
 /// class realization consumes the parameter ordinals.
 pub(super) fn realize_lambda_capture_parameters(ir: &mut IrFile, function: u32, captured: usize) {
-    krusty::ir::shared_cell_holders::realize_lambda_capture_parameters(
+    krusty::ir::shared_cell_aliases::holders::realize_lambda_capture_parameters(
         ir,
         function,
         captured,
