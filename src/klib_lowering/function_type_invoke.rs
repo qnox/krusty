@@ -185,7 +185,7 @@ pub(crate) fn invoke_targets<'a>(
 fn member_takes_invoke_arity(signature: &KlibPublicIdSignature, parameters: usize) -> bool {
     function_invocation_arity(signature)
         .or_else(|| suspend_function_invocation_arity(signature))
-        .is_some_and(|arity| usize::try_from(arity).is_ok_and(|arity| arity == parameters))
+        .is_some_and(|arity| arity == parameters)
 }
 
 /// Publish the edge of `member` to each function classifier `invoke` the `overridden` symbols of a
