@@ -217,7 +217,9 @@ fn break_from_a_lambda_leaves_the_endless_loop() {
 #[test]
 fn an_unreachable_break_does_not_complete_an_endless_loop() {
     assert_accepts("fun f(): Int { while (true) { return 1; break } }");
-    assert_accepts("fun f(x: Int): Int { while (true) { if (x > 0) return 1 else throw Error(); break } }");
+    assert_accepts(
+        "fun f(x: Int): Int { while (true) { if (x > 0) return 1 else throw Error(); break } }",
+    );
     assert_accepts("fun f(x: Int): Int { while (true) { when { x > 0 -> continue; else -> return 2 }; break } }");
     assert_accepts("fun f(): Int { while (true) { while (true) { }; break } }");
     assert_missing_return("fun f(): Int { do { if (false) { break } } while (true) }");
