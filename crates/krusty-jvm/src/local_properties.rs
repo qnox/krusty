@@ -92,32 +92,35 @@ fn mark_private_cross_class_access(
     else {
         return;
     };
-    let private_default_setter = !read
+    let private_setter = !read
         && ir.classes[*class as usize]
             .properties
             .get(*property as usize)
-            .is_some_and(krusty::ir::IrProperty::has_private_default_setter);
-    if !*private && !private_default_setter {
+            .is_some_and(krusty::ir::IrProperty::has_private_setter);
+    if !*private && !private_setter {
         return;
+    }
+    let Some(declaration) = ir.classes[*class as usize]
+        .properties
+        .get_mut(*property as usize)
+    else {
+        return;
+    };
+    // A declared accessor is a private method like any other: the cross-owner walk decides whether
+    // this operation reaches it from another class, or from an inline body other classes copy.
+    let accessor = if read {
+        declaration.getter
+    } else {
+        declaration.setter
+    };
+    if let Some(function) = accessor {
+        ir.jvm_member_targets.insert(operation, function);
     }
     let declaring = ir.classes[*class as usize].fq_name;
     if !in_suspend_lambda && ir.expression_owners.get(&operation).copied() == Some(declaring) {
         return;
     }
-    if let Some(declaration) = ir.classes[*class as usize]
-        .properties
-        .get_mut(*property as usize)
-    {
-        declaration.needs_access_bridge = true;
-        let accessor = if read {
-            declaration.getter
-        } else {
-            declaration.setter
-        };
-        if let Some(function) = accessor {
-            ir.jvm_member_targets.insert(operation, function);
-        }
-    }
+    ir.classes[*class as usize].properties[*property as usize].needs_access_bridge = true;
 }
 
 /// A private member-extension accessor is an instance method of the declaring class. Another class
