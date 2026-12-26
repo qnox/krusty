@@ -1518,3 +1518,42 @@ fn a_library_member_generic_call_infers_the_result_from_a_lambda_using_the_produ
         "T2 is inferred from the lambda body that uses T1",
     );
 }
+
+// PLATFORM-SPECIFIC: `kotlinx.cinterop` exists only in the Kotlin/Native stdlib.
+const MEMBER_EXTENSION_PROPERTY_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.cstr
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.toKString
+
+fun box(): String = memScoped {
+    val text = \"abc\".cstr.ptr.toKString()
+    if (text == \"abc\") \"OK\" else \"fail: $text\"
+}
+";
+
+#[test]
+fn a_source_read_of_a_dependency_member_extension_property_binds_its_type_argument() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    assert_eq!(
+        official_program_output(&oracle, "", MEMBER_EXTENSION_PROPERTY_CONSUMER),
+        "OK\n"
+    );
+    let objects = compile_consumer(target, &[stdlib], MEMBER_EXTENSION_PROPERTY_CONSUMER)
+        .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "`CValues<T>.ptr`, a member extension of `MemScope`, reads the pointer to the C string"
+    );
+}
