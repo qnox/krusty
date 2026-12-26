@@ -331,6 +331,19 @@ impl CodeBuilder {
         }
     }
 
+    /// Code that ends dead states `line` once more: kotlinc's dead-code pass leaves that entry in
+    /// the table at offset 0 though no reachable code follows it.
+    pub fn mark_line_ending_dead_code(&mut self, line: u32) {
+        if !self.dead {
+            return;
+        }
+        let kept = std::mem::replace(&mut self.dead_line.kept, true);
+        self.mark_line(line);
+        self.dead_line.kept = kept;
+        let pc = self.bytes.len().min(usize::from(u16::MAX)) as u16;
+        self.dead_line.revive(&mut self.line_marks, pc);
+    }
+
     /// The code being written ends on a call that never returns: the dead run that follows it
     /// started right after that call.
     pub fn note_never_returning_call(&mut self) {

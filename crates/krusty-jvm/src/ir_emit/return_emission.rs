@@ -251,7 +251,8 @@ impl Emitter<'_> {
         let transfer = self.emit_finalizers_before_return(code);
         // The cleanup an inlined call carries ends under that call's line: the return states no
         // line of its own after it.
-        if !completes_without_result && !self.returns_through_inlined_cleanup() {
+        let through_inlined_cleanup = self.returns_through_inlined_cleanup();
+        if !completes_without_result && !through_inlined_cleanup {
             self.mark_return(returned, code);
         }
         if transfer.survives {
@@ -259,6 +260,13 @@ impl Emitter<'_> {
         }
         transfer.finish(code);
         self.reopen_finally_segments(code);
+        // kotlinc still states the return's line once the cleanup is behind it, in the code that
+        // follows the return; the dead-code pass leaves that line where reachable code resumes.
+        if !completes_without_result && through_inlined_cleanup {
+            let kept = code.set_kept_dead_lines(true);
+            self.mark_return(returned, code);
+            code.set_kept_dead_lines(kept);
+        }
     }
 
     /// Whether a `finally` an inlined call brought along is active here.
