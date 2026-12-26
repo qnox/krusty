@@ -757,6 +757,7 @@ impl Emitter<'_> {
         callee: &str,
         crossinline: bool,
         result_erased_by_callee: bool,
+        call_expression: u32,
     ) -> Result<LambdaArgument, &'static str> {
         let is_callable_reference = matches!(self.ir.expr(argument), IrExpr::CallableReference(_));
         let bound_receiver_index = match self.ir.expr(argument) {
@@ -841,6 +842,21 @@ impl Emitter<'_> {
             std::mem::replace(&mut self.next_inline_frame_identity, 0);
         // It numbers its own inline scopes, as kotlinc's lambda method has a codegen of its own.
         let caller_inline_scopes = self.inline_scopes;
+        // A lambda written inside an expansion's copy is inlined once more with it, and kotlinc
+        // suffixes its own locals with one more `$iv` per such level. One written in the caller's
+        // own code, handed through the copy, is not part of it and keeps the names it was written
+        // with. The locals its body declares carry that depth already, from the copy; the marker
+        // and the parameters are the ones the node itself names.
+        let copy_suffix = if caller_inline_scopes.is_some() {
+            String::new()
+        } else {
+            let copies = |expression| {
+                self.ir
+                    .inline_copy_provenance(expression)
+                    .map_or(0, <[_]>::len)
+            };
+            "$iv".repeat(copies(call_expression).min(copies(argument)))
+        };
         self.inline_scopes =
             caller_inline_scopes.map(|caller| krusty::jvm::inliner::InlineScopes {
                 reference: caller.reference,
@@ -1070,6 +1086,7 @@ impl Emitter<'_> {
                 local.explicit_end = None;
                 local
             }));
+            let marker = format!("{marker}{copy_suffix}");
             let add_marker = |scratch: &mut CodeBuilder| {
                 scratch.add_local_entry(
                     marker_start,
@@ -1158,6 +1175,7 @@ impl Emitter<'_> {
                         })
                 };
                 if let Some(name) = name {
+                    let name = format!("{name}{copy_suffix}");
                     let (slot, _) = parameter_slots[own_captures + index];
                     scratch.add_local_entry(0, Some(end), slot, &name, &type_descriptor(ty));
                 }
