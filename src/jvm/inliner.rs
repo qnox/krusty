@@ -56,7 +56,8 @@ use crate::jvm::{
 };
 
 pub use anonymous_object::{
-    copy_sam_wrapper, regenerate, CallSite, CallSiteSource, Regeneration, RegenerationError,
+    copy_sam_wrapper, copy_when_mapping, regenerate, CallSite, CallSiteSource, Regeneration,
+    RegenerationError,
 };
 pub use callee_shape::{
     can_inline_arguments_in_place, constructs_regenerated_object, requires_empty_stack_on_entry,
@@ -176,12 +177,6 @@ pub fn inline(
     if !node.nodes.iter().any(is_suspend_inline_marker) {
         local_slots::compact(&mut node, &(0..parameters.args_size()).collect());
     }
-    // kotlinc drops an `@InlineOnly` body's line numbers after the pre-splice temporary fold: a
-    // line's label between `astore t` and `aload x; aload t` keeps that temporary in the body.
-    if inline_only {
-        node.nodes
-            .retain(|entry| !matches!(entry, Node::Line { .. }));
-    }
     preparation::remove_fake_variable_initializations(&mut node);
     returns::normalize_local_returns(&mut node)?;
     let constructors =
@@ -241,6 +236,8 @@ fn preprocess_node_before_inline(
 ) -> Result<MethodNode, InlineError> {
     let mut editable = EditableMethod::new(node);
     fix_stack(&mut editable, "fake").map_err(InlineError::FixStack)?;
+    crate::jvm::bytecode_passes::coroutines::process_uninitialized_stores(&mut editable)
+        .map_err(|error| InlineError::Analysis(format!("{error:?}")))?;
     let mut node = editable.finish();
     temporaries::eliminate_before_inlining(&mut node, &parameters.captured_slots());
     Ok(node)

@@ -39,6 +39,9 @@ pub(super) struct TransformedSuspensions {
     /// Points a body kept for inlining writes without markers: invokes of an inline lambda
     /// parameter, which the inlining caller replaces with the lambda's body.
     inlined: HashSet<ExprId>,
+    /// Suspension calls whose `$$forInline` body was spliced rather than invoked, so they emitted
+    /// no `BeforeSuspend` marker and must not emit a trailing `AfterSuspend` or `unbox_on_resume`.
+    spliced: HashSet<ExprId>,
     /// The local declaration's initializer being emitted, while it is emitted: kotlinc's
     /// `visitVariable` marks the initializer's line before casting its value.
     initializer: DeclaredInitializer,
@@ -53,6 +56,9 @@ pub(super) struct TransformedSuspensions {
     /// The first invoke of an inline lambda parameter in a body kept for inlining: kotlinc marks
     /// the start of every later `Unit`-returning invoke as a suspension point.
     first_inlined_invoke: Option<ExprId>,
+    /// The `nop` of a copied body's closing line, owed to the fall-through return that follows:
+    /// kotlinc writes the function's own closing line before it.
+    owed_closing_nop: Option<usize>,
 }
 
 /// What a local declaration's initializer is, as far as the suspension points kotlinc's coroutine
@@ -78,6 +84,29 @@ pub(super) enum SuspensionResult {
 }
 
 impl Emitter<'_> {
+    /// Owe the `nop` of a copied body's closing line to the return that follows it. The debt
+    /// holds only while no other line is marked in between.
+    pub(super) fn owe_closing_nop(&mut self, code: &CodeBuilder) {
+        self.transformed_suspensions.owed_closing_nop = Some(code.line_marks().len());
+    }
+
+    /// Whether the code still ends on the closing line whose `nop` is owed.
+    pub(super) fn owes_closing_nop(&self, code: &CodeBuilder) -> bool {
+        self.transformed_suspensions.owed_closing_nop == Some(code.line_marks().len())
+    }
+
+    /// Pay the owed closing `nop`, when there is one.
+    pub(super) fn pay_closing_nop(&mut self, code: &mut CodeBuilder) {
+        if self
+            .transformed_suspensions
+            .owed_closing_nop
+            .take()
+            .is_some()
+        {
+            code.nop();
+        }
+    }
+
     /// Whether kotlinc's coroutine transformer builds this method's machine: its suspension
     /// markers are then written as the body's own markers (stand-ins unless kept for inlining).
     pub(super) fn transformer_owns_method(&self) -> bool {
@@ -91,6 +120,7 @@ impl Emitter<'_> {
         self.transformer_owns_method() && !self.transformed_suspensions.kept_for_inlining
     }
 
+    /// The declared result of `e` when it is a suspension point the transformer takes.
     pub(super) fn transformed_result(&self, e: ExprId) -> Option<Ty> {
         self.transformed_suspensions.results.get(&e).copied()
     }
@@ -566,11 +596,13 @@ impl Emitter<'_> {
             code.bind(end);
         }
         if self.is_marked(e) {
-            self.emit_suspend_marker(SuspendMarker::AfterSuspend, code);
-            if let Some(&(value_class, carrier)) =
-                self.transformed_suspensions.resumed_boxes.get(&e)
-            {
-                self.unbox_on_resume(value_class, carrier, code);
+            if !self.transformed_suspensions.spliced.contains(&e) {
+                self.emit_suspend_marker(SuspendMarker::AfterSuspend, code);
+                if let Some(&(value_class, carrier)) =
+                    self.transformed_suspensions.resumed_boxes.get(&e)
+                {
+                    self.unbox_on_resume(value_class, carrier, code);
+                }
             }
             if !self.is_spliced_inline_call(e) {
                 code.inline_call_marker(false);
@@ -674,11 +706,13 @@ impl Emitter<'_> {
             fake_continuations: machine.fake_continuations.iter().copied().collect(),
             bound_continuations: HashSet::default(),
             inlined: HashSet::default(),
+            spliced: HashSet::default(),
             initializer: DeclaredInitializer::default(),
             placed_lambda: false,
             inline_lambda_frames: None,
             kept_for_inlining: false,
             first_inlined_invoke: None,
+            owed_closing_nop: None,
         };
         self.suspend_lambda_parameter_reads = machine
             .lambda
@@ -858,6 +892,12 @@ impl Emitter<'_> {
         self.transformed_suspensions.inlined.contains(&e)
     }
 
+    /// Record that call `e` was spliced in place rather than emitted as a real invoke, so it
+    /// opened no `BeforeSuspend` marker and must not emit a trailing `AfterSuspend`.
+    pub(super) fn note_spliced_suspension_call(&mut self, e: ExprId) {
+        self.transformed_suspensions.spliced.insert(e);
+    }
+
     /// Whether suspension point `e` is written between its markers.
     fn is_marked(&self, e: ExprId) -> bool {
         // A call inlined from its callee's compiled body is no suspension point: the body's own
@@ -972,12 +1012,12 @@ impl EmitRun {
         {
             class.add_inner_class(mappings);
         }
-        // A class that inlines a reified `enumEntries` of an enum without `getEntries()` declares
-        // its `$EntriesIntrinsicMappings` nested class.
-        if let Some(mappings) = self
+        // A class that reads the entries of an enum without `getEntries()` declares its
+        // `$EntriesMappings` and `$EntriesIntrinsicMappings` nested classes.
+        for mappings in self
             .entries_mappings
             .borrow()
-            .inner_class(&class.internal_name)
+            .inner_classes(&class.internal_name)
         {
             class.add_inner_class(mappings);
         }

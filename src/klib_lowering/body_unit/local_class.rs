@@ -616,11 +616,76 @@ impl<'s> Linker<'_, 's> {
             return Ok(());
         };
         let declared = &ir.classes[declared as usize];
-        if declared.type_params.is_empty() {
+        let names = declared.type_params.clone();
+        let supers = declared.supertypes.clone();
+        self.publish_owner_signature(ir, module, class, &names, supers, types)
+    }
+
+    /// A suspend member of a generic class builds a continuation frame that declares the class's
+    /// formals, so its owner publishes its signature as an installed class does: the materialized
+    /// value class the member belongs to, or the interface of a default-bodied member the unit
+    /// lowers as a function without materializing it.
+    pub(super) fn publish_suspend_member_owner(
+        &self,
+        ir: &mut IrFile,
+        module: &str,
+        header: &super::super::function_lowering::FunctionHeader,
+        (value_member, selected): (Option<&MemberClass<'s>>, Option<KlibBodyCallable<'s>>),
+    ) -> Result<(), KlibBodyDeclineReason> {
+        if !header.suspends() {
             return Ok(());
         }
-        let type_params = declared
-            .type_params
+        if let Some(member) = value_member {
+            return self.publish_continuation_owner(
+                ir,
+                module,
+                ir.classes[member.class as usize].fq_name_id(),
+                header.type_parameters(),
+            );
+        }
+        match selected
+            .and_then(KlibBodyCallable::class_contract)
+            .filter(|contract| contract.emits_default_members())
+        {
+            Some(contract) => {
+                self.publish_default_member_owner(ir, module, contract, header.type_parameters())
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// Publish the generic signature of the interface that owns a default-bodied suspend member
+    /// the unit lowers as a function without materializing the interface: its frame declares the
+    /// interface's formals, which the class contract names.
+    pub(super) fn publish_default_member_owner(
+        &self,
+        ir: &mut IrFile,
+        module: &str,
+        contract: &crate::libraries::KlibBodyClassContract,
+        types: &super::super::klib_types::KlibTypeParameters,
+    ) -> Result<(), KlibBodyDeclineReason> {
+        let names = contract
+            .parameters
+            .formals
+            .iter()
+            .filter_map(|formal| formal.ty_param_name().map(str::to_owned))
+            .collect::<Vec<_>>();
+        self.publish_owner_signature(ir, module, contract.classifier, &names, Vec::new(), types)
+    }
+
+    fn publish_owner_signature(
+        &self,
+        ir: &mut IrFile,
+        module: &str,
+        class: crate::types::TypeName,
+        names: &[String],
+        supers: Vec<Ty>,
+        types: &super::super::klib_types::KlibTypeParameters,
+    ) -> Result<(), KlibBodyDeclineReason> {
+        if names.is_empty() || ir.class_signature_name(class).is_some() {
+            return Ok(());
+        }
+        let type_params = names
             .iter()
             .map(|name| {
                 super::super::function_lowering::continuation_type_parameter(types, name, |bound| {
@@ -628,7 +693,6 @@ impl<'s> Linker<'_, 's> {
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let supers = declared.supertypes.clone();
         ir.insert_class_signature_name(
             class,
             crate::ir::IrGenericSig {
@@ -907,16 +971,20 @@ fn publish_overrides(
                         },
                     )
                     .collect(),
-                overridden_parameter_identities: edge
-                    .declared_parameters
-                    .iter()
-                    .enumerate()
-                    .map(
-                        |(ordinal, _)| crate::fir::ResolvedParameterIdentity::Unnamed {
-                            ordinal: u32::try_from(ordinal).expect("a parameter ordinal fits u32"),
-                        },
-                    )
-                    .collect(),
+                overridden_parameter_identities: if edge.declared_parameter_identities.is_empty() {
+                    edge.declared_parameters
+                        .iter()
+                        .enumerate()
+                        .map(
+                            |(ordinal, _)| crate::fir::ResolvedParameterIdentity::Unnamed {
+                                ordinal: u32::try_from(ordinal)
+                                    .expect("a parameter ordinal fits u32"),
+                            },
+                        )
+                        .collect()
+                } else {
+                    edge.declared_parameter_identities.clone()
+                },
                 implementation_result,
                 suspend: false,
                 has_kotlin_superclass_override: false,
