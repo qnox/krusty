@@ -28,10 +28,13 @@ pub(crate) const DEFAULT_PROPERTY_ACCESSOR: &str = "DEFAULT_PROPERTY_ACCESSOR";
 
 mod body_facts;
 mod direct_member_slots;
+mod file_local_members;
 mod inheritance;
 mod js_external_members;
 mod signature_links;
 mod stock_only;
+
+pub(crate) use file_local_members::{FileLocalFunctionKind, KlibCalleeOrigin};
 pub(crate) use inheritance::member_signature;
 pub use signature_links::KlibSignatureLink;
 pub(super) use stock_only::parse as parse_stock_only;
@@ -203,13 +206,6 @@ impl KlibBodyLibrary {
             is_wasm_js: false,
         }
     }
-}
-
-/// Exact origin of a serialized body call in the producer's dependency graph.
-pub(crate) enum KlibCalleeOrigin {
-    Exact(KlibDependencyCallable),
-    Missing,
-    Ambiguous,
 }
 
 /// Two library inputs claim one module identity, or duplicate one declaration inside it.
