@@ -475,9 +475,6 @@ fn a_program_against_a_krusty_built_interop_klib_links_and_calls_its_shared_libr
         );
         return;
     };
-    if !native_sysroot_installed(target) {
-        return;
-    }
     let scratch = Scratch::new();
     shared_library(&c_compiler().expect("a host C compiler"), &scratch.0);
 
@@ -817,9 +814,6 @@ fn a_spread_into_the_variable_arguments_of_a_c_function_declines_exactly() {
         );
         return;
     };
-    if !native_sysroot_installed(target) {
-        return;
-    }
     let scratch = Scratch::new();
     shared_library(&c_compiler().expect("a host C compiler"), &scratch.0);
     let klib = scratch.0.join("shared_call.klib");
@@ -883,49 +877,20 @@ fn a_spread_into_the_variable_arguments_of_a_c_function_declines_exactly() {
     );
 }
 
-/// Whether `krusty cinterop` can read `target`'s headers: its pinned sysroot is installed or can
-/// be downloaded. Without it the test is skipped, unless `KRUSTY_REQUIRE_KOTLIN_NATIVE` demands it.
-fn native_sysroot_installed(target: NativeTarget) -> bool {
-    match krusty_native::cinterop::target_sysroot(target) {
-        Ok(_) => true,
-        Err(error) => {
-            assert!(
-                std::env::var_os("KRUSTY_REQUIRE_KOTLIN_NATIVE").is_none(),
-                "the pinned Native sysroot is required: {error}"
-            );
-            false
-        }
-    }
-}
-
-/// `krusty cinterop` builds the stock `posix.def` header set from Kotlin/Native's own sysroot, so
-/// every header it records is a sysroot header the stock library records too: none comes from the
-/// build machine's own C library. The pinned sysroot is also the toolchain dependency the
-/// distribution's `konan.properties` names for the target, so a Kotlin/Native release that moves
-/// to another one fails here until the pin is reviewed.
+/// `krusty cinterop` builds the stock `posix.def` header set from the C library headers it carries
+/// (Zig's merged glibc tree), none from the build machine's own C library. Those headers are newer
+/// than the glibc 2.19 sysroot Kotlin/Native's stock library was built against, so the two
+/// libraries are not the same set: what the stock one has and ours lacks is exactly the pinned,
+/// reviewed list of what glibc has since removed or renamed (`fixtures/`). A header or declaration
+/// that goes missing for any other reason fails here.
 #[test]
-fn posix_headers_are_read_from_the_kotlin_native_sysroot() {
-    let Some(target) = NativeTarget::host().filter(|target| target.arch == Arch::X86_64) else {
+fn posix_headers_come_from_the_carried_glibc_tree() {
+    let Some(_target) = NativeTarget::host().filter(|target| target.arch == Arch::X86_64) else {
         return;
     };
-    if !native_sysroot_installed(target) {
-        return;
-    }
     let release = krusty::kotlin_version::environment_release();
     let distribution = krusty::toolchain::kotlin_native_distribution_for_release(release)
         .expect("the Kotlin/Native distribution");
-    let properties = std::fs::read_to_string(distribution.join("konan/konan.properties"))
-        .expect("the distribution's konan.properties");
-    let named = properties
-        .lines()
-        .find_map(|line| line.strip_prefix("toolchainDependency.linux_x64 = "))
-        .expect("konan.properties names the linux_x64 toolchain dependency");
-    assert_eq!(
-        krusty::toolchain::native_sysroot::pinned("linux_x64")
-            .expect("a pinned sysroot")
-            .dependency,
-        named
-    );
     let scratch = Scratch::new();
     // The stock definition without its `linkerOpts`, which name glibc itself.
     let stock_def =
@@ -956,7 +921,7 @@ fn posix_headers_are_read_from_the_kotlin_native_sysroot() {
             String::from_utf8_lossy(&built.stderr).into_owned()
         ),
         (Some(0), String::new(), String::new()),
-        "krusty cinterop builds posix from the sysroot silently"
+        "krusty cinterop builds posix from its own headers silently"
     );
 
     let included = |manifest: &Path| -> Vec<String> {
@@ -972,39 +937,60 @@ fn posix_headers_are_read_from_the_kotlin_native_sysroot() {
     let stock = included(&distribution.join(
         "klib/platform/linux_x64/org.jetbrains.kotlin.native.platform.posix/default/manifest",
     ));
-    assert!(!ours.is_empty(), "posix reads headers from the sysroot");
-    // The sysroot headers by path, the clang resource headers by content hash: the same list, in
-    // the same order, as the stock library records.
-    assert_eq!(ours, stock, "includedHeaders");
+    assert!(!ours.is_empty(), "posix reads headers from the carried tree");
+    // The C library's headers by path below `usr/include`, the clang resource headers by content
+    // hash. The hashes are the same ones the stock library records.
+    let only_in_stock: Vec<String> = stock
+        .iter()
+        .filter(|header| header.starts_with("usr/") && !ours.contains(header))
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let removed = include_str!("fixtures/posix_headers_only_in_glibc_2_19.txt");
+    assert_eq!(
+        only_in_stock,
+        removed.lines().map(str::to_owned).collect::<Vec<_>>(),
+        "headers glibc 2.19 has and the carried tree lacks"
+    );
+    // The one compiler header the stock library reads and ours does not is `__stddef_wint_t.h`:
+    // glibc 2.19's `wchar.h` asked `stddef.h` for `wint_t`, and the newer one declares it itself.
+    let stock_only_compiler_headers: Vec<&String> = stock
+        .iter()
+        .filter(|header| !header.starts_with("usr/") && !ours.contains(header))
+        .collect();
+    assert_eq!(
+        stock_only_compiler_headers,
+        ["f2ededa38c5454397242aceaefa65b42b292a1b3cc258e7ca6e216f146e51f0d"],
+        "compiler headers the stock library reads and ours does not"
+    );
     // 2.5 renamed the tool's signature dump. Its output is a `// Declared signatures` section and
     // then a `// Imported signatures` one; the imports follow the call mode the library was built
     // in (the stock 2.5 library annotates with `CCall`, krusty's direct one with `CCall.Direct`),
-    // so only the declarations are compared.
+    // so only the declarations are compared, by name: the part before the signature's `|`.
     let dump = if release >= krusty::kotlin_version::KotlinVersion::V2_5_0 {
         "dump-signatures"
     } else {
         "dump-metadata-signatures"
     };
-    let signatures = |library: &Path| -> std::collections::BTreeSet<String> {
+    let declared = |library: &Path| -> std::collections::BTreeSet<String> {
         common::klib_tool_output(dump, library)
             .lines()
             .take_while(|line| !line.starts_with("// Imported signatures"))
             .filter(|line| !line.starts_with("Picked up ") && !line.starts_with("//"))
             .filter(|line| !line.is_empty())
-            .map(str::to_owned)
+            .map(|line| line.split('|').next().unwrap_or(line).to_owned())
             .collect()
     };
     let stock_library =
         distribution.join("klib/platform/linux_x64/org.jetbrains.kotlin.native.platform.posix");
-    let ours = signatures(&library);
-    let stock = signatures(&stock_library);
+    let ours = declared(&library);
+    let stock = declared(&stock_library);
+    let removed = include_str!("fixtures/posix_declarations_only_in_glibc_2_19.txt");
     assert_eq!(
-        (
-            stock.difference(&ours).cloned().collect::<Vec<_>>(),
-            ours.difference(&stock).cloned().collect::<Vec<_>>()
-        ),
-        (Vec::<String>::new(), Vec::<String>::new()),
-        "the posix library declares exactly the stock library's signatures"
+        stock.difference(&ours).cloned().collect::<Vec<_>>(),
+        removed.lines().map(str::to_owned).collect::<Vec<_>>(),
+        "declarations the stock library has and the carried tree lacks"
     );
 }
 
@@ -1029,9 +1015,6 @@ fn a_fixed_floating_point_parameter_does_not_route_other_targets_through_the_x86
         );
         return;
     };
-    if !native_sysroot_installed(target) {
-        return;
-    }
     let scratch = Scratch::new();
     let klib = scratch.0.join("shared_call.klib");
     let built = Command::new(common::krusty_binary())

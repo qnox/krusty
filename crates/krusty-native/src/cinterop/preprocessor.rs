@@ -24,6 +24,8 @@ pub(crate) enum IncludeDir {
     /// The compiler's own headers (`stddef.h`, `stdarg.h`, …), which krusty carries instead of a
     /// C compiler's resource directory. See `builtin_headers.rs`.
     Builtin(&'static [(&'static str, &'static str)]),
+    /// The target's C library headers, which krusty carries (see `libc_headers.rs`).
+    Libc(&'static super::libc_headers::HeaderTree),
 }
 
 /// A preprocessing failure: where, and what.
@@ -625,6 +627,15 @@ impl Preprocessor {
                         return Some((
                             candidate.to_string_lossy().into_owned(),
                             source,
+                            Some(index),
+                        ));
+                    }
+                }
+                IncludeDir::Libc(tree) => {
+                    if let Some(source) = tree.get(name) {
+                        return Some((
+                            format!("<libc:{index}>/{name}"),
+                            source.to_string(),
                             Some(index),
                         ));
                     }

@@ -22,6 +22,11 @@ cranelift-frontend = "0.138"
 cranelift-module = "0.138"
 cranelift-object = "0.138"
 target-lexicon = "0.13.5"
+# The merged C library headers `krusty cinterop` reads are embedded gzip-compressed.
+flate2 = "1"
+
+[build-dependencies]
+flate2 = "1"
 
 [dev-dependencies]
 krusty = { path = "../..", features = ["test-support"] }

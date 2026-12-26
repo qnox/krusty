@@ -925,6 +925,7 @@ dependencies = [
  "cranelift-frontend",
  "cranelift-module",
  "cranelift-object",
+ "flate2",
  "krusty",
  "object 0.41.0",
  "target-lexicon",

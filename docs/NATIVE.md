@@ -338,12 +338,14 @@ unchanged.
   particular, `-Xccall-mode both` is refused because the library has no indirect-call bridges.
   It writes a packed `.klib` named after `-o` (a directory with `-nopack`), whose package is
   `-pkg`, else the `.def` file's `package`, else the `.def` file's name, as Kotlin/Native chooses
-  it. Headers are read below the target's own sysroot, never the build machine's `/`. The sysroot
-  is the glibc archive that Kotlin/Native builds the target against, pinned by URL and SHA-256 in
-  `src/native_sysroots.tsv`, downloaded into krusty's dependency cache on first use
-  (`KRUSTY_NATIVE_SYSROOT_MIRROR` names another base URL for the same file). krusty reads no
-  Kotlin/Native distribution or `~/.konan` to find it. The manifest's `includedHeaders` name
-  sysroot headers relative to it (`usr/include/…`), as Kotlin/Native's do, and the compiler's own
+  it. Headers are read from the C library headers krusty carries, never the build machine's `/`:
+  Zig's merged glibc header tree for the target, vendored under `crates/krusty-native/libc` (see
+  its README for the source, the licenses and `scripts/update-libc-headers.sh`) and embedded in
+  the compiler, so nothing is downloaded and no Kotlin/Native distribution or `~/.konan` is read.
+  It is newer than the glibc 2.19 sysroot Kotlin/Native builds against, so the stock `posix`
+  library has declarations ours lacks (what glibc removed since) and the reverse; the test
+  `posix_headers_come_from_the_carried_glibc_tree` pins the first set. The manifest's `includedHeaders` name
+  C library headers as `usr/include/…`, as Kotlin/Native's do, and the compiler's own
   headers (`stddef.h`, `stdarg.h`, `limits.h`, `stdint.h`, `inttypes.h`, `stdatomic.h`) by SHA-256.
   Those are the clang resource headers of the LLVM bundled with Kotlin/Native, carried byte for
   byte (Apache-2.0 with LLVM exception, notices kept in each file) so the hashes equal
