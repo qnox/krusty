@@ -1,5 +1,5 @@
 //! What krusty resolved about its source classes, as the plugin host's FIR phases read it: each class
-//! by identity, kind, declared modality, annotation classes, direct supertypes and function names.
+//! by identity, kind, declared modality, annotation classes, direct supertypes and declared members.
 //! The host builds kotlinc FIR declarations from these alone, so a plugin's FIR extensions see the
 //! declarations krusty's frontend resolved and no source text.
 
@@ -23,10 +23,21 @@ pub enum Modality {
     Sealed,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemberKind {
+    Function,
+    Property,
+}
+
+/// A declared member: what a status transformer reads of it, and what it may change.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FunctionHeader {
+pub struct MemberHeader {
+    pub kind: MemberKind,
     pub name: String,
     pub modality: Option<Modality>,
+    /// Whether the declaration is written `override`.
+    pub is_override: bool,
+    pub annotations: Vec<ClassName>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,13 +47,19 @@ pub struct ClassHeader {
     pub modality: Option<Modality>,
     pub annotations: Vec<ClassName>,
     pub supertypes: Vec<ClassName>,
-    pub functions: Vec<FunctionHeader>,
+    pub members: Vec<MemberHeader>,
 }
 
-/// The modality each class and its functions ended with after the plugins' FIR status
-/// transformers, in the order the headers were sent.
+/// What each class and its members ended with after the plugins' FIR status transformers, in the
+/// order the headers were sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClassStatus {
     pub modality: Option<Modality>,
-    pub functions: Vec<Option<Modality>>,
+    pub members: Vec<MemberStatus>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemberStatus {
+    pub modality: Option<Modality>,
+    pub is_override: bool,
 }

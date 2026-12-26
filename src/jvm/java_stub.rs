@@ -392,8 +392,8 @@ impl Resolver<'_> {
     /// fact as a declaration annotation; annotations on array components and nested arguments stay
     /// on their own source type-use paths and therefore cannot qualify the enclosing type.
     fn nullability_annotation(&self, ty: &SrcType) -> Option<String> {
-        for spelling in ty.modifier_annotations() {
-            let Some((qualifier, descriptor)) = self.resolved_nullability_annotation(spelling)
+        for annotation in ty.modifier_annotations() {
+            let Some((qualifier, descriptor)) = self.resolved_nullability_annotation(annotation)
             else {
                 continue;
             };
@@ -407,8 +407,8 @@ impl Resolver<'_> {
             .internal_of_with_depth(&ty.name)
             .map_or(0, |resolved| resolved.nested_depth);
         ty.outer_type_annotations(nested_depth)
-            .find_map(|spelling| {
-                self.resolved_nullability_annotation(spelling)
+            .find_map(|annotation| {
+                self.resolved_nullability_annotation(annotation)
                     .map(|(_, descriptor)| descriptor)
             })
     }
@@ -462,7 +462,7 @@ impl Resolver<'_> {
                 .map_or(0, |resolved| resolved.nested_depth);
             if let Some((_, descriptor)) = argument
                 .outer_type_annotations(nested_depth)
-                .find_map(|spelling| self.resolved_nullability_annotation(spelling))
+                .find_map(|annotation| self.resolved_nullability_annotation(annotation))
             {
                 out.push(TypeAnnotation {
                     target,
@@ -502,16 +502,25 @@ impl Resolver<'_> {
 
     fn resolved_nullability_annotation(
         &self,
-        spelling: &str,
+        annotation: &crate::java_source::SrcAnnotation,
     ) -> Option<(
         super::java_nullability_qualifiers::NullabilityQualifier,
         String,
     )> {
-        let internal = self.internal_of(spelling)?;
+        let internal = self.internal_of(&annotation.spelling)?;
+        let identity = crate::types::type_name(&internal);
         let qualifier = super::java_nullability_qualifiers::nullability_qualifier(
-            crate::types::type_name(&internal),
+            identity,
+            annotation.when.as_deref(),
         )?;
-        Some((qualifier, format!("L{internal};")))
+        // The stub writes the annotation without its elements, so a `when` that states something
+        // else than the bare annotation is published as the annotation that states it.
+        let bare = super::java_nullability_qualifiers::nullability_qualifier(identity, None);
+        let descriptor = match bare {
+            Some(bare) if bare.nullability == qualifier.nullability => format!("L{internal};"),
+            _ => super::java_nullability_qualifiers::JSR305_NULLABLE_DESCRIPTOR.to_owned(),
+        };
+        Some((qualifier, descriptor))
     }
 
     fn internal_of(&self, name: &str) -> Option<String> {

@@ -517,7 +517,7 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         argument: ExprId,
     ) -> Option<Ty> {
-        let path = self.expr_access_path(argument)?;
+        let path = self.flow_read_path(argument)?;
         let constituents = self.lookup_intersection_narrowing(scope, &path);
         (constituents.len() > 1).then(|| Ty::intersection(&constituents))
     }
