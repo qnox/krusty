@@ -19,6 +19,7 @@ impl super::SymbolResolver<'_> {
         kinds: &[CallArgKind],
         type_arguments: &[Ty],
         beside_callable_reference: bool,
+        expected: Option<Ty>,
     ) -> Option<Vec<Ty>> {
         contextual_call_parameters(
             &self.src,
@@ -26,6 +27,7 @@ impl super::SymbolResolver<'_> {
             kinds,
             type_arguments,
             beside_callable_reference,
+            expected,
         )
     }
 }
@@ -40,6 +42,7 @@ pub(crate) fn contextual_call_parameters(
     kinds: &[CallArgKind],
     type_arguments: &[Ty],
     beside_callable_reference: bool,
+    expected: Option<Ty>,
 ) -> Option<Vec<Ty>> {
     let generic = selected.generic_sig.as_ref()?;
     let mut bindings = seeded_gsig_binds(generic, type_arguments);
@@ -57,6 +60,19 @@ pub(crate) fn contextual_call_parameters(
     );
     for (parameter, actual) in inferred {
         bindings.entry(parameter).or_insert(actual);
+    }
+    // A variable no typed argument binds is fixed by the type the call's result is expected to
+    // have (`sortedWith(compareBy { it.id })` gives `compareBy` its `T` from the comparator).
+    if let Some(expected) = expected {
+        let from_expected = super::infer_generic_return_bindings_from_symbols(
+            source,
+            generic,
+            expected,
+            |actual, bound| super::resolution_subtype(source, actual, bound),
+        );
+        for (parameter, actual) in from_expected.into_iter().flatten() {
+            bindings.entry(parameter).or_insert(actual);
+        }
     }
     Some(
         selected

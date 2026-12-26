@@ -484,3 +484,44 @@ fn virtual_inline_members_and_inline_constructor_parameters_match_kotlinc() {
         &[],
     );
 }
+
+/// A `_` of a numeric literal must stand between two digits. kotlinc reads a misplaced one as part
+/// of the literal and reports it on the whole literal: after the fraction or exponent
+/// (`1.5_`, `1.5e5_`), before the exponent's digits (`1e_5`), before the point (`1_.5`) and after the
+/// integer's last digit (`1_`).
+#[test]
+fn misplaced_underscores_in_numeric_literals_match_kotlinc() {
+    let source = "fun exponent(): Double = 1e_5\n\
+                  fun fraction(): Double = 1.5_\n\
+                  fun afterExponent(): Double = 1.5e5_\n\
+                  fun beforePoint(): Double = 1_.5\n\
+                  fun trailing(): Int = 1_\n\
+                  fun separated(): Double = 1_0.2_5e1_0\n";
+    let stdlib = common::stdlib_jar();
+    let result = common::compiler_diagnostics(
+        &[("NumericLiteralUnderscores.kt", source)],
+        std::slice::from_ref(&stdlib),
+    );
+    assert_ne!(result.krusty_code, 0, "krusty silently accepted source");
+    assert_ne!(
+        result.reference_code, 0,
+        "kotlinc unexpectedly accepted source"
+    );
+    let mut krusty_errors = errors(&result.krusty_stderr);
+    krusty_errors.extend(errors(&result.krusty_stdout));
+    let kotlinc_errors = errors(&result.reference_stderr);
+    assert_eq!(krusty_errors, kotlinc_errors);
+    assert_eq!(
+        krusty_errors
+            .iter()
+            .map(|error| (error.line, error.column, error.message.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (1, 26, "incorrect usage of underscore in numeric literal."),
+            (2, 26, "incorrect usage of underscore in numeric literal."),
+            (3, 31, "incorrect usage of underscore in numeric literal."),
+            (4, 29, "incorrect usage of underscore in numeric literal."),
+            (5, 23, "incorrect usage of underscore in numeric literal."),
+        ]
+    );
+}
