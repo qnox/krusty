@@ -182,11 +182,11 @@ impl BodyLowering<'_> {
         let (receiver_slot, declared_receiver, extension_receiver) = if member {
             let mut receiver = header.params().first().copied();
             if let (Some(actual), Some(selected)) = (receiver, declared.receiver) {
-                if reference.receiver.is_some()
-                    && kind_matches
+                if kind_matches
                     && actual.kotlin_class_internal() != selected.kotlin_class_internal()
                 {
-                    // The wrapper captures its original receiver. Apply the selected inherited
+                    // The wrapper's receiver, bound or taken at the call, is a subtype of the
+                    // declaring class. Apply the selected inherited
                     // declaration at that receiver to check the forwarding call's exact types.
                     receiver = Some(self.dispatch_class_application(actual, selected).map_err(
                         |_| {
