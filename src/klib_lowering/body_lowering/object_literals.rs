@@ -1301,6 +1301,7 @@ impl<'a> BodyLowering<'a> {
             returnable_targets: std::mem::take(&mut self.returnable_targets),
             returnable_frames: std::mem::take(&mut self.returnable_frames),
             null_proven: std::mem::take(&mut self.null_proven),
+            nested_reads: std::mem::take(&mut self.nested_reads),
             frame_values_recorded: std::mem::take(&mut self.frame_values_recorded),
         })
     }
@@ -1352,6 +1353,7 @@ impl<'a> BodyLowering<'a> {
             returnable_targets: std::mem::take(&mut self.returnable_targets),
             returnable_frames: std::mem::take(&mut self.returnable_frames),
             null_proven: std::mem::take(&mut self.null_proven),
+            nested_reads: std::mem::take(&mut self.nested_reads),
             frame_values_recorded: std::mem::take(&mut self.frame_values_recorded),
         })
     }
@@ -1435,6 +1437,7 @@ impl<'a> BodyLowering<'a> {
         self.returnable_targets = frame.returnable_targets;
         self.returnable_frames = frame.returnable_frames;
         self.null_proven = frame.null_proven;
+        self.nested_reads = frame.nested_reads;
         self.frame_values_recorded = frame.frame_values_recorded;
     }
 
@@ -1636,6 +1639,7 @@ struct MemberFrame<'a> {
     returnable_targets: Vec<KlibIrSymbol>,
     returnable_frames: Vec<super::compiler_blocks::ReturnableFrame>,
     null_proven: HashSet<super::safe_calls::NullProvenRead>,
+    nested_reads: HashSet<&'a KlibIrSymbol>,
     frame_values_recorded: bool,
 }
 
