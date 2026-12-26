@@ -70,8 +70,6 @@ module=6:stdlib public package=2[6:kotlin,3:jvm] declaration=2[9:JvmStatic,6:<in
 module=6:stdlib public package=2[6:kotlin,3:jvm] declaration=2[9:Transient,6:<init>] member=12801060637557984885 mask=1
 module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[11:nextTowards] member=12808147801151157588 mask=0
 module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[11:nextTowards] member=8244211504767263672 mask=0
-module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[2:ln] member=16639480173298512013 mask=0
-module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[2:ln] member=7406827925932421658 mask=0
 module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[3:abs] member=10603389079070891864 mask=0
 module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[3:abs] member=1567567147741815228 mask=0
 module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[3:abs] member=1840881636821437986 mask=0
