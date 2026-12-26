@@ -90,6 +90,9 @@ typedef long KThreadId;
 typedef uint64_t KThreadId;
 #endif
 
+/* The number of small-object size classes of `krusty_gc.c`, which asserts it. */
+#define KT_ALLOC_CLASSES 14
+
 /* A thread that runs Kotlin (`krusty_threads.c`). The first two fields are stored by assembly, at
    the offsets that file asserts. */
 struct KThread {
@@ -117,6 +120,9 @@ struct KThread {
     struct KThreadObjectSlot *object_slots;
     /* Singleton initializers this thread is inside: it does not hand over the lock at a poll. */
     uint32_t initializer_depth;
+    /* The chunk this thread allocates each size class from once more than one thread exists: no
+       other thread takes from it until a collection or this thread's end returns it. */
+    struct KChunk *alloc_lease[KT_ALLOC_CLASSES];
 };
 
 /* The roots a collection finds outside its own stack, which `krusty_threads.c` knows and
@@ -130,6 +136,12 @@ size_t kt_current_thread_name(char *name);
 
 /* The thread that holds the mutator lock, or NULL while every thread is in foreign code. */
 extern KThread *kt_running;
+/* Whether a second thread has ever been attached; once set it stays, and allocation goes through
+   per-thread chunk leases. */
+extern bool kt_multi;
+/* The collector returns every lease, with every thread stopped; a thread's end returns its own. */
+void kt_threads_forget_leases(void);
+void kt_gc_release_leases(KThread *thread);
 void kt_initializer_enter(void);
 void kt_initializer_leave(void);
 
