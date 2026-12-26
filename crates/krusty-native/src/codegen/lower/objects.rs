@@ -2012,6 +2012,11 @@ impl<'a> FileLowering<'a> {
                 .brif(can_construct, construct, &[], done, &[]);
 
             body.continue_in(construct);
+            // Another thread that reads the slot while this initializer runs would see a
+            // half-built object, so no thread hands over the lock until it is done.
+            if !per_thread {
+                body.runtime_call_unchecked("kt_initializer_enter", &[], Ty::Unit, &[])?;
+            }
             // An owner initializer can reach this getter before the slot is published.
             // Its recursive read sees the same slot while the outer activation proceeds.
             if let Some(owner) = activate_owner {
@@ -2029,6 +2034,14 @@ impl<'a> FileLowering<'a> {
                 body.undone_on_failure(
                     &mut |body| body.activate_class(owner, |triggers| &triggers.before_companion),
                     &mut |body| {
+                        if !per_thread {
+                            body.runtime_call_unchecked(
+                                "kt_initializer_leave",
+                                &[],
+                                Ty::Unit,
+                                &[],
+                            )?;
+                        }
                         clear(body)?;
                         body.record_class_initialization_failure(owner)
                     },
@@ -2046,6 +2059,9 @@ impl<'a> FileLowering<'a> {
             body.undone_on_failure(
                 &mut |body| body.emit_call(func_ref, &[instance]).map(drop),
                 &mut |body| {
+                    if !per_thread {
+                        body.runtime_call_unchecked("kt_initializer_leave", &[], Ty::Unit, &[])?;
+                    }
                     let null = body.builder.ins().iconst(types::I64, 0);
                     body.builder.ins().store(trusted(), null, slot_address, 0);
                     if own_failure_state {
@@ -2062,6 +2078,9 @@ impl<'a> FileLowering<'a> {
             )?;
             if let Some(owner) = owner {
                 body.initialize_statics_after_companion_of(owner)?;
+            }
+            if !per_thread {
+                body.runtime_call_unchecked("kt_initializer_leave", &[], Ty::Unit, &[])?;
             }
             body.builder.ins().jump(done, &[]);
 
