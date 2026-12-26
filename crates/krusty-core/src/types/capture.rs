@@ -52,25 +52,37 @@ impl Flow {
 /// undeclared bound adds nothing.
 fn out_upper_of(upper: Ty, formal_bound: Ty) -> Ty {
     let trivial = Ty::obj("kotlin/Any");
-    if formal_bound.non_null() == trivial || formal_bound.mentions_capture() {
+    if formal_bound == Ty::nullable(trivial) || formal_bound.mentions_capture() {
         return upper;
     }
     let bounds = match formal_bound.kind() {
         TyKind::Intersection(parts) => parts.as_slice().to_vec(),
         _ => vec![formal_bound],
     };
-    // `Any` (the declared `T : Any`) is a supertype of every non-null projection: it adds nothing.
+    // A Java bound `B!` constrains a capture as `B`.
+    let bounds = bounds.into_iter().map(|bound| match bound.kind() {
+        TyKind::PlatformNullable(lower) => lower,
+        _ => bound,
+    });
+    // `Any` (a declared `T : Any`, or a Java parameter's `Any!`) is a supertype of every
+    // non-null projection and adds nothing to it. A projection that admits null loses it.
     let parts = std::iter::once(upper)
-        .chain(
-            bounds
-                .into_iter()
-                .filter(|bound| !(bound.non_null() == trivial && !upper.is_nullable())),
-        )
+        .chain(bounds.filter(|bound| !(bound.non_null() == trivial && excludes_null(upper))))
         .collect::<Vec<_>>();
     if let [only] = parts.as_slice() {
         return *only;
     }
     Ty::intersection_approximated_to(&parts, Some(upper))
+}
+
+/// Whether no value of `ty` is null, read from the type alone: a type parameter admits null when
+/// its bound does.
+fn excludes_null(ty: Ty) -> bool {
+    match ty.kind() {
+        TyKind::Nullable(_) | TyKind::Null => false,
+        TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => excludes_null(bound),
+        _ => true,
+    }
 }
 
 impl Ty {
@@ -675,6 +687,21 @@ mod tests {
         let upper = capture.contributed_to_out_projection();
         assert_eq!(upper, Ty::intersection_approximated_to(&[w, x, z], Some(w)));
         assert_eq!(capture.approximate_captures(), upper);
+    }
+
+    #[test]
+    fn an_out_capture_of_a_nullable_projection_on_a_non_null_formal_excludes_null() {
+        let projected = Ty::nullable(Ty::obj("W"));
+        let capture = Ty::captured(
+            CaptureId(1),
+            Ty::out_projection(projected),
+            Ty::obj("kotlin/Any"),
+        );
+        let upper = capture.contributed_to_out_projection();
+        assert_eq!(
+            upper,
+            Ty::intersection_approximated_to(&[projected, Ty::obj("kotlin/Any")], Some(projected))
+        );
     }
 
     #[test]
