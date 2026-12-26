@@ -168,6 +168,10 @@ impl<'a, B: Backend> EmissionSession<'a, B> {
                     &dispatched,
                     backend.same_module_inlining(),
                     backend.expands_dependency_inline_calls(),
+                    backend
+                        .common_ir_preparation()
+                        .and_then(|preparation| preparation.target_calls)
+                        .and_then(|calls| calls.added_constructors),
                     diags,
                 );
                 if !diags.has_errors() {
