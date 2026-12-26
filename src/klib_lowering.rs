@@ -69,7 +69,7 @@ pub(crate) use class_initialization::{
     InheritedDefault,
 };
 pub(crate) use closure_forms::emitted_closure_function;
-pub(crate) use function_type_invoke::invoke_target as function_type_invoke_target;
+pub(crate) use function_type_invoke::invoke_targets as function_type_invoke_targets;
 pub(crate) use indices_bounds::bound_member as indices_bound_member;
 pub(crate) use intercepted_continuation::expansion_member;
 pub(crate) use lateinit_initialization::authenticate as is_lateinit_initialization;
