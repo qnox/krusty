@@ -1,6 +1,6 @@
 //! Emission-side admission for reading an `@InlineOnly` call's arguments in place.
 
-use krusty::ir::{Callee, IrBinOp, IrExpr, IrFile, IrIntrinsic, IrTypeOp};
+use krusty::ir::{Callee, IrBinOp, IrExpr, IrFile, IrIntrinsic, IrTypeOp, NullCheck};
 use krusty::libraries::InlineKind;
 
 use super::Emitter;
@@ -271,10 +271,16 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
             operand: receiver, ..
         }
         | IrExpr::LateinitInitialized { receiver, .. }
-        | IrExpr::NewArray { size: receiver, .. }
-        | IrExpr::NotNullAssert {
-            operand: receiver, ..
-        } => evaluates_without_local_writes(ir, *receiver, shape),
+        | IrExpr::NewArray { size: receiver, .. } => {
+            evaluates_without_local_writes(ir, *receiver, shape)
+        }
+        // A source `!!` is the value, a `dup` and `checkNotNull`. An implicit check over a Java
+        // value is lowered through a temporary the argument's code stores, so kotlinc keeps the
+        // whole call on the stored path: `String(out.toByteArray())` evaluates the array first.
+        IrExpr::NotNullAssert {
+            operand,
+            check: NullCheck::Source,
+        } => evaluates_without_local_writes(ir, *operand, shape),
         IrExpr::PropertyRead { receiver, .. }
         | IrExpr::EnumEntry {
             self_receiver: receiver,
