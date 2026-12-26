@@ -870,6 +870,7 @@ dependencies = [
  "krusty-build",
  "krusty-jvm",
  "krusty-native",
+ "krusty-plugin-api",
  "krusty-plugin-host",
  "krusty-wasm",
  "libc",
