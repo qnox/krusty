@@ -340,8 +340,30 @@ impl Emitter<'_> {
         };
         (self.ir.is_inline_result_boundary(e)
             && self.erases_copied_frame_result(e)
-            && self.copied_frame_suspension_point(*value).is_some())
+            && (self.copied_frame_suspension_point(*value).is_some()
+                || self.reads_erased_cell(*value)))
         .then_some(e)
+    }
+
+    /// Whether `e` is, up to coercions and frames, the read of a shared cell whose element is an
+    /// erased type parameter: its `Object` is already the suspend function's result.
+    fn reads_erased_cell(&self, mut e: ExprId) -> bool {
+        loop {
+            match self.ir.expr(e) {
+                IrExpr::TypeOp {
+                    op: IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } => e = *arg,
+                IrExpr::Block {
+                    value: Some(value), ..
+                } => e = *value,
+                IrExpr::RefGet { elem, .. } => {
+                    return matches!(elem.kind(), krusty::types::TyKind::TyParam(..))
+                }
+                _ => return false,
+            }
+        }
     }
 
     /// Trailing suspension point of a value block whose preceding statements still run for effect
