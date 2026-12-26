@@ -756,12 +756,15 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             intrinsics,
             // A member that dispatch reaches is emitted with its class although no walked body
             // calls it, so its body's leaves are prepared as a root's are.
-            roots
-                .iter()
-                .map(|root| root.identity().clone())
-                .chain(dispatched),
-            // A forwarded member is an edge of the unit, called by the forwarder it builds.
-            forwarded_members.iter().cloned(),
+            BodylessReach {
+                walked_from: roots
+                    .iter()
+                    .map(|root| root.identity().clone())
+                    .chain(dispatched)
+                    .collect(),
+                // A forwarded member is an edge of the unit, called by the forwarder it builds.
+                edges: forwarded_members.clone(),
+            },
             &capabilities,
             &mut externals,
             diags,
@@ -1560,18 +1563,25 @@ impl DependencyLeafCapabilities<'_> {
     }
 }
 
+/// What a unit reaches: the members whose bodies are walked for leaves, and the declaration edges
+/// the unit calls without walking a body of its own.
+struct BodylessReach {
+    walked_from: Vec<KlibDependencyCallable>,
+    edges: Vec<KlibDependencyCallable>,
+}
+
 /// Prepare exact provider handles only for declaration edges actual lowering will retain.
 /// A missing provider realization is an inconsistency, never permission to search or fold.
 fn prepare_bodyless_externals(
     platform: &dyn crate::libraries::SemanticPlatform,
     bodies: &crate::klib_libraries::KlibDeclarationBodies,
     intrinsics: &crate::klib_libraries::KlibIntrinsicFacts,
-    walked_from: impl IntoIterator<Item = KlibDependencyCallable>,
-    edges: impl IntoIterator<Item = KlibDependencyCallable>,
+    reached: BodylessReach,
     capabilities: &DependencyLeafCapabilities<'_>,
     externals: &mut HashMap<KlibDependencyCallable, EmittedDependencyCallable>,
     diags: &mut DiagSink,
 ) -> bool {
+    let BodylessReach { walked_from, edges } = reached;
     let mut prep = BodylessExternalPreparation {
         platform,
         bodies,
