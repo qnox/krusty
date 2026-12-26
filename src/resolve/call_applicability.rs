@@ -260,31 +260,33 @@ pub(super) fn score_with_declaration(
         // selected-call commit recheck its body in that exact receiver/context/value scope.
         if checker.lambda_parameters_are_contextual(argument) {
             if let TyKind::Fun(expected_function) = expected.non_null().kind() {
-                if checker.contextual_lambda_accepts_function_shape(argument, expected_function) {
-                    // Kotlin decides applicability before analyzing the lambda body, so the
-                    // checked result only marks this candidate for a refinement the selection
-                    // may apply to a most-specific tie (`flatMap { list }` fits
-                    // `(T) -> Iterable<R>`, not `(T) -> Sequence<R>`). A bare result variable
-                    // remains postponed; a constructed result such as `Sequence<R>` must already
-                    // have the right semantic outer type.
-                    let result_admitted = match semantic_actual.non_null().kind() {
-                        TyKind::Fun(actual_function) => {
-                            let fits = expected_function.ret == Ty::Unit
-                                || actual_function.ret.mentions_error()
-                                || checker.receiver_is_assignable(
-                                    actual_function.ret,
-                                    expected_function.ret,
-                                )
-                                || expected_function.ret.non_null().is_ty_param();
-                            lambda_result_mismatch.set(lambda_result_mismatch.get() || !fits);
-                            true
-                        }
-                        TyKind::Error | TyKind::Pending => true,
-                        _ => false,
-                    };
-                    if result_admitted {
-                        return Some(2);
+                if !checker.contextual_lambda_accepts_function_shape(argument, expected_function) {
+                    // Kotlin decides applicability from the lambda's declared parameter count
+                    // before its body: a lambda of another arity is not an argument for this
+                    // function shape, however the expectation-free probe typed its slots.
+                    return None;
+                }
+                // Kotlin decides applicability before analyzing the lambda body, so the
+                // checked result only marks this candidate for a refinement the selection
+                // may apply to a most-specific tie (`flatMap { list }` fits
+                // `(T) -> Iterable<R>`, not `(T) -> Sequence<R>`). A bare result variable
+                // remains postponed; a constructed result such as `Sequence<R>` must already
+                // have the right semantic outer type.
+                let result_admitted = match semantic_actual.non_null().kind() {
+                    TyKind::Fun(actual_function) => {
+                        let fits = expected_function.ret == Ty::Unit
+                            || actual_function.ret.mentions_error()
+                            || checker
+                                .receiver_is_assignable(actual_function.ret, expected_function.ret)
+                            || expected_function.ret.non_null().is_ty_param();
+                        lambda_result_mismatch.set(lambda_result_mismatch.get() || !fits);
+                        true
                     }
+                    TyKind::Error | TyKind::Pending => true,
+                    _ => false,
+                };
+                if result_admitted {
+                    return Some(2);
                 }
             }
         }
