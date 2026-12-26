@@ -76,6 +76,8 @@ mod mock_runtime_support;
 mod native_dependency_body_conversions;
 #[path = "native_dependency_delegated_property_setter.rs"]
 mod native_dependency_delegated_property_setter;
+#[path = "native_dependency_inherited_stable_property.rs"]
+mod native_dependency_inherited_stable_property;
 #[path = "plugin_box_corpus.rs"]
 mod plugin_box_corpus;
 #[path = "common/reference_targets/recorded_library.rs"]
