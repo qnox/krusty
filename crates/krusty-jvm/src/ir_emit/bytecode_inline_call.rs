@@ -1002,6 +1002,13 @@ impl Emitter<'_> {
         if !target.inline_only {
             self.cw.map_inline_callee_signature(target.descriptor);
         }
+        // The lambda's body is the caller's own code, and kotlinc's type mapper maps the type of
+        // each parameter it declares even though the inliner binds it beside copied instructions.
+        for lambda in lambdas {
+            for descriptor in &lambda.parameter_types {
+                self.cw.declare_inline_lambda_parameter_type(descriptor);
+            }
+        }
         let temporaries = parameters.temporaries();
 
         // Arguments, in order: each is stored right after it is evaluated.
