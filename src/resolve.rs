@@ -30613,18 +30613,7 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        // Duplicate class type-parameter names (`class C<T, T>`) are illegal.
-        {
-            let mut seen = crate::fx_hash::HashSet::default();
-            for tp in &cl.type_params {
-                if !seen.insert(tp.as_str()) {
-                    self.diags.error(
-                        cl.span,
-                        format!("conflicting declaration: type parameter '{tp}' is declared more than once"),
-                    );
-                }
-            }
-        }
+        self.record_type_parameter_declarations(cl.span.lo, &cl.type_params);
         // Duplicate enum entry names (`enum class E { A, B, A }`) are illegal.
         {
             let mut seen = crate::fx_hash::HashSet::default();

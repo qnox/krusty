@@ -671,18 +671,7 @@ impl Checker<'_> {
             }
         }
         self.check_duplicate_param_names(scope, &f.params, f.context_count);
-        // Duplicate type-parameter names (`fun <T, T> f()`) are illegal (conflicting declaration).
-        {
-            let mut seen = crate::fx_hash::HashSet::default();
-            for tp in &f.type_params {
-                if !seen.insert(tp.as_str()) {
-                    self.diags.error(
-                        f.span,
-                        format!("conflicting declaration: type parameter '{tp}' is declared more than once"),
-                    );
-                }
-            }
-        }
+        self.record_type_parameter_declarations(f.signature_span.lo, &f.type_params);
         // At most one `vararg` parameter is allowed (kotlinc: multiple vararg parameters are prohibited).
         let vararg_count = f
             .params

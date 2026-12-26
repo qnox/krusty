@@ -1,6 +1,6 @@
 //! Duplicate type-parameter names (`fun <T, T>`, `class C<T, T>`) and multiple `vararg` parameters
-//! are illegal (kotlinc: conflicting declaration / multiple vararg parameters are prohibited). Covers
-//! the check_fun and class-arm scans.
+//! are illegal (kotlinc: `REDECLARATION` on each type parameter / multiple vararg parameters are
+//! prohibited). Covers the function and class scans.
 
 use super::common;
 
@@ -16,6 +16,14 @@ fn assert_has(src: &str, needle: &str) {
     );
 }
 
+fn assert_conflict(src: &str, name: &str, members: usize) {
+    let message = format!(
+        "conflicting declarations:\n{}",
+        vec![name; members].join("\n")
+    );
+    assert_eq!(diags(src), vec![message; members], "src: {src}");
+}
+
 fn assert_lacks(src: &str, needle: &str) {
     let d = diags(src);
     assert!(
@@ -26,26 +34,17 @@ fn assert_lacks(src: &str, needle: &str) {
 
 #[test]
 fn dup_fn_type_param() {
-    assert_has(
-        "fun <T, T> f(x: T): T = x",
-        "type parameter 'T' is declared more than once",
-    );
+    assert_conflict("fun <T, T> f(x: T): T = x", "T", 2);
 }
 
 #[test]
 fn dup_class_type_param() {
-    assert_has(
-        "class C<T, T>",
-        "type parameter 'T' is declared more than once",
-    );
+    assert_conflict("class C<T, T>", "T", 2);
 }
 
 #[test]
 fn dup_among_three_type_params() {
-    assert_has(
-        "fun <A, B, A> f() {}",
-        "type parameter 'A' is declared more than once",
-    );
+    assert_conflict("fun <A, B, A> f() {}", "A", 2);
 }
 
 #[test]
