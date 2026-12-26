@@ -1389,6 +1389,18 @@ pub enum FrDispatch {
 }
 
 impl IrClass {
+    /// Whether this class cannot be extended, so a receiver whose static class it is has exactly
+    /// this class: a call to one of its members reaches the member its own table names, whatever
+    /// the receiver is. An enum is excluded because an entry with a body is a subclass of it.
+    pub fn has_no_subclasses(&self) -> bool {
+        !(self.is_interface
+            || self.is_open
+            || self.is_abstract
+            || self.is_sealed
+            || self.is_enum
+            || self.is_annotation)
+    }
+
     pub fn fq_name_id(&self) -> TypeName {
         self.fq_name
     }

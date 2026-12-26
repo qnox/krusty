@@ -358,6 +358,7 @@ pub fn lower_file(
         file_init_flag: None,
         class_statics: class_statics::FileClassStatics::plan(ir)?,
         file_initialization: krusty::backend::file_initialization::FileInitializationPlan::new(ir),
+        class_vtables: HashMap::default(),
         lambdas: HashMap::default(),
         local_delegate_helpers: HashMap::default(),
         reference_identities: HashMap::default(),
@@ -626,6 +627,9 @@ struct FileLowering<'a> {
     class_statics: class_statics::FileClassStatics,
     /// Which accesses initialize this file, and whether the program's start does.
     file_initialization: krusty::backend::file_initialization::FileInitializationPlan,
+    /// The function in each slot of the vtable of each class this unit laid out, once its
+    /// descriptor is defined.
+    class_vtables: HashMap<ClassId, Vec<FuncId>>,
     /// The emitted pieces of each lambda, by the expression that creates it.
     lambdas: HashMap<u32, functions::LambdaItems>,
     /// Native-local accessor helper per checked local-delegate plan and accessor side.
