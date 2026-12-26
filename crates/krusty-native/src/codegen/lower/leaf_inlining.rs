@@ -50,7 +50,7 @@ impl LeafBodies {
 }
 
 /// The function a direct call names, when it is one this module declared.
-fn callee_id(caller: &Function, callee: FuncRef) -> Option<FuncId> {
+pub(super) fn callee_id(caller: &Function, callee: FuncRef) -> Option<FuncId> {
     let ExternalName::User(name) = caller.dfg.ext_funcs[callee].name else {
         return None;
     };
