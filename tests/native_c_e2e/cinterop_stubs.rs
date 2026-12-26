@@ -106,8 +106,10 @@ fn helpers_a_library_carries_as_bitcode_run_as_kotlin_natives_build_of_them_does
 /// updating a global variable the code defines.
 const SECTION_DEFINITION: &str = "\
 package = section
+headers = limits.h
 ---
 int counter;
+static int largest(void) { return INT_MAX; }
 static int add_ints(int a, int b) { return a + b; }
 static int bump(int by) { counter += by; return counter; }
 static double halve(double value) { return value / 2; }
@@ -119,12 +121,14 @@ const SECTION_PROGRAM: &str = "\
 import section.add_ints
 import section.bump
 import section.halve
+import section.largest
 
 fun main() {
     println(add_ints(3, 4))
     println(bump(5))
     println(bump(-2))
     println(halve(7.0))
+    println(largest())
 }
 ";
 
@@ -178,7 +182,7 @@ fn c_code_of_a_def_file_that_krusty_compiles_links_in_krusty_and_in_kotlin_nativ
     .expect("the Kotlin/Native distribution built the program");
     assert_eq!(official.status, 0, "official program: {}", official.stderr);
     let expected = run(&oracle_dir.join("program.kexe"));
-    assert_eq!(expected, "7\n5\n3\n3.5\n");
+    assert_eq!(expected, "7\n5\n3\n3.5\n2147483647\n");
 
     let compiled = Command::new(common::krusty_binary())
         .args(["kotlinc-native", "-l"])

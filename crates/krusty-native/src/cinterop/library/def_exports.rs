@@ -105,6 +105,14 @@ fn run(section: &Section<'_>, source: &str, scratch: &Path) -> Result<Vec<u8>, C
     for dir in &section.include_dirs {
         command.arg("-I").arg(dir);
     }
+    // Only the compiler's own headers and the target's sysroot are searched, never the host's: a
+    // host `/usr/include` reached through the compiler's `include_next` would mix two C libraries.
+    if !section.system_dirs.is_empty() {
+        command.arg("-nostdinc");
+        if let Some(builtin) = compiler_headers(section.compiler) {
+            command.arg("-isystem").arg(builtin);
+        }
+    }
     for dir in &section.system_dirs {
         command.arg("-isystem").arg(dir);
     }
@@ -130,6 +138,21 @@ fn run(section: &Section<'_>, source: &str, scratch: &Path) -> Result<Vec<u8>, C
     }
     let object = std::fs::read(&output).map_err(|error| failed(&output, error))?;
     Ok(archive("def.o", &object))
+}
+
+/// The directory of the compiler's own headers (`stddef.h`, `limits.h`, ...): clang's resource
+/// directory, or what gcc names `include`.
+fn compiler_headers(compiler: &Path) -> Option<PathBuf> {
+    let ask = |flag: &str| {
+        let output = Command::new(compiler).arg(flag).output().ok()?;
+        let text = String::from_utf8(output.stdout).ok()?;
+        let line = text.lines().next()?.trim();
+        (!line.is_empty()).then(|| PathBuf::from(line))
+    };
+    ask("-print-resource-dir")
+        .map(|dir| dir.join("include"))
+        .filter(|dir| dir.is_dir())
+        .or_else(|| ask("-print-file-name=include").filter(|dir| dir.is_dir()))
 }
 
 fn failed(path: &Path, error: std::io::Error) -> CinteropError {
