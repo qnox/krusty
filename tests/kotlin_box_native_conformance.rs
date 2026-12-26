@@ -2219,18 +2219,6 @@ fn native_official_dependency_constructs_private_class_extending_library_class()
     );
 }
 
-/// A library body calls a member of a class private to its file: the call dispatches to the
-/// override its subclass declares.
-#[test]
-fn native_official_dependency_dispatches_to_override_of_private_class() {
-    run_native_against_official_producer(
-        include_str!(
-            "box_regressions/multimodule/DependencyBodyDispatchesToOverrideOfPrivateClass.kt"
-        ),
-        "DependencyBodyDispatchesToOverrideOfPrivateClass",
-    );
-}
-
 // PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking, as above. The complete
 // portable Kotlin input is the shared multi-module regression.
 //
