@@ -108,6 +108,19 @@ fn spliced_lambda_scopes(ir: &IrFile, function: u32) -> Rc<HashMap<u32, String>>
                 continue;
             }
         }
+        // A lambda literal an inline call takes in bytecode keeps its body here: the call emits
+        // that body in place, and kotlinc numbers the copies it makes under the lambda's name.
+        if let IrExpr::Lambda {
+            impl_fn,
+            captures,
+            inline_body,
+            ..
+        } = ir.expr(expression)
+        {
+            pending.extend(captures.iter().map(|&capture| (capture, lambda)));
+            pending.extend(inline_body.iter().map(|&body| (body, Some(*impl_fn))));
+            continue;
+        }
         krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| {
             pending.push((child, lambda));
         });
