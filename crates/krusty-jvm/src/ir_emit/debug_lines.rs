@@ -543,6 +543,13 @@ impl Emitter<'_> {
         let call_line = frame
             .call_line
             .expect("an inline frame with a call line was selected");
+        // A lambda written in this file is the caller's own code, however many inline bodies the
+        // splice nests it in: kotlinc keeps its lines as they are.
+        if self.ir.lambda_class_names.contains_key(&frame.function)
+            && self.ir.source_debug.is_current(frame.source)
+        {
+            return line;
+        }
         let Some((source_file, path)) =
             self.copied_inline_file(frame.function, frame.owner, frame.source)
         else {
