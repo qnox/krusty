@@ -506,20 +506,8 @@ pub(crate) fn specialize_member_function(
         }
         FnKind::TopLevel => {}
     }
-    let declared_result = function
-        .generic_sig
-        .as_ref()
-        .map_or(function.callable.ret, |signature| signature.ret);
-    // A declaration that returns a bare type parameter hands the call an erased reference the call
-    // site reads at the receiver's argument. Metadata members already publish that declaration;
-    // one read from a class file alone does not, and the receiver's binding is about to replace it.
-    if function.callable.declared_ret.is_none() && declared_result.is_ty_param() {
-        function.callable.declared_ret = Some(declared_result);
-    }
-    function
-        .callable
-        .enhanced_result
-        .specialize(receiver.kotlin_class_internal(), declared_result);
+    let declared_result =
+        super::member_specialization::specialize_declared_result(function, receiver);
     if let TyKind::PlatformNullable(rigid) = declared_result.kind() {
         result_enhancement::publish_flexible_result(
             &mut function.call_sig.result_enhancement,
