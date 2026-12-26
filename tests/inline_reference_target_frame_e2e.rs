@@ -8,9 +8,5 @@ const SOURCE: &str = include_str!("box_regressions/InlineReferenceTargetFrame.kt
 
 #[test]
 fn inline_reference_target_frame_matches_kotlinc_bytes() {
-    common::assert_class_code_matches_kotlinc(
-        "InlineReferenceTargetFrame",
-        SOURCE,
-        "Registry",
-    );
+    common::assert_class_code_matches_kotlinc("InlineReferenceTargetFrame", SOURCE, "Registry");
 }
