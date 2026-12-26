@@ -3,7 +3,7 @@
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
-@JvmInline
+OPTIONAL_JVM_INLINE_ANNOTATION
 @Serializable
 value class OpId(val value: String) {
     companion object {
