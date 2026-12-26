@@ -125,13 +125,12 @@ fn stored_entry(
     let mut archive = archive.lock().map_err(|_| KlibError::PoisonedArchive {
         path: root.to_path_buf(),
     })?;
-    let mut file =
-        archive
-            .by_name_raw(entry.as_bytes())
-            .map_err(|error| KlibError::InvalidZip {
-                path: root.to_path_buf(),
-                detail: error.to_string(),
-            })?;
+    let mut file = archive
+        .get_raw_by_raw_name(entry.as_bytes())
+        .map_err(|error| KlibError::InvalidZip {
+            path: root.to_path_buf(),
+            detail: error.to_string(),
+        })?;
     if file.encrypted() {
         return Err(invalid_zip(root, format!("entry {entry:?} is encrypted")));
     }
