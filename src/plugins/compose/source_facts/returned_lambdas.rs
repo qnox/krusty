@@ -115,3 +115,63 @@ fn collect_results(
         _ => {}
     }
 }
+
+/// The container now yields the replacement, whose type is the function the lambda became.
+pub(super) fn replace_chosen(
+    ir: &mut IrFile,
+    container: ExprId,
+    lambda: ExprId,
+    replacement: ExprId,
+) {
+    match &mut ir.exprs[container as usize] {
+        IrExpr::Block {
+            value: Some(value), ..
+        } if *value == lambda => *value = replacement,
+        IrExpr::When { branches, .. } => {
+            let (_, result) = branches
+                .iter_mut()
+                .find(|(_, result)| *result == lambda)
+                .expect("the `when` chooses the lambda");
+            *result = replacement;
+        }
+        _ => unreachable!("a chosen composable lambda is a result of its container"),
+    }
+    if let Some(ty) = ir.checked_type(replacement) {
+        retype_result(ir, container, ty);
+    }
+}
+
+/// `result` yields the function type the lambda became: so does every `if` and block that yields
+/// it, and every coercion of one to the type it was written at.
+fn retype_result(ir: &mut IrFile, result: ExprId, ty: Ty) {
+    ir.set_logical_type(result, ty);
+    if ir.physical_type(result).is_some() {
+        ir.set_physical_type(result, ty);
+    }
+    if let Some(recorded) = ir.whens.exhaustive.get_mut(&result) {
+        *recorded = ty;
+    }
+    for expression in 0..ir.exprs.len() {
+        let parent = ExprId::try_from(expression).expect("too many expressions");
+        match &mut ir.exprs[expression] {
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                type_operand,
+                ..
+            } if *arg == result => {
+                *type_operand = ty;
+                ir.set_logical_type(parent, ty);
+            }
+            IrExpr::Block {
+                value: Some(value), ..
+            } if *value == result => retype_result(ir, parent, ty),
+            IrExpr::When { branches, .. }
+                if branches.iter().any(|(_, branch)| *branch == result) =>
+            {
+                retype_result(ir, parent, ty);
+            }
+            _ => {}
+        }
+    }
+}
