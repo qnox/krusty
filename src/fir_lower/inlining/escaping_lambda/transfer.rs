@@ -98,13 +98,9 @@ pub(in super::super) fn plan(
             .filter(|(_, capture)| {
                 substituted_inline_lambdas.contains(capture)
                     && !anonymous_owned_substitution_edges.contains(&(copy, **capture))
-                    // Direct capture splicing does not own a suspend lambda's continuation-carrying
-                    // invoke shape; retain it as an ordinary closure capture for both source and
-                    // dependency template closures.
-                    && !matches!(
-                        ir.expr(**capture),
-                        IrExpr::Lambda { impl_fn, .. } if ir.suspend_funs.contains(impl_fn)
-                    )
+                // Direct capture splicing does not own a suspend lambda's continuation-carrying
+                // invoke shape; retain it as an ordinary closure capture for both source and
+                // dependency template closures.
             })
             .map(|(parameter, &lambda)| InlineCapture { parameter, lambda })
             .collect::<Vec<_>>();
@@ -815,7 +811,9 @@ fn captured_invocation_is_valid(
     else {
         return false;
     };
-    if usize::from(*arity) != args.len() || params.len() != args.len() {
+    // A suspend lambda's arity counts the continuation its implementation does not yet take.
+    let continuation = usize::from(ir.suspend_funs.contains(impl_fn));
+    if usize::from(*arity) != args.len() + continuation || params.len() != args.len() {
         return false;
     }
     let Some(parameter_types) = ir
@@ -1346,7 +1344,8 @@ fn splice_captured_lambda_invocation(
         } => (impl_fn, captures, inline_body, arity),
         _ => return None,
     };
-    if captures.len() != capture_slots.len() || usize::from(arity) != args.len() {
+    let continuation = usize::from(ir.suspend_funs.contains(&impl_fn));
+    if captures.len() != capture_slots.len() || usize::from(arity) != args.len() + continuation {
         return None;
     }
     let parameter_types = ir.functions.get(impl_fn as usize)?.params.clone();
@@ -1393,6 +1392,21 @@ fn splice_captured_lambda_invocation(
         };
         formal_slots.push(slot);
     }
+    if continuation == 1 {
+        // A suspend lambda's invoke takes the caller's continuation last; the splice binds it to a
+        // continuation parameter of the lambda's own, as an ordinary splice does.
+        let slot = *next_temporary;
+        *next_temporary = next_temporary.checked_add(1)?;
+        declarations.push(
+            super::super::escaping_anonymous::capturing_lambdas::spliced_continuation_binding(
+                ir, invocation, slot,
+            ),
+        );
+    }
+    ir.call_operand_bindings
+        .extend(declarations.iter().copied());
+    ir.invocation_operand_bindings
+        .extend(declarations.iter().copied());
     let marker = ir.add_expr(IrExpr::InlineFrameMarker);
     ir.value_names.insert(marker, inline_callee.to_owned());
     ir.set_debug_local_provenance(
@@ -1425,9 +1439,25 @@ fn splice_captured_lambda_invocation(
     *next_temporary = local_base.checked_add(local_count)?;
     // The invocation remains the declaration closure's outer frame. The supplied lambda owns a
     // nested copied frame, so its stack and source ownership stay distinct from the declaration.
+    // A suspend lambda's method returns `Any?`: the spliced body's result is converted to it
+    // inside the frame, before the lambda's locals end.
+    let result = match ir.logical_type(spliced) {
+        Some(body_ty) if continuation == 1 && body_ty.is_jvm_scalar() => {
+            let any = Ty::nullable(Ty::obj("kotlin/Any"));
+            let converted = ir.add_expr(IrExpr::type_op(
+                crate::ir::IrTypeOp::ImplicitCoercion,
+                spliced,
+                any,
+            ));
+            ir.copy_position(spliced, converted);
+            ir.set_logical_type(converted, any);
+            converted
+        }
+        _ => spliced,
+    };
     let frame = ir.add_expr(IrExpr::Block {
         stmts: declarations,
-        value: Some(spliced),
+        value: Some(result),
     });
     if let Some(source) = ir.source_debug.current() {
         let owner = ir
@@ -1436,11 +1466,17 @@ fn splice_captured_lambda_invocation(
             .and_then(|origin| origin.lexical_owner);
         ir.record_inline_copy_owner(frame, impl_fn, owner, source);
     }
+    if let Some(ty) = ir.logical_type(invocation) {
+        ir.set_logical_type(frame, ty);
+    }
     // A frame that yields a value stands where the call stood, so it opens on the call's line as
-    // the call did. A `Unit` frame is a statement, whose own mark already opens that line.
-    if ir
-        .logical_type(invocation)
-        .is_some_and(|ty| ty != crate::types::Ty::Unit)
+    // the call did. A `Unit` frame is a statement, whose own mark already opens that line, except
+    // that a suspend lambda's frame is followed by the marker of its returned result, which kotlinc
+    // writes on the call's line.
+    if continuation == 1
+        || ir
+            .logical_type(invocation)
+            .is_some_and(|ty| ty != crate::types::Ty::Unit)
     {
         ir.copy_position(invocation, frame);
     }
@@ -1451,6 +1487,7 @@ fn splice_captured_lambda_invocation(
     };
     if let Some(end) = ir.end_line(lambda) {
         ir.set_end_line(invocation, end);
+        ir.set_end_line(frame, end);
     }
     ir.suspend_calls.remove(&invocation);
     ir.suspend_call_overridden_results.remove(&invocation);
