@@ -132,7 +132,6 @@ reflection/types/typeArguments.kt
 reflection/types/useSiteVariance.kt
 regressions/kt2246.kt
 regressions/objectCaptureOuterConstructorProperty.kt
-reified/callableReferenceInlinedFunFromOtherModule.kt
 reified/reifiedIntersectionTypeArgumentCrossModule.kt
 sam/constructors/sameWrapperClass2.kt
 secondaryConstructors/enums.kt
