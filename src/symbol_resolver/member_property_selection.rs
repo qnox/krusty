@@ -240,6 +240,16 @@ impl SymbolResolver<'_> {
                     property.owner,
                     property.visibility,
                 );
+                if property.accessor_derived() && property.setter.is_none() {
+                    if let Some(paired) = self
+                        .lib
+                        .kotlin_receiver_synthetic_setter(&self.src, recv, &property)
+                    {
+                        property = paired;
+                        property.ty = ty;
+                        property.getter.ret = ty;
+                    }
+                }
                 let declaration = self.src.classifier_for_hierarchy(property.owner);
                 let interface = declaration
                     .as_ref()

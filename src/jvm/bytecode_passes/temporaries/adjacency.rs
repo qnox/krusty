@@ -33,6 +33,9 @@ pub(super) struct Body {
     /// Labels the code generator placed that nothing names: unused labels go before the rules
     /// match, but the first sweep sees them.
     unnamed_labels: HashSet<LabelId>,
+    /// `nop`s the first sweep leaves alone: the ones a splice put into a body that kotlinc folds
+    /// before it exists.
+    spliced_nops: HashSet<NodeId>,
 }
 
 impl Body {
@@ -91,7 +94,22 @@ impl Body {
             protected_ends,
             handlers,
             unnamed_labels: method.unnamed_labels.iter().copied().collect(),
+            spliced_nops: HashSet::default(),
         }
+    }
+
+    /// Leave every `nop` now in the body to the caller's own sweep.
+    pub(super) fn keep_present_nops(&mut self) {
+        self.spliced_nops = self
+            .list
+            .ids()
+            .into_iter()
+            .filter(|&id| matches!(self.list.node(id), Node::Insn(Insn::Op(0x00))))
+            .collect();
+    }
+
+    pub(super) fn is_spliced_nop(&self, id: NodeId) -> bool {
+        self.spliced_nops.contains(&id)
     }
 
     pub(super) fn insn(&self, id: NodeId) -> &Insn {

@@ -7,6 +7,8 @@
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
+use krusty_test_support::live_reference::{cpus, pool_cap_override};
+
 pub(crate) struct Pool<S> {
     shared: Arc<Shared<S>>,
 }
@@ -372,7 +374,7 @@ pub(crate) fn effective_memory_mib(host_mib: u64, cgroup_limit_bytes: Option<u64
 /// (the JavaRunner and ASM text pools, each at `-Xmx512m`): half the CPUs, clamped to [1, 6].
 /// `KRUSTY_SERVER_POOL` overrides in either direction (e.g. 1 on a swapping shared box).
 pub(crate) fn server_pool_cap() -> usize {
-    pool_cap_override().unwrap_or_else(|| (cpus() / 2).clamp(1, 6))
+    krusty_test_support::live_reference::server_pool_cap()
 }
 
 /// How many persistent kotlinc-server JVMs one pool may hold: one per CPU, clamped to [1, 6]. A
@@ -386,17 +388,6 @@ pub(crate) fn kotlinc_pool_cap() -> usize {
 
 pub(crate) fn pool_cap(cpus: usize) -> usize {
     cpus.clamp(1, 6)
-}
-
-fn cpus() -> usize {
-    std::thread::available_parallelism().map_or(1, |n| n.get())
-}
-
-fn pool_cap_override() -> Option<usize> {
-    std::env::var("KRUSTY_SERVER_POOL")
-        .ok()
-        .and_then(|v| v.parse::<usize>().ok())
-        .filter(|&n| n >= 1)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

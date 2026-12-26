@@ -13,6 +13,7 @@ use krusty::types::{SemanticCallableOwner, Ty, TyKind, TypeName};
 
 mod kotlin_native_externals;
 mod regex_decomposition;
+mod string_builders;
 
 /// Exact selected declaration owner as the native runtime tables see it.
 ///
@@ -1479,39 +1480,6 @@ pub(super) fn scalar_member(
             ("get" | "charAt", [Ty::Int]) if !owner.classifier_matches("kotlin/String") => {
                 return Some(("kt_string_get", vec![reference, Ty::Int], Ty::Char));
             }
-            // `sb.setLength(n)` counts UTF-16 units, so the operand is an `Int` the generator must not
-            // box to hand over. It answers nothing, which is why it is not one of the builder's
-            // reference-carried members below.
-            ("setLength", [Ty::Int]) if owner.classifier_matches("kotlin/text/StringBuilder") => {
-                return Some((
-                    "kt_string_builder_set_length",
-                    vec![reference, Ty::Int],
-                    Ty::Unit,
-                ));
-            }
-            // `sb.insert(index, value)`: the index is an `Int` the generator hands over unboxed, the
-            // value a reference rendered through its own `toString` as `append` renders it. It
-            // answers the builder itself.
-            // A `CharArray` inserts the characters it holds, an array of anything else is no
-            // overload the runtime realizes.
-            ("insert", [Ty::Int, value])
-                if owner.classifier_matches("kotlin/text/StringBuilder") =>
-            {
-                let symbol = match value.array_elem() {
-                    Some(Ty::Char) => "kt_string_builder_insert_chars",
-                    Some(_) => return None,
-                    None => "kt_string_builder_insert",
-                };
-                return Some((symbol, vec![reference, Ty::Int, reference], reference));
-            }
-            // `sb.deleteAt(index)` removes one UTF-16 unit and answers the builder itself.
-            ("deleteAt", [Ty::Int]) if owner.classifier_matches("kotlin/text/StringBuilder") => {
-                return Some((
-                    "kt_string_builder_delete_at",
-                    vec![reference, Ty::Int],
-                    reference,
-                ));
-            }
             // `s.subSequence(a, b)` is `s.substring(a, b)`; the return type only says less about the
             // result, which the call site already knows.
             ("subSequence", [Ty::Int, Ty::Int])
@@ -1540,6 +1508,9 @@ pub(super) fn scalar_member(
                 return Some(("kt_string_is_not_blank", vec![reference], Ty::Boolean));
             }
             _ => {}
+        }
+        if let Some(member) = string_builders::scalar_member(owner, name, params, reference) {
+            return Some(member);
         }
     }
     // `kotlin.Number`'s six conversions. A site that could type its value only as a `Number`

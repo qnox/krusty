@@ -48,16 +48,9 @@ coroutines/featureIntersection/breakWithNonEmptyStack.kt
 coroutines/featureIntersection/suspendInlineSuspendFinally.kt
 coroutines/inlineGenericFunCalledFromSubclass.kt
 coroutines/inlinedTryCatchFinally.kt
-coroutines/kt21080.kt
 coroutines/kt45377.kt
 coroutines/longRangeInSuspendCall.kt
-coroutines/returnsNothing1.kt
-coroutines/suspendFunctionAsCoroutine/superCall.kt
-coroutines/suspendFunctionAsCoroutine/superCallAbstractClass.kt
-coroutines/suspendFunctionAsCoroutine/superCallInterface.kt
-coroutines/suspendFunctionAsCoroutine/superCallOverload.kt
 coroutines/tailCallOptimizations/crossinline.kt
-coroutines/tailCallToNothing.kt
 coroutines/tryFinallyWithHandleResult.kt
 coroutines/varSpilling/fakeInlinerVariables.kt
 delegatedProperty/delegateToConstVal.kt
@@ -68,7 +61,6 @@ delegatedProperty/local/localDelegatedPropertyCall.kt
 delegatedProperty/valByMapDelegatedProperty.kt
 delegation/kt30102_comparable.kt
 enum/defaultCtor/noPrimaryConstructor.kt
-extensionProperties/genericContextOverride.kt
 fakeOverride/intersectionInLocal.kt
 fir/multipleDefaultsFalsePositiveDelegation.kt
 fullValueClasses/construction.kt
@@ -109,11 +101,9 @@ multiplatform/k2/hmpp/propertyAlias3-3.kt
 multiplatform/k2/hmpp/propertyAliasTwoLibs.kt
 multiplatform/k2/internalOverride2.kt
 nothingValue/nothingValueException.kt
-operatorConventions/kt44647.kt
 primitiveTypes/kt46864_double.kt
 primitiveTypes/kt6590_identityEquals.kt
 primitiveTypes/smartCastOnNullableDoubleIdentityEquals.kt
-privateConstructors/inline.kt
 properties/accessorForProtectedPropertyWithPrivateSetterViaSuper.kt
 properties/eagerInitializationGlobal2.kt
 properties/kt4383.kt

@@ -2598,7 +2598,7 @@ fn an_alias_chain_to_a_dependency_class_is_compared_with_that_class() {
 
 /// The factory name of each diagnostic in the complete ledger, with its position and message, for a
 /// split source set both compilers are asked to render names for.
-fn named_split_reports(
+pub(super) fn named_split_reports(
     stem: &str,
     common_sources: &[(&str, &str)],
     platform: &[(&str, &str)],
@@ -2640,7 +2640,10 @@ fn named_split_reports(
 
 /// Assert both compilers report the same complete ledger, that it names `names` in order, and that
 /// every entry carries a factory name.
-fn assert_named_identical((reference, krusty): (Vec<Reported>, Vec<Reported>), names: &[&str]) {
+pub(super) fn assert_named_identical(
+    (reference, krusty): (Vec<Reported>, Vec<Reported>),
+    names: &[&str],
+) {
     assert_eq!(krusty, reference, "the complete ledgers must agree");
     let rendered = reference
         .iter()
@@ -2816,4 +2819,20 @@ fn an_expect_constructor_with_several_compatible_actuals_is_named_ambiguous_actu
         ),
         &["AMBIGUOUS_ACTUALS"],
     );
+}
+
+/// A file that does not parse is reported for its syntax; its `actual` is not answered for, since
+/// the declarations recovered from it have no identity in the inventory.
+#[test]
+fn an_actual_in_a_file_with_syntax_errors_reports_only_the_syntax_errors() {
+    let (reference, krusty) = named_split_reports(
+        "NamedActualInUnparsableFile",
+        &[("common.kt", "expect open class Box\n")],
+        &[(
+            "platform.kt",
+            "actual open class Box\npublic class Jaba {\n    public int count = 0;\n}\n",
+        )],
+    );
+    assert_eq!(krusty, reference, "the complete ledgers must agree");
+    assert!(!reference.is_empty(), "a syntax error is an error");
 }

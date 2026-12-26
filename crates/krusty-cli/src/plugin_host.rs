@@ -3,10 +3,13 @@
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use krusty::jvm::compilation_inputs::JvmCompilationInputInventory;
 use krusty::kotlin_version::KotlinVersion;
 use krusty::plugins::registry::HostedJar;
+use krusty_plugin_api::fir::{DeclarationStatusPlugin, ModuleHeaders, ModuleStatuses};
+use krusty_plugin_api::ModuleIrRefusal;
 use krusty_plugin_host::{
     provision, Curl, Environment, Host, HostError, HostRuntime, LoadedPlugin, Pins, Request,
     SessionRequest, COMPILER_MIN_JAVA,
@@ -26,14 +29,44 @@ pub enum HostedPluginFailure {
     CompilationError(String),
 }
 
+pub const FIR_STATUS_TRANSFORMER: &str =
+    "org.jetbrains.kotlin.fir.extensions.FirStatusTransformerExtension";
+/// What a plugin's FIR extensions share; the host gives it to them itself.
+pub const FIR_SESSION_COMPONENT: &str =
+    "org.jetbrains.kotlin.fir.extensions.FirExtensionSessionComponent";
+
 pub struct StartedHost {
-    pub host: Host,
+    /// Shared with the frontend, which asks the plugins' status transformers during analysis.
+    pub host: Arc<Mutex<Host>>,
     runtime: HostRuntime,
+    /// Whether a plugin registers an IR generation extension, so emission runs through the host.
+    pub generates_ir: bool,
+    transforms_statuses: bool,
 }
 
-/// Check that every loaded registrar is K2-capable and registers only IR-generation extensions
-/// (optionally alongside FIR checker extensions, as Power-Assert does). Semantic FIR extensions
-/// that alter declarations, supertypes, or modality are refused until FIR hosting is wired.
+struct HostedStatusTransformers(Arc<Mutex<Host>>);
+
+impl std::fmt::Debug for HostedStatusTransformers {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("HostedStatusTransformers")
+    }
+}
+
+impl DeclarationStatusPlugin for HostedStatusTransformers {
+    fn statuses(&self, module: &ModuleHeaders) -> Result<ModuleStatuses, ModuleIrRefusal> {
+        self.0
+            .lock()
+            .expect("no thread panics while it holds the plugin host")
+            .fir_statuses(module)
+            .map_err(|error| ModuleIrRefusal {
+                message: error.to_string(),
+            })
+    }
+}
+
+/// Check that every loaded registrar is K2-capable and registers only extensions krusty runs: IR
+/// generation, FIR status transformers, and FIR checkers (as Power-Assert registers). FIR
+/// extensions that add declarations or supertypes are refused until FIR hosting is wired.
 pub fn validate_loaded_plugins(loaded: &[LoadedPlugin]) -> Result<(), String> {
     for plugin in loaded {
         let label = if plugin.plugin_id.is_empty() {
@@ -55,9 +88,15 @@ pub fn validate_loaded_plugins(loaded: &[LoadedPlugin]) -> Result<(), String> {
             }
         }
         for (ext, _) in &plugin.fir_extensions {
-            if ext != FIR_ADDITIONAL_CHECKERS {
+            if ![
+                FIR_ADDITIONAL_CHECKERS,
+                FIR_STATUS_TRANSFORMER,
+                FIR_SESSION_COMPONENT,
+            ]
+            .contains(&ext.as_str())
+            {
                 return Err(format!(
-                    "krusty's CLI plugin host cannot run FIR extension `{ext}` from `{label}` yet; only IR generation plugins are supported"
+                    "krusty's CLI plugin host cannot run FIR extension `{ext}` from `{label}` yet; only IR generation plugins and status transformers are supported"
                 ));
             }
         }
@@ -70,17 +109,27 @@ pub fn validate_loaded_plugins(loaded: &[LoadedPlugin]) -> Result<(), String> {
                 "krusty's CLI plugin host cannot verify FIR extensions registered by `{label}`"
             ));
         }
-        let has_ir_extension = plugin
-            .extensions
-            .iter()
-            .any(|(point, _)| point == IR_GENERATION_EXTENSION);
-        if !has_ir_extension {
+        if !generates_ir(plugin) && !transforms_statuses(plugin) {
             return Err(format!(
                 "compiler plugin `{label}` registers no `{IR_GENERATION_EXTENSION}` extension"
             ));
         }
     }
     Ok(())
+}
+
+fn generates_ir(plugin: &LoadedPlugin) -> bool {
+    plugin
+        .extensions
+        .iter()
+        .any(|(point, _)| point == IR_GENERATION_EXTENSION)
+}
+
+fn transforms_statuses(plugin: &LoadedPlugin) -> bool {
+    plugin
+        .fir_extensions
+        .iter()
+        .any(|(extension, _)| extension == FIR_STATUS_TRANSFORMER)
 }
 
 /// Session classpath for kotlinc: the compilation's effective classpath minus implicit JDK modules,
@@ -170,10 +219,23 @@ pub fn start_hosted_plugins(
             other => HostedPluginFailure::Refusal(other.to_string()),
         })?;
     validate_loaded_plugins(&loaded).map_err(HostedPluginFailure::Refusal)?;
-    Ok(StartedHost { host, runtime })
+    Ok(StartedHost {
+        generates_ir: loaded.iter().any(generates_ir),
+        transforms_statuses: loaded.iter().any(transforms_statuses),
+        host: Arc::new(Mutex::new(host)),
+        runtime,
+    })
 }
 
 impl StartedHost {
+    /// The plugins' status transformers, for the frontend to ask, when any plugin registers one.
+    pub fn status_plugin(&self) -> Option<Arc<dyn DeclarationStatusPlugin>> {
+        self.transforms_statuses.then(|| {
+            Arc::new(HostedStatusTransformers(Arc::clone(&self.host)))
+                as Arc<dyn DeclarationStatusPlugin>
+        })
+    }
+
     pub fn open_session(
         &mut self,
         opts: &cli::Options,
@@ -190,6 +252,8 @@ impl StartedHost {
             .or_else(|| std::env::var_os("JAVA_HOME").map(PathBuf::from))
             .unwrap_or_else(|| self.runtime.java_home.clone());
         self.host
+            .lock()
+            .expect("no thread panics while it holds the plugin host")
             .open_session(&SessionRequest {
                 classpath: session_classpath(inputs),
                 jdk_home,

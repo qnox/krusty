@@ -53,6 +53,12 @@ pub enum FirConversionKind {
         ordinal: u32,
         keeps_null: bool,
     },
+    /// A `Nothing`-typed `NotNullAssertion` (directly, via an `Elvis` RHS chain, or at a lambda
+    /// block root) whose value crosses into a proper non-null expected type `to`. The assertion
+    /// keeps its checked `Nothing` type in FIR; lowering realizes it against `to`.
+    BottomNotNullAssertion {
+        to: ResolvedTy,
+    },
     CoerceToUnit,
 }
 

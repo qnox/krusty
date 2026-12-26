@@ -1,5 +1,6 @@
 //! Applicability and ranking of one already-collected callable candidate family.
 
+use super::candidate_mapping_failures::RecordedFamily;
 use super::*;
 
 /// Whether an argument of exactly the parameter's type takes the top specificity rank. A type
@@ -59,15 +60,19 @@ pub(super) fn bind_context_argument_types(
 impl Checker<'_> {
     /// Select one declaration from a provider's raw callable family. Receiver/name lookup has already
     /// produced the family; applicability, generic binding, and contextual argument shape are shared.
-    pub(super) fn select_callable_candidate(
+    pub(super) fn select_callable_candidate<'family>(
         &self,
         scope: &CheckerScope<'_>,
         call_args: CallArgs<'_>,
         type_args: &[Ty],
         extension_receiver: Option<Ty>,
         result_constraint: CallResultConstraint,
-        overloads: Vec<crate::libraries::FunctionInfo>,
+        family: impl Into<RecordedFamily<'family>>,
     ) -> Option<CallableCandidateSelection> {
+        let RecordedFamily {
+            overloads,
+            mut mapping,
+        } = family.into();
         let CallArgs {
             call,
             args,
@@ -200,6 +205,9 @@ impl Checker<'_> {
                     true,
                 ),
             };
+            if let (false, Some(mapping)) = (missing_context, mapping.as_deref_mut()) {
+                mapping.consider(index);
+            }
             let Some(parameters) = call_argument_parameter_indices(
                 args.len(),
                 initial_shape.params.len(),
@@ -207,6 +215,17 @@ impl Checker<'_> {
                 trailing_lambda,
                 &initial_shape.call_sig,
             ) else {
+                if let (false, Some(mapping)) = (missing_context, mapping.as_deref_mut()) {
+                    if let Err(failure) = map_call_sig_args_with_trailing(
+                        args,
+                        argument_names,
+                        initial_shape.params.len(),
+                        &initial_shape.call_sig,
+                        trailing_lambda,
+                    ) {
+                        mapping.reject(index, failure, &candidate);
+                    }
+                }
                 crate::trace_compiler!(
                     "resolve",
                     "candidate {} rejected: arguments do not map to params={:?} call_sig={:?}",
@@ -333,7 +352,7 @@ impl Checker<'_> {
                                 declared.non_null().kind()
                             {
                                 let intersection = self
-                                    .expr_access_path(args[argument])
+                                    .flow_read_path(args[argument])
                                     .map(|path| self.lookup_intersection_narrowing(scope, &path))
                                     .unwrap_or_default();
                                 if intersection.len() > 1 {
@@ -1899,5 +1918,16 @@ impl Checker<'_> {
         } else {
             CallableCandidateSelection::Selected(Box::new(selected))
         })
+    }
+
+    pub(super) fn report_inferred_empty_intersection_warnings(&mut self) {
+        for (call, warnings) in self.inferred_empty_intersection_warnings.take() {
+            if self.resolved_calls.contains_key(&call) {
+                let span = self.call_callee_name_span(call);
+                for (name, message) in warnings {
+                    self.diags.warning_named(span, name, message);
+                }
+            }
+        }
     }
 }
