@@ -24,15 +24,11 @@ impl ProductionSignatureSemantics<'_> {
         }
         let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
         let source = self.source_over(&module);
-        if !crate::symbol_resolver::cast_target_takes_operand_arguments(&source, written) {
-            return crate::fir::ResolvedTy::new(written).map_err(|_| Self::failure());
-        }
-        let operand = operand()?;
-        let applied = crate::symbol_resolver::cast_target_with_operand_arguments(
+        let applied = crate::symbol_resolver::hierarchy_projection::bare_cast_target(
             &source,
-            operand.get(),
             written,
-        );
+            || operand().map(|operand| operand.get()),
+        )?;
         crate::fir::ResolvedTy::new(applied).map_err(|_| Self::failure())
     }
 

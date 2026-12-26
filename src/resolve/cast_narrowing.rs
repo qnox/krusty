@@ -138,11 +138,12 @@ impl Checker<'_> {
     /// with a fixed application (`typealias IntAuto = Auto<Int>`) stays `Auto<Int>`, and a type
     /// parameter target (`x as T`) is already complete.
     pub(super) fn cast_target_with_operand_arguments(&self, operand: Ty, target: Ty) -> Ty {
-        crate::symbol_resolver::cast_target_with_operand_arguments(
+        crate::symbol_resolver::hierarchy_projection::bare_cast_target(
             &self.fed_source(),
-            operand,
             target,
+            || Ok::<_, std::convert::Infallible>(operand),
         )
+        .unwrap_or(target)
     }
 
     /// Collect checked-cast facts from subexpressions that certainly ran when `expression` ran.

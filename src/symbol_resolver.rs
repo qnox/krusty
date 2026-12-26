@@ -41,7 +41,7 @@ mod builtin_overrides;
 pub(crate) use builtin_overrides::{
     builtin_implementation_facts, represented_implementation_facts,
 };
-mod hierarchy_projection;
+pub(crate) mod hierarchy_projection;
 mod indexed_convention_selection;
 mod lambda_call_shape;
 mod mapped_top_level_expectation;
@@ -108,11 +108,10 @@ use extension_specialization::{
 };
 pub(crate) use generic_inference::*;
 pub(crate) use hierarchy_projection::{
-    applied_hierarchy, apply_subtype_arguments_from_supertype, cast_target_takes_operand_arguments,
-    cast_target_with_operand_arguments, classifier_bindings, classifier_companion_instance,
-    classifier_value_receiver, direct_supertypes, inherited_classifier_shape,
-    member_scope_receiver, projected_supertypes, superclass_chain, superclass_chain_through,
-    supports_member_lookup, ClassifierCompanionInstance,
+    applied_hierarchy, apply_subtype_arguments_from_supertype, classifier_bindings,
+    classifier_companion_instance, classifier_value_receiver, direct_supertypes,
+    inherited_classifier_shape, member_scope_receiver, projected_supertypes, superclass_chain,
+    superclass_chain_through, supports_member_lookup, ClassifierCompanionInstance,
 };
 use hierarchy_projection::{receiver_hierarchy, supertype_with_classifier};
 pub use lambda_call_shape::LambdaCallShape;
