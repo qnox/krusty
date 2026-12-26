@@ -9,7 +9,7 @@
 //! another declaration keep their targets.
 
 use super::member_names::{accessor_type_is_value_class, vc_mangle};
-use super::Under;
+use super::{desc, erase, repr_of_ty, Repr, Under};
 use krusty::ir::{
     BridgeAccessorRole, BridgeKind, Callee, ExprId, IrExpr, IrFile, IrLocalPropertyLayout,
     IrStaticAccessor, JvmAccessorSide,
@@ -83,7 +83,20 @@ pub(super) fn stamp_synthesized(ir: &mut IrFile, under: &Under) {
                     false,
                 )
             });
-            rename_bound_calls(ir, class_index as u32, index as u32, &getter);
+            // The mangled getter returns the carrier, so a call bound to it is described by the
+            // carrier too: a descriptor spelling the value class would name a method that does
+            // not exist, and would read its result as the box.
+            let result = match repr_of_ty(&ty, under) {
+                Repr::Unboxed(_) => Some(format!("(){}", desc(&erase(&ty, under)))),
+                _ => None,
+            };
+            rename_bound_calls(
+                ir,
+                class_index as u32,
+                index as u32,
+                &getter,
+                result.as_deref(),
+            );
             retarget_property_bridges(ir, class_index, index as u32, &getter, &setter);
             let class = ir.classes[class_index].fq_name;
             let index = index as u32;
@@ -93,7 +106,13 @@ pub(super) fn stamp_synthesized(ir: &mut IrFile, under: &Under) {
     }
 }
 
-fn rename_bound_calls(ir: &mut IrFile, class: u32, property: u32, getter: &str) {
+fn rename_bound_calls(
+    ir: &mut IrFile,
+    class: u32,
+    property: u32,
+    getter: &str,
+    descriptor_of_carrier: Option<&str>,
+) {
     let calls = ir
         .synthesized_accessor_calls
         .iter()
@@ -111,10 +130,16 @@ fn rename_bound_calls(ir: &mut IrFile, class: u32, property: u32, getter: &str) 
         else {
             panic!("synthesized accessor binding {call} is not a virtual call");
         };
-        let Callee::Virtual { name, .. } = &mut **call_callee else {
+        let Callee::Virtual {
+            name, descriptor, ..
+        } = &mut **call_callee
+        else {
             panic!("synthesized accessor binding {call} is not a virtual call");
         };
         *name = getter.to_string();
+        if let Some(carrier) = descriptor_of_carrier {
+            *descriptor = carrier.to_string();
+        }
     }
 }
 
@@ -379,7 +404,7 @@ mod tests {
                 property: 0,
             },
         );
-        rename_bound_calls(&mut ir, 0, 0, "getResult-impl");
+        rename_bound_calls(&mut ir, 0, 0, "getResult-impl", None);
         let IrExpr::Call {
             callee: call_callee,
             ..
@@ -404,7 +429,7 @@ mod tests {
                 property: 0,
             },
         );
-        rename_bound_calls(&mut ir, 0, 0, "getResult-impl");
+        rename_bound_calls(&mut ir, 0, 0, "getResult-impl", None);
     }
 
     #[test]
@@ -423,7 +448,7 @@ mod tests {
             },
         );
         retire_replaced_accessor_call(&mut ir, call);
-        rename_bound_calls(&mut ir, 0, 0, "getResult-impl");
+        rename_bound_calls(&mut ir, 0, 0, "getResult-impl", None);
         assert!(
             matches!(
                 &ir.exprs[call as usize],
@@ -452,7 +477,7 @@ mod tests {
                 property: 0,
             },
         );
-        rename_bound_calls(&mut ir, 0, 0, "getResult-impl");
+        rename_bound_calls(&mut ir, 0, 0, "getResult-impl", None);
     }
 
     #[test]
