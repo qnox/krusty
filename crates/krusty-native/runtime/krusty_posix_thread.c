@@ -31,6 +31,23 @@ KOsThread *kt_os_thread_self(void) {
     return block;
 }
 
+#if defined(__x86_64__)
+/* Stores the running thread's block at `*%rdi`, for compiled code under `-Xnative-parallel`. It is
+   called with `preserve_all`, which allows no result, so it leaves every register as it found it. */
+__asm__(".text\n"
+        ".globl kt_thread_block_preserved\n"
+        ".type kt_thread_block_preserved, @function\n"
+        "kt_thread_block_preserved:\n"
+        "  pushq %rax\n"
+        "  movq %fs:0, %rax\n"
+        "  movq %rax, (%rdi)\n"
+        "  popq %rax\n"
+        "  ret\n"
+        ".size kt_thread_block_preserved, .-kt_thread_block_preserved\n");
+#endif
+
+KRef *kt_thread_pending(void) { return (KRef *)&kt_os_thread_self()->pending; }
+
 /* The program's first thread's block. */
 static KOsThread kt_main_os_thread = {.running = 1};
 

@@ -64,6 +64,7 @@ mod scope;
 mod statics;
 mod strings;
 mod struct_members;
+mod thread_state;
 mod type_checks;
 use type_checks::CastFacts;
 mod type_of;
