@@ -53,6 +53,7 @@ pub(super) use classifier_shapes::represents_dependency_classifier;
 pub(super) use lists::realizes_dependency_getter;
 mod local_delegates;
 mod maps;
+mod member_calls;
 mod module_abi;
 mod native_pointers;
 mod nominal_descriptors;
