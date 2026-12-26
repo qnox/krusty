@@ -992,6 +992,7 @@ impl<'a> FileLowering<'a> {
                     unresolved_reified: Vec::new(),
                     scope: krusty::ir::IrEnclosure::File,
                     frame_objects: krusty::fx_hash::HashMap::default(),
+                    frame_iterators: krusty::fx_hash::HashSet::default(),
                     frame_fields: krusty::fx_hash::HashMap::default(),
                     enum_base: None,
                 };
@@ -1099,7 +1100,9 @@ impl<'a> FileLowering<'a> {
                 if let Some(class) = initialized_enum {
                     lowering.root_class_static_storage(class)?;
                 }
-                lowering.frame_objects = lowering.frame_constructions(body);
+                let locals = frame_objects::LocalUses::of(lowering.file.ir, body);
+                lowering.frame_objects = lowering.frame_constructions(body, &locals);
+                lowering.frame_iterators = lowering.frame_iterator_calls(&locals);
                 lowering.statement(body)
             },
         );
@@ -1208,6 +1211,8 @@ struct BodyLowering<'a, 'b, 'c> {
     /// The constructions of this body whose object lives in this frame, each with the local it
     /// initializes; see `frame_objects`.
     frame_objects: krusty::fx_hash::HashMap<u32, u32>,
+    /// The `iterator()` calls whose iterator may live in this frame; see `frame_objects`.
+    frame_iterators: krusty::fx_hash::HashSet<u32>,
     /// The field variables of each local that holds a frame object.
     frame_fields: krusty::fx_hash::HashMap<u32, Vec<Variable>>,
     /// The enum constant whose construction is being lowered, taken by that construction: its
