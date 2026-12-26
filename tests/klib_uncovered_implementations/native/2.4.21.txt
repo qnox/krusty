@@ -122,9 +122,7 @@ module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[8:withSign] memb
 module=6:stdlib public package=2[6:kotlin,4:math] declaration=1[8:withSign] member=3760283456254916017 mask=0
 module=6:stdlib public package=2[6:kotlin,4:text] declaration=1[12:insertString] member=1389012328624175106 mask=0
 module=6:stdlib public package=2[6:kotlin,4:text] declaration=1[12:isISOControl] member=17943489282247053696 mask=0
-module=6:stdlib public package=2[6:kotlin,4:text] declaration=1[18:unsafeStringToUtf8] member=17803051194081785767 mask=0
 module=6:stdlib public package=2[6:kotlin,4:text] declaration=1[25:unsafeStringFromCharArray] member=6386906829983007785 mask=0
-module=6:stdlib public package=2[6:kotlin,4:text] declaration=1[25:unsafeStringToUtf8OrThrow] member=14467856947435988215 mask=0
 module=6:stdlib public package=2[6:kotlin,4:text] declaration=1[9:insertInt] member=3341598123475014914 mask=0
 module=6:stdlib public package=2[6:kotlin,4:time] declaration=1[21:formatToExactDecimals] member=6649157683906723019 mask=0
 module=6:stdlib public package=2[6:kotlin,5:enums] declaration=1[20:enumEntriesIntrinsic] member=7527170682385595389 mask=0
