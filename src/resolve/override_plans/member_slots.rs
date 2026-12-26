@@ -2,8 +2,10 @@
 //!
 //! Every declaration the applied hierarchy declares under a name joins the slot of a declaration it
 //! is override-equivalent to there, and the classifier's own declaration joins the slot of each
-//! inherited declaration whose inputs it overrides. Only names that keep more than one slot are
-//! published: a single slot is one member on every target.
+//! inherited declaration whose inputs it overrides. Names that keep more than one slot are
+//! published, as well as a single inherited fake-override slot merging unrelated sibling supertype
+//! declarations so JVM call-site realization can select the first supertype's descriptor in
+//! preorder.
 
 use super::{
     applied_parameters_with_receiver, declarations_by_target, declared_functions, function_target,
@@ -154,12 +156,39 @@ fn name_slots(
             None => slots.push((slot, vec![member.function])),
         }
     }
-    (slots.len() > 1).then(|| ResolvedFunctionSlotFamily {
-        name: name.into(),
-        slots: slots
-            .into_iter()
-            .map(|(_, functions)| functions.into_boxed_slice())
-            .collect(),
+    (slots.len() > 1 || has_unrelated_sibling_fake_override(source, &slots)).then(|| {
+        ResolvedFunctionSlotFamily {
+            name: name.into(),
+            slots: slots
+                .into_iter()
+                .map(|(_, functions)| functions.into_boxed_slice())
+                .collect(),
+        }
+    })
+}
+
+fn has_unrelated_sibling_fake_override(
+    source: &dyn SymbolSource,
+    slots: &[(usize, Vec<ResolvedSlotFunction>)],
+) -> bool {
+    slots.iter().any(|(_, functions)| {
+        functions.len() > 1
+            && !functions[0].declared_by_classifier
+            && functions.iter().enumerate().any(|(i, first)| {
+                functions[i + 1..].iter().any(|second| {
+                    first.owner != second.owner
+                        && !crate::symbol_resolver::resolution_subtype(
+                            source,
+                            Ty::obj_name(first.owner),
+                            Ty::obj_name(second.owner),
+                        )
+                        && !crate::symbol_resolver::resolution_subtype(
+                            source,
+                            Ty::obj_name(second.owner),
+                            Ty::obj_name(first.owner),
+                        )
+                })
+            })
     })
 }
 

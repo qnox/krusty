@@ -496,7 +496,7 @@ impl ProductionSignatureSemantics<'_> {
                 .map(Ty::kind),
         ) {
             return self
-                .select_receiverless_function_reference(scope, functions, expected, demand)
+                .select_receiverless_function_reference(scope, functions, expected, true, demand)
                 .map(Some);
         }
         if let Some(nearest) = functions

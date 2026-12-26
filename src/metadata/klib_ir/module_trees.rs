@@ -21,7 +21,7 @@ use super::declaration_facts::{self, PropertyFact, RootFact, TreeFacts};
 use super::symbols::{KlibFileLocalOrigin, KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
 use super::tree::{
     KlibIrArena, KlibIrClass, KlibIrClassId, KlibIrFileEntry, KlibIrFunction, KlibIrFunctionId,
-    KlibIrMember,
+    KlibIrMember, KlibIrProperty,
 };
 use super::tree_decoding::{decode_declaration, ir_file_header, top_level_signature, Msg};
 use super::tree_source::TreeSource;
@@ -417,6 +417,43 @@ impl KlibIrModuleTrees {
             .map(Vec::as_slice)
     }
 
+    /// The exact property group declaring this getter. The getter is matched by its indexed
+    /// declaration and occupied slot, not by the spelling of an accessor's function.
+    pub(crate) fn property_declaring_getter(
+        &self,
+        getter: &crate::metadata::id_signature::KlibAccessorIdSignature,
+    ) -> Option<(&KlibIrArena, &KlibIrProperty)> {
+        let identity = KlibIrSignature::Accessor(getter.clone());
+        let entry = self.function_entry(&identity)?;
+        let (arena, function) = self.resolve_function(entry, &identity)?;
+        let group = KlibIrSignature::Public(getter.property().clone());
+        let declares = |property: &KlibIrProperty| {
+            property.base.symbol.kind == KlibIrSymbolKind::Property
+                && property.base.symbol.signature == group
+                && property
+                    .getter
+                    .is_some_and(|id| std::ptr::eq(arena.function(id), function))
+        };
+        let tree = self.tree(entry.tree as usize)?;
+        if let KlibIrMember::Property(property) = &tree.declaration {
+            return declares(property).then_some((&tree.arena, property));
+        }
+        let mut found = None;
+        for (class_arena, class, declared) in self.classes_declaring_function(&identity) {
+            if !std::ptr::eq(class_arena, arena) || !std::ptr::eq(declared, function) {
+                continue;
+            }
+            for member in &class.members {
+                if let KlibIrMember::Property(property) = member {
+                    if declares(property) && found.replace((class_arena, property)).is_some() {
+                        return None;
+                    }
+                }
+            }
+        }
+        found
+    }
+
     /// The exact function root declared under a file-local slot. Accessor slots and nested
     /// functions can also be file-local, but never declare a top-level host function.
     pub(crate) fn file_private_function_root(
@@ -713,7 +750,7 @@ impl KlibIrModuleTrees {
     }
 
     /// The class at `at`, with the arena that owns it.
-    fn class_at(&self, at: &ClassAt) -> Option<(&KlibIrArena, &KlibIrClass)> {
+    pub(crate) fn class_at(&self, at: &ClassAt) -> Option<(&KlibIrArena, &KlibIrClass)> {
         let tree = self.tree(at.tree as usize)?;
         let arena = &tree.arena;
         let mut class = match &tree.declaration {
@@ -785,17 +822,21 @@ impl KlibIrModuleTrees {
             .filter_map(|at| self.class_at(at))
     }
 
-    /// Every public class, outside enum entries, whose paths are `member`'s owner path
-    /// ([`KlibPublicIdSignature::owner_path`]).
-    pub(crate) fn classes_owning_member(
+    /// Every public class, outside enum entries, whose paths are `member`'s owner path, by handle.
+    pub(crate) fn class_handles_owning_member(
         &self,
         member: &crate::metadata::id_signature::KlibPublicIdSignature,
-    ) -> impl Iterator<Item = (&KlibIrArena, &KlibIrClass)> {
-        self.index
-            .classes
-            .owning_member(member)
-            .iter()
-            .filter_map(|at| self.class_at(at))
+    ) -> impl Iterator<Item = ClassAt> + '_ {
+        self.index.classes.owning_member(member).iter().cloned()
+    }
+
+    /// Every public class, outside enum entries, serialized under `class`'s package and
+    /// declaration paths, by handle.
+    pub(crate) fn class_handles_at_path(
+        &self,
+        class: &crate::metadata::id_signature::KlibPublicIdSignature,
+    ) -> impl Iterator<Item = ClassAt> + '_ {
+        self.index.classes.at_path(class).iter().cloned()
     }
 
     /// Every public class, outside enum entries, serialized under `class`'s package and
