@@ -1098,7 +1098,8 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::KlibReferenceAdapterParametersHaveAdapterOrigin
         | Quirk::NanOperandFoldedToConstant
         // A Native runtime detail has its program in `runtime_detail`.
-        | Quirk::SingleElementListIsArrayList => None,
+        | Quirk::SingleElementListIsArrayList
+        | Quirk::ArrayListAddAllAsksItsArgumentsSize => None,
     }
 }
 
@@ -1118,6 +1119,17 @@ fn runtime_detail(quirk: Quirk) -> Option<RuntimeDetail> {
             source: include_str!("kotlinc_native_runtime/singleElementListIsArrayList.kt"),
             kotlinc_native: "grew to 2; grew to 2",
             krusty: "read-only; read-only",
+        }),
+        Quirk::ArrayListAddAllAsksItsArgumentsSize => Some(RuntimeDetail {
+            source: include_str!("kotlinc_native_runtime/arrayListAddAllAsksItsArgumentsSize.kt"),
+            kotlinc_native: "ArrayList(c) size size iterator next next [5, 6]; \
+                             toMutableList size size iterator next next [5, 6]; \
+                             addAll size iterator next next ; \
+                             addAll at size iterator next next [5, 6, 1, 5, 6]",
+            krusty: "ArrayList(c) size iterator hasNext next hasNext next hasNext [5, 6]; \
+                     toMutableList size iterator hasNext next hasNext next hasNext [5, 6]; \
+                     addAll iterator hasNext next hasNext next hasNext ; \
+                     addAll at size iterator next next [5, 6, 1, 5, 6]",
         }),
         _ => None,
     }

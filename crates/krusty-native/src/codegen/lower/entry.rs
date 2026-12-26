@@ -188,4 +188,14 @@ mod tests {
         let fixes = QuirkFixes::all(QuirkKind::PlatformBehavior);
         assert_eq!(library_quirks(reproduced.with_fixes(fixes)), 8);
     }
+
+    /// A detail of kotlinc-native's runtime reaches the runtime only where the program asks.
+    #[test]
+    fn a_native_runtime_detail_is_passed_to_the_runtime_only_when_asked_for() {
+        use krusty::kotlin_version::{KotlinVersion, QuirkFixes, QuirkKind, ReferenceProfile};
+        let reproduced = ReferenceProfile::of_release(KotlinVersion::V2_5_0);
+        assert_eq!(library_quirks(reproduced) & 16, 0);
+        let asked = reproduced.with_fixes(QuirkFixes::all(QuirkKind::NativeRuntime));
+        assert_eq!(library_quirks(asked), 15 | 16);
+    }
 }
