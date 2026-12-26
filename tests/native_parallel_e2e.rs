@@ -45,52 +45,13 @@ fn execute(program: &Path) -> String {
     String::from_utf8(run.stdout).expect("text output")
 }
 
-const THROWING_PROGRAM: &str = r#"
-class Boom(val n: Int) : Exception("boom " + n)
-
-fun deep(n: Int): Int {
-    if (n == 0) throw Boom(7)
-    return deep(n - 1) + 1
-}
-
-fun guarded(n: Int): String =
-    try {
-        deep(n).toString()
-    } catch (e: Boom) {
-        "caught " + e.n
-    } finally {
-        total += 1
-    }
-
-var total = 0
-
-fun main() {
-    println(guarded(3))
-    println(guarded(50))
-    var sum = 0
-    for (i in 0 until 2000) {
-        try {
-            if (i % 3 == 0) throw Boom(i)
-            sum += i
-        } catch (e: Boom) {
-            sum -= e.n
-        }
-    }
-    println(sum)
-    println(total)
-    try {
-        val list = listOf(1, 2, 3)
-        println(list[5])
-    } catch (e: IndexOutOfBoundsException) {
-        println("index")
-    }
-    try {
-        println(1 / (total - total))
-    } catch (e: ArithmeticException) {
-        println("arithmetic")
-    }
-}
-"#;
+/// The shared portable regression, run through `main` so the program can be compiled by
+/// `krusty kotlinc-native` with and without the switch. The box harness establishes the same
+/// program's result through kotlinc; here it must answer `OK` in both modes.
+const THROWING_PROGRAM: &str = concat!(
+    include_str!("box_regressions/ThrowCatchFinallyAcrossFrames.kt"),
+    "\nfun main() { println(box()) }\n"
+);
 
 #[test]
 fn a_program_that_throws_and_catches_answers_the_same_with_the_parallel_switch() {
@@ -103,10 +64,11 @@ fn a_program_that_throws_and_catches_answers_the_same_with_the_parallel_switch()
         &["-target", "linux_x64", "-Xnative-parallel"],
     )
     .expect("the same host");
-    assert_eq!(plain, "caught 7\ncaught 7\n666334\n2\nindex\narithmetic\n");
+    assert_eq!(plain, "OK\n");
     assert_eq!(parallel, plain);
 }
 
+// PLATFORM-SPECIFIC: Native `Worker` threads have no JVM or kotlinc-JS counterpart.
 const WORKER_PROGRAM: &str = r#"
 @file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class)
 
