@@ -1275,6 +1275,17 @@ kt_boolean kt_mutable_collection_add(KRef self, KRef value) {
     return kt_is_writable_list(self) ? kt_mutable_list_add(self, value) : kt_set_add(self, value);
 }
 
+/* `add` to a collection at a site whose element is an `Int` not yet boxed: a list able to keep
+   the number takes it as it is, and any other collection takes the box it would have been
+   handed. */
+kt_boolean kt_mutable_collection_add_int(KRef self, kt_int value) {
+    if (kt_read_only_list(self)) {
+        return false;
+    }
+    return kt_is_writable_list(self) ? kt_mutable_list_add_int(self, value)
+                                    : kt_set_add(self, kt_box_int(value));
+}
+
 kt_boolean kt_mutable_collection_remove(KRef self, KRef value) {
     if (kt_read_only_list(self)) {
         return false;

@@ -59,6 +59,7 @@ mod ranges;
 mod references;
 mod reified_templates;
 mod representation;
+mod scalar_handover;
 mod scope;
 mod statics;
 mod strings;
@@ -992,6 +993,7 @@ impl<'a> FileLowering<'a> {
                     unresolved_reified: Vec::new(),
                     scope: krusty::ir::IrEnclosure::File,
                     frame_objects: krusty::fx_hash::HashMap::default(),
+                    scalar_reads: scalar_handover::ScalarReads::default(),
                     frame_fields: krusty::fx_hash::HashMap::default(),
                     enum_base: None,
                 };
@@ -1100,6 +1102,7 @@ impl<'a> FileLowering<'a> {
                     lowering.root_class_static_storage(class)?;
                 }
                 lowering.frame_objects = lowering.frame_constructions(body);
+                lowering.scalar_reads = lowering.scalar_reads(body);
                 lowering.statement(body)
             },
         );
@@ -1208,6 +1211,8 @@ struct BodyLowering<'a, 'b, 'c> {
     /// The constructions of this body whose object lives in this frame, each with the local it
     /// initializes; see `frame_objects`.
     frame_objects: krusty::fx_hash::HashMap<u32, u32>,
+    /// The locals and calls of this body that answer a scalar in place of a reference.
+    scalar_reads: scalar_handover::ScalarReads,
     /// The field variables of each local that holds a frame object.
     frame_fields: krusty::fx_hash::HashMap<u32, Vec<Variable>>,
     /// The enum constant whose construction is being lowered, taken by that construction: its
@@ -1532,6 +1537,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                         .ir
                         .erased_inline_declaration_type(id)
                         .or_else(|| self.guarded_inline_primitive_boxes.get(&index).copied())
+                        .or_else(|| self.scalar_reads.local(index))
                         .unwrap_or(ty),
                 };
                 if self.carrier(ty) == Carrier::Void {
@@ -2024,7 +2030,10 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 callee,
                 dispatch_receiver,
                 args,
-            } => self.call(id, &callee, dispatch_receiver, &args),
+            } => {
+                let callee = self.asked_callee(id, callee);
+                self.call(id, &callee, dispatch_receiver, &args)
+            }
             IrExpr::TypeOp {
                 op,
                 arg,

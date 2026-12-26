@@ -125,6 +125,10 @@ impl BodyLowering<'_, '_, '_> {
                     false => ir.checked_properties.get(target)?.ty,
                 }
             }
+            // A call asked for the scalar its erased result holds answers that scalar.
+            IrExpr::Call { .. } if self.scalar_reads.call(id).is_some() => {
+                self.scalar_reads.call(id)?
+            }
             // A declaration's result, at the type the declaration gives it.
             IrExpr::Call { callee, .. } => match &**callee {
                 Callee::Local { function, .. }
