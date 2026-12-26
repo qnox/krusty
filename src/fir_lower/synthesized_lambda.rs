@@ -5,8 +5,8 @@
 use crate::fir::{BodyOwnerId, FirBody, OriginId, ResolvedModuleIndex};
 use crate::ir::{
     EnclosingDeclaration, ExprId, FnParamInfo, IrExpr, IrFile, IrFunction, IrLambdaForm,
-    IrLocalClassNameProvenance, IrLocalClassNameRoot, IrModuleSource, IrParameterIdentity,
-    IrTypeOp,
+    IrLocalClassNameProvenance, IrLocalClassNameRoot, IrLocalClassOwner, IrModuleSource,
+    IrParameterIdentity, IrTypeOp,
 };
 use crate::types::{Ty, Visibility};
 
@@ -25,6 +25,8 @@ pub(crate) struct SynthesizedLambdaDeclaration {
     pub params: Vec<Ty>,
     pub identities: Vec<IrParameterIdentity>,
     pub ret: Ty,
+    /// The classifier whose member the enclosing declaration is.
+    pub lexical_owner: Option<IrLocalClassOwner>,
     pub enclosing_name: String,
     /// How many plugin lambdas enclose this one.
     pub parent_lambdas: usize,
@@ -41,6 +43,7 @@ pub(crate) fn declare_synthesized_lambda(
         params,
         identities,
         ret,
+        lexical_owner,
         enclosing_name,
         parent_lambdas,
         source,
@@ -73,8 +76,12 @@ pub(crate) fn declare_synthesized_lambda(
         },
     );
     let segments = vec![enclosing_name.clone()];
-    let ordinal =
-        next_local_class_name_ordinal(ir, IrLocalClassNameRoot::Source(source), None, &segments);
+    let ordinal = next_local_class_name_ordinal(
+        ir,
+        IrLocalClassNameRoot::Source(source),
+        lexical_owner,
+        &segments,
+    );
     let mut parents = Vec::with_capacity(1 + parent_lambdas);
     parents.push(EnclosingDeclaration::Function(enclosing_name));
     parents.extend(std::iter::repeat_n(
@@ -83,7 +90,7 @@ pub(crate) fn declare_synthesized_lambda(
     ));
     let provenance = IrLocalClassNameProvenance {
         source: IrLocalClassNameRoot::Source(source),
-        lexical_owner: None,
+        lexical_owner,
         segments: segments.into_boxed_slice(),
         ordinal: Some(ordinal),
         parents: parents.into_boxed_slice(),

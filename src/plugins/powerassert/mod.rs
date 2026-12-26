@@ -8,7 +8,7 @@
 mod diagram;
 mod transform;
 
-use crate::ir::{Callee, ExprId, IrExpr, IrFile};
+use crate::ir::{Callee, ClassId, ExprId, IrExpr, IrFile};
 use crate::plugins::cli::PluginOption;
 use crate::plugins::runtime_declarations::{PluginLambda, PluginRuntime, RuntimeOverloads};
 use crate::plugins::{IrPlugin, PluginRejection, PluginSourceView};
@@ -248,7 +248,7 @@ fn transform_call(
         // kotlinc's plugin invokes a written literal inside its own lambda, where it is expanded.
         true => Message::Literal {
             lambda: message,
-            reads: captured_locals(extraction.ir, message),
+            reads: captured_reads(extraction.ir, message),
             used: false,
         },
         // Any other written message is one function value, kept in a local for every path.
@@ -276,9 +276,10 @@ fn transform_call(
                 .enumerate()
                 .map(|(ordinal, &(local, ty))| (local, ty, format!("tmp{ordinal}_Explain")))
                 .collect::<Vec<_>>();
+            let mut shared = Vec::new();
             let prefix = written
                 .as_mut()
-                .map(|written| written.invocation(extraction.ir, &mut captures))
+                .map(|written| written.invocation(extraction.ir, &mut captures, &mut shared))
                 .transpose()?;
             let expand = match written {
                 Some(Message::Literal { .. }) => prefix,
@@ -290,10 +291,12 @@ fn transform_call(
                 PluginLambda {
                     at: call,
                     enclosing: extraction.ir.functions[enclosing as usize].name.clone(),
+                    owner: owning_class(extraction.ir, enclosing),
                     captures,
                     body,
                     result: Ty::String,
                     expand,
+                    shared,
                 },
             )?;
             place_in_owner(extraction.ir, enclosing, implementation);
@@ -331,8 +334,8 @@ fn is_literal(ir: &IrFile, message: ExprId) -> bool {
 enum Message {
     Literal {
         lambda: ExprId,
-        /// The caller's locals the literal captures, with their types, or why it cannot be moved.
-        reads: Result<Vec<(u32, Ty)>, &'static str>,
+        /// What the literal captures in the caller, or why it cannot be moved.
+        reads: Result<Vec<CapturedRead>, &'static str>,
         used: bool,
     },
     Local(u32, Ty),
@@ -344,6 +347,7 @@ impl Message {
         &mut self,
         ir: &mut IrFile,
         captures: &mut Vec<(u32, Ty, String)>,
+        shared: &mut Vec<(u32, Ty)>,
     ) -> Result<ExprId, &'static str> {
         let func = match self {
             Message::Local(local, ty) => {
@@ -362,7 +366,8 @@ impl Message {
                 } else {
                     *lambda
                 };
-                capture_through_parameters(ir, copy, reads.as_ref().map_err(|why| *why)?, captures);
+                let reads = reads.as_ref().map_err(|why| *why)?;
+                capture_through_parameters(ir, copy, reads, captures, shared);
                 copy
             }
         };
@@ -376,8 +381,18 @@ impl Message {
     }
 }
 
-/// The caller's locals the literal at `lambda` captures, with their types.
-fn captured_locals(ir: &IrFile, lambda: ExprId) -> Result<Vec<(u32, Ty)>, &'static str> {
+/// One value a message literal captures: an expression that reads it from a caller local, such
+/// as the local itself, or a stored capture or enclosing instance reached from `this`.
+struct CapturedRead {
+    value: ExprId,
+    local: u32,
+    local_ty: Ty,
+    /// The type the captured shared cell holds, when the capture is a cell of a reassigned local.
+    shared: Option<Ty>,
+}
+
+/// What the literal at `lambda` captures in the caller.
+fn captured_reads(ir: &IrFile, lambda: ExprId) -> Result<Vec<CapturedRead>, &'static str> {
     let IrExpr::Lambda {
         impl_fn,
         ref captures,
@@ -389,11 +404,55 @@ fn captured_locals(ir: &IrFile, lambda: ExprId) -> Result<Vec<(u32, Ty)>, &'stat
     captures
         .iter()
         .zip(&ir.functions[impl_fn as usize].params)
-        .map(|(&value, &ty)| match ir.exprs[value as usize] {
-            IrExpr::GetValue(local) => Ok((local, ty)),
-            _ => Err("a message that captures this value"),
+        .enumerate()
+        .map(|(parameter, (&value, &ty))| {
+            let (local, local_ty) =
+                read_root(ir, value, ty).ok_or("a message that captures this value")?;
+            Ok(CapturedRead {
+                value,
+                local,
+                local_ty,
+                shared: ir
+                    .shared_capture_parameters
+                    .get(&(impl_fn, parameter as u32))
+                    .copied(),
+            })
         })
         .collect()
+}
+
+/// The caller local the read at `value` starts from, and that local's type. `ty` is the type of
+/// the value the read produces.
+fn read_root(ir: &IrFile, value: ExprId, ty: Ty) -> Option<(u32, Ty)> {
+    match ir.exprs[value as usize] {
+        IrExpr::GetValue(local) => Some((local, ty)),
+        IrExpr::GetField {
+            receiver, class, ..
+        } => {
+            let owner = Ty::obj_name(ir.classes[class as usize].fq_name);
+            read_root(ir, receiver, owner)
+        }
+        IrExpr::EnclosingInstance {
+            receiver, inner, ..
+        } => read_root(ir, receiver, Ty::obj_name(inner)),
+        _ => None,
+    }
+}
+
+/// The read at `value` again, starting from `parameter` instead of its caller local.
+fn read_from(ir: &mut IrFile, value: ExprId, parameter: u32) -> ExprId {
+    let mut read = ir.exprs[value as usize].clone();
+    match &mut read {
+        IrExpr::GetValue(local) => *local = parameter,
+        IrExpr::GetField { receiver, .. } | IrExpr::EnclosingInstance { receiver, .. } => {
+            *receiver = read_from(ir, *receiver, parameter);
+        }
+        _ => unreachable!("`read_root` accepts only reads of a local"),
+    }
+    let read = ir.add_expr(read);
+    ir.copy_types(value, read);
+    ir.copy_position(value, read);
+    read
 }
 
 /// Make the literal at `lambda` read what it captures from parameters of the lambda it now
@@ -401,17 +460,21 @@ fn captured_locals(ir: &IrFile, lambda: ExprId) -> Result<Vec<(u32, Ty)>, &'stat
 fn capture_through_parameters(
     ir: &mut IrFile,
     lambda: ExprId,
-    reads: &[(u32, Ty)],
+    reads: &[CapturedRead],
     captures: &mut Vec<(u32, Ty, String)>,
+    shared: &mut Vec<(u32, Ty)>,
 ) {
     let passed = reads
         .iter()
-        .map(|&(local, ty)| {
+        .map(|captured| {
             let parameter = captures.len() as u32;
-            captures.push((local, ty, format!("message{parameter}")));
-            let read = ir.add_expr(IrExpr::GetValue(parameter));
-            ir.set_logical_type(read, ty);
-            read
+            shared.extend(captured.shared.map(|element| (parameter, element)));
+            captures.push((
+                captured.local,
+                captured.local_ty,
+                format!("message{parameter}"),
+            ));
+            read_from(ir, captured.value, parameter)
         })
         .collect();
     if let IrExpr::Lambda { captures, .. } = &mut ir.exprs[lambda as usize] {
@@ -419,14 +482,18 @@ fn capture_through_parameters(
     }
 }
 
+/// The class `function` is a member of.
+fn owning_class(ir: &IrFile, function: u32) -> Option<ClassId> {
+    ir.classes
+        .iter()
+        .position(|class| class.methods.contains(&function))
+        .and_then(|class| ClassId::try_from(class).ok())
+}
+
 /// A lambda of a member function is a member of that class: the file facade's private functions
 /// are not accessible from it.
 fn place_in_owner(ir: &mut IrFile, enclosing: u32, implementation: u32) {
-    if let Some(class) = ir
-        .classes
-        .iter_mut()
-        .find(|class| class.methods.contains(&enclosing))
-    {
-        class.methods.push(implementation);
+    if let Some(class) = owning_class(ir, enclosing) {
+        ir.classes[class as usize].methods.push(implementation);
     }
 }

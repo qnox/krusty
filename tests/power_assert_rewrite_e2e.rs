@@ -204,6 +204,58 @@ fn the_built_in_version_draws_logic_in_members_and_lambdas() {
     assert_box_ok(LOGIC_AND_MEMBERS);
 }
 
+const CAPTURING_MESSAGES: &str = r#"
+fun first(error: IllegalArgumentException) = "${error.message}".substringBefore('\n')
+
+class Outer(val name: String) {
+    fun own(n: Int): String {
+        try {
+            require(n > 0) { name }
+        } catch (e: IllegalArgumentException) {
+            return first(e)
+        }
+        return "no failure"
+    }
+
+    inner class Inner {
+        fun outer(n: Int): String {
+            try {
+                require(n > 0) { name }
+            } catch (e: IllegalArgumentException) {
+                return first(e)
+            }
+            return "no failure"
+        }
+    }
+}
+
+fun local(n: Int): String {
+    val word = "local"
+    class Holder {
+        fun held(m: Int): String {
+            try {
+                require(m > 0) { word }
+            } catch (e: IllegalArgumentException) {
+                return first(e)
+            }
+            return "no failure"
+        }
+    }
+    return Holder().held(n)
+}
+
+fun box(): String {
+    val outer = Outer("outer")
+    val actual = listOf(outer.own(0), outer.Inner().outer(0), local(0))
+    return if (actual == listOf("outer", "outer", "local")) "OK" else "FAIL: $actual"
+}
+"#;
+
+#[test]
+fn a_message_reads_what_its_class_captures() {
+    assert_box_ok(CAPTURING_MESSAGES);
+}
+
 /// kotlinc's plugin drops these messages without evaluating them, so they are not compiled.
 #[test]
 fn a_message_that_is_not_a_lambda_or_a_variable_is_rejected() {

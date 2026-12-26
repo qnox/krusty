@@ -11,7 +11,8 @@ use crate::fir_lower::{
     SynthesizedLambdaDeclaration,
 };
 use crate::ir::{
-    ExprId, IrCapturedDeclaration, IrCapturingCallable, IrExpr, IrFile, IrModuleSource,
+    ExprId, IrCapturedDeclaration, IrCapturingCallable, IrExpr, IrFile, IrLocalClassOwner,
+    IrModuleSource,
 };
 use crate::plugins::runtime_declarations::{
     BoundRuntimeFunction, PluginClassifier, PluginLambda, PluginRuntime, RuntimeFunction,
@@ -187,6 +188,7 @@ impl PluginRuntime for HandoffRuntime<'_> {
                 params: lambda.captures.iter().map(|&(_, ty, _)| ty).collect(),
                 identities,
                 ret: lambda.result,
+                lexical_owner: lambda.owner.map(IrLocalClassOwner::Class),
                 enclosing_name: lambda.enclosing,
                 parent_lambdas: 0,
                 source: IrModuleSource {
@@ -197,6 +199,10 @@ impl PluginRuntime for HandoffRuntime<'_> {
                 },
             },
         );
+        for &(capture, element) in &lambda.shared {
+            ir.shared_capture_parameters
+                .insert((function, capture), element);
+        }
         let captures = lambda
             .captures
             .iter()
