@@ -1263,9 +1263,10 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         }
         let scoped_classifier = self.bound_or_scoped_classifier(scope, spelling, classifier);
         // The enclosing classifier is in lexical type scope: inside its companion `Owner(args)` is
-        // its constructor, not `Owner.Companion.invoke`. An import that binds the name outranks it.
+        // its constructor, not `Owner.Companion.invoke`, unless an import or alias binds the name.
         let enclosing = self.lexical_class_names(scope);
-        let bound = scoped_classifier.as_ref().map(|it| it.classifier);
+        let unaliased = scoped_classifier.as_ref().filter(|it| it.alias.is_none());
+        let bound = unaliased.map(|it| it.classifier);
         if let Some(owner) = bound.filter(|it| enclosing.contains(it)) {
             if let Ok((declaration, selected_argument_types)) =
                 self.with_resolver(scope, |resolver| {
