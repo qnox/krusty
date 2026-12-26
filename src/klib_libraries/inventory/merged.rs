@@ -514,6 +514,22 @@ impl MergedPackage {
             .map(|property| property.getter.clone())
     }
 
+    /// The getters of the `const val` properties of the Native interop library `module`. It
+    /// serializes no IR for them: a body reads their value from the metadata.
+    pub(super) fn constant_getter_signatures<'a>(
+        &'a self,
+        module: &'a str,
+    ) -> impl Iterator<Item = KlibAccessorIdSignature> + 'a {
+        self.properties
+            .values()
+            .flatten()
+            .filter(move |property| {
+                property.declaration.constant.is_some()
+                    && property.module.as_deref() == Some(module)
+            })
+            .map(|property| property.getter.clone())
+    }
+
     /// The classes of the Native interop library `module`, each with its direct supertypes. The
     /// library serializes no IR for them, so a member one inherits is found through these.
     pub(super) fn interop_class_supertypes<'a>(

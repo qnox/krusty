@@ -1635,6 +1635,28 @@ impl BodyLowering<'_> {
 
     /// A call of a dependency property's accessor, lowered as checked FIR lowers a source access
     /// of the property: a read through its getter, a write through its setter.
+    /// The compile-time constant `constant` a provider declares for a property, as a value of the
+    /// type its read has.
+    fn library_constant(
+        &mut self,
+        constant: &crate::libraries::LibraryConst,
+        ty: Ty,
+    ) -> Lowered<ExprId> {
+        use crate::libraries::LibConst;
+        let value = match &constant.value {
+            LibConst::Int(value) => crate::metadata::klib_ir::KlibIrConstant::Int(*value),
+            LibConst::Long(value) => crate::metadata::klib_ir::KlibIrConstant::Long(*value),
+            LibConst::Float(value) => crate::metadata::klib_ir::KlibIrConstant::Float(*value),
+            LibConst::Double(value) => crate::metadata::klib_ir::KlibIrConstant::Double(*value),
+            LibConst::Str(_) => return unsupported("a string constant of a property accessor"),
+        };
+        if constant.ty != ty {
+            return unsupported("a property constant of another type than its read");
+        }
+        let (lowered, constant_ty) = self.constant(&value, ty)?;
+        Ok(self.typed(lowered, constant_ty))
+    }
+
     pub(super) fn accessor_call(
         &mut self,
         accessor: &KlibAccessorIdSignature,
@@ -1658,6 +1680,7 @@ impl BodyLowering<'_> {
             // An accessor the unit emits is called as any function of the unit is, binding its
             // own type parameters at the access's type arguments.
             LinkedAccessorCall::Function(linked) => return self.linked_call(*linked, access, ty),
+            LinkedAccessorCall::Constant(constant) => return self.library_constant(&constant, ty),
             LinkedAccessorCall::Program {
                 property,
                 write,
