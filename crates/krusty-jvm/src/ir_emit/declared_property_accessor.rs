@@ -350,7 +350,7 @@ pub(super) fn accessor_generic_signatures(
                 .map(|(_, parameter)| parameter.as_str())
         })
         .or(field.type_param.as_deref());
-    property_jvm_signatures(formatter, &field.ty, type_parameter)
+    property_jvm_signatures(&formatter.for_class(class), &field.ty, type_parameter)
 }
 
 /// The last line of a lateinit declaration that spans more than its first line, with that first

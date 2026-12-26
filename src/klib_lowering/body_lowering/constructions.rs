@@ -18,7 +18,7 @@ pub(super) struct ConstructorOperands {
     /// The constructor of the module being compiled the call constructs through, for a class the
     /// module redeclares.
     pub(super) program: Option<crate::fir::DeclarationId>,
-    pub(super) local_access: Option<crate::ir::IrConstructorAccess>,
+    pub(super) local_target: Option<crate::ir::IrConstructorTarget>,
     /// The constructor of the class this unit materializes that a dependency constructor call
     /// selects.
     pub(super) materialized: Option<crate::ir::IrConstructorTarget>,
@@ -106,7 +106,7 @@ impl BodyLowering<'_> {
                 self.semantic(argument)
             })
             .collect::<Lowered<Vec<_>>>()?;
-        let (declaration, external_target, program, local_access, materialized, body) =
+        let (declaration, external_target, program, local_target, materialized, body) =
             match &access.symbol.signature {
                 KlibIrSignature::Public(callee)
                     if !self.linker.links_privately(&access.symbol.signature) =>
@@ -134,7 +134,10 @@ impl BodyLowering<'_> {
                         linked.declaration,
                         None,
                         None,
-                        Some(linked.access),
+                        Some(super::super::same_library_class::construction_target(
+                            linked.access,
+                            linked.ordinal,
+                        )),
                         None,
                         None,
                     )
@@ -204,7 +207,7 @@ impl BodyLowering<'_> {
             declaration,
             external_target,
             program,
-            local_access,
+            local_target,
             materialized,
             body,
             params,
@@ -301,6 +304,12 @@ impl BodyLowering<'_> {
         constructor_type_arguments: u32,
         ty: Ty,
     ) -> Lowered<ExprId> {
+        if let Some(linked) = self
+            .linker
+            .link_js_external_constructor(self.ir, &access.symbol.signature)?
+        {
+            return self.js_external_construction(access, constructor_type_arguments, linked, ty);
+        }
         let operands = self.constructor_operands(
             access,
             constructor_type_arguments,
@@ -309,6 +318,46 @@ impl BodyLowering<'_> {
         )?;
         let construction = self.construct(operands, ty)?;
         Ok(self.typed(construction, ty))
+    }
+
+    /// A construction of an external class the host implements: a call of the operation that
+    /// constructs it, with every parameter supplied.
+    fn js_external_construction(
+        &mut self,
+        access: &KlibIrMemberAccess,
+        constructor_type_arguments: u32,
+        linked: super::LinkedCallee,
+        ty: Ty,
+    ) -> Lowered<ExprId> {
+        if access.symbol.kind != KlibIrSymbolKind::Constructor
+            || constructor_type_arguments != 0
+            || !access.type_arguments.is_empty()
+            || linked.ret != ty
+        {
+            return Err(mismatch(
+                "a construction of an external class is typed apart from its constructor",
+            ));
+        }
+        let arguments = super::super::constructor_calls::constructor_arguments(access, false)?;
+        if arguments.len() != linked.params.len() {
+            return Err(mismatch(
+                "a constructor call passes another number of arguments than its constructor declares",
+            ));
+        }
+        let mut args = Vec::with_capacity(arguments.len());
+        for (argument, parameter) in arguments.into_iter().zip(&linked.params) {
+            let argument = argument.ok_or_else(|| {
+                mismatch("an external constructor omits a parameter without a declared default")
+            })?;
+            args.push(self.operand(argument, *parameter)?);
+        }
+        let call = self.ir.add_expr(IrExpr::Call {
+            callee: Box::new(linked.callee),
+            dispatch_receiver: None,
+            args,
+        });
+        self.ir.set_logical_type(call, ty);
+        Ok(call)
     }
 
     pub(super) fn constructor_reference_call(
@@ -330,7 +379,7 @@ impl BodyLowering<'_> {
         let declaration = match (
             operands.external_target,
             operands.program,
-            operands.local_access,
+            operands.local_target,
         ) {
             (Some(declaration), None, None) => {
                 crate::ir::IrConstructorReferenceDeclaration::External(declaration)
@@ -340,9 +389,9 @@ impl BodyLowering<'_> {
             }
             // A class private to its library has no declaration a provider publishes; its
             // constructor is the one the construction itself selects by place.
-            (None, None, Some(access)) => crate::ir::IrConstructorReferenceDeclaration::Local(
-                super::super::same_library_class::construction_target(access),
-            ),
+            (None, None, Some(target)) => {
+                crate::ir::IrConstructorReferenceDeclaration::Local(target)
+            }
             _ => {
                 return unsupported(
                     "a constructor reference without a checked declaration identity",
@@ -361,7 +410,7 @@ impl BodyLowering<'_> {
             declaration,
             external_target,
             program,
-            local_access,
+            local_target,
             materialized,
             body,
             params,
@@ -432,9 +481,7 @@ impl BodyLowering<'_> {
         });
         // The construction selects its constructor by place, as a source construction records it:
         // a generic class's instantiated parameters need not spell its declared ones.
-        let target = local_access
-            .map(super::super::same_library_class::construction_target)
-            .or(materialized);
+        let target = local_target.or(materialized);
         if let Some(target) = target {
             self.ir.construction_targets.insert(site, target);
         }

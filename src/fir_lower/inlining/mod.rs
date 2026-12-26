@@ -1169,7 +1169,7 @@ impl BodyLowering<'_> {
             self.splice_inline_lambda(
                 invocation,
                 LambdaParameterBinding::Declared {
-                    callee: Some(&callee),
+                    callee: Some((Some(function), &callee)),
                     default_entry: callee_default_entry && supplied,
                     default_lambda: (!supplied)
                         .then(|| {
@@ -1234,9 +1234,38 @@ impl BodyLowering<'_> {
             self.ir.functions[function as usize].body = None;
         }
 
+        // A suspend callee's continuation is its last parameter, bound beside the operands when
+        // the call is written in an inline lambda: the lambda's body reads the continuation as a
+        // value. A call written in the suspend function itself passes its own continuation local.
+        let in_inline_lambda = self
+            .body
+            .source_lambda()
+            .is_some_and(|lambda| !lambda.suspend());
+        if in_inline_lambda && self.ir.suspend_funs.contains(&function) {
+            let continuation = self.ir.add_expr(IrExpr::CurrentContinuation);
+            let ty = Ty::obj("kotlin/coroutines/Continuation");
+            self.ir.set_logical_type(continuation, ty);
+            let slot = self.allocate_temporary();
+            let declaration = self.ir.add_expr(IrExpr::Variable {
+                index: slot,
+                ty,
+                init: Some(continuation),
+                named: false,
+            });
+            self.ir.call_operand_bindings.insert(declaration);
+            self.ir.set_debug_local_provenance(
+                declaration,
+                IrDebugLocalProvenance::InlineLambdaContinuation { depth: 1 },
+            );
+            operand_declarations.push(declaration);
+        }
         // kotlinc opens the expansion's frame once its operands are bound.
-        operand_declarations
-            .push(self.inline_marker(callee, IrDebugLocalProvenance::FunctionFrameMarker));
+        operand_declarations.push(self.inline_marker(
+            callee,
+            IrDebugLocalProvenance::FunctionFrameMarker {
+                callee: Some(function),
+            },
+        ));
 
         // An expansion whose ONLY return is its tail needs neither a result local nor the loop that
         // carries a non-local return out: the value is simply the body's value, which is what kotlinc
@@ -1321,10 +1350,15 @@ impl BodyLowering<'_> {
         // above leaves no hole in the numbering, and each return is rewritten into the break that
         // carries it out.
         // A generic return specialized to `Unit` still carries the semantic Unit value through a
-        // `finally`; a function declared to return `Unit` has no value to carry.
+        // `finally`, and so does a suspend function's, which returns the `Unit` object its erased
+        // `Object` result holds; any other function declared to return `Unit` has no value to
+        // carry.
         let declared_ret = self.ir.functions[function as usize].ret;
-        let generic_unit_result =
-            result_ty == Ty::Unit && declared_ret.non_null().ty_param_name().is_some();
+        let suspend_unit_result = result_ty == Ty::Unit
+            && self.ir.suspend_funs.contains(&function)
+            && returns.iter().any(|found| found.value.is_some());
+        let generic_unit_result = suspend_unit_result
+            || (result_ty == Ty::Unit && declared_ret.non_null().ty_param_name().is_some());
         let result_slot = (result_ty != Ty::Unit || generic_unit_result).then(|| {
             let slot = self.next_temporary;
             self.next_temporary += 1;
@@ -1344,12 +1378,18 @@ impl BodyLowering<'_> {
 
         let mut statements = operand_declarations;
         if let Some(slot) = result_slot {
+            // The `Unit` object of a suspend function's erased result is a reference.
+            let slot_ty = if suspend_unit_result {
+                Ty::obj("kotlin/Unit")
+            } else {
+                result_ty
+            };
             let initial = self
                 .ir
-                .add_expr(IrExpr::Const(IrConst::zero_for_value_type(result_ty)));
+                .add_expr(IrExpr::Const(IrConst::zero_for_value_type(slot_ty)));
             let declaration = self.ir.add_expr(IrExpr::Variable {
                 index: slot,
-                ty: stored_value_ty(result_ty),
+                ty: stored_value_ty(slot_ty),
                 init: Some(initial),
                 named: false,
             });
@@ -1848,7 +1888,7 @@ impl BodyLowering<'_> {
         // Once its parameters are bound, the body opens its own frame, named after the inline
         // callable it was passed to.
         if let LambdaParameterBinding::Declared {
-            callee: Some(callee),
+            callee: Some((callee_fn, callee)),
             default_entry,
             default_lambda,
             ..
@@ -1857,6 +1897,7 @@ impl BodyLowering<'_> {
             let marker = self.inline_marker(
                 callee.to_owned(),
                 IrDebugLocalProvenance::LambdaFrameMarker {
+                    callee: callee_fn,
                     implementation: impl_fn,
                     depth: 0,
                     default_entry,
