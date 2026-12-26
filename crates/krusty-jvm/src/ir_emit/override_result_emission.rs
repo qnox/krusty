@@ -224,9 +224,36 @@ impl Emitter<'_> {
         // suspend inline call that is the returned value narrows nothing.
         if ret == Ty::obj("java/lang/Object") {
             if let Some(body) = self.erased_copied_body(value) {
-                self.erased_results.insert(body);
+                // The coercions between the returned value and the body keep its erased
+                // reference too: nothing unboxes it to box it again.
+                let mut erased = vec![body];
+                let mut coercion = value;
+                while coercion != body {
+                    let IrExpr::TypeOp { arg, .. } = *self.ir.expr(coercion) else {
+                        break;
+                    };
+                    erased.push(coercion);
+                    coercion = arg;
+                }
+                // and so do those inside the body, down to the read of the cell.
+                let mut inner = body;
+                loop {
+                    match *self.ir.expr(inner) {
+                        IrExpr::TypeOp { arg, .. } => {
+                            erased.push(inner);
+                            inner = arg;
+                        }
+                        IrExpr::Block {
+                            value: Some(next), ..
+                        } => inner = next,
+                        _ => break,
+                    }
+                }
+                self.erased_results.extend(erased.iter().copied());
                 self.emit_value(value, code);
-                self.erased_results.remove(&body);
+                for expression in erased {
+                    self.erased_results.remove(&expression);
+                }
                 return;
             }
         }
