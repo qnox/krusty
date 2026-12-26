@@ -12206,24 +12206,6 @@ impl<'a> Checker<'a> {
                     .into_iter()
                     .filter(|candidate| candidate.kind == crate::libraries::FnKind::TopLevel)
                     .collect::<Vec<_>>();
-                if !self.suppresses_diagnostic("INVISIBLE_REFERENCE")
-                    && top_level_candidates.iter().any(|candidate| {
-                        candidate.visibility == Visibility::Private
-                            && candidate
-                                .source_file
-                                .is_none_or(|source_file| source_file != self.file_index)
-                    })
-                    && top_level_candidates
-                        .iter()
-                        .all(|candidate| !self.source_callable_visible(candidate))
-                {
-                    let span = self.call_callee_name_span(call);
-                    self.report_invisible_reference(
-                        span,
-                        format!("cannot access '{fname}': it is private in its file"),
-                    );
-                    return Ty::Error;
-                }
                 let top_level = top_level_sam_pick
                     .map(|(info, bindings)| self.picked_sam_callable(info, bindings, &arg_tys))
                     .or(competing_function)
