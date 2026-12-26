@@ -367,6 +367,14 @@ pub fn upper_bound_violated(
     }
 }
 
+/// `THROWABLE_TYPE_MISMATCH`: a caught type that is not a subtype of `kotlin.Throwable`.
+pub fn throwable_type_mismatch(actual: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::THROWABLE_TYPE_MISMATCH,
+        message: format!("Throwable type mismatch: actual type is '{actual}'."),
+    }
+}
+
 /// `NO_GET_METHOD`: a subscript on a type with no applicable `get` operator.
 pub fn no_get_method() -> NamedMessage {
     NamedMessage {
