@@ -59,7 +59,11 @@ pub(in crate::plugins::compose) fn plain_lambdas(
             _ => {}
         }
         let before = pending.len();
-        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+        match &ir.exprs[expression as usize] {
+            // A lambda's body has value slots of its own: only what it captures belongs to this one.
+            IrExpr::Lambda { captures, .. } => pending.extend(captures.iter().copied()),
+            _ => crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child)),
+        }
         // The children come off the stack in reverse, so source order needs them reversed.
         pending[before..].reverse();
     }
@@ -177,6 +181,52 @@ mod tests {
                 .map(|fact| fact.memoization.clone())
                 .collect::<Vec<_>>(),
             [LambdaMemoization::Hoisted]
+        );
+    }
+
+    #[test]
+    fn a_var_declared_in_a_lambda_body_does_not_mark_the_enclosing_values() {
+        let mut ir = IrFile::default();
+        // The nested template declares a boxed local in slot 0, which the enclosing body's own
+        // slot 0 (a parameter) does not share.
+        let holder = ir.add_expr(IrExpr::RefNew {
+            elem: Ty::Int,
+            init: None,
+        });
+        let inner_variable = ir.add_expr(IrExpr::Variable {
+            index: 0,
+            ty: Ty::Unit,
+            init: Some(holder),
+            named: true,
+        });
+        let inner_body = block(&mut ir, vec![inner_variable]);
+        let implementation = ir.add_fun(IrFunction {
+            name: "lambda".into(),
+            params: Vec::new(),
+            ret: Ty::Unit,
+            body: None,
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: Vec::new(),
+        });
+        let outer_captures = vec![ir.add_expr(IrExpr::GetValue(1))];
+        let nested_lambda = ir.add_expr(IrExpr::Lambda {
+            impl_fn: implementation,
+            arity: 0,
+            captures: outer_captures,
+            sam: None,
+            inline_body: Some(inner_body),
+        });
+        let by_parameter = lambda(&mut ir, &[0]);
+        let body = block(&mut ir, vec![nested_lambda, by_parameter]);
+        let excluded = [nested_lambda].into_iter().collect::<HashSet<_>>();
+        let facts = plain_lambdas(&ir, body, &excluded, true);
+        assert_eq!(
+            facts
+                .iter()
+                .map(|fact| fact.memoization.clone())
+                .collect::<Vec<_>>(),
+            [LambdaMemoization::Remembered { captures: vec![0] }]
         );
     }
 }
