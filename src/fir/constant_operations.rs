@@ -296,8 +296,70 @@ fn wrapping_integral(operation: ConstNumericOperation, lhs: i128, rhs: i128) -> 
                 remainder
             }
         }
-        ConstNumericOperation::CompareTo => return None,
+        ConstNumericOperation::BitwiseAnd => lhs & rhs,
+        ConstNumericOperation::BitwiseOr => lhs | rhs,
+        ConstNumericOperation::BitwiseXor => lhs ^ rhs,
+        ConstNumericOperation::CompareTo | ConstNumericOperation::BitwiseNot => return None,
     })
+}
+
+/// Evaluate a unary [`ConstNumericOperation`] (`inv`) on one constant operand, wrapped to `result`.
+pub(crate) fn evaluate_const_numeric_unary(
+    operation: ConstNumericOperation,
+    receiver: (&FirConstant, Ty),
+    result: Ty,
+) -> Option<FirConstant> {
+    match operation {
+        ConstNumericOperation::BitwiseNot => {
+            let value = integral(receiver.0, receiver.1)?;
+            wrap_integral_constant(!value, result)
+        }
+        _ => None,
+    }
+}
+
+/// `Any.equals` on a builtin constant value: boxed equality semantics. Values of different types
+/// are unequal (`1.equals(1L)`), floating values compare canonical bits (`NaN` equals itself, `0.0`
+/// does not equal `-0.0`), unsigned values compare at their declared width, and no value equals `null`.
+pub(crate) fn constant_value_equals(
+    receiver: (&FirConstant, Ty),
+    other: (&FirConstant, Ty),
+) -> bool {
+    let receiver_ty = receiver.1.non_null().canonical_semantic();
+    let other_ty = other.1.non_null().canonical_semantic();
+    if matches!(other.0, FirConstant::Null) || receiver_ty != other_ty {
+        return false;
+    }
+    if receiver_ty.is_unsigned() {
+        return unsigned_constant(receiver.0, receiver_ty) == unsigned_constant(other.0, other_ty);
+    }
+    match (receiver.0, other.0) {
+        (FirConstant::Float(lhs), FirConstant::Float(rhs)) => {
+            canonical_f32_bits(*lhs) == canonical_f32_bits(*rhs)
+        }
+        (FirConstant::Double(lhs), FirConstant::Double(rhs)) => {
+            canonical_f64_bits(*lhs) == canonical_f64_bits(*rhs)
+        }
+        (lhs, rhs) => lhs == rhs,
+    }
+}
+
+/// Java's `Float.floatToIntBits`: every NaN is one value.
+fn canonical_f32_bits(value: f32) -> u32 {
+    if value.is_nan() {
+        f32::NAN.to_bits()
+    } else {
+        value.to_bits()
+    }
+}
+
+/// Java's `Double.doubleToLongBits`: every NaN is one value.
+fn canonical_f64_bits(value: f64) -> u64 {
+    if value.is_nan() {
+        f64::NAN.to_bits()
+    } else {
+        value.to_bits()
+    }
 }
 
 fn floating_modulo(
@@ -523,5 +585,80 @@ mod tests {
             fir_constant_to_library_const(FirConstant::Int(1), Ty::Long),
             None
         );
+    }
+
+    #[test]
+    fn subword_bitwise_and_constant_value_equals_match_kotlin_semantics() {
+        assert_eq!(
+            evaluate_const_numeric(
+                ConstNumericOperation::BitwiseAnd,
+                (&FirConstant::Int(-1), Ty::Byte),
+                (&FirConstant::Int(0x0f), Ty::Byte),
+                Ty::Byte,
+            ),
+            Some(FirConstant::Int(0x0f))
+        );
+        assert_eq!(
+            evaluate_const_numeric(
+                ConstNumericOperation::BitwiseOr,
+                (&FirConstant::Int(1), Ty::Short),
+                (&FirConstant::Int(-128), Ty::Short),
+                Ty::Short,
+            ),
+            Some(FirConstant::Int(-127))
+        );
+        assert_eq!(
+            evaluate_const_numeric(
+                ConstNumericOperation::BitwiseXor,
+                (&FirConstant::UInt(12), Ty::UByte),
+                (&FirConstant::UInt(10), Ty::UByte),
+                Ty::UByte,
+            ),
+            Some(FirConstant::UInt(6))
+        );
+        assert_eq!(
+            evaluate_const_numeric_unary(
+                ConstNumericOperation::BitwiseNot,
+                (&FirConstant::UInt(0), Ty::UByte),
+                Ty::UByte,
+            ),
+            Some(FirConstant::UInt(255))
+        );
+        assert_eq!(
+            evaluate_const_numeric_unary(
+                ConstNumericOperation::BitwiseNot,
+                (&FirConstant::Int(1), Ty::Short),
+                Ty::Short,
+            ),
+            Some(FirConstant::Int(-2))
+        );
+
+        assert!(constant_value_equals(
+            (&FirConstant::Int(1), Ty::Int),
+            (&FirConstant::Int(1), Ty::Int)
+        ));
+        assert!(!constant_value_equals(
+            (&FirConstant::Int(1), Ty::Int),
+            (&FirConstant::Long(1), Ty::Long)
+        ));
+        assert!(!constant_value_equals(
+            (&FirConstant::Int(1), Ty::Int),
+            (&FirConstant::Null, Ty::Null)
+        ));
+        assert!(constant_value_equals(
+            (&FirConstant::Double(f64::NAN), Ty::Double),
+            (
+                &FirConstant::Double(f64::from_bits(0x7ff8_0000_0000_0001)),
+                Ty::Double
+            )
+        ));
+        assert!(!constant_value_equals(
+            (&FirConstant::Double(0.0), Ty::Double),
+            (&FirConstant::Double(-0.0), Ty::Double)
+        ));
+        assert!(constant_value_equals(
+            (&FirConstant::UInt(255), Ty::UByte),
+            (&FirConstant::UInt(-1), Ty::UByte)
+        ));
     }
 }

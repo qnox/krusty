@@ -282,6 +282,7 @@ pub(super) fn add_late_member_field(
     // property delegate (kotlinc's `MoveCompanionObjectFieldsLowering` replaces the delegate
     // origin on both hoisted class companions and interface/annotation companions).
     let field_sig = signature_formatter
+        .for_field(c, &field.name)
         .field_signature(
             &field.ty,
             type_parameter,

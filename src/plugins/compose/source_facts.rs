@@ -35,8 +35,8 @@ use branches::{Branched, GroupPlacement};
 use call_values::{argument_state, capture_kind, CallValues, CaptureKind};
 use callback_parameters::reject_result_callback_arguments;
 use composable_types::{
-    composable_arity, composable_return_arity, declared_composable_callback,
-    reject_composable_types,
+    composable_arity, composable_property_arity, composable_return_arity,
+    declared_composable_callback, reject_composable_types,
 };
 use declarations::{
     composable_declarations, signature_string, simple_type_name, unsupported_defaults,
@@ -45,8 +45,10 @@ use declarations::{
 use inline_library_calls::{
     file_reference, has_result, unexpanded_marker_refusals, InlineCallMarker, LambdaPlacement,
 };
-use returned_lambdas::returned_lambda;
 pub(super) use returned_lambdas::LambdaSite;
+use returned_lambdas::{
+    getter_lambda_names, getter_lambda_taker, returned_lambda, returned_lambda_of,
+};
 use static_values::StaticValues;
 
 /// The Compose facts of one file.
@@ -618,9 +620,8 @@ pub(super) fn record(
             include_lambda_calls(ir, &lambda_arguments, &calls, &mut direct_calls);
             continue;
         }
-        // The recompose lambda is numbered after the composable lambdas the function passes, those
-        // that stay in it; a sequence that also numbers another lambda, of the function's own or of
-        // an overload's, is not placed yet.
+        // The recompose lambda is numbered after the lambdas the function keeps and the lambdas of
+        // the overloads written before it.
         let lifting = crate::ir::IrLiftingSequence {
             source: source.source,
             owner: declaration.member.as_ref().map_or_else(
@@ -629,29 +630,6 @@ pub(super) fn record(
             ),
             container: declaration.name.as_str().into(),
         };
-        let relocated = lambda_arguments
-            .iter()
-            .map(|argument| argument.implementation)
-            .chain(
-                inlined
-                    .iter()
-                    .filter_map(|&lambda| match ir.exprs[lambda as usize] {
-                        IrExpr::Lambda { impl_fn, .. } => Some(impl_fn),
-                        _ => None,
-                    }),
-            )
-            .collect::<Vec<_>>();
-        if ir.lifts_other_than(&lifting, &relocated) {
-            rejections.push(PluginRejection {
-refusal: true,
-                span,
-                message: unsupported(
-                    "a composable function whose lambda numbering another lambda or overload shares",
-                ),
-            });
-            include_lambda_calls(ir, &lambda_arguments, &calls, &mut direct_calls);
-            continue;
-        }
         if let Some(what) = unsupported_lambda_use(
             ir,
             source,
@@ -843,6 +821,7 @@ refusal: true,
                 .member
                 .as_ref()
                 .map(|member| member.simple.as_str()),
+            property: None,
         };
         scope.register_lambdas(
             ir,
@@ -1039,6 +1018,7 @@ refusal: true,
             file_name: source.file_name,
             within: None,
             class: None,
+            property: None,
         };
         scope.register_lambdas(
             ir,
@@ -1049,6 +1029,54 @@ refusal: true,
                 caller_parameters: ir.functions[declaration.function as usize].params.len() as u32,
                 direct: &direct,
                 arguments: &lambda_arguments,
+                composable: false,
+            },
+            &mut direct_calls,
+            rejections,
+            &mut composable_lambdas,
+        );
+    }
+    // A getter that is not composable returns a composable lambda as a function does.
+    for property in &ir.package_properties {
+        let Some(crate::ir::IrLocalPropertyLayout::TopLevelAccessor {
+            getter,
+            setter: None,
+            receiver: None,
+            ..
+        }) = ir.local_property_layouts.get(&property.property)
+        else {
+            continue;
+        };
+        let Some(arity) = composable_property_arity(property, composable) else {
+            continue;
+        };
+        let Some(lambda) = returned_lambda_of(ir, *getter) else {
+            continue;
+        };
+        answered_lambdas.insert(lambda.lambda);
+        lambda_takers.push(getter_lambda_taker(*getter));
+        let (qualified, signature) = getter_lambda_names(
+            &package,
+            &property.name,
+            (ir.functions[*getter as usize].ret, Some(arity)),
+        );
+        let path = KeyPath {
+            signature: &signature,
+            package: &package,
+            file_name: source.file_name,
+            within: None,
+            class: None,
+            property: Some(&property.name),
+        };
+        scope.register_lambdas(
+            ir,
+            LambdaOwner {
+                path: &path,
+                qualified: &qualified,
+                caller: *getter,
+                caller_parameters: 0,
+                direct: &[],
+                arguments: &[lambda],
                 composable: false,
             },
             &mut direct_calls,
@@ -1114,6 +1142,7 @@ refusal: true,
                 file_name: source.file_name,
                 within: None,
                 class: Some(simple),
+                property: None,
             };
             scope.register_lambdas(
                 ir,
@@ -2401,6 +2430,7 @@ impl BodyScope<'_> {
             file_name: "",
             within: Some(&path),
             class: None,
+            property: None,
         };
         self.register_lambdas(
             ir,
