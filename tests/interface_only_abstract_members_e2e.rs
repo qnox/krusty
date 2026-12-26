@@ -28,3 +28,39 @@ fn an_implementing_class_is_accepted() {
         "ImplementedInterfaces",
     );
 }
+
+#[test]
+fn a_supertype_that_does_not_resolve_leaves_the_resolved_interface_obligations() {
+    common::assert_named_error_blocks_match_kotlinc(&[(
+        "test.kt",
+        "class A : Runnable, Unresolved\n\
+         class G : Runnable, Comparable<in Int>\n",
+    )]);
+}
+
+#[test]
+fn a_supertype_that_is_not_a_usable_type_owes_nothing() {
+    common::assert_named_error_blocks_match_kotlinc(&[(
+        "test.kt",
+        "class B : Comparable\nclass D : Comparable<Int, Int>\n",
+    )]);
+}
+
+#[test]
+fn a_deprecated_interface_still_leaves_its_members_unimplemented() {
+    common::assert_named_error_blocks_match_kotlinc(&[(
+        "test.kt",
+        "class C : java.util.Observer\n",
+    )]);
+}
+
+#[test]
+fn an_override_with_the_wrong_result_is_the_implementation_and_only_its_result_is_reported() {
+    common::assert_named_error_blocks_match_kotlinc(&[(
+        "test.kt",
+        "interface Source<T> { fun required(): T }\n\
+         class Wrong : Source<String> {\n\
+         \x20   override fun required(): Int = 1\n\
+         }\n",
+    )]);
+}

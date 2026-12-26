@@ -445,9 +445,10 @@ fn exported_source_property_bridge(
 /// and lives in another package.
 fn enclosing_protected_subclass(
     ir: &IrFile,
+    classifiers: &crate::member_dispatch::CheckedDispatchClassifiers<'_>,
     caller: krusty::ir::ClassId,
     target: krusty::types::TypeName,
-) -> Option<krusty::types::TypeName> {
+) -> Result<Option<krusty::types::TypeName>, crate::member_dispatch::MissingClassifier> {
     let mut pending = std::collections::VecDeque::from([caller]);
     let mut seen = krusty::fx_hash::HashSet::default();
     seen.insert(caller);
@@ -456,17 +457,19 @@ fn enclosing_protected_subclass(
             if !seen.insert(next) {
                 continue;
             }
-            let next_name = ir.classes.get(next as usize)?.fq_name;
+            let Some(next_name) = ir.classes.get(next as usize).map(|class| class.fq_name) else {
+                return Ok(None);
+            };
             if next_name != target
                 && next_name.namespace() != target.namespace()
-                && extends_target(ir, next, target)
+                && crate::member_dispatch::inherits(classifiers, next_name, target)?
             {
-                return Some(next_name);
+                return Ok(Some(next_name));
             }
             pending.push_back(next);
         }
     }
-    None
+    Ok(None)
 }
 
 /// Every exact classifier edge out of `class`'s lexical enclosure. A function can be attached to
@@ -513,33 +516,6 @@ pub(super) fn enclosing_classes(
     }
 }
 
-fn extends_target(
-    ir: &IrFile,
-    class: krusty::ir::ClassId,
-    target: krusty::types::TypeName,
-) -> bool {
-    let mut current = class;
-    let mut seen = krusty::fx_hash::HashSet::default();
-    while seen.insert(current) {
-        let Some(declared) = ir.classes.get(current as usize) else {
-            return false;
-        };
-        if declared.superclass == target
-            || declared
-                .interfaces
-                .iter_ids()
-                .any(|interface| interface == target)
-        {
-            return true;
-        }
-        let Some(superclass) = ir.class_id_by_name(declared.superclass) else {
-            return false;
-        };
-        current = superclass;
-    }
-    false
-}
-
 /// The local-variable names of a protected property accessor's parameters: the setter's value is
 /// named as its declaration names it.
 fn protected_property_parameter_names(
@@ -563,8 +539,8 @@ fn protected_property_parameter_names(
 /// Plan the private and protected member bridges and hand them to the emit run.
 ///
 /// Both emission passes read the same IR and the bridges depend on neither dead nor rescued
-/// lambdas, so only the discovery pass computes them. The static accessors do depend on which
-/// lambda implementations are emitted, so [`static_accessors::replan`] runs on every pass.
+/// lambdas, so they are planned once before the first pass. The static accessors do depend on which
+/// lambda implementations are emitted, so [`static_accessors::select_for_pass`] runs on every pass.
 pub(super) fn plan_member_bridges(
     ir: &IrFile,
     facade: &str,
@@ -572,15 +548,26 @@ pub(super) fn plan_member_bridges(
     opts: &EmitOptions,
     contexts: &[static_accessors::EmissionContext],
 ) {
-    let private_calls = cross_owner_member_calls(
+    let bridges = cross_owner_member_calls(
         ir,
         facade,
         contexts,
         opts.jvm_default != JvmDefaultMode::Disable,
         env.property_realizations,
-    )
-    .publish(env.run);
-    *env.run.private_member_bridge_calls.borrow_mut() = private_calls;
+        &env.dispatch_classifiers,
+    );
+    match bridges {
+        Ok(bridges) => {
+            let private_calls = bridges.publish(env.run);
+            *env.run.private_member_bridge_calls.borrow_mut() = private_calls;
+        }
+        Err(unknown) => {
+            krusty::trace_compiler!("emit", "JVM member access bridges: {unknown}");
+            env.run.set_emit_error(
+                "member access bridges are missing a checked backend classifier fact".to_string(),
+            );
+        }
+    }
 }
 
 /// Find private instance calls whose caller and declaration are different JVM classes, and
@@ -595,11 +582,13 @@ pub(super) fn cross_owner_member_calls(
     contexts: &[static_accessors::EmissionContext],
     private_interface_bodies_are_members: bool,
     realizations: &crate::property_realizations::PropertyRealizations,
-) -> MemberAccessBridges {
+    classifiers: &crate::member_dispatch::CheckedDispatchClassifiers<'_>,
+) -> Result<MemberAccessBridges, crate::member_dispatch::MissingClassifier> {
     let exporting = static_accessors::inline_functions_exporting_private_access(ir, contexts);
     let mut private = krusty::fx_hash::HashSet::default();
     let mut private_calls = krusty::fx_hash::HashMap::default();
     let mut protected = krusty::fx_hash::HashMap::default();
+    let mut missing = None;
     let mut scan = |owner: &str,
                     caller: Option<krusty::ir::ClassId>,
                     root: krusty::ir::ExprId,
@@ -989,7 +978,16 @@ pub(super) fn cross_owner_member_calls(
                             // and expression-owner spellings may name the anonymous caller; neither is
                             // an alternate source of subclass identity.
                             let bridge_owner = caller.and_then(|caller| {
-                                enclosing_protected_subclass(ir, caller, dependency.owner)
+                                enclosing_protected_subclass(
+                                    ir,
+                                    classifiers,
+                                    caller,
+                                    dependency.owner,
+                                )
+                                .unwrap_or_else(|unknown| {
+                                    missing = Some(unknown);
+                                    None
+                                })
                             });
                             if let Some(bridge_owner) = bridge_owner {
                                 krusty::trace_compiler!(
@@ -1033,10 +1031,13 @@ pub(super) fn cross_owner_member_calls(
             );
         }
     }
-    MemberAccessBridges {
-        private,
-        private_calls,
-        protected,
+    match missing {
+        Some(unknown) => Err(unknown),
+        None => Ok(MemberAccessBridges {
+            private,
+            private_calls,
+            protected,
+        }),
     }
 }
 

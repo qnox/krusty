@@ -173,6 +173,12 @@ impl<'a> FileLowering<'a> {
         {
             return self.import_data("kt_type_number").map(Some);
         }
+        if let Some(symbol) = target
+            .obj_internal()
+            .and_then(super::classifier_shapes::runtime_provided_descriptor)
+        {
+            return self.import_data(symbol).map(Some);
+        }
         if let Some(descriptor) = self.declared_class_descriptor(target) {
             return Ok(Some(descriptor));
         }
