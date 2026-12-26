@@ -208,7 +208,7 @@ fn translated_call_and_return_wrappers_behave_as_the_c_compilers_own() {
 }
 
 #[test]
-fn a_helper_with_more_than_calls_and_returns_is_an_error_that_names_it() {
+fn a_helper_with_control_flow_or_an_intrinsic_is_an_error_that_names_it() {
     let Some(compiler) = c_compiler() else {
         return;
     };
@@ -216,51 +216,35 @@ fn a_helper_with_more_than_calls_and_returns_is_an_error_that_names_it() {
         return;
     };
     let scratch = Scratch::new();
-    let source = scratch.0.join("branchy.c");
-    std::fs::write(
-        &source,
-        "int pick(int a) { return a > 3 ? a * 2 : a; }\nint plain(int a) { return pick(a); }\n",
-    )
-    .unwrap();
-    let bitcode = scratch.0.join("branchy.bc");
-    let made = std::process::Command::new(&compiler)
-        .args(["-O1", "-c", "-emit-llvm", "-o"])
-        .arg(&bitcode)
-        .arg(&source)
-        .output()
-        .expect("run the C compiler");
-    if !made.status.success() {
+    let Some(module) = bitcode_of(
+        &compiler,
+        &scratch,
+        "extern int sink(int);\nint pick(int a) { if (a > 3) return sink(a); return 0; }\nint popcount(long a) { return __builtin_popcountl(a); }\nvoid spin(void) { __asm__ volatile(\"pause\"); }\n",
+    ) else {
         return;
-    }
-    let module = Module::parse(&std::fs::read(&bitcode).unwrap()).expect("decode the module");
+    };
     let error =
-        translate(&module, &helpers(&["pick"]), target).expect_err("a comparison is not read yet");
+        translate(&module, &helpers(&["pick"]), target).expect_err("a branch is not read yet");
     assert_eq!(error.helper, "pick");
     assert_eq!(
         error.to_string(),
-        "cannot translate the C helper `pick`: its integer or float comparison is not supported yet"
+        "cannot translate the C helper `pick`: its branch is not supported yet"
+    );
+    let error = translate(&module, &helpers(&["popcount"]), target).expect_err("an intrinsic");
+    assert_eq!(
+        error.to_string(),
+        "cannot translate the C helper `popcount`: it calls the intrinsic `llvm.ctpop.i64`, which is not supported yet"
+    );
+    let error = translate(&module, &helpers(&["spin"]), target).expect_err("inline assembly");
+    assert_eq!(
+        error.to_string(),
+        "cannot translate the C helper `spin`: it contains inline assembly, which is not supported yet"
     );
     let error = translate(&module, &helpers(&["missing"]), target).expect_err("no such helper");
     assert_eq!(
         error.to_string(),
         "cannot translate the C helper `missing`: the library has no such function"
     );
-}
-
-/// Bitcode of `source` for the host, or `None` when the C compiler cannot write it.
-fn bitcode_of(compiler: &str, scratch: &Scratch, source: &str) -> Option<Module> {
-    let path = scratch.0.join("module.c");
-    std::fs::write(&path, source).unwrap();
-    let bitcode = scratch.0.join("module.bc");
-    let made = std::process::Command::new(compiler)
-        .args(["-O1", "-c", "-emit-llvm", "-o"])
-        .arg(&bitcode)
-        .arg(&path)
-        .output()
-        .expect("run the C compiler");
-    made.status
-        .success()
-        .then(|| Module::parse(&std::fs::read(&bitcode).unwrap()).expect("decode the module"))
 }
 
 #[test]
@@ -322,6 +306,137 @@ fn the_most_negative_64_bit_integer_keeps_its_value() {
 
 fn helpers<'a>(names: &[&'a str]) -> Vec<Helper<'a>> {
     names.iter().map(|name| Helper::named(name)).collect()
+}
+
+/// Bitcode of `source` for the host, or `None` when the C compiler cannot write it. The source
+/// stays in the scratch directory as `module.c`.
+fn bitcode_of(compiler: &str, scratch: &Scratch, source: &str) -> Option<Module> {
+    let path = scratch.0.join("module.c");
+    std::fs::write(&path, source).unwrap();
+    let bitcode = scratch.0.join("module.bc");
+    let made = std::process::Command::new(compiler)
+        .args(["-O1", "-ffp-contract=off", "-c", "-emit-llvm", "-o"])
+        .arg(&bitcode)
+        .arg(&path)
+        .output()
+        .expect("run the C compiler");
+    made.status
+        .success()
+        .then(|| Module::parse(&std::fs::read(&bitcode).unwrap()).expect("decode the module"))
+}
+
+/// Helpers that compute: every integer operation, the casts between widths, comparisons, select,
+/// loads and stores through computed and struct addresses, and floating-point arithmetic. Each
+/// takes its inputs as arguments, so the C compiler cannot fold it away.
+const COMPUTING: &str = "\
+struct S { char c; long l; int i; short s; };
+int w_arith(int a, int b) { return (a * b + a - b) ^ ((a | b) & (a << 3)); }
+int w_div(int a, int b) { return a / b + a % b; }
+unsigned w_udiv(unsigned a, unsigned b) { return a / b + a % b + (a >> 2) + (a >> 1); }
+int w_sar(int a) { return (a >> 3) - (a >> 1); }
+long w_ext(int a, unsigned b) { return (long)a + (long)b; }
+int w_trunc(long a) { return (int)a; }
+long w_select(int c, long a, long b) { return c ? a : b; }
+int w_cmp(long a, long b) { return (a < b) + 2 * (a == b) + 4 * ((unsigned long)a > (unsigned long)b); }
+long w_index(long *p, int i) { return p[i] + p[i + 1]; }
+void w_store(long *p, int i, long v) { p[i] = v + p[i]; }
+long w_struct(struct S *s) { return s->l + s->i + s->s + s->c; }
+struct N { struct { int x, y; } i; long k; };
+int w_nested(struct N *p, long i) { return p[i].i.y + p[i].i.x; }
+double w_fp(double a, double b) { return a * b + a / b - a; }
+int w_fcmp(double a, double b) { return (a < b) + 2 * (a == b) + 4 * (a != b) + 8 * (a >= b); }
+double w_conv(int i, unsigned u, float f, long l) { return i + u + f + (double)l; }
+int w_toint(double d) { return (int)d; }
+unsigned long w_ptr(char *p, long off) { return (unsigned long)(p + off); }
+";
+
+const COMPUTING_MAIN: &str = "\
+#include <stdio.h>
+struct S { char c; long l; int i; short s; };
+int w_arith(int, int);
+int w_div(int, int);
+unsigned w_udiv(unsigned, unsigned);
+int w_sar(int);
+long w_ext(int, unsigned);
+int w_trunc(long);
+long w_select(int, long, long);
+int w_cmp(long, long);
+long w_index(long *, int);
+void w_store(long *, int, long);
+long w_struct(struct S *);
+struct N { struct { int x, y; } i; long k; };
+int w_nested(struct N *, long);
+double w_fp(double, double);
+int w_fcmp(double, double);
+double w_conv(int, unsigned, float, long);
+int w_toint(double);
+unsigned long w_ptr(char *, long);
+int main(void) {
+    int ints[] = {0, 1, -1, 7, -9, 123456, -2147483647 - 1, 2147483647};
+    long longs[] = {0, 1, -1, 4294967296L, -4294967297L, 9223372036854775807L};
+    for (int x = 0; x < 8; x++) {
+        for (int y = 0; y < 8; y++) {
+            int a = ints[x], b = ints[y];
+            printf(\"%d %d %u %d %ld %d\\n\", w_arith(a, b), (b != 0 && !(a == -2147483647 - 1 && b == -1)) ? w_div(a, b) : 0,
+                   b != 0 ? w_udiv((unsigned)a, (unsigned)b) : 0u, w_sar(a), w_ext(a, (unsigned)b), w_trunc((long)a * b));
+        }
+    }
+    for (int x = 0; x < 6; x++) {
+        for (int y = 0; y < 6; y++) {
+            printf(\"%ld %d %ld\\n\", w_select(x & 1, longs[x], longs[y]), w_cmp(longs[x], longs[y]), (long)w_trunc(longs[x] + y));
+        }
+    }
+    long cells[6] = {10, 20, 30, 40, 50, 60};
+    w_store(cells, 2, 5);
+    printf(\"%ld %ld %ld\\n\", w_index(cells, 1), w_index(cells, 2), cells[2]);
+    struct S s = {-3, 1000000000000L, -77, 12345};
+    printf(\"%ld\\n\", w_struct(&s));
+    struct N nested[2] = {{{1, 2}, 3}, {{40, 50}, 6}};
+    printf(\"%d %d\\n\", w_nested(nested, 0), w_nested(nested, 1));
+    double ds[] = {0.0, 1.5, -2.25, 1e10, 3.0};
+    for (int x = 0; x < 5; x++) {
+        for (int y = 0; y < 5; y++) {
+            printf(\"%.6f %d\\n\", w_fp(ds[x], ds[y] + 0.5), w_fcmp(ds[x], ds[y]));
+        }
+    }
+    printf(\"%d\\n\", w_fcmp(__builtin_nan(\"\"), 1.0));
+    printf(\"%.4f %d %d\\n\", w_conv(-5, 4000000000u, 2.5f, -9000000000L), w_toint(-7.9), w_toint(123456.75));
+    char buffer[8];
+    printf(\"%d\\n\", w_ptr(buffer, 5) - w_ptr(buffer, 0) == 5);
+    return 0;
+}
+";
+
+#[test]
+fn translated_computing_helpers_behave_as_the_c_compilers_own() {
+    let Some(compiler) = c_compiler() else {
+        return;
+    };
+    let Some(target) = NativeTarget::host() else {
+        return;
+    };
+    let scratch = Scratch::new();
+    let Some(module) = bitcode_of(&compiler, &scratch, COMPUTING) else {
+        return;
+    };
+    let names = [
+        "w_arith", "w_div", "w_udiv", "w_sar", "w_ext", "w_trunc", "w_select", "w_cmp", "w_index",
+        "w_store", "w_struct", "w_nested", "w_fp", "w_fcmp", "w_conv", "w_toint", "w_ptr",
+    ];
+    let object = translate(&module, &helpers(&names), target).expect("translate the helpers");
+    let main = scratch.0.join("main.c");
+    std::fs::write(&main, COMPUTING_MAIN).unwrap();
+    let translated = scratch.0.join("translated.o");
+    std::fs::write(&translated, object).unwrap();
+    let source = scratch.0.join("module.c");
+    let from_c = run(&compiler, &[&source, &main], &scratch.0.join("from_c"));
+    let from_bitcode = run(
+        &compiler,
+        &[&translated, &main],
+        &scratch.0.join("from_bitcode"),
+    );
+    assert!(from_c.lines().count() > 100, "{from_c}");
+    assert_eq!(from_bitcode, from_c);
 }
 
 #[test]
