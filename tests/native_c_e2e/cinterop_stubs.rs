@@ -102,11 +102,12 @@ fn helpers_a_library_carries_as_bitcode_run_as_kotlin_natives_build_of_them_does
     assert_eq!(run(&work.join("app.kexe")), expected);
 }
 
-/// C code in a `.def` file, defined `static` as `posix.def` defines its helpers.
+/// C code in a `.def` file: helpers defined `static` as `posix.def` defines its, one of them
+/// updating a global variable the code defines.
 const SECTION_DEFINITION: &str = "\
 package = section
 ---
-static int counter;
+int counter;
 static int add_ints(int a, int b) { return a + b; }
 static int bump(int by) { counter += by; return counter; }
 static double halve(double value) { return value / 2; }

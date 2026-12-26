@@ -280,6 +280,7 @@ pub(crate) fn interop_library(request: InteropRequest<'_>) -> Result<KlibWriter,
                     })
                     .collect(),
                 macros: options.macros.clone(),
+                library: request.unique_name,
                 headers: &header_list,
                 code: &def.code,
             },
@@ -307,7 +308,12 @@ pub(crate) fn interop_library(request: InteropRequest<'_>) -> Result<KlibWriter,
             }
             true => Some(Definition::Header),
         };
-        if let Ok(stubs) = function_stubs(&mapper, function, definition, def_archive.is_some()) {
+        if let Ok(stubs) = function_stubs(
+            &mapper,
+            function,
+            definition,
+            def_archive.is_some().then_some(request.unique_name),
+        ) {
             contents.functions.extend(stubs);
         }
     }
