@@ -144,3 +144,5 @@ fn a_class_inherits_the_implementations_of_its_interfaces_public_members_only() 
         "the interface's private member is no declaration the class implements"
     );
 }
+
+mod language_function_overrides;
