@@ -256,7 +256,8 @@ fun wordedEither(a: Int, b: Int) {
 #[test]
 fn the_built_in_version_writes_the_bytes_the_plugin_writes() {
     let classpath = vec![common::stdlib_jar()];
-    let plugin = super::compiler_plugin_fixture::kotlinc_plugin_jar("power-assert-compiler-plugin.jar");
+    let plugin =
+        super::compiler_plugin_fixture::kotlinc_plugin_jar("power-assert-compiler-plugin.jar");
     let kotlinc_options = [
         format!("-Xplugin={}", plugin.display()),
         "-P".to_string(),
