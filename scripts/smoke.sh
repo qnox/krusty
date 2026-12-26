@@ -401,7 +401,7 @@ build_cli
 #                     and the bytecode corpora against the reference compiler
 #   <v> native-focus  scripts/target-conformance-regressions.sh native
 #   <v> wasm-focus    scripts/target-conformance-regressions.sh wasm
-#   <max> diagnostics the diagnostics test data lane; a full run compiles every case, so it runs
+#   <v> diagnostics   the diagnostics test data lane; a full run compiles every case, so it runs
 #                     when the branch changes its expectations or KRUSTY_SMOKE_DIAGNOSTICS=1
 # Deadlines and parallelism: see KRUSTY_SMOKE_JOBS and the *_TIMEOUT_SECONDS defaults below.
 # A job's output goes to a log that is printed only when the job fails. All jobs run to the end so
@@ -562,7 +562,7 @@ run_versions() {
     start_job "$v" nonbox
     case " $lanes " in *" native "*) start_job "$v" native-focus ;; esac
     case " $lanes " in *" wasm-js "*|*" wasm-wasi "*) start_job "$v" wasm-focus ;; esac
-    if [ "$diagnostics" = 1 ] && [ "$v" = "$newest" ]; then start_job "$v" diagnostics; fi
+    if [ "$diagnostics" = 1 ]; then start_job "$v" diagnostics; fi
   done
   # A run that scheduled nothing must not read as a pass.
   [ "${#order[@]}" -gt 0 ] || { echo "smoke: no conformance job was scheduled" >&2; exit 1; }
