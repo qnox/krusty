@@ -231,6 +231,12 @@ impl<'a> BodyLowering<'a, '_, '_> {
             // Every Native target addresses with one 64-bit word.
             return Some(Ok(Some(self.builder.ins().iconst(types::I32, 8))));
         }
+        if realization
+            .declared_signature()
+            .is_some_and(krusty::backend::DependencyCallableSignature::is_static_c_function)
+        {
+            return Some(self.static_c_function(args));
+        }
         let intrinsic = realization
             .compiler_intrinsic
             .or(realization.member_realization.compiler_intrinsic())
