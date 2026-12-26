@@ -1789,8 +1789,6 @@ pub fn actualization(
         // generates for a class of its kind (`equals`/`hashCode`/`toString` of a data or value
         // class) are members every such class has. Neither is evidence that the class lacks the
         // member, so neither is owed, and an alias whose scope was not published owes nothing.
-        // kotlinc does not match an enum class's constructors at all: an enum's constructors are
-        // private to it.
         let alias_owners = actual_member_owners(headers, bindings, pair.actual)
             .into_iter()
             .filter(|owner| {
@@ -1805,11 +1803,14 @@ pub fn actualization(
             .any(|alias| !bindings.dependency_scopes.contains(alias));
         // The record states functions, properties and constructors; an enum entry or a nested
         // classifier of a dependency target is not in it, so its absence proves nothing.
-        let expect_is_enum = headers
-            .stub(pair.expect)
-            .is_some_and(|stub| stub.flags.has(DeclarationFlags::ENUM));
+        // An enum class's and an object's constructors are private to it, so kotlinc does not
+        // match them: an implementation owes neither.
+        let constructs_itself = headers.stub(pair.expect).is_some_and(|stub| {
+            stub.flags.has(DeclarationFlags::ENUM) || stub.flags.has(DeclarationFlags::SINGLETON)
+        });
         let owes = |child: &DeclarationStub| {
             !(unpublished_scope
+                || child.kind == DeclarationKind::Constructor && constructs_itself
                 || dependency_alias_target
                     && (child
                         .flags
@@ -1817,7 +1818,6 @@ pub fn actualization(
                         || child
                             .flags
                             .has(crate::fir::DeclarationFlags::COMPILER_GENERATED)
-                        || child.kind == DeclarationKind::Constructor && expect_is_enum
                         || child.visibility == crate::types::Visibility::Internal
                         || !matches!(
                             child.kind,
