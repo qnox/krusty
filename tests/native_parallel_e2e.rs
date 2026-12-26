@@ -103,10 +103,7 @@ fn a_program_that_throws_and_catches_answers_the_same_with_the_parallel_switch()
         &["-target", "linux_x64", "-Xnative-parallel"],
     )
     .expect("the same host");
-    assert_eq!(
-        plain,
-        "caught 7\ncaught 7\n666334\n2\nindex\narithmetic\n"
-    );
+    assert_eq!(plain, "caught 7\ncaught 7\n666334\n2\nindex\narithmetic\n");
     assert_eq!(parallel, plain);
 }
 
