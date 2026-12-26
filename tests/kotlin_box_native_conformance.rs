@@ -21,6 +21,8 @@ use krusty_native::{CraneliftBackend, Entry, NativeTarget};
 use super::box_lane::{self, Lane, ModuleCase, Outcome};
 use super::box_ratchet::Platform;
 
+#[path = "kotlin_box_native_conformance/installed_interface_overrides.rs"]
+mod installed_interface_overrides;
 #[path = "kotlin_box_native_conformance/projected_library_types.rs"]
 mod projected_library_types;
 
