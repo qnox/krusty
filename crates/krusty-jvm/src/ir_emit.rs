@@ -4710,6 +4710,8 @@ impl<'a> Emitter<'a> {
                 ..
             }
         );
+        let target = property_access::property_store_slot(&access, *operation.ty);
+        let value = self.reference_slot_operand(value, target).unwrap_or(value);
         // A value that cannot carry the operand stack (a handler, suspension, or loop transfer)
         // spills BOTH operands in source order (receiver, then value), then reloads them. Spilling
         // only the value would reverse observable side effects. An ordinary branchy value keeps the
@@ -4763,7 +4765,6 @@ impl<'a> Emitter<'a> {
             return;
         }
         // The assigned value is bridged to what the realization stores, the mirror of the read's bridge.
-        let target = property_access::property_store_slot(&access, *operation.ty);
         if let Some(temps) = &spilled {
             let (slot, value_ty, _) = temps[1];
             load(value_ty, slot, code);
