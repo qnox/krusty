@@ -114,7 +114,6 @@ compiler/testData/diagnostics/tests/callableReference/kt34314.kt
 compiler/testData/diagnostics/tests/callableReference/kt52503.kt
 compiler/testData/diagnostics/tests/callableReference/resolve/chooseCallableReferenceDependingOnInferredReceiver.kt
 compiler/testData/diagnostics/tests/cast/IsErasedAllowForTypeWithIrrelevantMixin.kt
-compiler/testData/diagnostics/tests/cast/bare/UnrelatedIs.kt
 compiler/testData/diagnostics/tests/cast/classVsClassIsCheck.kt
 compiler/testData/diagnostics/tests/cast/classVsClassIsCheckAndIntersectionType.kt
 compiler/testData/diagnostics/tests/cast/classVsClassIsCheckJava.kt
@@ -206,7 +205,6 @@ compiler/testData/diagnostics/tests/contextSensitiveResolutionUsingExpectedType/
 compiler/testData/diagnostics/tests/contextSensitiveResolutionUsingExpectedType/nestedInheritors/guard.kt
 compiler/testData/diagnostics/tests/contextSensitiveResolutionUsingExpectedType/typePosition/nonTrivialTypes.kt
 compiler/testData/diagnostics/tests/contextSensitiveResolutionUsingExpectedType/typePosition/regularlyResolved.kt
-compiler/testData/diagnostics/tests/contextSensitiveResolutionUsingExpectedType/typePosition/regularlyResolvedNoGenericArgument.kt
 compiler/testData/diagnostics/tests/contextSensitiveResolutionUsingExpectedType/typePosition/typeParameter.kt
 compiler/testData/diagnostics/tests/contracts/suppressContractWarning.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/UninitializedEnumCompanionVals.kt
@@ -395,7 +393,6 @@ compiler/testData/diagnostics/tests/inference/pcla/fixationOnDemand/scopeNavigat
 compiler/testData/diagnostics/tests/inference/pcla/fixationOnDemand/scopeNavigation/genericScopeOwner/AnyReceiverFunctionCall.kt
 compiler/testData/diagnostics/tests/inference/pcla/fixationOnDemand/scopeNavigation/genericScopeOwner/GenericPropertyAccess.kt
 compiler/testData/diagnostics/tests/inference/pcla/fixationOnDemand/scopeNavigation/genericScopeOwner/GenericPropertyAssignment.kt
-compiler/testData/diagnostics/tests/inference/pcla/fixationOnDemand/syntaxForms/TypeCastExpression.kt
 compiler/testData/diagnostics/tests/inference/pcla/fixingTVForLambadaWithShallowDependencyToOuter2.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt43710b.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt49263.kt
@@ -603,7 +600,6 @@ compiler/testData/diagnostics/tests/multimodule/duplicateClass/differentGenericA
 compiler/testData/diagnostics/tests/multimodule/duplicateMethod/classVsFunctionGenericsInParamsMismatch.kt
 compiler/testData/diagnostics/tests/multimodule/inaccessibleAnnotationInImplicitLambdaParameters.kt
 compiler/testData/diagnostics/tests/multimodule/inaccessibleSuperTypeWithRepeatedContext.kt
-compiler/testData/diagnostics/tests/multiplatform/actualAnnotationsNotMatchExpect/actualInnerClassMissingMember.kt
 compiler/testData/diagnostics/tests/multiplatform/actualAnnotationsNotMatchExpect/skippedAnnotations.kt
 compiler/testData/diagnostics/tests/multiplatform/actualAnnotationsNotMatchExpect/unresolvedReference.kt
 compiler/testData/diagnostics/tests/multiplatform/actualClassifierMustHasTheSameMembersAsNonFinalExpectClassifierChecker/changeFunctionTypeParameterNamesInOverride.kt
@@ -945,7 +941,6 @@ compiler/testData/diagnostics/tests/typealias/typeAliasInvisibleObject.kt
 compiler/testData/diagnostics/tests/typealias/typealiasRhsRepeatedAnnotationInArguments.kt
 compiler/testData/diagnostics/tests/typealias/typealiasRhsRepeatedAnnotations.kt
 compiler/testData/diagnostics/tests/types/bareWithSubjectTypeAlias.kt
-compiler/testData/diagnostics/tests/unnamedParameterOnOverride.kt
 compiler/testData/diagnostics/tests/unqualifiedEnum/unqualifiedEnum.kt
 compiler/testData/diagnostics/tests/unsignedTypes/allowedVarargsOfUnsignedTypes.kt
 compiler/testData/diagnostics/tests/unsignedTypes/lateinitUnsignedType.kt

@@ -1603,8 +1603,10 @@ fn visit_inline_plan(plan: &InlineBodyPlan, visit: &mut impl FnMut(Ty)) {
 }
 
 /// Whether `constructor` is published so another file can construct the class through its
-/// declaring file's entry: a non-private constructor without context
+/// declaring file's entry: a constructor without context
 /// parameters of a class that is not abstract, `sealed`, an `enum`, an object, or an interface.
+/// A private constructor is published too: an inline function of the class that is inlined into
+/// another file constructs through it there.
 /// An `inner` class entry takes its enclosing instance first.
 fn constructible_from_another_file(
     index: &crate::fir::ResolvedModuleIndex,
@@ -1614,10 +1616,7 @@ fn constructible_from_another_file(
     let Some(header) = index.declaration_header(constructor) else {
         return false;
     };
-    if header.kind != crate::fir::DeclarationKind::Constructor
-        || header.visibility == crate::types::Visibility::Private
-        || header.flags.has(Flag::EXPECT)
-    {
+    if header.kind != crate::fir::DeclarationKind::Constructor || header.flags.has(Flag::EXPECT) {
         return false;
     }
     let Some(owner) = index

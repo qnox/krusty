@@ -371,7 +371,7 @@ impl<'a> OpenedKlibLibraries<'a> {
     ///
     /// The declarations, bodies and reference bindings are a function of the archives' content and
     /// the roles this input assembly gave them, so every open of the same input set shares one
-    /// build. Only the identities and lookups a compilation interns are its own.
+    /// build, and the identities and lookups derived from it at one API level.
     pub fn into_libraries(self) -> Result<KlibLibraries, KlibLibrariesOpenError> {
         let key = self.shared_key()?;
         let weight = super::resident_budget::retained_bytes(

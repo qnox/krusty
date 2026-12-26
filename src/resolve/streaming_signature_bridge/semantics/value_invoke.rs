@@ -182,9 +182,7 @@ impl ProductionSignatureSemantics<'_> {
     fn selected_invoke(
         result: Ty,
     ) -> Result<crate::fir::InvokeSelection, crate::fir::DiagnosticId> {
-        crate::fir::ResolvedTy::new(result)
-            .map(crate::fir::InvokeSelection::Selected)
-            .map_err(|_| Self::failure())
+        Self::resolved(result).map(crate::fir::InvokeSelection::Selected)
     }
 
     pub(in crate::resolve::streaming_signature_bridge) fn invoke_argument_expectations_for_refresh(
