@@ -199,16 +199,16 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                     spread: argument.spread,
                 });
             }
-            if wrapped_contextual_call(argument.value, graph) {
+            let defer_to_expectation = |argument: &'a SigCallArgument| {
                 // The type is only an overload-probing placeholder. `contextual_call` makes the
                 // semantic adapter ignore it as evidence and return the selected parameter; final
-                // materialization then re-evaluates the wrapped call under that expectation.
+                // materialization then re-evaluates the call under that expectation.
                 let placeholder = ResolvedTy::new(Ty::ty_param(
                     "\0sig:wrapped-contextual-call-result",
                     Ty::nullable(Ty::obj("kotlin/Any")),
                 ))
                 .expect("a signature-only type variable is publishable inside graph evaluation");
-                return Ok(SigCallArgumentProbe::Typed(ResolvedSigCallArgument {
+                SigCallArgumentProbe::Typed(ResolvedSigCallArgument {
                     ty: placeholder,
                     origin: argument.origin,
                     name,
@@ -218,9 +218,12 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                     trailing_lambda: argument.trailing_lambda,
                     contextual_call: true,
                     wrapped_contextual_call: true,
-                }));
+                })
+            };
+            if wrapped_contextual_call(argument.value, graph) {
+                return Ok(defer_to_expectation(argument));
             }
-            let ty = evaluate_expression(
+            let ty = match evaluate_expression(
                 semantics,
                 owner,
                 argument.value,
@@ -228,7 +231,16 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                 demand,
                 memo,
                 computing,
-            )?;
+            ) {
+                Ok(ty) => ty,
+                // A call whose own postponed lambda needs a variable only the enclosing
+                // parameter fixes (`sortedWith(compareBy { it.id })`) cannot be typed before that
+                // parameter is selected; it is re-evaluated under it.
+                Err(_) if call_with_postponed_lambda(argument.value, graph) => {
+                    return Ok(defer_to_expectation(argument));
+                }
+                Err(error) => return Err(error),
+            };
             Ok(SigCallArgumentProbe::Typed(ResolvedSigCallArgument {
                 ty,
                 origin: argument.origin,
@@ -872,6 +884,22 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             demand: &'state mut dyn FnMut(DeclarationId) -> Result<ResolvedSignature, DiagnosticId>,
             memo: &'state mut HashMap<SigExprId, ResolvedTy>,
             computing: &'state mut crate::fx_hash::HashSet<SigExprId>,
+        }
+
+        /// Whether `expression` is a call that passes a lambda literal.
+        fn call_with_postponed_lambda(expression: SigExprId, graph: &SignatureGraph) -> bool {
+            let arguments = match graph.expr(expression) {
+                Some(SigExpr::Call { arguments, .. } | SigExpr::MemberCall { arguments, .. }) => {
+                    arguments
+                }
+                _ => return false,
+            };
+            graph.call_arguments(arguments).iter().any(|argument| {
+                matches!(
+                    graph.expr(argument.value),
+                    Some(SigExpr::ContextualFunction { .. })
+                )
+            })
         }
 
         /// Whether an outer parameter expectation can reach a call only through a result wrapper.
