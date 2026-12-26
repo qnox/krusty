@@ -32,7 +32,7 @@ impl Parser<'_> {
                     | Some(TokenKind::LBrace)
                     | Some(TokenKind::Dot)
                     | Some(TokenKind::ColonColon)
-            )
+            ) || self.at_lambda_or_labelled_lambda_at(j)
         })
     }
 
@@ -62,6 +62,7 @@ impl Parser<'_> {
                         | Some(TokenKind::AndAnd)
                         | Some(TokenKind::OrOr)
                 )
+                || self.at_lambda_or_labelled_lambda_at(j)
                 || continuation == Some(TokenKind::Question)
                     && self
                         .t
