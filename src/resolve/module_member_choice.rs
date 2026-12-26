@@ -1,5 +1,6 @@
 //! Choosing a module member from the arguments typed before its lambdas are.
 
+use super::callable_candidate_selection::shaped_declared_parameters;
 use super::*;
 
 impl<'a> Checker<'a> {
@@ -35,7 +36,12 @@ impl<'a> Checker<'a> {
                     trailing_lambda,
                 },
             );
-            let Some(score) = call_applicability::score(
+            // Specificity compares declarations: a parameter inferred from the argument is not
+            // an exact fit that outranks another overload's declared one.
+            let declared = member.generic_sig.as_ref().and_then(|generic| {
+                Some((generic, shaped_declared_parameters(generic, &contextual)?))
+            });
+            let Some(score) = call_applicability::score_with_declaration(
                 self,
                 scope,
                 &params,
@@ -46,6 +52,13 @@ impl<'a> Checker<'a> {
                     arg_names,
                     trailing_lambda,
                 },
+                None,
+                declared
+                    .as_ref()
+                    .map(|(generic, params)| call_applicability::DeclaredParameters {
+                        params,
+                        formals: &generic.formals,
+                    }),
             ) else {
                 continue;
             };
@@ -84,14 +97,18 @@ impl<'a> Checker<'a> {
         ) else {
             return contextual.params.clone();
         };
-        let indices = visible
+        let typed = visible
             .into_iter()
-            .map(|parameter| contextual.parameter_indices[parameter])
-            .collect::<Vec<_>>();
-        let bindings = self.partial_argument_evidence(
+            .zip(arguments.partial_arg_tys)
+            .enumerate()
+            .filter_map(|(source, (parameter, actual))| {
+                Some((source, contextual.parameter_indices[parameter], (*actual)?))
+            });
+        let bindings = self.member_argument_bindings(
             generic,
-            (&indices, arguments.partial_arg_tys),
             member.call_sig.vararg_index,
+            (arguments.args, arguments.arg_names),
+            typed,
         );
         contextual
             .params
@@ -110,39 +127,65 @@ impl<'a> Checker<'a> {
             .collect()
     }
 
-    /// What the arguments typed so far bind a member's formals to. They constrain the formals as
-    /// every call's arguments do, so one typed as a subtype of its parameter binds them through
-    /// its supertypes.
-    pub(super) fn typed_member_argument_bindings(
+    /// What the arguments typed so far bind a member's formals to, each named by its source
+    /// position and the parameter it fills. They constrain the formals as every call's arguments
+    /// do, so one typed as a subtype of its parameter binds them through its supertypes.
+    fn member_argument_bindings(
         &self,
-        member: &crate::libraries::LibraryMember,
-        generic: &GenericMethod,
-        typed: &[Option<Ty>],
-        argument_names: Option<&[Option<String>]>,
+        signature: &crate::libraries::GenericSig,
+        vararg_index: Option<usize>,
+        (args, names): (&[ExprId], Option<&[Option<String>]>),
+        typed: impl Iterator<Item = (usize, usize, Ty)>,
     ) -> crate::symbol_resolver::GSigBinds {
         let evidence = typed
-            .iter()
-            .enumerate()
-            .filter_map(|(source_index, actual)| {
-                let actual = (*actual)?;
-                let parameter_index = argument_names
-                    .and_then(|names| names.get(source_index))
-                    .and_then(|name| name.as_ref())
-                    .and_then(|name| {
-                        generic
-                            .param_names
-                            .iter()
-                            .position(|parameter| parameter == name)
-                    })
-                    .unwrap_or(member.context_count + source_index);
-                Some((parameter_index, actual, false))
+            .map(|(source, parameter, actual)| {
+                // A spread or named argument of a vararg parameter is the whole array.
+                let whole_array = args
+                    .get(source)
+                    .is_some_and(|&a| self.file.is_spread_arg(a))
+                    || names
+                        .and_then(|names| names.get(source))
+                        .is_some_and(Option::is_some);
+                (parameter, actual, whole_array)
             })
             .collect::<Vec<_>>();
         crate::symbol_resolver::infer_generic_call_bindings_from_symbols(
             &self.fed_source(),
-            &generic.signature,
+            signature,
             evidence,
+            vararg_index,
+        )
+    }
+
+    /// [`Self::member_argument_bindings`] for the arguments of a selected member, which fill
+    /// its parameters by name or in order after the context parameters.
+    pub(super) fn typed_member_argument_bindings(
+        &self,
+        member: &crate::libraries::LibraryMember,
+        generic: &GenericMethod,
+        args: &[ExprId],
+        typed: &[Option<Ty>],
+        argument_names: Option<&[Option<String>]>,
+    ) -> crate::symbol_resolver::GSigBinds {
+        let positions = typed.iter().enumerate().filter_map(|(source, actual)| {
+            let actual = (*actual)?;
+            let parameter = argument_names
+                .and_then(|names| names.get(source))
+                .and_then(|name| name.as_ref())
+                .and_then(|name| {
+                    generic
+                        .param_names
+                        .iter()
+                        .position(|parameter| parameter == name)
+                })
+                .unwrap_or(member.context_count + source);
+            Some((source, parameter, actual))
+        });
+        self.member_argument_bindings(
+            &generic.signature,
             member.call_sig.vararg_index,
+            (args, argument_names),
+            positions,
         )
     }
 }

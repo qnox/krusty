@@ -11,7 +11,7 @@ pub(super) fn is_exact_argument_rank(expected: Ty, actual: Ty) -> bool {
 
 /// The call-site signature's parameters, before inference binds its variables, in the order of
 /// the scored shape. `None` when the shape names a parameter the signature does not declare.
-fn shaped_declared_parameters(
+pub(super) fn shaped_declared_parameters(
     signature: &crate::libraries::GenericSig,
     shape: &ContextualCallShape,
 ) -> Option<Vec<Ty>> {

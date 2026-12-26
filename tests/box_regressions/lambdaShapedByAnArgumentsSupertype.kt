@@ -36,6 +36,17 @@ class Builder {
     }
 }
 
+// A parameter inferred from its argument does not outrank another overload's declared one.
+class Ranked {
+    fun <T> pick(value: T, block: (T) -> Int): Int = -1
+    fun pick(value: CharSequence, block: (Int) -> Int): Int = block(value.length)
+}
+
+// A spread argument of a vararg parameter binds its element type.
+class Spread {
+    fun <T> join(vararg values: T, extra: T, block: (T) -> Int): Int = block(extra) + values.size
+}
+
 fun plugin(body: Builder.() -> Unit) {
     Builder().body()
 }
@@ -49,5 +60,10 @@ fun box(): String {
         on(Send) { request -> proceed(request + 2) }
         on(Length()) { text -> text.length + 1 }
     }
-    return if (seen == "p13p2p34") "OK" else seen
+    seen += Ranked().pick("text") { it + 1 }
+    seen += Spread().join(*arrayOf("a"), extra = "bb") { it.length }
+    with(Spread()) {
+        seen += join(*arrayOf("c", "d"), extra = "eee") { it.length }
+    }
+    return if (seen == "p13p2p34535") "OK" else seen
 }

@@ -5770,6 +5770,7 @@ impl<'a> Checker<'a> {
                 member_receiver,
                 member,
                 GenericMemberQuery {
+                    args,
                     partial_args: Some(partial_arg_tys),
                     partial_arg_names: argument_names.as_deref(),
                     explicit_type_args: &explicit_type_args,
@@ -42369,6 +42370,7 @@ impl<'a> Checker<'a> {
         query: GenericMemberQuery<'_>,
     ) -> Option<GenericMemberPlan> {
         let GenericMemberQuery {
+            args,
             partial_args,
             partial_arg_names,
             explicit_type_args,
@@ -42449,7 +42451,7 @@ impl<'a> Checker<'a> {
         }
         let typed = partial_args.unwrap_or_default();
         for (formal, actual) in
-            self.typed_member_argument_bindings(member, &gm, typed, partial_arg_names)
+            self.typed_member_argument_bindings(member, &gm, args, typed, partial_arg_names)
         {
             input_subst.entry(formal).or_insert(actual);
         }
