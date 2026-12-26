@@ -30,21 +30,30 @@ fun literalFallbacks(n: Long?, m: Int?): Long {
 
 fun literalFallbacksBox(): Boolean = literalFallbacks(null, null) == 0L && literalFallbacks(2L, 3) == 9L
 
-fun <T> same(value: T): T = value
+fun <T> same(x: T): T = x
+
+fun <T> two(x: T, tag: String = "a"): T = x
 
 fun fallbackForms(n: Long?, m: Long?, i: Int, c: Boolean): Long {
     val viaRun: Long = (n ?: runIt { 0 })
     val viaGeneric = n ?: same(0)
+    val viaIf = n ?: if (c) 0 else 1
+    val viaNested = n ?: same(same(0))
+    val viaNamed = n ?: same(x = 0)
+    val viaDefault = n ?: two(0)
+    val ifNested = if (c) n else same(same(0))
+    val ifNamed = if (c) n else same(x = 0)
+    val ifDefault = if (c) n else two(0)
     val viaParens = n ?: (0)
     val viaChain = n ?: m ?: 0
     val joined = n ?: i
     val branchGeneric: Long = (if (c) n else same(0)) ?: 0
     val widened: Long = viaGeneric
-    val sum: Long = viaRun + widened + viaParens + viaChain + branchGeneric
+    val sum: Long = viaRun + widened + viaIf + viaNested + viaNamed + viaDefault + (ifNested ?: 0) + (ifNamed ?: 0) + (ifDefault ?: 0) + viaParens + viaChain + branchGeneric
     return if (joined is Long) sum + joined else sum + (joined as Int)
 }
 
 fun fallbackFormsBox(): Boolean =
-    fallbackForms(null, null, 5, true) == 0L + 0 + 0 + 0 + 5 &&
-        fallbackForms(2L, 3L, 5, false) == 2L + 2 + 2 + 2 + 2 &&
-        fallbackForms(null, 4L, 5, false) == 0L + 0 + 0 + 4 + 5
+    fallbackForms(null, null, 5, true) == 5L &&
+        fallbackForms(2L, 3L, 5, false) == 18L &&
+        fallbackForms(null, 4L, 5, false) == 10L

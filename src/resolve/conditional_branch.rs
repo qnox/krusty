@@ -407,24 +407,21 @@ impl Checker<'_> {
         .then_some(std::borrow::Cow::Borrowed(signature))
     }
 
-    /// Whether every formal the result mentions is constrained only by integer-literal arguments
-    /// (`same(0)`). Such a literal has no type of its own until its use fixes one, so the call is
-    /// still open to a sibling branch exactly like a result-only formal: `if (c) n else same(0)`
-    /// with `n: Long?` completes `same` against `Long?`.
+    /// Whether every formal the result mentions is constrained only by arguments whose own result
+    /// is still open to an integer literal (`same(0)`, `same(same(0))`, `same(x = 0)`). Such an
+    /// argument has no type of its own until its use fixes one, so the call is still open to a
+    /// sibling branch exactly like a result-only formal: `if (c) n else same(0)` with `n: Long?`
+    /// completes `same` against `Long?`. The arguments come from the call's recorded mapping, so
+    /// named, defaulted and nested forms read the same way as positional ones.
     fn result_formals_fixed_only_by_integer_literals(
         &self,
         expression: ExprId,
         signature: &GenericSig,
     ) -> bool {
-        let Expr::Call { args, .. } = self.file.expr(expression) else {
+        let Some(commitment) = self.resolved_call_arg_slots.get(&expression) else {
             return false;
         };
-        let positional = self
-            .file
-            .call_arg_names
-            .get(&expression.0)
-            .is_none_or(|names| names.iter().all(Option::is_none));
-        if !positional || args.len() != signature.params.len() || signature.receiver.is_some() {
+        if signature.receiver.is_some() {
             return false;
         }
         let mut result_formals = signature
@@ -437,18 +434,28 @@ impl Checker<'_> {
         result_formals.peek().is_some()
             && result_formals.all(|formal| {
                 let formal = std::slice::from_ref(formal);
-                let mut mentions = signature
-                    .params
+                let mut mentions = commitment
+                    .argument_bindings
                     .iter()
-                    .zip(args)
-                    .filter(|(parameter, _)| crate::types::ty_mentions_param(**parameter, formal))
+                    .filter(|binding| {
+                        signature
+                            .params
+                            .get(binding.parameter)
+                            .is_some_and(|parameter| {
+                                crate::types::ty_mentions_param(*parameter, formal)
+                            })
+                    })
                     .peekable();
                 mentions.peek().is_some()
-                    && mentions.all(|(_, argument)| {
-                        super::integer_constants::folded_integer_literal(self.file, *argument)
-                            .is_some()
-                    })
+                    && mentions
+                        .all(|binding| self.argument_is_open_to_integer_literal(binding.argument))
             })
+    }
+
+    /// An integer-literal argument, or a call whose own result is open in the same way.
+    fn argument_is_open_to_integer_literal(&self, argument: ExprId) -> bool {
+        super::integer_constants::folded_integer_literal(self.file, argument).is_some()
+            || self.conditional_call_result_signature(argument).is_some()
     }
 
     /// Whether the call selected at `call` recorded no solution for its `formal` at `index`. A

@@ -118,6 +118,15 @@ impl Checker<'_> {
                     },
                     e,
                 );
+                // A constant fallback takes the type the join adapted it to (`n ?: if (c) 0 else 1`
+                // is `Long`), so the literals under it are that type's constants.
+                let adapted = conditional_branch::integer_constant_branch_types(
+                    self,
+                    &[(lhs, lt), (rhs, rt)],
+                );
+                if adapted[1] != rt {
+                    self.expr_expected(&rhs_scope, rhs, adapted[1]);
+                }
                 self.record_flexible_join(e, [lhs, rhs], joined, true);
                 self.publish_conditional_intersection(e, [(lhs, lt), (rhs, rt)], joined);
                 joined
