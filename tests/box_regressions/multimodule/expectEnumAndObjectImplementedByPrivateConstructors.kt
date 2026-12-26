@@ -28,7 +28,7 @@ actual enum class Order(val size: Int) {
     LITTLE(2),
 }
 
-actual typealias Sets = kotlin.text.Charsets
+actual typealias Sets = kotlin.Unit
 
 fun box(): String {
     val result = commonBox() + Order.BIG.size + Order.LITTLE.size
