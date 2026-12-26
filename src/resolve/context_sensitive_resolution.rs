@@ -48,6 +48,9 @@ impl Checker<'_> {
         name: &str,
         expected: Option<Ty>,
     ) -> Option<Ty> {
+        if self.binds_lexical_classifier(scope, name) {
+            return None;
+        }
         let mut explicit = Vec::new();
         for (namespace, declared_name) in self.function_import_scope.explicit_targets(name) {
             let record = self.fed_source().symbols(namespace, &declared_name);
