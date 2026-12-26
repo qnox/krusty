@@ -274,6 +274,7 @@ export KRUSTY_LANGUAGE_VERSION="$v"
 export KRUSTY_KOTLINC="${KRUSTY_KOTLINC:-$(just kotlinc "$v")}"
 export KRUSTY_KOTLIN_BOX_DIR="${KRUSTY_KOTLIN_BOX_DIR:-$(just box-corpus "$v")}"
 export KRUSTY_KOTLIN_NATIVE="${KRUSTY_KOTLIN_NATIVE:-$(just kotlin-native "$v")}"
+just platform-libraries "$v" >/dev/null
 export KRUSTY_DEPS_CACHE="${KRUSTY_DEPS_CACHE:-$PWD/target/cache/krusty-deps}"
 export RUST_MIN_STACK="${RUST_MIN_STACK:-134217728}"
 # A local checkout has no published recorded-byte archive, so the reference compiler compiles a
@@ -554,7 +555,7 @@ run_versions() {
     kotlinc_of[$v]="$kc"
     box_of[$v]="$bc"
     case " $lanes " in
-      *" native "*) kn="$(just kotlin-native "$v")" || exit 1; native_of[$v]="$kn" ;;
+      *" native "*) kn="$(just kotlin-native "$v")" || exit 1; native_of[$v]="$kn"; just platform-libraries "$v" >/dev/null || exit 1 ;;
     esac
   done
   for v in "$@"; do
