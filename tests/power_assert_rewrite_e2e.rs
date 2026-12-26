@@ -228,3 +228,49 @@ fun referenced(a: Int) {
         Some(vec![rejected.to_string(), rejected.to_string()])
     );
 }
+
+/// Calls that pass no message of their own, compared class for class with kotlinc's plugin.
+const DIAGRAMS_ONLY: &str = r#"
+fun total(count: Int) {
+    require(count == 3)
+}
+
+fun both(a: Int, b: Int) {
+    require(a == 2 && b == 1)
+}
+
+fun either(a: Int, b: Int) {
+    require(a == 2 || b == 1)
+}
+"#;
+
+#[test]
+fn the_built_in_version_writes_the_bytes_the_plugin_writes() {
+    let classpath = vec![common::stdlib_jar()];
+    let plugin =
+        super::compiler_plugin_fixture::kotlinc_plugin_jar("power-assert-compiler-plugin.jar");
+    let kotlinc_options = [
+        format!("-Xplugin={}", plugin.display()),
+        "-P".to_string(),
+        format!("plugin:{POWER_ASSERT_PLUGIN_ID}:function=kotlin.require"),
+    ];
+    let reference = common::compare_with_kotlinc_plugin(
+        "Main",
+        DIAGRAMS_ONLY,
+        "MainKt",
+        &classpath,
+        "1.8",
+        &kotlinc_options,
+    )
+    .expect("the reference compiler");
+    let classes = compile_with_rewrite(DIAGRAMS_ONLY, classpath).expect("krusty compiles");
+    let written = classes
+        .iter()
+        .find(|(name, _)| name == "MainKt")
+        .map(|(_, bytes)| bytes);
+    assert!(
+        written == Some(&reference.reference_bytes),
+        "MainKt must be byte-identical to kotlinc's:\n{}",
+        reference.reference
+    );
+}
