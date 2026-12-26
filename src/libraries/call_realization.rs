@@ -40,11 +40,28 @@ pub struct DirectCFunction {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CStructMember {
     offset: u64,
+    in_place_array: bool,
 }
 
 impl CStructMember {
     pub(crate) fn new(offset: u64) -> Self {
-        Self { offset }
+        Self {
+            offset,
+            in_place_array: false,
+        }
+    }
+
+    /// A member that is a C array: it reads as the address it lives at, not as a loaded value.
+    pub(crate) fn array(offset: u64) -> Self {
+        Self {
+            offset,
+            in_place_array: true,
+        }
+    }
+
+    /// Whether the member reads as its own address (a C array member).
+    pub fn is_array(&self) -> bool {
+        self.in_place_array
     }
 
     /// The member's distance from the start of its struct, in bytes.

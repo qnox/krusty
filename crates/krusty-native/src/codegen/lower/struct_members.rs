@@ -39,14 +39,15 @@ impl BodyLowering<'_, '_, '_> {
         let Some(address) = self.member_address(member, receiver)? else {
             return Ok(None);
         };
-        if krusty::backend::address_carriers::native_pointed_carrier(
-            self.file.classifiers,
-            result
-                .non_null()
-                .nominal_classifier()
-                .ok_or("a struct member of no class")?,
-        )
-        .is_some()
+        if member.is_array()
+            || krusty::backend::address_carriers::native_pointed_carrier(
+                self.file.classifiers,
+                result
+                    .non_null()
+                    .nominal_classifier()
+                    .ok_or("a struct member of no class")?,
+            )
+            .is_some()
         {
             return Ok(Some(address));
         }
