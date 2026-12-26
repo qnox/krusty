@@ -553,14 +553,15 @@ impl BodyLowering<'_, '_, '_> {
                         "a `{ty:?}` in a position that requires a reference"
                     ));
                 };
-                // Kotlin promises no identity for a box, but `-Xjvm-platform-behavior` asks for the
-                // JVM's answers, which box a scalar read out of a box again
-                // (`Quirk::NativeSmartCastReusesGuardedPrimitiveBox`).
-                if self
-                    .file
-                    .ir
-                    .reference
+                // Kotlin promises no identity for a box, so the box a scalar was read out of is
+                // handed back rather than a second one allocated. `-Xjvm-platform-behavior` asks
+                // for the JVM's answers (`Quirk::NativeSmartCastReusesGuardedPrimitiveBox`) and
+                // `-Xkotlinc-native-runtime` for kotlinc-native's, which box again
+                // (`Quirk::NativeUnboxedScalarIsReboxed`).
+                let reference = self.file.ir.reference;
+                if reference
                     .has(krusty::kotlin_version::Quirk::NativeSmartCastReusesGuardedPrimitiveBox)
+                    && !reference.has(krusty::kotlin_version::Quirk::NativeUnboxedScalarIsReboxed)
                 {
                     if let Some(&(boxed, unboxed_ty)) = self.unboxed_from.get(&value) {
                         if unboxed_ty == ty {
@@ -753,8 +754,13 @@ fun nonCallOperandUnboxesBeforeInline(value: Int?): Boolean {
 fun main() { nonCallOperandUnboxesBeforeInline(null) }
 "#;
         assert!(
-            emits_int_box(non_call_operand, QuirkFixes::NONE),
-            "ordinary local variable unboxes before entering inline lambda so subsequent boxing allocates"
+            emits_int_box(non_call_operand, QuirkFixes::all(QuirkKind::NativeRuntime)),
+            "ordinary local variable unboxes before entering inline lambda so subsequent boxing \
+             allocates, as kotlinc-native's runtime does"
+        );
+        assert!(
+            !emits_int_box(non_call_operand, QuirkFixes::NONE),
+            "krusty's own runtime hands back the box the scalar was read from"
         );
 
         let bool_when = r#"
