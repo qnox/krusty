@@ -1,12 +1,15 @@
 //! kotlinc's names for the methods it lifts lambdas and local functions into.
 //!
 //! `LocalDeclarationsLowering` names a lifted callable after the declarations around it, joined by
-//! `$`: the outermost declaration (`outer`, `_init_` for constructors and initializers, `_get_x_`
-//! for an accessor), then one segment per enclosing local callable, then its own. A lambda's
-//! segment is `lambda$N`; a local function's is its name, or `name$N` when that name is already
-//! taken in the sequence. `N` counts the lambdas and name-clashing local functions of the sequence
-//! in source order, including lambdas that are spliced at inline call sites and so never become a
-//! method. A suspend lambda becomes a class of its own and takes no number.
+//! `$`: the outermost declaration (`outer`, `_init_` for constructors and direct callables of
+//! unnamed initializers, `_get_x_` for an accessor), then one segment per enclosing local callable,
+//! then its own. Inside an unnamed initializer (`init {}` or a bodiless enum entry's arguments),
+//! a callable already enclosed in a local function or lambda drops the fallback `_init_$` prefix
+//! (`a$b`, `lambda$0$0`). A lambda's segment is `lambda$N`; a local function's is its name, or
+//! `name$N` when that name is already taken in the sequence. `N` counts the lambdas and
+//! name-clashing local functions of the sequence in source order, including lambdas that are
+//! spliced at inline call sites and so never become a method. A suspend lambda becomes a class of
+//! its own and takes no number.
 //! An inline declaration's delegated-property helper uses `lambda-N`; ordinary delegated locals
 //! keep the same numbering and segment shape as other lambdas.
 //!
@@ -228,14 +231,26 @@ pub(super) fn number(
         let (mut name, start) = match (lambda_class, helper_access.lambda_path_start(function)) {
             (Some((index, _, method)), _) => (method.to_owned(), index + 1),
             (None, Some(start)) => ("invoke".to_owned(), start),
-            (None, None) => (
-                site.path
+            (None, None) => {
+                let first_container = site
+                    .path
                     .first()
-                    .and_then(|step| containers.get(&(sequence, step.position)))
-                    .cloned()
-                    .unwrap_or_else(|| segment_spelling(&site.container)),
-                0,
-            ),
+                    .and_then(|step| ir.lifting_sequences.get(sequence)?.get(&step.position))
+                    .map(|entry| entry.container);
+                let omit_init_prefix = site.path.len() > 1
+                    && first_container
+                        .is_some_and(|container| is_unnamed_initializer(sequence, container));
+                let prefix = if omit_init_prefix {
+                    String::new()
+                } else {
+                    site.path
+                        .first()
+                        .and_then(|step| containers.get(&(sequence, step.position)))
+                        .cloned()
+                        .unwrap_or_else(|| segment_spelling(&site.container))
+                };
+                (prefix, 0)
+            }
         };
         let physical_top_ordinal = (start == 0)
             .then(|| physical_top_lambda_ordinals.ordinals.get(&function))
@@ -244,7 +259,9 @@ pub(super) fn number(
             let Some(segment) = segments.get(&(sequence, step.position)) else {
                 return false;
             };
-            name.push('$');
+            if !name.is_empty() {
+                name.push('$');
+            }
             match (index, physical_top_ordinal) {
                 (0, Some(ordinal)) => name.push_str(&format!("lambda${ordinal}")),
                 _ => name.push_str(segment),
@@ -376,6 +393,16 @@ fn container_segment(ir: &IrFile, container: Option<IrEnclosure>, name: &str) ->
         .filter(|function| ir.value_class_renamed_functions.contains(function))
         .map(|function| ir.functions[function as usize].name.as_str());
     segment_spelling(renamed.unwrap_or(name))
+}
+
+/// Whether a sequence entry was lowered from an unnamed initializer (`init {}` or a bodiless enum
+/// entry's constructor arguments) rather than a constructor or value-class `constructor-impl`.
+fn is_unnamed_initializer(sequence: &IrLiftingSequence, container: Option<IrEnclosure>) -> bool {
+    sequence.container.as_ref() == "<init>"
+        && matches!(
+            container,
+            Some(IrEnclosure::ClassInitializer(_) | IrEnclosure::Classifier(_)) | None
+        )
 }
 
 /// Whether `container` is the primary `constructor-impl` of a value class.
@@ -543,13 +570,54 @@ fn unnamed_segment(scope: Option<u32>, inline_delegate: bool, next: &mut u32) ->
 
 #[cfg(test)]
 mod tests {
-    use super::{segment_spelling, unnamed_segment};
+    use super::{is_unnamed_initializer, segment_spelling, unnamed_segment};
     use krusty::compiler::emit_analyzed;
     use krusty::diag::DiagSink;
     use krusty::features::Session;
+    use krusty::fir::SourceFileId;
+    use krusty::ir::{IrEnclosure, IrLiftingSequence};
     use krusty::jvm::class_node::ClassNode;
     use krusty::jvm::jvm_libraries::JvmLibraries;
     use krusty::source::SourceInput;
+
+    #[test]
+    fn unnamed_initializers_match_only_init_sequences_outside_constructors() {
+        let init_seq = IrLiftingSequence {
+            source: SourceFileId::from_raw(0),
+            owner: "class:Demo".into(),
+            container: "<init>".into(),
+        };
+        let prop_seq = IrLiftingSequence {
+            source: SourceFileId::from_raw(0),
+            owner: "class:Demo".into(),
+            container: "prop".into(),
+        };
+
+        assert!(is_unnamed_initializer(
+            &init_seq,
+            Some(IrEnclosure::ClassInitializer(0)),
+        ));
+        assert!(is_unnamed_initializer(
+            &init_seq,
+            Some(IrEnclosure::Classifier(0)),
+        ));
+        assert!(is_unnamed_initializer(&init_seq, None));
+        assert!(!is_unnamed_initializer(
+            &init_seq,
+            Some(IrEnclosure::Constructor {
+                class: 0,
+                ordinal: 0,
+            }),
+        ));
+        assert!(!is_unnamed_initializer(
+            &init_seq,
+            Some(IrEnclosure::Function(0)),
+        ));
+        assert!(!is_unnamed_initializer(
+            &prop_seq,
+            Some(IrEnclosure::ClassInitializer(0)),
+        ));
+    }
 
     fn method_names(bytes: &[u8]) -> Vec<String> {
         ClassNode::read(bytes)

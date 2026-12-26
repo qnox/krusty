@@ -877,7 +877,13 @@ impl<'a> FileLowering<'a> {
         self.walkable_classes.get(&internal).copied()
     }
 
+    /// Whether a class of this file could stand behind `ty` without the runtime being able to walk
+    /// it. An array is a final classifier no class implements, so it never is one, whatever
+    /// other collections the unit declares.
     pub(super) fn implements_unwalkable_collection_of(&self, ty: Ty) -> bool {
+        if ty.non_null().is_array() {
+            return false;
+        }
         self.collection_shape_of(ty)
             .is_some_and(|shape| self.unwalkable_collections.contains(&shape))
     }
