@@ -45,7 +45,9 @@ mod session;
 
 pub use download::{Curl, Fetcher};
 pub use environment::{Environment, Platform};
-pub use fir::{ClassHeader, ClassKind, ClassStatus, FunctionHeader, Modality};
+pub use fir::{
+    ClassHeader, ClassKind, ClassStatus, MemberHeader, MemberKind, MemberStatus, Modality,
+};
 pub use host::{Host, HostError};
 pub use ksp::{GeneratedKind, KspGenerated, KspHost, KspLoad, KspOutcome, KspOutputs};
 pub use pins::{ArtifactPin, JdkPin, Pins};
