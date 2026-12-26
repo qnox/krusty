@@ -40,7 +40,6 @@ module=6:stdlib public package=2[6:kotlin,10:concurrent] declaration=1[9:getAndS
 module=6:stdlib public package=2[6:kotlin,10:concurrent] declaration=1[9:getAndSet] member=16343775082591179359 mask=0
 module=6:stdlib public package=2[6:kotlin,10:concurrent] declaration=1[9:getAndSet] member=7087368710665989708 mask=0
 module=6:stdlib public package=2[6:kotlin,2:io] declaration=1[12:readlnOrNull] member=7812724542178902408 mask=0
-module=6:stdlib public package=2[6:kotlin,2:io] declaration=1[15:printlnToStdErr] member=7388995851591833220 mask=0
 module=6:stdlib public package=2[6:kotlin,2:io] declaration=1[8:readLine] member=4068756944774542915 mask=0
 module=6:stdlib public package=2[6:kotlin,2:js] declaration=2[10:JsFileName,6:<init>] member=1280618353163213788 mask=1
 module=6:stdlib public package=2[6:kotlin,2:js] declaration=2[11:JsNoRuntime,6:<init>] member=12801060637557984885 mask=1
@@ -295,8 +294,6 @@ module=6:stdlib public package=3[6:kotlin,6:native,8:internal] declaration=2[11:
 module=6:stdlib public package=3[6:kotlin,6:native,8:internal] declaration=2[11:NSSetAsKSet,8:contains] member=14957674162582652904 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,8:internal] declaration=2[11:NSSetAsKSet,8:iterator] member=8062689420742628886 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,8:internal] declaration=2[14:NSArrayAsKList,3:get] member=17040240128607434727 mask=0
-module=6:stdlib public package=3[6:kotlin,6:native,8:internal] declaration=2[14:NativePtrArray,3:get] member=17040240128607434727 mask=0
-module=6:stdlib public package=3[6:kotlin,6:native,8:internal] declaration=2[14:NativePtrArray,3:set] member=7290224226179343645 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,8:internal] declaration=2[18:NSDictionaryAsKMap,11:containsKey] member=9731690865476434608 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,8:internal] declaration=2[18:NSDictionaryAsKMap,13:containsValue] member=5884482582806051058 mask=0
 module=6:stdlib public package=3[6:kotlin,6:native,8:internal] declaration=2[18:NSDictionaryAsKMap,3:get] member=17313154185234348010 mask=0
