@@ -649,7 +649,8 @@ pub fn js_library(lib: &Path, name: &str, sources: &[(&str, &str)]) -> Result<Ve
     for (file, text) in sources {
         std::fs::write(work.join(file), text).map_err(|error| error.to_string())?;
     }
-    let output = Command::new(lib.with_file_name("bin").join("kotlinc-js"))
+    let mut command = Command::new(lib.with_file_name("bin").join("kotlinc-js"));
+    command
         .current_dir(&work)
         .arg("-Xir-produce-klib-file")
         .arg(format!("-Xklib-relative-path-base={}", work.display()))
@@ -657,9 +658,13 @@ pub fn js_library(lib: &Path, name: &str, sources: &[(&str, &str)]) -> Result<Ve
         .arg(&work)
         .arg("-libraries")
         .arg(lib.join("kotlin-stdlib-js.klib"))
-        .args(sources.iter().map(|(file, _)| file))
-        .output()
-        .map_err(|error| format!("run kotlinc-js: {error}"))?;
+        .args(sources.iter().map(|(file, _)| file));
+    let output = live_reference::run_reference(
+        &mut command,
+        "fixture-kotlinc-js",
+        live_reference::Weight::Light,
+    )
+    .map_err(|error| format!("run kotlinc-js: {error}"))?;
     let result = if output.status.success() {
         std::fs::read(work.join(format!("{name}.klib"))).map_err(|error| error.to_string())
     } else {
