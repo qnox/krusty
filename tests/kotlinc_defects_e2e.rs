@@ -1195,6 +1195,50 @@ fn krusty_reproduces_a_native_runtime_detail_only_when_asked() {
     }
 }
 
+/// The `toList()` of a one-element collection grows on kotlinc-native, whose library's body
+/// answers `listOf(element)` there. It takes both details of that runtime
+/// (`IterableToListRunsTheStandardLibraryBody` for the body, `SingleElementListIsArrayList` for
+/// the list it builds), so the whole switch reproduces it and either quirk alone does not.
+#[test]
+fn a_one_element_to_list_grows_only_under_the_whole_native_runtime_switch() {
+    let source = include_str!("kotlinc_native_runtime/singleElementToListIsArrayList.kt");
+    let grows = "grew to 2; grew to 2; grew to 2";
+    let read_only = "read-only; read-only; read-only";
+    if let Some(answer) = common::kotlin_native_box(source) {
+        assert_eq!(answer, grows, "kotlinc-native");
+    }
+    let reproduce = QuirkKind::NativeRuntime
+        .reproduce_argument()
+        .expect("the kind has a flag");
+    let body = format!(
+        "{reproduce}={}",
+        Quirk::IterableToListRunsTheStandardLibraryBody.name()
+    );
+    let single = format!("{reproduce}={}", Quirk::SingleElementListIsArrayList.name());
+    let both = format!(
+        "{reproduce}={},{}",
+        Quirk::IterableToListRunsTheStandardLibraryBody.name(),
+        Quirk::SingleElementListIsArrayList.name()
+    );
+    for (arguments, expected) in [
+        (&[][..], read_only),
+        (&[reproduce][..], grows),
+        (&[both.as_str()][..], grows),
+        (&[body.as_str()][..], read_only),
+        (&[single.as_str()][..], read_only),
+    ] {
+        if let Some(outcome) =
+            krusty_native_outcome(source, common::FragmentCompilation::Together, arguments)
+        {
+            assert_eq!(
+                outcome,
+                Outcome::Answer(expected.to_owned()),
+                "{arguments:?}"
+            );
+        }
+    }
+}
+
 /// Every defect, with what the reference release gives for its program.
 fn defects() -> Vec<(Quirk, Defect, Outcome)> {
     let release = ReferenceProfile::of_release(environment_release());
