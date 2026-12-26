@@ -1759,6 +1759,7 @@ impl<'a> Body<'a> {
                 provider,
                 params,
                 dispatch_receiver_ty,
+                continuation,
                 ..
             } = &**call_callee =>
             {
@@ -1775,6 +1776,8 @@ impl<'a> Body<'a> {
                     Ty::Int,
                     krusty::backend::default_arguments::mask_words(params.len()),
                 ));
+                // A suspend entry's continuation follows the masks.
+                frame.extend(*continuation);
                 self.direct_call(function, &frame, &args)?;
             }
             // Only the file that declares the class lays its object out, so its entry for the
