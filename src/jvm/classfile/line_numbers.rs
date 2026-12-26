@@ -394,7 +394,10 @@ impl CodeBuilder {
     /// entries at `pc`, where `InplaceArgumentsMethodTransformer` leaves the call's line label.
     pub fn mark_in_place_call_line(&mut self, index: usize, pc: u16, line: u32) {
         let line = line.min(u32::from(u16::MAX)) as u16;
-        if !self.lines.mark(line) || self.dead || self.bytes.len() > u16::MAX as usize {
+        // A body that never returns (`error(..)`) leaves the code dead by the time its arguments
+        // are done, yet `pc` is where it began, in live code: the entry still belongs there.
+        let begins_dead = self.dead && usize::from(pc) >= self.bytes.len();
+        if !self.lines.mark(line) || begins_dead || self.bytes.len() > u16::MAX as usize {
             return;
         }
         self.settle_dead_line(pc);
