@@ -302,17 +302,11 @@ enum/enumEntriesNameClashes.kt
 enum/kt20651_inlineLambda.kt
 enum/kt7257.kt
 enum/kt7257_anonObjectInit.kt
-evaluate/intrinsicConst/bitwiseOperations.kt
-evaluate/intrinsicConst/equals_after.kt
 evaluate/intrinsicConst/kCallableNameWithSideEffect.kt
 evaluate/serialization/annotationOnFakeOverride.kt
 evaluate/serialization/annotationSerialization.kt
 evaluate/serialization/typeAnnotation.kt
-evaluate/ubyteOperations.kt
-evaluate/uintOperations.kt
-evaluate/ulongOperations.kt
 evaluate/useCorrectToString.kt
-evaluate/ushortOperations.kt
 extensionFunctions/extensionFunctionAsAnExpression.kt
 extensionFunctions/extensionFunctionAsAnExpressionWithNestedType.kt
 extensionFunctions/extensionReceiverIsNotInlined.kt
