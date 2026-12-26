@@ -9451,7 +9451,21 @@ impl<'a> Checker<'a> {
                 // be decided now and an empty local level lets the next tower level participate.
                 let local_candidate_count =
                     direct_local_overloads.len() + local_extension_overloads.len();
+                let lone_extension = match local_extension_overloads.as_slice() {
+                    [only] if local_candidate_count == 1 => self.lone_extension_expectation(
+                        scope,
+                        &only.signature,
+                        ArgSlots {
+                            args,
+                            partial_arg_tys: &[],
+                            arg_names: arg_names.as_deref(),
+                            trailing_lambda: self.file.call_has_trailing_lambda.contains(&call.0),
+                        },
+                    ),
+                    _ => None,
+                };
                 let local_applicability_known = local_candidate_count > 1
+                    || lone_extension.is_some()
                     || (!local_extension_overloads.is_empty() && args.is_empty())
                     || (local_candidate_count == 1
                         && args.iter().all(|argument| {
@@ -9471,17 +9485,19 @@ impl<'a> Checker<'a> {
                         // constructor without the only available signature both loses its own `Int`
                         // argument and emits a false incomplete-capture diagnostic. Generic/open
                         // singleton signatures and real overload sets still use neutral probes.
-                        if local_candidate_count == 1 && local_extension_overloads.is_empty() {
-                            if let Some(candidate) = direct_local_overloads.first() {
-                                if let Some(types) = self.concrete_lexical_candidate_arg_tys(
-                                    scope,
-                                    call,
-                                    args,
-                                    arg_names.as_deref(),
-                                    &candidate.signature,
-                                ) {
-                                    return types;
-                                }
+                        let lone_signature = match direct_local_overloads.as_slice() {
+                            [only] if local_candidate_count == 1 => Some(&only.signature),
+                            _ => lone_extension.as_ref(),
+                        };
+                        if let Some(signature) = lone_signature {
+                            if let Some(types) = self.concrete_lexical_candidate_arg_tys(
+                                scope,
+                                call,
+                                args,
+                                arg_names.as_deref(),
+                                signature,
+                            ) {
+                                return types;
                             }
                         }
                         self.arg_tys(scope, args)
