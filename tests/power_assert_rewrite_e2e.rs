@@ -325,6 +325,12 @@ fun Holder.large() {
     require(doubled() > 2 && this.count > 1)
 }
 
+const val NO = false
+
+fun named(n: Int) {
+    require(if (n > 0) NO else n < -1)
+}
+
 fun chosen(n: Int) {
     require(if (n > 0) n > 1 else n < -1)
     require(if (n > 0) true else n < -1)

@@ -158,7 +158,12 @@ impl<'a, 'b> Extraction<'a, 'b> {
         finish: &mut Finish<'_, 'a, 'b>,
     ) -> Result<ExprId, &'static str> {
         match self.ir.exprs[result as usize] {
-            IrExpr::Const(IrConst::Boolean(result)) => self.constant_path(guard, result, finish),
+            // A `const val` is a value the branch read, so it is drawn like any condition.
+            IrExpr::Const(IrConst::Boolean(value))
+                if !matches!(self.constant_as_written(result), Ok(WrittenConstant::Named)) =>
+            {
+                self.constant_path(guard, value, finish)
+            }
             _ => self.nested_path(guard, result, finish),
         }
     }
