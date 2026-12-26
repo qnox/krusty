@@ -277,35 +277,63 @@ fn order_override_edges<'a, T, K: Eq + std::hash::Hash>(
     keyed.into_iter().map(|(_, edge)| edge).collect()
 }
 
-/// Where a bridge falls among the class's own: its overriding member's position when the class
-/// declares it, else the position its declaring class gives an inherited implementation.
+/// Where a bridge falls among the class's own, matching kotlinc's `irClass.declarations` order:
+/// 1. `Declared(source_order)`: a source-declared member on this class, in source order.
+/// 2. `Generated(member_index)`: a compiler-generated non-delegation member on this class
+///    (such as a data class `componentN`), in `IrClass::methods` order.
+/// 3. `Inherited(source_order)`: an inherited superclass implementation (in its declaring
+///    class's source order, or `u32::MAX` when external/unknown) or an inherited
+///    interface-default forwarder (`u32::MAX`).
+/// 4. `Delegated(member_index)`: an interface delegation forwarder on this class, in
+///    `IrClass::methods` order.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub(super) struct BridgeOrder {
-    declared: u32,
-    inherited: u32,
+pub(super) enum BridgeOrder {
+    Declared(u32),
+    Generated(u32),
+    Inherited(u32),
+    Delegated(u32),
 }
 
 impl BridgeOrder {
-    fn declared(position: Option<u32>) -> Self {
-        Self {
-            declared: position.unwrap_or(u32::MAX),
-            inherited: u32::MAX,
+    fn declared_function(ir: &IrFile, active_cid: Option<usize>, function: u32) -> Self {
+        if let Some(order) = ir
+            .facts(function)
+            .source_order
+            .as_ref()
+            .copied()
+            .filter(|&order| order != u32::MAX)
+        {
+            return Self::Declared(order);
+        }
+        let member_index = active_cid
+            .and_then(|cid| ir.classes[cid].methods.iter().position(|&m| m == function))
+            .and_then(|index| u32::try_from(index).ok())
+            .unwrap_or(u32::MAX);
+        if ir.interface_delegation_origins.contains_key(&function) {
+            Self::Delegated(member_index)
+        } else {
+            Self::Generated(member_index)
+        }
+    }
+
+    fn declared_property(source_order: Option<u32>) -> Self {
+        match source_order.filter(|&order| order != u32::MAX) {
+            Some(order) => Self::Declared(order),
+            None => Self::Generated(u32::MAX),
         }
     }
 
     fn inherited(position: u32) -> Self {
-        Self {
-            declared: u32::MAX,
-            inherited: position,
-        }
+        Self::Inherited(position)
     }
 }
 
 /// kotlinc's bridge lowering walks the class's declarations in order and adds each one's bridges
 /// as it goes, so a property's bridges and a function's interleave by where the overriding members
-/// are declared. `order` holds each bridge's member position; an inherited implementation has none
-/// and keeps its bridges after the class's own, in the order its declaring class declares them
-/// (an implementation of no known position follows, in derivation order).
+/// are declared: source-declared members first, then compiler-generated non-delegation members
+/// (such as data class `componentN`), then inherited implementations (in declaring-class order,
+/// followed by external/interface-default implementations), and finally interface delegation
+/// forwarders in `IrClass::methods` order.
 fn declaration_order(
     bridges: &mut [Bridge],
     meta: &mut [DerivedBridgeMeta],
@@ -867,9 +895,7 @@ fn superclass_method_bridges(
         let target_name =
             (internal_name_bridge || bridge_name != target_name).then_some(target_name);
         sink.order.push(match own_fid.filter(|_| declared_here) {
-            Some(function) => {
-                BridgeOrder::declared(ir.facts(function).source_order.as_ref().copied())
-            }
+            Some(function) => BridgeOrder::declared_function(ir, target.active_cid, function),
             None => match edge.implementation {
                 krusty::fir::ResolvedFunctionOverrideTarget::Module(callable) => {
                     BridgeOrder::inherited(
@@ -880,7 +906,7 @@ fn superclass_method_bridges(
                     )
                 }
                 krusty::fir::ResolvedFunctionOverrideTarget::External(_) => {
-                    BridgeOrder::declared(None)
+                    BridgeOrder::inherited(u32::MAX)
                 }
             },
         });
@@ -1103,11 +1129,11 @@ fn property_bridges(
         // class's declaration.
         let position = match edge.implementation_getter {
             Some(getter) if declared_here => {
-                BridgeOrder::declared(ir.facts(getter).source_order.as_ref().copied())
+                BridgeOrder::declared_function(ir, target.active_cid, getter)
             }
-            _ if declared_here => {
-                BridgeOrder::declared(implementation_property.map(|property| property.source_order))
-            }
+            _ if declared_here => BridgeOrder::declared_property(
+                implementation_property.map(|property| property.source_order),
+            ),
             _ => BridgeOrder::inherited(match edge.implementation.checked() {
                 Some(krusty::fir::ResolvedPropertyOverrideTarget::Module(property)) => superclasses
                     .module
@@ -1127,6 +1153,7 @@ fn property_bridges(
                 edge,
                 declared,
                 implementation,
+                getter_results,
             );
             let pushed = sink.bridges.len() - pushed_before;
             sink.order.resize(sink.order.len() + pushed, position);
@@ -1242,6 +1269,7 @@ fn push_member_extension_accessor_bridges(
     edge: &krusty::ir::IrPropertyOverride,
     declared_receiver: Ty,
     implementation_receiver: Ty,
+    getter_results: PropertyGetterResults,
 ) {
     let own = |accessor: Option<u32>| {
         target
@@ -1279,8 +1307,8 @@ fn push_member_extension_accessor_bridges(
     let mut accessors = vec![accessor(
         property_getter_name(&edge.name),
         getter,
-        bridge_erasure(edge.declared_type),
-        edge.implementation_type,
+        bridge_erasure(getter_results.declared),
+        getter_results.implementation,
     )];
     if let (Some(value), true) = (&edge.overridden_setter_value, edge.implementation_mutable) {
         let mut setter = accessor(property_setter_name(&edge.name), setter, Ty::Unit, Ty::Unit);

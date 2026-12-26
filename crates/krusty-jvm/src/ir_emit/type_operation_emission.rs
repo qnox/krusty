@@ -253,7 +253,7 @@ impl Emitter<'_> {
                         && matches!(self.ir.expr(self.slot_operand(arg)), IrExpr::GetValue(_)))
                 {
                     false
-                } else if internal == "java/lang/Object" {
+                } else if internal == "java/lang/Object" || physical_arg == Ty::Null {
                     true
                 } else if physical_arg.is_jvm_scalar() {
                     semantic_arg.non_null().boxed_ref().is_some_and(|source| {
@@ -1048,13 +1048,16 @@ impl Emitter<'_> {
         let implicit = match op {
             IrTypeOp::Cast => !self.ir.written_casts.contains(&expression),
             IrTypeOp::ImplicitCoercion => {
-                // An erased call result keeps its widening: that boundary reads the callee's
-                // `Object` result straight into the consumer.
+                // An erased call result keeps its narrowing: that boundary reads the callee's
+                // `Object` result straight into the consumer. A nullability-only widening of it
+                // narrows nothing, so its consumer casts it to the slot it fills, if it needs one.
+                let widens_nullability = type_operand.is_nullable()
+                    && self.value_ty(arg).non_null() == type_operand.non_null();
                 (type_operand.is_nullable()
                     || self.narrows_class_to_type_parameter(type_operand, arg))
                     && !self.ir.jvm_storage_coercions.contains(&expression)
                     && !self.ir.declaration_result_coercions.contains(&expression)
-                    && self.erased_reference_result(arg).is_none()
+                    && (widens_nullability || self.erased_reference_result(arg).is_none())
                     && !self
                         .ir
                         .logical_type(arg)
@@ -1198,6 +1201,7 @@ impl Emitter<'_> {
                     | super::operand_representation::ErasedResult::Coerced { .. }
                     | super::operand_representation::ErasedResult::SharedCell { .. }
                     | super::operand_representation::ErasedResult::SharedCellAssertion
+                    | super::operand_representation::ErasedResult::OverriddenCall { .. }
             )
         ) {
             let physical = self.emit_consumed_operand(operand, code);

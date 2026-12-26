@@ -219,6 +219,7 @@ fn equals(builtins: &IrBuiltinOperators, class: &ValueClass<'_>) -> Option<Prepa
         "equals",
         Ty::Boolean,
         vec![PreparedParameter {
+            origin: "DEFINED",
             name: "other".to_owned(),
             ty: any,
             default: None,

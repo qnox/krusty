@@ -40,6 +40,7 @@ pub(crate) mod intrinsic_const_numeric;
 pub(crate) mod intrinsic_const_string;
 mod klib_body_accessor;
 mod klib_body_class;
+mod klib_compiled_function;
 mod linear_memory;
 mod member_flags;
 mod member_handle;
@@ -76,8 +77,8 @@ pub(crate) use call_realization::KlibBodyCallableShape;
 pub use call_realization::KlibBodyCompanionReceiver;
 pub use call_realization::{
     CFunctionAbi, CStructMember, DefaultCallRealization, DirectCFunction, ExternalCallableKind,
-    ExternalCallableRealization, ExternalPropertyRealization, KlibBodyCallable,
-    KlibDeclarationSignature, KlibDependencyCallable, NonvirtualCallRealization,
+    ExternalCallableRealization, ExternalDeclarationOrder, ExternalPropertyRealization,
+    KlibBodyCallable, KlibDeclarationSignature, KlibDependencyCallable, NonvirtualCallRealization,
     OverriddenCallKind, OverriddenCallRealization,
 };
 pub use call_sig::{map_call_sig_args, required_arity, COMPOSABLE_ANNOTATION};
@@ -116,6 +117,7 @@ pub use dependency_callable_signature::DependencyCallableSignature;
 pub use inline_kind::InlineKind;
 pub use klib_body_accessor::DependencyGetterSignature;
 pub(crate) use klib_body_accessor::{KlibAccessorRole, KlibBodyAccessor};
+pub use klib_compiled_function::KlibCompiledFunctionParameters;
 pub use krusty_core::enhanced_nullability::{EnhancedResult, TypeEnhancement};
 pub use param_flags::ParamFlags;
 pub use physical_parameter_plan::PhysicalParameterSlot;
@@ -818,6 +820,18 @@ pub trait SemanticPlatform: crate::symbol_source::SymbolSource + Send + Sync {
         PropertySet::default()
     }
 
+    /// The writable face of a read-only synthetic accessor `property` seen through a Kotlin
+    /// receiver whose scope declares the paired setter. Targets without accessor-property interop
+    /// return nothing.
+    fn kotlin_receiver_synthetic_setter(
+        &self,
+        _source: &dyn crate::symbol_source::SymbolSource,
+        _receiver: Ty,
+        _property: &PropertyInfo,
+    ) -> Option<PropertyInfo> {
+        None
+    }
+
     /// Resolve a built-in type's SIMPLE name (`List`, `Map`, `Comparable`) to its front-end internal
     /// name, when the local type-reference resolver has no classpath/import context. The source owns
     /// this because built-in identity may come from compiled library metadata.
@@ -1242,6 +1256,9 @@ pub struct CallSig {
     pub enhanced_params: ParamFlags,
     /// Per logical parameter, whether its Java declaration enhances its head to non-null.
     pub java_declared_nonnull_params: ParamFlags,
+    /// Per logical parameter, whether its Java declaration asks for a warning when a nullable
+    /// value is passed, while the type stays flexible.
+    pub java_warning_nonnull_params: ParamFlags,
     /// Java signature enhancement of the declared result's nullability.
     pub result_enhancement: ResultEnhancement,
     /// Minimum arguments a caller must supply (params beyond this have defaults). 0 by default.

@@ -33,3 +33,23 @@ fn native_official_dependency_calls_through_a_star_of_intersection_bounds_runs()
         "DependencyCallsThroughAStarOfIntersectionBounds",
     );
 }
+
+/// A library body passes a star-projected class value where its own unchecked cast named the
+/// class with an argument.
+#[test]
+fn native_official_dependency_passes_a_star_projected_class() {
+    run_native_against_official_producer(
+        include_str!("../box_regressions/multimodule/DependencyBodyPassesStarProjectedClass.kt"),
+        "DependencyBodyPassesStarProjectedClass",
+    );
+}
+
+/// A library constructor initializes a property with an object literal whose member returns out of
+/// an inline lambda.
+#[test]
+fn native_official_dependency_constructor_literal_returns_early_runs() {
+    run_native_against_official_producer(
+        include_str!("../box_regressions/multimodule/DependencyConstructorLiteralReturns.kt"),
+        "DependencyConstructorLiteralReturns",
+    );
+}
