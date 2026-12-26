@@ -856,9 +856,7 @@ impl ProductionSignatureSemantics<'_> {
             result,
             &plan,
         );
-        crate::fir::ResolvedTy::new(contextual)
-            .map(Some)
-            .map_err(|_| Self::failure())
+        Self::resolved(contextual).map(Some)
     }
 }
 
