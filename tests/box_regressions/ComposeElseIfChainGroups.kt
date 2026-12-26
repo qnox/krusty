@@ -1,6 +1,6 @@
 // WITH_STDLIB
 // WITH_COMPOSE
-// TARGET_BACKEND: JVM, NATIVE
+// TARGET_BACKEND: JVM, NATIVE, WASM_JS
 // An `else if` chain is one `when`: each branch gets its own replace group, so recomposing into
 // another branch disposes the previous branch's composable and runs the new one's.
 import androidx.compose.runtime.AbstractApplier
