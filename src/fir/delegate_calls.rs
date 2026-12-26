@@ -90,4 +90,7 @@ pub struct FirPropertyDelegatePlan {
     pub provide_delegate: Option<FirDelegateCall>,
     pub get_value: FirDelegateCall,
     pub set_value: Option<FirDelegateCall>,
+    /// The selected `getValue` result is a platform value read into a property that rejects null,
+    /// so the getter checks it where it returns it, as kotlinc does.
+    pub get_value_is_platform: bool,
 }
