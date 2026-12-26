@@ -1645,3 +1645,73 @@ fn several_threads_c_started_enter_kotlin_through_static_c_functions_and_allocat
         "each thread takes the mutator lock on entry, so their allocations and collections serialize"
     );
 }
+
+// PLATFORM-SPECIFIC: `qsort` and `staticCFunction` are Kotlin/Native's posix binding and interop
+// library. The static runtime supplies `qsort` itself, so the program links no C library.
+const QSORT_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.*
+import platform.posix.*
+
+fun compare(a: COpaquePointer?, b: COpaquePointer?): Int =
+    a!!.reinterpret<IntVar>().pointed.value - b!!.reinterpret<IntVar>().pointed.value
+
+fun box(): String {
+    val numbers = intArrayOf(5, 3, 9, 1, 7, -2, 0)
+    numbers.usePinned { pinned ->
+        qsort(pinned.addressOf(0), numbers.size.convert(), 4.convert(), staticCFunction { a, b ->
+            a!!.reinterpret<IntVar>().pointed.value - b!!.reinterpret<IntVar>().pointed.value
+        })
+    }
+    if (numbers.joinToString(\",\") != \"-2,0,1,3,5,7,9\") return \"lambda: ${numbers.joinToString(\",\")}\"
+    val descending = intArrayOf(5, 3, 9, 1)
+    descending.usePinned { pinned ->
+        qsort(pinned.addressOf(0), descending.size.convert(), 4.convert(), staticCFunction { a, b ->
+            b!!.reinterpret<IntVar>().pointed.value - a!!.reinterpret<IntVar>().pointed.value
+        })
+    }
+    if (descending.joinToString(\",\") != \"9,5,3,1\") return \"descending: ${descending.joinToString(\",\")}\"
+    val byReference = intArrayOf(4, 2, 8, 6)
+    byReference.usePinned { pinned ->
+        qsort(pinned.addressOf(0), byReference.size.convert(), 4.convert(), staticCFunction(::compare))
+    }
+    if (byReference.joinToString(\",\") != \"2,4,6,8\") return \"reference: ${byReference.joinToString(\",\")}\"
+    return \"OK\"
+}
+";
+
+#[test]
+fn qsort_sorts_through_a_static_c_function_comparator() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let Some(root) = crate::reference_recording_support::kotlin_native_root() else {
+        return require("the Kotlin/Native distribution");
+    };
+    let scratch = Scratch::new();
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    assert_eq!(official_program_output(&oracle, "", QSORT_CONSUMER), "OK\n");
+    let stock_posix = root
+        .join("klib/platform")
+        .join("linux_x64")
+        .join("org.jetbrains.kotlin.native.platform.posix");
+    let platform = krusty_native::PlatformLibraries::prebuilt(
+        krusty::kotlin_version::environment_release(),
+        target,
+    )
+    .expect("the carried platform libraries");
+    let objects = compile_consumer_with_platform(
+        target,
+        &[stdlib, KlibLibraryInput::dependency(stock_posix)],
+        QSORT_CONSUMER,
+        &platform,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "`qsort` orders an array through a staticCFunction comparator as kotlinc-native's program does"
+    );
+}
