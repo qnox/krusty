@@ -47,7 +47,7 @@ KRef kt_any_to_string(KRef self) {
     for (kt_int i = 0; i < digit_count; i++) {
         out[type->name_length + 1 + i] = digits[digit_count - 1 - i];
     }
-    return kt_string_of((KRef)buffer, out, length);
+    return kt_string_utf8(out, length);
 }
 
 KRef kt_object_to_string(KRef value) {
@@ -129,11 +129,11 @@ kt_boolean kt_builtin_equals(KRef self, KRef other) {
     }
     const KType *type = self->header.type;
     if (type == &kt_type_string) {
-        if (self->as.string.byte_length != other->as.string.byte_length) {
+        if (((KString *)self)->byte_length != ((KString *)other)->byte_length) {
             return false;
         }
-        for (kt_int i = 0; i < self->as.string.byte_length; i++) {
-            if (self->as.string.bytes[i] != other->as.string.bytes[i]) {
+        for (kt_int i = 0; i < ((KString *)self)->byte_length; i++) {
+            if (kt_string_bytes(self)[i] != kt_string_bytes(other)[i]) {
                 return false;
             }
         }
@@ -181,14 +181,41 @@ kt_int kt_builtin_hash_code(KRef self) {
     const KType *type = self->header.type;
     if (type == &kt_type_string) {
         uint32_t hash = 0;
-        const unsigned char *bytes = (const unsigned char *)self->as.string.bytes;
-        kt_int length = self->as.string.byte_length;
+        const unsigned char *bytes = (const unsigned char *)kt_string_bytes(self);
+        kt_int length = ((KString *)self)->byte_length;
         kt_int at = 0;
-        /* ASCII is one unit per byte, so the leading run needs no decoding. */
+        /* A string's text never changes, so its hash is kept once computed. The slot is the `cursor`
+           of `KString`, which only a lookup on NON-ASCII text uses (see `kt_string_get`), so an
+           ASCII string, whose unit count equals its byte count, has it free. Zero means not
+           computed yet; a stored value sets bit 32, so a hash of zero is still told apart. */
+        KString *string = (KString *)self;
+        bool ascii = length < INT32_MAX && ((KString *)self)->units_plus_one == length + 1;
+        if (ascii) {
+            uint64_t cached = __atomic_load_n(&string->cursor, __ATOMIC_RELAXED);
+            if (cached != 0) {
+                return (kt_int)(uint32_t)cached;
+            }
+        }
+        /* ASCII is one unit per byte, so the leading run needs no decoding. Eight bytes at a time
+           the hash is `h * 31^8 + sum(b[k] * 31^(7 - k))`, whose eight products do not wait for
+           one another the way a byte-by-byte `31 * h + b` chain does. */
+        while (length - at >= 8) {
+            uint64_t word;
+            memcpy(&word, bytes + at, sizeof word);
+            if ((word & 0x8080808080808080ULL) != 0) {
+                break;
+            }
+            hash = hash * 0x94446f01u + bytes[at] * 0x67e12cdfu + bytes[at + 1] * 0x34e63b41u +
+                   bytes[at + 2] * 0x1b4d89fu + bytes[at + 3] * 0xe1781u +
+                   bytes[at + 4] * 0x745fu + bytes[at + 5] * 0x3c1u + bytes[at + 6] * 31u +
+                   bytes[at + 7];
+            at += 8;
+        }
         while (at < length && bytes[at] < 0x80) {
             hash = 31u * hash + bytes[at];
             at++;
         }
+        bool all_ascii = at == length;
         while (at < length) {
             uint32_t lead = bytes[at];
             uint32_t code_point;
@@ -217,6 +244,14 @@ kt_int kt_builtin_hash_code(KRef self) {
             } else {
                 hash = 31u * hash + code_point;
             }
+        }
+        if (all_ascii && length < INT32_MAX && !ascii) {
+            /* Every byte was ASCII, which is what the unit count says too. */
+            ((KString *)self)->units_plus_one = length + 1;
+            ascii = true;
+        }
+        if (ascii) {
+            __atomic_store_n(&string->cursor, ((uint64_t)1 << 32) | hash, __ATOMIC_RELAXED);
         }
         return (kt_int)hash;
     }
