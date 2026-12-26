@@ -543,10 +543,12 @@ impl Emitter<'_> {
         let call_line = frame
             .call_line
             .expect("an inline frame with a call line was selected");
-        // A lambda written in this file is the caller's own code, however many inline bodies the
-        // splice nests it in: kotlinc keeps its lines as they are.
+        // A lambda the caller wrote in this file is the caller's own code, however many inline
+        // bodies the splice nests it in: kotlinc keeps its lines as they are. A default lambda
+        // is the callee's code and keeps its class mapping.
         if self.ir.lambda_class_names.contains_key(&frame.function)
             && self.ir.source_debug.is_current(frame.source)
+            && crate::lambda_classes::inline_default_owner(self.ir, frame.function).is_none()
         {
             return line;
         }
