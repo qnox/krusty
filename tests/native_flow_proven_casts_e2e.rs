@@ -33,27 +33,9 @@ fn cast_relocations(object: &[u8]) -> usize {
     count
 }
 
-const SMART_CASTS: &str = "open class Animal\n\
-     class Dog(val legs: Int) : Animal()\n\
-     fun legs(animal: Animal): Int = if (animal is Dog) animal.legs else 0\n\
-     fun later(animal: Any?): Int {\n\
-     \x20   if (animal == null) return -1\n\
-     \x20   if (animal !is Dog) return 0\n\
-     \x20   return animal.legs\n\
-     }\n\
-     fun box(): String {\n\
-     \x20   val total = legs(Dog(4)) + legs(Animal()) + later(Dog(2)) + later(null) + later(\"x\")\n\
-     \x20   return if (total == 5) \"OK\" else \"fail: $total\"\n\
-     }\n";
+const SMART_CASTS: &str = include_str!("box_regressions/FlowProvenSmartCasts.kt");
 
-const WRITTEN_CAST: &str = "open class Animal\n\
-     class Dog(val legs: Int) : Animal()\n\
-     fun legs(animal: Animal): Int = (animal as Dog).legs\n\
-     fun box(): String {\n\
-     \x20   var caught = false\n\
-     \x20   try { legs(Animal()) } catch (e: ClassCastException) { caught = true }\n\
-     \x20   return if (caught && legs(Dog(4)) == 4) \"OK\" else \"fail\"\n\
-     }\n";
+const WRITTEN_CAST: &str = include_str!("box_regressions/WrittenCastKeepsItsCheck.kt");
 
 #[test]
 fn a_smart_cast_emits_no_run_time_cast() {
