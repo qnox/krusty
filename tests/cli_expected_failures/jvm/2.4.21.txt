@@ -10,9 +10,6 @@ XeagerLambdaAnalysis/executorSubmitDefault.args
 XeagerLambdaAnalysis/executorSubmitEnabled.args
 XeagerLambdaAnalysis/unitConversionWithEla.args
 XjdkRelease/jdkRelease6WithJvmTarget8Jdk11.args
-XjspecifyAnnotation/jspecifyDefault.args
-XjspecifyAnnotation/jspecifyFileRootsProgressive.args
-XjspecifyAnnotation/jspecifyFileRootsWarning.args
 XjspecifyAnnotation/jspecifyIgnore.args
 XjspecifyAnnotation/jspecifyStrict.args
 XjspecifyAnnotation/jspecifyWarn.args
@@ -26,7 +23,6 @@ Xjsr305/jsr305MigrationFqNameIgnore.args
 Xjsr305/jsr305MigrationIgnore.args
 Xjsr305/jsr305MigrationWarn.args
 Xjsr305/jsr305NoFlag.args
-Xjsr305/jsr305Strict.args
 Xjsr305/jsr305Warn.args
 XsupressWarnings/multipleWarningSuppression.args
 XsupressWarnings/multipleWarningSuppressionWithDifferentArgs.args
