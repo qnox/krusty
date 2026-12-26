@@ -9502,19 +9502,17 @@ impl<'a> Checker<'a> {
                         }
                         self.arg_tys(scope, args)
                     });
-                let bare_local_selection = candidate_arg_tys
-                    .as_ref()
-                    .map(|arg_tys| {
-                        self.select_bare_local_candidate(
-                            scope,
-                            &local_overload_rungs,
-                            args,
-                            arg_tys,
-                            arg_names.as_deref(),
-                            self.file.call_has_trailing_lambda.contains(&call.0),
-                        )
-                    })
-                    .unwrap_or(BareLocalSelection::None);
+                let (bare_local_selection, local_applicability_known) = self.bare_local_selection(
+                    scope,
+                    &local_overload_rungs,
+                    bare_local_selection::BareLocalCall {
+                        args,
+                        arg_tys: candidate_arg_tys.as_deref(),
+                        argument_names: arg_names.as_deref(),
+                        trailing_lambda: self.file.call_has_trailing_lambda.contains(&call.0),
+                        applicability_known: local_applicability_known,
+                    },
+                );
                 // Calling a TOP-LEVEL property of function type: `val x: () -> Int = ...; x()` (e.g. a
                 // property bound to a function reference, `val x = ::foo`). Not a local (those are handled
                 // above) — read the property and `invoke` it; the backend reads the facade getter then
