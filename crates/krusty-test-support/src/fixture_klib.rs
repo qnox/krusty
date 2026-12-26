@@ -176,6 +176,13 @@ impl Producer<'_> {
             Producer::Native { .. } => "kotlinc-native",
         }
     }
+
+    fn weight(&self) -> live_reference::Weight {
+        match self {
+            Producer::WasmJs { .. } => live_reference::Weight::Light,
+            Producer::Native { .. } => live_reference::Weight::Heavy,
+        }
+    }
 }
 
 /// The archives of `libraries`, compiled in order by `producer` with `-nopack`, their manifests
@@ -223,10 +230,10 @@ fn produce_program(
             std::fs::write(source_dir.join(file), text).map_err(|error| error.to_string())?;
             paths.push(source_dir.join(file));
         }
-        let result = producer
-            .command(library, &source_dir, work, &paths)?
-            .output()
-            .map_err(|error| format!("run {}: {error}", producer.name()))?;
+        let mut command = producer.command(library, &source_dir, work, &paths)?;
+        let result =
+            live_reference::run_reference(&mut command, "fixture-program", producer.weight())
+                .map_err(|error| format!("run {}: {error}", producer.name()))?;
         if !result.status.success() {
             return Err(format!(
                 "{} could not build {}:\n{}{}",
