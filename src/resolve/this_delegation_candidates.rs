@@ -54,6 +54,7 @@ impl Checker<'_> {
             .filter(|annotations| !hidden(None, annotations))
         {
             candidates.push(CtorDelegationCandidate {
+                visible: true,
                 target: ResolvedCtorDelegationTarget::ThisPrimary {
                     params: primary_params.to_vec(),
                 },
@@ -103,6 +104,7 @@ impl Checker<'_> {
                 .len()
                 .min(params.len().saturating_sub(constructor.params.len()));
             candidates.push(CtorDelegationCandidate {
+                visible: true,
                 target: ResolvedCtorDelegationTarget::ThisSecondary {
                     index,
                     params: params.clone(),

@@ -1924,6 +1924,9 @@ struct CtorDelegationCandidate {
     /// than an origin branch: source declarations provide it from `TypeRef`, while classpath semantic
     /// function signatures provide the equivalent `FnSig` flag.
     lambda_receivers: Vec<bool>,
+    /// Whether the call site sees the constructor. A list the site's access already filtered
+    /// holds only visible ones.
+    visible: bool,
 }
 
 #[derive(Clone, Copy)]

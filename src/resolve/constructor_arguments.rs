@@ -602,26 +602,6 @@ impl Checker<'_> {
         candidates: &[CtorDelegationCandidate],
         equate_unresolved: bool,
     ) -> SourceConstructorSelection {
-        self.select_visible_source_constructor(
-            scope,
-            arguments,
-            candidates,
-            equate_unresolved,
-            |_| true,
-        )
-    }
-
-    /// [`Self::select_source_constructor`] over candidates of which the call site may not see all.
-    /// Kotlin ranks an inaccessible constructor below every accessible applicable one; it is
-    /// selected, and then reported, only when nothing accessible applies.
-    pub(super) fn select_visible_source_constructor(
-        &self,
-        scope: &CheckerScope<'_>,
-        arguments: &CtorDelegationCall,
-        candidates: &[CtorDelegationCandidate],
-        equate_unresolved: bool,
-        visible: impl Fn(usize) -> bool,
-    ) -> SourceConstructorSelection {
         let partial = arguments
             .args
             .iter()
@@ -703,8 +683,10 @@ impl Checker<'_> {
                 })
             })
             .collect::<Vec<_>>();
-        if scored.iter().any(|candidate| visible(candidate.index)) {
-            scored.retain(|candidate| visible(candidate.index));
+        // Kotlin ranks an inaccessible constructor below every accessible applicable one; it is
+        // selected, and then reported, only when nothing accessible applies.
+        if scored.iter().any(|scored| candidates[scored.index].visible) {
+            scored.retain(|scored| candidates[scored.index].visible);
         }
         if equate_unresolved {
             source_constructors::equate_unresolved_constructor_scores(&mut scored);
