@@ -2240,16 +2240,8 @@ jobs:
         with:
           path: target/cache/kotlinc/${{ steps.max-version.outputs.version }}
           key: kotlinc-${{ steps.max-version.outputs.version }}
-      # ubuntu-latest has Bazelisk installed as `bazel`; the self-hosted image installs it as
-      # `bazelisk`.
       - name: put bazelisk on PATH as bazel
-        run: |
-          set -euo pipefail
-          if ! command -v bazel >/dev/null; then
-            mkdir -p "$RUNNER_TEMP/bin"
-            ln -s "$(command -v bazelisk)" "$RUNNER_TEMP/bin/bazel"
-            echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-          fi
+        run: scripts/install-bazelisk.sh 1.31.0
       # Bazelisk's downloads and the repository cache (the BCR modules the consumer resolves) are
       # kept by setup-bazel, which saves them from a master run only. It keys the Bazelisk cache on
       # .bazelversion, so the first Bazel release is written there, and the repository cache on the

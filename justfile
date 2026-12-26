@@ -95,6 +95,7 @@ versioning-tests:
     bash scripts/test-sort-kotlin-versions.sh
     bash scripts/test-reference-toolchain.sh
     bash scripts/test-install-maven.sh
+    bash scripts/test-install-bazelisk.sh
     bash scripts/test-check-intellij-patch.sh
     bash scripts/test-provision-jdks.sh
     bash scripts/test-provision-plugin-jars.sh
