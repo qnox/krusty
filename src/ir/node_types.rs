@@ -125,6 +125,14 @@ impl IrFile {
         self.types.get(expression).physical
     }
 
+    /// The type `expression`'s value is carried at: its physical type when a backend or a lowering
+    /// recorded one, otherwise its logical type. Target-neutral rewrites that keep a value in a new
+    /// temporary read this one type.
+    pub fn carried_type(&self, expression: ExprId) -> Option<Ty> {
+        let types = self.types.get(expression);
+        types.physical.or(types.logical)
+    }
+
     /// Whether `expression`'s value carries `EnhancedNullability`.
     pub fn is_enhanced_value(&self, expression: ExprId) -> bool {
         self.types.get(expression).enhanced

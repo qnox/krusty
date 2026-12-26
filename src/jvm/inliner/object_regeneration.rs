@@ -75,6 +75,18 @@ pub trait AnonymousObjects {
         )))
     }
 
+    /// Regenerate the `$WhenMappings` table `class.field` an inlined body reads with
+    /// `getstatic`, one copy for each read (kotlinc's `WhenMappingTransformationInfo`): the name
+    /// of the copy, which holds that table alone. `None` keeps the dependency's own table.
+    fn regenerate_when_mapping(
+        &mut self,
+        class: &str,
+        field: &str,
+    ) -> Result<Option<String>, InlineError> {
+        let _ = (class, field);
+        Ok(None)
+    }
+
     /// Whether the callee was compiled with the call site's module (kotlinc's `sameModule`). Its
     /// objects are then reused as they are unless this call must specialize them; a dependency's
     /// objects are always regenerated.
@@ -158,6 +170,17 @@ pub(super) fn regenerate_objects(
             };
             remapper.remap_insn(insn).map_err(malformed)?;
             continue;
+        }
+        if !objects.same_module() {
+            if let Some((owner, field)) = when_mapping_read(node, at, classes) {
+                if let Some(copy) = objects.regenerate_when_mapping(&owner, &field)? {
+                    let Node::Insn(Insn::Field { owner, .. }) = &mut node.nodes[at] else {
+                        unreachable!("a table read is a field instruction")
+                    };
+                    *owner = copy;
+                }
+                continue;
+            }
         }
         let Node::Insn(insn) = &mut node.nodes[at] else {
             continue;
@@ -268,6 +291,24 @@ fn anonymous_singleton_owner(
             name,
             ..
         }) if name == "INSTANCE" && classes.is_anonymous_object(owner) => Some(owner.clone()),
+        _ => None,
+    }
+}
+
+/// `getstatic owner.field` of a `$WhenMappings` table, as the owner's class file declares the
+/// class: the owner and the table's field name.
+fn when_mapping_read(
+    node: &MethodNode,
+    at: usize,
+    classes: &dyn ClassRoles,
+) -> Option<(String, String)> {
+    match &node.nodes[at] {
+        Node::Insn(Insn::Field {
+            op: GETSTATIC,
+            owner,
+            name,
+            ..
+        }) if classes.is_when_mappings(owner) => Some((owner.clone(), name.clone())),
         _ => None,
     }
 }

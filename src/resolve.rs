@@ -37975,10 +37975,8 @@ impl<'a> Checker<'a> {
                 && !reported_inapplicable
                 && !self.member_name_exists_on(scope, safe_rt, &name)
             {
-                let message =
-                    self.unresolved_member_diagnostic(scope, Some(receiver), &name, safe_rt);
-                self.diags
-                    .report_error(self.member_name_span(e, &name), message);
+                let args = args.as_deref().unwrap_or_default();
+                self.report_missing_safe_call_member(scope, (e, args), (receiver, safe_rt), &name);
             }
             // Named arguments must have a checker-owned parameter-slot mapping before lowering.
             if result != Ty::Error
