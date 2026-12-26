@@ -83,6 +83,8 @@ pub struct CraneliftBackend {
     target: NativeTarget,
     entry: krusty::backend::ProgramEntry,
     verify: bool,
+    /// `-Xnative-parallel`.
+    parallel: bool,
     /// Set for one session per fragment: the redeclarations kotlinc-native cannot actualize.
     separate_actualization: Option<krusty::backend::fragment_actualization::SeparateActualization>,
     #[cfg(feature = "test-support")]
@@ -95,6 +97,7 @@ impl CraneliftBackend {
             target,
             entry: krusty::backend::ProgramEntry::new(Entry::Main),
             verify: false,
+            parallel: false,
             separate_actualization: None,
             #[cfg(feature = "test-support")]
             driver_exports: None,
@@ -116,6 +119,12 @@ impl CraneliftBackend {
     /// fail at the lowering that produced it rather than as a miscompiled program.
     pub fn verified(mut self) -> Self {
         self.verify = true;
+        self
+    }
+
+    /// Let the program's threads run on several cores, which the runtime is told at start.
+    pub fn with_parallel(mut self, parallel: bool) -> Self {
+        self.parallel = parallel;
         self
     }
 
@@ -773,6 +782,7 @@ impl Backend for CraneliftBackend {
             &object_stem,
             self.entry.for_module(file.module_name),
             self.verify,
+            self.parallel,
         );
         state
             .dependency_interface_numbers

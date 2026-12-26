@@ -55,6 +55,8 @@ pub struct NativeCompileOptions {
     /// `-Xbackend-threads`: the threads the compilation spends on independent work, such as a
     /// module's files. `None` is one per core.
     pub worker_threads: Option<std::num::NonZeroUsize>,
+    /// `-Xnative-parallel`: the program's threads may run on several cores.
+    pub parallel: bool,
 }
 
 /// What a Kotlin/Native compilation writes (`-produce`).
@@ -102,6 +104,7 @@ impl NativeCompileOptions {
             separate_fragment_libraries: Vec::new(),
             plugins: PluginConfig::default(),
             worker_threads: None,
+            parallel: false,
         }
     }
 
@@ -317,7 +320,9 @@ pub fn compile_native(
     );
     let artifacts = match options.produce {
         NativeProduct::Program => {
-            let mut backend = CraneliftBackend::new(options.target).with_entry(Entry::Main);
+            let mut backend = CraneliftBackend::new(options.target)
+                .with_entry(Entry::Main)
+                .with_parallel(options.parallel);
             if let Some(actualization) = separate_actualization {
                 backend = backend.with_separate_actualization(actualization);
             }
