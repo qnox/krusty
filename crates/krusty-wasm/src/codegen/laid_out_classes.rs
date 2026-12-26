@@ -205,7 +205,7 @@ impl LaidOutClasses {
         classifiers: &dyn krusty::backend::BackendClassifierSource,
         module: &mut Module,
     ) {
-        for (class_id, target) in super_constructor_edges(ir) {
+        for (class_id, target, prefix) in super_constructor_edges(ir) {
             let parent = ir.classes[class_id as usize].superclass;
             let Some(fact) = callables.callable(target) else {
                 continue;
@@ -246,8 +246,17 @@ impl LaidOutClasses {
                 current.constructors.fill(None);
                 current
             });
-            let parameters = fact.declared_params.as_deref().unwrap_or(&fact.params);
-            if !constructor_frame_matches(module, parameters, signature) {
+            // The enclosing instance of an inner superclass leads the frame; it is one reference.
+            let parameters = std::iter::repeat_n(Ty::obj_name(parent), prefix as usize)
+                .chain(
+                    fact.declared_params
+                        .as_deref()
+                        .unwrap_or(&fact.params)
+                        .iter()
+                        .copied(),
+                )
+                .collect::<Vec<_>>();
+            if !constructor_frame_matches(module, &parameters, signature) {
                 current.refusal = Some(
                     "a selected constructor differing from its producer physical frame".into(),
                 );
@@ -454,14 +463,14 @@ pub(super) fn constructor_frame_matches(
 }
 
 /// Actual checked super-constructor declarations; consumer ordinals are not producer identities.
-fn super_constructor_edges(ir: &IrFile) -> Vec<(ClassId, krusty::fir::ExternalCallableId)> {
+fn super_constructor_edges(ir: &IrFile) -> Vec<(ClassId, krusty::fir::ExternalCallableId, u32)> {
     let mut selected = Vec::new();
     selected.extend(
         ir.external_super_constructors
             .iter()
             .filter_map(|(&child, target)| {
                 let class = ir.class_id_by_name(child)?;
-                Some((class, target.declaration))
+                Some((class, target.declaration, target.prefix))
             }),
     );
     selected.extend(ir.external_secondary_super_constructors.iter().filter_map(
@@ -473,10 +482,10 @@ fn super_constructor_edges(ir: &IrFile) -> Vec<(ClassId, krusty::fir::ExternalCa
             let CtorDelegateTarget::Super { .. } = &secondary.delegate else {
                 return None;
             };
-            Some((class, target.declaration))
+            Some((class, target.declaration, target.prefix))
         },
     ));
-    selected.sort_unstable_by_key(|(class, target)| (*class, target.raw()));
+    selected.sort_unstable_by_key(|(class, target, _)| (*class, target.raw()));
     selected
 }
 

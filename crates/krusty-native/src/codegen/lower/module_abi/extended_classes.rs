@@ -194,9 +194,13 @@ impl FileLowering<'_> {
             true => krusty::backend::default_arguments::mask_words(declared.len()),
             false => 0,
         };
+        // The enclosing instance of an inner superclass travels ahead of the declared parameters
+        // in the delegation and in the entry's frame, and is no declared parameter.
+        let prefix = (target.prefix as usize).min(selected_declared_parameters.len());
+        let (enclosing, selected_frame) = selected_declared_parameters.split_at(prefix);
         let mut parameters = declared.clone();
         parameters.extend(std::iter::repeat_n(Ty::Int, masks));
-        if parameters.as_slice() != selected_declared_parameters
+        if parameters.as_slice() != selected_frame
             || fact.params.len() != declared.len()
             || fact.physical_params.len() != declared.len()
             || fact.physical_ret != Ty::Unit
@@ -208,10 +212,12 @@ impl FileLowering<'_> {
         // The source declaration frame controls argument coercion; the provider's physical frame
         // controls linkage. For `Base<T>(T)` selected as `Base<Int>`, the checked argument is Int,
         // but the emitted constructor still receives the erased reference carrier for T.
-        let mut expected_parameters = Vec::with_capacity(fact.physical_params.len() + 1);
+        let mut expected_parameters = Vec::with_capacity(fact.physical_params.len() + 1 + prefix);
         expected_parameters.push(Ty::obj_name(owner));
+        expected_parameters.extend(enclosing.iter().copied());
         expected_parameters.extend(fact.physical_params.iter().copied());
         expected_parameters.extend(std::iter::repeat_n(Ty::Int, masks));
+        let parameters = [enclosing, parameters.as_slice()].concat();
         let expected = self.signature_of(&expected_parameters, fact.physical_ret)?;
         let ObjectFunction::Linked { signature, .. } = &entry else {
             return Err(declined!(
