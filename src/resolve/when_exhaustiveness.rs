@@ -220,7 +220,9 @@ impl Checker<'_> {
                             this_narrow = guarded.this_narrow.or(this_narrow);
                         }
                         let body = c.with_this_narrow(this_narrow, |c| {
-                            c.joined_branch_result(scope, arm.body, branch_wanted, has_else)
+                            let actual =
+                                c.joined_branch_result(scope, arm.body, branch_wanted, has_else);
+                            c.branch_result_for_expected(scope, arm.body, actual, expected)
                         });
                         (body, this_narrow)
                     })
@@ -282,7 +284,11 @@ impl Checker<'_> {
                                 c.apply_narrowings(&arm_scope, &arm_casts, &arm_declined, false);
                                 c.clear_written_when_bindings(&arm_scope, &written_bindings);
                                 let ty = c.with_this_narrow(this_narrow, |c2| {
-                                    c2.expr_result(&arm_scope, body, Some(exp), value_required)
+                                    let actual =
+                                        c2.expr_result(&arm_scope, body, Some(exp), value_required);
+                                    c2.branch_result_for_expected(
+                                        &arm_scope, body, actual, expected,
+                                    )
                                 });
                                 let reads = c.local_edge_reads(&arm_scope, &locals, &entry_reads);
                                 let intersections = c.local_edge_intersections(&arm_scope, &locals);

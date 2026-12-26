@@ -498,6 +498,40 @@ impl Checker<'_> {
         }
     }
 
+    /// The type a checked conditional branch contributes against `expected`. It must run while
+    /// the branch's lexical flow frame is alive: a branch read may expose one projection of a
+    /// proven intersection even though the conditional's context asks for another. `v: T` in the
+    /// false branch of `v !is A` reads as `A`, but the same value is still `T`; projecting it here
+    /// keeps the enclosing join from widening `T & A` to `Any?`.
+    pub(super) fn branch_result_for_expected(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        branch: ExprId,
+        actual: Ty,
+        expected: Option<Ty>,
+    ) -> Ty {
+        let Some(expected) = expected else {
+            return actual;
+        };
+        let projected = self.recorded_branch_type_for_expected(scope, branch, actual, expected);
+        if projected == actual {
+            return actual;
+        }
+        // The numeric conversion already records the adaptation. The arithmetic expression keeps
+        // its operand width, so `2147483647 + 1` wraps as `Int` before that conversion becomes
+        // `Long`. Rewriting the expression type would fold the same addition in 64 bits.
+        let keeps_operand_width = self
+            .selected_numeric_conversions
+            .get(&branch)
+            .is_some_and(|target| *target == expected)
+            && self.integer_constant_provenance(branch).is_some();
+        if keeps_operand_width {
+            projected
+        } else {
+            self.set(branch, projected)
+        }
+    }
+
     /// Complete all selected result calls owned by one conditional expression.
     ///
     /// Siblings have already rebound each other's open calls. The completion boundary is shared by
