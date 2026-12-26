@@ -275,9 +275,6 @@ delegatedProperty/DelegationByFunctionWithEnumUpperBound.kt
 delegatedProperty/beforeDeclarationContainerOptimization.kt
 delegatedProperty/delegatedOverride.kt
 delegatedProperty/genericSetValueViaSyntheticAccessor.kt
-delegatedProperty/local/kt16864.kt
-delegatedProperty/local/kt21085.kt
-delegatedProperty/local/kt23117.kt
 delegatedProperty/provideDelegate/delegatedPropertyWithIdProvideDelegate.kt
 delegatedProperty/provideDelegate/kt39588.kt
 delegatedProperty/referenceEnclosingClassFieldInReceiver2.kt
@@ -629,7 +626,6 @@ regressions/multimodule/valueClassBoxedInAnotherModule.kt
 regressions/nestedGenericCallTakesOutermostParameter.kt
 regressions/nestedSpreadArrayFactories.kt
 regressions/nonNullIntersectionPublishesAny.kt
-regressions/notNullDelegateLocalCapture.kt
 regressions/nothingBranchKeepsInferredResult.kt
 regressions/nullabilityForCommonCapturedSupertypes.kt
 regressions/ordinaryAndSecondaryConstructorRoles.kt
