@@ -14,7 +14,7 @@ pub(in super::super) enum LambdaParameterBinding<'callee> {
     /// a lambda that callee's own body passes, as `suspendCoroutine` captures its `block`, types
     /// its parameters with them, and its locals take them at this expansion's type arguments.
     Declared {
-        callee: Option<&'callee str>,
+        callee: Option<(Option<crate::ir::FunId>, &'callee str)>,
         /// The expanded call runs the callee's default entry.
         default_entry: bool,
         /// The lambda is the callee's own default for the parameter: the callee's frame and function
