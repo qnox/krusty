@@ -1493,7 +1493,7 @@ static KRef kt_walk_of(const KType *type, KRef over) {
    `CharSequence.iterator()` does and what sees a write made to a builder mid-walk. */
 static kt_boolean kt_chars_has_next(const KWalk *walk) {
     if (walk->over->header.type == &kt_type_string) {
-        return walk->trailing != 0 || walk->byte_at < walk->over->as.string.byte_length;
+        return walk->trailing != 0 || walk->byte_at < ((KString *)walk->over)->byte_length;
     }
     return walk->at < kt_string_length(walk->over);
 }

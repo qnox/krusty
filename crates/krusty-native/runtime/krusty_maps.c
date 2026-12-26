@@ -299,9 +299,9 @@ static const KType kt_type_empty_iterator = {KT_NAMED("kotlin.collections.", "Em
                                              .walk_has_next = kt_empty_iterator_has_next,
                                              .walk_next = kt_empty_iterator_next};
 
-static KObject kt_the_empty_map = {{&kt_type_empty_map}, {{NULL, NULL, 0}}};
-static KObject kt_the_empty_set = {{&kt_type_empty_set}, {{NULL, NULL, 0}}};
-static KObject kt_the_empty_iterator = {{&kt_type_empty_iterator}, {{NULL, NULL, 0}}};
+static KObject kt_the_empty_map = {{&kt_type_empty_map}, {0}};
+static KObject kt_the_empty_set = {{&kt_type_empty_set}, {0}};
+static KObject kt_the_empty_iterator = {{&kt_type_empty_iterator}, {0}};
 
 KRef kt_map_empty(void) { return &kt_the_empty_map; }
 KRef kt_set_empty(void) { return &kt_the_empty_set; }
@@ -1669,7 +1669,7 @@ static KRef kt_empty_iterator_next(KRef self) {
                                                 .vtable = kt_any_vtable,                           \
                                                 .vtable_length = 3};                               \
     KRef kt_##suffix##_companion(void) {                                                           \
-        static KObject object = {{&kt_type_##suffix##_companion}, {{NULL, NULL, 0}}};              \
+        static KObject object = {{&kt_type_##suffix##_companion}, {0}};              \
         return &object;                                                                            \
     }
 
@@ -1692,6 +1692,6 @@ KT_COMPANION(ulong, "ULong")
 /* Static storage, not the heap: the collector never sees it as an object, and nothing needs it
    to. */
 KRef kt_unit(void) {
-    static KObject unit = {{&kt_type_unit}, {{NULL, NULL, 0}}};
+    static KObject unit = {{&kt_type_unit}, {0}};
     return &unit;
 }
