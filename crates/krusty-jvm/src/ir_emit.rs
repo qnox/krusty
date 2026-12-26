@@ -354,6 +354,8 @@ pub(crate) struct EmitRun {
     /// The synthetic accessors each static owner declares for its private static declarations
     /// used from other classes; see [`static_accessors`].
     static_accessor_plan: std::cell::RefCell<static_accessors::StaticAccessorPlan>,
+    /// Every accessor the file may need, from which each pass selects its own plan.
+    static_accessor_candidates: std::cell::RefCell<static_accessors::StaticAccessorPlan>,
     /// Spill plans discovered for the suspend functions whose coroutine machine emission owns.
     /// Absent on the discovery pass and present on the one that builds the machine.
     machine_plans: std::cell::RefCell<coroutine_machine::MachinePlans>,
@@ -937,13 +939,11 @@ fn emit_all_with_class_meta_impl(
     };
     // The member bridges depend on neither dead nor rescued lambdas, so they are planned once,
     // before any emission pass, from the same class-member inventory the passes use.
-    access_bridges::plan_member_bridges(
-        ir,
-        facade,
-        env,
-        opts,
-        &static_accessors::emission_contexts(ir, &class_member_function_ids(ir, env)),
-    );
+    let class_member_fids = class_member_function_ids(ir, env);
+    let contexts = static_accessors::emission_contexts(ir, &class_member_fids);
+    access_bridges::plan_member_bridges(ir, facade, env, opts, &contexts);
+    static_accessors::plan_candidates(ir, env, &contexts, &class_member_fids);
+    drop(contexts);
     let lambda_rescue::DiscoveredLambdas {
         first,
         used,
@@ -1038,7 +1038,7 @@ fn emit_pass(
     let class_member_fids = class_member_function_ids(ir, env);
     let contexts = static_accessors::emission_contexts(ir, &class_member_fids);
     entries_mappings::seed_class_mappings(ir, facade, &contexts, env.signature_symbols, env.run);
-    static_accessors::replan(ir, env, &contexts, &class_member_fids);
+    static_accessors::select_for_pass(ir, env);
     drop(contexts);
     bytecode_inline_call::compile_inline_callees(ir, facade, env, opts, class_meta);
     // The facade constructs the file's local classes, and a class that references one as a class
