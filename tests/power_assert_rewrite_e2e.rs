@@ -309,6 +309,18 @@ fun narrowed(value: Any) {
     require(value is String && value.length > 2)
 }
 
+class Holder(val count: Int) {
+    fun doubled(): Int = count * 2
+}
+
+fun Holder.positive() {
+    require(count > 0)
+}
+
+fun Holder.large() {
+    require(doubled() > 2 && this.count > 1)
+}
+
 fun worded(count: Int) {
     require(count == 3) { "count was $count" }
 }

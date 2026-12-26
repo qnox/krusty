@@ -271,6 +271,11 @@ impl<'a, 'b> Extraction<'a, 'b> {
     /// Evaluate `expression` into locals, leaving in its slot a read of the one holding its value.
     pub fn extract(&mut self, expression: ExprId) -> Result<(), &'static str> {
         let draw = self.visit(expression)?;
+        self.store(expression, draw)
+    }
+
+    /// Move the already visited `expression` into the local `draw` asks for.
+    fn store(&mut self, expression: ExprId, draw: Draw) -> Result<(), &'static str> {
         let drawn = match draw {
             // kotlinc's plugin stores a constant operand too, without drawing it.
             Draw::Nothing if matches!(self.ir.exprs[expression as usize], IrExpr::Const(_)) => None,
@@ -448,8 +453,8 @@ impl<'a, 'b> Extraction<'a, 'b> {
         })
     }
 
-    /// Extract the receiver of the member access at `expression`, if the source writes one. An
-    /// implicit receiver is not drawn.
+    /// Extract the receiver of the member access at `expression`. An implicit receiver value is
+    /// stored like a written one, and not drawn.
     fn receiver(&mut self, expression: ExprId, receiver: ExprId) -> Result<(), &'static str> {
         let selector = self.selector(expression)?;
         let written = self
@@ -458,6 +463,8 @@ impl<'a, 'b> Extraction<'a, 'b> {
             .is_some_and(|span| span.lo < selector);
         if written {
             self.extract(receiver)?;
+        } else if matches!(self.ir.exprs[receiver as usize], IrExpr::GetValue(_)) {
+            self.store(receiver, Draw::Ordered)?;
         }
         Ok(())
     }
