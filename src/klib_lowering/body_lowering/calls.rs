@@ -1363,6 +1363,7 @@ impl BodyLowering<'_> {
             &local.formals,
             access,
             &crate::fx_hash::HashMap::default(),
+            &crate::fx_hash::HashMap::default(),
             None,
         )?;
         let substitute =

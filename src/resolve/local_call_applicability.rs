@@ -64,6 +64,24 @@ pub(super) fn score(
                     }),
                 signature.vararg_index,
             );
+        // A call inside the function's own body passes its own type parameter on: general
+        // inference ignores that identity pair, but the call still has its type argument.
+        if let (Some(declared), Some(actual)) = (generic.receiver, signature.source_receiver) {
+            crate::symbol_resolver::member_specialization::preserve_receiver_identity_bindings(
+                declared,
+                actual,
+                &mut bindings,
+            );
+        }
+        for ((&parameter, &actual), _) in mapping.iter().zip(arg_tys).zip(args) {
+            if let Some(&declared) = generic.params.get(parameter + context_count) {
+                crate::symbol_resolver::member_specialization::preserve_receiver_identity_bindings(
+                    declared,
+                    actual,
+                    &mut bindings,
+                );
+            }
+        }
         // Captured lexical formals already belong to the enclosing application. Only the
         // selected declaration's own formals may be inferred from this argument list.
         bindings.retain(|formal, _| generic.formals.contains(formal));
@@ -203,6 +221,17 @@ impl<'a> Checker<'a> {
             );
             for (formal, actual) in inferred {
                 bindings.entry(formal).or_insert(actual);
+            }
+            // A call inside the function's own body passes its own type parameter on: general
+            // inference ignores that identity pair, but the call still has its type argument.
+            for (&parameter, &actual) in parameters.iter().zip(actuals.iter()) {
+                if let Some(&declared) = generic.params.get(parameter) {
+                    crate::symbol_resolver::member_specialization::preserve_receiver_identity_bindings(
+                        declared,
+                        actual,
+                        &mut bindings,
+                    );
+                }
             }
             let substitute = |ty: Ty, bindings: &crate::symbol_resolver::GSigBinds| {
                 crate::symbol_resolver::ty_subst_keep_unbound(ty, bindings)
