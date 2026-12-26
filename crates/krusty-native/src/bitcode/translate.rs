@@ -97,6 +97,7 @@ pub fn translate(
         queue: Vec::new(),
     };
     let mut requested = Vec::new();
+    let mut forwards = Vec::new();
     for helper in helpers {
         let Some(index) = module
             .functions
@@ -105,14 +106,26 @@ pub fn translate(
         else {
             return fail(helper.function, "the library has no such function");
         };
-        translation.symbols.insert(index, helper.symbol.to_string());
-        requested.push(index);
+        match translation.symbols.entry(index) {
+            // Several globals point at one function: it is defined under the first name, and each
+            // other name forwards to it.
+            std::collections::hash_map::Entry::Occupied(_) => {
+                forwards.push((index, helper.symbol.to_string()));
+            }
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(helper.symbol.to_string());
+                requested.push(index);
+            }
+        }
     }
     for index in requested {
         translation.require(index, true)?;
     }
     while let Some(index) = translation.queue.pop() {
         translation.define(index)?;
+    }
+    for (index, symbol) in forwards {
+        translation.forward(index, &symbol)?;
     }
     translation
         .object
@@ -204,6 +217,43 @@ impl Translation<'_> {
             self.queue.push(index);
         }
         Ok(id)
+    }
+
+    /// Defines `symbol` as a function that calls the one already defined for function `index`
+    /// with its own arguments and returns what it returns.
+    fn forward(&mut self, index: usize, symbol: &str) -> Result<(), TranslateError> {
+        let function = &self.module.functions[index];
+        let signature = self.signature(&function.name, function.function_type)?;
+        let target = self.ids[&index];
+        let id = self
+            .object
+            .declare_function(symbol, Linkage::Export, &signature)
+            .map_err(|error| TranslateError {
+                helper: function.name.clone(),
+                reason: format!("declaration of `{symbol}` ({error})"),
+            })?;
+        let mut context = Context::new();
+        context.func.signature = signature;
+        let mut builder_context = FunctionBuilderContext::new();
+        {
+            let mut builder = FunctionBuilder::new(&mut context.func, &mut builder_context);
+            let entry = builder.create_block();
+            builder.append_block_params_for_function_params(entry);
+            builder.switch_to_block(entry);
+            let arguments = builder.block_params(entry).to_vec();
+            let reference = self.object.declare_func_in_func(target, builder.func);
+            let call = builder.ins().call(reference, &arguments);
+            let results = builder.inst_results(call).to_vec();
+            builder.ins().return_(&results);
+            builder.seal_all_blocks();
+            builder.finalize(self.isa.frontend_config());
+        }
+        self.object
+            .define_function(id, &mut context)
+            .map_err(|error| TranslateError {
+                helper: function.name.clone(),
+                reason: format!("code generation of `{symbol}` ({error})"),
+            })
     }
 
     fn define(&mut self, index: usize) -> Result<(), TranslateError> {
