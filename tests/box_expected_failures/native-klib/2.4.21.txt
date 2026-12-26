@@ -138,7 +138,6 @@ specialBuiltins/bridges.kt
 specialBuiltins/enumAsOrdinaled.kt
 specialBuiltins/throwableComplex.kt
 strings/kt2592.kt
-strings/kt3571.kt
 strings/surrogatePair.kt
 super/innerClassLabeledSuperProperty2.kt
 super/innerClassQualifiedFunctionCall.kt
