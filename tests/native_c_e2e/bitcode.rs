@@ -495,6 +495,7 @@ unsigned a_bswap16(unsigned v) {
     return s;
 }
 int a_mask_double(double d) { int m; __asm__(\"pmovmskb %1, %0\" : \"=r\"(m) : \"x\"(d)); return m & 0xff; }
+long a_mask_wide(double d) { long m; __asm__(\"pmovmskb %1, %0\" : \"=r\"(m) : \"x\"(d)); return m & 0xff; }
 int a_mask_float(float f) { int m; __asm__(\"pmovmskb %1, %0\" : \"=r\"(m) : \"x\"(f)); return m & 0xf; }
 void a_zero(unsigned long *set) {
     long count = 16;
@@ -507,13 +508,14 @@ const ASSEMBLY_MAIN: &str = "\
 unsigned a_bswap32(unsigned);
 unsigned a_bswap16(unsigned);
 int a_mask_double(double);
+long a_mask_wide(double);
 int a_mask_float(float);
 void a_zero(unsigned long *);
 int main(void) {
     unsigned words[] = {0u, 1u, 0x12345678u, 0xffffffffu, 0x80000000u, 0x0000ff00u};
     for (int i = 0; i < 6; i++) printf(\"%08x %04x\\n\", a_bswap32(words[i]), a_bswap16(words[i]));
     double doubles[] = {0.0, -0.0, 1.5, -2.25, __builtin_nan(\"\"), __builtin_inf(), -__builtin_inf(), 1e308 * 10};
-    for (int i = 0; i < 8; i++) printf(\"%d\\n\", a_mask_double(doubles[i]));
+    for (int i = 0; i < 8; i++) printf(\"%d %ld\\n\", a_mask_double(doubles[i]), a_mask_wide(doubles[i]));
     float floats[] = {0.0f, -0.0f, 1.5f, -2.25f, __builtin_nanf(\"\"), __builtin_inff(), -__builtin_inff()};
     for (int i = 0; i < 7; i++) printf(\"%d\\n\", a_mask_float(floats[i]));
     unsigned long set[17];
@@ -543,6 +545,7 @@ fn translated_inline_assembly_behaves_as_the_machine_instructions_do() {
         "a_bswap32",
         "a_bswap16",
         "a_mask_double",
+        "a_mask_wide",
         "a_mask_float",
         "a_zero",
     ];

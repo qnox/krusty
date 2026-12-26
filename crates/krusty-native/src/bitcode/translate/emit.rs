@@ -348,10 +348,14 @@ impl Lowering<'_, '_> {
                 .copied()
                 .ok_or_else(|| self.error("it calls inline assembly with too few operands"))
         };
+        let helper = self.helper.to_string();
         let mismatch = || {
-            self.error(format!(
+            TranslateError {
+            helper: helper.clone(),
+            reason: format!(
                 "it contains inline assembly `{asm}` with constraints `{constraints}` on operands of other types, which is not supported"
-            ))
+            ),
+        }
         };
         match template {
             // x86 `bswap`: the bytes of a 32-bit register reversed.
@@ -396,6 +400,14 @@ impl Lowering<'_, '_> {
                     let bit = self.builder.ins().band_imm_u(reduced, 1);
                     let placed = self.builder.ins().ishl_imm_u(bit, byte);
                     mask = self.builder.ins().bor(mask, placed);
+                }
+                // The instruction writes a 32-bit register, which a 64-bit output holds zero-extended.
+                if let Some(output) = result {
+                    match self.bits(output) {
+                        Some(32) => {}
+                        Some(64) => mask = self.builder.ins().uextend(types::I64, mask),
+                        _ => return Err(mismatch()),
+                    }
                 }
                 self.set_result(result, mask)
             }
