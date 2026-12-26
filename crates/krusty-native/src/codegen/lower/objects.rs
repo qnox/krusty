@@ -2472,6 +2472,22 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         if self.terminated {
             return Ok(None);
         }
+        // A value class whose constructor only stores its argument is that argument: there is no
+        // object to build and read back.
+        if ordinal == 0
+            && enum_base.is_none()
+            && self.file.ir.value_constructor_only_stores(class)
+            && self
+                .file
+                .values
+                .is_value_class(self.file.ir.classes[class as usize].fq_name)
+        {
+            let field_type = model::field_storage_ty(self.file.values, self.file.ir, class, 0)?;
+            let [argument] = arguments[..] else {
+                return Err(declined!("a value class construction of `{name}`"));
+            };
+            return self.convert(argument, Some(params[0]), field_type);
+        }
         let object = match (&enum_base, placement) {
             // A constant published before its construction is constructed in place.
             (
@@ -2567,11 +2583,24 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             ));
         };
         let params = super::super::super::captures::carried_parameters(self.file.ir, fid);
-        let Some(object) = self.receiver(receiver)? else {
-            return Ok(None);
-        };
         let classifier = self.file.ir.classes[class as usize].fq_name;
-        let value = self.unbox_value(object, classifier)?;
+        // A receiver already carried as the class's value is the value itself: boxing it to read
+        // the value back out of the box would allocate for nothing.
+        let value = if matches!(
+            self.physical_type(receiver).map(|ty| self.carrier(ty)),
+            Some(Carrier::Scalar(_, _))
+        ) && self.physical_type(receiver) == Some(Ty::obj_name(classifier))
+        {
+            let Some(value) = self.expression(receiver)? else {
+                return Ok(None);
+            };
+            value
+        } else {
+            let Some(object) = self.receiver(receiver)? else {
+                return Ok(None);
+            };
+            self.unbox_value(object, classifier)?
+        };
         let mut arguments = vec![value];
         arguments.extend(self.arguments(args, &params)?);
         if self.terminated {
