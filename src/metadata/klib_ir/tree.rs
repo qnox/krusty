@@ -233,8 +233,12 @@ impl KlibIrArena {
                         .as_ref()
                         .is_some_and(|backing| backing.base.symbol == *field) =>
                 {
-                    let getter = &self.function(property.getter?).base.symbol;
-                    matches!(getter.signature, KlibIrSignature::Accessor(_)).then_some(getter)
+                    // Only a getter the compiler supplied is the field read: a written one may do
+                    // more than return the field.
+                    let getter = &self.function(property.getter?).base;
+                    (getter.origin == crate::klib_libraries::DEFAULT_PROPERTY_ACCESSOR
+                        && matches!(getter.symbol.signature, KlibIrSignature::Accessor(_)))
+                    .then_some(&getter.symbol)
                 }
                 _ => None,
             })

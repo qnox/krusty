@@ -746,8 +746,9 @@ impl KlibDeclarationBodies {
                     .is_some_and(|backing| backing.base.symbol == *field) =>
             {
                 let getter = arena.function(declared.getter?);
-                matches!(getter.base.symbol.signature, KlibIrSignature::Accessor(_))
-                    .then(|| getter.base.symbol.clone())
+                (getter.base.origin == super::DEFAULT_PROPERTY_ACCESSOR
+                    && matches!(getter.base.symbol.signature, KlibIrSignature::Accessor(_)))
+                .then(|| getter.base.symbol.clone())
             }
             _ => None,
         })
