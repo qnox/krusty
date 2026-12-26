@@ -1795,22 +1795,24 @@ kt_boolean kt_is_string_builder(KRef value) {
    Kotlin/Native also caches — every `Byte`, `Short`/`Int`/`Long` in -128..127, `Char` in 0..127,
    and both `Boolean`s; outside it a box is fresh. The cache is static storage, which outlives every
    collection and which the collector ignores for free, since a candidate address in no heap chunk
-   is dropped. An entry is filled on first use, a NULL type marking it empty. Two threads that fill
-   the same entry write the same bytes, and the type is published last, with release ordering, so a
-   thread that sees it also sees the value. */
+   is dropped. Every entry is filled once, by `kt_box_caches_fill` when the runtime starts and
+   before a second thread exists, so a box is only ever read afterwards and two threads never write
+   one. */
 #define KT_BOX(suffix, type_descriptor, field, carrier, low, high)                                 \
     static KObject kt_cache_##suffix[(high) - (low) + 1];                                          \
+    static void kt_cache_fill_##suffix(void) {                                                     \
+        for (kt_long slot = (low); slot <= (high); slot++) {                                       \
+            KObject *cached = &kt_cache_##suffix[(int)(slot - (low))];                             \
+            cached->header.type = &type_descriptor;                                                \
+            cached->as.field = (carrier)slot;                                                      \
+        }                                                                                          \
+    }                                                                                              \
     KRef kt_box_##suffix(carrier value) {                                                          \
         /* The WHOLE value picks the slot, never its low word: `Long.MIN_VALUE` truncated to an    \
            `int` is zero, which put it in zero's slot and handed it back as zero from then on. */  \
         kt_long slot = (kt_long)value;                                                             \
         if (slot >= (low) && slot <= (high)) {                                                     \
-            KObject *cached = &kt_cache_##suffix[(int)(slot - (low))];                             \
-            if (__atomic_load_n(&cached->header.type, __ATOMIC_ACQUIRE) == NULL) {                 \
-                cached->as.field = value;                                                          \
-                __atomic_store_n(&cached->header.type, &type_descriptor, __ATOMIC_RELEASE);        \
-            }                                                                                      \
-            return cached;                                                                         \
+            return &kt_cache_##suffix[(int)(slot - (low))];                                        \
         }                                                                                          \
         KRef object = kt_new(&type_descriptor);                                                    \
         object->as.field = value;                                                                  \
@@ -1825,6 +1827,17 @@ KT_BOX(char, kt_type_char, char_value, kt_char, 0, 127)
 KT_BOX(boolean, kt_type_boolean, boolean_value, kt_boolean, 0, 1)
 
 #undef KT_BOX
+
+/* Fill every small-value box before the program's first Kotlin code runs. */
+void kt_box_caches_fill(void) {
+    kt_cache_fill_byte();
+    kt_cache_fill_short();
+    kt_cache_fill_int();
+    kt_cache_fill_long();
+    kt_cache_fill_char();
+    kt_cache_fill_boolean();
+}
+
 
 /* No small-value cache for these two: `(int)value` would round, so `0.5` and `0.0` would share a
    cache slot and a boxed `0.5` would come back `0.0`. */
