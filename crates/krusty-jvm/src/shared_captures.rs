@@ -165,6 +165,25 @@ pub(super) fn lower_class_capture_slots(ir: &mut IrFile) {
 /// and unboxed on the way out. A capture whose recorded element already selects the same holder,
 /// including a primitive cell an inlined lambda splices, is left alone.
 pub(crate) fn restore_erased_escaping_capture_holders(ir: &mut IrFile) {
+    // A specialized copy of an implementation (a call-site regeneration of a suspend lambda)
+    // keeps the declaration-owned contract: kotlinc's cell stays `Ref$ObjectRef` for an erased
+    // type parameter, so the copy's parameter and its body accesses move to that holder and the
+    // call site then boxes into it like for any other erased capture.
+    let erased_contracts = ir
+        .shared_capture_parameters
+        .iter()
+        .filter(|(_, element)| matches!(element.non_null().kind(), TyKind::TyParam(..)))
+        .filter(|((function, ordinal), element)| {
+            ir.functions
+                .get(*function as usize)
+                .and_then(|function| function.params.get(*ordinal as usize))
+                .is_some_and(|parameter| holder_class(parameter).0 != holder_class(element).0)
+        })
+        .map(|(&(function, ordinal), &element)| (function, ordinal, element))
+        .collect::<Vec<_>>();
+    for (function, ordinal, element) in erased_contracts {
+        retarget_capture_parameter(ir, function, ordinal, element);
+    }
     let bodies = ir
         .functions
         .iter()
@@ -1074,6 +1093,38 @@ mod tests {
                 op: IrTypeOp::ImplicitCoercion,
                 arg,
                 type_operand, .. } if *arg == written && *type_operand == erased
+        ));
+    }
+
+    #[test]
+    fn specialized_copy_returns_to_the_declaration_owned_erased_holder() {
+        let mut ir = IrFile::default();
+        let copy = ir.add_fun(function("specialized_copy"));
+        ir.functions[copy as usize].params = vec![Ty::Long];
+        let holder = ir.add_expr(IrExpr::GetValue(0));
+        let read = ir.add_expr(IrExpr::RefGet {
+            holder,
+            elem: Ty::Long,
+        });
+        ir.functions[copy as usize].body = Some(read);
+        let erased = Ty::ty_param("R", Ty::obj("kotlin/Any"));
+        ir.shared_capture_parameters.insert((copy, 0), erased);
+
+        restore_erased_escaping_capture_holders(&mut ir);
+
+        assert_eq!(ir.functions[copy as usize].params, [erased]);
+        let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg: moved,
+            type_operand: Ty::Long,
+            ..
+        } = ir.expr(read)
+        else {
+            panic!("the specialized read unboxes from the erased holder");
+        };
+        assert!(matches!(
+            ir.expr(*moved),
+            IrExpr::RefGet { elem, .. } if *elem == erased
         ));
     }
 

@@ -222,13 +222,8 @@ impl Emitter<'_> {
         }
         // A suspend function returns its callee's `Object` as it is: the copied frame of a
         // suspend inline call that is the returned value narrows nothing.
-        if ret == Ty::obj("java/lang/Object") {
-            if let Some(body) = self.erased_copied_body(value) {
-                self.erased_results.insert(body);
-                self.emit_value(value, code);
-                self.erased_results.remove(&body);
-                return;
-            }
+        if ret == Ty::obj("java/lang/Object") && self.emit_erased_copied_body(value, code) {
+            return;
         }
         let returned = self.value_ty(value);
         if returned.is_jvm_scalar()

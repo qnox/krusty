@@ -628,8 +628,20 @@ impl Emitter<'_> {
         source: krusty::fir::SourceFileId,
     ) -> Option<(String, String)> {
         let identity = self.ir.source_debug.file(source)?;
-        // A default lambda's body is the callee's code of the lambda's own class.
-        if let Some(class) = self.ir.lambda_class_names.get(&function) {
+        // A default lambda's body is the callee's code of the lambda's own class. In a regenerated
+        // copy only a lambda written in the copied function itself is one: a lambda the caller
+        // wrote and spliced there is the caller's code of the caller's class.
+        let written_in_the_copy = self.regenerated_inline_template().is_none_or(|template| {
+            self.ir.lambda_origins.get(&function).is_some_and(|origin| {
+                origin.enclosing_name == self.ir.functions[template as usize].name
+            })
+        });
+        if let Some(class) = self
+            .ir
+            .lambda_class_names
+            .get(&function)
+            .filter(|_| written_in_the_copy)
+        {
             return Some((identity.name.to_string(), class.render()));
         }
         let path = owner.map_or_else(
