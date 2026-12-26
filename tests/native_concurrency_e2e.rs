@@ -57,7 +57,7 @@ fn host() -> Option<NativeTarget> {
 }
 
 /// Compile one program with the native code generator for the host.
-fn compile(source: &str) -> (Vec<Artifact>, Vec<String>) {
+fn compile(source: &str, parallel: bool) -> (Vec<Artifact>, Vec<String>) {
     let target = host().expect("checked by the caller");
     let classpath = std::sync::Arc::new(krusty::toolchain::stdlib_and_jdk_classpath());
     let platform = Box::new(
@@ -68,7 +68,9 @@ fn compile(source: &str) -> (Vec<Artifact>, Vec<String>) {
     let mut diags = DiagSink::new();
     let mut features = krusty::features::LangFeatures::from_environment();
     features.apply_source_directives(source);
-    let backend = CraneliftBackend::new(target).verified();
+    let backend = CraneliftBackend::new(target)
+        .verified()
+        .with_parallel(parallel);
     let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         krusty::frontend::PlatformProvider::new(backend.compilation_target(), platform),
@@ -82,8 +84,12 @@ fn compile(source: &str) -> (Vec<Artifact>, Vec<String>) {
 
 /// Compile, link and run; return standard output.
 fn run(source: &str) -> String {
+    run_with(source, false)
+}
+
+fn run_with(source: &str, parallel: bool) -> String {
     let target = host().expect("checked by the caller");
-    let (artifacts, diagnostics) = compile(source);
+    let (artifacts, diagnostics) = compile(source, parallel);
     assert!(
         diagnostics.is_empty(),
         "the program must compile: {diagnostics:?}"
@@ -173,6 +179,7 @@ fn a_real_suspension_is_declined_rather_than_dropped() {
          \x20   suspendCoroutineUninterceptedOrReturn { _ -> COROUTINE_SUSPENDED }\n\
          suspend fun outer(): Int = pause()\n\
          fun main() { println(\"unreachable\") }\n",
+        false,
     );
     assert!(
         diagnostics
@@ -206,4 +213,36 @@ fn the_runtime_talks_to_the_kernel_directly() {
     ] {
         assert!(syscalls.contains(expected), "missing {expected}");
     }
+}
+
+const VOLATILE_PROGRAM: &str = "@Volatile var flag: Boolean = false\n\
+     fun main() {\n\
+     \x20   println(flag)\n\
+     \x20   flag = true\n\
+     \x20   println(flag)\n\
+     }\n";
+
+/// `-Xnative-parallel` is a switch the program entry hands to the runtime; a program without it
+/// never mentions it, and one with it still runs as before while no step reads the switch.
+#[test]
+fn the_parallel_switch_reaches_the_runtime_only_when_asked_for() {
+    if host().is_none() {
+        eprintln!("skipping: this build of krusty has no prebuilt native runtime for the host");
+        return;
+    }
+    let mentions = |parallel: bool| {
+        let (artifacts, diagnostics) = compile(VOLATILE_PROGRAM, parallel);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        artifacts
+            .iter()
+            .filter(|(name, _)| name.ends_with(".o"))
+            .any(|(_, bytes)| {
+                bytes
+                    .windows(b"kt_runtime_parallel".len())
+                    .any(|window| window == b"kt_runtime_parallel")
+            })
+    };
+    assert!(!mentions(false));
+    assert!(mentions(true));
+    assert_eq!(run_with(VOLATILE_PROGRAM, true), "false\ntrue\n");
 }
