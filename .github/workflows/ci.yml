@@ -1676,7 +1676,7 @@ jobs:
       - name: run diagnostics conformance ${{ matrix.version }}
         if: >-
           (success() || steps.non_box.outcome == 'failure')
-          && matrix.target == 'jvm' && matrix.version == needs.build-tool-bins.outputs.max
+          && matrix.target == 'jvm'
         env:
           KRUSTY_DIAGNOSTICS_TIMEOUT_SECONDS: "10800"
         run: just diagnostics-conformance "$PWD/conformance-bin" "${{ matrix.version }}"

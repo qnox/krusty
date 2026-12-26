@@ -664,6 +664,22 @@ struct Problem {
     fatal: bool,
 }
 
+/// The entries of one side of a comparison as `NAME@start..end` (or `NAME` where kotlinc's marker
+/// has no range in the marker-free text), in order.
+fn render_entries(entries: &[Entry]) -> String {
+    if entries.is_empty() {
+        return "none".to_string();
+    }
+    entries
+        .iter()
+        .map(|entry| match entry.range {
+            Some((start, end)) => format!("{}@{start}..{end}", entry.name),
+            None => entry.name.clone(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn render(problems: &[Problem]) -> String {
     problems
         .iter()
@@ -696,6 +712,12 @@ fn judge(cases: &[Case], listed: &BTreeSet<String>, path: &Path) -> Vec<Problem>
                     Outcome::NoLedger(reason) | Outcome::CommandLine(Some(reason)) => format!(
                         "{key}: krusty newly gives no ledger on it ({})",
                         first_line(reason)
+                    ),
+                    Outcome::Compared(absent, added) => format!(
+                        "{key}: krusty's diagnostics newly differ from kotlinc's; \
+                         kotlinc reports and krusty does not: {}; krusty reports and kotlinc does not: {}",
+                        render_entries(absent),
+                        render_entries(added),
                     ),
                     _ => format!("{key}: krusty's diagnostics newly differ from kotlinc's"),
                 }));
