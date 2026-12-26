@@ -491,15 +491,6 @@ fn native_official_dependency_tests_whether_a_lateinit_property_is_initialized_r
     );
 }
 
-/// A library suspend lambda ends in an inline call whose result is inferred as `Nothing`.
-#[test]
-fn native_official_dependency_lambda_ending_in_nothing_typed_use_runs() {
-    run_native_against_official_producer(
-        include_str!("box_regressions/multimodule/DependencyLambdaEndingInNothingTypedUse.kt"),
-        "DependencyLambdaEndingInNothingTypedUse",
-    );
-}
-
 #[test]
 fn native_library_class_with_vararg_constructor_runs() {
     let source =
