@@ -91,7 +91,7 @@ fun mergedRuns(values: List<Int?>): String {
         }
     }
     val last = listOf(0).map { run?.joinToString("+") ?: "-" }.single()
-    val doubled = if (run == null) emptyList() else listOf(0).map { run + run }.single()
+    val doubled = if (run == null) emptyList() else if (values.isEmpty()) run else listOf(0).map { run + run }.single()
     return parts.joinToString(",") + "|" + last + "|" + doubled.size
 }
 // MODULE: main(lib)
