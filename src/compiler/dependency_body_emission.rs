@@ -261,6 +261,10 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 selected.iter().copied(),
                 &dispatched_classes,
                 &read_objects,
+                backend
+                    .common_ir_preparation()
+                    .and_then(|preparation| preparation.target_calls)
+                    .and_then(|calls| calls.added_constructors),
             ) {
                 Ok(facts) => facts,
                 Err(error) => {
@@ -531,8 +535,8 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         .and_then(|calls| calls.added_constructors);
     let added_constructors: Vec<_> = target_added_constructors
         .map(|added| {
-            let projection_list = super::backend_handoff::projection_list(platform);
-            (added.constructors)(projection_list.as_ref())
+            added
+                .selected_constructors(platform)
                 .into_iter()
                 .filter_map(|constructor| platform.external_callable(constructor))
                 .collect()
@@ -1174,6 +1178,10 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             platform,
             &dispatched_classes,
             &[],
+            backend
+                .common_ir_preparation()
+                .and_then(|preparation| preparation.target_calls)
+                .and_then(|calls| calls.added_constructors),
         ) {
             diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
             return Vec::new();

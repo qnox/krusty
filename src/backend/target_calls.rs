@@ -49,6 +49,23 @@ pub struct TargetAddedConstructors {
     pub constructors: fn(Option<&crate::ir::IrRuntimeConstruction>) -> Vec<ExternalCallableId>,
 }
 
+impl TargetAddedConstructors {
+    /// The constructors the rewrites build, selected by exact signature from `source`: the one
+    /// answer the checked body graph freezes the edges of and the dependency closure roots.
+    pub fn selected_constructors(
+        &self,
+        source: &dyn crate::symbol_source::SymbolSource,
+    ) -> Vec<ExternalCallableId> {
+        let projection_list = crate::resolve::ktype_selection::selected_projection_list(source)
+            .map(|construction| crate::ir::IrRuntimeConstruction {
+                classifier: construction.classifier,
+                constructor: construction.constructor,
+                parameters: construction.parameters.to_vec(),
+            });
+        (self.constructors)(projection_list.as_ref())
+    }
+}
+
 /// What a target does with the calls it realizes itself: the rewrite of an emitted file's IR, the
 /// objects its rewritten calls read, and the constructors its rewrites build.
 #[derive(Clone, Copy)]

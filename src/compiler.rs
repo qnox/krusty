@@ -198,6 +198,10 @@ fn emit_analyzed_module<B: Backend, O: CheckedBodyObserver, T: CheckedModuleTran
                     &backend.dispatched_dependency_classes(),
                     backend.same_module_inlining(),
                     backend.expands_dependency_inline_calls(),
+                    backend
+                        .common_ir_preparation()
+                        .and_then(|preparation| preparation.target_calls)
+                        .and_then(|calls| calls.added_constructors),
                     diags,
                 );
             }
@@ -212,6 +216,10 @@ fn emit_analyzed_module<B: Backend, O: CheckedBodyObserver, T: CheckedModuleTran
                     &backend.dispatched_dependency_classes(),
                     backend.same_module_inlining(),
                     backend.expands_dependency_inline_calls(),
+                    backend
+                        .common_ir_preparation()
+                        .and_then(|preparation| preparation.target_calls)
+                        .and_then(|calls| calls.added_constructors),
                     diags,
                 );
             }
@@ -751,6 +759,9 @@ fn emit_analyzed_into<B: Backend>(
                 common_expect_aliases: source.is_common().then_some(&common_expect_aliases),
                 common_ir_coroutines: common_ir_preparation.is_some(),
                 dispatched_classes: &dispatched_classes,
+                added_constructors: common_ir_preparation
+                    .and_then(|preparation| preparation.target_calls)
+                    .and_then(|calls| calls.added_constructors),
                 appends_char_sequences_by_index: backend.appends_char_sequences_by_index(),
                 klib_first_stage_inlining: features
                     .has("IrIntraModuleInlinerBeforeKlibSerialization"),
