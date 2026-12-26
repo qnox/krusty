@@ -667,6 +667,16 @@ fn specialize_checked_operation(
                 specialize_checked_substitution(substitution, bindings);
             }
         }
+        IrCheckedOperation::StaticCStructEntry {
+            parameters,
+            result,
+            function_result,
+            ..
+        } => {
+            specialize_tys(parameters, bindings);
+            specialize_ty(result, bindings);
+            specialize_ty(function_result, bindings);
+        }
         IrCheckedOperation::ForeignStructCall {
             parameters, result, ..
         } => {

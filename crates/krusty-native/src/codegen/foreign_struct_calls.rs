@@ -66,6 +66,7 @@ pub fn realize(ir: &mut IrFile, facts: &TargetCallFacts<'_>) -> Result<(), Strin
     let Some(bridge) = facts.struct_bridge else {
         return Ok(());
     };
+    realize_static_entries(ir, facts, bridge)?;
     let mut roots = krusty::ir::emitted_body_roots(ir);
     roots.extend(krusty::backend::enums::emitted_use_roots(ir));
     let mut seen = krusty::fx_hash::HashSet::default();
@@ -161,6 +162,134 @@ pub fn realize(ir: &mut IrFile, facts: &TargetCallFacts<'_>) -> Result<(), Strin
                 result_read,
             }));
         ir.set_logical_type(expression, ret);
+    }
+    Ok(())
+}
+
+/// Each `staticCFunction` over a function that takes or returns a `CValue` becomes a
+/// `StaticCStructEntry`: the entry receives the struct's bytes from C, so the calls that build the
+/// `CValue` from them and write the returned one back are made here, over locals the lowering sets.
+fn realize_static_entries(
+    ir: &mut IrFile,
+    facts: &TargetCallFacts<'_>,
+    bridge: &krusty::backend::target_calls::StructBridge,
+) -> Result<(), String> {
+    let mut roots = krusty::ir::emitted_body_roots(ir);
+    roots.extend(krusty::backend::enums::emitted_use_roots(ir));
+    let mut seen = krusty::fx_hash::HashSet::default();
+    let mut calls = Vec::new();
+    for root in roots {
+        for expression in krusty::ir::value_namespace_expressions(ir, root) {
+            if !seen.insert(expression) {
+                continue;
+            }
+            let IrExpr::Call {
+                callee,
+                dispatch_receiver: None,
+                args,
+            } = ir.expr(expression)
+            else {
+                continue;
+            };
+            let Callee::External { target, ret, .. } = &**callee else {
+                continue;
+            };
+            let [function] = args.as_slice() else {
+                continue;
+            };
+            if !facts.static_c_function_targets.contains(target) {
+                continue;
+            }
+            let Some(krusty::types::TyKind::Fun(signature)) =
+                ir.checked_type(*function).map(|ty| ty.non_null().kind())
+            else {
+                continue;
+            };
+            if signature
+                .params
+                .iter()
+                .chain([&signature.ret])
+                .any(|ty| c_value_class(*ty).is_some())
+            {
+                calls.push((
+                    expression,
+                    *target,
+                    *ret,
+                    *function,
+                    signature.params.clone(),
+                    signature.ret,
+                ));
+            }
+        }
+    }
+    let native_pointer = bridge.write.parameters[1];
+    for (expression, target, result, function, parameters, function_result) in calls {
+        let mut next = ir.next_value_slot();
+        let mut reads = Vec::with_capacity(parameters.len());
+        for parameter in &parameters {
+            let Some(class) = struct_class(*parameter) else {
+                reads.push(None);
+                continue;
+            };
+            let layout = facts
+                .classifiers
+                .c_struct_layout(class)
+                .ok_or_else(|| format!("`{}` has no C struct layout", class.render()))?;
+            let struct_type = parameter.non_null().type_args()[0];
+            let local = next;
+            next += 1;
+            let location = ir.add_expr(IrExpr::GetValue(local));
+            ir.set_logical_type(location, struct_type);
+            let size = ir.add_expr(IrExpr::Const(IrConst::Long(i64::from(layout.size))));
+            ir.set_logical_type(size, Ty::Long);
+            let align = ir.add_expr(IrExpr::Const(IrConst::Int(layout.align as i32)));
+            ir.set_logical_type(align, Ty::Int);
+            let read = external_call(
+                ir,
+                &bridge.read_value,
+                location,
+                struct_type,
+                vec![size, align],
+                *parameter,
+                struct_type,
+            );
+            reads.push(Some(krusty::ir::IrStructReceive { local, read }));
+        }
+        let returned = if c_value_class(function_result).is_some() {
+            let struct_type = function_result.non_null().type_args()[0];
+            let (object_local, pointer_local) = (next, next + 1);
+            let object = ir.add_expr(IrExpr::GetValue(object_local));
+            ir.set_logical_type(object, function_result);
+            let pointer = ir.add_expr(IrExpr::GetValue(pointer_local));
+            ir.set_logical_type(pointer, native_pointer);
+            let write = external_call(
+                ir,
+                &bridge.write,
+                object,
+                function_result,
+                vec![pointer],
+                Ty::Unit,
+                struct_type,
+            );
+            Some(krusty::ir::IrStructReturn {
+                object_local,
+                pointer_local,
+                write,
+            })
+        } else {
+            None
+        };
+        ir.exprs[expression as usize] =
+            IrExpr::Checked(Box::new(IrCheckedOperation::StaticCStructEntry {
+                target,
+                function,
+                result,
+                parameters,
+                function_result,
+                reads,
+                returned,
+            }));
+        ir.set_logical_type(expression, result);
     }
     Ok(())
 }

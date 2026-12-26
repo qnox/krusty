@@ -521,6 +521,17 @@ fn checked_operation(operation: &mut IrCheckedOperation, names: &IdentityRemap<'
             checked_arguments(arguments, names);
             substitutions
         }
+        IrCheckedOperation::StaticCStructEntry {
+            parameters,
+            result,
+            function_result,
+            ..
+        } => {
+            tys(parameters, names);
+            *result = ty(*result, names);
+            *function_result = ty(*function_result, names);
+            return;
+        }
         IrCheckedOperation::ForeignStructCall {
             parameters, result, ..
         } => {

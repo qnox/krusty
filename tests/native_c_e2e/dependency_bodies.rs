@@ -1755,16 +1755,35 @@ SvFloats sv_make_floats(float x, float y, float z) { SvFloats r; r.x = x; r.y = 
 float sv_floats_sum(SvFloats floats) { return floats.x + floats.y + floats.z; }
 SvBig sv_make_big(long a, long b, long c) { SvBig r; r.a = a; r.b = b; r.c = c; return r; }
 long sv_big_sum(long scale, SvBig big, long offset) { return scale * (big.a + big.b + big.c) + offset - 0; }
+typedef SvPair (*SvPairFn)(SvPair);
+typedef SvMixed (*SvMixedFn)(SvMixed);
+typedef SvFloats (*SvFloatsFn)(SvFloats);
+typedef SvBig (*SvBigFn)(long, SvBig);
+double sv_apply_pair(SvPairFn f, double x, double y) {
+    SvPair in; in.x = x; in.y = y;
+    SvPair out = f(in);
+    return out.x * 10 + out.y;
+}
+double sv_apply_mixed(SvMixedFn f, long a, double b) {
+    SvMixed in; in.a = a; in.b = b;
+    SvMixed out = f(in);
+    return (double)out.a + out.b * 10;
+}
+float sv_apply_floats(SvFloatsFn f, float x, float y, float z) {
+    SvFloats in; in.x = x; in.y = y; in.z = z;
+    SvFloats out = f(in);
+    return out.x + out.y * 10 + out.z * 100;
+}
+long sv_apply_big(SvBigFn f, long scale, long a, long b, long c) {
+    SvBig in; in.a = a; in.b = b; in.c = c;
+    SvBig out = f(scale, in);
+    return out.a + out.b * 10 + out.c * 100;
+}
 "#;
 
-#[test]
-fn c_calls_pass_and_return_every_struct_class_by_value() {
-    let Some(target) = host() else { return };
-    let Some(stdlib) = stdlib() else {
-        return require("the Native stdlib KLIB");
-    };
-    let scratch = Scratch::new();
-    let library = scratch.0.join("struct_value.klib");
+/// `krusty cinterop` over the struct fixture's definition, with direct calls.
+fn struct_value_klib(scratch: &Path) -> PathBuf {
+    let library = scratch.join("struct_value.klib");
     let built = Command::new(common::krusty_binary())
         .arg("cinterop")
         .arg("-def")
@@ -1787,6 +1806,17 @@ fn c_calls_pass_and_return_every_struct_class_by_value() {
         (Some(0), String::new(), String::new()),
         "krusty cinterop builds the struct fixture silently"
     );
+    library
+}
+
+#[test]
+fn c_calls_pass_and_return_every_struct_class_by_value() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    let library = struct_value_klib(&scratch.0);
     let mut objects = compile_consumer(
         target,
         &[stdlib, KlibLibraryInput::dependency(library)],
@@ -1802,5 +1832,70 @@ fn c_calls_pass_and_return_every_struct_class_by_value() {
         run_static(target, &scratch.0, &objects),
         format!("{}OK", krusty_native::BOX_RESULT_FRAME),
         "every struct class crosses the C ABI as the C compiler's own functions expect"
+    );
+}
+
+// PLATFORM-SPECIFIC: `staticCFunction` and a C library's callback types exist only through
+// Kotlin/Native's stdlib and cinterop. Each callback takes and returns a struct of one System V
+// x86-64 class, so C passes the bytes in registers, in a stack copy, or through a result pointer.
+const STRUCT_CALLBACKS_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import fixture.structvalue.*
+import kotlinx.cinterop.*
+
+fun box(): String {
+    val swapPair = staticCFunction<CValue<SvPair>, CValue<SvPair>> { pair ->
+        val x = pair.useContents { x }
+        val y = pair.useContents { y }
+        cValue<SvPair> { this.x = y; this.y = x }
+    }
+    if (sv_apply_pair(swapPair, 1.5, 2.5) != 26.5) return \"pair\"
+    val doubled = staticCFunction<CValue<SvMixed>, CValue<SvMixed>> { mixed ->
+        val a = mixed.useContents { a }
+        val b = mixed.useContents { b }
+        cValue<SvMixed> { this.a = a * 2; this.b = b + 1.0 }
+    }
+    if (sv_apply_mixed(doubled, 3, 0.5) != 21.0) return \"mixed\"
+    val reversed = staticCFunction<CValue<SvFloats>, CValue<SvFloats>> { floats ->
+        val x = floats.useContents { x }
+        val y = floats.useContents { y }
+        val z = floats.useContents { z }
+        cValue<SvFloats> { this.x = z; this.y = y; this.z = x }
+    }
+    if (sv_apply_floats(reversed, 1f, 2f, 3f) != 123f) return \"floats\"
+    val scaled = staticCFunction<Long, CValue<SvBig>, CValue<SvBig>> { scale, big ->
+        val a = big.useContents { a }
+        val b = big.useContents { b }
+        val c = big.useContents { c }
+        cValue<SvBig> { this.a = a * scale; this.b = b * scale; this.c = c * scale }
+    }
+    if (sv_apply_big(scaled, 10, 1, 2, 3) != 3210L) return \"big\"
+    return \"OK\"
+}
+";
+
+#[test]
+fn static_c_functions_take_and_return_structs_by_value() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    let library = struct_value_klib(&scratch.0);
+    let mut objects = compile_consumer(
+        target,
+        &[stdlib, KlibLibraryInput::dependency(library)],
+        STRUCT_CALLBACKS_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    objects.push(super::interop::c_object(
+        &super::interop::c_compiler().expect("a host C compiler"),
+        &scratch.0,
+        STRUCT_CLASSES_C,
+    ));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "C calls each callback with its struct as its own compiler passes it, and reads the struct it returns"
     );
 }

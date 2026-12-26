@@ -308,7 +308,8 @@ impl ReferencedDependencies {
             | IrCheckedOperation::ExternalPropertyWrite { target, .. } => {
                 self.properties.insert(*target);
             }
-            IrCheckedOperation::ForeignStructCall { target, .. } => {
+            IrCheckedOperation::ForeignStructCall { target, .. }
+            | IrCheckedOperation::StaticCStructEntry { target, .. } => {
                 self.callables.insert(*target);
             }
             IrCheckedOperation::RangeLoop {
