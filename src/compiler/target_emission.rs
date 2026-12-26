@@ -423,6 +423,7 @@ pub(super) fn emit_program<B: Backend>(
         .collect::<Vec<_>>();
     // Published after the sources, so a declined program still emits nothing: the unit the
     // runtime exports share with the program's roots is no object of its own.
+    let phase_clock = std::time::Instant::now();
     let dependency_artifacts = dependency_body_emission::emit_dependencies(
         &uses,
         &runtime_exports.iter().collect::<Vec<_>>(),
@@ -433,6 +434,12 @@ pub(super) fn emit_program<B: Backend>(
         diags,
     );
     drop(uses);
+    crate::trace_compiler!(
+        "phase",
+        "select and lower the dependency bodies {:?}",
+        phase_clock.elapsed()
+    );
+    let phase_clock = std::time::Instant::now();
     for (raw_source, _, file) in checked {
         if diags.has_errors() {
             return;
@@ -457,6 +464,11 @@ pub(super) fn emit_program<B: Backend>(
             .into_iter()
             .for_each(|artifact| artifacts(ArtifactOrigin::Source(raw_source), artifact));
     }
+    crate::trace_compiler!(
+        "phase",
+        "back end of the source files {:?}",
+        phase_clock.elapsed()
+    );
     if !diags.has_errors() {
         dependency_artifacts
             .into_iter()

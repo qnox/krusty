@@ -200,6 +200,7 @@ pub fn compile_native(
         stdlib,
         KlibStdlibSemantics::Native,
     ));
+    let phase_clock = std::time::Instant::now();
     let platform =
         crate::PlatformLibraries::prebuilt(session.reference().release(), options.target)
             .map_err(|error| failed(error.to_string()))?;
@@ -210,6 +211,7 @@ pub fn compile_native(
         &platform,
     )
     .map_err(|error| failed(error.to_string()))?;
+    krusty::trace_compiler!("phase", "open libraries {:?}", phase_clock.elapsed());
     let module_of = |library: &PathBuf| {
         opened
             .module_name(library)
@@ -308,6 +310,7 @@ pub fn compile_native(
         .collect::<String>();
 
     let mut diags = DiagSink::new();
+    let phase_clock = std::time::Instant::now();
     let analysis = krusty::frontend::analyze_source_set_streaming(
         &source_inputs,
         krusty::frontend::PlatformProvider::new(CompilationTarget::Native, Box::new(libraries))
@@ -315,6 +318,8 @@ pub fn compile_native(
         &session,
         &mut diags,
     );
+    krusty::trace_compiler!("phase", "analysis {:?}", phase_clock.elapsed());
+    let phase_clock = std::time::Instant::now();
     let artifacts = match options.produce {
         NativeProduct::Program => {
             let mut backend = CraneliftBackend::new(options.target).with_entry(Entry::Main);
@@ -338,6 +343,11 @@ pub fn compile_native(
             krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags)
         }
     };
+    krusty::trace_compiler!(
+        "phase",
+        "lowering and code generation {:?}",
+        phase_clock.elapsed()
+    );
     let rendered = paths
         .iter()
         .zip(&texts)
@@ -361,8 +371,10 @@ pub fn compile_native(
         .filter(|(name, _)| name.ends_with(".o"))
         .map(|(_, bytes)| bytes.as_slice())
         .collect::<Vec<_>>();
+    let phase_clock = std::time::Instant::now();
     let image = crate::linker::link_program_with_libraries(&objects, &imports, options.target)
         .map_err(|error| failed(format!("link: {error}")))?;
+    krusty::trace_compiler!("phase", "link {:?}", phase_clock.elapsed());
     let written =
         |error: std::io::Error| failed(format!("cannot write {}: {error}", output.display()));
     if let Some(parent) = output

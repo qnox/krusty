@@ -37,6 +37,7 @@
 //! - `native` — native lowering decisions (`native/codegen/lower.rs`).
 //! - `class_tables` — the shared class dispatch tables (`backend/class_tables`).
 //! - `override` — inherited override status/visibility publication (`resolve/override_plans.rs`).
+//! - `phase` — wall time of each Native compile stage (`krusty-native/src/compiler_tool.rs`).
 
 /// The canonical trace categories (see the module docs). Listed here so the set is discoverable in one
 /// place; `KRUSTY_TRACE=all` enables every category regardless.
@@ -58,6 +59,7 @@ pub const CATEGORIES: &[&str] = &[
     "native",
     "class_tables",
     "override",
+    "phase",
 ];
 
 #[cfg(feature = "trace")]
