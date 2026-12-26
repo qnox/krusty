@@ -139,13 +139,13 @@ fn part(
     let array = ir.add_expr(IrExpr::Checked(Box::new(
         IrCheckedOperation::ExternalPropertyRead {
             target: *target,
-            dispatch: dispatch.clone(),
+            dispatch: *dispatch,
             receiver: Some(receiver),
             arguments: arguments.clone(),
             parameters: parameters.clone(),
             result: ty,
             substitutions: substitutions.clone(),
-            source_receiver: source_receiver.clone(),
+            source_receiver: *source_receiver,
         },
     )));
     ir.set_logical_type(array, ty);
