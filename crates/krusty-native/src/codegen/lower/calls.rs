@@ -301,9 +301,11 @@ impl BodyLowering<'_, '_, '_> {
             } if dispatch_receiver.is_none() => self.module_default_entry_call(
                 *provider,
                 *target,
-                *dispatch_receiver_ty,
-                params,
-                *continuation,
+                default_entries::DefaultEntryFrame {
+                    dispatch_receiver_ty: *dispatch_receiver_ty,
+                    params,
+                    continuation: *continuation,
+                },
                 *ret,
                 args,
             ),

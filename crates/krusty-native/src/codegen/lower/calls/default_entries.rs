@@ -4,6 +4,15 @@
 
 use super::*;
 
+/// The parameters of a default-argument entry before its masks: the dispatch receiver's type, the
+/// declared parameters, and a suspend entry's continuation, which follows the masks.
+#[derive(Clone, Copy)]
+pub(super) struct DefaultEntryFrame<'a> {
+    pub(super) dispatch_receiver_ty: Option<Ty>,
+    pub(super) params: &'a [Ty],
+    pub(super) continuation: Option<Ty>,
+}
+
 impl BodyLowering<'_, '_, '_> {
     /// A call of the default-argument entry another file of the module publishes under
     /// `provider`: the whole parameter frame, an absent operand in each omitted slot, then the
@@ -12,12 +21,15 @@ impl BodyLowering<'_, '_, '_> {
         &mut self,
         provider: krusty::fir::CallableId,
         target: krusty::fir::CallableId,
-        dispatch_receiver_ty: Option<Ty>,
-        params: &[Ty],
-        continuation: Option<Ty>,
+        frame: DefaultEntryFrame<'_>,
         ret: Ty,
         args: &[u32],
     ) -> Result<Option<Value>, Unsupported> {
+        let DefaultEntryFrame {
+            dispatch_receiver_ty,
+            params,
+            continuation,
+        } = frame;
         let symbol = super::super::super::super::symbols::module_default_symbol(
             self.file.program_module_name,
             provider,
