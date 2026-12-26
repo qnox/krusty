@@ -18,10 +18,10 @@ void kt_os_thread_set(KOsThread *block) {
 }
 
 /* The program's first thread's block. */
-static KOsThread kt_main_os_thread = {.running = 1};
+__attribute__((used)) static KOsThread kt_main_os_thread = {.running = 1};
 
 /* Whether a dynamic loader started the program, so the C library owns the thread pointer. */
-static bool kt_loader_started;
+__attribute__((used)) static bool kt_loader_started;
 
 KOsThread *kt_os_thread_self(void) {
     KOsThread *block;
@@ -42,6 +42,31 @@ KOsThread *kt_os_thread_self(void) {
     return block;
 }
 
+#if defined(__x86_64__)
+/* Stores the running thread's block at `*%rdi`, for compiled code under `-Xnative-parallel`. It is
+   called with `preserve_all`, which allows no result, so it leaves every register as it found it
+   (the flags excepted). A program a dynamic loader started has the C library's thread control block
+   at `%fs:0`, not a block of ours, so it gets the first thread's block, as `kt_os_thread_self`
+   answers. */
+__asm__(".text\n"
+        ".globl kt_thread_block_preserved\n"
+        ".type kt_thread_block_preserved, @function\n"
+        "kt_thread_block_preserved:\n"
+        "  pushq %rax\n"
+        "  cmpb $0, kt_loader_started(%rip)\n"
+        "  jne 1f\n"
+        "  movq %fs:0, %rax\n"
+        "  jmp 2f\n"
+        "1:\n"
+        "  leaq kt_main_os_thread(%rip), %rax\n"
+        "2:\n"
+        "  movq %rax, (%rdi)\n"
+        "  popq %rax\n"
+        "  ret\n"
+        ".size kt_thread_block_preserved, .-kt_thread_block_preserved\n");
+#endif
+
+KRef *kt_thread_pending(void) { return (KRef *)&kt_os_thread_self()->pending; }
 /* What `errno` is on a thread with no block of its own: shared, so wrong only for a thread that
    foreign code started without the layer and that races another such thread. */
 static int kt_shared_error;
