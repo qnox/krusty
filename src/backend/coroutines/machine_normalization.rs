@@ -112,6 +112,7 @@ pub(super) fn normalize(
         suspend_functions,
         &function_result,
     );
+    super::statement_normalization::unwrap_statement_block_coercions(ir, body, false);
 }
 
 /// A body's terminal `when` or `try` that always returns or throws completes the function by
