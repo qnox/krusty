@@ -389,3 +389,17 @@ fun returned(flag: Boolean): Long = if (flag) 2147483647 + 1 else 0\n\
 ";
     common::assert_classes_identical_to_kotlinc("LongBranch", src, &["LongBranchKt"]);
 }
+
+/// A conditional of integer constants adapts each constant where it is written, in a nested `if`,
+/// a `when`, and an elvis fallback, so the leaves are `Long` constants rather than an `Int`
+/// conditional converted afterwards.
+#[test]
+fn a_nested_constant_conditional_adapts_each_leaf() {
+    let source = include_str!("box_regressions/nestedConstantIfAdaptsEachLeaf.kt");
+    common::expect_box_same_as_kotlinc(source, "nested_constant_if_adapts_each_leaf");
+    common::assert_classes_identical_to_kotlinc(
+        "NestedConstantIfAdaptsEachLeaf",
+        source,
+        &["NestedConstantIfAdaptsEachLeafKt"],
+    );
+}
