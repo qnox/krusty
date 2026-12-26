@@ -391,6 +391,8 @@ impl Backend for CraneliftBackend {
             );
             return Vec::new();
         }
+        // An object a function only reads and writes through its fields becomes locals.
+        file.ir.replace_allocations_by_fields();
         // The common realizations above add type operations; record what each KLIB platform
         // checks on them.
         file.ir.record_klib_checks();

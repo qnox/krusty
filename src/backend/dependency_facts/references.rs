@@ -238,6 +238,7 @@ impl ReferencedDependencies {
             | IrExpr::InlineFrameMarker
             | IrExpr::Lambda { .. }
             | IrExpr::UnitInstance
+            | IrExpr::Allocation { .. }
             | IrExpr::NoResult
             | IrExpr::CurrentContinuation
             | IrExpr::AbsentArgument { .. }
