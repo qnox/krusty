@@ -246,6 +246,11 @@ pub enum CompilerIntrinsic {
     /// A target may supply its collection storage instead of calling the declaration's body.
     /// This is not common lowering of a library algorithm; other targets keep the ordinary call.
     ListStorageConstruction(ListStorageConstruction),
+    /// `fun <T> Iterable<T>.toList(): List<T>` of `kotlin.collections`. Kotlin promises a list of
+    /// the receiver's elements and nothing about its class, so a target may answer with its own
+    /// read-only list instead of calling the declaration's body; other targets keep the ordinary
+    /// call.
+    IterableToList,
     /// An array classifier's own `operator fun get(index: Int)` (`IntArray.get`, `Array<T>.get`).
     /// The array classifiers have no platform class, so a target reads the element directly.
     ArrayGet,

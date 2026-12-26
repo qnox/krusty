@@ -267,6 +267,44 @@ fn a_kcallable_name_property_is_the_callable_reference_name() {
     assert_eq!(roles, [Some(SemanticCallRole::KotlinCallableReferenceName)]);
 }
 
+/// Of the standard library's `toList` overloads, the `Iterable` one alone is the snapshot a target
+/// may answer with its own list.
+#[test]
+fn target_stdlib_iterable_to_list_is_the_one_snapshot_declaration() {
+    for target in [
+        crate::compilation_target::CompilationTarget::Native,
+        crate::compilation_target::CompilationTarget::WasmJs,
+        crate::compilation_target::CompilationTarget::WasmWasi,
+    ] {
+        let Some(libraries) = target_stdlib(target) else {
+            continue;
+        };
+        let symbols = declared_symbols(
+            &libraries.inventory,
+            &libraries.per.identities,
+            SymbolNamespace::Package(type_name("kotlin/collections")),
+            "toList",
+        );
+        let snapshots = symbols
+            .callables
+            .functions()
+            .iter()
+            .filter(|function| {
+                function.callable.compiler_intrinsic == Some(CompilerIntrinsic::IterableToList)
+            })
+            .map(|function| function.semantic_receiver())
+            .collect::<Vec<_>>();
+        let [Some(receiver)] = snapshots.as_slice() else {
+            panic!("{target:?}: {snapshots:?}");
+        };
+        assert_eq!(
+            receiver.obj_internal(),
+            Some(crate::types::wk::iterable()),
+            "{target:?}"
+        );
+    }
+}
+
 #[test]
 fn target_stdlib_list_factories_publish_their_exact_storage_plans() {
     use crate::libraries::ListStorageConstruction;

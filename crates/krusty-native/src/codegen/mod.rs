@@ -83,6 +83,9 @@ pub struct CraneliftBackend {
     target: NativeTarget,
     entry: krusty::backend::ProgramEntry,
     verify: bool,
+    /// What the compilation reproduces of kotlinc, which says where the program asked for the
+    /// standard library's own body instead of this runtime's answer.
+    reference: Option<krusty::kotlin_version::ReferenceProfile>,
     /// Set for one session per fragment: the redeclarations kotlinc-native cannot actualize.
     separate_actualization: Option<krusty::backend::fragment_actualization::SeparateActualization>,
     #[cfg(feature = "test-support")]
@@ -95,6 +98,7 @@ impl CraneliftBackend {
             target,
             entry: krusty::backend::ProgramEntry::new(Entry::Main),
             verify: false,
+            reference: None,
             separate_actualization: None,
             #[cfg(feature = "test-support")]
             driver_exports: None,
@@ -116,6 +120,12 @@ impl CraneliftBackend {
     /// fail at the lowering that produced it rather than as a miscompiled program.
     pub fn verified(mut self) -> Self {
         self.verify = true;
+        self
+    }
+
+    /// Emit for a compilation with this reference profile, the one its checked files carry.
+    pub fn with_reference(mut self, reference: krusty::kotlin_version::ReferenceProfile) -> Self {
+        self.reference = Some(reference);
         self
     }
 
@@ -295,6 +305,9 @@ impl Backend for CraneliftBackend {
         operation: krusty::backend::BackendCompilerIntrinsic,
     ) -> bool {
         dependency_intrinsics::operation_plan(operation).is_some()
+            && !self.reference.is_some_and(|reference| {
+                dependency_intrinsics::runs_the_standard_library_body(operation, reference)
+            })
     }
 
     fn realizes_dependency_callable(
