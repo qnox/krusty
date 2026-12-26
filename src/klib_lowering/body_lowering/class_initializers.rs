@@ -27,6 +27,11 @@ impl<'a> BodyLowering<'a> {
         if let Some(superclass) = &plan.superclass {
             let mut arguments = Vec::with_capacity(superclass.arguments.len());
             let mut omitted = Vec::new();
+            // The temporaries a reordered delegation evaluates its arguments into run first.
+            let mut prelude = Vec::with_capacity(superclass.temporaries.len());
+            for temporary in &superclass.temporaries {
+                prelude.push(self.statement(temporary)?);
+            }
             for (ordinal, (argument, &ty)) in superclass
                 .arguments
                 .iter()
@@ -42,6 +47,7 @@ impl<'a> BodyLowering<'a> {
             let declaration = &mut self.ir.classes[class as usize];
             if plan.primary {
                 declaration.super_args = arguments;
+                declaration.super_arg_prelude = prelude;
                 if !omitted.is_empty() {
                     self.ir
                         .super_constructor_default_arguments
@@ -59,6 +65,7 @@ impl<'a> BodyLowering<'a> {
                         mismatch("a secondary constructor's initialization has no constructor")
                     })?;
                 secondary.delegate_args = arguments;
+                secondary.delegate_prelude = prelude;
                 secondary.default_parameters = omitted;
             }
         }
@@ -162,6 +169,7 @@ impl<'a> BodyLowering<'a> {
         secondary: usize,
         member: &super::super::body_unit::MemberClass<'a>,
         arguments: &[Option<crate::metadata::klib_ir::tree::KlibIrExprId>],
+        temporaries: &'a [KlibIrStatement],
         statements: &'a [KlibIrStatement],
     ) -> Lowered<ExprId> {
         let declared = &self.ir.classes[class as usize];
@@ -185,8 +193,11 @@ impl<'a> BodyLowering<'a> {
             class,
             secondary,
             member.outer.is_some(),
-            arguments,
-            None,
+            OwnDelegation {
+                arguments,
+                temporaries,
+                initialization: None,
+            },
             statements,
         )
     }
@@ -202,8 +213,11 @@ impl<'a> BodyLowering<'a> {
                 fields.class,
                 secondary.index,
                 fields.outer.is_some(),
-                &secondary.arguments,
-                None,
+                OwnDelegation {
+                    arguments: &secondary.arguments,
+                    temporaries: &[],
+                    initialization: None,
+                },
                 statements,
             );
         };
@@ -223,8 +237,11 @@ impl<'a> BodyLowering<'a> {
             fields.class,
             secondary.index,
             fields.outer.is_some(),
-            &secondary.arguments,
-            Some(initialization),
+            OwnDelegation {
+                arguments: &secondary.arguments,
+                temporaries: &[],
+                initialization: Some(initialization),
+            },
             statements,
         )
     }
@@ -234,10 +251,14 @@ impl<'a> BodyLowering<'a> {
         class: ClassId,
         secondary: usize,
         inner: bool,
-        arguments: &[Option<crate::metadata::klib_ir::tree::KlibIrExprId>],
-        initialization: Option<&super::super::same_library_class::LocalInstanceInitialization<'a>>,
+        delegation: OwnDelegation<'a, '_>,
         statements: &'a [KlibIrStatement],
     ) -> Lowered<ExprId> {
+        let OwnDelegation {
+            arguments,
+            temporaries,
+            initialization,
+        } = delegation;
         let (target, prefix) =
             match &self.ir.classes[class as usize].secondary_ctors[secondary].delegate {
                 // The target's parameters follow the constructor prefix, the outer instance an inner
@@ -263,6 +284,12 @@ impl<'a> BodyLowering<'a> {
                 "a delegation within the class passes another number of arguments",
             ));
         }
+        // The temporaries a reordered delegation evaluates its arguments into run first, whatever
+        // arguments it leaves to their defaults.
+        let mut prelude = Vec::with_capacity(temporaries.len());
+        for temporary in temporaries {
+            prelude.push(self.statement(temporary)?);
+        }
         // The arguments read the constructor's own parameters, which this frame numbers as the
         // constructor does.
         let mut lowered = Vec::with_capacity(arguments.len());
@@ -274,6 +301,7 @@ impl<'a> BodyLowering<'a> {
             });
         }
         let delegating = &mut self.ir.classes[class as usize].secondary_ctors[secondary];
+        delegating.delegate_prelude = prelude;
         delegating.delegate_args = lowered;
         delegating.default_parameters = omitted;
         let Some(initialization) = initialization else {
@@ -450,4 +478,13 @@ impl<'a> BodyLowering<'a> {
         }
         self
     }
+}
+
+/// What a secondary constructor's delegation to another constructor of its own class carries: the
+/// arguments it passes, the temporaries a reordered delegation evaluates them into, and the
+/// initializer a constructor that leaves the class runs after it.
+struct OwnDelegation<'a, 'b> {
+    arguments: &'b [Option<crate::metadata::klib_ir::tree::KlibIrExprId>],
+    temporaries: &'a [KlibIrStatement],
+    initialization: Option<&'b super::super::same_library_class::LocalInstanceInitialization<'a>>,
 }

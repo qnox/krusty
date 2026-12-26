@@ -77,8 +77,8 @@ pub(crate) use call_realization::KlibBodyCallableShape;
 pub use call_realization::KlibBodyCompanionReceiver;
 pub use call_realization::{
     CFunctionAbi, CStructMember, DefaultCallRealization, DirectCFunction, ExternalCallableKind,
-    ExternalCallableRealization, ExternalPropertyRealization, KlibBodyCallable,
-    KlibDeclarationSignature, KlibDependencyCallable, NonvirtualCallRealization,
+    ExternalCallableRealization, ExternalDeclarationOrder, ExternalPropertyRealization,
+    KlibBodyCallable, KlibDeclarationSignature, KlibDependencyCallable, NonvirtualCallRealization,
     OverriddenCallKind, OverriddenCallRealization,
 };
 pub use call_sig::{map_call_sig_args, required_arity, COMPOSABLE_ANNOTATION};
@@ -1256,6 +1256,9 @@ pub struct CallSig {
     pub enhanced_params: ParamFlags,
     /// Per logical parameter, whether its Java declaration enhances its head to non-null.
     pub java_declared_nonnull_params: ParamFlags,
+    /// Per logical parameter, whether its Java declaration asks for a warning when a nullable
+    /// value is passed, while the type stays flexible.
+    pub java_warning_nonnull_params: ParamFlags,
     /// Java signature enhancement of the declared result's nullability.
     pub result_enhancement: ResultEnhancement,
     /// Minimum arguments a caller must supply (params beyond this have defaults). 0 by default.

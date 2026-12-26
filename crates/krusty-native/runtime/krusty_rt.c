@@ -213,6 +213,10 @@ KT_ARRAY_TYPE(kt_type_char_array, "kotlin.", "CharArray", 2, 0)
 KT_ARRAY_TYPE(kt_type_boolean_array, "kotlin.", "BooleanArray", 1, 0)
 KT_ARRAY_TYPE(kt_type_float_array, "kotlin.", "FloatArray", 4, 0)
 KT_ARRAY_TYPE(kt_type_double_array, "kotlin.", "DoubleArray", 8, 0)
+/* `kotlin.native.internal.NativePtrArray`: raw machine words the collector never looks inside. The
+   runtime allocates it for a throwable's stack; Kotlin code only reads and writes its slots. */
+KT_ARRAY_TYPE(kt_type_native_ptr_array, "kotlin.native.internal.", "NativePtrArray", sizeof(void *),
+              0)
 
 /* A NEGATIVE length is `IllegalArgumentException`, which a program may catch, with the JVM's
    message, the length; no array is made and the NULL answered is never read, the caller checking
@@ -516,7 +520,8 @@ kt_boolean kt_units_next(KUnits *units, kt_char *out) {
 #define KT_DEFAULT_LIBRARY_QUIRKS                                          \
     (KT_LIBRARY_STRING_ORDER_IS_SIGN |                                     \
      KT_LIBRARY_BUILDER_REVERSED_RANGE_IS_ILLEGAL_ARGUMENT |                \
-     KT_LIBRARY_REFERENCE_EQUALITY_ASKS_RECEIVER)
+     KT_LIBRARY_REFERENCE_EQUALITY_ASKS_RECEIVER |                          \
+     KT_LIBRARY_ENCODES_LONE_SURROGATE_AS_REPLACEMENT)
 #endif
 static kt_int kt_library_quirks = KT_DEFAULT_LIBRARY_QUIRKS;
 
@@ -1715,10 +1720,38 @@ static void kt_string_builder_append_bytes(KRef self, const char *bytes, kt_int 
     kt_builder_units_grew(builder, appended_units);
 }
 
+/* A boxed number or character appended to a builder: its text is rendered into a buffer on the stack
+   and copied in, with no string or scratch array in between. Answers false for any other value,
+   which `kt_string_builder_append` renders through its own `toString`. The renderings are the ones
+   `kt_render` makes, so the text is what the generic path would have appended. */
+static bool kt_string_builder_append_scalar(KRef self, KRef value) {
+    if (value == NULL) {
+        return false;
+    }
+    const KType *type = value->header.type;
+    char buffer[24];
+    kt_int length;
+    if (type == &kt_type_int) {
+        length = kt_render_long(value->as.int_value, buffer);
+    } else if (type == &kt_type_long) {
+        length = kt_render_long(value->as.long_value, buffer);
+    } else if (type == &kt_type_char) {
+        length = kt_render_char(value->as.char_value, buffer);
+    } else {
+        return false;
+    }
+    kt_string_builder_reserve(self, length);
+    kt_string_builder_append_bytes(self, buffer, length);
+    return true;
+}
+
 KRef kt_string_builder_append(KRef self, KRef value) {
     /* The rendering goes through `kt_to_string` rather than `kt_render`, because a value whose type
        overrides `toString` must answer with ITS text and only the vtable knows that. It allocates,
        and the result is held in a local across the reserve below so the collector sees the root. */
+    if (kt_string_builder_append_scalar(self, value)) {
+        return self;
+    }
     KRef text = kt_to_string(value);
     /* An override that THREW came back with the exception pending and no string: the append stops
        there, leaving the builder as it was, and the caller finds the exception. */

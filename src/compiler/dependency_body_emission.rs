@@ -580,7 +580,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 },
             )
         };
-        let root_objects: Vec<_> = if requires_intrinsic_link {
+        let mut root_objects: Vec<_> = if requires_intrinsic_link {
             Vec::new()
         } else {
             root_objects
@@ -593,7 +593,6 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 }))
                 .collect()
         };
-        let root_objects: &[_] = &root_objects;
         let boxed_arrays: &[_] = if requires_intrinsic_link {
             &[]
         } else {
@@ -640,28 +639,68 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             target_represents_classifier: &target_represents_classifier,
             target_boxes_arrays_by_overrides: backend.boxes_array_value_classes_by_overrides(),
         };
-        let closure = match emitted_roots::declarations(
-            platform,
-            bodies,
-            intrinsics,
-            emitted_roots::ClosureRoots {
-                callables: &roots,
-                objects: root_objects,
-                boxed_arrays,
-                dispatched_calls: &dispatched_calls,
-            },
-            &externals,
-            &capabilities,
-            !requires_intrinsic_link,
-        ) {
-            Ok(closure) => closure,
-            Err(error) => {
-                diags.error(
-                    Span::new(0, 0),
-                    format!("cannot close a selected ordinary KLIB body: {error}"),
-                );
-                return Vec::new();
+        // The bodies the closure reaches, which include the members a materialized class's
+        // construction and dispatch reach and no root's call edge names, bind `typeOf` classes
+        // too. Their objects are roots of this unit, so the closure is closed again over them
+        // until no reached body binds a class whose object the unit has not rooted: one unit
+        // holds a companion with the hierarchy above it, and none is cut for it afterwards.
+        let closure = loop {
+            let closure = match emitted_roots::declarations(
+                platform,
+                bodies,
+                intrinsics,
+                emitted_roots::ClosureRoots {
+                    callables: &roots,
+                    objects: &root_objects,
+                    boxed_arrays,
+                    dispatched_calls: &dispatched_calls,
+                },
+                &externals,
+                &capabilities,
+                !requires_intrinsic_link,
+            ) {
+                Ok(closure) => closure,
+                Err(error) => {
+                    diags.error(
+                        Span::new(0, 0),
+                        format!("cannot close a selected ordinary KLIB body: {error}"),
+                    );
+                    return Vec::new();
+                }
+            };
+            if requires_intrinsic_link {
+                break closure;
             }
+            let reached: Vec<_> = roots
+                .iter()
+                .copied()
+                .chain(
+                    closure
+                        .declarations
+                        .iter()
+                        .filter_map(|(_, declaration)| declaration.klib_body_callable()),
+                )
+                .collect();
+            let more = emitted_roots::bound_companions(
+                platform,
+                bodies,
+                &reached,
+                &source_typed_calls,
+                &bound_objects_of,
+                &|companion| {
+                    support_state.materialized_classes.contains_key(&companion)
+                        || support_state.materializing_classes.contains_key(&companion)
+                        || redeclared.contains(&companion)
+                        || root_objects
+                            .iter()
+                            .any(|known| known.classifier == companion)
+                },
+            );
+            if more.is_empty() {
+                break closure;
+            }
+            drop(reached);
+            root_objects.extend(more);
         };
         let emitted_roots::FrozenClosure {
             declarations,
@@ -909,6 +948,12 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 !(bodies.is_synthetic_accessor(identity)
                     && platform.external_callable_by_dependency(identity).is_none())
             })
+            // The function standing for a library's `js(…)` function that no provider declares
+            // (an internal or file-private one) is called by this unit's bodies only.
+            .filter(|(identity, function)| {
+                !(unit.is_js_code_wrapper(*function)
+                    && platform.external_callable_by_dependency(identity).is_none())
+            })
             .map(|(identity, function)| (identity.clone(), function))
             .collect::<Vec<_>>();
         for (identity, function) in &closed {
@@ -1144,11 +1189,42 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             anchor.module_name,
             anchor.source.raw()
         );
+        // A non-public class of a library that the unit names without lowering has no published
+        // declaration; the library's own declaration of it supplies the header a backend reads.
+        let mut library_local = crate::fx_hash::HashMap::default();
+        for name in crate::ir::referenced_classifiers::referenced_classifier_names(unit.ir()) {
+            if unit.ir().class_id_by_name(name).is_some()
+                || crate::backend::BackendClassifierSource::classifier(&classifiers, name).is_some()
+            {
+                continue;
+            }
+            match crate::klib_lowering::declared_supertypes(bodies, name) {
+                Ok(Some(supertypes)) => {
+                    library_local.insert(
+                        name,
+                        std::sync::Arc::new(
+                            crate::backend::BackendClassifierFact::library_local_class(supertypes),
+                        ),
+                    );
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    diags.internal_error(
+                        Span::new(0, 0),
+                        format!(
+                            "internal error: a library class this KLIB support unit names cannot be authenticated: {error:?}"
+                        ),
+                    );
+                    return Vec::new();
+                }
+            }
+        }
         let mut support = CheckedIrFile {
             ir: unit.into_ir(),
             kind: CheckedIrUnitKind::DependencySupport,
             source: anchor.source,
-            classifiers: CheckedBackendClassifiers::new(module_facts, platform),
+            classifiers: CheckedBackendClassifiers::new(module_facts, platform)
+                .with_library_local_classes(library_local),
             callables,
             klib_first_stage_inlining: false,
             klib_dependency_inline_bodies: None,
@@ -1497,6 +1573,11 @@ fn prepare_bodyless_externals(
         if !visited.insert(identity.clone()) {
             continue;
         }
+        // A function the host realizes as JavaScript has no emitted body whose callees need
+        // preparing, whatever its serialized body calls.
+        if capabilities.callees.js_external(&identity).is_some() {
+            continue;
+        }
         if let Some(target) = prep
             .externals
             .get(&identity)
@@ -1644,7 +1725,14 @@ fn prepare_bodyless_externals(
                     return false;
                 }
             }
-            emitted.callables.clone()
+            // A constructor of a class private to its library delegates through constructors no
+            // call of its body names; each is an edge, so it is authenticated and given its
+            // external like any other.
+            let mut callables = emitted.callables.clone();
+            callables.extend(crate::klib_lowering::delegated_constructor_chain(
+                bodies, &identity,
+            ));
+            callables
         };
         let mut edges = edges;
         // The objects the body reads are materialized with the members dispatch reaches on them.
@@ -1693,6 +1781,15 @@ fn prepare_bodyless_externals(
             }
         }
         for callee in edges {
+            // A member of a class private to its library is lowered with the constructors of that
+            // class, which no call names and no provider publishes.
+            let constructors = crate::klib_lowering::declaring_class_constructors(bodies, &callee);
+            prep.pending
+                .extend(constructors.into_iter().filter(|constructor| {
+                    platform
+                        .external_callable_by_dependency(constructor)
+                        .is_none()
+                }));
             if !prep.prepare_edge(callee) {
                 return false;
             }
@@ -1951,10 +2048,18 @@ impl BodylessExternalPreparation<'_, '_> {
                 return false;
             }
         }
-        // An abstract member of a non-public interface of its own library has no provider
-        // declaration: the unit installs the interface with that member, which every call of it
-        // dispatches through.
-        if self.bodies.is_library_private(&callee) {
+        // An abstract member of a non-public interface of its own library, or of a class private to
+        // its library file, has no provider declaration: the unit lowers that classifier whole, so
+        // the member is a slot of its dispatch table, which every call of it dispatches through. A
+        // private member the provider publishes (an external its runtime implements) is that
+        // declaration instead.
+        if (self.bodies.is_library_private(&callee)
+            && self
+                .platform
+                .external_callable_by_dependency(&callee)
+                .is_none())
+            || self.bodies.is_abstract_member_of_local_class(&callee)
+        {
             return true;
         }
         // An abstract member has no body on any target: a call of it dispatches through its

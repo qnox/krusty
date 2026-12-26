@@ -1224,15 +1224,24 @@ fn serialized_identity(
     match role {
         SerializedRole::Context => None,
         SerializedRole::ExtensionReceiver => Some(ResolvedParameterIdentity::ExtensionReceiver),
-        SerializedRole::Value
-            if function.base.origin == crate::klib_libraries::DEFAULT_PROPERTY_ACCESSOR =>
-        {
+        SerializedRole::Value if generates_setter_value(function) => {
             Some(ResolvedParameterIdentity::setter_value(None))
         }
         SerializedRole::Value => Some(ResolvedParameterIdentity::Source(
             parameter.name.as_str().into(),
         )),
     }
+}
+
+/// The origin a producer records for a member a class delegates (`class C : I by d`).
+const DELEGATED_MEMBER: &str = "DELEGATED_MEMBER";
+
+/// Whether `function` is a property accessor the producer generated, whose value parameter
+/// declares no name: a default accessor, or the accessor of a property a class delegates.
+fn generates_setter_value(function: &KlibIrFunction) -> bool {
+    function.base.origin == crate::klib_libraries::DEFAULT_PROPERTY_ACCESSOR
+        || (function.base.origin == DELEGATED_MEMBER
+            && matches!(function.base.symbol.signature, KlibIrSignature::Accessor(_)))
 }
 
 /// The parameter identities of `selected`, after checking that it describes the serialized
@@ -1336,7 +1345,7 @@ fn cross_check(
             // value parameter under a placeholder name, though the producer generated the accessor
             // and its serialized declaration says the value has none. The declaration is the
             // authority on a generated accessor, so its unnamed value is the identity.
-            if function.base.origin == crate::klib_libraries::DEFAULT_PROPERTY_ACCESSOR
+            if generates_setter_value(function)
                 && identity == ResolvedParameterIdentity::setter_value(None)
                 && matches!(chosen, ResolvedParameterIdentity::Source(_))
             {

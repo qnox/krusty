@@ -339,15 +339,7 @@ impl InnerClasses {
                 declaring.insert(fq_name, owner);
             }
         }
-        let source_orders = ir
-            .classes
-            .iter()
-            .enumerate()
-            .filter_map(|(class_id, class)| {
-                let order = ir.class_source_order(class_id.try_into().expect("packed class id"))?;
-                Some((class.fq_name(), order))
-            })
-            .collect();
+        let source_orders = declaration_source_orders(ir);
         Self {
             specs: specs.into_iter().map(Rc::new).collect(),
             paths: Rc::new(paths),
@@ -388,6 +380,41 @@ impl InnerClasses {
         );
         writer.set_table_orders(self.orders.clone());
     }
+}
+
+/// The visitation order of each class kotlinc registers as a nested declaration, doubled so that a
+/// continuation class has a slot between its neighbours: kotlinc creates a suspend function's
+/// continuation before it generates the function's body, so the continuation is registered ahead
+/// of every class that body declares.
+fn declaration_source_orders(ir: &IrFile) -> HashMap<String, u32> {
+    let mut orders: HashMap<String, u32> = ir
+        .classes
+        .iter()
+        .enumerate()
+        .filter_map(|(class_id, class)| {
+            let order = ir.class_source_order(class_id.try_into().expect("packed class id"))?;
+            Some((class.fq_name(), order * 2 + 1))
+        })
+        .collect();
+    for (&continuation, &function) in &ir.jvm_continuation_functions {
+        let first_declared = ir
+            .classes
+            .iter()
+            .enumerate()
+            .filter(|(_, class)| {
+                class.enclosure == Some(krusty::ir::IrEnclosure::Function(function))
+            })
+            .filter_map(|(class_id, _)| {
+                ir.class_source_order(class_id.try_into().expect("packed class id"))
+            })
+            .min();
+        if let Some(first) = first_declared {
+            orders
+                .entry(ir.classes[continuation as usize].fq_name())
+                .or_insert(first * 2);
+        }
+    }
+    orders
 }
 
 /// Capture-holder rows whose only introduction into a caller is the body of an inline declaration.
@@ -987,6 +1014,7 @@ mod tests {
             captures: vec![krusty::ir::IrLambdaCapture::Value {
                 source_name: "cell".into(),
                 inlined: true,
+                crossinline: false,
             }],
             shared_capture_holders: vec![(0, type_name("kotlin/jvm/internal/Ref$ObjectRef"))],
             captured_receivers: Vec::new(),

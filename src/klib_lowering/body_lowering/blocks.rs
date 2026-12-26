@@ -15,6 +15,7 @@ use crate::metadata::klib_ir::tree::{
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
 use crate::types::Ty;
 
+use super::super::class_initialization::ConstructorDelegation;
 use super::super::decline::KlibBodyDeclineReason;
 use super::super::function_lowering::FunctionHeader;
 use super::super::ir_builtins::IrBuiltinOperators;
@@ -61,15 +62,15 @@ impl<'a> BodyLowering<'a> {
         statements: &[KlibIrStatement],
         with_instance_fields: impl FnOnce(Self, Ty) -> Self,
     ) -> Lowered<ExprId> {
-        let Some((KlibIrStatement::Expression(delegate), rest)) = statements.split_first() else {
-            return Err(mismatch("a secondary constructor does not delegate"));
-        };
-        let KlibIrExprKind::DelegatingConstructorCall(access) = &self.arena.expr(*delegate).kind
-        else {
-            return Err(mismatch(
-                "a secondary constructor does not delegate before its own statements",
-            ));
-        };
+        let ConstructorDelegation {
+            prefix: temporaries,
+            access,
+            statements: rest,
+        } = super::super::class_initialization::constructor_delegation(self.arena, statements)?;
+        let mut prefix = Vec::new();
+        for temporary in temporaries {
+            prefix.push(self.statement(temporary)?);
+        }
         let instance_type = self.header.result();
         let construction = self.constructor_call(access, 0, instance_type)?;
         let local = self.locals.temporary(this, instance_type, false)?;
@@ -79,12 +80,13 @@ impl<'a> BodyLowering<'a> {
             init: Some(construction),
             named: false,
         });
+        prefix.push(instance);
         self = with_instance_fields(self, instance_type);
         self.constructed_return = Some(ConstructedReturn {
             target: self.function.symbol.clone(),
             instance: this.clone(),
         });
-        let run = self.block_with_prefix(vec![instance], rest)?;
+        let run = self.block_with_prefix(prefix, rest)?;
         let read = self.read(this)?;
         let returned = self.ir.add_expr(IrExpr::Return(Some(read)));
         self.ir.checked_return_depths.insert(returned, 0);
@@ -256,11 +258,31 @@ impl BodyLowering<'_> {
         self.block_with_prefix(Vec::new(), statements)
     }
 
+    /// A source block whose serialized type is `ty`. A trailing read of a nullable value that a
+    /// null proof in scope narrows to `ty` is the block's value at `ty`, as the smart cast
+    /// checked FIR lowering places on it.
+    pub(super) fn block_of_type(
+        &mut self,
+        statements: &[KlibIrStatement],
+        ty: Ty,
+    ) -> Lowered<ExprId> {
+        self.block_with_prefix_of_type(Vec::new(), statements, Some(ty))
+    }
+
     /// A source block after bindings the enclosing form has already lowered, in the same scope.
     pub(super) fn block_with_prefix(
         &mut self,
+        stmts: Vec<ExprId>,
+        statements: &[KlibIrStatement],
+    ) -> Lowered<ExprId> {
+        self.block_with_prefix_of_type(stmts, statements, None)
+    }
+
+    fn block_with_prefix_of_type(
+        &mut self,
         mut stmts: Vec<ExprId>,
         statements: &[KlibIrStatement],
+        serialized: Option<Ty>,
     ) -> Lowered<ExprId> {
         if let Some((_, leading)) = statements.split_last() {
             // The checker erases what follows a jump, so a block that keeps it has no source.
@@ -298,10 +320,19 @@ impl BodyLowering<'_> {
                 guarded.extend(self.enter_null_proofs(proofs));
             }
             trailing
-                .map(|trailing| {
+                .map(|trailing| -> Lowered<ExprId> {
                     let statement = KlibIrStatement::Expression(trailing);
                     suspended.extend(self.suspend_written_proofs(&statement));
-                    self.discarded(trailing)
+                    let lowered = self.discarded(trailing)?;
+                    let actual = self.lowered_type(lowered);
+                    match serialized {
+                        Some(expected) if actual.is_nullable() && !expected.is_nullable() => {
+                            Ok(self
+                                .null_proven_read(trailing, lowered, actual, expected)?
+                                .unwrap_or(lowered))
+                        }
+                        _ => Ok(lowered),
+                    }
                 })
                 .transpose()
         })();

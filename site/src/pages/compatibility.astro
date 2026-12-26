@@ -12,11 +12,14 @@ const description =
   "What krusty reproduces from each platform's kotlinc, which kotlinc quirks every supported Kotlin release has, and the switches that fix them.";
 const { byRelease } = readQuirks();
 
-// What each kind of quirk is, and the key that switches one quirk of that kind off.
+// What each kind of quirk is, and the key that changes one quirk of that kind from its default: a
+// defect or platform behavior is reproduced until its key switches it off, and a Native runtime
+// detail is left out until its key switches it on.
 const kinds = {
-  defect: { label: "Defect", key: (name: string) => `-Xfix-kotlinc-defects=${name}`, gradle: "krusty.fixKotlincDefects" },
-  divergence: { label: "Platform behavior", key: (name: string) => `-Xjvm-platform-behavior=${name}`, gradle: "krusty.jvmPlatformBehavior" },
-  output: { label: "Output detail", key: null, gradle: null },
+  defect: { label: "Defect", key: (name: string) => `-Xfix-kotlinc-defects=${name}`, gradle: "krusty.fixKotlincDefects", action: "Switch it off" },
+  divergence: { label: "Platform behavior", key: (name: string) => `-Xjvm-platform-behavior=${name}`, gradle: "krusty.jvmPlatformBehavior", action: "Switch it off" },
+  runtime: { label: "Native runtime detail, left out by default", key: (name: string) => `-Xkotlinc-native-runtime=${name}`, gradle: null, action: "Switch it on" },
+  output: { label: "Output detail", key: null, gradle: null, action: null },
 } as const;
 
 // A doc comment as HTML: escaped, `code` spans kept, KT-nnnnn linked to YouTrack.
@@ -55,7 +58,7 @@ const span = (q: { since: string | null; fixedIn: string | null }) =>
                   <h3><code>{q.name}</code></h3>
                   <p class="quirk-facts"><span>{kind.label}</span><span>{span(q)}</span>{q.platforms.length > 0 && <span>{q.platforms.join(", ")}</span>}</p>
                   <p set:html={docHtml(q.doc)} />
-                  <p class="quirk-key">{kind.key ? <>Switch it off: <code>{kind.key(q.name)}</code>, or <code>-P{kind.gradle}={q.name}</code> in Gradle</> : <span class="na">Always reproduced: no key changes it.</span>}</p>
+                  <p class="quirk-key">{kind.key ? <>{kind.action}: <code>{kind.key(q.name)}</code>{kind.gradle && <>, or <code>-P{kind.gradle}={q.name}</code> in Gradle</>}</> : <span class="na">Always reproduced: no key changes it.</span>}</p>
                 </li>
               );
             })}

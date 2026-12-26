@@ -10,8 +10,7 @@
 //! [`IrCheckedOperation::AtomicField`] on that field. An access that reaches anything else, and a
 //! designation no access consumes, decline the body.
 
-use crate::fx_hash::HashSet;
-use crate::ir::{ExprId, IrCheckedOperation, IrExpr, IrFile};
+use crate::ir::{ExprId, IrCheckedOperation, IrExpr, IrFile, IrTypeOp};
 use crate::libraries::AtomicOperation;
 
 use super::decline::KlibBodyDeclineReason;
@@ -81,7 +80,13 @@ pub(super) fn resolve(ir: &mut IrFile, site: ExprId) -> Result<(), KlibBodyDecli
     let ty = ir
         .logical_type(site)
         .ok_or_else(|| mismatch("an atomic field access has no type"))?;
-    if ty != result {
+    // An atomicfu helper is shared by the atomics whose erased signatures it fits, so a helper
+    // declared for `Long` can read a reference atomic's `Any?` field, and one declared for `Any?`
+    // can read a `Long` field. kotlinc-native lowers the access at the field's storage type and
+    // Autoboxing's `useAs` adapts the value to the type the use declares; the value crosses with
+    // the same coercion.
+    let adapted = ty != result;
+    if adapted && !operation.returns_stored_value() {
         return Err(mismatch(
             "an atomic field access disagrees with its field's storage type",
         ));
@@ -103,14 +108,21 @@ pub(super) fn resolve(ir: &mut IrFile, site: ExprId) -> Result<(), KlibBodyDecli
         },
         operands,
     }));
-    if statements.is_empty() {
+    if statements.is_empty() && !adapted {
         ir.exprs[site as usize] = access;
     } else {
         let access = ir.add_expr(access);
-        ir.set_logical_type(access, ty);
+        ir.set_logical_type(access, result);
+        let value = if adapted {
+            let coerced = ir.add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, access, ty));
+            ir.set_logical_type(coerced, ty);
+            coerced
+        } else {
+            access
+        };
         ir.exprs[site as usize] = IrExpr::Block {
             stmts: statements,
-            value: Some(access),
+            value: Some(value),
         };
     }
     Ok(())
@@ -157,10 +169,12 @@ fn reachable(ir: &IrFile) -> Vec<ExprId> {
         .filter(|(function, _)| !ir.inline_only_fns.contains(&(*function as u32)))
         .filter_map(|(_, function)| function.body)
         .collect::<Vec<_>>();
-    let mut seen = HashSet::default();
+    // Every expression of the file is a candidate, and the walk visits most of them, so the
+    // visited set is a dense table indexed by expression id.
+    let mut seen = vec![false; ir.exprs.len()];
     let mut found = Vec::new();
     while let Some(expression) = pending.pop() {
-        if !seen.insert(expression) {
+        if std::mem::replace(&mut seen[expression as usize], true) {
             continue;
         }
         found.push(expression);

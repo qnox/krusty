@@ -115,7 +115,17 @@ impl BodyLowering<'_, '_, '_> {
         ) else {
             return Ok(None);
         };
-        if left != right || self.declares_its_own_equals(left) {
+        if left != right {
+            return Ok(None);
+        }
+        // An address the platform stdlib's pointer class wraps is the whole of its value: its
+        // `equals` is `areEqualByValue`, which is the word comparison, and the address is never a
+        // heap object a call could be dispatched on.
+        let address = krusty::backend::address_carriers::is_declared_address_class(
+            self.file.classifiers,
+            left,
+        );
+        if !address && self.declares_its_own_equals(left) {
             return Ok(None);
         }
         let class = Ty::obj_name(left);
@@ -128,7 +138,11 @@ impl BodyLowering<'_, '_, '_> {
         if self.terminated {
             return Ok(Some(None));
         }
-        let equal = self.values_equal(lhs, rhs, class)?;
+        let equal = if address {
+            self.builder.ins().icmp(IntCC::Equal, lhs, rhs)
+        } else {
+            self.values_equal(lhs, rhs, class)?
+        };
         Ok(Some(Some(if op == IrBinOp::Ne {
             let one = self.builder.ins().iconst(types::I8, 1);
             self.builder.ins().bxor(equal, one)

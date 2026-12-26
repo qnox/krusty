@@ -603,6 +603,7 @@ KRef kt_mutable_list_with_capacity(kt_int capacity);
 KRef kt_mutable_list_build(KRef self);
 /* A growable list holding a COPY of an array's elements. */
 KRef kt_mutable_list_of(KRef elements);
+KRef kt_mutable_list_single(KRef value);
 /* `ArrayList(elements)`: a growable list holding a copy of any collection's elements. */
 KRef kt_mutable_list_copy_of(KRef elements);
 kt_boolean kt_mutable_list_add(KRef self, KRef value);
@@ -914,6 +915,8 @@ static inline kt_fn kt_dispatch(KRef receiver, uint32_t slot) {
    ever passes string literals with static storage duration, and the string records that it owns
    no heap text. */
 KRef kt_string_utf8(const char *bytes, kt_int byte_length);
+void *kt_string_to_c(KRef text);
+void Kotlin_interop_free(void *address);
 
 /* `a + b` on strings, after both operands have been rendered. */
 KRef kt_string_plus(KRef a, KRef b);
@@ -964,6 +967,8 @@ enum {
     KT_LIBRARY_REFERENCE_EQUALITY_ASKS_RECEIVER = 4,
     /* The integral ranges inherit progression equality and hashing from Kotlin 2.5. */
     KT_LIBRARY_RANGES_USE_PROGRESSION_MEMBERS = 8,
+    /* `Quirk::NativeEncodesALoneSurrogateAsTheReplacementCharacter`. */
+    KT_LIBRARY_ENCODES_LONE_SURROGATE_AS_REPLACEMENT = 16,
 };
 
 /* The library behaviours `kt_runtime_library_quirks` set. */
@@ -1198,6 +1203,23 @@ extern const KType kt_type_read_after_eof_exception;
 
 /* Allocate one. `message` may be NULL, which is Kotlin's `null` message. */
 KRef kt_throwable_new(const KType *type, KRef message);
+
+/* Stack traces. `kt_throwable_capture_stack` stores the stack of the caller's caller on a
+   throwable whose message and cause are written, as Kotlin/Native's `Throwable` does when it is
+   constructed. `kt_stack_capture(skip)` is the `NativePtrArray` of the return addresses of the
+   frames above its own, `skip` of them dropped. `kt_throwable_stack_frames` is the throwable's
+   `stackTraceStrings`. The `Kotlin_*` entries are the ones the standard library's `@GCUnsafeCall`
+   declarations name: `Throwable.getCurrentStackTrace`, `getStackTraceStrings` and the three
+   `NativePtrArray` members. */
+void kt_throwable_capture_stack(KRef self);
+KRef kt_throwable_stack_frames(KRef self);
+KRef kt_stack_capture(kt_int skip);
+KRef Kotlin_getCurrentStackTrace(void);
+KRef Kotlin_getStackTraceStrings(KRef trace);
+void *Kotlin_NativePtrArray_get(KRef array, kt_int index);
+void Kotlin_NativePtrArray_set(KRef array, kt_int index, void *address);
+kt_int Kotlin_NativePtrArray_getArrayLength(KRef array);
+extern const KType kt_type_native_ptr_array;
 
 /* `Throwable(message, cause)` and `Throwable(cause)`. The second fills the message from the cause,
    as Kotlin does, so the two one-argument constructors are not one function with a flag. */
@@ -1459,6 +1481,8 @@ kt_float Kotlin_math_ceilf(kt_float x);
 
 /* `countLeadingZeroBits`: the zero bits above the highest set one; the whole width for zero. */
 kt_int kt_count_leading_zero_bits_int(kt_int value);
+kt_int kt_count_one_bits_int(kt_int value);
+kt_int kt_count_one_bits_long(kt_long value);
 kt_int kt_count_leading_zero_bits_long(kt_long value);
 kt_int Kotlin_Int_countTrailingZeroBits(kt_int value);
 kt_int Kotlin_Long_countTrailingZeroBits(kt_long value);
@@ -1519,6 +1543,8 @@ void kt_print_uint(kt_int value);
 void kt_print_ulong(kt_long value);
 
 void kt_println_any(KRef value);
+/* `kotlin.io.printlnToStdErr`, the entry the standard library's `@GCUnsafeCall` names. */
+void Kotlin_io_Console_printlnToStdErr(KRef message);
 void kt_println_byte(kt_byte value);
 void kt_println_short(kt_short value);
 void kt_println_int(kt_int value);

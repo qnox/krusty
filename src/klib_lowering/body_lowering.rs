@@ -260,6 +260,15 @@ pub(super) trait CallLinker {
         Ok(None)
     }
 
+    /// Whether this linker's selected declaration of `callee` is the `coroutineContext`
+    /// intrinsic, which a body realizes as a read of its own continuation's context.
+    fn coroutine_context(
+        &self,
+        _callee: &crate::libraries::KlibDeclarationSignature,
+    ) -> Lowered<bool> {
+        Ok(false)
+    }
+
     /// What decides whether a call of an inline function never returns. A linker that expands
     /// no dependency inline function proves none.
     fn inline_completion(&self) -> &dyn termination::InlineCompletion {
@@ -385,6 +394,14 @@ pub(super) trait CallLinker {
         self.link_accessor(ir, callee)
     }
 
+    /// Whether `callee`, a member no library serializes, is the invocation at `arity` of a
+    /// builtin function classifier its class inherits: `ComposableLambda.invoke` inherits the
+    /// invocation of the `Function2` its class declares. Common lowering realizes it as a
+    /// function-value invocation.
+    fn inherits_function_invocation(&self, _callee: &KlibPublicIdSignature, _arity: usize) -> bool {
+        false
+    }
+
     fn link_reference(
         &mut self,
         _ir: &mut IrFile,
@@ -507,6 +524,15 @@ pub(super) trait CallLinker {
         _callee: &crate::metadata::klib_ir::KlibIrSignature,
     ) -> Lowered<Option<crate::metadata::klib_ir::KlibIrSignature>> {
         Ok(None)
+    }
+
+    /// The name this unit gives the class private to its file `signature`. Template linkers
+    /// lower no such class.
+    fn file_private_class_name(
+        &self,
+        _signature: &crate::metadata::klib_ir::KlibIrSignature,
+    ) -> Option<crate::types::TypeName> {
+        None
     }
 
     fn link_local_function(
@@ -651,6 +677,19 @@ pub(super) trait CallLinker {
     ) -> Lowered<Vec<super::same_library_class::MemberOverride>> {
         let _ = (symbol, supertypes, declared_supertypes, property);
         Ok(Vec::new())
+    }
+
+    /// Publish the edge by which a member overrides the `invoke` of the function type `symbol`
+    /// names, when it names one. A linker with no declaration source cannot realize that
+    /// declaration.
+    fn publish_function_type_invoke(
+        &self,
+        ir: &mut IrFile,
+        symbol: &KlibIrSymbol,
+        member: super::function_type_invoke::InvokeImplementation<'_>,
+    ) -> Lowered<()> {
+        let _ = (ir, symbol, member);
+        Ok(())
     }
 
     /// The provider callable `identity` publishes an override edge as.
@@ -809,6 +848,30 @@ pub(super) struct StaticField {
     pub(super) writable: bool,
 }
 
+/// The body of the function that stores `value`, a top-level property's initial value, in the
+/// property's static.
+pub(super) fn static_store_body(ir: &mut IrFile, field: StaticField, value: ExprId) -> ExprId {
+    let store = match field.storage {
+        StaticStorage::Local(index) => ir.add_expr(IrExpr::SetStatic { index, value }),
+        StaticStorage::External { module, file, slot } => ir.add_expr(IrExpr::Call {
+            callee: Box::new(crate::ir::Callee::DependencySupportEntry {
+                entry: crate::ir::DependencySupportEntry::StaticWrite { module, file, slot },
+                params: vec![field.ty],
+                ret: Ty::Unit,
+            }),
+            dispatch_receiver: None,
+            args: vec![value],
+        }),
+    };
+    ir.set_logical_type(store, Ty::Unit);
+    let body = ir.add_expr(IrExpr::Block {
+        stmts: vec![store],
+        value: None,
+    });
+    ir.callable_scopes.insert(body);
+    body
+}
+
 /// What an accessor call reaches.
 pub(super) enum LinkedAccessorCall {
     /// The provider's property, read or written through its accessor.
@@ -887,6 +950,11 @@ pub(super) struct BodyLowering<'a> {
     constructed_return: Option<blocks::ConstructedReturn>,
     /// The values the closures and local declarations nested in this body mention.
     nested_reads: HashSet<&'a KlibIrSymbol>,
+    /// The values the closures and local declarations nested in this body assign.
+    nested_writes: HashSet<&'a KlibIrSymbol>,
+    /// The assignments of this frame, by the value they assign, and the ones lowered so far.
+    frame_stores: HashMap<&'a KlibIrSymbol, Vec<KlibIrExprId>>,
+    lowered_stores: HashSet<KlibIrExprId>,
     /// `nested_reads` was computed for this body's statements, so a local absent from it is known
     /// to be captured by no nested declaration.
     frame_values_recorded: bool,
@@ -929,6 +997,9 @@ impl<'a> BodyLowering<'a> {
             local_classes: HashMap::default(),
             local_functions: HashMap::default(),
             nested_reads: HashSet::default(),
+            nested_writes: HashSet::default(),
+            frame_stores: HashMap::default(),
+            lowered_stores: HashSet::default(),
             frame_values_recorded: false,
         })
     }
@@ -1044,6 +1115,7 @@ impl<'a> BodyLowering<'a> {
                 origin: _,
             } => {
                 let ty = self.ty(expression, "assignment")?;
+                self.lowered_stores.insert(id);
                 (self.assignment(symbol, *value, ty)?, ty)
             }
             KlibIrExprKind::ConstructorCall {
@@ -1140,8 +1212,8 @@ impl<'a> BodyLowering<'a> {
                 origin: None,
             } => {
                 // A block's type is its source block's, which checked FIR lowering records itself.
-                self.ty(expression, "block")?;
-                return self.block(statements);
+                let ty = self.ty(expression, "block")?;
+                return self.block_of_type(statements, ty);
             }
             KlibIrExprKind::Block {
                 statements,

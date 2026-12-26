@@ -1014,10 +1014,7 @@ impl<'a> FileLowering<'a> {
                     Some(base) => self.import_data(base.descriptor)?,
                     // A library superclass the runtime does not name (`kotlin.Enum` below an enum)
                     // is still on this class's chain, by its declared identity.
-                    None => match self.nominal_descriptor(Ty::obj_name(parent))? {
-                        Some(descriptor) => descriptor,
-                        None => self.import_data("kt_type_any")?,
-                    },
+                    None => self.library_superclass_descriptor(parent)?,
                 }
             }
         };
@@ -1492,20 +1489,7 @@ impl<'a> FileLowering<'a> {
                         (rendered, cause)
                     }
                 };
-                // BOTH are written, the `null` cause included: an unwritten field is whatever the
-                // allocation left there, and the collector traces this one.
-                body.builder.ins().store(
-                    trusted(),
-                    message,
-                    this,
-                    model::EXTERNAL_BASE_FIELD_OFFSET as i32,
-                );
-                body.builder.ins().store(
-                    trusted(),
-                    cause,
-                    this,
-                    model::THROWABLE_CAUSE_OFFSET as i32,
-                );
+                body.write_throwable_base(this, message, cause)?;
             }
             // The prefix parameters that BACK a field, written after the base's constructor has
             // run — the same place the primary writes its own parameter-backed fields. A field
@@ -1898,20 +1882,7 @@ impl<'a> FileLowering<'a> {
                         (rendered, cause)
                     }
                 };
-                // BOTH are written, the `null` cause included: an unwritten field is whatever the
-                // allocation left there, and the collector traces this one.
-                body.builder.ins().store(
-                    trusted(),
-                    message,
-                    this,
-                    model::EXTERNAL_BASE_FIELD_OFFSET as i32,
-                );
-                body.builder.ins().store(
-                    trusted(),
-                    cause,
-                    this,
-                    model::THROWABLE_CAUSE_OFFSET as i32,
-                );
+                body.write_throwable_base(this, message, cause)?;
             }
             if !declaration.explicit_param_stores {
                 let mut next_field = 0;
@@ -2538,6 +2509,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         {
             return self.direct_method_call(fid, receiver, &arguments);
         }
+        if self.file.ir.is_final_class_member(class, fid) {
+            return self.final_class_member_call(fid, receiver, &arguments);
+        }
         let key = model::function_key(self.file.ir, class, fid);
         let Some(slot) = self.file.dispatch_of(class, &key) else {
             return Err(declined!(
@@ -2579,34 +2553,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let classifier = self.file.ir.classes[class as usize].fq_name;
         let value = self.unbox_value(object, classifier)?;
         let mut arguments = vec![value];
-        arguments.extend(self.arguments(args, &params)?);
-        if self.terminated {
-            return Ok(None);
-        }
-        let func_ref = self.func_ref(id);
-        let call = self.emit_call(func_ref, &arguments)?;
-        Ok(self.builder.inst_results(call).first().copied())
-    }
-
-    /// A call of a method its class's table does not dispatch: a member of a dependency class
-    /// that no subclass can override, such as its constructor initializer or a final member.
-    pub(super) fn direct_method_call(
-        &mut self,
-        fid: FunId,
-        receiver: u32,
-        args: &[u32],
-    ) -> Result<Option<Value>, Unsupported> {
-        let Some(id) = self.file.functions[fid as usize] else {
-            return Err(declined!(
-                "a direct call of the abstract method `{}`",
-                self.file.ir.functions[fid as usize].name
-            ));
-        };
-        let params = super::super::super::captures::carried_parameters(self.file.ir, fid);
-        let Some(object) = self.receiver(receiver)? else {
-            return Ok(None);
-        };
-        let mut arguments = vec![object];
         arguments.extend(self.arguments(args, &params)?);
         if self.terminated {
             return Ok(None);

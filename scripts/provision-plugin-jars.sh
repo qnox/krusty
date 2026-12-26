@@ -28,11 +28,17 @@ dist_lib="$PWD/target/cache/kotlinc/$version/kotlinc/lib"
 mkdir -p "$cache"
 
 fetch() { # repository group artifact version
-  local file="$cache/$3-$4.jar" url
+  local file="$cache/$3-$4.jar" url code
   [ -f "$file" ] && return 0
   url="$1/${2//.//}/$3/$4/$3-$4.jar"
-  curl -sfL --retry 5 --retry-all-errors --retry-delay 2 --connect-timeout 10 --max-time 120 \
-    -o "$file.download-$$" "$url" || { rm -f "$file.download-$$"; echo "cannot fetch $url" >&2; return 1; }
+  code=$(curl -sSL --retry 5 --retry-all-errors --retry-delay 2 --connect-timeout 10 --max-time 120 \
+    -o "$file.download-$$" -w '%{http_code}' "$url" || echo "curl failed")
+  if [ "$code" != 200 ]; then
+    rm -f "$file.download-$$"
+    echo "$url answered $code" >&2
+    echo "cannot fetch $url" >&2
+    return 1
+  fi
   mv "$file.download-$$" "$file"
 }
 

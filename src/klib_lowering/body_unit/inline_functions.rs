@@ -344,6 +344,7 @@ pub(in super::super) fn expand_calls_from(
     let mut expansion = Expansion {
         next_temporary: crate::inline_expansion::fresh_value_base(ir),
         stack: HashSet::default(),
+        definition_stacks: HashMap::default(),
         lambdas: HashMap::default(),
         blocks: HashSet::default(),
         prepared: HashSet::default(),
@@ -371,7 +372,7 @@ pub(in super::super) fn expand_calls_from(
         .map(|lambda| lambda.function)
         .chain(expansion.blocks)
     {
-        ir.functions[function as usize].body = None;
+        ir.consume_lambda_body(function);
     }
     Ok(())
 }
@@ -414,6 +415,10 @@ struct Expansion {
     next_temporary: u32,
     /// The inline functions and lambdas whose expansion is in progress.
     stack: HashSet<FunId>,
+    /// The expansions in progress where each inlined lambda was written. A lambda's body runs in
+    /// its callee's expansion, but it belongs to the caller: a call in it is recursive only through
+    /// what was being expanded where the lambda is written.
+    definition_stacks: HashMap<FunId, HashSet<FunId>>,
     /// The local each inlined parameter's lambda stands in, by the slot the copied bodies read.
     lambdas: HashMap<u32, InlinedLambda>,
     /// The unintercepted suspension blocks expanded into the bodies that suspend through them.
@@ -607,7 +612,22 @@ impl Expansion {
             } => {
                 let types = ir.functions[impl_fn as usize].params.clone();
                 let mut slots = Vec::with_capacity(captures.len());
-                for (capture, ty) in captures.into_iter().zip(types) {
+                for (ordinal, (capture, ty)) in captures.into_iter().zip(types).enumerate() {
+                    // A captured `var` reaches the lambda as its shared cell. The expansion
+                    // reads that cell in place, as an inlined checked lambda does: copying the
+                    // holder into a temporary of the element's type would read it as a value.
+                    if ir.shared_capture_parameters.contains_key(&(
+                        impl_fn,
+                        u32::try_from(ordinal).expect("a lambda has few captures"),
+                    )) {
+                        let IrExpr::GetValue(slot) = *ir.expr(capture) else {
+                            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                                "an inlined lambda captures a shared cell it does not read in place",
+                            ));
+                        };
+                        slots.push(slot);
+                        continue;
+                    }
                     // A captured parameter that stands in for a lambda keeps standing in for it,
                     // so that the lambda's invocations of it are expanded too.
                     if let IrExpr::GetValue(captured) = *ir.expr(capture) {
@@ -629,6 +649,9 @@ impl Expansion {
                 }
                 // The lambda is expanded at each invocation, never created.
                 ir.inline_only_fns.insert(impl_fn);
+                self.definition_stacks
+                    .entry(impl_fn)
+                    .or_insert_with(|| self.stack.clone());
                 InlinedLambda {
                     function: impl_fn,
                     captures: slots,
@@ -730,14 +753,20 @@ impl Expansion {
             .map(|slot| InlineOperand::Slot(*slot))
             .chain(args.into_iter().map(InlineOperand::Value))
             .collect();
-        self.splice_bound(
+        let written = self.definition_stacks.get(&lambda.function).cloned();
+        let running = written.map(|written| std::mem::replace(&mut self.stack, written));
+        let expanded = self.splice_bound(
             ir,
             site,
             lambda.function,
             operands,
             Vec::new(),
             &lambda.bindings,
-        )?;
+        );
+        if let Some(running) = running {
+            self.stack = running;
+        }
+        expanded?;
         Ok(())
     }
 
@@ -891,6 +920,11 @@ impl Expansion {
         else {
             return Ok(());
         };
+        // The block's implementation belongs to the shared inline template this site was copied
+        // from. An earlier expansion of the template consumed it, which cleared the function's
+        // body; the copy of the lambda here holds a body that expansion rewrote, so the body the
+        // implementation had is the one that runs.
+        ir.restore_consumed_lambda_body(impl_fn);
         let operands = captures
             .into_iter()
             .map(|capture| match ir.expr(capture) {

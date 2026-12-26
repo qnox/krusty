@@ -513,6 +513,9 @@ fn realize_adapter_reference(
         }
     );
     let inherited_owner = reference.reflection_owner;
+    // The name a module callable is signed under when `@JvmName` renames it; `fn_name` stays the
+    // Kotlin name `getName` reports.
+    let mut physical_name = None;
     let (owner_class, name, top_level, reflection_signature) = match reference.target {
         krusty::ir::IrCallableReferenceTarget::Module(target) => {
             let declaration = ir
@@ -541,6 +544,9 @@ fn realize_adapter_reference(
                 ),
             };
             module_reflection = Some(module_declaration_reflection(declaration)?);
+            physical_name = super::module_calls::header_jvm_name(&declaration.annotations)
+                .map_err(|()| FunctionReferenceRealizationTarget::Module(target))?
+                .map(str::to_owned);
             (owner, declaration.name.to_string(), top_level, None)
         }
         krusty::ir::IrCallableReferenceTarget::Constructor { classifier, .. } => {
@@ -684,7 +690,7 @@ fn realize_adapter_reference(
             },
             call_owner: adapter_owner,
             call_name: function.name,
-            reflection_name: None,
+            reflection_name: physical_name,
             reflection_receiver_parameter: false,
             reflection_target_ret_ty: Some(reflection_result),
             reflection_target_param_tys: Some(reflection_parameters),
@@ -1734,18 +1740,18 @@ fn fusable_conversions(ir: &IrFile) -> krusty::fx_hash::HashMap<usize, usize> {
                 }
         );
         if target.function_adapter
-            && !target
-                .contravariant_parameters
-                .iter()
-                .any(|parameter| *parameter)
-            && !target.suspend
-            && !target.source_suspend
+            && !(ir
+                .reference
+                .has(krusty::kotlin_version::Quirk::ProjectedFunInterfaceReferenceNotFused)
+                && target
+                    .contravariant_parameters
+                    .iter()
+                    .any(|parameter| *parameter))
             && !target.nullable
             && function_target
             // The bound values a fused class stores are the contexts and the receiver.
             && candidate.captures.len() == candidate.bound_contexts as usize
-            && !candidate.declaration_suspend
-            && ir.callable_reference_inline_template(*reference).is_some()
+            && ir.callable_reference_body_template(*reference).is_some()
         {
             fused.insert(*reference as usize, conversion);
         }

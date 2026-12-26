@@ -59,6 +59,9 @@ const PRIVATE_CLASS_PARAMETER: &str = include_str!(
 );
 const RANGE_VALUE: &str =
     include_str!("box_regressions/multimodule/DependencyBodyReturnsARangeValue.kt");
+
+const LITERAL_RETURNS: &str =
+    include_str!("box_regressions/multimodule/DependencyConstructorLiteralReturns.kt");
 const FIELDS: &str = include_str!("box_regressions/multimodule/atomicfuDependencyFields.kt");
 const LOOP: &str = include_str!("box_regressions/multimodule/atomicfuDependencyLoop.kt");
 const DELEGATED: &str =
@@ -224,6 +227,11 @@ fn a_dependency_property_delegated_to_an_atomic_runs() {
 #[test]
 fn a_dependency_property_delegated_to_an_atomic_runs_in_an_uninlined_producer() {
     unplugged_consumer_runs(DELEGATED, &["-Xklib-ir-inliner=disabled"]);
+}
+
+#[test]
+fn a_dependency_constructor_literal_returns_early() {
+    atomicfu_consumer_runs(LITERAL_RETURNS, &[]);
 }
 
 #[test]
@@ -585,6 +593,22 @@ const LITERAL_OBJECT: &str =
 #[test]
 fn a_dependency_constructor_literal_reads_a_library_object() {
     atomicfu_consumer_runs(LITERAL_OBJECT, &[]);
+}
+
+const SUSPEND_INLINE_TWICE: &str =
+    include_str!("box_regressions/multimodule/DependencyExpandsASuspendInlineTwice.kt");
+
+/// A library `suspend fun` expands the same `suspend inline` function twice.
+#[test]
+fn a_dependency_expands_a_suspend_inline_twice() {
+    atomicfu_consumer_runs(SUSPEND_INLINE_TWICE, &[]);
+}
+
+/// The same, from a producer whose inline functions are kept uninlined: each expansion is the
+/// consumer's own, and each needs its own shared cell for the captured `var`.
+#[test]
+fn an_uninlined_dependency_expands_a_suspend_inline_twice() {
+    atomicfu_consumer_runs(SUSPEND_INLINE_TWICE, &["-Xklib-ir-inliner=disabled"]);
 }
 
 const LOCAL_SUSPEND_FUNCTION: &str =

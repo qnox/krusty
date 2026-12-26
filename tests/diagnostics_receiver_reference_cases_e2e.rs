@@ -154,3 +154,16 @@ fn an_applicable_extension_beats_a_member_with_an_empty_inferred_intersection() 
     );
     common::expect_box_same_as_kotlinc(source, "RankedIntersection");
 }
+
+#[test]
+fn super_member_access_from_public_inline_function_matches_kotlinc_exactly() {
+    let cases = [
+        "open class Base { fun member(): String = \"B\" }\nclass C : Base() {\n    inline fun f(): String = super.member()\n}",
+        "interface I { fun member(): String = \"I\" }\nclass C : I {\n    @PublishedApi internal inline fun f(): String = super<I>.member()\n}",
+        "open class Base { fun member(): String = \"B\" }\nclass C : Base() {\n    inline fun f(): String = { super.member() }()\n}",
+        "open class Base { fun member(): String = \"B\" }\nclass C : Base() {\n    inline fun f(): Any = object { fun run() = super@C.member() }.run()\n}",
+        "open class Base { fun member(): String = \"B\" }\nenum class E { A, B { inline fun inside(): String = super.name }; }\nclass C : Base() {\n    inline fun f(): Any = object : Base() { inline fun own(): String = super.member() }\n    inline fun g(): String = super.member()\n}",
+        "open class Base { fun member(): String = \"B\" }\nclass Outer : Base() {\n    inner class Inner : Base() {\n        inline fun f(): String = super@Outer.member() + super.member()\n    }\n}",
+    ];
+    assert_error_parity(&cases);
+}

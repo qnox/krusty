@@ -290,8 +290,6 @@ impl GroundSubtypeMemo {
 pub struct ProviderMemos {
     pub(crate) builtin_implementations: BuiltinImplementationMemo,
     pub(crate) hierarchy_members: HierarchyMemberMemo,
-    /// The checked KLIB body graph this compilation's consumers extend.
-    pub(crate) body_graph: SharedCompilationState,
 }
 
 /// A provider of declarations — a module's AST or a compiled library. The arg-independent metadata
@@ -1212,6 +1210,34 @@ impl SymbolSource for CachedCompositeSource<'_> {
     fn annotation_conventions(&self) -> &AnnotationConventions {
         self.source.annotation_conventions()
     }
+}
+
+/// A dependency declaration's own parameters and result, as the provider that assigned
+/// `identity` normalized them, or `None` when it cannot realize `identity`.
+pub(crate) fn realized_declaration_signature(
+    source: &dyn SymbolSource,
+    identity: crate::fir::ExternalCallableId,
+) -> Option<(Box<[Ty]>, Ty)> {
+    let realization = source.external_callable(identity)?;
+    let callable = &realization.callable;
+    let parameters = callable
+        .declared_params
+        .clone()
+        .or_else(|| {
+            callable.generic_sig.as_ref().map(|signature| {
+                if realization.kind == crate::libraries::ExternalCallableKind::Extension {
+                    signature.parameters_with_receiver(callable.context_count)
+                } else {
+                    signature.params.clone().into_boxed_slice()
+                }
+            })
+        })
+        .unwrap_or_else(|| callable.params.clone().into_boxed_slice());
+    let result = callable
+        .declared_ret
+        .or_else(|| callable.generic_sig.as_ref().map(|signature| signature.ret))
+        .unwrap_or(callable.ret);
+    Some((parameters, result))
 }
 
 #[cfg(test)]
