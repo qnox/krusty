@@ -675,9 +675,7 @@ try/returnsDifferentTypes.kt
 typeErasure/funWithTypeParameterContextParameterAndExtensionReceiverInsideClass.kt
 typeErasure/outerClassWithTypeParameterAndChainOfInnerClassesWithTypeParameters.kt
 typeErasure/outerClassWithTypeParameterAndInnerClassWithTypeParameter.kt
-typeMapping/nothing.kt
 typeMapping/nullNothing.kt
-typeMapping/nullableNothing.kt
 typealias/localTypeAliases.kt
 typealias/nestedTypeAliasesAndTypeArguments.kt
 typealias/typeAliasInAnonymousObjectType.kt

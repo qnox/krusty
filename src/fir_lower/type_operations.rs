@@ -637,46 +637,40 @@ mod tests {
         assert_eq!(ir.checked_type(negation), Some(Ty::Boolean));
     }
 
-    /// The shape, not just the answer: a settled check folds the ANSWER and keeps the operand as an
-    /// evaluated statement. Asserting only the `false` would pass for a lowering that dropped the
-    /// operand, and an operand with effects would then stop running.
+    /// kotlinc does not fold a type test against `Nothing`: the test stays a type operation on
+    /// the operand, and each backend answers it from its own representation.
     #[test]
-    fn a_settled_nothing_check_keeps_its_operand_and_answers_a_constant() {
+    fn a_nothing_check_stays_a_type_operation_on_its_operand() {
         for (operation, expected) in [
             (
                 FirTypeOperation::Is(crate::fir::FirTypeTestPlan {
                     same_erased_upper_bound: false,
                 }),
-                false,
+                IrTypeOp::InstanceOf,
             ),
             (
                 FirTypeOperation::NotIs(crate::fir::FirTypeTestPlan {
                     same_erased_upper_bound: false,
                 }),
-                true,
+                IrTypeOp::NotInstanceOf,
             ),
         ] {
             let (ir, produced_id) = lowered_nothing_check(operation);
-            assert_eq!(ir.checked_type(produced_id), Some(Ty::Boolean));
-            let produced = ir.expr(produced_id).clone();
-            let IrExpr::Block { stmts, value } = produced else {
-                panic!("{operation:?}: a settled check lowers to a block, got {produced:?}");
+            let IrExpr::TypeOp {
+                op,
+                arg,
+                type_operand,
+                ..
+            } = ir.expr(produced_id).clone()
+            else {
+                panic!("{operation:?}: a check stays a type operation");
             };
-            assert_eq!(
-                stmts.len(),
-                1,
-                "{operation:?}: the operand is the statement"
-            );
+            assert_eq!(op, expected, "{operation:?}");
+            assert_eq!(type_operand, Ty::Nothing, "{operation:?}");
             assert!(
-                matches!(ir.expr(stmts[0]), IrExpr::Const(IrConst::Int(7))),
-                "{operation:?}: the operand is still evaluated, got {:?}",
-                ir.expr(stmts[0])
-            );
-            let value = value.expect("a settled check produces a value");
-            assert!(
-                matches!(ir.expr(value), IrExpr::Const(IrConst::Boolean(answer)) if *answer == expected),
-                "{operation:?}: the answer is the exact Boolean, got {:?}",
-                ir.expr(value)
+                matches!(ir.expr(arg), IrExpr::Const(IrConst::Int(7))),
+                "{operation:?}: the operand is tested, got {:?}",
+                ir.expr(arg)
             );
         }
     }

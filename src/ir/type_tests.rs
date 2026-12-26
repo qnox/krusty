@@ -56,20 +56,10 @@ impl IrFile {
         }
     }
 
-    /// `operand is target` (or `!is`), with the one case the language settles folded: `Nothing`
-    /// has no instances. The operand is still evaluated.
+    /// `operand is target` (or `!is`). A target `Nothing` has no instances, but kotlinc does not
+    /// fold the test: the operand is still tested, and each backend answers it from its own
+    /// representation of the uninstantiable type.
     pub(crate) fn instance_check(&mut self, negated: bool, operand: ExprId, target: Ty) -> ExprId {
-        if let Some(answer) = settled_instance_answer(target) {
-            let answer = self.add_expr(IrExpr::Const(IrConst::Boolean(answer != negated)));
-            let block = self.add_expr(IrExpr::Block {
-                stmts: vec![operand],
-                value: Some(answer),
-            });
-            // This synthesized value-bearing block has no source node whose finalization can
-            // attach the result of the settled semantic check.
-            self.set_logical_type(block, Ty::Boolean);
-            return block;
-        }
         let op = if negated {
             IrTypeOp::NotInstanceOf
         } else {
