@@ -839,6 +839,14 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             carried,
             answer: runtime_answer,
         } = runtime;
+        let sources: Vec<Option<Ty>> = operands.iter().map(|(_, source)| *source).collect();
+        let scalar = super::lists::scalar_entry(symbol, carried, runtime_answer, &sources, ret);
+        let (symbol, carried, runtime_answer) = match &scalar {
+            Some((entry, entry_carried, entry_answer)) => {
+                (*entry, entry_carried.as_slice(), *entry_answer)
+            }
+            None => (symbol, carried, runtime_answer),
+        };
         let mut values = Vec::with_capacity(carried.len());
         values.push(object);
         for ((value, source), target) in operands.iter().zip(carried.iter().skip(1)) {

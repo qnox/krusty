@@ -18,6 +18,8 @@ static void expect_unchanged(KRef list, KRef first, KRef second) {
 
 void kt_program_entry(void) {
     DRIVER_BEGIN();
+    /* Boxes keep their identity in a list under kotlinc-native's runtime details. */
+    kt_runtime_library_quirks(KT_LIBRARY_LISTS_KEEP_BOXED_INTS);
     KRef first = kt_box_int(1000);
     KRef second = kt_box_int(2000);
     KRef intruder = kt_box_int(3000);
