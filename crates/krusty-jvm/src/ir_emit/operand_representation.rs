@@ -491,6 +491,22 @@ impl Emitter<'_> {
                             .then_some(ErasedResult::OverriddenCall { key, slot });
                     }
                 }
+                // A coercion that keeps the representation of the coercion beneath it (a platform
+                // type's view as its non-null form) changes nothing the JVM sees either.
+                if let IrExpr::TypeOp {
+                    op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                    type_operand: beneath,
+                    ..
+                } = self.ir.expr(*arg)
+                {
+                    if ir_ty_to_jvm(beneath) == ir_ty_to_jvm(type_operand)
+                        && ir_ty_to_jvm(type_operand).is_reference()
+                    {
+                        if let Some(result) = self.erased_reference_result(*arg) {
+                            return Some(result);
+                        }
+                    }
+                }
                 // A coercion to `Object` over another coercion (a suspend function's result slot
                 // over the body's value) changes nothing the JVM sees: the consumer of the slot
                 // is the one that narrows, so the inner coercion's erased result reaches it.
