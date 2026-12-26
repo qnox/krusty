@@ -337,7 +337,6 @@ impl Emitter<'_> {
             body: &body,
             reified,
             defaults: defaults.as_ref(),
-            same_module: false,
         };
         self.inline_call_with_body(&inline_call, base, code)
     }
@@ -676,12 +675,7 @@ impl Emitter<'_> {
         call: &ClasspathInlineCall<'_, '_>,
         code: &mut CodeBuilder,
     ) -> Option<()> {
-        let ClasspathInlineCall {
-            target,
-            args,
-            same_module,
-            ..
-        } = *call;
+        let ClasspathInlineCall { target, args, .. } = *call;
         if code.is_dead() {
             return Some(());
         }
@@ -696,7 +690,7 @@ impl Emitter<'_> {
                 return None;
             }
         };
-        if let Some(shape) = inliner::unsupported_shape(&callee, same_module) {
+        if let Some(shape) = inliner::unsupported_shape(&callee) {
             krusty::trace_compiler!("splice", "unified inliner declines {shape:?}");
             return None;
         }
@@ -819,7 +813,17 @@ impl Emitter<'_> {
                     )
                 })
                 .ok_or("an inlined lambda's parameter published no modifier")?;
-            let argument = self.inline_lambda_node(argument, target.name, crossinline)?;
+            // A `crossinline` lambda is placed in an object the callee builds, which casts its
+            // result where the object invokes it: only a lambda inlined into the call's own body
+            // leaves the cast to the call's generic result.
+            let erased_by_callee = !crossinline
+                && index
+                    .checked_sub(leading_non_argument_operands)
+                    .is_some_and(|parameter| {
+                        self.lambda_result_erased_by_callee(call_expression, parameter)
+                    });
+            let argument =
+                self.inline_lambda_node(argument, target.name, crossinline, erased_by_callee)?;
             let start = captured.len();
             for &capture in &argument.captures {
                 captured.push(Parameter {
@@ -996,7 +1000,19 @@ impl Emitter<'_> {
             physical,
             supplies,
         } = *call;
-        self.cw.map_inline_callee_signature(target.descriptor);
+        // kotlinc maps the signature of an inline callee that has a method to call. An
+        // `@InlineOnly` callee has none (its body only exists copied into the caller), so the
+        // classes its signature names get no `InnerClasses` row from the call.
+        if !target.inline_only {
+            self.cw.map_inline_callee_signature(target.descriptor);
+        }
+        // The lambda's body is the caller's own code, and kotlinc's type mapper maps the type of
+        // each parameter it declares even though the inliner binds it beside copied instructions.
+        for lambda in lambdas {
+            for descriptor in &lambda.parameter_types {
+                self.cw.declare_inline_lambda_parameter_type(descriptor);
+            }
+        }
         let temporaries = parameters.temporaries();
 
         // Arguments, in order: each is stored right after it is evaluated.
@@ -1110,6 +1126,8 @@ impl Emitter<'_> {
             if omits_line {
                 code.line_mapper().open_no_line_scope();
             }
+            let outer_cast =
+                std::mem::replace(&mut self.inline_only_operand_cast, target.inline_only);
             self.emit_call_operand(
                 call_expression,
                 leading_non_argument_operands,
@@ -1118,6 +1136,7 @@ impl Emitter<'_> {
                 index,
                 code,
             );
+            self.inline_only_operand_cast = outer_cast;
             if index < leading_non_argument_operands {
                 self.cast_dispatch_receiver(args[index], physical[index], code);
             }
@@ -2251,8 +2270,6 @@ pub(super) struct ClasspathInlineCall<'a, 't> {
     pub reified: &'a krusty::jvm::reified_arguments::ReifiedArguments,
     /// The masks of a default bridge call, which resolve the bridge's header before it is inlined.
     pub defaults: Option<&'a inliner::DefaultMasks>,
-    /// The body is the compiled body of a same-module inline function.
-    pub same_module: bool,
 }
 
 /// A call on its way through the port, with what the call site decided per parameter.

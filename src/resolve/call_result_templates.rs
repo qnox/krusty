@@ -601,7 +601,7 @@ impl Checker<'_> {
     /// The generic result signature of the callable selected at `expression`. A constructor is an
     /// ordinary callable whose result is its classifier applied to the classifier's formals; the
     /// template is rebuilt from the normalized class model, never from the callee spelling.
-    fn selected_result_signature(
+    pub(super) fn selected_result_signature(
         &self,
         expression: ExprId,
     ) -> Option<std::borrow::Cow<'_, GenericSig>> {
