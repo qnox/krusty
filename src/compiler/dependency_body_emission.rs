@@ -580,7 +580,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 },
             )
         };
-        let root_objects: Vec<_> = if requires_intrinsic_link {
+        let mut root_objects: Vec<_> = if requires_intrinsic_link {
             Vec::new()
         } else {
             root_objects
@@ -593,7 +593,6 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 }))
                 .collect()
         };
-        let root_objects: &[_] = &root_objects;
         let boxed_arrays: &[_] = if requires_intrinsic_link {
             &[]
         } else {
@@ -640,28 +639,68 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             target_represents_classifier: &target_represents_classifier,
             target_boxes_arrays_by_overrides: backend.boxes_array_value_classes_by_overrides(),
         };
-        let closure = match emitted_roots::declarations(
-            platform,
-            bodies,
-            intrinsics,
-            emitted_roots::ClosureRoots {
-                callables: &roots,
-                objects: root_objects,
-                boxed_arrays,
-                dispatched_calls: &dispatched_calls,
-            },
-            &externals,
-            &capabilities,
-            !requires_intrinsic_link,
-        ) {
-            Ok(closure) => closure,
-            Err(error) => {
-                diags.error(
-                    Span::new(0, 0),
-                    format!("cannot close a selected ordinary KLIB body: {error}"),
-                );
-                return Vec::new();
+        // The bodies the closure reaches, which include the members a materialized class's
+        // construction and dispatch reach and no root's call edge names, bind `typeOf` classes
+        // too. Their objects are roots of this unit, so the closure is closed again over them
+        // until no reached body binds a class whose object the unit has not rooted: one unit
+        // holds a companion with the hierarchy above it, and none is cut for it afterwards.
+        let closure = loop {
+            let closure = match emitted_roots::declarations(
+                platform,
+                bodies,
+                intrinsics,
+                emitted_roots::ClosureRoots {
+                    callables: &roots,
+                    objects: &root_objects,
+                    boxed_arrays,
+                    dispatched_calls: &dispatched_calls,
+                },
+                &externals,
+                &capabilities,
+                !requires_intrinsic_link,
+            ) {
+                Ok(closure) => closure,
+                Err(error) => {
+                    diags.error(
+                        Span::new(0, 0),
+                        format!("cannot close a selected ordinary KLIB body: {error}"),
+                    );
+                    return Vec::new();
+                }
+            };
+            if requires_intrinsic_link {
+                break closure;
             }
+            let reached: Vec<_> = roots
+                .iter()
+                .copied()
+                .chain(
+                    closure
+                        .declarations
+                        .iter()
+                        .filter_map(|(_, declaration)| declaration.klib_body_callable()),
+                )
+                .collect();
+            let more = emitted_roots::bound_companions(
+                platform,
+                bodies,
+                &reached,
+                &source_typed_calls,
+                &bound_objects_of,
+                &|companion| {
+                    support_state.materialized_classes.contains_key(&companion)
+                        || support_state.materializing_classes.contains_key(&companion)
+                        || redeclared.contains(&companion)
+                        || root_objects
+                            .iter()
+                            .any(|known| known.classifier == companion)
+                },
+            );
+            if more.is_empty() {
+                break closure;
+            }
+            drop(reached);
+            root_objects.extend(more);
         };
         let emitted_roots::FrozenClosure {
             declarations,
