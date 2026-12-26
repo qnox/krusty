@@ -121,8 +121,7 @@ impl CompiledEntries {
             .map(|source| {
                 library
                     .trees
-                    .function(&KlibIrSignature::Public(source.clone()))
-                    .is_some()
+                    .declares_function(&KlibIrSignature::Public(source.clone()))
             })
             .collect();
         // What the IR declares under a metadata declaration's own signature is that declaration's.
@@ -220,8 +219,7 @@ impl CompiledEntries {
             .map(|source| {
                 library
                     .trees
-                    .function(&KlibIrSignature::Public(source.clone()))
-                    .is_some()
+                    .declares_function(&KlibIrSignature::Public(source.clone()))
             })
             .collect();
         let taken: HashSet<KlibPublicIdSignature> = sources

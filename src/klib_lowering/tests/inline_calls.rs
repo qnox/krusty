@@ -985,6 +985,61 @@ fn a_generic_inline_function_is_expanded_at_the_call_s_type_arguments() {
     );
 }
 
+/// kotlinc's `inline fun <P> g(a: P, b: P = a): P = b` and `fun caller(x: String): String = g(x)`:
+/// the call binds `P`, and the locals the expansion declares hold the supplied argument and the
+/// omitted default at that type rather than at `P`.
+#[test]
+fn a_generic_inline_call_leaving_an_argument_to_its_default_binds_its_type_arguments() {
+    let demo = demo_inlining(
+        &[
+            ("g", &[T::P, T::P], T::P),
+            ("caller", &[T::String], T::String),
+        ],
+        &["g"],
+        |name, body| match name {
+            "g" => {
+                let earlier = body.param(0);
+                body.default(1, earlier);
+                let result = body.param(1);
+                Some(vec![body.ret(result)])
+            }
+            _ => {
+                let argument = body.param(0);
+                let call = body.generic_call_omitting(
+                    "g",
+                    vec![Some(argument), None],
+                    &[T::String],
+                    T::String,
+                );
+                Some(vec![body.ret(call)])
+            }
+        },
+    );
+    let mut unit = DependencyBodyUnit::default();
+    let caller = demo
+        .lower(&mut unit, "caller", &["caller", "g"])
+        .expect("the defaulted generic call expands");
+    let ir = unit.ir();
+    validated(ir);
+    assert_eq!(
+        ir.inline_call_type_arguments.len(),
+        1,
+        "the call binds the function's type parameter"
+    );
+    let declarations = reached(ir, caller)
+        .into_iter()
+        .filter_map(|expression| match expression {
+            IrExpr::Variable { ty, .. } => Some(*ty),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        declarations,
+        vec![crate::types::Ty::String, crate::types::Ty::String],
+        "the supplied argument and the omitted parameter are held at the argument type"
+    );
+}
+
 #[test]
 fn a_nested_generic_inline_call_binds_the_outer_formals_to_the_calls_type_arguments() {
     // caller(String) -> outer<P>(x) -> id<P>(x): the inner call binds id's formal to outer's formal,

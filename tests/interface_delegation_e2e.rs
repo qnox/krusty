@@ -1072,3 +1072,21 @@ fun box(): String {
         "OK"
     );
 }
+
+/// A delegate that is not the delegated interface is a type mismatch at the delegate and nothing
+/// more: no forwarder is generated, so none can fail to find a member.
+#[test]
+fn a_delegate_that_is_not_the_interface_is_only_a_type_mismatch() {
+    const SRC: &str = "interface Service {\n\
+    fun run()\n\
+}\n\
+class FromString(val delegate: String) : Service by delegate\n\
+class FromBound<T : Comparable<T>>(val delegate: T) : Service by delegate\n";
+    let sources = [("Main.kt", SRC)];
+    let reference_args = common::language_directives::kotlinc_args(SRC);
+    common::assert_error_blocks_match_kotlinc(&sources, &reference_args);
+    assert!(
+        !common::reference_error_blocks(&sources, &reference_args).is_empty(),
+        "a delegate that does not implement the interface is an error"
+    );
+}

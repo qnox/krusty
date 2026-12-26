@@ -1014,10 +1014,7 @@ impl<'a> FileLowering<'a> {
                     Some(base) => self.import_data(base.descriptor)?,
                     // A library superclass the runtime does not name (`kotlin.Enum` below an enum)
                     // is still on this class's chain, by its declared identity.
-                    None => match self.nominal_descriptor(Ty::obj_name(parent))? {
-                        Some(descriptor) => descriptor,
-                        None => self.import_data("kt_type_any")?,
-                    },
+                    None => self.library_superclass_descriptor(parent)?,
                 }
             }
         };

@@ -423,7 +423,7 @@ fn constructor_parameters(
         parameters.extend(source_params);
         (parameters, logical_source_count)
     };
-    if declaration.is_enum {
+    if declaration.is_enum || declaration.is_enum_entry {
         parameters.splice(0..0, [Ty::String, Ty::Int]);
     }
     (parameters, logical_source_count)

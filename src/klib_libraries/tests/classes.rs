@@ -1171,6 +1171,99 @@ fn a_private_class_and_its_private_members_are_not_published() {
 }
 
 #[test]
+fn a_hidden_class_is_found_in_its_declaring_module_when_another_module_publishes_the_name() {
+    let mut published = in_memory_class(1);
+    published.functions.clear();
+    let mut hidden = in_memory_class(1);
+    hidden.visibility = Visibility::Private;
+    let inventory = inventory::PackageInventory::from_package_inputs(vec![
+        (
+            segments(&["p"]),
+            package_with_classes(vec![("p/Same", published)]),
+            false,
+            false,
+            Some("pub".to_string()),
+        ),
+        (
+            segments(&["p"]),
+            package_with_classes(vec![("p/Same", hidden)]),
+            false,
+            false,
+            Some("lib".to_string()),
+        ),
+    ])
+    .expect("a module's private class may share a name with another module's public one");
+    let function = inventory
+        .hidden_classifier(type_name("p/Same"))
+        .and_then(|hidden| hidden.functions.first())
+        .expect("the private class retains its member for exact joins")
+        .signature
+        .clone();
+    let identity = crate::libraries::KlibDependencyCallable {
+        module: "lib".to_owned(),
+        declaration: crate::libraries::KlibDeclarationSignature::Public(function),
+    };
+    let libraries = KlibLibraries::over(std::sync::Arc::new(inventory));
+    let platform = &libraries as &dyn crate::libraries::SemanticPlatform;
+    let (_, realization) = platform
+        .external_callable_by_dependency(&identity)
+        .expect("the member joins through the class its module declares");
+    assert_eq!(realization.dependency_callable.as_ref(), Some(&identity));
+}
+
+#[test]
+fn a_member_of_a_class_nested_in_a_private_class_is_found_only_by_its_exact_identity() {
+    let mut hidden = in_memory_class(1);
+    hidden.visibility = Visibility::Private;
+    let mut nested = in_memory_class(1);
+    nested.is_nested = true;
+    let inventory = inventory::PackageInventory::from_package_inputs(vec![(
+        segments(&["p"]),
+        package_with_classes(vec![("p/Hidden", hidden), ("p/Hidden.Nested", nested)]),
+        false,
+        false,
+        Some("lib".to_string()),
+    )])
+    .expect("classes nested in a private class are loadable");
+    assert!(
+        inventory.classifier(type_name("p/Hidden")).is_none()
+            && inventory.classifier(type_name("p/Hidden.Nested")).is_none(),
+        "no source names either class"
+    );
+    let function = inventory
+        .hidden_classifier(type_name("p/Hidden.Nested"))
+        .and_then(|nested| nested.functions.first())
+        .expect("the nested class retains its member for exact joins")
+        .signature
+        .clone();
+    let identity = crate::libraries::KlibDependencyCallable {
+        module: "lib".to_owned(),
+        declaration: crate::libraries::KlibDeclarationSignature::Public(function),
+    };
+    let libraries = KlibLibraries::over(std::sync::Arc::new(inventory));
+    assert!(libraries.classifier(type_name("p/Hidden.Nested")).is_none());
+    let platform = &libraries as &dyn crate::libraries::SemanticPlatform;
+    let (_, realization) = platform
+        .external_callable_by_dependency(&identity)
+        .expect("the member joins by its exact identity");
+    assert_eq!(realization.dependency_callable.as_ref(), Some(&identity));
+    assert_eq!(
+        realization.declaration_owner,
+        Some(crate::types::SemanticCallableOwner::Classifier(type_name(
+            "p/Hidden.Nested"
+        )))
+    );
+    // The identity carries the fact that its class is hidden; the class's name carries no contract.
+    assert!(realization
+        .klib_body_class_contract
+        .as_ref()
+        .is_some_and(|contract| contract.hidden));
+    assert!(platform
+        .klib_body_class_contract(type_name("p/Hidden.Nested"))
+        .is_none());
+}
+
+#[test]
 fn a_private_constructor_is_found_only_by_its_exact_identity() {
     let mut open = in_memory_class(1);
     open.constructors[0].visibility = Visibility::Private;
@@ -1232,6 +1325,55 @@ fn a_private_constructor_is_found_only_by_its_exact_identity() {
             crate::libraries::ExternalCallableKind::Constructor
         );
     }
+}
+
+#[test]
+fn a_private_external_member_is_found_only_by_its_exact_identity() {
+    let mut open = in_memory_class(1);
+    open.functions[0].visibility = Visibility::Private;
+    open.functions[0].is_external = true;
+    let inventory = inventory::PackageInventory::from_package_inputs(vec![(
+        segments(&["p"]),
+        package_with_classes(vec![("p/Open", open)]),
+        false,
+        false,
+        Some("lib".to_string()),
+    )])
+    .expect("a class with a private external member is signable");
+    let signed = inventory
+        .classifier(type_name("p/Open"))
+        .expect("Open is published");
+    assert!(signed.functions.is_empty(), "no source name reaches it");
+    let [private] = signed.private_externals.as_slice() else {
+        panic!("the private external member is retained for exact joins");
+    };
+    let identity = crate::libraries::KlibDependencyCallable {
+        module: "lib".to_owned(),
+        declaration: crate::libraries::KlibDeclarationSignature::Public(private.signature.clone()),
+    };
+    let libraries = KlibLibraries::over(std::sync::Arc::new(inventory));
+    let published = libraries
+        .classifier(type_name("p/Open"))
+        .expect("Open is published");
+    assert!(
+        published.members.is_empty() && published.declared_callables.is_empty(),
+        "source resolution sees no private member"
+    );
+    let platform = &libraries as &dyn crate::libraries::SemanticPlatform;
+    let (_, realization) = platform
+        .external_callable_by_dependency(&identity)
+        .expect("the private external member joins by its exact identity");
+    assert_eq!(realization.dependency_callable.as_ref(), Some(&identity));
+    assert_eq!(
+        realization.kind,
+        crate::libraries::ExternalCallableKind::Member
+    );
+    assert_eq!(
+        realization.declaration_owner,
+        Some(crate::types::SemanticCallableOwner::Classifier(type_name(
+            "p/Open"
+        )))
+    );
 }
 
 #[test]

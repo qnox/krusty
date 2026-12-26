@@ -618,9 +618,8 @@ pub(super) fn record(
             include_lambda_calls(ir, &lambda_arguments, &calls, &mut direct_calls);
             continue;
         }
-        // The recompose lambda is numbered after the composable lambdas the function passes, those
-        // that stay in it; a sequence that also numbers another lambda, of the function's own or of
-        // an overload's, is not placed yet.
+        // The recompose lambda is numbered after the lambdas the function keeps and the lambdas of
+        // the overloads written before it.
         let lifting = crate::ir::IrLiftingSequence {
             source: source.source,
             owner: declaration.member.as_ref().map_or_else(
@@ -629,29 +628,6 @@ pub(super) fn record(
             ),
             container: declaration.name.as_str().into(),
         };
-        let relocated = lambda_arguments
-            .iter()
-            .map(|argument| argument.implementation)
-            .chain(
-                inlined
-                    .iter()
-                    .filter_map(|&lambda| match ir.exprs[lambda as usize] {
-                        IrExpr::Lambda { impl_fn, .. } => Some(impl_fn),
-                        _ => None,
-                    }),
-            )
-            .collect::<Vec<_>>();
-        if ir.lifts_other_than(&lifting, &relocated) {
-            rejections.push(PluginRejection {
-refusal: true,
-                span,
-                message: unsupported(
-                    "a composable function whose lambda numbering another lambda or overload shares",
-                ),
-            });
-            include_lambda_calls(ir, &lambda_arguments, &calls, &mut direct_calls);
-            continue;
-        }
         if let Some(what) = unsupported_lambda_use(
             ir,
             source,

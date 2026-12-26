@@ -786,6 +786,20 @@ impl<'a> BodyLowering<'a, '_, '_> {
                 };
                 return Some(self.scalar_runtime_call(symbol, operand, value, ret));
             }
+            Some(krusty::backend::BackendCompilerIntrinsic::CountOneBits { operand }) => {
+                let Some(value) = scalar_extension_operand(operand) else {
+                    return Some(Err("an exact `countOneBits` with malformed operands".into()));
+                };
+                if ret != Ty::Int {
+                    return Some(Err("an exact `countOneBits` with a non-Int result".into()));
+                }
+                let symbol = match operand {
+                    Ty::Int => "kt_count_one_bits_int",
+                    Ty::Long => "kt_count_one_bits_long",
+                    _ => return Some(Err("an exact `countOneBits` of another type".into())),
+                };
+                return Some(self.scalar_runtime_call(symbol, operand, value, ret));
+            }
             Some(krusty::backend::BackendCompilerIntrinsic::FloatingIsInfinite { operand }) => {
                 let Some(value) = scalar_extension_operand(operand) else {
                     return Some(Err(

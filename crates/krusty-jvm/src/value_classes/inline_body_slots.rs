@@ -3,19 +3,37 @@
 //! A lambda's implementation method receives its own value-class parameters boxed through the
 //! `Object` slots of `FunctionN.invoke`. Its retained inline body does not cross that boundary: like
 //! the lambda kotlinc inlines, it takes each parameter unboxed, and whoever inlines it unboxes the
-//! incoming box once at the `invoke` (`StackValue.coerce`).
+//! incoming box once at the `invoke` (`StackValue.coerce`). The inline body can also declare slots
+//! the implementation does not, such as the result of the frame a local `return` leaves; a store
+//! into one is a representation boundary like any other.
 
-use krusty::fx_hash::HashMap;
+use krusty::fx_hash::{HashMap, HashSet};
 
-use krusty::ir::IrFile;
+use krusty::ir::{ExprId, IrExpr, IrFile};
 use krusty::types::Ty;
 
-/// Each lambda's own parameters as the lambda declares them, by the slot its bodies read them from.
-pub(super) struct OwnParameters(HashMap<u32, Vec<(u32, Ty)>>);
+/// The declared types of the slots each retained inline body reads and writes: each lambda's own
+/// parameters, by the slot its bodies read them from, and the locals each template declares, by the
+/// template's root.
+pub(super) struct DeclaredSlots {
+    own_parameters: HashMap<u32, Vec<(u32, Ty)>>,
+    template_locals: HashMap<ExprId, Vec<(u32, Ty)>>,
+}
 
-/// The declared types of every lambda's own parameters, read before value-class lowering boxes the
-/// implementation's.
-pub(super) fn own_parameters(ir: &IrFile) -> OwnParameters {
+/// Read before value-class lowering boxes the implementations' parameters and erases the
+/// declarations.
+pub(super) fn declared_slots(ir: &IrFile, under: &super::Under) -> DeclaredSlots {
+    let template_locals = ir
+        .exprs
+        .iter()
+        .filter_map(|expression| match expression {
+            IrExpr::Lambda {
+                inline_body: Some(inline_body),
+                ..
+            } => Some((*inline_body, locals_declared_in(ir, *inline_body, under))),
+            _ => None,
+        })
+        .collect();
     let parameters = ir
         .lambda_own_params_from
         .iter()
@@ -32,16 +50,39 @@ pub(super) fn own_parameters(ir: &IrFile) -> OwnParameters {
             (function, own)
         })
         .collect();
-    OwnParameters(parameters)
+    DeclaredSlots {
+        own_parameters: parameters,
+        template_locals,
+    }
 }
 
-impl OwnParameters {
-    /// `slots`, the slot types of the lambda `function`'s implementation, with its own parameters
-    /// as the lambda declares them.
-    pub(super) fn unboxed(&self, function: u32, mut slots: HashMap<u32, Ty>) -> HashMap<u32, Ty> {
-        for &(slot, ty) in self.0.get(&function).into_iter().flatten() {
-            slots.insert(slot, ty);
-        }
+fn locals_declared_in(ir: &IrFile, template: ExprId, under: &super::Under) -> Vec<(u32, Ty)> {
+    let mut reachable = HashSet::default();
+    super::body_scopes::collect_reachable_scoped(&ir.exprs, template, &mut reachable);
+    reachable
+        .into_iter()
+        .filter_map(|id| match &ir.exprs[id as usize] {
+            IrExpr::Variable { index, ty, .. } => {
+                Some((*index, erased_type_parameter_slot_ty(ir, id, *ty, under)))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+impl DeclaredSlots {
+    /// The slot types of `template`, the inline body of the lambda `function`: the
+    /// implementation's `slots`, with the lambda's own parameters as it declares them and the
+    /// template's own locals.
+    pub(super) fn of_template(
+        &self,
+        function: u32,
+        template: ExprId,
+        mut slots: HashMap<u32, Ty>,
+    ) -> HashMap<u32, Ty> {
+        let own = self.own_parameters.get(&function).into_iter().flatten();
+        let locals = self.template_locals.get(&template).into_iter().flatten();
+        slots.extend(own.chain(locals).copied());
         slots
     }
 }

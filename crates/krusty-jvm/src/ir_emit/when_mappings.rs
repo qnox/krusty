@@ -213,13 +213,16 @@ impl WhenMappingTables {
 }
 
 /// One class's code roots, each with the function whose inline scope it is in.
-type ClassCode = Vec<(ExprId, Option<FunId>)>;
+pub(super) type ClassCode = Vec<(ExprId, Option<FunId>)>;
 
 /// The code each context's class holds, in `contexts` order: its emission roots, and the defaults
 /// its default-argument wrappers evaluate ([`crate::default_wrappers::evaluated_defaults`]),
 /// each with the function whose inline scope it is in. A foreign inline template is another
 /// file's code, whose tables that file numbers.
-fn code_roots(ir: &IrFile, contexts: &[EmissionContext]) -> Result<Vec<ClassCode>, String> {
+pub(super) fn code_roots(
+    ir: &IrFile,
+    contexts: &[EmissionContext],
+) -> Result<Vec<ClassCode>, String> {
     let body_functions = ir
         .functions
         .iter()
