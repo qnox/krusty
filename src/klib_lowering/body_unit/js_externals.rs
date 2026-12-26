@@ -32,36 +32,14 @@ impl super::Linker<'_, '_> {
         identity: &KlibDependencyCallable,
     ) -> Option<LinkedCallee> {
         let declaration = self.sources.callees.js_external(identity)?;
-        let function = *self.functions.entry(identity.clone()).or_insert_with(|| {
-            let params: Vec<_> = declaration
-                .receiver
-                .into_iter()
-                .chain(declaration.params.iter().copied())
-                .collect();
-            let identities = (0..params.len())
-                .map(|ordinal| {
-                    IrParameterIdentity::generated(
-                        IrGeneratedParameterRole::Positional {
-                            ordinal: ordinal as u32,
-                        },
-                        None,
-                    )
-                })
-                .collect();
-            let function = ir.add_fun(IrFunction {
-                name: declaration.name.clone(),
-                param_checks: vec![None; params.len()],
-                params,
-                ret: declaration.ret,
-                body: None,
-                is_static: true,
-                dispatch_receiver: None,
-            });
-            ir.facts_mut(function).params = Some(FnParamInfo::identities(identities));
-            ir.js_externals
-                .insert(function, declaration.operation.clone());
-            function
-        });
+        let function = match self.functions.get(identity) {
+            Some(&function) => function,
+            None => {
+                let function = declare_js_external(ir, declaration);
+                self.functions.insert(identity.clone(), function);
+                function
+            }
+        };
         Some(LinkedCallee {
             callee: Callee::local(function),
             receiver: declaration.receiver,
@@ -77,4 +55,40 @@ impl super::Linker<'_, '_> {
             edge: Default::default(),
         })
     }
+}
+
+/// The static function the host implements for `declaration`: no body, the operation recorded for
+/// the backend's import.
+pub(super) fn declare_js_external(
+    ir: &mut IrFile,
+    declaration: &super::super::js_externals::JsExternalDeclaration,
+) -> crate::ir::FunId {
+    let params: Vec<_> = declaration
+        .receiver
+        .into_iter()
+        .chain(declaration.params.iter().copied())
+        .collect();
+    let identities = (0..params.len())
+        .map(|ordinal| {
+            IrParameterIdentity::generated(
+                IrGeneratedParameterRole::Positional {
+                    ordinal: ordinal as u32,
+                },
+                None,
+            )
+        })
+        .collect();
+    let function = ir.add_fun(IrFunction {
+        name: declaration.name.clone(),
+        param_checks: vec![None; params.len()],
+        params,
+        ret: declaration.ret,
+        body: None,
+        is_static: true,
+        dispatch_receiver: None,
+    });
+    ir.facts_mut(function).params = Some(FnParamInfo::identities(identities));
+    ir.js_externals
+        .insert(function, declaration.operation.clone());
+    function
 }

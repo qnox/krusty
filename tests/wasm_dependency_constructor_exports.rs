@@ -1458,6 +1458,14 @@ private fun hiddenCounter(): Counter? = js("({ twice: (value) => value + value +
 
 fun probe(): Int = makeCounter()!!.twice(21) + hiddenCounter()!!.twice(1) - 3
 
+private external interface Tripler : JsAny {
+    fun twice(value: Int): Int
+}
+
+private val tripler: Tripler? = js("({ twice: (value) => value * 3 })")
+
+fun tripled(): Int = tripler!!.twice(2)
+
 fun absent(): Boolean = missingCounter() == null
 
 // MODULE: main(lib)
@@ -1467,6 +1475,7 @@ package fixture.jsreturn
 fun box(): String {
     if (probe() != 42) return "fail: probe"
     if (!absent()) return "fail: absent"
+    if (tripled() != 6) return "fail: initializer"
     return "OK"
 }
 "#;
