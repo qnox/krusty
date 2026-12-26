@@ -238,7 +238,7 @@ fn a_helper_with_control_flow_or_an_intrinsic_is_an_error_that_names_it() {
     let error = translate(&module, &helpers(&["spin"]), target).expect_err("inline assembly");
     assert_eq!(
         error.to_string(),
-        "cannot translate the C helper `spin`: it contains inline assembly, which is not supported yet"
+        "cannot translate the C helper `spin`: it contains inline assembly `pause` with constraints `~{dirflag},~{fpsr},~{flags}`, which is not supported"
     );
     let error = translate(&module, &helpers(&["missing"]), target).expect_err("no such helper");
     assert_eq!(
@@ -481,5 +481,113 @@ fn two_names_for_one_helper_both_link() {
     assert_eq!(
         run(&compiler, &[&translated, &main], &scratch.0.join("out")),
         "2 11\n"
+    );
+}
+
+/// The machine instructions glibc and the C library headers reach for through inline assembly,
+/// written as the C library headers write them: `htonl`, `htons`, `isnan`/`isinf` on a `double`
+/// and on a `float`, and `FD_ZERO`.
+const ASSEMBLY: &str = "\
+unsigned a_bswap32(unsigned v) { __asm__(\"bswap %0\" : \"=r\"(v) : \"0\"(v)); return v; }
+unsigned a_bswap16(unsigned v) {
+    unsigned short s = (unsigned short)v;
+    __asm__(\"rorw $8, %w0\" : \"=r\"(s) : \"0\"(s) : \"cc\");
+    return s;
+}
+int a_mask_double(double d) { int m; __asm__(\"pmovmskb %1, %0\" : \"=r\"(m) : \"x\"(d)); return m & 0xff; }
+long a_mask_wide(double d) { long m; __asm__(\"pmovmskb %1, %0\" : \"=r\"(m) : \"x\"(d)); return m & 0xff; }
+int a_mask_float(float f) { int m; __asm__(\"pmovmskb %1, %0\" : \"=r\"(m) : \"x\"(f)); return m & 0xf; }
+void a_zero(unsigned long *set) {
+    long count = 16;
+    __asm__ volatile(\"cld; rep; stosq\" : \"=c\"(count), \"=D\"(set) : \"a\"(0), \"0\"(count), \"1\"(set) : \"memory\");
+}
+";
+
+const ASSEMBLY_MAIN: &str = "\
+#include <stdio.h>
+unsigned a_bswap32(unsigned);
+unsigned a_bswap16(unsigned);
+int a_mask_double(double);
+long a_mask_wide(double);
+int a_mask_float(float);
+void a_zero(unsigned long *);
+int main(void) {
+    unsigned words[] = {0u, 1u, 0x12345678u, 0xffffffffu, 0x80000000u, 0x0000ff00u};
+    for (int i = 0; i < 6; i++) printf(\"%08x %04x\\n\", a_bswap32(words[i]), a_bswap16(words[i]));
+    double doubles[] = {0.0, -0.0, 1.5, -2.25, __builtin_nan(\"\"), __builtin_inf(), -__builtin_inf(), 1e308 * 10};
+    for (int i = 0; i < 8; i++) printf(\"%d %ld\\n\", a_mask_double(doubles[i]), a_mask_wide(doubles[i]));
+    float floats[] = {0.0f, -0.0f, 1.5f, -2.25f, __builtin_nanf(\"\"), __builtin_inff(), -__builtin_inff()};
+    for (int i = 0; i < 7; i++) printf(\"%d\\n\", a_mask_float(floats[i]));
+    unsigned long set[17];
+    for (int i = 0; i < 17; i++) set[i] = 0xa5a5a5a5a5a5a5a5ul + i;
+    a_zero(set);
+    for (int i = 0; i < 17; i++) printf(\"%lx\\n\", set[i]);
+    return 0;
+}
+";
+
+#[test]
+fn translated_inline_assembly_behaves_as_the_machine_instructions_do() {
+    if !cfg!(target_arch = "x86_64") {
+        return;
+    }
+    let Some(compiler) = c_compiler() else {
+        return;
+    };
+    let Some(target) = NativeTarget::host() else {
+        return;
+    };
+    let scratch = Scratch::new();
+    let Some(module) = bitcode_of(&compiler, &scratch, ASSEMBLY) else {
+        return;
+    };
+    let names = [
+        "a_bswap32",
+        "a_bswap16",
+        "a_mask_double",
+        "a_mask_wide",
+        "a_mask_float",
+        "a_zero",
+    ];
+    let object = translate(&module, &helpers(&names), target).expect("translate the helpers");
+    let main = scratch.0.join("main.c");
+    std::fs::write(&main, ASSEMBLY_MAIN).unwrap();
+    let translated = scratch.0.join("translated.o");
+    std::fs::write(&translated, object).unwrap();
+    let source = scratch.0.join("module.c");
+    let from_c = run(&compiler, &[&source, &main], &scratch.0.join("from_c"));
+    let from_bitcode = run(
+        &compiler,
+        &[&translated, &main],
+        &scratch.0.join("from_bitcode"),
+    );
+    assert_eq!(from_c.lines().count(), 6 + 8 + 7 + 17, "{from_c}");
+    assert_eq!(from_bitcode, from_c);
+}
+
+#[test]
+fn assembly_outside_the_templates_is_an_error_that_quotes_it() {
+    if !cfg!(target_arch = "x86_64") {
+        return;
+    }
+    let Some(compiler) = c_compiler() else {
+        return;
+    };
+    let Some(target) = NativeTarget::host() else {
+        return;
+    };
+    let scratch = Scratch::new();
+    let Some(module) = bitcode_of(
+        &compiler,
+        &scratch,
+        "unsigned other(unsigned v) { __asm__(\"bswap %0\" : \"=r\"(v) : \"0\"(v)); return v; }\n\
+         unsigned unlisted(unsigned v) { __asm__(\"not %0\" : \"=r\"(v) : \"0\"(v)); return v; }\n",
+    ) else {
+        return;
+    };
+    let error = translate(&module, &helpers(&["unlisted"]), target).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "cannot translate the C helper `unlisted`: it contains inline assembly `not $0` with constraints `=r,0,~{dirflag},~{fpsr},~{flags}`, which is not supported"
     );
 }
