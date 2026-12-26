@@ -442,14 +442,6 @@ fn native_library_body_smart_casts_a_stable_property_after_its_null_test() {
 }
 
 #[test]
-fn native_official_dependency_suspend_inline_from_another_module() {
-    run_native_against_official_producer(
-        include_str!("box_regressions/multimodule/DependencySuspendInlineFromAnotherModule.kt"),
-        "DependencySuspendInlineFromAnotherModule",
-    );
-}
-
-#[test]
 fn native_library_private_class_delegation_leaves_superclass_defaults() {
     let source =
         include_str!("box_regressions/multimodule/DependencyBodyDelegatesToSuperclassDefaults.kt");

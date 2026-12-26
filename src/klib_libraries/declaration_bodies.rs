@@ -28,11 +28,16 @@ pub(crate) const DEFAULT_PROPERTY_ACCESSOR: &str = "DEFAULT_PROPERTY_ACCESSOR";
 
 mod body_facts;
 mod direct_member_slots;
+mod expansion_copies;
 mod inheritance;
 mod js_external_members;
+mod signature_conversion;
 mod signature_links;
 mod stock_only;
+
 pub(crate) use inheritance::member_signature;
+use signature_conversion::declaration_signature;
+pub(super) use signature_conversion::ir_signature;
 pub use signature_links::KlibSignatureLink;
 pub(super) use stock_only::parse as parse_stock_only;
 
@@ -2123,31 +2128,6 @@ impl KlibDeclarationBodies {
     /// Callable, object, SAM and hierarchy inventories cover exactly the same emitted roots: the
     /// selected body, its file initialization, and the local classes those roots construct or
     /// whose object values they read.
-    /// The callables the prepared copy of the suspend inline function `identity` names, resolved
-    /// as the library's own bodies are: a call of it expands that copy, not the ordinary body. No
-    /// copy, or a function that is not a suspend inline one, names none.
-    pub(crate) fn expansion_copy_callables(
-        &self,
-        copies: &KlibDeclarationBodies,
-        identity: &KlibDependencyCallable,
-        forms: crate::metadata::klib_ir::tree::EmittedCallForms,
-    ) -> Vec<KlibDependencyCallable> {
-        use crate::metadata::function_flags::{IS_INLINE, IS_SUSPEND};
-        let Some((_, arena, function)) = copies.function_with_trees(identity) else {
-            return Vec::new();
-        };
-        let flags = function.base.flags;
-        if flags & IS_INLINE == 0 || flags & IS_SUSPEND == 0 {
-            return Vec::new();
-        }
-        arena
-            .emitted_callable_symbols(function, forms)
-            .into_iter()
-            .filter_map(|symbol| declaration_signature(&symbol.signature))
-            .filter_map(|declaration| self.host_or_linked_callee(&identity.module, &declaration))
-            .collect()
-    }
-
     fn emitted_body_symbols<'a>(
         &'a self,
         identity: &KlibDependencyCallable,
@@ -2614,18 +2594,6 @@ fn declaration_owner(signature: &KlibIrSignature) -> Option<TypeName> {
     Some(identity)
 }
 
-pub(super) fn ir_signature(declaration: &KlibDeclarationSignature) -> KlibIrSignature {
-    match declaration {
-        KlibDeclarationSignature::Public(signature) => KlibIrSignature::Public(signature.clone()),
-        KlibDeclarationSignature::Accessor(signature) => {
-            KlibIrSignature::Accessor(signature.clone())
-        }
-        &KlibDeclarationSignature::FileLocal { file, slot } => {
-            KlibIrSignature::FileLocal { file, slot }
-        }
-    }
-}
-
 /// The library-private class whose constructor `symbol` names, resolved in `trees`, the decoded trees
 /// whose signature tables numbered the symbol, with the arena that serializes the class and its
 /// constructor.
@@ -2660,21 +2628,6 @@ fn read_local_object<'a>(
         crate::metadata::semantic::class_kind(class.base.flags)
             == crate::libraries::TypeKind::Object
     })
-}
-
-fn declaration_signature(signature: &KlibIrSignature) -> Option<KlibDeclarationSignature> {
-    match signature {
-        KlibIrSignature::Public(signature) => {
-            Some(KlibDeclarationSignature::Public(signature.clone()))
-        }
-        KlibIrSignature::Accessor(signature) => {
-            Some(KlibDeclarationSignature::Accessor(signature.clone()))
-        }
-        &KlibIrSignature::FileLocal { file, slot } => {
-            Some(KlibDeclarationSignature::FileLocal { file, slot })
-        }
-        KlibIrSignature::TypeParameter { .. } => None,
-    }
 }
 
 #[cfg(test)]
