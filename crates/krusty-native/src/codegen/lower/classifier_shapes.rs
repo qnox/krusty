@@ -146,6 +146,7 @@ const RUNTIME_PROVIDED: &[(&str, &str)] = &[
     ("kotlin/ranges/ClosedRange", "kt_type_closed_range"),
     ("kotlin/enums/EnumEntries", "kt_type_enum_entries_interface"),
     ("kotlin/Pair", "kt_type_pair"),
+    ("kotlin/collections/IndexedValue", "kt_type_indexed_value"),
     ("kotlin/ranges/IntProgression", "kt_type_int_progression"),
     ("kotlin/ranges/LongProgression", "kt_type_long_progression"),
     ("kotlin/ranges/CharProgression", "kt_type_char_progression"),
@@ -161,25 +162,75 @@ const RUNTIME_PROVIDED: &[(&str, &str)] = &[
 /// compiler settles without a descriptor. `every_named_runtime_descriptor_is_accounted_for` fails
 /// for a descriptor that is neither in [`RUNTIME_PROVIDED`] nor here, so a new one is a decision.
 #[cfg(test)]
-const RUNTIME_ONLY: &[&str] = &[
-    "kotlin.Any",
-    "kotlin.Result",
-    "kotlin.Result.Failure",
-    "kotlin.collections.AbstractList.IteratorImpl",
-    "kotlin.collections.ArrayList.Itr",
-    "kotlin.collections.EmptyIterator",
-    "kotlin.collections.EmptyMap",
-    "kotlin.collections.EmptySet",
-    "kotlin.collections.IndexedValue",
-    "kotlin.collections.IndexingIterable",
-    "kotlin.collections.IndexingIterator",
-    "kotlin.collections.SubList",
-    "kotlin.enums.EnumEntriesList",
-    "kotlin.native.internal.KTypeImplForTypeParametersWithRecursiveBounds",
-    "kotlin.native.internal.KTypeParameterImpl",
-    "kotlin.native.internal.NativePtr",
-    "kotlin.reflect.KTypeImpl",
-    "kotlinx.cinterop.CPointer",
+const RUNTIME_ONLY: &[(&str, &str)] = &[
+    (
+        "kotlin.Any",
+        "the erased bound: a check against it is always true",
+    ),
+    (
+        "kotlin.Result",
+        "a check against it goes through the box descriptor (a value class)",
+    ),
+    (
+        "kotlin.Result.Failure",
+        "an internal class; no source can type-test or extend it",
+    ),
+    (
+        "kotlin.collections.AbstractList.IteratorImpl",
+        "an internal class; no source can type-test or extend it",
+    ),
+    (
+        "kotlin.collections.ArrayList.Itr",
+        "an internal class; no source can type-test or extend it",
+    ),
+    (
+        "kotlin.collections.EmptyIterator",
+        "an internal class; no source can type-test or extend it",
+    ),
+    (
+        "kotlin.collections.EmptyMap",
+        "an internal class; no source can type-test or extend it",
+    ),
+    (
+        "kotlin.collections.EmptySet",
+        "an internal class; no source can type-test or extend it",
+    ),
+    (
+        "kotlin.collections.IndexingIterable",
+        "an internal class; no source can type-test or extend it",
+    ),
+    (
+        "kotlin.collections.IndexingIterator",
+        "an internal class; no source can type-test or extend it",
+    ),
+    (
+        "kotlin.collections.SubList",
+        "an internal class; no source can type-test or extend it",
+    ),
+    (
+        "kotlin.enums.EnumEntriesList",
+        "an internal class; no source can type-test or extend it",
+    ),
+    (
+        "kotlin.native.internal.KTypeImplForTypeParametersWithRecursiveBounds",
+        "an internal class; no source can type-test or extend it",
+    ),
+    (
+        "kotlin.native.internal.KTypeParameterImpl",
+        "an internal class; no source can type-test or extend it",
+    ),
+    (
+        "kotlin.native.internal.NativePtr",
+        "the runtime's address carrier, not a classifier a source checks",
+    ),
+    (
+        "kotlin.reflect.KTypeImpl",
+        "an internal class; no source can type-test or extend it",
+    ),
+    (
+        "kotlinx.cinterop.CPointer",
+        "a check against it goes through the box descriptor",
+    ),
 ];
 
 /// The runtime's own descriptor of a standard-library classifier whose instances the runtime makes.
@@ -1093,7 +1144,11 @@ mod tests {
                     let provided = RUNTIME_PROVIDED
                         .iter()
                         .any(|(identity, _)| identity.replace('/', ".") == qualified);
-                    if !provided && !RUNTIME_ONLY.contains(&qualified.as_str()) {
+                    if !provided
+                        && !RUNTIME_ONLY
+                            .iter()
+                            .any(|(identity, _)| *identity == qualified)
+                    {
                         unaccounted.push(qualified);
                     }
                 }
