@@ -489,6 +489,11 @@ impl Emitter<'_> {
         });
         if let Some(finalizer) = finally {
             self.return_finalizers.push(finalizer);
+            if inline_cleanup_result {
+                if let Some(line) = self.expression_start_line(expression, code) {
+                    self.inlined_finalizer_lines.insert(finalizer, line);
+                }
+            }
         }
         let stores_body = !is_stmt && !body_diverges;
         // A diverging body stores nothing. The result temporary, when one is entered below, only
