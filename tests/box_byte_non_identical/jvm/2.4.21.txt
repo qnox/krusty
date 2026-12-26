@@ -14,9 +14,6 @@ annotations/instances/repeatableInstantiation.kt
 annotations/instances/varargInAnnotationParameterInstantiation.kt
 annotations/intrinsicConstEvaluationInSources.kt
 annotations/selfReferentialAnnotation.kt
-argumentOrder/capturedInExtension.kt
-argumentOrder/extension.kt
-argumentOrder/extensionInClass.kt
 arrays/arrayConstructorWithNonInlineLambda.kt
 arrays/arraysOfInlineClass/arrayOfInlineClassOfArrayOfInlineClass.kt
 arrays/forInReversed/reversedOriginalUpdatedInLoopBody.kt
@@ -38,8 +35,6 @@ boxingOptimization/kt5844.kt
 boxingOptimization/safeCallWithElvis.kt
 boxingOptimization/safeCallWithElvisMultipleFiles.kt
 boxingOptimization/unsignedArrayForEach.kt
-bridges/fakeOverride/abstractFakeOverride.kt
-bridges/fakeOverrideWithSeveralSuperDeclarations.kt
 bridges/internalMethodOverrideInOtherModule.kt
 bridges/kt46389.kt
 bridges/kt74377.kt
@@ -507,7 +502,6 @@ ir/kt52677.kt
 ir/serializationRegressions/anonFakeOverride.kt
 javaInterop/objectMethods/cloneableClassWithoutClone.kt
 jdk/kt1397.kt
-kclass/kclass1.kt
 ktype/ktype1_basics1.kt
 ktype/nonReified_class.kt
 ktype/nonReified_fun.kt
@@ -569,7 +563,6 @@ ranges/forInIndices/forInArrayListIndices.kt
 ranges/kt37370.kt
 ranges/kt37370a.kt
 reflection/functions/genericOverriddenFunction.kt
-reflection/kClassCompanion.kt
 reflection/typeOf/nonReifiedTypeParameters/recursiveBoundWithInline.kt
 reflection/typeOf/nonReifiedTypeParameters/recursiveBoundWithoutInline.kt
 regressions/FunctionValueWrongArityYieldsToReceiverMember.kt
@@ -620,7 +613,6 @@ regressions/librarySamLambdaComparator.kt
 regressions/localInnerSuperclassProjection.kt
 regressions/memberLocalFunctions.kt
 regressions/multimodule/dependencyArrayView.kt
-regressions/multimodule/dependencyInheritedAbstractMembers.kt
 regressions/multimodule/dependencyInnerClasses.kt
 regressions/multimodule/dependencyMapErasedKeyBarrier.kt
 regressions/multimodule/distinctScalarBackingFieldExport.kt
@@ -658,17 +650,14 @@ regressions/valueClassMemberCallBoundaries.kt
 regressions/valueClassNullableNestedToString.kt
 regressions/valueClassWritableComputedProperty.kt
 regressions/valueClassWritablePropertyAcrossFiles.kt
-regressions/wasmClassLiterals.kt
 reified/arraysReification/jaggedDeep.kt
 reified/callableReferenceInlinedFun.kt
 reified/callableReferenceInlinedFunFromOtherModule.kt
-reified/capture.kt
 reified/catchParameter/tryCatchReifiedType.kt
 reified/kt16445.kt
 reified/kt36237.kt
 reified/reifiedIntersectionTypeArgument.kt
 reified/reifiedIntersectionTypeArgumentCrossModule.kt
-reified/reifiedTypeArgumentWithIntersectionTypeAsTypeArgument.kt
 reified/sameIndexRecursive.kt
 safeCall/kt3430.kt
 safeCall/parenthesizedSafeCallsAndOperators.kt
@@ -691,9 +680,6 @@ specialBuiltins/irrelevantRemoveAtOverride.kt
 specialBuiltins/redundantStubForSize.kt
 specialBuiltins/removeAtTwoSpecialBridges.kt
 statics/incInClassObject.kt
-strings/charSequenceGet.kt
-strings/charSequenceSubSequence.kt
-strings/kt3571.kt
 strings/rawStringsWithManyQuotes.kt
 strings/trimOptimization.kt
 super/enclosedVar.kt
