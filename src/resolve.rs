@@ -36740,6 +36740,12 @@ impl<'a> Checker<'a> {
                 ) {
                     return self.set(e, Ty::Error);
                 }
+                if let Some(parameters) =
+                    indexed_operator_argument_parameters(&params, vararg, indices.len(), false)
+                {
+                    let parameters = parameters.into_iter().map(|index| (index, params[index]));
+                    self.note_java_nullable_operands(e, &selected, &indices, parameters);
+                }
                 if let Some((committed, results)) = through.intersection {
                     self.record_intersection_member_result(e, committed, results);
                 }

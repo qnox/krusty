@@ -120,3 +120,44 @@ fn a_recently_non_null_parameter_is_reported() {
     assert_warns_like_kotlinc(kotlin, &classpath, &[], &[&expected]);
     assert_warns_like_kotlinc(kotlin, &classpath, &["-Xjsr305=ignore"], &[&expected]);
 }
+
+/// An operator convention passes its operands to the same Java parameters a named call does.
+#[test]
+fn a_nullable_operand_of_an_operator_is_reported() {
+    let classpath = compile_java(&[
+        (
+            "lib/package-info.java",
+            "@javax.annotation.ParametersAreNonnullByDefault\npackage lib;\n",
+        ),
+        (
+            "lib/Box.java",
+            "package lib;\n\
+             public class Box {\n\
+             \x20   public Box plus(String x) { return this; }\n\
+             \x20   public String get(String k) { return k; }\n\
+             \x20   public void set(String k, String v) {}\n\
+             \x20   public boolean contains(String k) { return true; }\n\
+             \x20   public int compareTo(String k) { return 0; }\n\
+             }\n",
+        ),
+    ]);
+    let kotlin = "import lib.Box\n\
+        \n\
+        fun use(box: Box, s: String?) {\n\
+        \x20   val a = box + s\n\
+        \x20   val b = box[s]\n\
+        \x20   box[s] = s\n\
+        \x20   val c = s in box\n\
+        \x20   val d = box < s\n\
+        \x20   box[s] += \"x\"\n\
+        \x20   var e = box\n\
+        \x20   e += s\n\
+        \x20   when (s) { in box -> {} }\n\
+        }\n";
+    let expected = [
+        "4:19", "5:17", "6:9", "6:14", "7:13", "8:19", "9:9", "11:10", "12:16",
+    ]
+    .map(|position| mismatch(position, "String?", "String"));
+    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+    assert_warns_like_kotlinc(kotlin, &classpath, &[], &expected);
+}

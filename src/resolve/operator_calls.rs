@@ -588,6 +588,12 @@ impl<'a> Checker<'a> {
             ) {
                 return None;
             }
+            if let Some(parameters) =
+                super::indexed_operator_argument_parameters(&params, vararg, arg_exprs.len(), true)
+            {
+                let parameters = parameters.into_iter().map(|index| (index, params[index]));
+                self.note_java_nullable_operands(site, &selected, arg_exprs, parameters);
+            }
             let target = if selected.kind == crate::libraries::FnKind::Member {
                 let mut member = selected.member_with_return(ret);
                 member.params = params;
@@ -832,6 +838,12 @@ impl<'a> Checker<'a> {
             return None;
         }
         self.expect_call_args(scope, &params, false, arg_exprs, arg_tys);
+        self.note_java_nullable_operands(
+            site,
+            &selected,
+            arg_exprs,
+            params.iter().copied().enumerate(),
+        );
         let target = if selected.kind == crate::libraries::FnKind::Member {
             selected_member_call(receiver, &selected, params, ret)
         } else {
