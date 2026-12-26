@@ -935,21 +935,22 @@ fn emit_all_with_class_meta_impl(
         optimizer_quirks: Some(ir.reference),
         ..opts.clone()
     };
+    // The member bridges depend on neither dead nor rescued lambdas, so they are planned once,
+    // before any emission pass, from the same class-member inventory the passes use.
+    access_bridges::plan_member_bridges(
+        ir,
+        facade,
+        env,
+        opts,
+        &static_accessors::emission_contexts(ir, &class_member_function_ids(ir, env)),
+    );
     let lambda_rescue::DiscoveredLambdas {
         first,
         used,
         rescued,
         machines_to_build,
     } = lambda_rescue::discover_rescued_lambdas(ir, env.run, || {
-        emit_pass(
-            ir,
-            facade,
-            env,
-            metadata,
-            opts,
-            class_meta,
-            EmissionPass::Discovery,
-        )
+        emit_pass(ir, facade, env, metadata, opts, class_meta)
     })?;
     // Dead = a lambda impl that no emitted closure references. Discovery emits facade and class code,
     // so this applies equally to helpers owned by a class: a lambda spliced into a constructor or
@@ -992,20 +993,17 @@ fn emit_all_with_class_meta_impl(
     // Final pass: re-emit without the dead impls, with rescued must-inline impls kept (deterministic
     // — identical decisions, minus the dead methods, plus the rescued ones; the facade itself drops
     // when the dead impls were its only members).
-    emit_pass(
-        ir,
-        facade,
-        env,
-        metadata,
-        opts,
-        class_meta,
-        EmissionPass::Final,
-    )
+    emit_pass(ir, facade, env, metadata, opts, class_meta)
 }
 
-enum EmissionPass {
-    Discovery,
-    Final,
+/// The functions emitted as members of a class, including the ones the lowering generated, as
+/// opposed to the file facade's own.
+fn class_member_function_ids(ir: &IrFile, env: &EmitEnv) -> krusty::fx_hash::HashSet<u32> {
+    ir.classes
+        .iter()
+        .flat_map(|c| c.methods.iter().copied())
+        .chain(env.generated_members.functions())
+        .collect()
 }
 
 fn emit_pass(
@@ -1015,7 +1013,6 @@ fn emit_pass(
     metadata: Option<&KotlinMetadata>,
     opts: &EmitOptions,
     class_meta: &dyn Fn(&str) -> Option<KotlinMetadata>,
-    pass: EmissionPass,
 ) -> Option<Vec<(String, Vec<u8>)>> {
     // `emit_all_with_class_meta_impl` may run a discovery pass and then discard all of its bytes in
     // favor of a second pass without dead lambda implementations. Plans are drained while each
@@ -1038,17 +1035,9 @@ fn emit_pass(
     // to a class — including a `static` member like the serialization plugin's `serializer()` accessor,
     // which has no dispatch receiver — is emitted on its class (below), NOT here; otherwise two classes'
     // same-signature statics (`C.serializer()`/`D.serializer()`) would collide on the facade.
-    let class_member_fids: krusty::fx_hash::HashSet<u32> = ir
-        .classes
-        .iter()
-        .flat_map(|c| c.methods.iter().copied())
-        .chain(env.generated_members.functions())
-        .collect();
+    let class_member_fids = class_member_function_ids(ir, env);
     let contexts = static_accessors::emission_contexts(ir, &class_member_fids);
     entries_mappings::seed_class_mappings(ir, facade, &contexts, env.signature_symbols, env.run);
-    if matches!(pass, EmissionPass::Discovery) {
-        access_bridges::plan_member_bridges(ir, facade, env, opts, &contexts);
-    }
     static_accessors::replan(ir, env, &contexts, &class_member_fids);
     drop(contexts);
     bytecode_inline_call::compile_inline_callees(ir, facade, env, opts, class_meta);
