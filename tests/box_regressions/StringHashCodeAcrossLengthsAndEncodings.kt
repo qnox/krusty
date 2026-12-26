@@ -27,6 +27,22 @@ fun box(): String {
     }
     for (text in texts) {
         if (text.hashCode() != reference(text)) return "hash of \"$text\": ${text.hashCode()} != ${reference(text)}"
+        // A string keeps its hash once computed: asking again, and after the length and an index
+        // have been asked for, answers the same.
+        if (text.hashCode() != reference(text)) return "second hash of \"$text\""
+        if (text.length > 0 && text[text.length - 1] == '\u0000') return "unexpected"
+        if (text.hashCode() != reference(text)) return "hash after length of \"$text\""
     }
+    val builder = StringBuilder("abc")
+    val first = builder.toString()
+    builder.append("defgh")
+    if (first.hashCode() != reference("abc") || builder.toString().hashCode() != reference("abcdefgh")) {
+        return "builder snapshots"
+    }
+    val zero = "\u0000"
+    if (zero.hashCode() != 0 || zero.hashCode() != 0) return "zero hash"
+    var collide = 0
+    for (a in 'a'..'z') for (b in 'a'..'z') if ("$a$b".hashCode() == reference("$a$b")) collide++
+    if (collide != 26 * 26) return "pairs $collide"
     return "OK"
 }
