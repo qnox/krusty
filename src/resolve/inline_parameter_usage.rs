@@ -32,6 +32,7 @@ impl Checker<'_> {
         if !function.is_inline() || self.signature_defaults_only {
             return;
         }
+        self.check_inline_function_context_parameters(scope, function);
         let Some(body) = fun_body_expr(&function.body) else {
             return;
         };
@@ -82,6 +83,208 @@ impl Checker<'_> {
                 self.span(read),
                 crate::diag::names::USAGE_IS_NOT_INLINABLE,
                 message,
+            );
+        }
+    }
+
+    /// Report each function-typed context parameter of the inline `function` that is not
+    /// `noinline` (`CONTEXT_PARAMETER_MUST_BE_NOINLINE`): kotlinc cannot inline a context argument.
+    fn check_inline_function_context_parameters(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        function: &FunDecl,
+    ) {
+        let offenders =
+            self.inlined_context_parameters(scope, &function.params, function.context_count);
+        if offenders.is_empty() {
+            return;
+        }
+        let parameter_types = function
+            .params
+            .iter()
+            .map(|parameter| self.type_ref_ty(scope, &parameter.ty))
+            .collect::<Vec<_>>();
+        let receiver = function
+            .receiver
+            .as_ref()
+            .map(|receiver| self.type_ref_ty(scope, receiver));
+        let result = match (&function.ret, &function.body) {
+            (Some(written), _) => self.type_ref_ty(scope, written),
+            (None, FunBody::Block(_)) => Ty::Unit,
+            (None, body) => match fun_body_expr(body) {
+                Some(body) => self.expr_types[body.0 as usize],
+                None => Ty::Unit,
+            },
+        };
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let signature = crate::libraries::GenericSig {
+            formals: function
+                .type_params
+                .iter()
+                .map(|name| crate::types::TyParamName::new(name))
+                .collect(),
+            formal_bounds: function
+                .type_params
+                .iter()
+                .map(|name| {
+                    function
+                        .type_param_bounds
+                        .iter()
+                        .filter(|(owner, _)| owner == name)
+                        .map(|(_, bound)| self.type_ref_ty(scope, bound))
+                        .filter(|bound| *bound != any)
+                        .collect()
+                })
+                .collect(),
+            receiver,
+            params: parameter_types,
+            ret: result,
+            return_policy: Default::default(),
+        };
+        let call_sig = crate::libraries::CallSig {
+            param_names: function
+                .params
+                .iter()
+                .map(|parameter| parameter.name.clone())
+                .collect(),
+            vararg_index: function
+                .params
+                .iter()
+                .skip(function.context_count)
+                .position(|parameter| parameter.is_vararg)
+                .map(|index| function.context_count + index),
+            ..Default::default()
+        };
+        let modifiers = function
+            .params
+            .iter()
+            .take(function.context_count)
+            .map(lambda_expectation::written_inline_modifier)
+            .collect::<Vec<_>>();
+        let declaration = super::declaration_rendering::declared_source_function(
+            &self.fed_source(),
+            &super::declaration_rendering::SourceFunctionShape {
+                name: &function.name,
+                suspend: function.is_suspend(),
+                receiver,
+                context_count: function.context_count,
+                signature: &signature,
+                call_sig: &call_sig,
+                context_modifiers: &modifiers,
+            },
+        );
+        self.report_inlined_context_parameters(
+            &function.params,
+            &signature.params,
+            &modifiers,
+            &offenders,
+            &declaration,
+        );
+    }
+
+    /// The same check for a property whose getter is `inline`.
+    pub(super) fn check_inline_property_context_parameters(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        property: &PropDecl,
+    ) {
+        if !property.getter_inline {
+            return;
+        }
+        let offenders = self.inlined_context_parameters(
+            scope,
+            &property.context_params,
+            property.context_params.len(),
+        );
+        let (false, Some(written)) = (offenders.is_empty(), property.ty.as_ref()) else {
+            return;
+        };
+        let ty = self.type_ref_ty(scope, written);
+        let receiver = property
+            .receiver
+            .as_ref()
+            .map(|receiver| self.type_ref_ty(scope, receiver));
+        let parameter_types = property
+            .context_params
+            .iter()
+            .map(|parameter| self.type_ref_ty(scope, &parameter.ty))
+            .collect::<Vec<_>>();
+        let modifiers = property
+            .context_params
+            .iter()
+            .map(lambda_expectation::written_inline_modifier)
+            .collect::<Vec<_>>();
+        let declaration = super::declaration_rendering::declared_source_property(
+            &self.fed_source(),
+            property
+                .context_params
+                .iter()
+                .zip(&parameter_types)
+                .zip(&modifiers)
+                .map(|((parameter, ty), modifier)| (parameter.name.clone(), *ty, *modifier)),
+            property.is_var,
+            receiver,
+            &property.name,
+            ty,
+        );
+        self.report_inlined_context_parameters(
+            &property.context_params,
+            &parameter_types,
+            &modifiers,
+            &offenders,
+            &declaration,
+        );
+    }
+
+    /// Indexes of the leading `count` parameters that are function-typed and not `noinline`.
+    fn inlined_context_parameters(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        parameters: &[Param],
+        count: usize,
+    ) -> Vec<usize> {
+        (0..count.min(parameters.len()))
+            .filter(|&index| {
+                let parameter = &parameters[index];
+                lambda_expectation::written_inline_modifier(parameter)
+                    != InlineParameterModifier::Noinline
+                    && {
+                        let ty = self.type_ref_ty(scope, &parameter.ty);
+                        self.is_inlinable_parameter_type(ty)
+                    }
+            })
+            .collect()
+    }
+
+    fn report_inlined_context_parameters(
+        &mut self,
+        parameters: &[Param],
+        types: &[Ty],
+        modifiers: &[InlineParameterModifier],
+        offenders: &[usize],
+        declaration: &str,
+    ) {
+        for &index in offenders {
+            let parameter = &parameters[index];
+            if !self
+                .inline_access
+                .first_context_parameter_report(parameter.span.lo)
+            {
+                continue;
+            }
+            let modifier = match modifiers[index] {
+                InlineParameterModifier::Crossinline => "crossinline ",
+                _ => "",
+            };
+            self.diags.error_named(
+                parameter.span,
+                crate::diag::names::CONTEXT_PARAMETER_MUST_BE_NOINLINE,
+                format!(
+                    "Context parameter '{modifier}{}: {}' of '{declaration}' must be 'noinline'. \
+                     Inlining context parameters is not yet supported.",
+                    parameter.name,
+                    super::declaration_rendering::readable_type(&self.fed_source(), types[index]),
+                ),
             );
         }
     }
