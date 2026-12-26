@@ -34,6 +34,10 @@ enum Projected {
     /// A type that declares the values it receives: what a projection or a function parameter
     /// admits is read, as the type of the declaration that introduces them.
     Declared,
+    /// The type kotlinc's IR serializer writes for a call result: a capture a position produces
+    /// reads as its upper bound and one it consumes as `Nothing`; see
+    /// [`Ty::approximate_serialized_call_captures`].
+    Serialized,
 }
 
 impl Flow {
@@ -132,6 +136,27 @@ impl Ty {
             return self;
         }
         approximate(self, Flow::Read, Projected::Keep, Some(variance))
+    }
+
+    /// The type kotlinc's IR writes for a call's result when the call's receiver applies captures
+    /// (`PhaseContent<*, *>.sharedInterceptors()`), which a serialized library records and which
+    /// differs from the type a source expression publishes ([`Self::approximate_published_captures`]):
+    /// a capture the result produces reads as its upper bound and one it consumes as `Nothing`; an
+    /// invariant argument that names one is an `out` projection of that approximation; a consumed
+    /// capture that is itself an argument of a contravariant slot, or a produced function
+    /// parameter, reads as the star of its bound; and a consumed application with an invariant
+    /// argument that names a capture is `Nothing`, which no application of the class is a subtype
+    /// of. `None` for a shape this does not decide.
+    pub fn approximate_serialized_call_captures(
+        self,
+        variance: &dyn Fn(TypeName, usize) -> TypeVariance,
+    ) -> Option<Ty> {
+        Some(approximate(
+            self,
+            Flow::Read,
+            Projected::Serialized,
+            Some(variance),
+        ))
     }
 
     /// Approximate a selected result for publication through its declared classifier slots.
@@ -385,6 +410,52 @@ fn published_argument(
     })
 }
 
+/// The arguments of an application in the serialized configuration. A consumed application with
+/// an invariant argument that names a capture is `Nothing`, which no application of the class is a
+/// subtype of; a produced invariant one is an `out` projection of its approximation; a consumed
+/// capture that is itself an argument of a contravariant slot reads as the star of its bound.
+fn serialized_application(
+    classifier: TypeName,
+    arguments: &[Ty],
+    flow: Flow,
+    variance: Variance<'_>,
+) -> Ty {
+    let declared = |index| variance.map_or(TypeVariance::Invariant, |of| of(classifier, index));
+    if flow == Flow::Write
+        && arguments.iter().enumerate().any(|(index, argument)| {
+            declared(index) == TypeVariance::Invariant && argument.mentions_capture()
+        })
+    {
+        return Ty::Nothing;
+    }
+    let approximated = arguments
+        .iter()
+        .enumerate()
+        .map(|(index, &argument)| match (declared(index), flow) {
+            _ if !argument.mentions_capture() => argument,
+            (TypeVariance::Out, _) => approximate(argument, flow, Projected::Serialized, variance),
+            (TypeVariance::In, Flow::Read) if argument.is_captured() => star_of_bound(argument),
+            (TypeVariance::In, _) => {
+                approximate(argument, flow.flipped(), Projected::Serialized, variance)
+            }
+            (TypeVariance::Invariant, _) => Ty::out_projection(approximate(
+                argument,
+                Flow::Read,
+                Projected::Serialized,
+                variance,
+            )),
+        })
+        .collect::<Vec<_>>();
+    Ty::obj_args_name(classifier, &approximated)
+}
+
+fn star_of_bound(capture: Ty) -> Ty {
+    match capture.kind() {
+        TyKind::Captured(_, bounds) => Ty::star_projection(Ty::nullable(bounds.upper)),
+        _ => capture,
+    }
+}
+
 fn approximate(ty: Ty, flow: Flow, projected: Projected, variance: Variance<'_>) -> Ty {
     if !ty.mentions_capture() {
         return ty;
@@ -392,8 +463,12 @@ fn approximate(ty: Ty, flow: Flow, projected: Projected, variance: Variance<'_>)
     match ty.kind() {
         TyKind::Captured(_, bounds) => match flow {
             Flow::Read => approximate(bounds.upper, flow, projected, variance),
+            Flow::Write if projected == Projected::Serialized => Ty::Nothing,
             Flow::Write => approximate(bounds.lower, flow, projected, variance),
         },
+        TyKind::Obj(classifier, arguments) if projected == Projected::Serialized => {
+            serialized_application(classifier, &arguments, flow, variance)
+        }
         TyKind::Obj(classifier, arguments) => Ty::obj_args_name(
             classifier,
             &arguments
@@ -454,6 +529,21 @@ fn approximate(ty: Ty, flow: Flow, projected: Projected, variance: Variance<'_>)
                     }
                 })
                 .collect::<Vec<_>>(),
+        ),
+        TyKind::Fun(signature) if projected == Projected::Serialized => Ty::fun_annotated(
+            signature
+                .params
+                .iter()
+                .map(|&parameter| match (parameter.is_captured(), flow) {
+                    (true, Flow::Read) => star_of_bound(parameter),
+                    _ => approximate(parameter, flow.flipped(), projected, variance),
+                })
+                .collect::<Vec<_>>(),
+            approximate(signature.ret, flow, projected, variance),
+            signature.context_count,
+            signature.has_receiver,
+            signature.suspend,
+            signature.annotations.clone(),
         ),
         TyKind::Fun(signature) => Ty::fun_with_shape(
             signature
@@ -694,5 +784,62 @@ mod tests {
             let capture = Ty::captured(CaptureId(1), Ty::out_projection(throwable), formal);
             assert_eq!(capture.contributed_to_out_projection(), throwable);
         }
+    }
+    #[test]
+    fn a_serialized_call_result_reads_produced_captures_as_bounds_and_consumed_ones_as_nothing() {
+        let owner = Ty::obj("test/Context").obj_internal().expect("classifier");
+        let bound = Ty::obj("kotlin/Any");
+        let capture = |index| {
+            Ty::captured_argument(
+                CaptureId(index),
+                star(),
+                bound,
+                CaptureOrigin {
+                    classifier: owner,
+                    argument: index,
+                },
+            )
+        };
+        let invariant = |_, _| TypeVariance::Invariant;
+        // A list of callbacks consuming the receiver and the value: `MutableList<out
+        // suspend Nothing.(*) -> Unit>`, not the star application the published form keeps.
+        let applied = Ty::fun_with_shape(
+            vec![
+                Ty::obj_args_name(owner, &[capture(0), capture(1)]),
+                capture(1),
+            ],
+            Ty::Unit,
+            0,
+            true,
+            true,
+        );
+        let list = Ty::obj_args("kotlin/collections/MutableList", &[applied]);
+        let serialized = list
+            .approximate_serialized_call_captures(&invariant)
+            .expect("the shape is decided");
+        let expected_callback = Ty::fun_with_shape(
+            vec![Ty::Nothing, Ty::star_projection(Ty::nullable(bound))],
+            Ty::Unit,
+            0,
+            true,
+            true,
+        );
+        assert_eq!(
+            serialized,
+            Ty::obj_args(
+                "kotlin/collections/MutableList",
+                &[Ty::out_projection(expected_callback)]
+            )
+        );
+        assert!(!serialized.mentions_capture());
+        // A produced capture is its bound; an invariant argument that names one is `out`.
+        assert_eq!(
+            Ty::obj_args("kotlin/collections/MutableList", &[capture(0)])
+                .approximate_serialized_call_captures(&invariant),
+            Some(Ty::obj_args(
+                "kotlin/collections/MutableList",
+                &[Ty::out_projection(bound)]
+            )),
+        );
     }
 }

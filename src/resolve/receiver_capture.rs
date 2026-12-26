@@ -210,6 +210,9 @@ impl Checker<'_> {
             &|owner| self.resolved_type_name(owner),
             &|owner, index| crate::assignable::TypeOracle::type_param_variance(self, owner, index),
             &|owner, index, projection| self.receiver_captures.id(site, owner, index, projection),
+            &|sub, sup| {
+                crate::assignable::is_subtype(&crate::assignable::TyCtx::new(), self, sub, sup)
+            },
         )
     }
 }
