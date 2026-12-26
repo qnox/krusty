@@ -278,8 +278,14 @@ impl FileLowering<'_> {
         let Some(shared) = shared else {
             return self.declare_local_data(local, false);
         };
+        let linkage =
+            if self.module.isa().triple().binary_format == target_lexicon::BinaryFormat::Coff {
+                Linkage::Export
+            } else {
+                Linkage::Preemptible
+            };
         self.module
-            .declare_data(shared, Linkage::Preemptible, false, false)
+            .declare_data(shared, linkage, false, false)
             .map_err(|error| declined!("declaring `{shared}` ({error})"))
     }
 
@@ -296,8 +302,11 @@ impl FileLowering<'_> {
         description.define(bytes.into_boxed_slice());
         description.set_align(8);
         if let Some(shared) = shared {
-            description.set_custom_section(&format!(".data.rel.ro.{shared}"));
-            self.comdat_objects.push(object);
+            // Mach-O uses weak coalesced symbols within its ordinary data sections.
+            if self.module.isa().triple().binary_format != target_lexicon::BinaryFormat::Macho {
+                description.set_custom_section(&format!(".data.rel.ro.{shared}"));
+                self.comdat_objects.push(object);
+            }
         }
         for (offset, data) in addresses {
             let global = self.module.declare_data_in_data(*data, &mut description);

@@ -33,6 +33,8 @@
 
 use super::symbols::module_namespace;
 
+pub(super) mod macho_sections;
+
 /// The prefix of the section an object's implementation records are emitted in; the module's
 /// namespace follows it (see [`implementations_section`]).
 pub(super) const IMPLEMENTATIONS_SECTION: &str = ".kt_interface_implementations";

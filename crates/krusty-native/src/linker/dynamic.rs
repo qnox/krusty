@@ -272,7 +272,7 @@ impl Tables {
                 version_needs.extend_from_slice(&next.to_le_bytes());
             }
         }
-        let interpreter = target.dynamic_loader();
+        let interpreter = target.dynamic_loader().expect("ELF target");
         let count = symbols.len() as u64 + 1;
         let hash_at = align_up(interpreter.len() as u64 + 1, 8);
         let symbols_at = align_up(hash_at + 4 * (2 + 1 + count), 8);
@@ -556,7 +556,11 @@ mod tests {
     /// through the function's offset-table slot.
     #[test]
     fn an_imported_function_is_called_through_a_stub_bound_at_its_version() {
-        for target in NativeTarget::ALL.iter().copied() {
+        for target in NativeTarget::ALL
+            .iter()
+            .copied()
+            .filter(|target| target.os == crate::Os::Linux)
+        {
             let arch = target.arch;
             let object = caller(arch, "puts");
             let libraries = [
@@ -590,8 +594,14 @@ mod tests {
                 "{target}"
             );
             let interp = &headers[1];
-            assert_eq!(c_string(&image, interp.p_vaddr), target.dynamic_loader());
-            assert_eq!(interp.p_filesz, target.dynamic_loader().len() as u64 + 1);
+            assert_eq!(
+                c_string(&image, interp.p_vaddr),
+                target.dynamic_loader().expect("ELF target")
+            );
+            assert_eq!(
+                interp.p_filesz,
+                target.dynamic_loader().expect("ELF target").len() as u64 + 1
+            );
 
             let entries = dynamic_entries(&image);
             let value = |tag: object::elf::DynamicTag| {
@@ -673,7 +683,11 @@ mod tests {
     /// A library that is given but supplies nothing leaves the image exactly the static one.
     #[test]
     fn a_program_that_imports_nothing_stays_static() {
-        for target in NativeTarget::ALL.iter().copied() {
+        for target in NativeTarget::ALL
+            .iter()
+            .copied()
+            .filter(|target| target.os == crate::Os::Linux)
+        {
             let mut object = Obj::new(target.arch);
             let ret: Vec<u8> = match target.arch {
                 Arch::X86_64 => vec![0xc3],

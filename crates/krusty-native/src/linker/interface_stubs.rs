@@ -21,7 +21,7 @@ pub(super) use super::interface_records::Target;
 use super::interface_tables::InterfaceTables;
 use super::relocate::split_hi_lo;
 use super::ProgramLinkError;
-use crate::Arch;
+use crate::{Arch, NativeTarget, Os};
 
 /// Each stub starts on this boundary.
 const STUB_ALIGN: u64 = 16;
@@ -139,7 +139,14 @@ impl InterfaceStubs {
                 "{name} (an interface stub, which only the link defines)"
             )));
         }
-        let mut records = super::interface_records::read(files)?;
+        Self::from_records(called, super::interface_records::read(files)?, arch)
+    }
+
+    pub(super) fn from_records(
+        called: impl IntoIterator<Item = String>,
+        mut records: super::interface_records::Records,
+        arch: Arch,
+    ) -> Result<Self, ProgramLinkError> {
         let mut names: Vec<String> = called.into_iter().collect();
         names.sort();
         let mut groups: HashMap<Vec<String>, Vec<String>> = HashMap::default();
@@ -220,6 +227,15 @@ impl InterfaceStubs {
         })
     }
 
+    /// Definitions referenced by an interface call, including table dispatch alternatives.
+    pub(super) fn referenced_definitions(&self) -> impl Iterator<Item = &Target> {
+        self.stubs.iter().flat_map(|stub| {
+            stub.records
+                .iter()
+                .flat_map(|(descriptor, function)| [descriptor, function])
+        })
+    }
+
     /// The interface tables the stubs read.
     pub(super) fn tables(&self) -> &InterfaceTables {
         &self.tables
@@ -275,7 +291,7 @@ impl InterfaceStubs {
         image: &mut [u8],
         offset: u64,
         at: u64,
-        arch: Arch,
+        target: NativeTarget,
     ) -> Result<(), ProgramLinkError> {
         for stub in &self.stubs {
             let pc = at + stub.offset;
@@ -286,12 +302,12 @@ impl InterfaceStubs {
                     ty,
                     then,
                     otherwise,
-                } => compare(arch, pc, ty, then, otherwise),
+                } => compare(target, pc, ty, then, otherwise),
                 Kind::Table => {
                     let index = stub
                         .index
                         .expect("a table lookup is decided only for a numbered member");
-                    table(arch, index)
+                    table(target, index)
                 }
             }
             .ok_or_else(|| {
@@ -300,7 +316,7 @@ impl InterfaceStubs {
                     stub.name
                 ))
             })?;
-            debug_assert_eq!(code.len() as u64, code_size(arch, &kind));
+            debug_assert_eq!(code.len() as u64, code_size(target.arch, &kind));
             let start = (offset + stub.offset) as usize;
             image[start..start + code.len()].copy_from_slice(&code);
         }
@@ -361,13 +377,13 @@ const RISCV_JR_T3: u32 = 0x000e_0067;
 
 /// A jump to `then` when the receiver's type is `ty`, and to `otherwise` when it is not, from a
 /// stub at `pc`. The receiver is the first argument; the caller has checked it is not null.
-fn compare(arch: Arch, pc: u64, ty: u64, then: u64, otherwise: u64) -> Option<Vec<u8>> {
-    Some(match arch {
+fn compare(target: NativeTarget, pc: u64, ty: u64, then: u64, otherwise: u64) -> Option<Vec<u8>> {
+    Some(match target.arch {
         Arch::X86_64 => {
             // lea r11, [rip + ty]; cmp r11, [rdi + type]; je then; jmp otherwise
             let mut code = vec![0x4c, 0x8d, 0x1d];
             code.extend_from_slice(&rel32(pc + 7, ty)?.to_le_bytes());
-            code.extend_from_slice(&[0x4c, 0x3b, 0x9f]);
+            code.extend_from_slice(&[0x4c, 0x3b, x86_receiver_modrm(target.os)]);
             code.extend_from_slice(&RECEIVER_TYPE_OFFSET.to_le_bytes());
             code.extend_from_slice(&[0x0f, 0x84]);
             code.extend_from_slice(&rel32(pc + 20, then)?.to_le_bytes());
@@ -418,14 +434,23 @@ fn compare(arch: Arch, pc: u64, ty: u64, then: u64, otherwise: u64) -> Option<Ve
     })
 }
 
+fn x86_receiver_modrm(os: Os) -> u8 {
+    // The first argument is RCX on Windows and RDI in the System V ABI.
+    if os == Os::Windows {
+        0x99
+    } else {
+        0x9f
+    }
+}
+
 /// The interface table lookup `receiver.type.itable[number]`, jumped through.
-fn table(arch: Arch, number: u32) -> Option<Vec<u8>> {
+fn table(target: NativeTarget, number: u32) -> Option<Vec<u8>> {
     let entry = number.checked_mul(8)?;
-    Some(match arch {
+    Some(match target.arch {
         Arch::X86_64 => {
             // mov r11, [rdi + type]; mov r11, [r11 + itable]; jmp [r11 + 8 * number]
             let entry = i32::try_from(entry).ok()?;
-            let mut code = vec![0x4c, 0x8b, 0x9f];
+            let mut code = vec![0x4c, 0x8b, x86_receiver_modrm(target.os)];
             code.extend_from_slice(&RECEIVER_TYPE_OFFSET.to_le_bytes());
             code.extend_from_slice(&[0x4d, 0x8b, 0x9b]);
             code.extend_from_slice(&ITABLE_OFFSET.to_le_bytes());
@@ -561,8 +586,8 @@ mod tests {
                     ty,
                     then,
                     otherwise,
-                } => compare(arch, PC, ty, then, otherwise),
-                Kind::Table => table(arch, 0x2_0003),
+                } => compare(NativeTarget::new(arch, Os::Linux), PC, ty, then, otherwise),
+                Kind::Table => table(NativeTarget::new(arch, Os::Linux), 0x2_0003),
             }
             .expect("in reach");
             assert_eq!(code, expected, "{arch:?} {kind:?}");
@@ -577,7 +602,11 @@ mod tests {
     #[test]
     fn a_target_out_of_reach_is_none() {
         for arch in [Arch::X86_64, Arch::Aarch64, Arch::Riscv64] {
-            assert_eq!(compare(arch, 0, 1 << 33, 0, 0), None, "{arch:?}");
+            assert_eq!(
+                compare(NativeTarget::new(arch, Os::Linux), 0, 1 << 33, 0, 0),
+                None,
+                "{arch:?}"
+            );
         }
     }
 
@@ -722,7 +751,10 @@ mod tests {
     fn a_member_with_no_lone_type_reads_the_interface_table() {
         let image = linked(Arch::X86_64, &[&program(&[])]);
         let (_, code) = stub_of(&image, 21);
-        assert_eq!(code, table(Arch::X86_64, 0).unwrap());
+        assert_eq!(
+            code,
+            table(NativeTarget::new(Arch::X86_64, Os::Linux), 0).unwrap()
+        );
     }
 
     #[test]
@@ -955,7 +987,10 @@ mod tests {
             )],
         );
         let (_, code) = stub_of(&image, 21);
-        assert_eq!(code, table(Arch::X86_64, 0).unwrap());
+        assert_eq!(
+            code,
+            table(NativeTarget::new(Arch::X86_64, Os::Linux), 0).unwrap()
+        );
         let entry = Image(&image).entry();
         for (mark, function) in TYPE_MARKS
             .into_iter()

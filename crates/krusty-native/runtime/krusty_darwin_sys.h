@@ -69,6 +69,10 @@ static inline void kt_sys_futex_wait_micros(uint32_t *word, uint32_t expected, i
     __ulock_wait(KT_ULOCK_COMPARE_AND_WAIT, word, expected, timeout);
 }
 
+static inline void kt_sys_futex_wait(uint32_t *word, uint32_t expected) {
+    kt_sys_futex_wait_micros(word, expected, -1);
+}
+
 static inline void kt_sys_futex_wake(uint32_t *word, int count) {
     __ulock_wake(KT_ULOCK_COMPARE_AND_WAIT | (count == 1 ? 0 : KT_ULOCK_WAKE_ALL), word, 0);
 }
