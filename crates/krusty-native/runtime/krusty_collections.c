@@ -584,7 +584,10 @@ static kt_boolean kt_mutable_list_refuses_write(KRef self) {
         }
         root = ((const KSubList *)root)->parent;
     }
-    if (!((const KMutableList *)root)->read_only) {
+    /* A list the runtime made read-only reaches a write only where a program asked for the JVM's
+       `is MutableList` answer; it has no growable layout to read a flag from, and refuses as the
+       JVM's read-only lists do. */
+    if (root->header.type != &kt_type_list && !((const KMutableList *)root)->read_only) {
         return false;
     }
     kt_throw(kt_throwable_new(&kt_type_unsupported_operation_exception, NULL));
