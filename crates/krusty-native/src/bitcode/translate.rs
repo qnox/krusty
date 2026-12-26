@@ -332,14 +332,26 @@ impl Translation<'_> {
                         arguments,
                         result,
                     } => {
+                        if let ValueKind::Constant(ConstantValue::InlineAsm {
+                            asm,
+                            constraints,
+                            function_type: asm_type,
+                        }) = &body.values[*callee as usize].kind
+                        {
+                            if asm_type != function_type {
+                                return fail(name, "it calls inline assembly of another type");
+                            }
+                            lowering.inline_asm(asm, constraints, arguments, *result)?;
+                            continue;
+                        }
                         let ValueKind::Function(target) = body.values[*callee as usize].kind else {
                             return fail(
                                 name,
                                 match body.values[*callee as usize].kind {
-                                    // INLINEASM in each of the encodings LLVM has written it in.
-                                    ValueKind::Constant(ConstantValue::Unsupported(
-                                        18 | 23 | 28 | 30,
-                                    )) => "it contains inline assembly, which is not supported yet",
+                                    // INLINEASM in each of the older encodings LLVM has written it in.
+                                    ValueKind::Constant(ConstantValue::Unsupported(18 | 23 | 28)) => {
+                                        "it contains inline assembly in an old encoding, which is not supported"
+                                    }
                                     _ => "it calls through a pointer",
                                 },
                             );

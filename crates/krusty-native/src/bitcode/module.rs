@@ -34,6 +34,9 @@ const CST_CODE_NULL: u32 = 2;
 const CST_CODE_UNDEF: u32 = 3;
 const CST_CODE_INTEGER: u32 = 4;
 const CST_CODE_POISON: u32 = 26;
+/// `CST_CODE_INLINEASM`: function type, flags, asm string and constraint string. Older encodings
+/// of it (18, 23, 28) stay unread.
+const CST_CODE_INLINEASM: u32 = 30;
 
 const FUNC_CODE_DECLAREBLOCKS: u32 = 1;
 const FUNC_CODE_INST_BINOP: u32 = 2;
@@ -125,6 +128,13 @@ pub enum ConstantValue {
     Null,
     Undefined,
     Integer(i64),
+    /// Inline assembly: what a call to it executes is its string, read together with the
+    /// constraints that bind its operands.
+    InlineAsm {
+        function_type: TypeId,
+        asm: String,
+        constraints: String,
+    },
     /// A constant of a kind this decoder does not read (a string, an aggregate, an expression):
     /// it keeps its place in the value numbering, and a body that uses it is the error.
     Unsupported(u32),
@@ -541,6 +551,7 @@ impl Decoder {
                         _ => magnitude,
                     })
                 }
+                CST_CODE_INLINEASM => inline_asm(&record.operands)?,
                 other => ConstantValue::Unsupported(other),
             };
             let Some(ty) = ty else {
@@ -838,6 +849,27 @@ pub fn mentions_any(
         let name = name.as_bytes();
         !name.is_empty() && strtab.windows(name.len()).any(|window| window == name)
     }))
+}
+
+/// `[function type, flags, asm length, asm bytes…, constraints length, constraint bytes…]`.
+fn inline_asm(operands: &[u64]) -> Result<ConstantValue, ModuleError> {
+    let short = || ModuleError::Unsupported("a short inline assembly record".into());
+    let text = |at: usize| -> Result<(String, usize), ModuleError> {
+        let length = *operands.get(at).ok_or_else(short)? as usize;
+        let bytes = operands.get(at + 1..at + 1 + length).ok_or_else(short)?;
+        let bytes = bytes.iter().map(|byte| *byte as u8).collect::<Vec<_>>();
+        let text = String::from_utf8(bytes)
+            .map_err(|_| ModuleError::Unsupported("inline assembly that is not UTF-8".into()))?;
+        Ok((text, at + 1 + length))
+    };
+    let function_type = TypeId(*operands.first().ok_or_else(short)? as u32);
+    let (asm, next) = text(2)?;
+    let (constraints, _) = text(next)?;
+    Ok(ConstantValue::InlineAsm {
+        function_type,
+        asm,
+        constraints,
+    })
 }
 
 fn push_result(values: &mut Vec<Value>, ty: TypeId, instruction: usize) -> ValueId {
