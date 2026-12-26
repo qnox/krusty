@@ -545,6 +545,12 @@ fn native_dependency_interface_call_reaches_a_unit_parameter_implementor() {
 }
 
 #[test]
+fn native_hexadecimal_string_parses_through_the_bit_reinterpretations() {
+    let source = include_str!("box_regressions/hexStringToFloatingPoint.kt");
+    expect_native_klib_box(source, "nativeHexStringToFloatingPoint");
+}
+
+#[test]
 fn native_math_floor_and_ceil_round_toward_the_right_infinity() {
     let source = include_str!("box_regressions/mathFloorCeil.kt");
     expect_native_klib_box(source, "nativeMathFloorCeil");
