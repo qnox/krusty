@@ -125,7 +125,7 @@ fn kotlin_class(name: &str) -> Classifier {
 }
 
 /// `name`'s package and its classes from the outermost in, walked through the name tree.
-pub(super) fn class_name(name: TypeName) -> ClassName {
+pub(crate) fn class_name(name: TypeName) -> ClassName {
     let mut classes = Vec::new();
     let mut class = name;
     while let Some(owner) = class.nested_owner() {
@@ -255,7 +255,7 @@ fn type_argument_from_identity(
 }
 
 /// A package's dot-separated name, empty for the root package.
-pub(super) fn package_name(package: TypeName) -> String {
+pub(crate) fn package_name(package: TypeName) -> String {
     let mut segments = Vec::new();
     let mut current = package;
     while current != TypeName::ROOT {

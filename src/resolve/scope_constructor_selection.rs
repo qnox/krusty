@@ -142,7 +142,7 @@ impl Checker<'_> {
                 .iter()
                 .cloned()
                 .map(|candidate| candidate.with_constructor_call_constraints(constraints))
-                .collect(),
+                .collect::<Vec<_>>(),
         ) {
             Some(CallableCandidateSelection::Selected(selected)) => declared(&selected.info)
                 .then(|| ScopeConstructorSelection::Selected(Box::new(selected.info))),
