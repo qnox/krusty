@@ -14,12 +14,14 @@ fun box(): String {
     for (length in 1..40) {
         val ascii = StringBuilder()
         for (i in 0 until length) ascii.append('!' + (i * 7 + length) % 90)
-        texts.add(ascii.toString())
+        val plain: String = ascii.toString()
+        texts.add(plain)
         for (piece in pieces) {
             for (position in listOf(0, length / 2, length - 1)) {
                 val mixed = StringBuilder(ascii)
                 mixed.insert(position, piece)
-                texts.add(mixed.toString())
+                val text: String = mixed.toString()
+                texts.add(text)
             }
         }
     }
