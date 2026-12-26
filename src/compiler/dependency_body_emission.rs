@@ -285,6 +285,9 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         .with_checked_dependency_facts(checked_facts)
         .with_enum_entries_factory(entries_factory.clone())
         .with_target_classifiers(&target_represents_classifier);
+    // The constructors of the classes whose abstract members the closure's bodies dispatch through.
+    let mut dispatched_class_constructors: Vec<crate::libraries::ExternalCallableRealization> =
+        Vec::new();
     let mut roots: Vec<crate::libraries::KlibBodyCallable<'_>> = Vec::new();
     for callable in selected.iter().copied().filter(|callable| {
         emitted_dependency_callables.contains(callable.identity())
@@ -664,12 +667,18 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         // make a call the target rewrites into a construction no serialized edge names, so the
         // constructors the rewrite adds are rooted and the closure is cut again with them.
         let closure = loop {
+            let mut iteration_roots = roots.clone();
+            iteration_roots.extend(
+                dispatched_class_constructors
+                    .iter()
+                    .filter_map(|realization| realization.klib_body_callable()),
+            );
             let closure = match emitted_roots::declarations(
                 platform,
                 bodies,
                 intrinsics,
                 emitted_roots::ClosureRoots {
-                    callables: &roots,
+                    callables: &iteration_roots,
                     objects: root_objects,
                     boxed_arrays,
                     dispatched_calls: &dispatched_calls,
@@ -690,11 +699,29 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             if requires_intrinsic_link {
                 break closure;
             }
+            // A body that dispatches through an abstract member of an ordinary class reaches the
+            // class's table, which the unit numbers only once its constructors root it.
+            let unrooted: Vec<_> = closure
+                .dispatched_class_constructors
+                .iter()
+                .filter(|constructor| {
+                    !iteration_roots
+                        .iter()
+                        .any(|root| root.identity() == *constructor)
+                })
+                .filter_map(|constructor| platform.external_callable_by_dependency(constructor))
+                .map(|(_, realization)| realization)
+                .collect();
+            if !unrooted.is_empty() {
+                drop(iteration_roots);
+                dispatched_class_constructors.extend(unrooted);
+                continue;
+            }
             let missing: Vec<_> = added_constructors
                 .iter()
                 .filter_map(|realization| realization.klib_body_callable())
                 .filter(|root| {
-                    !roots
+                    !iteration_roots
                         .iter()
                         .any(|known| known.identity() == root.identity())
                 })
@@ -702,7 +729,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             if missing.is_empty() {
                 break closure;
             }
-            let reached: Vec<_> = roots
+            let reached: Vec<_> = iteration_roots
                 .iter()
                 .copied()
                 .chain(
@@ -721,6 +748,13 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             drop(reached);
             roots.extend(missing);
         };
+        for realization in &dispatched_class_constructors {
+            if let Some(root) = realization.klib_body_callable() {
+                if !roots.iter().any(|known| known.identity() == root.identity()) {
+                    roots.push(root);
+                }
+            }
+        }
         let emitted_roots::FrozenClosure {
             declarations,
             authorized_member_edges,
@@ -730,6 +764,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             dispatched,
             private_member_classes,
             object_defaults,
+            dispatched_class_constructors: _,
         } = closure;
         // A constructor root delegates through the superclass constructors above it; lowering
         // admits its initialization with each of their declarations.

@@ -170,6 +170,10 @@ pub(super) struct FrozenClosure {
     /// The classes declaring a private member a class nested in them calls, which the unit
     /// materializes to emit that member.
     pub(super) private_member_classes: Vec<crate::libraries::KlibBodyClassContract>,
+    /// The constructors of the ordinary classes whose abstract member a walked body reads or calls.
+    /// The call dispatches through the class's table, which the unit numbers only once it
+    /// materializes the class, so each constructor is a root of the unit.
+    pub(super) dispatched_class_constructors: Vec<KlibDependencyCallable>,
     /// The interface defaults an object inherits that a walked body reached: the object declares
     /// and emits exactly these.
     pub(super) object_defaults: Vec<KlibDependencyCallable>,
@@ -218,6 +222,7 @@ pub(super) fn declarations(
         read_classes: root_objects.to_vec(),
         dispatched: HashSet::default(),
         private_member_classes: Vec::new(),
+        dispatched_class_constructors: Vec::new(),
         emitted_defaults: roots
             .callables
             .iter()
@@ -879,11 +884,15 @@ pub(super) fn declarations(
                     && !class.is_value
                     && class.emits_members()
             }) {
-                state.pending.extend(
-                    ordinary_class_constructors(platform, bodies, &facts, class)?
-                        .into_iter()
-                        .map(|constructor| (constructor, None)),
-                );
+                let constructors = ordinary_class_constructors(platform, bodies, &facts, class)?;
+                for constructor in &constructors {
+                    if !state.dispatched_class_constructors.contains(constructor) {
+                        state.dispatched_class_constructors.push(constructor.clone());
+                    }
+                }
+                state
+                    .pending
+                    .extend(constructors.into_iter().map(|constructor| (constructor, None)));
             }
         }
         if !state
@@ -902,6 +911,7 @@ pub(super) fn declarations(
         read_classes: state.read_classes,
         dispatched: state.dispatched.into_iter().collect(),
         private_member_classes: state.private_member_classes,
+        dispatched_class_constructors: state.dispatched_class_constructors,
         object_defaults: state.object_defaults.into_iter().collect(),
     })
 }
@@ -934,6 +944,8 @@ struct ClosureState<'c, 'u> {
     dispatched: HashSet<KlibDependencyCallable>,
     /// The classes declaring a private member a class nested in them calls.
     private_member_classes: Vec<crate::libraries::KlibBodyClassContract>,
+    /// See [`FrozenClosure::dispatched_class_constructors`].
+    dispatched_class_constructors: Vec<KlibDependencyCallable>,
     /// Interface default bodies a class of the file inherits, emitted for its dispatch record
     /// though no support unit materializes the interface.
     emitted_defaults: HashSet<KlibDependencyCallable>,
