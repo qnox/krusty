@@ -287,6 +287,36 @@ fn a_bound_receiver_becomes_the_first_bound_value_and_parameter() {
     }
 }
 
+/// A producer may type a reference as the plain function type, which the reference implements
+/// through that class's own `invoke`.
+#[test]
+fn a_reference_typed_as_the_plain_function_type_implements_that_types_invoke() {
+    let Fixture {
+        mut arena,
+        target,
+        int,
+        ..
+    } = fixture("KFunction", 2);
+    let plain = simple(
+        &mut arena,
+        "kotlin/Function2",
+        (0..3).map(|_| argument(int)).collect(),
+    );
+    let legacy = access(&target, split(None, None, vec![None]));
+    let rich = upgrade(&mut arena, Some(plain), &legacy, None, &mut locals())
+        .expect("a plain reference of a function type upgrades");
+    let KlibIrExprKind::RichFunctionReference {
+        overridden, invoke, ..
+    } = rich
+    else {
+        panic!("{rich:?}");
+    };
+    assert_eq!(overridden, invoke_member(2, "kotlin/Function2"));
+    let (parameters, call) = forwarding(&arena, invoke);
+    assert_eq!(parameters, [int, int]);
+    assert_eq!(call.symbol, target);
+}
+
 #[test]
 fn a_reference_that_is_not_plain_keeps_its_serialized_form() {
     let Fixture {
@@ -317,24 +347,35 @@ fn a_reference_that_is_not_plain_keeps_its_serialized_form() {
         );
     }
     let plain = access(&target, split(None, None, vec![None]));
-    let suspend = fixture("KSuspendFunction", 1);
-    let function = fixture("Function", 1);
-    for (case, mut fixture) in [
-        ("a suspend reference", suspend),
-        ("a function type", function),
-    ] {
-        assert_eq!(
-            upgrade(
-                &mut fixture.arena,
-                Some(fixture.reference),
-                &plain,
-                None,
-                &mut locals()
-            ),
+    let mut suspend = fixture("KSuspendFunction", 1);
+    assert_eq!(
+        upgrade(
+            &mut suspend.arena,
+            Some(suspend.reference),
+            &plain,
             None,
-            "{case}"
-        );
-    }
+            &mut locals()
+        ),
+        None,
+        "a suspend reference"
+    );
+    let mut plain_suspend = fixture("KFunction", 1);
+    let suspend_function = simple(
+        &mut plain_suspend.arena,
+        "kotlin/coroutines/SuspendFunction1",
+        vec![argument(plain_suspend.int), argument(plain_suspend.int)],
+    );
+    assert_eq!(
+        upgrade(
+            &mut plain_suspend.arena,
+            Some(suspend_function),
+            &plain,
+            None,
+            &mut locals()
+        ),
+        None,
+        "a plain suspend function type"
+    );
     let star = simple(
         &mut arena,
         "kotlin/reflect/KFunction0",
