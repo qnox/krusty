@@ -181,6 +181,13 @@ pub(crate) fn invoke_targets<'a>(
     Ok(targets)
 }
 
+/// Whether the function classifier `invoke` that `signature` names takes `parameters` parameters.
+fn member_takes_invoke_arity(signature: &KlibPublicIdSignature, parameters: usize) -> bool {
+    function_invocation_arity(signature)
+        .or_else(|| suspend_function_invocation_arity(signature))
+        .is_some_and(|arity| usize::try_from(arity).is_ok_and(|arity| arity == parameters))
+}
+
 /// Publish the edge of `member` to each function classifier `invoke` the `overridden` symbols of a
 /// body of `module` stand for.
 pub(super) fn publish_overrides(
@@ -193,6 +200,11 @@ pub(super) fn publish_overrides(
 ) -> Result<(), KlibBodyDeclineReason> {
     for symbol in overridden {
         for signature in invoke_signatures(bodies, module, symbol) {
+            // A class implementing several function types inherits one `invoke` per arity; a
+            // member overrides only the one that takes its own parameters.
+            if !member_takes_invoke_arity(&signature, member.parameters.len()) {
+                continue;
+            }
             publish_signature(declarations, ir, &signature, member)?;
         }
     }
