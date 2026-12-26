@@ -104,7 +104,9 @@ mod null_check_narrowing;
 use constructor_references::ReferenceReceiver;
 mod access_control;
 mod construction_argument_order;
+mod deferred_invisible;
 use construction_argument_order::construction_argument_typing_order;
+use deferred_invisible::DeferredInvisible;
 mod accessor_annotations;
 mod accessor_bodies;
 mod actualization_names;
@@ -232,9 +234,7 @@ mod scope_constructor_candidates;
 use constructor_arguments::{
     ConstructionExpectations, ConstructorCandidateRejection, SourceConstructorSelection,
 };
-use provider_constructor_selection::{
-    InvisibleConstructor, LibraryConstructorSelection, RejectedProviderConstructors,
-};
+use provider_constructor_selection::{LibraryConstructorSelection, RejectedProviderConstructors};
 mod script_receivers;
 pub(crate) use delegated_properties::DelegateGetValueTarget;
 mod call_argument_position;
@@ -11646,9 +11646,9 @@ impl<'a> Checker<'a> {
                 let mut low_priority_source_constructor = None;
                 let mut low_priority_provider_constructor = None;
                 let mut had_inapplicable_constructor = false;
-                // A selected constructor the site cannot see. It yields to every later callable
-                // level and is reported only once they have all declined.
-                let mut invisible_constructor: Option<Box<InvisibleConstructor>> = None;
+                // A selected constructor or top-level function the site cannot see yields to every
+                // later callable level and is reported only once they have all declined.
+                let mut deferred = DeferredInvisible::default();
                 // The scope tower's constructors are ordinary candidates of this bare call: shared
                 // selection chooses among them, and the provider path materializes only the
                 // declaration it chose. A low-priority winner keeps its place after the implicit
@@ -11760,7 +11760,7 @@ impl<'a> Checker<'a> {
                                 }
                                 Ok(LibraryConstructorSelection::Rejected(result)) => return result,
                                 Ok(LibraryConstructorSelection::Invisible(invisible)) => {
-                                    invisible_constructor.get_or_insert(invisible);
+                                    deferred.constructor(invisible);
                                 }
                                 Ok(LibraryConstructorSelection::NoMatch(rejections)) => {
                                     provider_constructor_rejections.extend(rejections);
@@ -11782,7 +11782,7 @@ impl<'a> Checker<'a> {
                             .cloned(),
                         CheckerModuleSymbols::Streamed(_) => None,
                     };
-                    if let Some(cls) = ctor_cls.filter(|_| invisible_constructor.is_none()) {
+                    if let Some(cls) = ctor_cls.filter(|_| !deferred.has_constructor()) {
                         if cls.source_decl.is_some() {
                             has_source_constructor_declaration = true;
                             // Pass 2 retains the stable semantic class header, not another file's
@@ -11930,7 +11930,7 @@ impl<'a> Checker<'a> {
                                 }
                                 Ok(LibraryConstructorSelection::Rejected(result)) => return result,
                                 Ok(LibraryConstructorSelection::Invisible(invisible)) => {
-                                    invisible_constructor.get_or_insert(invisible);
+                                    deferred.constructor(invisible);
                                 }
                                 Ok(LibraryConstructorSelection::NoMatch(rejections)) => {
                                     provider_constructor_rejections.extend(rejections);
@@ -12217,12 +12217,10 @@ impl<'a> Checker<'a> {
                         .iter()
                         .all(|candidate| !self.source_callable_visible(candidate))
                 {
-                    let span = self.call_callee_name_span(call);
-                    self.report_invisible_reference(
-                        span,
-                        format!("cannot access '{fname}': it is private in its file"),
-                    );
-                    return Ty::Error;
+                    // The invisible top-level functions yield to every later callable level, as an
+                    // invisible constructor does: an implicit receiver's function-valued property
+                    // or a companion `invoke` still owns the call. The report waits for them all.
+                    deferred.top_level_function(self.call_callee_name_span(call));
                 }
                 let top_level = top_level_sam_pick
                     .map(|(info, bindings)| self.picked_sam_callable(info, bindings, &arg_tys))
@@ -12588,7 +12586,7 @@ impl<'a> Checker<'a> {
                         }
                         Ok(LibraryConstructorSelection::Rejected(result)) => return result,
                         Ok(LibraryConstructorSelection::Invisible(invisible)) => {
-                            invisible_constructor.get_or_insert(invisible);
+                            deferred.constructor(invisible);
                         }
                         Ok(LibraryConstructorSelection::NoMatch(rejections)) => {
                             provider_constructor_rejections.extend(rejections);
@@ -12618,8 +12616,7 @@ impl<'a> Checker<'a> {
                         },
                     );
                 }
-                if let Some(invisible) = invisible_constructor {
-                    self.report_invisible_constructor(call, &invisible);
+                if self.report_deferred_invisible(call, &fname, deferred) {
                     return Ty::Error;
                 }
                 let mut candidates = inapplicable_associated;
