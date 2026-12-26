@@ -1285,6 +1285,78 @@ fn a_library_body_reading_ktype_arguments_is_laid_out_with_the_projection_list()
     );
 }
 
+const KTYPE_ARGUMENTS_MEMBER_PRODUCER: &str = "\
+package lib
+
+import kotlin.reflect.KType
+
+class Walker(private val type: KType) : Iterator<Int> {
+    private var done = false
+    override fun hasNext(): Boolean = !done
+    override fun next(): Int {
+        done = true
+        return type.arguments.size
+    }
+}
+
+fun total(type: KType): Int {
+    var sum = 0
+    for (count in Walker(type)) sum += count
+    return sum
+}
+";
+
+const KTYPE_ARGUMENTS_MEMBER_CONSUMER: &str = "\
+import kotlin.reflect.typeOf
+import lib.total
+
+fun box(): String {
+    if (total(typeOf<String>()) != 0) return \"String has arguments\"
+    if (total(typeOf<Map<String, List<Int>>>()) != 2) return \"Map has no two arguments\"
+    return \"OK\"
+}
+";
+
+#[test]
+fn a_library_member_only_dispatch_reaches_reads_ktype_arguments_in_one_unit() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    assert_eq!(
+        official_program_output(
+            &oracle,
+            KTYPE_ARGUMENTS_MEMBER_PRODUCER,
+            KTYPE_ARGUMENTS_MEMBER_CONSUMER
+        ),
+        "OK\n",
+        "kotlinc-native answers the counts this regression expects"
+    );
+    let producer = scratch.0.join("producer");
+    std::fs::create_dir_all(&producer).expect("create the producer directory");
+    let library = official_library(&producer, KTYPE_ARGUMENTS_MEMBER_PRODUCER, &[])
+        .expect("the Kotlin/Native distribution built the oracle");
+    let objects = compile_consumer(
+        target,
+        &[stdlib, KlibLibraryInput::dependency(library)],
+        KTYPE_ARGUMENTS_MEMBER_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "an iterator's `next` reads `KType.arguments`; the member is reached only by dispatch, so \
+         the unit roots the projection list's constructor with its superclasses once the closure \
+         reaches it"
+    );
+}
+
 // PLATFORM-SPECIFIC: `kotlinx.cinterop` exists only in the Kotlin/Native stdlib.
 const SIZE_OF_CONSUMER: &str = "\
 @file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
