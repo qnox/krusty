@@ -1518,3 +1518,130 @@ fn a_library_member_generic_call_infers_the_result_from_a_lambda_using_the_produ
         "T2 is inferred from the lambda body that uses T1",
     );
 }
+
+// PLATFORM-SPECIFIC: `kotlinx.cinterop.staticCFunction` and `platform.posix` exist only in the
+// Kotlin/Native stdlib and platform libraries.
+const STATIC_C_FUNCTION_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.*
+import platform.posix.*
+
+fun worker(data: COpaquePointer?): COpaquePointer? {
+    val total = data!!.reinterpret<IntVar>()
+    total.pointed.value = total.pointed.value + 40
+    return null
+}
+
+fun box(): String {
+    val total = nativeHeap.alloc<IntVar>()
+    val thread = nativeHeap.alloc<ULongVar>()
+    total.value = 2
+    if (pthread_create(thread.ptr, null, staticCFunction { data ->
+            val cell = data!!.reinterpret<IntVar>()
+            cell.pointed.value = cell.pointed.value * 10
+            null
+        }, total.ptr) != 0) return \"create\"
+    pthread_join(thread.value, null)
+    if (total.value != 20) return \"lambda: ${total.value}\"
+    if (pthread_create(thread.ptr, null, staticCFunction(::worker), total.ptr) != 0) return \"create\"
+    pthread_join(thread.value, null)
+    val result = total.value
+    nativeHeap.free(total)
+    nativeHeap.free(thread)
+    return if (result == 60) \"OK\" else \"reference: $result\"
+}
+";
+
+#[test]
+fn a_source_hands_c_a_static_c_function_from_a_lambda_and_from_a_function_reference() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    assert_eq!(
+        official_program_output(&oracle, "", STATIC_C_FUNCTION_CONSUMER),
+        "OK\n"
+    );
+    let posix = krusty_posix(&scratch.0);
+    let objects = compile_consumer(
+        target,
+        &[stdlib, KlibLibraryInput::dependency(posix)],
+        STATIC_C_FUNCTION_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "`pthread_create` runs the entry of a lambda and of `::worker` as C calls it"
+    );
+}
+
+// PLATFORM-SPECIFIC: `kotlinx.cinterop.staticCFunction` and `platform.posix` exist only in the
+// Kotlin/Native stdlib and platform libraries. `pthread_create` here makes a thread the runtime
+// did not start, which enters Kotlin through the entry `staticCFunction` returns.
+const STATIC_C_FUNCTION_THREADS_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.*
+import platform.posix.*
+import kotlin.concurrent.AtomicInt
+
+val finished = AtomicInt(0)
+val kept = AtomicInt(0)
+
+@Suppress(\"RETURN_VALUE_NOT_USED\")
+fun churn(data: COpaquePointer?): COpaquePointer? {
+    var keep = ArrayList<String>()
+    for (i in 0 until 20000) {
+        keep.add(\"s\" + i)
+        if (keep.size > 100) keep = ArrayList()
+    }
+    kept.addAndGet(keep.size)
+    finished.incrementAndGet()
+    return null
+}
+
+fun box(): String {
+    val threads = nativeHeap.allocArray<ULongVar>(4)
+    for (i in 0 until 4) {
+        if (pthread_create(threads + i, null, staticCFunction(::churn), null) != 0) return \"create\"
+    }
+    for (i in 0 until 4) pthread_join(threads[i], null)
+    return \"finished=${finished.value} kept=${kept.value}\"
+}
+";
+
+#[test]
+fn several_threads_c_started_enter_kotlin_through_static_c_functions_and_allocate_concurrently() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    assert_eq!(
+        official_program_output(&oracle, "", STATIC_C_FUNCTION_THREADS_CONSUMER),
+        "finished=4 kept=8\n"
+    );
+    let posix = krusty_posix(&scratch.0);
+    let objects = compile_consumer(
+        target,
+        &[stdlib, KlibLibraryInput::dependency(posix)],
+        STATIC_C_FUNCTION_THREADS_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}finished=4 kept=8", krusty_native::BOX_RESULT_FRAME),
+        "each thread takes the mutator lock on entry, so their allocations and collections serialize"
+    );
+}
