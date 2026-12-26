@@ -542,7 +542,7 @@ impl KlibDeclarationBodies {
                 input
                     .metadata_functions
                     .iter()
-                    .any(|signature| input.trees.function(signature).is_some())
+                    .any(|signature| input.trees.declares_function(signature))
             });
         if ambiguous {
             let mut owners = HashMap::<(&str, &KlibIrSignature), usize>::default();
@@ -621,7 +621,7 @@ impl KlibDeclarationBodies {
 
     /// Whether `library` serializes the function `signature` or declares it in its metadata.
     fn defines(&self, library: usize, signature: &KlibIrSignature) -> bool {
-        self.libraries[library].function(signature).is_some()
+        self.libraries[library].declares_function(signature)
             || self.metadata_functions[library].contains(signature)
     }
 
@@ -701,11 +701,7 @@ impl KlibDeclarationBodies {
 
     /// Whether `library` serializes `signature` as an inline function.
     fn is_inline_function(&self, library: usize, signature: &KlibIrSignature) -> bool {
-        self.libraries[library]
-            .function(signature)
-            .is_some_and(|(_, function)| {
-                function.base.flags & crate::metadata::function_flags::IS_INLINE != 0
-            })
+        self.libraries[library].is_inline_function(signature) == Some(true)
     }
 
     fn is_bound_to_inline(&self, module: &str, signature: &KlibIrSignature) -> bool {
@@ -1004,7 +1000,9 @@ impl KlibDeclarationBodies {
         let key = KlibIrSignature::Public(signature.clone());
         let mut matches = self.input_order.iter().filter_map(|module| {
             let index = self.owner(module, &key)?;
-            self.libraries[index].function(&key)?;
+            self.libraries[index]
+                .declares_function(&key)
+                .then_some(())?;
             let identity = KlibDependencyCallable {
                 module: module.clone(),
                 declaration: KlibDeclarationSignature::Public(signature.clone()),
