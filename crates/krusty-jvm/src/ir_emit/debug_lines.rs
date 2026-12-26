@@ -620,6 +620,17 @@ impl Emitter<'_> {
         {
             return Some((identity.name.to_string(), class.render()));
         }
+        // A lambda written in a suspend lambda that is a class of its own belongs to that class.
+        if self.regenerated_inline_template().is_some() && owner.is_none() {
+            if let Some(class) = match self.ir.lambda_written_in(function) {
+                Some(krusty::ir::IrEnclosure::Lambda(enclosing)) => {
+                    self.ir.lambda_class_names.get(&enclosing)
+                }
+                _ => None,
+            } {
+                return Some((identity.name.to_string(), class.render()));
+            }
+        }
         let path = owner.map_or_else(
             || {
                 if self.ir.source_debug.is_current(source) {

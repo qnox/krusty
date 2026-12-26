@@ -956,7 +956,7 @@ pub(super) fn request_transform(
             // kotlinc's transformer opens the machine on the declaration's own line, which an
             // expression body on a later line does not move.
             line_number: ir
-                .function_position(fid)
+                .function_position(machine_header_function(ir, fid, machine))
                 .header_line()
                 .map(|line| line.min(u16::MAX as u32) as u16),
             completion_slot,
@@ -1094,6 +1094,24 @@ pub(super) fn continuation_metadata(
         v: debug_metadata.version,
         ..lowered.clone()
     })
+}
+
+/// The function whose declaration line opens the machine: the lambda's own, or for a copy of a
+/// suspend lambda regenerated at an inline call, the function the call is written in, as kotlinc's
+/// transformer opens the copied class's machine on the line of the scope it is copied into.
+fn machine_header_function(ir: &IrFile, fid: u32, machine: &TransformedMachine) -> u32 {
+    let caller = machine
+        .lambda
+        .as_ref()
+        .and_then(|_| ir.specialized_functions.get(&fid))
+        .filter(|specialization| specialization.consumed_inline_capture)
+        .and_then(|specialization| specialization.caller);
+    match caller {
+        Some(
+            krusty::ir::IrEnclosure::Function(caller) | krusty::ir::IrEnclosure::Lambda(caller),
+        ) => caller,
+        _ => fid,
+    }
 }
 
 /// Declare the spill fields the transformer's machine stores into, ahead of `result` and `label`
