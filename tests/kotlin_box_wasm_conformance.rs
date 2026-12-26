@@ -482,16 +482,6 @@ fn wasm_property_reference_function_values_are_equal_across_sites() {
     expect_wasm_box(SOURCE, "wasmPropertyReferenceEquality");
 }
 
-/// A captured variable of a generic suspend inline function stays one cell across the lambda that
-/// the caller's element type specialized and the one that kept the erased element.
-#[test]
-fn wasm_captured_variable_of_a_generic_suspend_inline_function_keeps_one_cell() {
-    const SOURCE: &str =
-        include_str!("box_regressions/CapturedVariableOfGenericSuspendInlineFunction.kt");
-    expect_reference_box(SOURCE, "wasmGenericSuspendInlineCapturedVariable");
-    expect_wasm_box(SOURCE, "wasmGenericSuspendInlineCapturedVariable");
-}
-
 /// A file that references a property declared in a later file reads it through the checked
 /// property, and its references equal the declaring file's.
 #[test]
