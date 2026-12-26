@@ -128,7 +128,7 @@ mod tests {
             .map(|path| std::fs::read_to_string(path).expect("read a runtime source"))
             .collect();
         let marked = super::marked_helpers(super::HEADER);
-        assert_eq!(marked.len(), 15, "the marked helpers: {marked:?}");
+        assert_eq!(marked.len(), 16, "the marked helpers: {marked:?}");
         for name in marked {
             let definition = format!("{name}(");
             let body = sources
