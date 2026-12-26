@@ -2,7 +2,7 @@ use crate::fx_hash::{HashMap, HashSet};
 
 use crate::ast::{Expr, ExprId, File, FunBody, FunDecl, StmtId};
 use crate::diag::{names, Span};
-use crate::types::{type_name, Ty, TyKind};
+use crate::types::{type_name, Ty, TyKind, TyParamName};
 
 use super::{Checker, CheckerScope};
 
@@ -490,16 +490,57 @@ impl Checker<'_> {
                 Some(returned) if tail == Ty::Nothing => returned,
                 Some(_) if tail == Ty::Error => Ty::Error,
                 Some(Ty::Error) => Ty::Error,
-                Some(returned) => {
-                    let source = self.fed_source();
-                    crate::symbol_resolver::merge_inferred_ty_from_symbols(
-                        Some(&source),
-                        returned,
-                        tail,
-                    )
-                }
+                // An unconstrained producer as the tail states no result of its own: its variable
+                // takes the result the returned values solve (`return@map listOf(it)` then
+                // `listOf()`). The producer keeps its own classifier: `none(): List<T>` beside a
+                // returned `MutableList<Int>` makes `List<Int>`.
+                Some(returned) => match self.open_producer_formals(body, tail) {
+                    Some(formals) => self.open_producer_result(returned, tail, &formals),
+                    None => {
+                        let source = self.fed_source();
+                        crate::symbol_resolver::merge_inferred_ty_from_symbols(
+                            Some(&source),
+                            returned,
+                            tail,
+                        )
+                    }
+                },
             },
         }
+    }
+
+    /// The lambda result when `tail` is an unconstrained producer's result: the producer's declared
+    /// result with its variables bound by the returned value seen as that classifier.
+    fn open_producer_result(&self, returned: Ty, tail: Ty, formals: &[TyParamName]) -> Ty {
+        let source = self.fed_source();
+        let producer = crate::libraries::GenericSig {
+            formal_bounds: vec![Vec::new(); formals.len()],
+            formals: formals.to_vec(),
+            receiver: None,
+            params: vec![tail],
+            ret: tail,
+            return_policy: Default::default(),
+        };
+        let binds = crate::symbol_resolver::infer_generic_call_bindings_from_symbols(
+            &source,
+            &producer,
+            [(0, returned, false)],
+            None,
+        );
+        let joined = crate::types::ty_subst_keep_unbound_closed(tail, &binds);
+        if crate::types::ty_mentions_param(joined, formals) {
+            returned
+        } else {
+            joined
+        }
+    }
+
+    /// The variables of the unconstrained producer that ends the lambda body, when `tail` is its
+    /// result and so still mentions them.
+    fn open_producer_formals(&self, body: ExprId, tail: Ty) -> Option<Vec<TyParamName>> {
+        let result = super::conditional_branch::branch_value_expression(self.file, body);
+        let signature = self.unbound_contextual_result_signature(result)?;
+        crate::types::ty_mentions_param(tail, &signature.formals).then_some(signature.formals)
     }
 
     /// Check an anonymous function's expression body against its declared return type
@@ -722,6 +763,7 @@ impl Checker<'_> {
         let has_value_returns = self.lambda_returns.returned_type(lambda).is_some();
         let inferred = self.lambda_ret_ty(scope, lambda, body, tail, coerce_to_unit);
         let inferred = if !coerce_to_unit
+            && !has_value_returns
             && result_constraint.is_open()
             && !self.file.anon_fun_ret.contains_key(&lambda.0)
         {
