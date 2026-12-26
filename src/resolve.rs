@@ -35989,10 +35989,7 @@ impl<'a> Checker<'a> {
                 self.record_flexible_alias(e, operand, true);
                 narrowed
             }
-            Expr::Throw { operand } => {
-                self.expr(scope, operand); // any reference (a Throwable) — krusty doesn't model the hierarchy
-                Ty::Nothing
-            }
+            Expr::Throw { operand } => self.check_throw_operand(scope, operand),
             Expr::Return { value, label } => {
                 let target = self.lambda_returns.target(label.as_deref());
                 self.check_return_target(
