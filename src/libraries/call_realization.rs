@@ -31,6 +31,7 @@ pub struct DirectCFunction {
     abi: CFunctionAbi,
     variadic: bool,
     dereferenced: bool,
+    global: bool,
 }
 
 /// A member accessor of a C struct class an interop library declares. The accessor reads or
@@ -76,6 +77,7 @@ impl DirectCFunction {
             abi,
             variadic: false,
             dereferenced: false,
+            global: false,
         }
     }
 
@@ -86,6 +88,19 @@ impl DirectCFunction {
             dereferenced: true,
             ..Self::new(symbol)
         }
+    }
+
+    /// A C global variable the symbol names: the property's value is what its address holds.
+    pub(crate) fn global(symbol: &str) -> Self {
+        Self {
+            global: true,
+            ..Self::new(symbol)
+        }
+    }
+
+    /// Whether the symbol is a C variable rather than a function.
+    pub fn is_global(&self) -> bool {
+        self.global
     }
 
     /// Whether the value is what the call's result points to rather than the result itself.

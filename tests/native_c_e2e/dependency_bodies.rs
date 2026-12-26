@@ -157,6 +157,34 @@ fun box(): String {
 }
 ";
 
+const C_GLOBAL_PRODUCER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+package lib
+
+import platform.posix.fflush
+import platform.posix.stderr
+import platform.posix.stdout
+
+fun streamsDiffer(): Boolean = stderr != null && stdout != null && stderr != stdout
+
+fun flushed(): Int = fflush(stderr)
+";
+
+const C_GLOBAL_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+
+import lib.flushed
+import lib.streamsDiffer
+import platform.posix.stderr
+import platform.posix.stdout
+
+fun box(): String {
+    if (stderr == stdout) return \"source streams are one\"
+    if (!streamsDiffer()) return \"library streams are one\"
+    return if (flushed() == 0) \"OK\" else \"flush failed\"
+}
+";
+
 const VARIADIC_PRODUCER: &str = "\
 @file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
 package lib
@@ -1304,6 +1332,15 @@ fn an_official_library_body_passes_strings_to_c_functions() {
         C_STRING_PRODUCER,
         C_STRING_CONSUMER,
         "the library body passes a String to a fixed and to a variadic C function",
+    );
+}
+
+#[test]
+fn an_official_library_body_reads_a_c_global_through_the_carried_posix_library() {
+    run_against_official_library_with_carried_posix(
+        C_GLOBAL_PRODUCER,
+        C_GLOBAL_CONSUMER,
+        "the library body reads the C global stderr through krusty's own posix library",
     );
 }
 
