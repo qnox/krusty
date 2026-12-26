@@ -13,7 +13,8 @@ use crate::plugin_ir::types::{class_name, package_name};
 use crate::types::{TypeName, Visibility};
 use krusty_plugin_api::fir::{
     AnnotationHeader, ClassHeader, ClassKind, ClassStatus, MemberHeader, MemberKind, MemberStatus,
-    Modality, ModuleHeaders, ModuleStatuses, TopLevelHeader, Visibility as HeaderVisibility,
+    Modality, Modifiers, ModuleHeaders, ModuleStatuses, TopLevelHeader,
+    Visibility as HeaderVisibility,
 };
 
 use super::plugin_status::OpenByDefault;
@@ -97,6 +98,24 @@ impl HostedStatuses {
     }
 }
 
+/// The modifiers a declaration is written with, as a header says them.
+fn modifiers(flags: DeclarationFlags) -> Modifiers {
+    use DeclarationFlags as F;
+    Modifiers {
+        companion: flags.has(F::COMPANION),
+        inner: flags.has(F::INNER),
+        data: flags.has(F::DATA),
+        value: super::plugin_status::is_value(flags),
+        fun_interface: flags.has(F::FUN_INTERFACE),
+        operator: flags.has(F::OPERATOR),
+        infix: flags.has(F::INFIX),
+        inline: flags.has(F::INLINE),
+        suspend: flags.has(F::SUSPEND),
+        const_val: flags.has(F::CONST),
+        lateinit: flags.has(F::LATEINIT),
+    }
+}
+
 /// The headers sent, and which declaration each position of them is.
 struct Sent {
     module: ModuleHeaders,
@@ -136,6 +155,7 @@ impl Sent {
             kind: ClassKind::AnonymousObject,
             visibility: HeaderVisibility::Local,
             modality: None,
+            modifiers: Modifiers::default(),
             annotations: Vec::new(),
             type_parameters: Vec::new(),
             captured_type_parameters: Vec::new(),
@@ -374,6 +394,7 @@ impl Declarations<'_> {
                 visibility(stub.visibility)
             },
             modality,
+            modifiers: modifiers(flags),
             annotations: self.bare_annotations(stub),
             type_parameters: types.type_parameters,
             captured_type_parameters: types.captured_type_parameters,
@@ -435,6 +456,7 @@ impl Declarations<'_> {
             visibility: visibility(stub.visibility),
             modality,
             is_override: flags.has(F::OVERRIDE),
+            modifiers: modifiers(flags),
             // kotlinc's status phase reaches a local class's members before their annotations are
             // resolved, so no predicate matches them.
             annotations: if flags.has(F::LOCAL_CLASS) {

@@ -19,7 +19,7 @@ use crate::session::SessionRequest;
 mod fir;
 mod module_ir;
 
-pub(crate) const PROTOCOL: u32 = 13;
+pub(crate) const PROTOCOL: u32 = 14;
 
 const HELLO: u8 = 0;
 const LOAD: u8 = 1;
@@ -681,7 +681,8 @@ mod tests {
     #[test]
     fn a_fir_status_request_frames_each_header_in_field_order() {
         use crate::fir::{
-            ClassHeader, ClassKind, MemberHeader, MemberKind, Modality, TopLevelHeader, Visibility,
+            ClassHeader, ClassKind, MemberHeader, MemberKind, Modality, Modifiers, TopLevelHeader,
+            Visibility,
         };
         let header = ClassHeader {
             name: ClassName {
@@ -692,6 +693,11 @@ mod tests {
             kind: ClassKind::Interface,
             visibility: Visibility::Internal,
             modality: Some(Modality::Open),
+            modifiers: Modifiers {
+                companion: true,
+                lateinit: true,
+                ..Modifiers::default()
+            },
             annotations: vec![],
             type_parameters: vec![],
             captured_type_parameters: vec![],
@@ -702,6 +708,7 @@ mod tests {
                 visibility: Visibility::Private,
                 modality: None,
                 is_override: true,
+                modifiers: Modifiers::default(),
                 annotations: vec![],
                 type_parameters: vec![],
                 context_parameters: vec![],
@@ -721,6 +728,7 @@ mod tests {
                     visibility: Visibility::Public,
                     modality: None,
                     is_override: false,
+                    modifiers: Modifiers::default(),
                     annotations: vec![],
                     type_parameters: vec![],
                     context_parameters: vec![],
@@ -738,19 +746,20 @@ mod tests {
         expected.push(1);
         expected.extend_from_slice(&1u32.to_be_bytes());
         put_str(&mut expected, "Service");
-        expected.extend_from_slice(&[1, 1, 2]);
+        // Interface, internal, open, then the first and eleventh modifier bits.
+        expected.extend_from_slice(&[1, 1, 2, 0b100, 0b1]);
         // No annotations, type parameters, captured ones or supertypes, and one member.
         expected.extend_from_slice(&[0; 16]);
         expected.extend_from_slice(&[0, 0, 0, 1]);
         expected.push(2);
         put_str(&mut expected, "run");
-        expected.extend_from_slice(&[3, 0, 1, 0, 0, 0, 0]);
+        expected.extend_from_slice(&[3, 0, 1, 0, 0, 0, 0, 0, 0]);
         expected.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
         expected.extend_from_slice(&1u32.to_be_bytes());
         put_str(&mut expected, "demo");
         expected.push(0);
         put_str(&mut expected, "top");
-        expected.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0]);
+        expected.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0]);
         expected.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
         let mut framed = (expected.len() as u32).to_be_bytes().to_vec();
         framed.extend(expected);

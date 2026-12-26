@@ -52,6 +52,21 @@ private fun show(parameter: FirValueParameter): String = listOfNotNull(
     parameter.annotations.joinToString { "@${it.annotationTypeRef.coneType.classId}" }.takeIf { it.isNotEmpty() },
 ).joinToString(" ")
 
+/** The modifiers a header says a declaration has. */
+private fun modifiers(status: FirDeclarationStatus): String = listOfNotNull(
+    "companion".takeIf { status.isCompanion },
+    "inner".takeIf { status.isInner },
+    "data".takeIf { status.isData },
+    "value".takeIf { status.isValue },
+    "fun-interface".takeIf { status.isFun },
+    "operator".takeIf { status.isOperator },
+    "infix".takeIf { status.isInfix },
+    "inline".takeIf { status.isInline },
+    "suspend".takeIf { status.isSuspend },
+    "const".takeIf { status.isConst },
+    "lateinit".takeIf { status.isLateInit },
+).joinToString(" ")
+
 private fun describe(declaration: FirDeclaration): String? = when (declaration) {
     is FirRegularClass -> "class ${declaration.name} <${declaration.typeParameters.joinToString { show(it) }}> : " +
         declaration.superTypeRefs.map { show(it) }.filter { it != "kotlin/Any" }.joinToString()
@@ -84,7 +99,7 @@ class Describing(session: FirSession) : FirStatusTransformerExtension(session) {
     override fun transformStatus(status: FirDeclarationStatus, declaration: FirDeclaration): FirDeclarationStatus {
         describe(declaration)
             ?.takeIf { probes(declaration) }
-            ?.let { java.io.File("REPORT").appendText(it + "\n") }
+            ?.let { java.io.File("REPORT").appendText("[${modifiers(status)}] $it\n") }
         return status
     }
 }
@@ -133,6 +148,25 @@ enum class ProbeEnum {
 }
 
 object ProbeObject : Base<String>
+
+data class ProbeData(val probeField: Int) {
+    companion object ProbeCompanion {
+        const val probeConstant = 1
+    }
+    operator fun plus(other: ProbeData): ProbeData = other
+    infix fun probeInfix(other: Int): Int = other
+}
+
+@JvmInline
+value class ProbeValue(val probeWrapped: Int)
+
+fun interface ProbeAction {
+    fun probeRun()
+}
+
+class ProbeLate {
+    lateinit var probeLateinit: String
+}
 
 inline fun <reified R : Comparable<R>> probeGeneric(vararg probeValues: Int, noinline probeBlock: R.(Int) -> Unit = {}) {}
 
