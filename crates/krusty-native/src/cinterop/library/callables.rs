@@ -28,7 +28,7 @@ pub(super) fn function_stubs(
     mapper: &Mapper<'_>,
     function: &CFunction,
     definition: Option<Definition>,
-    def_code_exported: bool,
+    def_code_exported: Option<&str>,
 ) -> Result<Vec<Function>, Unsupported> {
     let declarations = mapper.declarations;
     let Type::Function(signature) = declarations.ty(function.ty) else {
@@ -87,13 +87,13 @@ pub(super) fn function_stubs(
             "{} unsupported: function is defined in a header file",
             function.name
         ),
-        Some(Definition::DefFile) if def_code_exported => {
-            format!("{}{}", super::def_exports::PREFIX, function.name)
-        }
-        Some(Definition::DefFile) => format!(
-            "{} unsupported: function is defined in the .def file",
-            function.name
-        ),
+        Some(Definition::DefFile) => match def_code_exported {
+            Some(library) => super::def_exports::exported_name(library, &function.name),
+            None => format!(
+                "{} unsupported: function is defined in the .def file",
+                function.name
+            ),
+        },
     };
     let flags = if stable_names {
         flags::EXTERNAL_FUNCTION

@@ -3,7 +3,7 @@
 //! Kotlin/Native keeps a function the `.def` file's C code defines as LLVM bitcode in the library's
 //! `native/cstubs.bc` and binds the Kotlin declaration to a generated wrapper. krusty compiles that
 //! code with a C compiler instead, when the build has one, into an object whose functions are
-//! exported under [`PREFIX`] and their own names, and ships it as a static library in the
+//! exported under [`exported_name`], and ships it as a static library in the
 //! library's `included/` directory. The Kotlin declarations bind to those exported symbols
 //! directly, so a program links them like the functions of any header-declared C library, and the
 //! library does not depend on what any bitcode translator supports.
@@ -13,8 +13,21 @@ use crate::NativeTarget;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// What the exported name of a function the `.def` file defines starts with.
-pub(super) const PREFIX: &str = "krusty_def_";
+/// The name a function the `.def` file defines is exported under: the library's identity, so that
+/// two libraries that each define a helper of one name can be linked into one program.
+pub(super) fn exported_name(library: &str, function: &str) -> String {
+    let library: String = library
+        .chars()
+        .map(|letter| {
+            if letter.is_ascii_alphanumeric() {
+                letter
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("krusty_def_{library}_{function}")
+}
 
 /// The C compiler the build uses for `.def` code: `KRUSTY_CINTEROP_CC`, else the first of `clang`,
 /// `cc` and `gcc` on the path.
@@ -39,6 +52,8 @@ pub(super) struct Section<'a> {
     pub(super) system_dirs: Vec<PathBuf>,
     /// `#define` (`Some(value)`) and `#undef` lines of the `.def` file's `compilerOpts`.
     pub(super) macros: Vec<(String, Option<String>)>,
+    /// The library's `unique_name`.
+    pub(super) library: &'a str,
     pub(super) headers: &'a [String],
     pub(super) code: &'a str,
 }
@@ -53,7 +68,8 @@ pub(super) fn compile(section: &Section<'_>, names: &[&str]) -> Result<Vec<u8>, 
     source.push('\n');
     for name in names {
         source.push_str(&format!(
-            "extern __typeof__({name}) {PREFIX}{name} __attribute__((alias(\"{name}\")));\n"
+            "extern __typeof__({name}) {} __attribute__((alias(\"{name}\")));\n",
+            exported_name(section.library, name)
         ));
     }
     static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -74,8 +90,10 @@ fn run(section: &Section<'_>, source: &str, scratch: &Path) -> Result<Vec<u8>, C
     let output = scratch.join("def.o");
     std::fs::write(&input, source).map_err(|error| failed(&input, error))?;
     let mut command = Command::new(section.compiler);
+    // Position-independent code that needs only the relocations krusty's linker applies: a
+    // variable the code defines is reached pc-relative, not through the GOT.
     command
-        .args(["-c", "-O1", "-fPIC", "-w", "-o"])
+        .args(["-c", "-O1", "-fPIE", "-w", "-o"])
         .arg(&output);
     if section
         .compiler
