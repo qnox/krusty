@@ -30067,23 +30067,7 @@ impl<'a> Checker<'a> {
         // `x != null` (then-branch) / `x == null` (else-branch) narrows `T?` to `T`; the opposite
         // branch proves the operand null and narrows it to `Nothing?`.
         if let Expr::Binary { op, lhs, rhs, .. } = self.file.expr(cond).clone() {
-            if matches!(op, BinOp::Ne | BinOp::Eq | BinOp::RefNe | BinOp::RefEq) {
-                let narrows_then = matches!(op, BinOp::Ne | BinOp::RefNe);
-                let operand = match (self.file.expr(lhs), self.file.expr(rhs)) {
-                    (_, Expr::NullLit) => Some(lhs),
-                    (Expr::NullLit, _) => Some(rhs),
-                    _ => None,
-                };
-                if let Some(operand) = operand {
-                    if narrows_then != for_else {
-                        self.null_check_narrowings(scope, operand, &mut out, declined);
-                    } else {
-                        self.null_branch_narrowings(scope, operand, &mut out, declined);
-                    }
-                } else if matches!(op, BinOp::Eq | BinOp::RefEq) != for_else {
-                    self.equality_holds_narrowings(scope, lhs, rhs, &mut out, declined);
-                }
-            }
+            self.comparison_narrowings(scope, op, (lhs, rhs), for_else, &mut out, declined);
             return out;
         }
         if !for_else {

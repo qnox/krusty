@@ -281,4 +281,74 @@ impl Checker<'_> {
             out.push(narrowing);
         }
     }
+
+    /// What an equality or identity comparison proves in the branch where it holds (`for_else` =
+    /// the FALSE branch).
+    pub(super) fn comparison_narrowings(
+        &self,
+        scope: &CheckerScope<'_>,
+        op: BinOp,
+        (lhs, rhs): (ExprId, ExprId),
+        for_else: bool,
+        out: &mut Vec<(NarrowPath, Ty)>,
+        declined: &mut Vec<DeclinedFlowNarrowing>,
+    ) {
+        if !matches!(op, BinOp::Ne | BinOp::Eq | BinOp::RefNe | BinOp::RefEq) {
+            return;
+        }
+        // `x != null` (then-branch) / `x == null` (else-branch) narrows `T?` to `T`; the opposite
+        // branch proves the operand null and narrows it to `Nothing?`.
+        let operand = match (self.file.expr(lhs), self.file.expr(rhs)) {
+            (_, Expr::NullLit) => Some(lhs),
+            (Expr::NullLit, _) => Some(rhs),
+            _ => None,
+        };
+        let negated = matches!(op, BinOp::Ne | BinOp::RefNe);
+        if let Some(operand) = operand {
+            if negated != for_else {
+                self.null_check_narrowings(scope, operand, out, declined);
+            } else {
+                self.null_branch_narrowings(scope, operand, out, declined);
+            }
+        } else if negated == for_else {
+            self.equality_holds_narrowings(scope, lhs, rhs, out, declined);
+            if matches!(op, BinOp::RefEq | BinOp::RefNe) {
+                self.identity_narrowings(scope, lhs, rhs, out);
+            }
+        }
+    }
+
+    /// `lhs === rhs` also makes both operands one value, so a stable operand has the other
+    /// operand's type too.
+    fn identity_narrowings(
+        &self,
+        scope: &CheckerScope<'_>,
+        lhs: ExprId,
+        rhs: ExprId,
+        out: &mut Vec<(NarrowPath, Ty)>,
+    ) {
+        for (operand, other) in [(lhs, rhs), (rhs, lhs)] {
+            let Some(path) = self.expr_access_path(operand) else {
+                continue;
+            };
+            let Some(declared) = self.stable_path_ty(scope, &path, self.span(operand)) else {
+                continue;
+            };
+            let Some(&other_ty) = self.expr_types.get(other.0 as usize) else {
+                continue;
+            };
+            if other_ty.mentions_error() || matches!(other_ty.non_null(), Ty::Nothing | Ty::Null) {
+                continue;
+            }
+            let proven = if declared.upper_bound_admits_null() {
+                other_ty
+            } else {
+                other_ty.non_null()
+            };
+            // A supertype of the declared type adds nothing to it.
+            if !self.receiver_is_assignable(declared, proven) {
+                out.push((path, proven));
+            }
+        }
+    }
 }
