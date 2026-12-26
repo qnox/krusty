@@ -28,6 +28,8 @@ fn argument_mapping_and_overload_errors_match_kotlinc_exactly() {
         "class C(val x: Int = 1)\nfun g(): C = C(1, 2)",
         "class C(val a: Int) { constructor(a: String, b: String, c: String) : this(0) }\nfun g(): C = C(1, 2)",
         "fun f(vararg x: Int): Int = x.size\nfun g(): Int = f(\"no\")",
+        "fun f(a: Int) = a\nfun t() { f(1)\n { println() } }",
+        "fun g(b: () -> Unit) { b() }\nfun u() { g { }\n { println() } }",
         "fun f(x: Int = \"no\"): Int = x",
         // A constructor whose arguments map but mismatch outranks a same-named factory that the
         // arguments cannot be mapped onto, from source and from the stdlib alike.

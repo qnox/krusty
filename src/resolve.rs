@@ -32640,10 +32640,13 @@ impl<'a> Checker<'a> {
         }
         if !vararg && got > value_count {
             if let Some(display) = function.declaration() {
-                self.diags.report_error(
-                    span,
-                    crate::diagnostic_wording::too_many_arguments(&display),
-                );
+                let finding: crate::diag::Finding =
+                    if self.is_lambda_on_new_line(args.get(value_count).copied()) {
+                        crate::diagnostic_wording::unexpected_trailing_lambda_on_a_new_line().into()
+                    } else {
+                        crate::diagnostic_wording::too_many_arguments(&display).into()
+                    };
+                self.diags.report_finding(span, finding);
                 return;
             }
         }

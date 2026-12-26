@@ -1800,6 +1800,9 @@ pub struct File {
     /// the last slot, not the next free positional one (`f("x") { }` on `f(a, m = d, builder)` ⇒ `m`
     /// defaults, the lambda fills `builder`).
     pub call_has_trailing_lambda: crate::fx_hash::HashSet<u32>,
+    /// Lambdas written on the line after the call they were passed to (`f(1)` newline `{ … }`):
+    /// where such a lambda has no parameter to take it, kotlinc words the error differently.
+    pub lambdas_on_new_line: crate::fx_hash::HashSet<u32>,
     /// End offset of the parenthesized portion of calls with trailing lambdas.
     pub trailing_call_close_paren_ends: crate::fx_hash::HashMap<u32, u32>,
     /// `ExprId`s of `Expr::Call`s produced from infix-call syntax (`a foo b`). The callee is still the
@@ -2075,6 +2078,7 @@ impl File {
         self.class_literal_references = Default::default();
         self.non_adjacent_member_dot_spans = Default::default();
         self.call_has_trailing_lambda = Default::default();
+        self.lambdas_on_new_line = Default::default();
         self.trailing_call_close_paren_ends = Default::default();
         self.infix_calls = Default::default();
         self.lambda_only_calls = Default::default();

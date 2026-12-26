@@ -752,6 +752,27 @@ impl Parser<'_> {
         }
     }
 
+    /// Whether the `{` on a following line is the trailing lambda of the call `lhs` whose value
+    /// arguments end just before it. kotlinc takes a lambda after a line break as the trailing
+    /// argument of a call that already has parentheses (`f(a)` newline `{ … }`); after a bare
+    /// name or selector, which has no call suffix yet, the line break ends the expression.
+    fn at_trailing_lambda_after_call(&self, lhs: ExprId) -> bool {
+        let previous = self.i.checked_sub(1).map(|previous| self.t[previous].kind);
+        (self.at(TokenKind::LBrace) || self.at_trailing_lambda_prefix_at(self.i))
+            && !self.no_trailing_lambda
+            && !self.parenthesized_expressions.contains(&lhs.0)
+            && match previous {
+                Some(TokenKind::RParen) => true,
+                // `g { … }` newline `{ … }`: kotlinc passes the second lambda to the same call.
+                Some(TokenKind::RBrace) => self.file.call_has_trailing_lambda.contains(&lhs.0),
+                _ => false,
+            }
+            && matches!(
+                self.file.expr(lhs),
+                Expr::Call { .. } | Expr::SafeCall { args: Some(_), .. }
+            )
+    }
+
     fn parse_postfix(&mut self, mut lhs: ExprId) -> ExprId {
         // Explicit type arguments parsed just before a call paren (`foo<Int>(…)`), attached to the
         // call once it is built so a constructor instantiation (`ArrayList<Int>()`) keeps its args.
@@ -763,11 +784,15 @@ impl Parser<'_> {
         // they do a lambda in parentheses.
         let mut pending_lambda_annotations: Vec<UseSiteAnnotation> = Vec::new();
         let mut lambda_follows_prefix = false;
+        // Whether the lambda being taken starts a line after the call it is passed to.
+        let mut lambda_on_new_line = false;
         loop {
             if std::mem::take(&mut lambda_follows_prefix) {
                 // fall through to the `{` the prefix leads to
-            } else if self.interrupted_with_newline() {
+            } else if self.interrupted_with_newline() && !self.at_trailing_lambda_after_call(lhs) {
                 break;
+            } else {
+                lambda_on_new_line = self.newline_before();
             }
             match self.kind() {
                 // Postfix `target++` / `target--` as a value (the old value). In statement position
@@ -1040,6 +1065,9 @@ impl Parser<'_> {
                             .or_default()
                             .extend(annotations);
                     }
+                    if lambda_on_new_line {
+                        self.file.lambdas_on_new_line.insert(lambda.0);
+                    }
                     let lspan = self.file.expr_spans[lhs.0 as usize];
                     let end = self.t[self.i.saturating_sub(1)].span;
                     let old = lhs;
@@ -1047,7 +1075,8 @@ impl Parser<'_> {
                     // same is true once one trailing lambda has already been attached: a following
                     // lambda invokes that call's result (`f { ... } { ... }`).
                     let append_to_existing_call = !self.parenthesized_expressions.contains(&old.0)
-                        && !self.file.call_has_trailing_lambda.contains(&old.0)
+                        && (lambda_on_new_line
+                            || !self.file.call_has_trailing_lambda.contains(&old.0))
                         && matches!(
                             self.file.expr(old),
                             Expr::Call { .. } | Expr::SafeCall { .. }
