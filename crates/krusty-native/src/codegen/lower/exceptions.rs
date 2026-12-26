@@ -909,30 +909,3 @@ impl BodyLowering<'_, '_, '_> {
         self.runtime_call("kt_to_string", &[any()], Ty::String, &[value])
     }
 }
-
-/// Whether the runtime helper `symbol` never leaves an exception pending: it records none through
-/// `kt_throw`, and whatever it calls does not either. Allocation is on the list because running out
-/// of memory ends the program, as it does for every allocation, and is not an exception. A helper
-/// that calls back into the program, dispatches to a member, or checks an index, a cast or a
-/// divisor is not.
-pub(super) fn runtime_cannot_throw(symbol: &str) -> bool {
-    matches!(
-        symbol,
-        "kt_has_no_interface_table"
-            | "kt_has_builtin_order"
-            | "kt_is_runtime_collection"
-            | "kt_is_instance"
-            | "kt_unit"
-            | "kt_gc_allocate"
-            | "kt_compare_byte"
-            | "kt_compare_short"
-            | "kt_compare_int"
-            | "kt_compare_long"
-            | "kt_compare_char"
-            | "kt_compare_boolean"
-            | "kt_div_int_nonzero"
-            | "kt_rem_int_nonzero"
-            | "kt_div_long_nonzero"
-            | "kt_rem_long_nonzero"
-    )
-}
