@@ -919,23 +919,31 @@ fn intrinsic_remember(
                 .map(|substitution| substitution.rebound_to(runtime.cache.target))
                 .collect();
             // A call checks at its instantiated signature: `cache`'s type variables are bound to
-            // the type arguments `remember` was applied to, by position.
-            let bindings = cached
+            // the type arguments `remember` was applied to, by position, and every one of them
+            // has such an argument.
+            let bindings = runtime
+                .cache
+                .type_parameters
                 .iter()
-                .filter_map(|substitution| {
-                    let crate::fir::FirTypeParameterRef::External { ordinal, .. } =
-                        substitution.parameter
-                    else {
-                        return None;
-                    };
-                    let formal = runtime.cache.type_parameters.get(ordinal as usize)?;
-                    Some((formal.clone(), substitution.value))
+                .enumerate()
+                .map(|(position, formal)| {
+                    let argument = cached
+                        .iter()
+                        .find(|substitution| {
+                            matches!(
+                                substitution.parameter,
+                                crate::fir::FirTypeParameterRef::External { ordinal, .. }
+                                    if ordinal as usize == position
+                            )
+                        })
+                        .expect("remember applies a type argument to each type parameter of cache");
+                    (formal.clone(), argument.value)
                 })
                 .collect::<crate::fx_hash::HashMap<_, _>>();
             for parameter in params.iter_mut() {
-                *parameter = crate::types::ty_subst_keep_unbound(*parameter, &bindings);
+                *parameter = crate::types::ty_subst(*parameter, &bindings);
             }
-            *ret = crate::types::ty_subst_keep_unbound(*ret, &bindings);
+            *ret = crate::types::ty_subst(*ret, &bindings);
         }
     }
     // Keep the checked application result of remember with the rebound cache substitutions.
