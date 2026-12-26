@@ -309,6 +309,7 @@ impl Backend for CraneliftBackend {
             // The common preparation replaces each bound call by its companion; the stdlib body
             // only throws, so no unit emits it.
             || declaration.is_cvariable_type_of()
+            || declaration.is_static_c_function()
     }
 
     fn realizes_dependency_getter(
