@@ -17,8 +17,19 @@ void kt_os_thread_set(KOsThread *block) {
 #endif
 }
 
+/* The program's first thread's block. */
+__attribute__((used)) static KOsThread kt_main_os_thread = {.running = 1};
+
+/* Whether a dynamic loader started the program, so the C library owns the thread pointer. */
+__attribute__((used)) static bool kt_loader_started;
+
 KOsThread *kt_os_thread_self(void) {
     KOsThread *block;
+    if (kt_loader_started) {
+        /* The pointer is glibc's thread control block, not a block of ours. Such a program has
+           one thread: the linker refuses one that imports from C and can start another. */
+        return &kt_main_os_thread;
+    }
 #if defined(__x86_64__)
     /* Every thread the layer knows has `%fs` set before it runs a line of the program, the first
        one in `_start`; the word there is the block's own address. */
@@ -31,14 +42,36 @@ KOsThread *kt_os_thread_self(void) {
     return block;
 }
 
-/* The program's first thread's block. */
-static KOsThread kt_main_os_thread = {.running = 1};
+#if defined(__x86_64__)
+/* Stores the running thread's block at `*%rdi`, for compiled code under `-Xnative-parallel`. It is
+   called with `preserve_all`, which allows no result, so it leaves every register as it found it
+   (the flags excepted). A program a dynamic loader started has the C library's thread control block
+   at `%fs:0`, not a block of ours, so it gets the first thread's block, as `kt_os_thread_self`
+   answers. */
+__asm__(".text\n"
+        ".globl kt_thread_block_preserved\n"
+        ".type kt_thread_block_preserved, @function\n"
+        "kt_thread_block_preserved:\n"
+        "  pushq %rax\n"
+        "  cmpb $0, kt_loader_started(%rip)\n"
+        "  jne 1f\n"
+        "  movq %fs:0, %rax\n"
+        "  jmp 2f\n"
+        "1:\n"
+        "  leaq kt_main_os_thread(%rip), %rax\n"
+        "2:\n"
+        "  movq %rax, (%rdi)\n"
+        "  popq %rax\n"
+        "  ret\n"
+        ".size kt_thread_block_preserved, .-kt_thread_block_preserved\n");
+#endif
 
+KRef *kt_thread_pending(void) { return (KRef *)&kt_os_thread_self()->pending; }
 /* What `errno` is on a thread with no block of its own: shared, so wrong only for a thread that
    foreign code started without the layer and that races another such thread. */
 static int kt_shared_error;
 
-int *__errno_location(void) {
+__attribute__((weak)) int *__errno_location(void) {
     KOsThread *self = kt_os_thread_self();
     return self != NULL ? &self->error : &kt_shared_error;
 }
@@ -52,6 +85,20 @@ static bool kt_main_os_thread_set;
 void kt_os_thread_begin(void) {
     if (!kt_main_os_thread_set) {
         kt_main_os_thread_set = true;
+        /* The auxiliary vector follows the environment; `AT_BASE` is the loader's load address,
+           present only when the kernel ran an interpreter first. That loader has already set the
+           thread pointer up for the C library, and replacing it breaks every C library function
+           that touches thread-local state (`malloc` first among them). */
+        char **cursor = kt_process_environment();
+        while (*cursor != NULL) {
+            cursor++;
+        }
+        for (const unsigned long *entry = (const unsigned long *)(cursor + 1); entry[0] != 0; entry += 2) {
+            if (entry[0] == 7 /* AT_BASE */ && entry[1] != 0) {
+                kt_loader_started = true;
+                return;
+            }
+        }
         kt_os_thread_set(&kt_main_os_thread);
         return;
     }
