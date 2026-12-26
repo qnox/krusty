@@ -380,6 +380,7 @@ mod tests {
             target_name: None,
             property_implementation: None,
             suspends: false,
+            forwarded_member: None,
         }
     }
 
