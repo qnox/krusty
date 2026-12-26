@@ -168,7 +168,8 @@ impl Emitter<'_> {
         // kotlinc rewrites a written upcast of a value class around its box: a value carried
         // unboxed is boxed in place and cast no further, and an already boxed (nullable) operand
         // is never null-checked and, as `Any`, never cast either.
-        let unsigned_upcast = self.is_written_unsigned_upcast(expression, semantic_arg);
+        let unsigned_upcast =
+            self.is_written_unsigned_upcast(expression, semantic_arg, type_operand);
         if unsigned_upcast && (physical_arg.is_jvm_scalar() || internal == "java/lang/Object") {
             if physical_arg.is_jvm_scalar() {
                 box_prim_free(
@@ -471,8 +472,14 @@ impl Emitter<'_> {
     }
 
     /// Whether `expression` is a written `as` that the checker proved an upcast of a native
-    /// unsigned value (`13u as Comparable<UInt>`, `x as Any`, `nullable as Comparable<UInt>`).
-    fn is_written_unsigned_upcast(&self, expression: ExprId, semantic_arg: Ty) -> bool {
+    /// unsigned value to a supertype (`13u as Comparable<UInt>`, `x as Any`,
+    /// `nullable as Comparable<UInt>`).
+    fn is_written_unsigned_upcast(
+        &self,
+        expression: ExprId,
+        semantic_arg: Ty,
+        type_operand: Ty,
+    ) -> bool {
         self.ir.written_casts.contains(&expression)
             && matches!(
                 self.ir.expr(expression),
@@ -483,6 +490,9 @@ impl Emitter<'_> {
                 }
             )
             && semantic_arg.non_null().is_unsigned()
+            // `x as UInt` of an operand that holds the box (a generic `T` bound to `UInt`) is a
+            // cast to the value class itself: the box is still cast and read, never left as is.
+            && !type_operand.non_null().is_unsigned()
     }
 
     /// kotlinc's `TypeIntrinsics.checkcast` for a non-safe cast to a mutable collection or a
@@ -1459,6 +1469,13 @@ mod tests {
         assert_eq!(code[0], 0x2a, "{code:?}");
         assert_eq!(code[1], CHECKCAST, "{code:?}");
         assert_eq!(code.len(), 5, "{code:?}");
+    }
+
+    #[test]
+    fn a_written_cast_of_an_unsigned_value_to_its_own_type_is_not_boxed() {
+        let code = emit_written_cast(Ty::UInt, Ty::UInt, true, "(I)I");
+        // `iload_0; ireturn`: the unsigned carrier is returned as it is.
+        assert_eq!(code, vec![0x1a, 0xac], "{code:?}");
     }
 
     #[test]
