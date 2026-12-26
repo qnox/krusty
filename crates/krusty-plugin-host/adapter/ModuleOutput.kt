@@ -36,6 +36,7 @@ import org.jetbrains.kotlin.ir.expressions.IrTry
 import org.jetbrains.kotlin.ir.expressions.IrWhen
 import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
 import org.jetbrains.kotlin.ir.symbols.IrTypeParameterSymbol
+import org.jetbrains.kotlin.ir.types.SimpleTypeNullability
 import org.jetbrains.kotlin.ir.types.IrSimpleType
 import org.jetbrains.kotlin.ir.types.IrStarProjection
 import org.jetbrains.kotlin.ir.types.IrType
@@ -646,6 +647,7 @@ internal class ModuleWriter(
                     else -> throw Refused("krusty's plugin IR does not cover the type parameter ${type.render()} yet")
                 }
                 writeInt(parameter.index)
+                writeBoolean(type.nullability == SimpleTypeNullability.DEFINITELY_NOT_NULL)
             }
             else -> throw Refused("krusty's plugin IR does not cover the type ${type.render()} yet")
         }
