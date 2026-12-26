@@ -188,9 +188,7 @@ impl BodyLowering<'_, '_, '_> {
         // across a call boundary — and the frames grow. The corpus priced that exactly: a
         // 100,000-deep recursion overflowed its stack when this was a call and does not when it is
         // a load. It is also what the design was costed at: one load, one predicted branch.
-        let slot = self.file.import_data("kt_pending")?;
-        let address = self.data_address(slot);
-        let pending = self.builder.ins().load(types::I64, trusted(), address, 0);
+        let pending = self.load_pending_exception()?;
         let target = self.unwind_target();
         let continuation = self.builder.create_block();
         self.builder

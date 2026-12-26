@@ -250,14 +250,14 @@ static void kt_acquire(KThread *thread) {
     kt_lock();
     kt_running = thread;
     thread->released = false;
-    kt_pending = thread->pending;
+    KT_PENDING = thread->pending;
     thread->pending = NULL;
 }
 
 /* Stop being the holder. The thread's registers and stack pointer are already recorded. */
 static void kt_release(KThread *thread) {
-    thread->pending = kt_pending;
-    kt_pending = NULL;
+    thread->pending = KT_PENDING;
+    KT_PENDING = NULL;
     thread->released = true;
     kt_running = NULL;
     kt_unlock();
@@ -504,7 +504,7 @@ void kt_callback_enter(KThreadEntry *entry, void *stack_bottom) {
     entry->thread = thread;
     kt_running = thread;
     thread->released = false;
-    kt_pending = NULL;
+    KT_PENDING = NULL;
 }
 
 void kt_callback_leave(KThreadEntry *entry) {
@@ -528,7 +528,7 @@ void kt_callback_leave(KThreadEntry *entry) {
         thread->released = true;
         thread->stack_bottom = 0;
         thread->saved_sp = 0;
-        kt_pending = NULL;
+        KT_PENDING = NULL;
         kt_running = NULL;
         kt_unlock();
         return;
@@ -539,7 +539,7 @@ void kt_callback_leave(KThreadEntry *entry) {
         thread->registers[i] = entry->outer_registers[i];
     }
     thread->saved_sp = entry->outer_sp;
-    kt_pending = entry->outer_pending;
+    KT_PENDING = entry->outer_pending;
     kt_release(thread);
 }
 
@@ -650,7 +650,7 @@ static void kt_thread_main(void *start) {
     thread->tid = kt_current_thread_id();
     thread->stack_bottom = (uintptr_t)&bottom;
     thread->released = false;
-    kt_pending = NULL;
+    KT_PENDING = NULL;
     void (*routine)(KRef) = thread->start_routine;
     KRef argument = thread->start_argument;
     thread->start_argument = NULL;

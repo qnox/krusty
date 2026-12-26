@@ -24,7 +24,7 @@ gc	kt_weak_count	lock	weak reference table
 gc	kt_weak_entries	lock	weak reference table
 gc	kt_weak_reference_type	lock	recorded when the first weak reference is made
 lang	kt_literals	lock	string literal list; grows when a literal is first used
-lang	kt_pending	thread	the exception in flight of the running thread
+lang	kt_pending	thread	the exception in flight of the running thread; unused in a -Xnative-parallel program, whose threads keep it in their block
 lang	kt_pending_root	lock	whether kt_pending is registered as a root
 maps	kt_boolean_companion.object	init-once	static object whose fields are never written
 maps	kt_byte_companion.object	init-once	static object whose fields are never written

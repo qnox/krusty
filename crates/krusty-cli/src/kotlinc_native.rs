@@ -176,6 +176,12 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
             )
         })?,
     };
+    if parallel && target.konan_name() != Some("linux_x64") {
+        return Err(format!(
+            "-Xnative-parallel is supported on linux_x64 only, not {}",
+            target.konan_name().unwrap_or("this target")
+        ));
+    }
     if !has_sources {
         return Err("no source files".to_string());
     }
@@ -229,6 +235,14 @@ mod tests {
 
     fn arguments(text: &str) -> Vec<String> {
         text.split(' ').map(str::to_string).collect()
+    }
+
+    #[test]
+    fn native_parallel_is_refused_where_it_is_not_supported() {
+        assert_eq!(
+            parse(&arguments("-target linux_arm64 -Xnative-parallel a.kt")).unwrap_err(),
+            "-Xnative-parallel is supported on linux_x64 only, not linux_arm64"
+        );
     }
 
     #[test]

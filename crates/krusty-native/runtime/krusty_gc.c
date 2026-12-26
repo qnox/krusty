@@ -580,6 +580,11 @@ void kt_gc_collect(void) {
         }
     }
     kt_scan_registers_and_stack(stack_bottom);
+    /* The running thread's exception in flight: in a parallel program it is in its thread block, which
+       no root covers, and the other threads' were saved into their records when they released. */
+    if (KT_PENDING != NULL) {
+        kt_mark_candidate((uintptr_t)KT_PENDING);
+    }
     /* Every other attached thread is released, since this one holds the lock: its frames, its
        registers as it left them, and its exception in flight. */
     kt_threads_scan_released();

@@ -140,6 +140,14 @@ extern KThread *kt_running;
    per-thread chunk leases. */
 extern bool kt_multi;
 extern bool kt_parallel;
+/* This thread's exception slot in a program that runs its threads in parallel: a field of the block
+   `%fs` (`tpidr_el0`, `tp`) points to. Defined by the POSIX layer. */
+KRef *kt_thread_pending(void);
+/* The exception in flight on the running thread. Without `-Xnative-parallel` it is the one global
+   compiled code reads after every call; with it, a field of the thread's own block. Runtime code
+   reaches it only through this, so the two cannot disagree. */
+static inline KRef *kt_pending_slot(void) { return kt_parallel ? kt_thread_pending() : &kt_pending; }
+#define KT_PENDING (*kt_pending_slot())
 /* The collector returns every lease, with every thread stopped; a thread's end returns its own. */
 void kt_threads_forget_leases(void);
 void kt_gc_release_leases(KThread *thread);
