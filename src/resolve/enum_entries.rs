@@ -1284,6 +1284,15 @@ impl Checker<'_> {
                 let crate::symbol_source::SymbolNamespace::Classifier(owner) = namespace else {
                     return None;
                 };
+                // A property the owner declares itself (a Java static field named `entries`)
+                // is the import's value; the synthetic classifier property only fills a gap.
+                if self
+                    .resolver()
+                    .associated_property(owner, &declared_name)
+                    .is_some()
+                {
+                    return None;
+                }
                 self.classifier_property_for_owner(owner, &declared_name)
             })
             .collect::<Vec<_>>();
