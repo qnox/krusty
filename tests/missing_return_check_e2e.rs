@@ -178,3 +178,38 @@ fn while_false_body_return_does_not_count() {
 fn do_while_conditional_return_can_still_fall_through() {
     assert_missing_return("fun f(): Int { do { if (false) return 1 } while (false) }");
 }
+
+// ---- endless loops ---------------------------------------------------------
+
+/// A function the lambda of which is invoked in place, as kotlin's `run` declares.
+const IN_PLACE: &str = "fun f(x: Int?): Int { run { LOOP } }";
+
+fn in_place(body: &str) -> String {
+    IN_PLACE.replace("LOOP", body)
+}
+
+#[test]
+fn endless_loop_in_a_lambda_invoked_in_place_ends_the_function() {
+    assert_accepts(&in_place("while (true) { if (x != null) return x }"));
+    assert_accepts(&in_place("do { if (x != null) return x } while (true)"));
+    assert_accepts(&in_place(
+        "while (true) { while (true) { break }; if (x == null) continue; return x }",
+    ));
+}
+
+#[test]
+fn broken_loop_in_a_lambda_invoked_in_place_still_needs_a_return() {
+    assert_missing_return(&in_place("while (true) { if (x == null) break; return x }"));
+}
+
+#[test]
+fn break_out_of_an_endless_loop_still_needs_a_return() {
+    assert_missing_return("fun f(): Int { while (true) { break } }");
+    assert_missing_return("fun f(): Int { do { break } while (true) }");
+    assert_missing_return("fun f(): Int { outer@ while (true) { while (true) { break@outer } } }");
+}
+
+#[test]
+fn break_from_a_lambda_leaves_the_endless_loop() {
+    assert_missing_return("fun f(x: Int?): Int { while (true) { x?.let { break } } }");
+}
