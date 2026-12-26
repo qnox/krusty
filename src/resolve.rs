@@ -166,6 +166,8 @@ mod callable_reference_publication;
 mod callable_reference_selection;
 mod candidate_applicability;
 mod candidate_display;
+mod candidate_mapping_failures;
+use candidate_mapping_failures::{MemberMappingFailure, RungMapping};
 mod class_literal_array_of_nothing;
 mod class_literal_receiver;
 mod class_literal_type_arguments;
@@ -25195,11 +25197,7 @@ impl MemberCallTowerRung {
 struct ExtensionRungSelection {
     selection: Option<CallableCandidateSelection>,
     overloads: Vec<crate::libraries::FunctionInfo>,
-}
-
-struct MemberMappingFailure {
-    failure: CallArgMappingFailure,
-    candidate: crate::libraries::FunctionInfo,
+    mapping: RungMapping,
 }
 
 struct SourceConstructorBindings<'a> {
@@ -26620,31 +26618,6 @@ impl<'a> Checker<'a> {
                         )
                     }),
         )
-    }
-
-    /// Preserve an argument-mapping failure only when every otherwise visible candidate rejects the
-    /// source argument list in exactly the same way. A candidate whose arguments map successfully
-    /// makes this a type/applicability failure instead, so callers must use the overload diagnostic.
-    fn unanimous_callable_mapping_failure(
-        &self,
-        scope: &CheckerScope<'_>,
-        call: ExprId,
-        args: &[ExprId],
-        type_args: &[Ty],
-        overloads: &[crate::libraries::FunctionInfo],
-    ) -> Option<(CallArgMappingFailure, crate::libraries::FunctionInfo)> {
-        let mut failures =
-            self.callable_mapping_failures(scope, call, args, type_args, overloads)?;
-        let same_mapping_shape = failures.first().is_some_and(|(_, first)| {
-            failures
-                .iter()
-                .skip(1)
-                .all(|(_, candidate)| Self::same_argument_mapping_shape(first, candidate))
-        });
-        if !same_mapping_shape {
-            return None;
-        }
-        take_unanimous_mapping_error(&mut failures)
     }
 
     /// Each visible candidate's argument-mapping failure, or `None` when a candidate maps the
@@ -40833,6 +40806,7 @@ impl<'a> Checker<'a> {
             .filter(|function| function.is_extension())
             .cloned()
             .collect();
+        let mut mapping = candidate_mapping_failures::MappingRecord::default();
         let selection = self.select_callable_candidate(
             scope,
             CallArgs {
@@ -40843,11 +40817,16 @@ impl<'a> Checker<'a> {
             type_args,
             Some(rt),
             CallResultConstraint::direct(expected),
-            overloads.clone(),
+            candidate_mapping_failures::RecordedFamily {
+                overloads: overloads.clone(),
+                mapping: Some(&mut mapping),
+            },
         );
+        let family = 0..overloads.len();
         ExtensionRungSelection {
             selection,
             overloads,
+            mapping: RungMapping::new(mapping, family),
         }
     }
 
@@ -40887,6 +40866,7 @@ impl<'a> Checker<'a> {
         let ExtensionRungSelection {
             selection,
             overloads,
+            mapping,
         } = extension;
         let CallArgs {
             call: e,
@@ -40902,9 +40882,7 @@ impl<'a> Checker<'a> {
                         return Some(Ty::Error);
                     }
                 }
-                if let Some((failure, candidate)) =
-                    self.unanimous_callable_mapping_failure(scope, e, args, type_args, &overloads)
-                {
+                if let Some((failure, candidate)) = mapping.unanimous_failure() {
                     let params = candidate.semantic_params().to_vec();
                     self.report_callable_arg_mapping_error(
                         e,

@@ -442,7 +442,7 @@ impl Checker<'_> {
                     mapped
                         .iter()
                         .map(|(candidate, _)| candidate.clone())
-                        .collect(),
+                        .collect::<Vec<_>>(),
                 );
                 let selected = selection
                     .and_then(CallableCandidateSelection::available)
@@ -1817,7 +1817,7 @@ impl Checker<'_> {
                 shaped
                     .iter()
                     .map(|(overload, _)| (*overload).clone())
-                    .collect(),
+                    .collect::<Vec<_>>(),
             );
             let positions = match selection {
                 Some(
@@ -2091,7 +2091,7 @@ impl Checker<'_> {
             shaped
                 .iter()
                 .map(|(overload, _)| overload.clone())
-                .collect(),
+                .collect::<Vec<_>>(),
         );
         let positions = match selection {
             // Kotlin resolves a call whose only shaped candidate is inapplicable to that
