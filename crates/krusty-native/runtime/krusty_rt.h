@@ -970,6 +970,8 @@ enum {
     KT_LIBRARY_REFERENCE_EQUALITY_ASKS_RECEIVER = 4,
     /* The integral ranges inherit progression equality and hashing from Kotlin 2.5. */
     KT_LIBRARY_RANGES_USE_PROGRESSION_MEMBERS = 8,
+    /* `Quirk::NativeListKeepsBoxedInts`: a list keeps the box it was given, never raw numbers. */
+    KT_LIBRARY_LISTS_KEEP_BOXED_INTS = 16,
 };
 
 /* The library behaviours `kt_runtime_library_quirks` set. */

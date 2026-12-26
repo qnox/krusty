@@ -8,6 +8,8 @@
 void kt_program_entry(void) {
     int stack_bottom;
     kt_runtime_init(&stack_bottom);
+    /* Boxes keep their identity in a list under kotlinc-native's runtime details. */
+    kt_runtime_library_quirks(KT_LIBRARY_LISTS_KEEP_BOXED_INTS);
     KRef one = kt_box_int(1000);
     KRef two = kt_box_int(2000);
     KRef list = kt_mutable_list_new();
@@ -16,15 +18,13 @@ void kt_program_entry(void) {
     kt_mutable_list_add_all(list, list);
     CHECK(kt_pending_exception() == NULL, "addAll of the list itself raised\n");
     CHECK(kt_list_size(list) == 4, "addAll of the list itself did not double it\n");
-    /* Compared by value: a boxed `Int` has no identity, and a list of them may keep the numbers. */
-    CHECK(kt_unbox_int(kt_list_get(list, 0)) == 1000 && kt_unbox_int(kt_list_get(list, 1)) == 2000
-              && kt_unbox_int(kt_list_get(list, 2)) == 1000
-              && kt_unbox_int(kt_list_get(list, 3)) == 2000,
+    CHECK(kt_list_get(list, 0) == one && kt_list_get(list, 1) == two
+              && kt_list_get(list, 2) == one && kt_list_get(list, 3) == two,
           "addAll of the list itself appended something other than its elements\n");
 
     /* An immutable list appended to a growable one, which is the ordinary case, still works. */
     KRef tail = kt_list_single(one);
     kt_mutable_list_add_all(list, tail);
-    CHECK(kt_list_size(list) == 5 && kt_unbox_int(kt_list_get(list, 4)) == 1000, "addAll of a list lost it\n");
+    CHECK(kt_list_size(list) == 5 && kt_list_get(list, 4) == one, "addAll of a list lost it\n");
     kt_sys_write(1, "OK\n", 3);
 }

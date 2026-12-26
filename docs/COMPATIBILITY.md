@@ -43,6 +43,9 @@ element and not for two.
   left out by default. `-Xkotlinc-native-runtime` reproduces all of them, and
   `-Xkotlinc-native-runtime=SingleElementListIsArrayList` only the ones named. A program that
   depends on such a detail compiles unchanged with the key.
+- `NativeListKeepsBoxedInts`: a runtime `ArrayList<Int>` keeps its numbers in a primitive array, so a
+  box added to it is not the box a read answers (`===`). Kotlin promises nothing about the identity
+  of a boxed number; the key restores kotlinc-native's, with the list keeping the boxes.
 - Only a difference a program can observe is a quirk. A change that affects speed or memory alone
   needs no entry and no key.
 - What Kotlin documents stays the same in both modes: the values a program computes, the exceptions
