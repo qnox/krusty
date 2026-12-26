@@ -1018,6 +1018,14 @@ fn wasm_math_floor_and_ceil_round_toward_the_right_infinity() {
 }
 
 #[test]
+fn wasm_float_literals_with_digit_separators_keep_their_value() {
+    expect_wasm_box(
+        include_str!("box_regressions/floatLiteralDigitSeparators.kt"),
+        "floatLiteralDigitSeparators",
+    );
+}
+
+#[test]
 fn wasm_count_trailing_zero_bits_matches_the_jvm() {
     expect_wasm_box(
         include_str!("box_regressions/countTrailingZeroBits.kt"),

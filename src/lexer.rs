@@ -797,6 +797,17 @@ impl<'a> Lexer<'a> {
         Token { kind, span }
     }
 
+    /// Decimal digits with `_` separators between them (`1_000`), as the fraction and the exponent of a
+    /// floating literal take them. A `_` that no digit follows is not part of the literal.
+    fn digits_with_separators(&mut self) {
+        while self.i < self.b.len() && (self.b[self.i].is_ascii_digit() || self.b[self.i] == b'_') {
+            self.i += 1;
+        }
+        while self.b[self.i - 1] == b'_' {
+            self.i -= 1;
+        }
+    }
+
     fn number(&mut self, lo: u32) -> Token {
         // Hex (`0xFF`) / binary (`0b1010`) integer literals (digits, `_` separators, optional `L`).
         if self.b[self.i] == b'0' && matches!(self.peek2(), b'x' | b'X' | b'b' | b'B') {
@@ -834,9 +845,7 @@ impl<'a> Lexer<'a> {
         if self.peek() == b'.' && self.peek2().is_ascii_digit() {
             is_double = true;
             self.i += 1;
-            while self.i < self.b.len() && self.b[self.i].is_ascii_digit() {
-                self.i += 1;
-            }
+            self.digits_with_separators();
         }
         // Scientific notation: `1e5`, `1.5E-3`, `9.2E18f`.
         if self.peek() == b'e' || self.peek() == b'E' {
@@ -845,9 +854,7 @@ impl<'a> Lexer<'a> {
             if self.peek() == b'+' || self.peek() == b'-' {
                 self.i += 1;
             }
-            while self.i < self.b.len() && self.b[self.i].is_ascii_digit() {
-                self.i += 1;
-            }
+            self.digits_with_separators();
         }
         let kind = if self.peek() == b'f' || self.peek() == b'F' {
             self.i += 1; // `1.5f` / `1f` — a Float literal
