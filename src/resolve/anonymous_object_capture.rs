@@ -1702,7 +1702,7 @@ impl Checker<'_> {
                 .insert(d, capture_bindings.clone());
         }
         let uses_before_body = self.implicit_receiver_identity_uses.mark();
-        let saved = self.take_body_state();
+        let saved = self.take_body_state(false);
         self.check_class(scope, cl, d);
         self.restore_body_state(saved);
         if self.discovers_captures_at_construction
@@ -1719,7 +1719,7 @@ impl Checker<'_> {
                 .replace(crate::fx_hash::HashSet::default());
             let prev_discover = std::mem::replace(&mut self.discover_anonymous_captures, true);
             let prev_rechecks = std::mem::replace(&mut self.rechecks_completed_local_methods, true);
-            let saved = self.take_body_state();
+            let saved = self.take_body_state(false);
             self.check_class(scope, cl, d);
             self.restore_body_state(saved);
             self.rechecks_completed_local_methods = prev_rechecks;

@@ -984,7 +984,7 @@ impl Checker<'_> {
             "resolve",
             "force local method dependency declaration={declaration:?}",
         );
-        let saved_body = self.take_body_state();
+        let saved_body = self.take_body_state(false);
         let saved_this_labels =
             std::mem::replace(&mut self.this_labels, dependency.this_labels.clone());
         let saved_extension_receiver_labels = std::mem::replace(

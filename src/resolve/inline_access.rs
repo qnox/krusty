@@ -25,6 +25,13 @@ pub(super) struct InlineAccessState {
     reported_public_api_calls: HashSet<ExprId>,
     /// Inline-parameter reads already reported as illegal usages.
     reported_parameter_usages: HashSet<ExprId>,
+    /// Enclosing inline body depths set aside while checking a nested or anonymous class body.
+    saved_class_body_depths: Vec<SavedClassBodyDepths>,
+}
+
+struct SavedClassBodyDepths {
+    non_private_inline_depth: u32,
+    suspended_inline_body_depth: Option<u32>,
 }
 
 /// Depth flags pushed when checking an `inline` function or accessor body.
@@ -46,21 +53,27 @@ impl InlineAccessState {
     /// That class's own non-inline constructors and methods are compiled into the class itself
     /// (so direct field loads of its own properties are valid), while `public_api_depth` and
     /// `effective_public_api_depth` intentionally remain active because `kotlinc` still hides
-    /// explicit backing-field types and rejects non-public-API calls inside them.
-    pub(super) fn take_non_private_inline_depth(&mut self) -> u32 {
-        std::mem::replace(&mut self.non_private_inline_depth, 0)
+    /// explicit backing-field types and rejects non-public-API calls inside them. When entering
+    /// an anonymous object's body, also set aside `inline_body_depth`, because kotlinc does not
+    /// treat an anonymous object's body as part of the enclosing `inline` body.
+    pub(super) fn suspend_for_class_body(&mut self, anonymous_object: bool) {
+        let saved = SavedClassBodyDepths {
+            non_private_inline_depth: std::mem::replace(&mut self.non_private_inline_depth, 0),
+            suspended_inline_body_depth: anonymous_object
+                .then(|| std::mem::take(&mut self.inline_body_depth)),
+        };
+        self.saved_class_body_depths.push(saved);
     }
 
-    pub(super) fn take_inline_body_depth(&mut self) -> u32 {
-        std::mem::take(&mut self.inline_body_depth)
-    }
-
-    pub(super) fn restore_inline_body_depth(&mut self, depth: u32) {
-        self.inline_body_depth = depth;
-    }
-
-    pub(super) fn restore_non_private_inline_depth(&mut self, depth: u32) {
-        self.non_private_inline_depth = depth;
+    pub(super) fn restore_class_body(&mut self) {
+        let saved = self
+            .saved_class_body_depths
+            .pop()
+            .expect("balanced class body inline-depth save/restore");
+        self.non_private_inline_depth = saved.non_private_inline_depth;
+        if let Some(depth) = saved.suspended_inline_body_depth {
+            self.inline_body_depth = depth;
+        }
     }
 }
 
