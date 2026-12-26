@@ -1,3 +1,5 @@
+import kotlin.reflect.KProperty0
+
 object Constants {
     const val text: String = "1"
     const val number: Int = 4
@@ -20,7 +22,8 @@ fun box(): String {
     val fromObject: () -> String = Constants::text
     val fromValue: () -> Int = constants()::number
     val fromCompanion: () -> Long = (Holder)::wide
-    val actual = fromObject() + fromValue() + fromCompanion()
-    if (actual != "149") return "FAIL: $actual"
+    val property: KProperty0<Int> = Constants::number
+    val actual = fromObject() + fromValue() + fromCompanion() + property.get()
+    if (actual != "1494") return "FAIL: $actual"
     return if (evaluations == 1) "OK" else "FAIL: evaluations $evaluations"
 }

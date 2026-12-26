@@ -20,6 +20,10 @@ fn a_function_valued_reference_to_a_const_property_matches_kotlinc_and_runs() {
             "Holder",
             "Holder$Companion",
             "ConstPropertyReferenceKt",
+            "ConstPropertyReferenceKt$box$fromObject$1",
+            "ConstPropertyReferenceKt$box$fromValue$1",
+            "ConstPropertyReferenceKt$box$fromCompanion$1",
+            "ConstPropertyReferenceKt$box$property$1",
         ],
     );
 }
