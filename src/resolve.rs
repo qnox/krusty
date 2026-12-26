@@ -41601,9 +41601,15 @@ impl<'a> Checker<'a> {
             self.postponed_diagnostics.discard(e);
         }
         let probe_mark = open_input.then_some(self.diags.diags.len());
+        // The annotations written on the lambda (`@Ann { … }`, `f @Ann { … }`) apply to it as
+        // they do to any expression, once its inputs are fixed and the check is the final one.
+        let policy_depth = (!open_input).then(|| self.push_expression_policies(scope, e));
         let checked = self.check_lambda_with_implicit_receivers_and_return_labeled_now(
             scope, e, shape, label, mode,
         );
+        if let Some(depth) = policy_depth {
+            self.active_lexical_policies.truncate(depth);
+        }
         if let Some(mark) = probe_mark {
             self.postponed_diagnostics
                 .capture_since(e, self.diags, mark);
