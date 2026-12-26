@@ -98,13 +98,9 @@ pub(in super::super) fn plan(
             .filter(|(_, capture)| {
                 substituted_inline_lambdas.contains(capture)
                     && !anonymous_owned_substitution_edges.contains(&(copy, **capture))
-                    // Direct capture splicing does not own a suspend lambda's continuation-carrying
-                    // invoke shape; retain it as an ordinary closure capture for both source and
-                    // dependency template closures.
-                    && !matches!(
-                        ir.expr(**capture),
-                        IrExpr::Lambda { impl_fn, .. } if ir.suspend_funs.contains(impl_fn)
-                    )
+                // Direct capture splicing does not own a suspend lambda's continuation-carrying
+                // invoke shape; retain it as an ordinary closure capture for both source and
+                // dependency template closures.
             })
             .map(|(parameter, &lambda)| InlineCapture { parameter, lambda })
             .collect::<Vec<_>>();
@@ -815,7 +811,9 @@ fn captured_invocation_is_valid(
     else {
         return false;
     };
-    if usize::from(*arity) != args.len() || params.len() != args.len() {
+    // A suspend lambda's arity counts the continuation its implementation does not yet take.
+    let continuation = usize::from(ir.suspend_funs.contains(impl_fn));
+    if usize::from(*arity) != args.len() + continuation || params.len() != args.len() {
         return false;
     }
     let Some(parameter_types) = ir
@@ -1346,7 +1344,8 @@ fn splice_captured_lambda_invocation(
         } => (impl_fn, captures, inline_body, arity),
         _ => return None,
     };
-    if captures.len() != capture_slots.len() || usize::from(arity) != args.len() {
+    let continuation = usize::from(ir.suspend_funs.contains(&impl_fn));
+    if captures.len() != capture_slots.len() || usize::from(arity) != args.len() + continuation {
         return None;
     }
     let parameter_types = ir.functions.get(impl_fn as usize)?.params.clone();

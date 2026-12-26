@@ -888,7 +888,10 @@ pub(super) fn realize(
                     // class its original gets, so realizing it here would declare it twice.
                     || (inline_scoped
                         && !fused_in_inline
-                        && (ir.specialized_functions.contains_key(&fid)
+                        && (ir
+                            .specialized_functions
+                            .get(&fid)
+                            .is_some_and(|specialization| !specialization.consumed_inline_capture)
                             // A callee a call site inlines from its compiled body keeps its own
                             // class for such a lambda, which the call site regenerates; only an
                             // expanded function's copy reuses the class its original gets.
