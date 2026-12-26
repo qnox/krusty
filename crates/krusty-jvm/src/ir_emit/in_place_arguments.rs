@@ -1,6 +1,6 @@
 //! Emission-side admission for reading an `@InlineOnly` call's arguments in place.
 
-use krusty::ir::{Callee, IrBinOp, IrExpr, IrFile, IrIntrinsic, IrTypeOp, NullCheck};
+use krusty::ir::{Callee, IrBinOp, IrExpr, IrFile, IrIntrinsic, IrTypeOp};
 use krusty::libraries::InlineKind;
 use krusty::types::TyKind;
 
@@ -50,8 +50,17 @@ impl EmittedShape for Emitter<'_> {
         }
     }
 
+    /// An invocation of a function type beyond the numbered `FunctionN` interfaces passes its
+    /// arguments in an array that kotlinc fills through a temporary, so it keeps the stored path.
     fn plain_function_invocation(&self, invocation: u32) -> bool {
-        !self.machine_suspensions.contains_key(&invocation)
+        let numbered_arity = match self.ir.expr(invocation) {
+            IrExpr::InvokeFunction { args, .. } => {
+                args.len() <= krusty::jvm::names::MAX_NUMBERED_FUNCTION_ARITY
+            }
+            _ => true,
+        };
+        numbered_arity
+            && !self.machine_suspensions.contains_key(&invocation)
             && !self.ir.suspend_calls.contains_key(&invocation)
             && !self.ir.inline_regions.contains(&invocation)
             && self.transformed_result(invocation).is_none()
@@ -137,17 +146,27 @@ impl EmittedShape for Emitter<'_> {
                 Callee::Intrinsic { operation, .. } => straight_line_intrinsic(operation),
                 _ => false,
             },
+            IrExpr::InvokeFunction { func, args, .. } => {
+                !super::function_invocation::is_high_arity_function(args.len() as u8)
+                    && !matches!(
+                        self.ir.expr(*func),
+                        IrExpr::GetValue(value) if self.inline_lambda_alias(*value).is_some()
+                    )
+                    && !args
+                        .iter()
+                        .any(|&argument| self.spills_operand_prefix(argument))
+            }
             _ => false,
         }
     }
 }
 
 /// An intrinsic the backend writes as its operands and an instruction or invoke, with no
-/// temporary: an array or string access, a comparison's `compare`, an enum's `name()`, a
-/// `toString` of a nullable or unsigned value, a primitive array's `newarray`, a nullable
-/// floating-point `areEqual`, an `enumValueOf` of a named enum (its `E.valueOf` invoke). An
-/// intrinsic that splices an inline template (`enumValueOf` of a reified parameter,
-/// `enumEntries`), throws (`assert`) or builds a type (`typeOf`) keeps the stored path.
+/// temporary: an array or string access, a comparison's `compare`, an enum's `name()`, `values()`,
+/// or `entries`, a concrete `enumValueOf`, a `toString` of a nullable or unsigned value, a
+/// primitive array's `newarray`, or a nullable floating-point `areEqual`. Reified `enumValueOf<T>`
+/// stores its argument before its marker, `assert` throws, and `typeOf` builds a type, so those
+/// keep the stored path.
 fn straight_line_intrinsic(operation: &IrIntrinsic) -> bool {
     matches!(
         operation,
@@ -158,6 +177,8 @@ fn straight_line_intrinsic(operation: &IrIntrinsic) -> bool {
             | IrIntrinsic::StringLength
             | IrIntrinsic::EnumOrdinal
             | IrIntrinsic::EnumName
+            | IrIntrinsic::EnumValues { .. }
+            | IrIntrinsic::EnumEntries { .. }
             | IrIntrinsic::NullableAnyToString { .. }
             | IrIntrinsic::PrimitiveCompare { .. }
             | IrIntrinsic::UnsignedCompare { .. }
@@ -185,6 +206,7 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
     match ir.expr(expression) {
         IrExpr::GetValue(_)
         | IrExpr::Const(_)
+        | IrExpr::ClassConst { .. }
         | IrExpr::GetStatic(_)
         | IrExpr::ExternalStaticField { .. }
         | IrExpr::ExternalStaticInstance { .. }
@@ -192,8 +214,7 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
         | IrExpr::SingletonValue { .. }
         | IrExpr::EnumValues { .. }
         | IrExpr::EnumEntries { .. }
-        | IrExpr::ClassConst { .. }
-        | IrExpr::EnclosingInstance { .. }
+        | IrExpr::EnumSwitchKey { .. }
         | IrExpr::UnitInstance => true,
         // `new; dup; <arguments>; invokespecial`: a direct construction stores nothing either.
         IrExpr::New { args, defaults, .. }
@@ -272,6 +293,7 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
         // kotlinc's `h.items += F()` evaluates the receiver where `plusAssign`'s body loads it. A
         // `lateinit` field read's guard branches only within the argument, which kotlinc moves too.
         IrExpr::GetField { receiver, .. }
+        | IrExpr::EnclosingInstance { receiver, .. }
         | IrExpr::RefGet {
             holder: receiver, ..
         }
@@ -279,21 +301,20 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
             operand: receiver, ..
         }
         | IrExpr::LateinitInitialized { receiver, .. }
-        | IrExpr::NewArray { size: receiver, .. } => {
-            evaluates_without_local_writes(ir, *receiver, shape)
-        }
-        // A source `!!` is the value, a `dup` and `checkNotNull`. An implicit check over a Java
-        // value is lowered through a temporary the argument's code stores, so kotlinc keeps the
-        // whole call on the stored path: `String(out.toByteArray())` evaluates the array first.
-        IrExpr::NotNullAssert {
-            operand,
-            check: NullCheck::Source,
-        } => evaluates_without_local_writes(ir, *operand, shape),
+        | IrExpr::NewArray { size: receiver, .. }
+        | IrExpr::NotNullAssert {
+            operand: receiver, ..
+        } => evaluates_without_local_writes(ir, *receiver, shape),
         IrExpr::PropertyRead { receiver, .. }
         | IrExpr::EnumEntry {
             self_receiver: receiver,
             ..
         } => receiver.is_none_or(|receiver| evaluates_without_local_writes(ir, receiver, shape)),
+        IrExpr::Lambda { captures, sam, .. }
+            if !sam.as_ref().is_some_and(|target| target.nullable) =>
+        {
+            arguments_movable(ir, captures, shape)
+        }
         // A type operation is its operand and a `checkcast`, an `instanceof` or a `TypeIntrinsics`
         // invoke, and an `is T?` branches only within the argument: kotlinc's
         // `sb.appendLine(x as Any)` and `sb.appendLine(x is CharSequence)` stay in place. A
@@ -316,9 +337,12 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
 
 #[cfg(test)]
 mod tests {
-    use super::{arguments_movable, EmittedShape};
-    use krusty::ir::{IrBinOp, IrExpr, IrFile, IrTypeOp};
-    use krusty::types::type_name;
+    use super::{arguments_movable, straight_line_intrinsic, EmittedShape};
+    use krusty::ir::{
+        EnumValueOfDeclaration, IrBinOp, IrExpr, IrFile, IrIntrinsic, IrSamMethod, IrSamPlacement,
+        IrSamTarget, IrTypeOp,
+    };
+    use krusty::types::{type_name, Ty};
 
     /// Every construction, invoke and equality is plain: only the operator's own emission is in
     /// question.
@@ -339,6 +363,57 @@ mod tests {
         }
         fn plain_function_invocation(&self, _: u32) -> bool {
             true
+        }
+    }
+
+    struct NonPlainInvoke;
+
+    impl EmittedShape for NonPlainInvoke {
+        fn plain_construction(&self, _: u32) -> bool {
+            true
+        }
+        fn plain_invoke(&self, _: u32) -> bool {
+            false
+        }
+        fn plain_equality(&self, _: u32) -> bool {
+            true
+        }
+        fn plain_type_operation(&self, _: u32) -> bool {
+            true
+        }
+        fn plain_function_invocation(&self, _: u32) -> bool {
+            false
+        }
+    }
+
+    fn sam_target(nullable: bool) -> IrSamTarget {
+        IrSamTarget {
+            classifier: type_name("test/Sam"),
+            method: "run".to_string(),
+            method_target: IrSamMethod::FunctionTypeInvoke,
+            parameters: Vec::new(),
+            contravariant_parameters: Vec::new(),
+            result: Ty::Unit,
+            declared_parameters: Vec::new(),
+            declared_result: Ty::Unit,
+            interface_parameters: Vec::new(),
+            interface_result: Ty::Unit,
+            context_count: 0,
+            has_receiver: false,
+            suspend: false,
+            source_suspend: false,
+            requires_object_dispatch: false,
+            class_realization: false,
+            overridden_results: Vec::new(),
+            dispatch_methods: Vec::new(),
+            default_methods: Vec::new(),
+            function_adapter: false,
+            wraps_function_value: nullable,
+            nullable,
+            kotlin_interface: true,
+            parameter_identities: Vec::new(),
+            type_parameters: Vec::new(),
+            placement: IrSamPlacement::ThisFile,
         }
     }
 
@@ -447,5 +522,179 @@ mod tests {
             &[new_array_over_and],
             &Plain
         ));
+    }
+
+    #[test]
+    fn straight_line_loads_enums_and_class_constants_are_movable() {
+        let mut ir = IrFile::default();
+        let enum_name = type_name("test/E");
+        let zero_operand = [
+            ir.add_expr(IrExpr::ClassConst {
+                internal: Some(type_name("java/lang/String")),
+            }),
+            ir.add_expr(IrExpr::EnumEntry {
+                classifier: enum_name,
+                name: "A".into(),
+                self_receiver: None,
+            }),
+            ir.add_expr(IrExpr::StaticInstance {
+                owner: 0,
+                ty: 0,
+                field: "INSTANCE",
+            }),
+            ir.add_expr(IrExpr::SingletonValue {
+                classifier: type_name("test/Obj"),
+            }),
+            ir.add_expr(IrExpr::EnumValues {
+                classifier: enum_name,
+            }),
+            ir.add_expr(IrExpr::EnumEntries {
+                classifier: enum_name,
+            }),
+            ir.add_expr(IrExpr::EnumSwitchKey {
+                classifier: enum_name,
+                name: "A".into(),
+            }),
+        ];
+        assert!(arguments_movable(&ir, &zero_operand, &Plain));
+    }
+
+    #[test]
+    fn single_operand_straight_line_expressions_follow_their_operand() {
+        for (label, over_operand) in [
+            (
+                "enclosing_instance",
+                Box::new(|operand| IrExpr::EnclosingInstance {
+                    receiver: operand,
+                    inner: type_name("test/Inner"),
+                    outer: type_name("test/Outer"),
+                }) as Box<dyn Fn(u32) -> IrExpr>,
+            ),
+            (
+                "lateinit_initialized",
+                Box::new(|operand| IrExpr::LateinitInitialized {
+                    receiver: operand,
+                    class: 0,
+                    index: 0,
+                }),
+            ),
+            (
+                "ref_get",
+                Box::new(|operand| IrExpr::RefGet {
+                    holder: operand,
+                    elem: Ty::Int,
+                }),
+            ),
+            (
+                "lateinit_check",
+                Box::new(|operand| IrExpr::LateinitCheck {
+                    operand,
+                    name: "s".to_string(),
+                }),
+            ),
+            (
+                "new_array",
+                Box::new(|operand| IrExpr::NewArray {
+                    array_type: Ty::array(Ty::String),
+                    size: operand,
+                }),
+            ),
+            (
+                "enum_value_of",
+                Box::new(|operand| IrExpr::EnumValueOf {
+                    classifier: type_name("test/E"),
+                    arg: operand,
+                    declaration: EnumValueOfDeclaration::Member,
+                }),
+            ),
+        ] {
+            let mut movable = IrFile::default();
+            let param = movable.add_expr(IrExpr::GetValue(0));
+            let expr = movable.add_expr(over_operand(param));
+            assert!(arguments_movable(&movable, &[expr], &Plain), "{label}");
+
+            let (mut unmovable, and_expr) = operator(IrBinOp::And);
+            let expr = unmovable.add_expr(over_operand(and_expr));
+            assert!(!arguments_movable(&unmovable, &[expr], &Plain), "{label}");
+        }
+    }
+
+    #[test]
+    fn invoke_function_and_lambdas_respect_plain_invoke_and_nullability() {
+        let mut ir = IrFile::default();
+        let func = ir.add_expr(IrExpr::GetValue(0));
+        let arg = ir.add_expr(IrExpr::GetValue(1));
+        let invoke = ir.add_expr(IrExpr::InvokeFunction {
+            func,
+            args: vec![arg],
+            params: vec![Ty::Int],
+            ret: Ty::String,
+            owner: None,
+        });
+        assert!(arguments_movable(&ir, &[invoke], &Plain));
+        assert!(!arguments_movable(&ir, &[invoke], &NonPlainInvoke));
+
+        let plain_lambda = ir.add_expr(IrExpr::Lambda {
+            impl_fn: 0,
+            arity: 0,
+            captures: vec![func],
+            sam: None,
+            inline_body: None,
+        });
+        let non_null_sam = ir.add_expr(IrExpr::Lambda {
+            impl_fn: 0,
+            arity: 0,
+            captures: vec![func],
+            sam: Some(Box::new(sam_target(false))),
+            inline_body: None,
+        });
+        let nullable_sam = ir.add_expr(IrExpr::Lambda {
+            impl_fn: 0,
+            arity: 0,
+            captures: vec![func],
+            sam: Some(Box::new(sam_target(true))),
+            inline_body: None,
+        });
+        assert!(arguments_movable(
+            &ir,
+            &[plain_lambda, non_null_sam],
+            &Plain
+        ));
+        assert!(!arguments_movable(&ir, &[nullable_sam], &Plain));
+
+        let (mut unmovable, and_expr) = operator(IrBinOp::And);
+        let unmovable_func = unmovable.add_expr(IrExpr::GetValue(2));
+        let invoke_with_and = unmovable.add_expr(IrExpr::InvokeFunction {
+            func: unmovable_func,
+            args: vec![and_expr],
+            params: vec![Ty::Boolean],
+            ret: Ty::Unit,
+            owner: None,
+        });
+        assert!(!arguments_movable(&unmovable, &[invoke_with_and], &Plain));
+    }
+
+    #[test]
+    fn enum_intrinsics_allow_straight_line_forms_and_reject_reified_value_of() {
+        let concrete = Ty::obj("test/E");
+        let reified = Ty::ty_param("T", Ty::obj("kotlin/Enum"));
+        assert!(straight_line_intrinsic(&IrIntrinsic::EnumValues {
+            classifier: concrete
+        }));
+        assert!(straight_line_intrinsic(&IrIntrinsic::EnumValues {
+            classifier: reified
+        }));
+        assert!(straight_line_intrinsic(&IrIntrinsic::EnumEntries {
+            classifier: concrete
+        }));
+        assert!(straight_line_intrinsic(&IrIntrinsic::EnumEntries {
+            classifier: reified
+        }));
+        assert!(straight_line_intrinsic(&IrIntrinsic::EnumValueOf {
+            classifier: concrete
+        }));
+        assert!(!straight_line_intrinsic(&IrIntrinsic::EnumValueOf {
+            classifier: reified
+        }));
     }
 }

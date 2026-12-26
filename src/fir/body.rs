@@ -777,6 +777,11 @@ pub struct FirCastPlan {
     /// The operand's type and `T` erase to one classifier, as for an `is` test: the cast changes
     /// only type arguments or nullability.
     pub same_erased_upper_bound: bool,
+    /// The operand's class is already a subtype of `T`'s, or the same class with other type
+    /// arguments, nullability aside (`x as Any`, `x as X` over an `X`): the cast checks no class
+    /// at run time. Whether a null operand is rejected is the representation's decision, as
+    /// kotlinc's boxed value-class casts show.
+    pub statically_satisfied: bool,
     /// The parameter names the target's function types were written with, interned in the body
     /// ([`FirBody::cast_parameter_names`]); `None` when the target spells none.
     pub parameter_names: Option<FirCastParameterNamesId>,
