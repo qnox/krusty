@@ -905,8 +905,8 @@ class C {
 ",
             arguments: &[],
             diagnostics: &[
-                "AccessorModifiers.kt:3:9: error: [WRONG_MODIFIER_TARGET] Modifier 'final' is not applicable to 'property getter'.",
-                "AccessorModifiers.kt:4:9: error: [WRONG_MODIFIER_TARGET] Modifier 'open' is not applicable to 'property setter'.",
+                "AccessorModifiers.kt:3:9: error: [WRONG_MODIFIER_TARGET] Modifier 'final' is not applicable to 'getter'.",
+                "AccessorModifiers.kt:4:9: error: [WRONG_MODIFIER_TARGET] Modifier 'open' is not applicable to 'setter'.",
             ],
         },
         // A runtime type test whose target's arguments the operand does not prove.

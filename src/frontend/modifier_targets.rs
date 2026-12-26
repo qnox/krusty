@@ -389,8 +389,8 @@ impl Target {
             Target::AnnotationClass { .. } => "annotation class",
             Target::StandaloneObject { .. } => "standalone object",
             Target::CompanionObject => "companion object",
-            Target::PropertyGetter => "property getter",
-            Target::PropertySetter => "property setter",
+            Target::PropertyGetter => "getter",
+            Target::PropertySetter => "setter",
         }
     }
 }
