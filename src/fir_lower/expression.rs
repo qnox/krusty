@@ -595,6 +595,7 @@ impl BodyLowering<'_> {
                     substitutions,
                     adaptation: adaptation.as_deref(),
                     reference_ty: function_type.get(),
+                    origin,
                 },
                 super::checked::CheckedPropertyReceivers {
                     dispatch_receiver: *dispatch_receiver,
