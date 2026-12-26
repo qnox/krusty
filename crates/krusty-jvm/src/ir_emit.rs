@@ -354,6 +354,8 @@ pub(crate) struct EmitRun {
     /// The synthetic accessors each static owner declares for its private static declarations
     /// used from other classes; see [`static_accessors`].
     static_accessor_plan: std::cell::RefCell<static_accessors::StaticAccessorPlan>,
+    /// Every accessor the file may need, from which each pass selects its own plan.
+    static_accessor_candidates: std::cell::RefCell<static_accessors::StaticAccessorPlan>,
     /// Spill plans discovered for the suspend functions whose coroutine machine emission owns.
     /// Absent on the discovery pass and present on the one that builds the machine.
     machine_plans: std::cell::RefCell<coroutine_machine::MachinePlans>,
@@ -937,13 +939,11 @@ fn emit_all_with_class_meta_impl(
     };
     // The member bridges depend on neither dead nor rescued lambdas, so they are planned once,
     // before any emission pass, from the same class-member inventory the passes use.
-    access_bridges::plan_member_bridges(
-        ir,
-        facade,
-        env,
-        opts,
-        &static_accessors::emission_contexts(ir, &class_member_function_ids(ir, env)),
-    );
+    let class_member_fids = class_member_function_ids(ir, env);
+    let contexts = static_accessors::emission_contexts(ir, &class_member_fids);
+    access_bridges::plan_member_bridges(ir, facade, env, opts, &contexts);
+    static_accessors::plan_candidates(ir, env, &contexts, &class_member_fids);
+    drop(contexts);
     let lambda_rescue::DiscoveredLambdas {
         first,
         used,
@@ -1038,7 +1038,7 @@ fn emit_pass(
     let class_member_fids = class_member_function_ids(ir, env);
     let contexts = static_accessors::emission_contexts(ir, &class_member_fids);
     entries_mappings::seed_class_mappings(ir, facade, &contexts, env.signature_symbols, env.run);
-    static_accessors::replan(ir, env, &contexts, &class_member_fids);
+    static_accessors::select_for_pass(ir, env);
     drop(contexts);
     bytecode_inline_call::compile_inline_callees(ir, facade, env, opts, class_meta);
     // The facade constructs the file's local classes, and a class that references one as a class
@@ -1929,11 +1929,7 @@ fn emit_class(
             .map(|(_, parameter)| parameter.as_str())
             .or(field.type_param.as_deref());
         let field_sig = signature_formatter
-            .field_signature(
-                ty,
-                type_parameter,
-                field_visibility::backs_var_property(c, field_index),
-            )
+            .backing_field_signature(c, field_index, ty, type_parameter)
             .filter(|_| !field.is_property_delegate())
             .filter(|_| !field_is_inlined_capture(c, field_index));
         let physical_name = instance_field_jvm_name(ir, env.run, c, field_index);
@@ -2865,11 +2861,7 @@ fn emit_enum_class(
             .flatten();
         let access = field_visibility::declared_field_access(c, field_index, false);
         let signature = signature_formatter
-            .field_signature(
-                &f.ty,
-                f.type_param.as_deref(),
-                field_visibility::backs_var_property(c, field_index),
-            )
+            .backing_field_signature(c, field_index, &f.ty, f.type_param.as_deref())
             .filter(|_| !f.is_property_delegate())
             .filter(|_| !field_is_inlined_capture(c, field_index));
         cw.add_field_late_sig(
