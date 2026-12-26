@@ -1138,6 +1138,51 @@ fun box(): String {
     assert_eq!(outcome, Outcome::Pass, "nativeStartedWorker");
 }
 
+/// A singleton is published before its initializer finishes, so a thread that loops inside the
+/// initializer must keep the lock: a thread that reads the object meanwhile sees it complete.
+#[test]
+fn native_a_loop_in_a_singleton_initializer_does_not_expose_a_half_built_object() {
+    const SOURCE: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class)
+
+import kotlin.native.concurrent.Worker
+
+object Slow {
+    var total = 0L
+    var ready = 0
+    init {
+        var i = 0L
+        while (i < 400_000_000L) { total += i and 3L; i++ }
+        ready = 42
+    }
+}
+
+fun box(): String {
+    val worker = Worker.start()
+    worker.executeAfter(0) { Slow.ready }
+    // The worker holds the lock inside the initializer; this thread waits for it.
+    Worker.current.park(5_000, false)
+    val seen = Slow.ready
+    worker.requestTermination(true)
+    return if (seen == 42) "OK" else "saw a half-built object: $seen"
+}
+"#;
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        "nativeSingletonInitializerLoop",
+        &[(
+            "nativeSingletonInitializerLoop.kt".to_string(),
+            SOURCE.to_string(),
+        )],
+        SOURCE,
+    );
+    assert_eq!(outcome, Outcome::Pass, "nativeSingletonInitializerLoop");
+}
+
 /// PLATFORM-SPECIFIC: `kotlin.native.concurrent.Worker` exists only on Native, so there is no JVM
 /// oracle; kotlinc-native runs threads in parallel and prints `OK`. Here threads take turns on one
 /// lock, and a thread that loops in Kotlin without blocking must still give the lock to one that has
