@@ -17,18 +17,27 @@ open class Scope {
     }
 }
 
+class Mem : Scope()
+
+inline fun <R> mem(block: Mem.() -> R): R {
+    val scope = Mem()
+    try {
+        return scope.block()
+    } finally {
+        scope.top?.invoke()
+    }
+}
+
 // MODULE: user(scopes)
 // FILE: User.kt
 package user
 
 import scopes.*
 
-fun run(log: StringBuilder): String {
-    val scope = Scope()
-    scope.defer { log.append("a") }
-    scope.defer { log.append("b") }
-    scope.top?.invoke()
-    return "v"
+fun run(log: StringBuilder): String = mem {
+    defer { log.append("a") }
+    defer { log.append("b") }
+    "v"
 }
 
 // MODULE: main(scopes, user)
