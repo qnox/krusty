@@ -130,6 +130,7 @@ impl Checker<'_> {
         let mut mapped_declarations = HashMap::<usize, crate::libraries::GenericSig>::default();
         let mut unreachable_results = crate::fx_hash::HashSet::default();
         let mut discarded_reference_results = crate::fx_hash::HashSet::default();
+        let mut unresolved_context_names = crate::fx_hash::HashSet::default();
         let mut empty_intersection_diagnostics = HashMap::default();
         for (index, mut candidate) in overloads.iter().cloned().enumerate() {
             // Inference inputs belong to this call, not to the declaration selection publishes.
@@ -1433,6 +1434,9 @@ impl Checker<'_> {
             if score.unreachable_result {
                 unreachable_results.insert(index);
             }
+            if score.context_name_unresolved {
+                unresolved_context_names.insert(index);
+            }
             if score.discards_reference_result {
                 discarded_reference_results.insert(index);
             }
@@ -1480,6 +1484,11 @@ impl Checker<'_> {
             |candidate| unreachable_results.contains(&candidate.2),
             |candidate| discarded_reference_results.contains(&candidate.2),
         );
+        // A postponed context-sensitive name no candidate resolves still reports its own
+        // unresolved reference; where one candidate's parameter supplies it, the others drop.
+        call_applicability::retain_preferred(&mut applicable, |candidate| {
+            !unresolved_context_names.contains(&candidate.2)
+        });
         // kotlinc ranks a visibility error below every resolved candidate, on any tower rung: an
         // invisible candidate leaves the call to a visible one and is reported, or silenced by a
         // `@Suppress`, only when nothing visible applies. The invisible candidates then compete as

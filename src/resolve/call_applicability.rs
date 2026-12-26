@@ -25,6 +25,10 @@ pub(super) struct CallCandidateScore {
     /// parameter's class. The candidate stays for a lone-candidate report, but an overload the
     /// result does reach replaces it.
     pub(super) unreachable_result: bool,
+    /// An argument is a bare name the call postponed for context-sensitive resolution, and this
+    /// candidate's parameter classifier supplies no member of that name. kotlinc cannot resolve the
+    /// argument against this candidate, so an overload whose parameter does supply it replaces it.
+    pub(super) context_name_unresolved: bool,
     /// A callable-reference argument reaches a `Unit`-returning function parameter only because
     /// that parameter discards the reference's own non-`Unit` result. kotlinc ranks such an
     /// adapted candidate below one that takes the reference as it is.
@@ -78,6 +82,7 @@ impl CallCandidateScore {
             sam_signatures: Vec::new(),
             lambda_result_fits: true,
             unreachable_result: false,
+            context_name_unresolved: false,
             discards_reference_result: false,
         }
     }
@@ -138,6 +143,7 @@ pub(super) fn score_with_declaration(
     });
     let sam_signatures = std::cell::RefCell::new(vec![None; args.len()]);
     let lambda_result_mismatch = std::cell::Cell::new(false);
+    let context_name_unresolved = std::cell::Cell::new(false);
     let unreachable_result_seen = std::cell::Cell::new(false);
     let discards_reference_result = std::cell::Cell::new(false);
     let record_sam = |source: usize, expected: Ty| {
@@ -235,6 +241,9 @@ pub(super) fn score_with_declaration(
             checker.file.collection_literal_calls.contains(&argument.0)
                 && checker.collection_literal_target_available(expected);
         let contextual_name = checker.context_sensitive_argument_matches(scope, argument, expected);
+        if !contextual_name && checker.postponed_context_sensitive_name(argument).is_some() {
+            context_name_unresolved.set(true);
+        }
         crate::trace_compiler!(
             "expected_call",
             "score argument={argument:?} parameter={parameter} expected={expected:?} actual={semantic_actual:?} exact={}",
@@ -576,6 +585,7 @@ pub(super) fn score_with_declaration(
             lambda_result_fits: !lambda_result_mismatch.get(),
             discards_reference_result: discards_reference_result.get(),
             unreachable_result: unreachable_result_seen.get(),
+            context_name_unresolved: context_name_unresolved.get(),
         });
     }
     if arg_names.is_none() && !trailing_lambda {
@@ -607,6 +617,7 @@ pub(super) fn score_with_declaration(
             lambda_result_fits: !lambda_result_mismatch.get(),
             discards_reference_result: discards_reference_result.get(),
             unreachable_result: unreachable_result_seen.get(),
+            context_name_unresolved: context_name_unresolved.get(),
         });
     }
     let slots =
@@ -648,6 +659,7 @@ pub(super) fn score_with_declaration(
         lambda_result_fits: !lambda_result_mismatch.get(),
         discards_reference_result: discards_reference_result.get(),
         unreachable_result: unreachable_result_seen.get(),
+        context_name_unresolved: context_name_unresolved.get(),
     })
 }
 
