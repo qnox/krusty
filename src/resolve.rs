@@ -1924,6 +1924,9 @@ struct CtorDelegationCandidate {
     /// than an origin branch: source declarations provide it from `TypeRef`, while classpath semantic
     /// function signatures provide the equivalent `FnSig` flag.
     lambda_receivers: Vec<bool>,
+    /// Whether the call site sees the constructor. A list the site's access already filtered
+    /// holds only visible ones.
+    visible: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -28747,100 +28750,6 @@ impl<'a> Checker<'a> {
             signature,
         });
         scope.rebind(name, Ns::Function, ScopeBinding::Funs(entries));
-    }
-
-    fn select_source_constructor(
-        &self,
-        scope: &CheckerScope<'_>,
-        arguments: &CtorDelegationCall,
-        candidates: &[CtorDelegationCandidate],
-        equate_unresolved: bool,
-    ) -> SourceConstructorSelection {
-        let partial = arguments
-            .args
-            .iter()
-            .map(|argument| {
-                (!matches!(
-                    self.file.expr(*argument),
-                    Expr::Lambda { .. } | Expr::CallableRef { .. }
-                ))
-                .then_some(self.expr_types[argument.0 as usize])
-            })
-            .collect::<Vec<_>>();
-        let names = arguments
-            .names
-            .iter()
-            .any(Option::is_some)
-            .then_some(arguments.names.as_slice());
-        let mut rejected = Vec::new();
-        let mut scored = candidates
-            .iter()
-            .enumerate()
-            .filter_map(|(candidate_index, candidate)| {
-                let mut rejection = ConstructorCandidateRejection::new(candidate_index);
-                let Some(selected) = self.match_ctor_delegation_candidate(
-                    scope,
-                    arguments,
-                    candidate,
-                    &mut rejection,
-                ) else {
-                    rejected.push(rejection);
-                    return None;
-                };
-                let params = candidate.target.params();
-                let call_sig = CallSig::source(
-                    candidate.param_names.clone(),
-                    candidate.defaults.clone(),
-                    params
-                        .iter()
-                        .map(|parameter| match parameter.non_null().kind() {
-                            TyKind::Fun(function) => function.params.clone(),
-                            _ => Vec::new(),
-                        })
-                        .collect(),
-                    candidate.lambda_receivers.clone(),
-                    params
-                        .iter()
-                        .map(|parameter| match parameter.non_null().kind() {
-                            TyKind::Fun(function) => function.context_count,
-                            _ => 0,
-                        })
-                        .collect(),
-                    required_arity(params.len(), &candidate.defaults),
-                    candidate.vararg,
-                );
-                let contextual = self.contextual_call_shape(
-                    scope,
-                    params,
-                    &call_sig,
-                    candidate.context_count,
-                    names,
-                )?;
-                let rank = call_applicability::score(
-                    self,
-                    scope,
-                    &contextual.params,
-                    &contextual.call_sig,
-                    ArgSlots {
-                        args: &arguments.args,
-                        partial_arg_tys: &partial,
-                        arg_names: names,
-                        trailing_lambda: arguments.trailing_lambda,
-                    },
-                )
-                .map_or((0, std::cmp::Reverse(0), true), |score| score.rank);
-                Some(source_constructors::ScoredSourceConstructor {
-                    low_priority: candidate.low_priority,
-                    rank,
-                    index: candidate_index,
-                    resolved: selected,
-                })
-            })
-            .collect::<Vec<_>>();
-        if equate_unresolved {
-            source_constructors::equate_unresolved_constructor_scores(&mut scored);
-        }
-        self.choose_scored_source_constructor(arguments, candidates, scored, rejected)
     }
 
     fn select_ctor_delegation(
