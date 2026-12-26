@@ -233,7 +233,7 @@ fn universe_misses_generated_classifier(
         names.unresolved_segments.values().any(|segment| {
             generated
                 .iter()
-                .any(|classifier| classifier.simple_name == *segment)
+                .any(|classifier| classifier.simple_name == segment.name)
         })
     })
 }
