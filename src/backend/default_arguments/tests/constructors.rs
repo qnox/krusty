@@ -516,10 +516,26 @@ fn constructor_calls_this_lowering_cannot_realize_keep_their_checked_form() {
         .iter()
         .all(|class| class.secondary_ctors.is_empty()));
     assert_eq!(ir.classes[bare as usize].secondary_ctors.len(), 0);
-    assert_eq!(
-        ir.super_constructor_default_arguments[&type_name("demo/Child")],
-        vec![0]
-    );
+    // A `super(…)` to a dependency's constructor reaches the dependency's own default entry:
+    // the whole frame with a placeholder in the omitted parameter, then the mask.
+    let child = ir
+        .classes
+        .iter()
+        .find(|class| class.fq_name == type_name("demo/Child"))
+        .expect("the child class");
+    assert!(!ir
+        .super_constructor_default_arguments
+        .contains_key(&type_name("demo/Child")));
+    assert_eq!(child.super_ctor_params, vec![Ty::Int, Ty::Int]);
+    assert!(matches!(
+        ir.expr(child.super_args[0]),
+        IrExpr::AbsentArgument { ty: Ty::Int }
+    ));
+    assert!(matches!(
+        ir.expr(child.super_args[1]),
+        IrExpr::Const(crate::ir::IrConst::Int(1))
+    ));
+    assert!(ir.external_super_constructors[&type_name("demo/Child")].default_entry);
 }
 
 #[test]
