@@ -49,7 +49,6 @@ coroutines/featureIntersection/breakWithNonEmptyStack.kt
 coroutines/featureIntersection/suspendInlineSuspendFinally.kt
 coroutines/inlineClasses/direct/covariantOverrideSuspendFunWithNullableInlineClass_NullableInt_null.kt
 coroutines/inlineClasses/resume/covariantOverrideSuspendFunWithNullableInlineClass_NullableInt_null.kt
-coroutines/inlinedTryCatchFinally.kt
 coroutines/kt21080.kt
 coroutines/kt45377.kt
 coroutines/longRangeInSuspendCall.kt
@@ -59,7 +58,6 @@ coroutines/suspendFunctionAsCoroutine/superCallInterface.kt
 coroutines/suspendFunctionAsCoroutine/superCallOverload.kt
 coroutines/tailCallOptimizations/crossinline.kt
 coroutines/tailCallOptimizations/unit/functionReference.kt
-coroutines/tryFinallyWithHandleResult.kt
 coroutines/varSpilling/fakeInlinerVariables.kt
 delegatedProperty/delegatedOverride.kt
 delegatedProperty/genericDelegateUncheckedCast1.kt
