@@ -382,7 +382,9 @@ use operator_calls::{
 mod declaration_publication;
 mod declaring_receivers;
 mod enhanced_values;
+mod lambda_info;
 use declaration_publication::inferred_declaration_ty;
+pub use lambda_info::{LambdaCapture, LambdaInfo};
 mod overload_diagnostics;
 mod override_plans;
 mod override_results;
@@ -3175,19 +3177,6 @@ pub enum ImplicitPropertyWriteTarget {
         receiver: ImplicitReceiverSelection,
         access: Box<ResolvedPropertyAccess>,
     },
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub struct LambdaInfo {
-    pub receiver: Option<Ty>,
-    pub capture: LambdaCapture,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum LambdaCapture {
-    #[default]
-    Closure,
-    InlineSplice,
 }
 
 impl TypeInfo {
@@ -41046,9 +41035,10 @@ impl<'a> Checker<'a> {
             }
         }
         let argument_names = self.file.call_arg_names.get(&e.0).map(Vec::as_slice);
+        let applied = self.flexible_applied_params(e, args, &selected);
         let shape = self.contextual_call_shape(
             scope,
-            &selected.applied_params(),
+            &applied,
             &selected.call_sig,
             selected.context_count,
             argument_names,
