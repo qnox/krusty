@@ -125,6 +125,9 @@ pub struct DescriptionOwner<'a> {
     pub params: &'a [String],
     pub name: &'a str,
     pub has_receiver: bool,
+    /// The simple name of the class a member function is declared in: `this` and `this@Class`
+    /// name its dispatch receiver, as `this@name` names an extension receiver.
+    pub dispatch_class: Option<&'a str>,
 }
 
 /// The decoded description: the contract when every statement is a valid effect, and kotlinc's
@@ -451,6 +454,13 @@ impl<'a> Decoder<'a, '_> {
             && (name == "this" || name.strip_prefix("this@") == Some(self.owner.name))
         {
             return Some(ParamRef::Receiver);
+        }
+        if !self.owner.has_receiver {
+            if let Some(class) = self.owner.dispatch_class {
+                if name == "this" || name.strip_prefix("this@") == Some(class) {
+                    return Some(ParamRef::Receiver);
+                }
+            }
         }
         self.owner
             .params

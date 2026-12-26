@@ -470,6 +470,7 @@ mod tests {
                     params: &params,
                     name: fn_name,
                     has_receiver,
+                    dispatch_class: None,
                 },
                 &mut SpellingBinder,
             );
