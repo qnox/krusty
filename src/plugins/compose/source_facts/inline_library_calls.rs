@@ -304,7 +304,7 @@ impl BodyScope<'_> {
             .filter(|statement| self.calls.contains_key(statement))
             .collect::<Vec<_>>();
         if let Some(what) =
-            unsupported_body_expression(ir, *template, &[], &[], &Default::default())
+            unsupported_body_expression(ir, *template, (&[], &[], &Default::default()))
         {
             reject(what);
             return None;
