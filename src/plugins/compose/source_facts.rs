@@ -32,7 +32,10 @@ mod static_values;
 pub(super) use branches::{BranchGroup, BranchGroups};
 use branches::{Branched, GroupPlacement};
 use call_values::{argument_state, capture_kind, CallValues, CaptureKind};
-use callback_parameters::reject_result_callback_arguments;
+use callback_parameters::{
+    anonymous_signature, callback_result, composable_lambda_parameter, has_receiver,
+    reject_result_callback_arguments,
+};
 use composable_types::{
     composable_arity, composable_return_arity, declared_composable_callback,
     reject_composable_types,
@@ -201,6 +204,8 @@ impl ComposableLambda {
 /// How a composable lambda's value is kept across compositions.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Memoization {
+    /// A result lambda owns a replace group and is passed as a plain function value.
+    DirectResult,
     /// It captures nothing: one value, created once in a property of the file's
     /// `ComposableSingletons` object and read wherever it is written.
     Singleton,
@@ -325,7 +330,6 @@ pub(super) fn record(
         },
         rejections,
     );
-    reject_result_callback_arguments(ir, source, composable, &composable_functions, rejections);
     property_reads::call_composable_getters(ir, source, composable, rejections);
     super::class_stability::declare(ir, source, runtime, rejections);
     if ir.file_annotations.applications().any(|annotation| {
@@ -357,6 +361,22 @@ pub(super) fn record(
     let singletons = singletons_class(ir, source.file_name);
     // The class's source name, which a lambda's trace string spells.
     let singletons_name = singletons.render().replace('/', ".");
+    let initialized_locals = ir
+        .exprs
+        .iter()
+        .enumerate()
+        .filter_map(|(declaration, node)| match node {
+            IrExpr::Variable {
+                init: Some(init),
+                named: true,
+                ..
+            } => ir
+                .value_names
+                .get(&(declaration as u32))
+                .map(|name| (*init, name.clone())),
+            _ => None,
+        })
+        .collect::<HashMap<_, _>>();
     let scope = BodyScope {
         calls: &calls,
         positions: &positions,
@@ -367,6 +387,7 @@ pub(super) fn record(
         singletons: &singletons_name,
         singleton_creation,
         runtime: &*runtime,
+        initialized_locals: &initialized_locals,
     };
     let mut functions = Vec::new();
     let mut composable_lambdas = Vec::new();
@@ -539,6 +560,7 @@ pub(super) fn record(
             .statements
             .iter()
             .copied()
+            .map(|statement| composable_initializer(ir, statement, &calls))
             .filter(|&statement| {
                 direct.contains(&statement)
                     || matches!(ir.exprs[statement as usize], IrExpr::Call { .. })
@@ -684,14 +706,15 @@ pub(super) fn record(
                     });
                     continue;
                 }
-                // A remembered lambda's `rememberComposableLambda` call is a group of its own,
-                // which the function's source information lists before the call it is passed to.
+                // A remembered lambda's `rememberComposableLambda` call is a group of its own
+                // (a result lambda is a plain function value, not remembered), which the function's source information lists before the call it is passed to.
                 bucketed[bucket].extend(
                     lambda_arguments
                         .iter()
                         .filter(|argument| {
                             argument.call == call
                                 && argument.captures
+                                && argument.result == Ty::Unit
                                 && !scope.places_lambda(ir, argument.call, argument.lambda)
                         })
                         .filter_map(|argument| source.expression_span(ir, argument.lambda))
@@ -1067,6 +1090,7 @@ pub(super) fn record(
             );
         }
     }
+    reject_result_callback_arguments(ir, source, composable, &composable_lambdas, rejections);
     // A lambda passed to a rejected function constrains nothing the file still compiles.
     let constrained = targets
         .keys()
@@ -1404,7 +1428,16 @@ fn unsupported_body_expression(
     lambdas: &[Option<u32>],
     inlined: &crate::fx_hash::HashSet<ExprId>,
 ) -> Option<&'static str> {
-    let mut pending = vec![block];
+    unsupported_body_roots(ir, vec![block], passed, lambdas, inlined)
+}
+
+fn unsupported_body_roots(
+    ir: &IrFile,
+    mut pending: Vec<ExprId>,
+    passed: &[LambdaArgument],
+    lambdas: &[Option<u32>],
+    inlined: &crate::fx_hash::HashSet<ExprId>,
+) -> Option<&'static str> {
     while let Some(expression) = pending.pop() {
         match &ir.exprs[expression as usize] {
             IrExpr::Return(_) => return Some("a `return` in a composable function"),
@@ -1529,6 +1562,7 @@ pub(super) struct LambdaArgument {
     signature: String,
     /// Whether its first parameter is the receiver of its function type.
     receiver: bool,
+    result: Ty,
 }
 
 /// The lambdas `direct`'s calls pass to composable lambda parameters of a function of the file or of
@@ -1549,7 +1583,7 @@ fn lambda_arguments(
                 impl_fn, captures, ..
             } = &ir.exprs[argument as usize]
             {
-                if composable_lambda_parameter(ir, source, callee, parameter, composable) {
+                if let Some(result) = callback_result(ir, source, callee, parameter, composable) {
                     arguments.push(LambdaArgument {
                         call,
                         lambda: argument,
@@ -1558,92 +1592,13 @@ fn lambda_arguments(
                         parameter,
                         signature: anonymous_signature(ir, callee, parameter),
                         receiver: has_receiver(ir, callee, parameter),
+                        result,
                     });
                 }
             }
         }
     }
     arguments
-}
-
-/// The function type parameter `parameter` of `callee` declares.
-fn declared_function_type(ir: &IrFile, callee: &Callee, parameter: u32) -> Option<Ty> {
-    match callee {
-        Callee::External { params, .. } => params.get(parameter as usize).copied(),
-        _ => callee
-            .source_function()
-            .and_then(|function| {
-                ir.functions[function as usize]
-                    .params
-                    .get(parameter as usize)
-            })
-            .copied(),
-    }
-}
-
-/// Whether the function type parameter `parameter` of `callee` declares has a receiver.
-fn has_receiver(ir: &IrFile, callee: &Callee, parameter: u32) -> bool {
-    declared_function_type(ir, callee, parameter)
-        .is_some_and(|ty| matches!(ty.kind(), TyKind::Fun(signature) if signature.has_receiver))
-}
-
-/// `IrSimpleFunction.signatureString()` of the anonymous function a lambda passed to parameter
-/// `parameter` of `callee` lowers to: `[Receiver.]$anonymous$(Param,…)Unit`.
-fn anonymous_signature(ir: &IrFile, callee: &Callee, parameter: u32) -> String {
-    let declared = declared_function_type(ir, callee, parameter);
-    let (receiver, parameters) = match declared.as_ref().map(|ty| ty.kind()) {
-        Some(TyKind::Fun(signature)) => {
-            let (receiver, rest) = match signature.params.split_first() {
-                Some((first, rest)) if signature.has_receiver => (Some(*first), rest),
-                _ => (None, signature.params.as_slice()),
-            };
-            (receiver, rest.to_vec())
-        }
-        _ => (None, Vec::new()),
-    };
-    format!(
-        "{}$anonymous$({})Unit",
-        receiver.map_or(String::new(), |receiver| format!(
-            "{}.",
-            simple_type_name(receiver)
-        )),
-        parameters
-            .into_iter()
-            .map(simple_type_name)
-            .collect::<Vec<_>>()
-            .join(",")
-    )
-}
-
-/// Whether parameter `parameter` of the function `callee` selects is a `@Composable () -> Unit`, in
-/// the file or in a library the Compose compiler plugin compiled.
-fn composable_lambda_parameter(
-    ir: &IrFile,
-    source: &PluginSourceView<'_>,
-    callee: &Callee,
-    parameter: u32,
-    composable: TypeName,
-) -> bool {
-    if let Some(function) = callee.source_function() {
-        return composable_arity(ir, function, parameter as usize, composable).is_some();
-    }
-    let Callee::External { target, params, .. } = callee else {
-        return false;
-    };
-    let Some(shape) = source.checked.dependency_shape(*target) else {
-        return false;
-    };
-    shape.composable_parameters.get(parameter as usize) == Some(&true)
-        && params.get(parameter as usize).is_some_and(|ty| {
-            matches!(
-                ty.kind(),
-                TyKind::Fun(signature)
-                    if matches!(signature.ret.kind(), TyKind::Unit)
-                        && signature.params.len() < SLOTS_PER_INT
-                        && signature.context_count == 0
-                        && !signature.suspend
-            )
-        })
 }
 
 /// Each argument a call supplies, with the callee parameter it is passed to; the parameters it
@@ -1824,6 +1779,29 @@ pub(super) fn lambda_body(ir: &IrFile, function: FunId) -> Option<FunctionBody> 
     })
 }
 
+/// A result lambda has the callable's own return. Its value must be evaluated inside the group.
+pub(super) fn result_lambda_body(ir: &IrFile, function: FunId) -> Option<FunctionBody> {
+    let root = ir.functions[function as usize].body?;
+    let IrExpr::Block { stmts, value: None } = ir.expr(root) else {
+        return None;
+    };
+    let body = if matches!(ir.expr(*stmts.last()?), IrExpr::Return(Some(_))) {
+        FunctionBody {
+            block: root,
+            statements: stmts.clone(),
+        }
+    } else {
+        function_body(ir, function)?
+    };
+    let last = *body.statements.last()?;
+    (matches!(ir.expr(last), IrExpr::Return(Some(_)))
+        && ir
+            .checked_return_depths
+            .get(&last)
+            .is_none_or(|&depth| depth == 0))
+    .then_some(body)
+}
+
 /// What a file's composable bodies are classified against.
 /// What names a composable lambda: its group key, how it is memoized, and the source name of the
 /// function that writes it.
@@ -1838,6 +1816,9 @@ struct LambdaIdentity<'a> {
     path: &'a KeyPath<'a>,
     callee: Option<&'a str>,
     sibling: u32,
+    /// The local the call initializes, which the durable key path enters between the call and the
+    /// scope that holds it.
+    variable: Option<&'a str>,
 }
 
 /// The function whose body passes composable lambdas: its durable key path, qualified name and id.
@@ -1869,6 +1850,8 @@ struct BodyScope<'a> {
     singleton_creation: SingletonCreation,
     /// The runtime, which decides the stability of the types a lambda is called with.
     runtime: &'a dyn PluginRuntime,
+    /// The source name of the local each call initializes.
+    initialized_locals: &'a HashMap<ExprId, String>,
 }
 
 impl BodyScope<'_> {
@@ -1884,31 +1867,48 @@ impl BodyScope<'_> {
     ) {
         for argument in owner.arguments {
             let callee = callee_name(ir, self.source, argument.call);
-            let sibling = owner
-                .direct
-                .iter()
-                .take_while(|&&call| call != argument.call)
-                .filter(|&&call| callee.is_some() && callee_name(ir, self.source, call) == callee)
-                .count() as u32;
+            let variable = self
+                .initialized_locals
+                .get(&argument.call)
+                .map(String::as_str);
+            // A call under a local is the only child of that scope; the others count the earlier
+            // calls of their callee among the body's own statements.
+            let sibling = if variable.is_some() {
+                0
+            } else {
+                owner
+                    .direct
+                    .iter()
+                    .take_while(|&&call| call != argument.call)
+                    .filter(|&&call| {
+                        callee.is_some()
+                            && !self.initialized_locals.contains_key(&call)
+                            && callee_name(ir, self.source, call) == callee
+                    })
+                    .count() as u32
+            };
             let key = owner.path.lambda_key(
                 &argument.signature,
                 callee.unwrap_or_default(),
                 sibling,
                 argument.parameter,
+                variable,
             );
             let memoization = match (
                 self.places_lambda(ir, argument.call, argument.lambda),
+                argument.result != Ty::Unit,
                 argument.captures,
                 owner.composable,
             ) {
-                (true, _, _) => Memoization::Inline {
+                (true, _, _, _) => Memoization::Inline {
                     caller: owner.caller,
                 },
-                (false, false, _) => Memoization::Singleton,
-                (false, true, true) => Memoization::Remembered {
+                (false, true, _, _) => Memoization::DirectResult,
+                (false, false, false, _) => Memoization::Singleton,
+                (false, false, true, true) => Memoization::Remembered {
                     caller: owner.caller,
                 },
-                (false, true, false) => Memoization::Instance {
+                (false, false, true, false) => Memoization::Instance {
                     caller: owner.caller,
                 },
             };
@@ -1923,6 +1923,7 @@ impl BodyScope<'_> {
                     path: owner.path,
                     callee,
                     sibling,
+                    variable,
                 },
                 direct_calls,
                 rejections,
@@ -2091,14 +2092,14 @@ impl BodyScope<'_> {
                     {
                         return Some(ArgumentState::Uncertain);
                     }
-                    return composable_lambda_parameter(
-                        ir,
-                        self.source,
-                        callee,
-                        parameter,
-                        self.composable,
-                    )
-                    .then_some(ArgumentState::Static);
+                    return callback_result(ir, self.source, callee, parameter, self.composable)
+                        .map(|result| {
+                            if result == Ty::Unit {
+                                ArgumentState::Static
+                            } else {
+                                ArgumentState::Uncertain
+                            }
+                        });
                 }
                 // The result of a composable call is computed in the body, never a static value.
                 let mut computed = Vec::new();
@@ -2191,8 +2192,22 @@ impl BodyScope<'_> {
             path,
             callee,
             sibling,
+            variable,
         } = identity;
         if matches!(memoization, Memoization::Inline { .. }) {
+            if argument.result != Ty::Unit {
+                rejections.push(PluginRejection {
+                    refusal: true,
+                    span: self
+                        .source
+                        .expression_span(ir, argument.lambda)
+                        .unwrap_or(crate::diag::Span::new(0, 0)),
+                    message: unsupported(
+                        "a result-returning composable lambda placed by an inline call",
+                    ),
+                });
+                return None;
+            }
             return self.placed_lambda(
                 ir,
                 argument,
@@ -2204,6 +2219,7 @@ impl BodyScope<'_> {
                     path,
                     callee,
                     sibling,
+                    variable,
                 },
                 direct_calls,
                 rejections,
@@ -2262,12 +2278,29 @@ impl BodyScope<'_> {
                 crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
             }
         }
-        let Some(body) = lambda_body(ir, argument.implementation) else {
+        let body = if memoization == Memoization::DirectResult {
+            result_lambda_body(ir, argument.implementation)
+        } else {
+            lambda_body(ir, argument.implementation)
+        };
+        let Some(body) = body else {
             reject(rejections, "a composable lambda whose body is not a block");
             return None;
         };
+        let mut roots = body.statements.clone();
+        let result = if memoization == Memoization::DirectResult {
+            let last = roots.last_mut().expect("a result lambda has a tail");
+            let IrExpr::Return(Some(value)) = ir.exprs[*last as usize] else {
+                unreachable!("a result lambda has an owned return");
+            };
+            *last = value;
+            Some(value)
+        } else {
+            None
+        };
+        let leading = &roots[..roots.len() - usize::from(result.is_some())];
         let mut direct = Vec::new();
-        for &statement in &body.statements {
+        for &statement in leading {
             value_calls(
                 ir,
                 initializing_call(ir, statement),
@@ -2275,13 +2308,19 @@ impl BodyScope<'_> {
                 &mut direct,
             );
         }
+        if let Some(value) = result {
+            value_calls(ir, value, self.calls, &mut direct);
+        }
         direct_calls.extend(direct.iter().copied());
         // Composable lambdas the body passes are keyed under this lambda's path, and a capturing
         // one is remembered in the composition this lambda's group opens.
         let nested = lambda_arguments(ir, self.source, &direct, self.composable);
-        if let Some(what) =
+        let unsupported_body = if result.is_some() {
+            unsupported_body_roots(ir, roots.clone(), &nested, &[], &Default::default())
+        } else {
             unsupported_body_expression(ir, body.block, &nested, &[], &Default::default())
-        {
+        };
+        if let Some(what) = unsupported_body {
             reject(rejections, what);
             return None;
         }
@@ -2300,12 +2339,13 @@ impl BodyScope<'_> {
             identity.callee.unwrap_or_default(),
             identity.sibling,
             argument.parameter,
+            identity.variable,
         );
         let inner_owner = match memoization {
             Memoization::Singleton => format!("{}.lambda${key}", self.singletons),
-            Memoization::Remembered { .. } | Memoization::Instance { .. } => {
-                qualified_caller.to_string()
-            }
+            Memoization::DirectResult
+            | Memoization::Remembered { .. }
+            | Memoization::Instance { .. } => qualified_caller.to_string(),
             Memoization::Inline { .. } => unreachable!("a placed lambda returned above"),
         };
         let qualified = format!("{inner_owner}.<anonymous>");
@@ -2332,8 +2372,7 @@ impl BodyScope<'_> {
             rejections,
             lambdas,
         );
-        let Some(first) = body
-            .statements
+        let Some(first) = roots
             .first()
             .and_then(|&statement| self.source.expression_span(ir, statement))
         else {
@@ -2364,6 +2403,7 @@ impl BodyScope<'_> {
                         .filter(|inner| {
                             inner.call == call
                                 && inner.captures
+                                && inner.result == Ty::Unit
                                 && !self.places_lambda(ir, inner.call, inner.lambda)
                         })
                         .filter_map(|inner| self.source.expression_span(ir, inner.lambda))
@@ -2379,6 +2419,7 @@ impl BodyScope<'_> {
             argument.implementation,
             body.block,
             captures,
+            memoization != Memoization::DirectResult,
         ) {
             Ok(parameters) => parameters,
             Err(what) => {
@@ -2413,7 +2454,8 @@ impl BodyScope<'_> {
                 self.singletons,
                 self.singleton_creation.holder_name(key)
             ),
-            Memoization::Remembered { .. }
+            Memoization::DirectResult
+            | Memoization::Remembered { .. }
             | Memoization::Instance { .. }
             | Memoization::Inline { .. } => qualified_caller.to_string(),
         };
@@ -2529,6 +2571,21 @@ fn initializing_call(ir: &IrFile, statement: ExprId) -> ExprId {
     }
 }
 
+/// The expression of `statement` that makes its composable call: the statement itself, or the
+/// initializer of the local `val` it declares when that initializer is a composable call.
+fn composable_initializer(
+    ir: &IrFile,
+    statement: ExprId,
+    calls: &HashMap<ExprId, ComposableCall>,
+) -> ExprId {
+    match ir.exprs[statement as usize] {
+        IrExpr::Variable {
+            init: Some(init), ..
+        } if calls.contains_key(&init) => init,
+        _ => statement,
+    }
+}
+
 /// The composable calls in the value `expression` computes, in evaluation order: an operand is
 /// evaluated before the operation it feeds, so a call that is an argument of another comes first.
 /// Only the operations that compute a value from their operands are entered; a branch, a loop or
@@ -2623,6 +2680,7 @@ fn lambda_parameters(
     implementation: FunId,
     block: ExprId,
     captures: u32,
+    compares_parameters: bool,
 ) -> Result<Vec<TrackedParameter>, &'static str> {
     let declared = &ir.functions[implementation as usize].params[captures as usize..];
     let used = used_parameters(ir, &[block], captures, declared.len() as u32);
@@ -2645,7 +2703,11 @@ fn lambda_parameters(
                 used,
                 default: None,
                 lambda: None,
-                stability: super::class_stability::parameter_stability(ir, runtime, ty)?,
+                stability: if compares_parameters {
+                    super::class_stability::parameter_stability(ir, runtime, ty)?
+                } else {
+                    ParameterStability::Undecided
+                },
             })
         })
         .collect()

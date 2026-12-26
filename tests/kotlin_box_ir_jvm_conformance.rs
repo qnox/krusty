@@ -1017,11 +1017,23 @@ fn compose_result_functions_are_byte_identical_to_kotlinc() {
 
 #[test]
 fn compose_result_callbacks_preserve_the_compiled_abi_and_trace_order() {
-    let stem = "resultCallbackParameters";
-    let source = krusty::conformance::prepare_test_source(
+    assert_compose_callback_runtime(
+        "resultCallbackParameters",
         include_str!("fixtures/compose/resultCallbackParameters.kt"),
-        krusty::conformance::TestTarget::Jvm,
     );
+}
+
+#[test]
+fn compose_result_callbacks_materialize_plain_function_values() {
+    assert_compose_callback_runtime(
+        "materializedResultCallbacks",
+        include_str!("box_regressions/materializedResultCallbacks.kt"),
+    );
+}
+
+fn assert_compose_callback_runtime(stem: &str, source: &str) {
+    let source =
+        krusty::conformance::prepare_test_source(source, krusty::conformance::TestTarget::Jvm);
     box_reference_classes::checked_prepared_box(&source, stem)
         .expect("the reference compiler compiles the ABI fixture and its box() returns OK");
     let classpath = common::classpath_jars_for(&source);
@@ -1086,45 +1098,6 @@ fun branch(flag: Boolean, callback: @Composable () -> String): String =
             unplanned_invocation
         ]
     );
-}
-
-#[test]
-fn compose_result_callbacks_reject_source_arguments() {
-    let source = r#"// WITH_STDLIB
-// WITH_COMPOSE
-import androidx.compose.runtime.Composable
-
-@Composable
-fun evaluate(block: @Composable () -> String): String = block()
-
-@Composable
-fun decorate(prefix: String, block: @Composable (Int) -> String): String = prefix + block(7)
-
-@Composable
-fun screen() {
-    evaluate { "first" }
-    decorate("prefix:") { "second$it" }
-}
-"#;
-    let source =
-        krusty::conformance::prepare_test_source(source, krusty::conformance::TestTarget::Jvm);
-    let classpath = common::classpath_jars_for(&source);
-    let jdk = common::jdk_modules();
-    let Err(CompileFailure::Rejected { errors, .. }) = compile_box_case(
-        &source,
-        "resultCallbackSourceArguments",
-        &classpath,
-        Some(jdk.as_path()),
-        &|_| {},
-    ) else {
-        panic!("the Compose transform rejects a source argument for a result callback");
-    };
-    let source_argument =
-        "krusty's Compose compiler plugin does not support a source argument for \
-        a composable callback with a result yet; compile this module with kotlinc";
-    let lambda = "krusty's Compose compiler plugin does not support a lambda in a composable \
-        function yet; compile this module with kotlinc";
-    assert_eq!(errors, [lambda, source_argument, source_argument]);
 }
 
 #[test]
