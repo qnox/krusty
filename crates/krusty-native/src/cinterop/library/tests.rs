@@ -45,6 +45,7 @@ fn build(name: &str, def: &str) -> PathBuf {
         stamp: KlibStamp::new(KotlinVersion::V2_4_21, LanguageVersion::V2_4),
         extra_headers: Vec::new(),
         extra_compiler_options: Vec::new(),
+        c_compiler: None,
     })
     .expect("builds the library");
     let root = std::env::temp_dir().join(format!("cinterop-{name}-{}", std::process::id()));

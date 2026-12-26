@@ -188,6 +188,7 @@ fn build_below_sysroot(
         ),
         extra_headers: options.headers.clone(),
         extra_compiler_options: options.compiler_options.clone(),
+        c_compiler: super::library::c_compiler(),
     })?;
     if let Some(path) = &options.stock_only_signatures {
         writer.add_file(

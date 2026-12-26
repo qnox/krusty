@@ -28,6 +28,8 @@ pub struct NativeKlibInputs {
     /// Each opened archive's path and its manifest's `unique_name`, read from the same snapshot.
     modules: Vec<(PathBuf, String)>,
     stubs: BitcodeStubs,
+    /// The relocatable objects of every interop library's `included/` static libraries.
+    included: Vec<Vec<u8>>,
 }
 
 /// How a program compiled under `profile` links a signature several of its libraries declare: as
@@ -100,6 +102,8 @@ impl NativeKlibInputs {
             .map_err(|error| NativeKlibInputsOpenError::Link(Box::new(error)))?;
         let stubs = interop_bitcode(&opened, target)
             .map_err(|error| NativeKlibInputsOpenError::Link(Box::new(error)))?;
+        let included = included_objects(&opened, target)
+            .map_err(|error| NativeKlibInputsOpenError::Link(Box::new(error)))?;
         let modules = opened
             .input_modules()
             .map(|(path, module)| (path.to_path_buf(), module.to_owned()))
@@ -117,6 +121,7 @@ impl NativeKlibInputs {
             imports,
             modules,
             stubs,
+            included,
         })
     }
 
@@ -208,6 +213,12 @@ impl NativeKlibInputs {
     /// against them.
     pub fn bitcode_stubs(&self) -> BitcodeStubs {
         self.stubs.clone()
+    }
+
+    /// The objects of the static libraries the interop libraries carry (`included/*.a`), which a
+    /// program built against them links whole.
+    pub fn included_objects(&self) -> &[Vec<u8>] {
+        &self.included
     }
 
     /// The common semantic provider decoded from this input snapshot.
@@ -335,6 +346,64 @@ fn interop_bitcode(
         }
     }
     Ok(BitcodeStubs::new(target, modules))
+}
+
+/// The relocatable objects of every `included/*.a` of the interop libraries made for `target`.
+fn included_objects(
+    opened: &OpenedKlibLibraries<'_>,
+    target: NativeTarget,
+) -> Result<Vec<Vec<u8>>, ProgramLinkError> {
+    let mut objects = Vec::new();
+    let Some(konan_target) = target.konan_name() else {
+        return Ok(objects);
+    };
+    let prefix = format!("default/targets/{konan_target}/included/");
+    for (path, archive) in opened.archives() {
+        let unreadable =
+            |error: krusty::klib::KlibError| ProgramLinkError::InvalidLibrary(error.to_string());
+        let manifest = archive.manifest().map_err(unreadable)?;
+        if manifest.get("interop") != Some("true") {
+            continue;
+        }
+        for entry in archive.entries() {
+            if !entry.starts_with(&prefix) || !entry.ends_with(".a") {
+                continue;
+            }
+            let bytes = archive.read(entry).map_err(unreadable)?;
+            let members = static_library_objects(&bytes).map_err(|detail| {
+                ProgramLinkError::InvalidLibrary(format!("{} {entry}: {detail}", path.display()))
+            })?;
+            objects.extend(members);
+        }
+    }
+    Ok(objects)
+}
+
+/// The members of a GNU `ar` archive that are relocatable objects, in order. The symbol table and
+/// the long-name table are skipped.
+fn static_library_objects(bytes: &[u8]) -> Result<Vec<Vec<u8>>, String> {
+    let body = bytes
+        .strip_prefix(b"!<arch>\n")
+        .ok_or("is not an ar archive")?;
+    let mut objects = Vec::new();
+    let mut at = 0;
+    while at + 60 <= body.len() {
+        let header = &body[at..at + 60];
+        let name = String::from_utf8_lossy(&header[..16]).trim().to_string();
+        let size: usize = String::from_utf8_lossy(&header[48..58])
+            .trim()
+            .parse()
+            .map_err(|_| "has a member with an unreadable size".to_string())?;
+        let start = at + 60;
+        let data = body
+            .get(start..start + size)
+            .ok_or("has a member that ends past the archive")?;
+        if name != "/" && name != "//" && data.starts_with(b"\x7fELF") {
+            objects.push(data.to_vec());
+        }
+        at = start + size + size % 2;
+    }
+    Ok(objects)
 }
 
 #[cfg(test)]
