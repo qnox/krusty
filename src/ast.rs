@@ -243,6 +243,9 @@ pub enum Expr {
         cond: ExprId,
         then_branch: ExprId,
         else_branch: Option<ExprId>,
+        /// The then-branch is absent in the source (`if (c) else x`, `if (c);`) and
+        /// `then_branch` is an empty block standing for it.
+        then_is_missing: bool,
         /// kotlinc's syntactic `usedAsExpression`, from the position alone.
         used_as_expression: bool,
     },

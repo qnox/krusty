@@ -1407,8 +1407,14 @@ impl Parser<'_> {
         let start = self.tok().span;
         self.bump(); // 'if'
         let cond = self.parse_parenthesized_condition();
-        self.skip_semicolons();
-        let then_branch = self.parse_branch(true);
+        // kotlinc's `parseIf`: the then-branch is missing at `else` or an explicit `;`
+        // (`if (c) else x`, `if (c);`).
+        let then_is_missing = self.at(TokenKind::KwElse) || self.at(TokenKind::Semicolon);
+        let then_branch = if then_is_missing {
+            self.empty_branch()
+        } else {
+            self.parse_branch(true)
+        };
         // optional else (may be on the next line)
         let save = self.i;
         self.skip_semicolons();
@@ -1427,8 +1433,12 @@ impl Parser<'_> {
             self.t.get(j).is_some_and(|t| t.kind == TokenKind::Arrow)
         };
         let else_branch = if !else_is_when_entry && self.eat(TokenKind::KwElse) {
-            self.skip_semicolons();
-            Some(self.parse_branch(true))
+            // A `;` right after `else` leaves the else-branch missing, as no `else` at all.
+            if self.at(TokenKind::Semicolon) {
+                None
+            } else {
+                Some(self.parse_branch(true))
+            }
         } else {
             self.i = save;
             None
@@ -1439,6 +1449,7 @@ impl Parser<'_> {
                 cond,
                 then_branch,
                 else_branch,
+                then_is_missing,
                 used_as_expression: true,
             },
             Span::new(start.lo, end.hi),
@@ -1979,6 +1990,18 @@ impl Parser<'_> {
             }
             j += 1;
         }
+    }
+
+    /// The empty block standing for a control-structure branch kotlinc's parser leaves missing.
+    fn empty_branch(&mut self) -> ExprId {
+        let at = self.tok().span.lo;
+        self.file.add_expr(
+            Expr::Block {
+                stmts: Vec::new(),
+                trailing: None,
+            },
+            Span::new(at, at),
+        )
     }
 
     pub(super) fn parse_branch(&mut self, trailing_is_value: bool) -> ExprId {

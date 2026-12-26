@@ -71,6 +71,16 @@ impl Checker<'_> {
         (ty, reads, intersections, flow)
     }
 
+    /// `INVALID_IF_AS_EXPRESSION`, at the `if` keyword.
+    fn report_invalid_if_as_expression(&mut self, e: ExprId) {
+        let keyword = self.span(e);
+        self.diags.error_named(
+            Span::new(keyword.lo, keyword.lo + 2),
+            crate::diag::names::INVALID_IF_AS_EXPRESSION,
+            "'if' must have both main and 'else' branches when used as an expression.",
+        );
+    }
+
     pub(super) fn expr_inner_if(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -87,6 +97,16 @@ impl Checker<'_> {
             unreachable!("expr_inner_if is dispatched on an `if`");
         };
         let t = {
+            let then_is_missing = matches!(
+                self.file.expr(e),
+                Expr::If {
+                    then_is_missing: true,
+                    ..
+                }
+            );
+            if then_is_missing && else_branch.is_some() && self.file.used_as_expression(e) {
+                self.report_invalid_if_as_expression(e);
+            }
             let ct = self.expr(scope, cond);
             self.expect_assignable(Ty::Boolean, ct, self.span(cond), "if condition");
             let entry = scope.flow_snapshot();
@@ -218,12 +238,7 @@ impl Checker<'_> {
                     self.record_flexible_join(e, std::iter::empty(), Ty::Unit, false);
                     self.report_unbound_conditional_branch(scope, then_branch);
                     if self.file.used_as_expression(e) {
-                        let keyword = self.span(e);
-                        self.diags.error_named(
-                            Span::new(keyword.lo, keyword.lo + 2),
-                            crate::diag::names::INVALID_IF_AS_EXPRESSION,
-                            "'if' must have both main and 'else' branches when used as an expression.",
-                        );
+                        self.report_invalid_if_as_expression(e);
                     }
                     let (false_reads, false_intersections) =
                         self.implicit_false_edge_state(scope, cond, &locals, &entry_reads);
