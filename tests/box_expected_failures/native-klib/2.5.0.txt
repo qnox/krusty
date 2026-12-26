@@ -4,10 +4,6 @@
 # Regenerate both exact inventories with KRUSTY_BLESS_BOX_EXPECTATIONS=1 on a full local
 # native-klib run. The lists only shrink.
 annotations/instances/AnnotationInstantiationWithArray.kt
-associatedObjects/associatedObjectNested.kt
-associatedObjects/findAssociatedObject.kt
-associatedObjects/findAssociatedObjectAndDCE.kt
-associatedObjects/findAssociatedObjectLazyness.kt
 basics/kt7972.kt
 basics/superGetterCall.kt
 basics/superSetterCall.kt
