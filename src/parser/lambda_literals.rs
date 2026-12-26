@@ -157,6 +157,7 @@ impl Parser<'_> {
                             }
                             self.bump();
                         }
+                        self.skip_destructuring_entry_annotations();
                         let ignored = self.at(TokenKind::Ident)
                             && self.text() == "_"
                             && !self.escaped_ident();
@@ -219,6 +220,7 @@ impl Parser<'_> {
                         if had_kw {
                             self.bump();
                         }
+                        self.skip_destructuring_entry_annotations();
                         let ignored = self.at(TokenKind::Ident)
                             && self.text() == "_"
                             && !self.escaped_ident();

@@ -3,6 +3,15 @@
 use super::*;
 
 impl Parser<'_> {
+    /// Annotations written before a component of a classic destructuring declaration
+    /// (`for ((@A key, value) in map)`, `val (@A a, b) = pair`). They annotate the local the
+    /// component declares and change nothing the later phases read.
+    pub(super) fn skip_destructuring_entry_annotations(&mut self) {
+        while self.at(TokenKind::At) {
+            let _ = self.parse_annotation();
+        }
+    }
+
     /// A full-form destructuring statement starts with `(` or `[` immediately followed by a
     /// `val`/`var` keyword. The syntax is recognized without `NameBasedDestructuring` so a disabled
     /// feature is a language-version diagnostic, not a parse error that drops the file's signatures.
@@ -119,6 +128,7 @@ impl Parser<'_> {
             let mut source_properties = Vec::new();
             let mut entry_types = Vec::new();
             loop {
+                self.skip_destructuring_entry_annotations();
                 let ignored =
                     self.at(TokenKind::Ident) && self.text() == "_" && !self.escaped_ident();
                 let name = self.ident_or_error("variable name");
