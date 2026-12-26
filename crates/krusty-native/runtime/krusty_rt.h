@@ -579,6 +579,8 @@ void kt_mutable_collection_clear(KRef self);
 kt_boolean kt_mutable_collection_add_all(KRef self, KRef elements);
 kt_boolean kt_mutable_collection_add_all_reading_first(KRef self, KRef elements);
 KRef kt_list_get(KRef list, kt_int index);
+kt_int kt_list_get_int(KRef list, kt_int index);
+kt_int kt_iterator_next_int(KRef iterator);
 KRef kt_list_sub_list(KRef list, kt_int from, kt_int to);
 /* `first()` / `last()`; both raise `NoSuchElementException` on an empty list, as Kotlin does. */
 KRef kt_list_first(KRef list);
@@ -607,6 +609,7 @@ KRef kt_mutable_list_single(KRef value);
 /* `ArrayList(elements)`: a growable list holding a copy of any collection's elements. */
 KRef kt_mutable_list_copy_of(KRef elements);
 kt_boolean kt_mutable_list_add(KRef self, KRef value);
+kt_boolean kt_mutable_list_add_int(KRef self, kt_int value);
 void kt_mutable_list_add_at(KRef self, kt_int index, KRef value);
 void kt_mutable_list_ensure_capacity(KRef self, kt_int minimum);
 /* Answers the element that was there, as Kotlin's `set` does. */
