@@ -39,7 +39,9 @@ use crate::types::{Ty, TypeName};
 mod class_construction;
 pub(super) use class_construction::OUTER_INSTANCE_FIELD;
 mod constructor_linking;
+mod declared_parameters;
 mod default_forwarders;
+use declared_parameters::{parameter_defaults, parameter_vararg};
 mod enum_materialization;
 mod fake_overrides;
 mod file_private_functions;
@@ -1948,6 +1950,17 @@ impl<'s> CallLinker for Linker<'_, 's> {
         })
     }
 
+    fn true_after_return(
+        &self,
+        callee: &KlibPublicIdSignature,
+    ) -> Result<Vec<usize>, KlibBodyDeclineReason> {
+        let identity = self.callee_identity(callee)?;
+        Ok(match self.sources.callees.get(&identity) {
+            Some(KlibCalleeFact::Selected([selected, ..])) => selected.true_after_return(),
+            _ => Vec::new(),
+        })
+    }
+
     fn link_super(
         &mut self,
         ir: &mut IrFile,
@@ -2858,29 +2871,6 @@ fn selected_callable_for_header_purpose<'callable>(
             )
         })
     })
-}
-
-/// The position of `declaration`'s vararg parameter among the parameters its lowered function
-/// declares, in the order [`parameter_defaults`] lists them.
-fn parameter_vararg(declaration: &KlibIrFunction) -> Option<usize> {
-    declaration
-        .context_parameters
-        .iter()
-        .chain(&declaration.extension_receiver)
-        .chain(&declaration.regular_parameters)
-        .position(|parameter| parameter.vararg_element_type.is_some())
-}
-
-/// Whether each value parameter of `declaration`, in the order its lowered function declares
-/// them, has a serialized default a call may leave it to.
-fn parameter_defaults(declaration: &KlibIrFunction) -> Vec<bool> {
-    declaration
-        .context_parameters
-        .iter()
-        .chain(&declaration.extension_receiver)
-        .chain(&declaration.regular_parameters)
-        .map(|parameter| parameter.default_value.is_some())
-        .collect()
 }
 
 impl Linker<'_, '_> {

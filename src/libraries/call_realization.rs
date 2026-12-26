@@ -376,6 +376,19 @@ impl<'a> KlibBodyCallable<'a> {
     /// are its extension receiver, if any, then its value parameters; a member's or a
     /// context-taking declaration's layout is not read from here, so it names none.
     pub(crate) fn non_null_after_return(self) -> Vec<usize> {
+        self.operand_positions(crate::contracts::Contract::non_null_after_return)
+    }
+
+    /// The positions of the boolean operands the contract promises are true once a call returns
+    /// normally (`returns() implies value`), laid out as [`Self::non_null_after_return`] does.
+    pub(crate) fn true_after_return(self) -> Vec<usize> {
+        self.operand_positions(crate::contracts::Contract::true_after_return)
+    }
+
+    fn operand_positions(
+        self,
+        concluded: fn(&crate::contracts::Contract) -> Vec<crate::contracts::ParamRef>,
+    ) -> Vec<usize> {
         use crate::contracts::ParamRef;
         let extension = match self.kind {
             ExternalCallableKind::TopLevel => 0,
@@ -386,7 +399,7 @@ impl<'a> KlibBodyCallable<'a> {
             return Vec::new();
         }
         self.contract
-            .map(crate::contracts::Contract::non_null_after_return)
+            .map(concluded)
             .unwrap_or_default()
             .into_iter()
             .filter_map(|param| match param {
