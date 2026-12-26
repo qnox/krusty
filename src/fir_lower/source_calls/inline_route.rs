@@ -11,6 +11,7 @@ use crate::fir::{
 };
 use crate::fx_hash::HashSet;
 use crate::ir::{ExprId, FunId, IrCheckedArgument, IrExpr, SameModuleInlining};
+use crate::types::TyKind;
 
 #[cfg(test)]
 mod tests;
