@@ -166,6 +166,12 @@ impl AtomicOperation {
         }
     }
 
+    /// Whether the access returns a value of the field's own type that it read or replaced, rather
+    /// than a flag, nothing, or a sum.
+    pub const fn returns_stored_value(self) -> bool {
+        matches!(self, Self::Load | Self::Exchange | Self::CompareAndExchange)
+    }
+
     /// The operands after the storage location.
     pub const fn operands(self) -> usize {
         match self {
