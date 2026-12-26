@@ -31,3 +31,26 @@ fn inequality_does_not_smart_cast_the_then_branch() {
     const SRC: &str = "fun local(a: String?, b: String): Int = if (a != b) a.length else -1\n";
     assert_eq!(diags(SRC), vec![expected_unsafe_call("String?")]);
 }
+
+#[test]
+fn an_identity_comparison_narrows_only_a_stable_operand_of_a_non_null_pair() {
+    const SRC: &str = "\
+fun f(a: Any?, b: String?) { if (a === b) a?.length }
+class M { var m: Any = 1; fun t(s: String) { if (m === s) m.length } }
+fun h(a: Any, b: String) { if (a == b) a.length }
+var top: Any = 1
+fun u(s: String) { if (s === top) top.length }
+";
+    let sources = [("Main.kt", SRC)];
+    let reference_args = common::language_directives::kotlinc_args(SRC);
+    assert_eq!(
+        common::reference_error_blocks(&sources, &reference_args),
+        [
+            "Main.kt:1:46: unresolved reference 'length' on receiver of type 'Any'.",
+            "Main.kt:2:59: smart cast to 'String' is impossible, because 'm' is a mutable property that could be mutated concurrently.",
+            "Main.kt:3:42: unresolved reference 'length' on receiver of type 'Any'.",
+            "Main.kt:5:35: smart cast to 'String' is impossible, because 'top' is a mutable property that could be mutated concurrently.",
+        ]
+    );
+    common::assert_error_blocks_match_kotlinc(&sources, &reference_args);
+}

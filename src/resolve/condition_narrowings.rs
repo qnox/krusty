@@ -313,41 +313,55 @@ impl Checker<'_> {
         } else if negated == for_else {
             self.equality_holds_narrowings(scope, lhs, rhs, out, declined);
             if matches!(op, BinOp::RefEq | BinOp::RefNe) {
-                self.identity_narrowings(scope, lhs, rhs, out);
+                self.identity_narrowings(scope, lhs, rhs, out, declined);
             }
         }
     }
 
-    /// `lhs === rhs` also makes both operands one value, so a stable operand has the other
-    /// operand's type too.
+    /// `lhs === rhs` also makes both operands one value, so an operand has the other operand's
+    /// type too. Two operands that may both be null prove nothing this way. An operand that can't
+    /// smart-cast records the proof, so the use that needed it reports why.
     fn identity_narrowings(
         &self,
         scope: &CheckerScope<'_>,
         lhs: ExprId,
         rhs: ExprId,
         out: &mut Vec<(NarrowPath, Ty)>,
+        declined: &mut Vec<DeclinedFlowNarrowing>,
     ) {
-        for (operand, other) in [(lhs, rhs), (rhs, lhs)] {
+        let read = |expression: ExprId| {
+            self.expr_types
+                .get(expression.0 as usize)
+                .copied()
+                .filter(|ty| !ty.mentions_error())
+        };
+        let (Some(lhs_ty), Some(rhs_ty)) = (read(lhs), read(rhs)) else {
+            return;
+        };
+        let may_be_null = |ty: Ty| ty.admits_null() || ty.upper_bound_admits_null();
+        if may_be_null(lhs_ty) && may_be_null(rhs_ty) {
+            return;
+        }
+        for (operand, own_ty, other_ty) in [(lhs, lhs_ty, rhs_ty), (rhs, rhs_ty, lhs_ty)] {
+            if matches!(other_ty.non_null(), Ty::Nothing | Ty::Null) {
+                continue;
+            }
             let Some(path) = self.expr_access_path(operand) else {
                 continue;
             };
-            let Some(declared) = self.stable_path_ty(scope, &path, self.span(operand)) else {
-                continue;
-            };
-            let Some(&other_ty) = self.expr_types.get(other.0 as usize) else {
-                continue;
-            };
-            if other_ty.mentions_error() || matches!(other_ty.non_null(), Ty::Nothing | Ty::Null) {
+            // A supertype of what the operand already reads as adds nothing to it.
+            let proven = other_ty.non_null();
+            if self.receiver_is_assignable(own_ty, proven) {
                 continue;
             }
-            let proven = if declared.upper_bound_admits_null() {
-                other_ty
-            } else {
-                other_ty.non_null()
-            };
-            // A supertype of the declared type adds nothing to it.
-            if !self.receiver_is_assignable(declared, proven) {
+            let site = self.span(operand);
+            if self.is_proof_stable_or_decline(scope, &path, proven, declined, site) {
                 out.push((path, proven));
+            } else if self.unstable_property_read_ty(scope, &path, site).is_some() {
+                declined.push(DeclinedFlowNarrowing::Property {
+                    path,
+                    target: proven,
+                });
             }
         }
     }

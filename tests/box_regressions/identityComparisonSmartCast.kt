@@ -13,8 +13,14 @@ class Node(val name: String) {
     }
 }
 
+// One operand that can't be null is enough.
+fun eitherSide(value: Any?, name: String): Int = if (value === name) value.length else 0
+
+fun nullableOther(value: Any, name: String?): Int = if (value === name) value.length else 0
+
 fun box(): String {
     val node = Node("a")
     val result = Node("x").pick(Node("OK")).name + node.pick(node).name + node.same(node) + node.same(1)
-    return if (result == "OKaa-") "OK" else result
+    val lengths = eitherSide("ab", "ab") + nullableOther("c", "c")
+    return if (result == "OKaa-" && lengths == 3) "OK" else "$result $lengths"
 }
