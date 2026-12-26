@@ -117,18 +117,23 @@ fn a_constant_operand_keeps_its_checked_widening() {
     }
 }
 
+/// A result edge of a selected numeric conditional is the target type: a written constant is
+/// adapted where it is written, any other value is converted at the edge.
 fn assert_numeric_conversion_to(body: &FirBody, expression: FirExprId, target: Ty) {
-    assert!(
-        matches!(
-            kind(body, expression),
-            FirExprKind::ImplicitConversion {
-                conversion: FirConversion {
-                    kind: FirConversionKind::NumericConversion { to },
-                    ..
-                },
+    let converted = matches!(
+        kind(body, expression),
+        FirExprKind::ImplicitConversion {
+            conversion: FirConversion {
+                kind: FirConversionKind::NumericConversion { to },
                 ..
-            } if to.get() == target
-        ),
+            },
+            ..
+        } if to.get() == target
+    );
+    let adapted_constant = matches!(kind(body, expression), FirExprKind::Constant(_))
+        && ty(body, expression) == target;
+    assert!(
+        converted || adapted_constant,
         "expected a checked numeric conversion to {target:?}, found {:?}",
         kind(body, expression)
     );
