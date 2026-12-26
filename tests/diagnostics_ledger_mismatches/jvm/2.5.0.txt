@@ -2681,8 +2681,6 @@ compiler/testData/diagnostics/tests/inference/pcla/issues/kt63841.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt64222.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt67875.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt67993.kt
-compiler/testData/diagnostics/tests/inference/pcla/issues/kt72238.kt
-compiler/testData/diagnostics/tests/inference/pcla/issues/kt72272.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt74819f.kt
 compiler/testData/diagnostics/tests/inference/pcla/lambdaBelongsToOuterCallUnitConstraint.kt
 compiler/testData/diagnostics/tests/inference/pcla/lambdaParameterForBareTypeEarlyFixationAffectsBehavior.kt
@@ -2710,7 +2708,6 @@ compiler/testData/diagnostics/tests/inference/pcla/stubTypes/nullability.kt
 compiler/testData/diagnostics/tests/inference/pcla/stubTypes/stubTypeReceiverRestriction.kt
 compiler/testData/diagnostics/tests/inference/pcla/stubTypes/stubTypeReceiverRestrictionDisabled.kt
 compiler/testData/diagnostics/tests/inference/pcla/substitutedSyntheticPropertyUsage.kt
-compiler/testData/diagnostics/tests/inference/pcla/unitElvisWithRun.kt
 compiler/testData/diagnostics/tests/inference/possibleCycleOnConstraints.kt
 compiler/testData/diagnostics/tests/inference/publicApproximation/intersectionAfterSmartCastInLambdaReturn.kt
 compiler/testData/diagnostics/tests/inference/publicApproximation/intersectionLocations.kt
