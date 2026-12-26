@@ -83,7 +83,6 @@ compiler/testData/diagnostics/tests/backingField/FieldReassignment.kt
 compiler/testData/diagnostics/tests/backingField/InitCustomSetter.kt
 compiler/testData/diagnostics/tests/backingField/InitOpenSetter.kt
 compiler/testData/diagnostics/tests/backingField/LocalDeclarations.kt
-compiler/testData/diagnostics/tests/backingField/OpenPrivateValDeferredInit.kt
 compiler/testData/diagnostics/tests/backingField/OpenValPartialDeferredInitErrorAnyway.kt
 compiler/testData/diagnostics/tests/backingField/OpenValPartialDeferredInitSecondaryConstructorErrorAnyway.kt
 compiler/testData/diagnostics/tests/backingField/OpenValPartialDeferredInitTwoSecondaryConstructorsErrorAnyway.kt
@@ -246,7 +245,6 @@ compiler/testData/diagnostics/tests/dataClassNonPublicConstructor/deprecationPha
 compiler/testData/diagnostics/tests/dataClassNonPublicConstructor/deprecationPhase3_optOut.kt
 compiler/testData/diagnostics/tests/dataClassWithInheritedComponent.kt
 compiler/testData/diagnostics/tests/dataClasses/dataClassOverridingCopy.kt
-compiler/testData/diagnostics/tests/dataClasses/innerDataClass.kt
 compiler/testData/diagnostics/tests/declarationChecks/VarianceOnFunctionAndPropertyTypeParameters.kt
 compiler/testData/diagnostics/tests/declarationChecks/destructuringDeclarations/missingComponentN.kt
 compiler/testData/diagnostics/tests/declarationChecks/destructuringDeclarations/missingComponentNOld.kt
@@ -615,7 +613,6 @@ compiler/testData/diagnostics/tests/modifiers/const/rangeToAndUntil.kt
 compiler/testData/diagnostics/tests/modifiers/const/stringConcatenationWithObject.kt
 compiler/testData/diagnostics/tests/modifiers/const/typeOperator.kt
 compiler/testData/diagnostics/tests/modifiers/inlineParameters.kt
-compiler/testData/diagnostics/tests/modifiers/inlineValueClass.kt
 compiler/testData/diagnostics/tests/modifiers/primaryConstructorMissingBrackets.kt
 compiler/testData/diagnostics/tests/moreThanOneOverriddenMissingK2.kt
 compiler/testData/diagnostics/tests/multifile/Annotations.kt
@@ -663,12 +660,10 @@ compiler/testData/diagnostics/tests/multiplatform/exhaustiveness/kt45796.kt
 compiler/testData/diagnostics/tests/multiplatform/exhaustiveness/sealedHierarchyInBambooMppStructure.kt
 compiler/testData/diagnostics/tests/multiplatform/expectActualInTheSameModule.kt
 compiler/testData/diagnostics/tests/multiplatform/expectActualInTheSameModuleDifferentFiles.kt
-compiler/testData/diagnostics/tests/multiplatform/expectDataObject.kt
 compiler/testData/diagnostics/tests/multiplatform/expectInterfaceApplicability.kt
 compiler/testData/diagnostics/tests/multiplatform/expectOptInAnnotation.kt
 compiler/testData/diagnostics/tests/multiplatform/expectTailrec.kt
 compiler/testData/diagnostics/tests/multiplatform/fullValueClasses/expectValueClassWithNoPrimaryConstructor.kt
-compiler/testData/diagnostics/tests/multiplatform/generic/typeParameterBoundsDifferentOrderActualMissing.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/actualMethodInExpectClass.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/dontOverrideMethodsFromInterfaceInCommonCode.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/equalsOverrideInActualInterface.kt
@@ -856,7 +851,6 @@ compiler/testData/diagnostics/tests/resolve/dslMarker/annotatedTypeArgument.kt
 compiler/testData/diagnostics/tests/resolve/dslMarker/insideTopLevelExtensionAnnotatedType.kt
 compiler/testData/diagnostics/tests/resolve/dslMarker/usingWithThis.kt
 compiler/testData/diagnostics/tests/resolve/implicitPropertyTypeThatMakesBehaviorOrderDependantComplexLoops.kt
-compiler/testData/diagnostics/tests/resolve/invoke/kt4204-completeNestedCallsForInvoke.kt
 compiler/testData/diagnostics/tests/resolve/overloadConflicts/kt31670.kt
 compiler/testData/diagnostics/tests/resolve/overloadConflicts/kt31758.kt
 compiler/testData/diagnostics/tests/restrictsSuspensionDifference.kt
@@ -879,9 +873,7 @@ compiler/testData/diagnostics/tests/sealed/Local.kt
 compiler/testData/diagnostics/tests/sealed/LocalSealed.kt
 compiler/testData/diagnostics/tests/sealed/MultipleFiles.kt
 compiler/testData/diagnostics/tests/sealed/NeverDerivedFromNested.kt
-compiler/testData/diagnostics/tests/sealed/NeverFinal.kt
 compiler/testData/diagnostics/tests/sealed/NeverObject.kt
-compiler/testData/diagnostics/tests/sealed/NeverOpen.kt
 compiler/testData/diagnostics/tests/sealed/NonPrivateConstructor.kt
 compiler/testData/diagnostics/tests/sealed/inheritorInDifferentModule.kt
 compiler/testData/diagnostics/tests/sealed/interfaces/inheritorInDifferentModule.kt
@@ -972,7 +964,6 @@ compiler/testData/diagnostics/tests/typealias/typeAliasInvisibleObject.kt
 compiler/testData/diagnostics/tests/typealias/typealiasRhsRepeatedAnnotationInArguments.kt
 compiler/testData/diagnostics/tests/typealias/typealiasRhsRepeatedAnnotations.kt
 compiler/testData/diagnostics/tests/types/bareWithSubjectTypeAlias.kt
-compiler/testData/diagnostics/tests/unnamedParameterOnOverride.kt
 compiler/testData/diagnostics/tests/unqualifiedEnum/unqualifiedEnum.kt
 compiler/testData/diagnostics/tests/unsignedTypes/allowedVarargsOfUnsignedTypes.kt
 compiler/testData/diagnostics/tests/unsignedTypes/lateinitUnsignedType.kt

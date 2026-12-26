@@ -78,6 +78,18 @@ pub(super) fn classifier_parameter_bounds(
     })
 }
 
+/// The declared variance of `owner`'s type parameter at `index`, from the calling compilation's
+/// class model. Without the model a parameter is invariant, the variance that restates nothing.
+pub(super) fn classifier_parameter_variance(
+    classes: Option<&dyn TypeOracle>,
+    owner: TypeName,
+    index: usize,
+) -> TypeVariance {
+    classes.map_or(TypeVariance::Invariant, |classes| {
+        classes.type_param_variance(owner, index)
+    })
+}
+
 /// Whether `left` and `right` are one type once every projection that only restates its
 /// parameter's declaration-site variance is dropped: `Iterator<out T>` is `Iterator<T>` because
 /// `Iterator` declares its parameter `out`. A star in that covariant slot likewise reads its
@@ -91,6 +103,60 @@ pub(super) fn same_type(classes: Option<&dyn TypeOracle>, left: Ty, right: Ty) -
             without_restated_variance(classes, left, Flow::Read)
                 == without_restated_variance(classes, right, Flow::Read)
         })
+}
+
+/// Whether `left` and `right` have one runtime representation: one classifier and arity whose type
+/// arguments differ in anything the targets erase (`Box<out Any>` and `Box<Any>`, `KClass<*>` and
+/// `KClass<out Any>`, `SegmentOrClosed<Segment<*>>` and `SegmentOrClosed<ChannelSegment<E>>`, the
+/// differences a producer leaves uncast). The arguments of an array stay part of its representation.
+///
+/// This is not `same_type`: dropping `out` from an invariant slot changes what the type admits, so
+/// the two are different types. What makes the dropped projection harmless to a value is that every
+/// class argument is erased on all three targets, so a value of one type is a value of the other
+/// with no conversion. The check compares the rest of the shape (classifier, nullability, function
+/// kind and arity), and a caller that needs the types to be one type asks `same_type`.
+pub(super) fn same_representation(left: Ty, right: Ty) -> bool {
+    if left == right {
+        return true;
+    }
+    match (left.kind(), right.kind()) {
+        (TyKind::Nullable(left), TyKind::Nullable(right)) => same_representation(left, right),
+        (TyKind::Fun(left), TyKind::Fun(right)) => {
+            left.params.len() == right.params.len()
+                && left.context_count == right.context_count
+                && left.has_receiver == right.has_receiver
+                && left.suspend == right.suspend
+                && left
+                    .params
+                    .iter()
+                    .zip(right.params.iter())
+                    .all(|(left, right)| same_representation(*left, *right))
+                && same_representation(left.ret, right.ret)
+        }
+        (TyKind::Obj(left_name, left_args), TyKind::Obj(right_name, right_args)) => {
+            left_name == right_name
+                && left_args.len() == right_args.len()
+                // An array's element type is its runtime class on the JVM; every other class
+                // argument is erased on all targets, so its instantiations share one representation.
+                && (!left_name.matches("kotlin/Array")
+                    || left_args
+                        .iter()
+                        .zip(right_args.iter())
+                        .all(|(left, right)| {
+                            matches!(left.kind(), TyKind::StarProjection(_))
+                                || matches!(right.kind(), TyKind::StarProjection(_))
+                                || same_representation(without_out(*left), without_out(*right))
+                        }))
+        }
+        _ => false,
+    }
+}
+
+fn without_out(argument: Ty) -> Ty {
+    match argument.kind() {
+        TyKind::OutProjection(inner) => inner,
+        _ => argument,
+    }
 }
 
 /// Which bound a projection reads as at a position of the type: kotlinc approximates a captured
@@ -158,21 +224,165 @@ fn without_restated_variance(classes: &dyn TypeOracle, ty: Ty, flow: Flow) -> Ty
     }
 }
 
-/// Whether `ty` is held as a reference on every target: a class that is neither a primitive nor a
-/// value class, so its nullable and non-null values share one representation.
+/// Binds the formals of a generic declaration by reading the type its call serializes against the
+/// declared result: `AtomicArray<T>` written as `AtomicArray<Any?>` binds `T` to `Any?`.
+///
+/// A producer plugin that rewrites a body (atomicfu's `atomicArrayOfNulls`) leaves the call's type
+/// arguments unset; kotlinc-native types such a call by its result. Only a formal the result names
+/// is bound, only where the result's shape matches the declared one, and a formal the result binds
+/// to two different types has no binding (`false`). A nullable `T?` binds `T` to the non-null type
+/// of a nullable result; a non-null result cannot come from a `T?` and binds nothing (`false`).
+pub(super) fn bind_formals_from_result(
+    declared: Ty,
+    actual: Ty,
+    formals: &[crate::types::TyParamName],
+    bindings: &mut crate::fx_hash::HashMap<crate::types::TyParamName, Ty>,
+) -> bool {
+    if let Some(name) = declared.non_null().ty_param_name() {
+        let formal = crate::types::TyParamName::new(name);
+        if formals.contains(&formal) {
+            let value = if declared.is_nullable() {
+                if !actual.is_nullable() {
+                    return false;
+                }
+                actual.non_null()
+            } else {
+                actual
+            };
+            return *bindings.entry(formal).or_insert(value) == value;
+        }
+    }
+    if declared.is_nullable() != actual.is_nullable() {
+        return false;
+    }
+    match (
+        declared.non_null().obj_parts(),
+        actual.non_null().obj_parts(),
+    ) {
+        (Some((declared_class, declared_arguments)), Some((actual_class, actual_arguments))) => {
+            declared_class == actual_class
+                && declared_arguments.len() == actual_arguments.len()
+                && declared_arguments
+                    .iter()
+                    .zip(actual_arguments)
+                    .all(|(declared, actual)| {
+                        bind_formals_from_result(*declared, *actual, formals, bindings)
+                    })
+        }
+        _ => declared == actual,
+    }
+}
+
+/// Whether `ty` is held as a reference on every target: a function type, or a class that is neither
+/// a primitive nor a value class, so its nullable and non-null values share one representation.
 pub(super) fn held_as_reference(source: &dyn crate::symbol_source::SymbolSource, ty: Ty) -> bool {
     let ty = ty.non_null();
-    ty.obj_internal().is_some()
-        && ty.scalar_value_repr().is_none()
-        && ty
-            .obj_internal()
-            .and_then(|name| source.classifier(name))
-            .is_some_and(|class| class.value_underlying.is_none())
+    ty.is_fun()
+        || ty.obj_internal().is_some()
+            && ty.scalar_value_repr().is_none()
+            && ty
+                .obj_internal()
+                .and_then(|name| source.classifier(name))
+                .is_some_and(|class| class.value_underlying.is_none())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_function_value_is_held_as_a_reference_nullable_or_not() {
+        let action = Ty::fun(vec![Ty::obj("kotlin/Any")], Ty::Unit);
+        let source = crate::libraries::EmptySymbolSource;
+        assert!(held_as_reference(&source, action));
+        assert!(held_as_reference(&source, Ty::nullable(action)));
+        assert!(!held_as_reference(&source, Ty::Int));
+    }
+
+    #[test]
+    fn a_result_binds_the_formals_it_names() {
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let formal = crate::types::TyParamName::new("fixture/T");
+        let t = Ty::ty_param("fixture/T", any);
+        let formals = [formal];
+        let bind = |declared: Ty, actual: Ty| {
+            let mut bindings = crate::fx_hash::HashMap::default();
+            let bound = bind_formals_from_result(declared, actual, &formals, &mut bindings);
+            (bound, bindings.get(&formal).copied())
+        };
+        // `AtomicArray<T>` serialized as `AtomicArray<Any?>`, the atomicfu rewrite of
+        // `atomicArrayOfNulls<Any?>`.
+        let declared = Ty::obj_args("kotlin/concurrent/AtomicArray", &[t]);
+        let written = Ty::obj_args("kotlin/concurrent/AtomicArray", &[any]);
+        assert_eq!(bind(declared, written), (true, Some(any)));
+        // The result's arguments may be non-null or nested.
+        let string = Ty::String;
+        assert_eq!(
+            bind(
+                Ty::obj_args("fixture/Box", &[Ty::obj_args("fixture/Box", &[t])]),
+                Ty::obj_args("fixture/Box", &[Ty::obj_args("fixture/Box", &[string])]),
+            ),
+            (true, Some(string))
+        );
+        // `T?` takes the non-null type of a nullable result; a non-null result is no `T?`.
+        assert_eq!(
+            bind(Ty::nullable(t), Ty::nullable(string)),
+            (true, Some(string))
+        );
+        assert_eq!(bind(Ty::nullable(t), string), (false, None));
+        // Another class, another arity or a formal bound to two types binds nothing.
+        assert!(!bind(declared, Ty::obj_args("fixture/Other", &[any])).0);
+        assert!(!bind(declared, Ty::obj("kotlin/concurrent/AtomicArray")).0);
+        assert!(
+            !bind(
+                Ty::obj_args("fixture/Pair", &[t, t]),
+                Ty::obj_args("fixture/Pair", &[string, Ty::Int]),
+            )
+            .0
+        );
+        // A result that names no formal binds none.
+        assert_eq!(bind(Ty::Int, Ty::Int), (true, None));
+        assert!(!bind(Ty::Int, Ty::String).0);
+    }
+
+    #[test]
+    fn an_out_projection_of_an_argument_does_not_change_the_representation() {
+        let any = Ty::obj("kotlin/Any");
+        let string = Ty::obj("kotlin/String");
+        let holder = |argument| Ty::obj_args("fixture/Holder", &[argument]);
+        let function = |result| Ty::fun_with_shape(vec![string], result, 0, false, false);
+        assert!(same_representation(
+            holder(Ty::out_projection(any)),
+            holder(any)
+        ));
+        assert!(same_representation(
+            Ty::nullable(holder(Ty::out_projection(any))),
+            Ty::nullable(holder(any))
+        ));
+        assert!(same_representation(
+            function(holder(Ty::out_projection(any))),
+            function(holder(any))
+        ));
+        // A class argument is erased on every target: another instantiation of one class is one
+        // representation, as the value class a library's channel segments wrap shows
+        // (`SegmentOrClosed<Segment<*>>` and `SegmentOrClosed<ChannelSegment<E>>`).
+        assert!(same_representation(holder(string), holder(any)));
+        // An array keeps its element type as its runtime class, another classifier or another
+        // nullability is another representation.
+        let array = |element| Ty::obj_args("kotlin/Array", &[element]);
+        assert!(!same_representation(array(string), array(any)));
+        assert!(same_representation(array(string), array(string)));
+        assert!(!same_representation(
+            holder(any),
+            Ty::obj_args("fixture/Other", &[any])
+        ));
+        assert!(!same_representation(holder(any), Ty::nullable(holder(any))));
+        // A star-projected argument is one representation with any other argument.
+        assert!(same_representation(
+            holder(Ty::star_projection(Ty::nullable(any))),
+            holder(Ty::out_projection(any))
+        ));
+    }
 
     #[test]
     fn projected_results_read_stars_only_in_authenticated_covariant_slots() {

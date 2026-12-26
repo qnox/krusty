@@ -1241,13 +1241,20 @@ impl<'a> FileLowering<'a> {
             .carrier(elem)
             .clif()
             .ok_or_else(|| "a captured `Unit` variable".to_string())?;
-        let key = clif.to_string();
+        let (_, instance_size, references) = layout(self.values, &[elem]);
+        // A `Long` and a reference share one machine type but not one cell: the collector traces
+        // only what the cell's descriptor lists, so the two need descriptors of their own.
+        let kind = if references.is_empty() {
+            "scalar"
+        } else {
+            "reference"
+        };
+        let key = format!("{clif}_{kind}");
         if let Some(id) = self.holders.get(&key) {
             return Ok(*id);
         }
         let base = format!("kt_ref_{key}");
         let descriptor = self.declare_local_data(&format!("kt_type_{base}"), false)?;
-        let (_, instance_size, references) = layout(self.values, &[elem]);
         let vtable = self.any_vtable()?;
         let any_type = self.import_data("kt_type_any")?;
         self.define_type_descriptor(

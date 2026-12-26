@@ -126,6 +126,125 @@ pub(super) fn is_number(internal: TypeName) -> bool {
     is_identity(internal, &["kotlin/Number"])
 }
 
+/// Each library classifier whose instances the runtime makes, with the runtime descriptor that
+/// stands for it. One table: a check against the classifier, a class's membership in it, and a
+/// class's superclass of it all name the same descriptor. `runtime_rows_name_their_declarations`
+/// authenticates every row against the runtime's own definition of its descriptor.
+const RUNTIME_PROVIDED: &[(&str, &str)] = &[
+    ("kotlin/Comparable", "kt_type_comparable"),
+    ("kotlin/CharSequence", "kt_type_char_sequence"),
+    ("kotlin/text/StringBuilder", "kt_type_string_builder"),
+    ("kotlin/collections/ArrayList", "kt_type_mutable_list"),
+    ("kotlin/collections/HashMap", "kt_type_hash_map"),
+    (
+        "kotlin/collections/RandomAccess",
+        "kt_type_random_access_interface",
+    ),
+    ("kotlin/collections/HashSet", "kt_type_hash_set"),
+    ("kotlin/reflect/KClass", "kt_type_kclass"),
+    ("kotlin/ranges/IntRange", "kt_type_int_range"),
+    ("kotlin/ranges/ClosedRange", "kt_type_closed_range"),
+    ("kotlin/enums/EnumEntries", "kt_type_enum_entries_interface"),
+    ("kotlin/Pair", "kt_type_pair"),
+    ("kotlin/collections/IndexedValue", "kt_type_indexed_value"),
+    ("kotlin/ranges/IntProgression", "kt_type_int_progression"),
+    ("kotlin/ranges/LongProgression", "kt_type_long_progression"),
+    ("kotlin/ranges/CharProgression", "kt_type_char_progression"),
+    ("kotlin/ranges/UIntProgression", "kt_type_uint_progression"),
+    (
+        "kotlin/ranges/ULongProgression",
+        "kt_type_ulong_progression",
+    ),
+];
+
+/// The classifiers the runtime names a descriptor for that no source can type-test or extend: the
+/// runtime's own bookkeeping classes, and library classes that are internal or whose checks the
+/// compiler settles without a descriptor. `every_named_runtime_descriptor_is_accounted_for` fails
+/// for a descriptor that is neither in [`RUNTIME_PROVIDED`] nor here, so a new one is a decision.
+#[cfg(test)]
+const RUNTIME_ONLY: &[(&str, &str)] = &[
+    (
+        "kotlin.Any",
+        "the erased bound: a check against it is always true",
+    ),
+    (
+        "kotlin.Result",
+        "a check against it goes through the box descriptor (a value class)",
+    ),
+    (
+        "kotlin.Result.Failure",
+        "an internal class; no source can type-test or extend it",
+    ),
+    (
+        "kotlin.collections.AbstractList.IteratorImpl",
+        "an internal class; no source can type-test or extend it",
+    ),
+    (
+        "kotlin.collections.ArrayList.Itr",
+        "an internal class; no source can type-test or extend it",
+    ),
+    (
+        "kotlin.collections.EmptyIterator",
+        "an internal class; no source can type-test or extend it",
+    ),
+    (
+        "kotlin.collections.EmptyMap",
+        "an internal class; no source can type-test or extend it",
+    ),
+    (
+        "kotlin.collections.EmptySet",
+        "an internal class; no source can type-test or extend it",
+    ),
+    (
+        "kotlin.collections.IndexingIterable",
+        "an internal class; no source can type-test or extend it",
+    ),
+    (
+        "kotlin.collections.IndexingIterator",
+        "an internal class; no source can type-test or extend it",
+    ),
+    (
+        "kotlin.collections.SubList",
+        "an internal class; no source can type-test or extend it",
+    ),
+    (
+        "kotlin.enums.EnumEntriesList",
+        "an internal class; no source can type-test or extend it",
+    ),
+    (
+        "kotlin.native.internal.KTypeImplForTypeParametersWithRecursiveBounds",
+        "an internal class; no source can type-test or extend it",
+    ),
+    (
+        "kotlin.native.internal.KTypeParameterImpl",
+        "an internal class; no source can type-test or extend it",
+    ),
+    (
+        "kotlin.native.internal.NativePtr",
+        "the runtime's address carrier, not a classifier a source checks",
+    ),
+    (
+        "kotlin.reflect.KTypeImpl",
+        "an internal class; no source can type-test or extend it",
+    ),
+    (
+        "kotlinx.cinterop.CPointer",
+        "a check against it goes through the box descriptor",
+    ),
+];
+
+/// The runtime's own descriptor of a standard-library classifier whose instances the runtime makes.
+///
+/// Type identity at run time is one descriptor address per classifier, so a check against one of
+/// these, and an implementor's membership in one, name the descriptor the runtime stamps on its
+/// own objects. A nominal descriptor derived from the declaration is a second address for the same
+/// classifier, and the runtime would have to join the two by comparing their names.
+pub(super) fn runtime_provided_descriptor(internal: TypeName) -> Option<&'static str> {
+    RUNTIME_PROVIDED
+        .iter()
+        .find_map(|(name, symbol)| is_identity(internal, &[name]).then_some(*symbol))
+}
+
 pub(super) fn is_char_sequence(internal: TypeName) -> bool {
     is_identity(internal, &["kotlin/CharSequence"])
 }
@@ -877,7 +996,13 @@ impl<'a> FileLowering<'a> {
         self.walkable_classes.get(&internal).copied()
     }
 
+    /// Whether a class of this file could stand behind `ty` without the runtime being able to walk
+    /// it. An array is a final classifier no class implements, so it never is one, whatever
+    /// other collections the unit declares.
     pub(super) fn implements_unwalkable_collection_of(&self, ty: Ty) -> bool {
+        if ty.non_null().is_array() {
+            return false;
+        }
         self.collection_shape_of(ty)
             .is_some_and(|shape| self.unwalkable_collections.contains(&shape))
     }
@@ -951,6 +1076,111 @@ mod tests {
             integral_range_element(type_name("sample/UIntProgression")),
             None
         );
+    }
+
+    /// The runtime's own definition of `symbol`: the quoted strings after its first definition.
+    fn runtime_declared_name(sources: &[String], symbol: &str) -> Option<String> {
+        for source in sources {
+            let mut from = 0;
+            while let Some(at) = source[from..].find(symbol) {
+                let start = from + at;
+                from = start + symbol.len();
+                let before = source[..start].chars().last();
+                let after = source[from..].chars().next();
+                let token = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+                if token(before) || token(after) {
+                    continue;
+                }
+                let window = &source[from..(from + 200).min(source.len())];
+                let quoted: Vec<&str> = window.split('"').skip(1).step_by(2).take(2).collect();
+                match quoted.as_slice() {
+                    [package, name] if package.ends_with('.') => {
+                        return Some(format!("{package}{name}"));
+                    }
+                    [name, ..] if !name.contains(' ') && !name.is_empty() => {
+                        return Some((*name).to_owned());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn every_named_runtime_descriptor_is_accounted_for() {
+        let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime");
+        let mut unaccounted = Vec::new();
+        for entry in std::fs::read_dir(directory).expect("read the runtime sources") {
+            let path = entry.expect("a runtime entry").path();
+            if !path.extension().is_some_and(|extension| extension == "c") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).expect("read a runtime source");
+            for marker in ["KT_NAMED(", "KT_RANGE_TYPE("] {
+                for (at, _) in source.match_indices(marker) {
+                    let mut rest = &source[at + marker.len()..];
+                    if marker == "KT_RANGE_TYPE(" {
+                        // The first argument is the descriptor's own identifier.
+                        let Some((_, after)) = rest.split_once(',') else {
+                            continue;
+                        };
+                        rest = after;
+                    }
+                    // Only a call that writes both names as literals: `"package.", "Simple"`.
+                    let literals = |text: &str| -> Option<(String, String)> {
+                        let text = text.trim_start().strip_prefix('"')?;
+                        let (package, text) = text.split_once('"')?;
+                        let text = text.trim_start().strip_prefix(',')?;
+                        let text = text.trim_start().strip_prefix('"')?;
+                        let (name, _) = text.split_once('"')?;
+                        (package.ends_with('.') && !name.is_empty())
+                            .then(|| (package.to_owned(), name.to_owned()))
+                    };
+                    let Some((package, name)) = literals(rest) else {
+                        continue;
+                    };
+                    let qualified = format!("{package}{name}");
+                    let provided = RUNTIME_PROVIDED
+                        .iter()
+                        .any(|(identity, _)| identity.replace('/', ".") == qualified);
+                    if !provided
+                        && !RUNTIME_ONLY
+                            .iter()
+                            .any(|(identity, _)| *identity == qualified)
+                    {
+                        unaccounted.push(qualified);
+                    }
+                }
+            }
+        }
+        unaccounted.sort();
+        unaccounted.dedup();
+        assert!(
+            unaccounted.is_empty(),
+            "runtime descriptors with neither a RUNTIME_PROVIDED row nor a RUNTIME_ONLY reason: {unaccounted:?}"
+        );
+    }
+
+    #[test]
+    fn runtime_rows_name_their_declarations() {
+        let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime");
+        let sources: Vec<String> = std::fs::read_dir(directory)
+            .expect("read the runtime sources")
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "c"))
+            .map(|path| std::fs::read_to_string(path).expect("read a runtime source"))
+            .collect();
+        for (identity, symbol) in RUNTIME_PROVIDED {
+            let declared = runtime_declared_name(&sources, symbol)
+                .unwrap_or_else(|| panic!("the runtime defines no descriptor `{symbol}`"));
+            let expected = identity.replace('/', ".");
+            assert!(
+                expected == declared || expected.ends_with(&format!(".{declared}")),
+                "`{symbol}` is the runtime's `{declared}`, but the table says it stands for `{expected}`"
+            );
+        }
     }
 
     #[test]

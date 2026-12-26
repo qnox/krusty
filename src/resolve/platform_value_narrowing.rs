@@ -5,7 +5,7 @@
 //! declared expected type does not accept `null`. The recorded positions become
 //! `Intrinsics.checkNotNullExpressionValue` on the JVM.
 
-use super::{Checker, TypeInfo};
+use super::{Checker, CheckerScope, TypeInfo};
 use crate::ast::{Expr, ExprId};
 use crate::symbol_resolver::ResolvedMember;
 use crate::types::{Ty, TyKind};
@@ -79,6 +79,19 @@ impl Checker<'_> {
         if expected_type_rejects_null(expected) {
             self.platform_narrowings.insert(e, position);
         }
+    }
+
+    /// The value of a `return` in expression position (`x ?: return java()`) leaving the
+    /// function: typed against the declared result, and a platform value is committed to it as a
+    /// return statement commits one.
+    pub(super) fn returned_function_value(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        value: ExprId,
+    ) -> Ty {
+        let returned = self.expr_expected(scope, value, self.ret_ty);
+        self.narrow_platform_value(self.ret_ty, value, PlatformNarrowing::Declaration);
+        returned
     }
 
     /// An extension call's explicit `receiver` is the argument of the extension's receiver
