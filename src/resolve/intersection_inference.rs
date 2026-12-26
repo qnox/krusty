@@ -893,7 +893,11 @@ impl Checker<'_> {
             None,
         );
         for (formal, actual) in inferred {
-            bindings.entry(formal).or_insert(actual);
+            // A parameter the selection left over its own formal (`U?`, a Java `U!` given a
+            // nullable value) is no evidence about that formal; its argument is, below.
+            if !actual.mentions_open_ty_param(&|name| name != formal.as_str()) {
+                bindings.entry(formal).or_insert(actual);
+            }
         }
         if ret != Ty::Error && !ret.mentions_pending() {
             crate::symbol_resolver::unify_ty_from_symbols(
@@ -902,6 +906,23 @@ impl Checker<'_> {
                 ret,
                 &mut bindings,
             );
+        }
+        // A formal only the parameters mention is fixed by the values passed to them. This reads
+        // the arguments before the result below, which overrides it for a formal it decides.
+        if let Some(commitment) = self.resolved_call_arg_slots.get(&call) {
+            let arguments = commitment.argument_bindings.iter().filter_map(|binding| {
+                let parameter = *parameter_indices.get(binding.parameter)?;
+                Some((
+                    parameter,
+                    self.expr_types[binding.argument.0 as usize],
+                    true,
+                ))
+            });
+            for (formal, actual) in crate::symbol_resolver::infer_generic_call_bindings_from_symbols(
+                &source, &signature, arguments, None,
+            ) {
+                bindings.entry(formal).or_insert(actual);
+            }
         }
         // The selection's own result decides the formals it fixes (`Box<T1>` for a lambda that
         // returns its parameter, `T2 := T1`), read through the bindings the arguments solved

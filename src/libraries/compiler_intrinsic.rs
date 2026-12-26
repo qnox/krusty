@@ -272,6 +272,11 @@ pub enum CompilerIntrinsic {
     /// units. A target that lays out strings itself orders them itself, as it reads their length
     /// and code units.
     StringCompare,
+    /// `fun <T : Comparable<*>> compareValues(a: T?, b: T?): Int` of `kotlin.comparisons`: the
+    /// order of two values, `null` before any other. Its call stays an ordinary call; a target
+    /// may order two operands of one builtin scalar type by that type's own `compareTo`, which
+    /// is what the declaration's body reaches for them, without boxing either.
+    CompareValues,
     /// `String.subSequence(Int, Int): CharSequence`, the characters between two indices of a
     /// string, which is itself a string. A target that lays out strings itself copies them.
     StringSubSequence,

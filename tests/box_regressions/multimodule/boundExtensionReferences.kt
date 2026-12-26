@@ -78,6 +78,22 @@ fun namedLocalClassifier(): Any {
 }
 
 fun anonymousLocalClassifier(): Any = object {}
+
+fun mergedRuns(values: List<Int?>): String {
+    var run: MutableList<Int>? = null
+    val parts = mutableListOf<String>()
+    for (value in values) {
+        if (value != null) {
+            if (run != null) run.add(value) else run = mutableListOf(value)
+        } else if (run != null) {
+            parts.add(run.joinToString("+"))
+            run = null
+        }
+    }
+    val last = listOf(0).map { run?.joinToString("+") ?: "-" }.single()
+    val doubled = if (run == null) emptyList() else if (values.isEmpty()) run else listOf(0).map { run + run }.single()
+    return parts.joinToString(",") + "|" + last + "|" + doubled.size
+}
 // MODULE: main(lib)
 // FILE: Consumer.kt
 package fixture
@@ -137,6 +153,8 @@ fun box(): String {
     if (boundReferenceThenLocalFunction("O")("K") != "OK") return "local function after a reference"
     if (localClassUsedFromProperties("K") != "KKK!") return "local constructor capture in a property"
     if (localClassDeclaredInMember("OK") != "OK") return "local class nested in a member"
+    if (mergedRuns(listOf(1, 2, null, 3, null, 4)) != "1+2,3|4|2")
+        return "smart cast of a var a closure only reads"
     if (namedLocalClassifier()::class.simpleName != "Named") return "local classifier name"
     if (anonymousLocalClassifier()::class.simpleName != null) return "anonymous classifier name"
     return "OK"

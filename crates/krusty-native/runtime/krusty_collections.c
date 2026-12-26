@@ -364,6 +364,9 @@ KRef kt_list_single(KRef value) {
 /* Both list shapes answer here; see the note on `KMutableList` for why they share the entry point
    rather than each having its own. A growable list's array is capacity, so its SIZE is the field. */
 kt_int kt_list_size(KRef list) {
+    if (kt_is_mutable_list(list)) {
+        return ((const KMutableList *)list)->size;
+    }
     if (kt_is_sub_list(list)) {
         const KSubList *view = (const KSubList *)list;
         return kt_sub_list_is_stale(view) ? 0 : view->size;
@@ -406,6 +409,14 @@ kt_int kt_collection_size_or_default(KRef iterable, kt_int fallback) {
 kt_boolean kt_collection_is_empty(KRef collection) { return kt_collection_size(collection) == 0; }
 
 KRef kt_list_get(KRef list, kt_int index) {
+    if (kt_is_mutable_list(list)) {
+        const KMutableList *growable = (const KMutableList *)list;
+        if (index < 0 || index >= growable->size) {
+            kt_index_out_of_bounds(index, growable->size);
+            return NULL;
+        }
+        return kt_elements_of(growable->elements)[index];
+    }
     if (kt_is_sub_list(list)) {
         const KSubList *view = (const KSubList *)list;
         if (kt_sub_list_is_stale(view)) {
@@ -645,6 +656,17 @@ KRef kt_mutable_list_of(KRef elements) {
     KRef list = kt_mutable_list_with_capacity(length);
     kt_array_copy_into(((KMutableList *)list)->elements, 0, elements);
     ((KMutableList *)list)->size = length;
+    return list;
+}
+
+/* `listOf(x)` as Kotlin/Native's standard library has it, `arrayListOf(x)`: a growable list of the
+   one element, which a program can cast to `MutableList` and add to. Emitted only where the
+   program asks for kotlinc-native's runtime; `kt_list_single` is this runtime's own answer. */
+KRef kt_mutable_list_single(KRef value) {
+    /* `value` stays live in this parameter across the allocations. */
+    KRef list = kt_mutable_list_with_capacity(1);
+    kt_elements_of(((KMutableList *)list)->elements)[0] = value;
+    ((KMutableList *)list)->size = 1;
     return list;
 }
 
