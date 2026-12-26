@@ -1379,10 +1379,16 @@ impl BodyFirChecker<'_> {
             }
             Some(ExprLowering::ExtensionPropertyGet { access }) => {
                 let extension_receiver = match receiver {
-                    Some(receiver) => FirReceiver {
-                        value: self.expression(receiver)?,
-                        conversion: None,
-                    },
+                    Some(receiver) => {
+                        let value = self.expression(receiver)?;
+                        let conversion = self.extension_property_receiver_guard(
+                            expression,
+                            receiver,
+                            value,
+                            access.property.receiver,
+                        )?;
+                        FirReceiver { value, conversion }
+                    }
                     None => {
                         let Some(receiver) = self.implicit_receiver(expression)? else {
                             return Ok(None);

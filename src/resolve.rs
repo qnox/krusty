@@ -4501,6 +4501,15 @@ impl<'a> Checker<'a> {
                     let span = self.span(expression);
                     self.expect_assignable(declared, actual, span, "extension receiver");
                 }
+                // The read's explicit receiver is the argument of the getter's receiver
+                // parameter: a Java value committed to a receiver that rejects `null` is guarded
+                // like a written extension call's receiver.
+                if let (Expr::Member { receiver, .. }, Some(declared)) =
+                    (self.file.expr(expression), access.property.receiver)
+                {
+                    let receiver = *receiver;
+                    self.narrow_extension_receiver(expression, receiver, Some(declared), declared);
+                }
                 self.record_extension_property_get(expression, access);
             }
         }

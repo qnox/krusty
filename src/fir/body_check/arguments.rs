@@ -1198,6 +1198,33 @@ impl BodyFirChecker<'_> {
         Ok(checked)
     }
 
+    /// The guard on an extension property read's explicit `receiver`: a Java value the checker
+    /// committed to the getter's receiver parameter, which rejects `null`, is checked like a
+    /// written extension call's receiver.
+    pub(super) fn extension_property_receiver_guard(
+        &mut self,
+        read: ExprId,
+        receiver: ExprId,
+        value: crate::fir::FirExprId,
+        parameter: Option<Ty>,
+    ) -> Result<Option<FirConversion>, BodyCheckFailure> {
+        let Some(parameter) = parameter else {
+            return Ok(None);
+        };
+        if !self.info.platform_narrowings.contains_key(&receiver) {
+            return Ok(None);
+        }
+        let span = self
+            .file
+            .expr_span(receiver)
+            .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
+        let target = self.resolved_type(span, parameter)?;
+        let cause = self.expression_origin(read)?;
+        Ok(Some(self.extension_receiver_conversion(
+            receiver, value, cause, target,
+        )))
+    }
+
     /// [`Self::platform_producer_conversion`] for a value that reaches an extension receiver. The
     /// guard can narrow inside the value too (a conditional's branches), and every narrowing it
     /// records is a receiver assertion.
