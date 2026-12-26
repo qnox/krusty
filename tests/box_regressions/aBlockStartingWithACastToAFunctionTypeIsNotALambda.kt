@@ -26,7 +26,10 @@ fun isUnary(value: Any, flag: Boolean): Boolean {
 
 fun box(): String {
     val increment: (Int) -> Int = { it + 1 }
-    return if (apply(increment, true) == 2 && !isBinary(increment) && isUnary(increment, true)) {
+    // Backticked, the same spellings are ordinary parameter names.
+    val successor = { `is`: Int -> `is` + 1 }
+    val echo: (String) -> String = { `as` -> `as` }
+    return if (successor(1) == 2 && echo("as") == "as" && apply(increment, true) == 2 && !isBinary(increment) && isUnary(increment, true)) {
         "OK"
     } else {
         "no"

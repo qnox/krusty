@@ -1964,9 +1964,12 @@ impl Parser<'_> {
                     | TokenKind::Eq,
                 ) if depth == 0 => return false,
                 // A cast or type test names a function type in a statement (`{ f as () -> Unit }`).
-                // `as` and `is` are hard keywords, never part of a lambda's parameter list.
+                // `as` and `is` are hard keywords: unescaped, never part of a lambda's parameter list.
                 Some(TokenKind::Ident)
-                    if depth == 0 && matches!(self.t[j].text(self.src), "as" | "is") =>
+                    if depth == 0
+                        && ["as", "is"]
+                            .iter()
+                            .any(|keyword| self.token_keyword_text(self.t[j], keyword)) =>
                 {
                     return false;
                 }
