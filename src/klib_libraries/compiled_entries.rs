@@ -33,14 +33,16 @@ use crate::metadata::klib_ir::tree::{
     KlibIrType, KlibIrTypeArgument, KlibIrTypeId, KlibIrVariance,
 };
 use crate::metadata::klib_ir::{
-    KlibIrConstant, KlibIrModuleTrees, KlibIrSignature, KlibIrSymbolKind,
+    KlibIrConstant, KlibIrModuleTrees, KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind,
 };
 use crate::metadata::semantic::{
     declaration_modality, declaration_visibility, KotlinConstructor, KotlinFunction, KotlinType,
-    KotlinTypeParameterId,
+    KotlinTypeParameter, KotlinTypeParameterId,
 };
 use crate::types::{type_name, Ty};
 
+#[cfg(test)]
+mod formal_evidence_tests;
 mod property_abi;
 pub(super) use property_abi::CompiledPropertyAccessors;
 
@@ -189,7 +191,7 @@ impl CompiledEntries {
         }
         for ((entry, source), declaration) in entries.iter_mut().zip(&sources).zip(declarations) {
             if entry.is_none() {
-                *entry = library.same_signature_result(declaration.borrow(), source);
+                *entry = library.same_signature_result(container, declaration.borrow(), source);
             }
         }
         Ok(entries)
@@ -385,6 +387,7 @@ impl Library {
     /// transformed result under the exact signature of its source declaration.
     fn same_signature_result(
         &self,
+        container: MetadataContainer<'_>,
         declaration: &KotlinFunction,
         signature: &KlibPublicIdSignature,
     ) -> Option<CompiledEntry> {
@@ -397,7 +400,12 @@ impl Library {
         if !function_roles_agree_for_result(declaration, function) {
             return None;
         }
-        let result = compiled_callback_type(&declaration.ret, arena, function.return_type)?;
+        let result = compiled_callback_type(
+            &declaration.ret,
+            arena,
+            function.return_type,
+            &DeclaredFormals::of_function(container, signature, declaration),
+        )?;
         Some(CompiledEntry {
             signature: signature.clone(),
             compiled_parameters: Arc::new(KlibCompiledFunctionParameters::from_result_only(
@@ -433,8 +441,12 @@ impl Library {
             function,
             function.regular_parameters.len() - types.appended.len(),
         );
-        if let Some(result) = compiled_callback_type(&declaration.ret, arena, function.return_type)
-        {
+        if let Some(result) = compiled_callback_type(
+            &declaration.ret,
+            arena,
+            function.return_type,
+            &DeclaredFormals::of_function(container, candidate, declaration),
+        ) {
             parameters = parameters.with_result(result.raw);
         }
         Some(CompiledEntry {
@@ -496,6 +508,7 @@ fn compiled_callback_type(
     declared: &KotlinType,
     arena: &KlibIrArena,
     raw: KlibIrTypeId,
+    formals: &DeclaredFormals<'_>,
 ) -> Option<CompiledCallbackType> {
     let KotlinType::Class { args, shape, .. } = declared else {
         return None;
@@ -530,18 +543,162 @@ fn compiled_callback_type(
     ) {
         return None;
     }
-    // A type parameter requires evidence connecting its source and serialized formal. Without
-    // such a binding, a widened concrete callback is the full proof this provider can publish.
-    let physical =
-        crate::metadata::klib_ir::semantic_types::semantic_type(arena, &Default::default(), raw)
-            .ok()?;
-    if !physical.non_null().is_fun() {
+    // A type parameter requires evidence connecting its source and serialized formal: the
+    // serialized formal must be the one of the declaration or of a class around it that the
+    // metadata type parameter names. Without a type parameter, a widened concrete callback is
+    // the full proof this provider can publish.
+    let mut bound = Vec::new();
+    if !bind_type_parameters(declared, arena, raw, &mut bound) {
+        return None;
+    }
+    if bound.is_empty() {
+        let physical = crate::metadata::klib_ir::semantic_types::semantic_type(
+            arena,
+            &Default::default(),
+            raw,
+        )
+        .ok()?;
+        if !physical.non_null().is_fun() {
+            return None;
+        }
+    } else if !bound
+        .iter()
+        .all(|(parameter, symbol)| formals.declares(*parameter, symbol))
+    {
         return None;
     }
     Some(CompiledCallbackType {
         mangled: expected(declared, false, arena, raw)?,
         raw: KlibIrSignatureType::read(arena, raw),
     })
+}
+
+/// The type parameters a declaration can name: its own, under its serialized signature when it is
+/// a function, and those of the classes around it, under theirs.
+pub(super) struct DeclaredFormals<'a> {
+    container: MetadataContainer<'a>,
+    own: Option<(&'a KlibPublicIdSignature, &'a [KotlinTypeParameter])>,
+}
+
+impl<'a> DeclaredFormals<'a> {
+    pub(super) fn of_class_member(container: MetadataContainer<'a>) -> Self {
+        Self {
+            container,
+            own: None,
+        }
+    }
+
+    fn of_function(
+        container: MetadataContainer<'a>,
+        signature: &'a KlibPublicIdSignature,
+        declaration: &'a KotlinFunction,
+    ) -> Self {
+        Self {
+            container,
+            own: Some((signature, &declaration.formals)),
+        }
+    }
+
+    /// Whether the serialized type parameter `symbol` is the declared formal `parameter`.
+    fn declares(&self, parameter: KotlinTypeParameterId, symbol: &KlibIrSymbol) -> bool {
+        let KlibIrSignature::TypeParameter { owner, index } = &symbol.signature else {
+            return false;
+        };
+        let index = *index as usize;
+        let names = |path: &crate::metadata::id_signature::KlibNamePath| path.segments().to_vec();
+        if let Some((signature, formals)) = self.own {
+            if owner == signature {
+                return formals
+                    .get(index)
+                    .is_some_and(|formal| formal.id == parameter);
+            }
+        }
+        let package_agrees = names(owner.package()) == self.container.package;
+        package_agrees
+            && (1..=self.container.classes.len()).any(|depth| {
+                let around = &self.container.classes[..depth];
+                names(owner.declaration())
+                    .iter()
+                    .map(String::as_str)
+                    .eq(around.iter().map(|class| class.name))
+                    && around[depth - 1]
+                        .type_params
+                        .get(index)
+                        .is_some_and(|formal| formal.id == parameter)
+            })
+    }
+}
+
+/// The serialized type parameter each type parameter `meta` names stands for in the serialized type
+/// `id`, appended to `bindings`. A function type the plugin widened aligns its declared leading
+/// arguments and result with the serialized ones around the arguments it added. `false` when the
+/// two types do not align.
+fn bind_type_parameters(
+    meta: &KotlinType,
+    arena: &KlibIrArena,
+    id: KlibIrTypeId,
+    bindings: &mut Vec<(KotlinTypeParameterId, KlibIrSymbol)>,
+) -> bool {
+    let KlibIrType::Simple {
+        classifier,
+        arguments,
+        ..
+    } = arena.ty(id)
+    else {
+        return !contains_parameter(meta);
+    };
+    match meta {
+        KotlinType::Param { id: parameter, .. } => {
+            if classifier.kind != KlibIrSymbolKind::TypeParameter {
+                return false;
+            }
+            bindings.push((*parameter, classifier.clone()));
+            true
+        }
+        KotlinType::Class { args, .. } => {
+            let pairs: Vec<(&KotlinType, &KlibIrTypeArgument)> = if args.len() == arguments.len() {
+                args.iter().zip(arguments).collect()
+            } else if let ([leading @ .., result], [.., serialized_result]) =
+                (args.as_slice(), arguments.as_slice())
+            {
+                if arguments.len() < args.len() {
+                    return false;
+                }
+                leading
+                    .iter()
+                    .zip(arguments)
+                    .chain(std::iter::once((result, serialized_result)))
+                    .collect()
+            } else {
+                return false;
+            };
+            pairs.into_iter().all(|(meta, argument)| match argument {
+                KlibIrTypeArgument::Type { ty, .. } => {
+                    let inner = match meta {
+                        KotlinType::InProjection(inner) | KotlinType::OutProjection(inner) => inner,
+                        other => other,
+                    };
+                    bind_type_parameters(inner, arena, *ty, bindings)
+                }
+                KlibIrTypeArgument::Star => !contains_parameter(meta),
+            })
+        }
+        KotlinType::InProjection(inner) | KotlinType::OutProjection(inner) => {
+            bind_type_parameters(inner, arena, id, bindings)
+        }
+        KotlinType::Dynamic | KotlinType::Star => true,
+    }
+}
+
+fn contains_parameter(meta: &KotlinType) -> bool {
+    match meta {
+        KotlinType::Param { .. } => true,
+        KotlinType::Class { args, .. } => args.iter().any(contains_parameter),
+        KotlinType::InProjection(inner) | KotlinType::OutProjection(inner) => {
+            contains_parameter(inner)
+        }
+        KotlinType::Dynamic | KotlinType::Star => false,
+    }
 }
 
 /// The types of an IR function paired with a metadata declaration.
