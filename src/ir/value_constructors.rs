@@ -50,3 +50,24 @@ impl IrFile {
             && matches!(self.expr(*value), IrExpr::GetValue(1))
     }
 }
+
+impl IrFile {
+    /// Whether `class`'s constructor can run on the class's value rather than on an object holding
+    /// it. A value class with one stored parameter, a primary constructor and nothing else that
+    /// constructs it has no identity to build: its `init` blocks and property initializers read the
+    /// stored value through `this`, which is that value, and the construction is the value they
+    /// leave unchanged. A class with a secondary constructor delegates to the primary one with an
+    /// object, so it keeps the object.
+    pub fn value_constructor_runs_on_its_value(&self, class: ClassId) -> bool {
+        let class = &self.classes[class as usize];
+        class.is_value
+            && class.has_primary_ctor
+            && class.secondary_ctors.is_empty()
+            && class.fields.len() == 1
+            && class.ctor_args.len() == 1
+            && class.ctor_args[0].is_field
+            && class.pre_super_param_fields.is_empty()
+            && class.super_args.is_empty()
+            && class.super_arg_prelude.is_empty()
+    }
+}
