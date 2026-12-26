@@ -1118,3 +1118,64 @@ fn a_context_parameter_keeps_its_own_modifiers() {
         "ContextParameterModifiers",
     );
 }
+
+#[test]
+fn a_vararg_context_parameter_is_the_wrong_target_for_the_modifier() {
+    common::assert_error_blocks_match_kotlinc(
+        &[(
+            "test.kt",
+            "// LANGUAGE: +ContextParameters\n\
+             context(vararg a: String)\n\
+             fun test1() {}\n\
+             \n\
+             context(vararg a: String)\n\
+             val property1: String\n\
+             \x20   get() = \"\"\n",
+        )],
+        &["-Xrender-internal-diagnostic-names".to_string()],
+    );
+}
+
+#[test]
+fn an_inline_function_must_declare_its_function_typed_context_parameters_noinline() {
+    common::assert_error_blocks_match_kotlinc(
+        &[(
+            "test.kt",
+            "// LANGUAGE: +ContextParameters\n\
+             context(ctx: () -> Unit) inline fun foo1() {\n\
+             \x20   val ctxSink = ctx\n\
+             }\n\
+             \n\
+             context(noinline ctx: () -> Unit) inline fun foo2() {\n\
+             \x20   val ctxSink = ctx\n\
+             }\n\
+             \n\
+             context(crossinline ctx: () -> Unit) inline fun foo3() {\n\
+             \x20   val ctxSink = ctx\n\
+             }\n\
+             \n\
+             context(ctx: String) inline fun bar1() {\n\
+             \x20   val ctxSink = ctx\n\
+             }\n",
+        )],
+        &["-Xrender-internal-diagnostic-names".to_string()],
+    );
+}
+
+#[test]
+fn an_inline_accessor_must_declare_its_function_typed_context_parameters_noinline() {
+    common::assert_error_blocks_match_kotlinc(
+        &[(
+            "test.kt",
+            "// LANGUAGE: +ContextParameters\n\
+             context(noinline a: () -> String)\n\
+             val property2: String\n\
+             \x20   inline get() = \"\"\n\
+             \n\
+             context(crossinline a: () -> String)\n\
+             val property3: String\n\
+             \x20   inline get() = \"\"\n",
+        )],
+        &["-Xrender-internal-diagnostic-names".to_string()],
+    );
+}

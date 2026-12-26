@@ -25,6 +25,7 @@ pub(crate) use local_class_names::{
     settle_generated_class_names, NameReadReceiver, ReferenceNameRead, ResolvedNamingFacts,
     SettledGeneratedClassNames,
 };
+mod context_parameter_modifiers;
 mod local_function_names;
 mod modifier_containing_declarations;
 mod modifier_pairs;
@@ -1343,6 +1344,7 @@ where
             header_validation::validate(&file, diags);
             reserved_declaration_names::check(&file, diags);
             modifier_containing_declarations::check(&file, &features, diags);
+            context_parameter_modifiers::check(&file, diags);
             explicit_api::check(&file, &features, diags);
             // `expect`/`actual` outside a multiplatform project is an ERROR, not a no-op. Accepting
             // it emitted an artifact that could not link: a call to an unmatched `expect fun` was

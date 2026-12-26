@@ -181,7 +181,6 @@ compiler/testData/diagnostics/tests/contextParameters/ambiguityBetweenReceiverAn
 compiler/testData/diagnostics/tests/contextParameters/contextLambda.kt
 compiler/testData/diagnostics/tests/contextParameters/declarationAndUsages/inFunctionalType.kt
 compiler/testData/diagnostics/tests/contextParameters/declarationAndUsages/multipleContextsWithTheSameType.kt
-compiler/testData/diagnostics/tests/contextParameters/declarationAndUsages/parameterModifiersOnContextParameter.kt
 compiler/testData/diagnostics/tests/contextParameters/declarationAndUsages/parameterWithDefault.kt
 compiler/testData/diagnostics/tests/contextParameters/declarationAndUsages/visibilityOfContextTypeOnProperty.kt
 compiler/testData/diagnostics/tests/contextParameters/deeplyGenericTypeCheckWithMaxTypeDepth.kt
@@ -198,7 +197,6 @@ compiler/testData/diagnostics/tests/contextParameters/dslMarker/dslMarkerOnConte
 compiler/testData/diagnostics/tests/contextParameters/dslMarker/dslMarkerOnFunctionType.kt
 compiler/testData/diagnostics/tests/contextParameters/explicit/anonymousFunctions.kt
 compiler/testData/diagnostics/tests/contextParameters/inferringContextOfType.kt
-compiler/testData/diagnostics/tests/contextParameters/inline.kt
 compiler/testData/diagnostics/tests/contextParameters/multiplatform/contextInPropertyAsAType.kt
 compiler/testData/diagnostics/tests/contextParameters/receiverShadowed2.kt
 compiler/testData/diagnostics/tests/contextSensitiveResolutionUsingExpectedType/callArgumentPosition/overload.kt
