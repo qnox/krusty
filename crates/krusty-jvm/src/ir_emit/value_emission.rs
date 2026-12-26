@@ -1191,9 +1191,10 @@ impl super::Emitter<'_> {
                         // An operand elided because the body never reads it needs the splice too,
                         // and forwarding an enclosing `Splice` inline parameter into a real call
                         // leaves kotlinc's bytecode inliner with a dangling parameter slot.
-                        let elided = args
-                            .iter()
-                            .any(|&arg| self.ir.is_unread_inline_operand(arg));
+                        let elided = args.iter().any(|&arg| {
+                            self.ir.is_unread_inline_operand(arg)
+                                || self.ir.inline_callable_reference_arguments.contains(&arg)
+                        });
                         let forwards_inline_param = self.function.is_some_and(|fid| {
                             self.ir.inline_fns.contains(&fid)
                                 && args
@@ -1206,6 +1207,7 @@ impl super::Emitter<'_> {
                                 "inline splice failed for {owner}.{name}{descriptor}"
                             );
                             self.run.inline_failure.record_at(e, "inline splice failed");
+                            return;
                         }
                     }
                     // A public inline member whose body is not inlined is the member call its
@@ -1925,6 +1927,11 @@ impl super::Emitter<'_> {
             } => {
                 self.emit_function_invocation(e, *func, args, params, *owner, code);
                 self.finish_function_invocation_result(e, *ret, code);
+            }
+            IrExpr::CallableReference(_) => {
+                self.run.set_emit_error(
+                    "an unlowered callable reference reached JVM value emission".to_string(),
+                );
             }
             _ => {}
         }

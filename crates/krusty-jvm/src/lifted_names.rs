@@ -94,16 +94,27 @@ pub(super) fn number(
     // Lambda scopes that take no place among the lifted callables, by stable sequence position.
     // Suspend lambda scopes are already recorded in lifting provenance; ordinary class-mode
     // lambdas retain their consumed scope on the realized class.
+    // A suspend lambda passed to an inline parameter becomes no class: kotlinc lifts it as it
+    // lifts any lambda, so it takes its place in the numbering.
+    let inlined = crate::inline_parameters::inlined_lambda_implementations(ir);
+    let inlined_suspend_lambdas = ir
+        .lifted_functions
+        .iter()
+        .filter(|(function, (_, site))| !site.lifted && inlined.contains(function))
+        .filter_map(|(_, (sequence, site))| Some((sequence.clone(), site.path.last()?.position)))
+        .collect::<HashSet<_>>();
     let mut class_scopes = ir
         .lifted_functions
         .iter()
         .filter_map(|(&function, (sequence, site))| {
             let step = site.path.last()?;
-            (step.kind == krusty::lifting_provenance::LiftingCallableKind::Lambda && !site.lifted)
-                .then_some((
-                    (sequence.clone(), step.position),
-                    (function, "invokeSuspend".to_string()),
-                ))
+            (step.kind == krusty::lifting_provenance::LiftingCallableKind::Lambda
+                && !site.lifted
+                && !inlined.contains(&function))
+            .then_some((
+                (sequence.clone(), step.position),
+                (function, "invokeSuspend".to_string()),
+            ))
         })
         .collect::<HashMap<_, _>>();
     class_scopes.extend(ir.classes.iter().filter_map(|class| {
@@ -163,7 +174,7 @@ pub(super) fn number(
         });
         for &(sequence, position, entry) in &ordered {
             containers.insert((sequence, position), container.clone());
-            if !entry.lifted {
+            if !entry.lifted && !inlined_suspend_lambdas.contains(&(sequence.clone(), position)) {
                 continue;
             }
             let (next, used) = scopes
@@ -284,9 +295,12 @@ pub(crate) fn realize(
     machines: &crate::suspend::EmitTimeMachines,
 ) {
     let mut renames = ir.lifted_names.clone();
+    // A lambda an inline call consumes is no method of the class its enclosing lambda realizes,
+    // yet kotlinc lifts it out of that lambda's `invokeSuspend` and names it there.
+    let inlined = crate::inline_parameters::inlined_lambda_implementations(ir);
     for (&function, (lambda, name)) in &scoped.names {
         let in_lambda_class = ir.classes.iter().any(|class| {
-            class.methods.contains(&function)
+            (class.methods.contains(&function) || inlined.contains(&function))
                 && (class
                     .lambda
                     .as_ref()

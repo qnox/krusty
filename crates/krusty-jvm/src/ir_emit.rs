@@ -2217,7 +2217,7 @@ fn emit_class(
         }
         ctor.ensure_locals(max_slot);
         ctor.link();
-        if byte_parity {
+        if byte_parity && !env.run.emission_failed() {
             seed_plain_constructor_locals(pool_seed(), &ctor, &mut cw);
         }
         if env.run.add_method_sig(
