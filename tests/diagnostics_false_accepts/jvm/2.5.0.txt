@@ -646,16 +646,12 @@ compiler/testData/diagnostics/tests/multiplatform/headerClass/actualMethodInExpe
 compiler/testData/diagnostics/tests/multiplatform/headerClass/dontOverrideMethodsFromInterfaceInCommonCode.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/equalsOverrideInActualInterface.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/expectFunInterface.kt
-compiler/testData/diagnostics/tests/multiplatform/headerClass/extendExpectedClassWithoutExplicitOverrideOfMethod.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/extraHeaderOnMembers.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/morePermissiveVisibilityOnActual.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/morePermissiveVisibilityOnActualViaTypeAlias_openMember.kt
-compiler/testData/diagnostics/tests/multiplatform/headerClass/noImplKeywordOnMember.kt
-compiler/testData/diagnostics/tests/multiplatform/headerClass/privateMembers.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/superClass.kt
 compiler/testData/diagnostics/tests/multiplatform/headerFunInNonHeaderClass.kt
 compiler/testData/diagnostics/tests/multiplatform/hmpp/actualizeSubtypeBeforeSupertype.kt
-compiler/testData/diagnostics/tests/multiplatform/hmpp/hmppModalityClash.kt
 compiler/testData/diagnostics/tests/multiplatform/hmpp/multiplatformCompositeAnalysis/expectAndActualInTheSameModule.kt
 compiler/testData/diagnostics/tests/multiplatform/hmpp/multiplatformCompositeAnalysis/sealedInheritorsInComplexModuleStructure.kt
 compiler/testData/diagnostics/tests/multiplatform/hmpp/multiplatformCompositeAnalysis/sealedInheritorsIncorrectExpect.kt
@@ -689,7 +685,6 @@ compiler/testData/diagnostics/tests/multiplatform/scopes/manyImplMemberNotImplem
 compiler/testData/diagnostics/tests/multiplatform/scopes/manyInterfacesMemberNotImplemented.kt
 compiler/testData/diagnostics/tests/multiplatform/scopes/multipleDefaultsInhereted.kt
 compiler/testData/diagnostics/tests/multiplatform/topLevelFun/inlineFun.kt
-compiler/testData/diagnostics/tests/multiplatform/valueClassWithExtraProperty.kt
 compiler/testData/diagnostics/tests/multiplatform/widerVisibilityInActualClassifier.kt
 compiler/testData/diagnostics/tests/multipleDefaultsAnonymousObject.kt
 compiler/testData/diagnostics/tests/multipleDefaultsIncorrectlyAllowed1.kt
