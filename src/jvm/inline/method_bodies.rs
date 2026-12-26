@@ -83,6 +83,12 @@ pub trait MethodBodies {
         None
     }
 
+    /// Whether `internal` declares itself the synthetic `$WhenMappings` class of enum switch
+    /// tables, which the call site copies for each table an inlined body reads.
+    fn is_when_mappings(&self, _internal: &str) -> bool {
+        false
+    }
+
     /// Whether `internal` is a class the call site does not regenerate only because its spelling
     /// is that of a SAM wrapper, although its class file declares a lambda or an object. kotlinc
     /// decides by spelling, so a `needClassReification` marker that leads to such a class stays

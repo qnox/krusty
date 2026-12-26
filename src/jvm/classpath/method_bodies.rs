@@ -85,6 +85,16 @@ impl crate::jvm::inline::MethodBodies for Classpath {
     fn singleton_storage(&self, classifier: TypeName) -> Option<(TypeName, String)> {
         Classpath::singleton_storage(self, classifier)
     }
+    fn is_when_mappings(&self, internal: &str) -> bool {
+        use crate::jvm::classreader::{ACC_FINAL, ACC_STATIC, ACC_SYNTHETIC};
+        const SYNTHETIC_FINAL: u16 = ACC_SYNTHETIC | ACC_FINAL;
+        self.find(internal).is_some_and(|class| {
+            class.access & SYNTHETIC_FINAL == SYNTHETIC_FINAL
+                && class.inner_class_self().is_some_and(|entry| {
+                    entry.name.as_deref() == Some("WhenMappings") && entry.access & ACC_STATIC != 0
+                })
+        })
+    }
     fn regenerated_class(&self, internal: &str) -> Option<crate::jvm::inline::RegeneratedClass> {
         let class = self.find(internal)?;
         let unnamed_self = class
