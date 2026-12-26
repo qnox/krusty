@@ -4,7 +4,7 @@
 //! ([`krusty::backend::address_carriers`]). Its provider authenticated each member accessor with
 //! the offset the member lives at ([`krusty::libraries::CStructMember`]), so this backend only
 //! maps the representation: a scalar or pointer member is a load or store of its carrier at
-//! `address + offset`, and a member that is itself a struct is the address `address + offset`.
+//! `address + offset`, and a member that is itself a struct, or an array, is the address `address + offset`.
 
 use cranelift_codegen::ir::MemFlagsData;
 use krusty::fir::ExternalPropertyId;
@@ -29,7 +29,7 @@ impl BodyLowering<'_, '_, '_> {
         Some((setter.struct_member?, *setter.params.first()?))
     }
 
-    /// `receiver.member`: the member's value, or the address of a member that is a struct.
+    /// `receiver.member`: the member's value, or the address of a member that is a struct or an array.
     pub(super) fn struct_member_read(
         &mut self,
         member: CStructMember,
@@ -39,6 +39,9 @@ impl BodyLowering<'_, '_, '_> {
         let Some(address) = self.member_address(member, receiver)? else {
             return Ok(None);
         };
+        if member.is_array() {
+            return Ok(Some(address));
+        }
         if krusty::backend::address_carriers::native_pointed_carrier(
             self.file.classifiers,
             result
