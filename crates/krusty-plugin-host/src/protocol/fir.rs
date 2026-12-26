@@ -29,6 +29,7 @@ pub(super) fn put_headers(payload: &mut Vec<u8>, headers: &ModuleHeaders) {
         });
         put_visibility(payload, header.visibility);
         put_modality(payload, header.modality);
+        put_modifiers(payload, header.modifiers);
         put_list(payload, &header.annotations, put_annotation);
         put_list(payload, &header.type_parameters, put_type_parameter);
         put_list(payload, &header.captured_type_parameters, put_captured);
@@ -53,6 +54,7 @@ fn put_member(payload: &mut Vec<u8>, member: &MemberHeader) {
     put_visibility(payload, member.visibility);
     put_modality(payload, member.modality);
     payload.push(u8::from(member.is_override));
+    put_modifiers(payload, member.modifiers);
     put_list(payload, &member.annotations, put_annotation);
     put_list(payload, &member.type_parameters, put_type_parameter);
     put_list(payload, &member.context_parameters, put_parameter);
@@ -307,7 +309,6 @@ fn read_generated_class(payload: &mut Payload) -> io::Result<GeneratedClass> {
 fn read_generated_callable(payload: &mut Payload) -> io::Result<GeneratedCallable> {
     Ok(GeneratedCallable {
         header: read_member(payload)?,
-        modifiers: read_modifiers(payload)?,
         generated_by: payload.string()?,
     })
 }
@@ -326,6 +327,7 @@ fn read_member(payload: &mut Payload) -> io::Result<MemberHeader> {
         visibility: read_visibility(payload)?,
         modality: read_modality(payload)?,
         is_override: read_flag(payload)?,
+        modifiers: read_modifiers(payload)?,
         annotations: payload.list(read_annotation)?,
         type_parameters: payload.list(read_type_parameter)?,
         context_parameters: payload.list(read_parameter)?,
@@ -389,7 +391,41 @@ fn read_visibility(payload: &mut Payload) -> io::Result<Visibility> {
     })
 }
 
-/// The bits `writeModifiers` sets, in field order.
+/// One bit a modifier, in field order.
+fn put_modifiers(payload: &mut Vec<u8>, modifiers: Modifiers) {
+    let Modifiers {
+        companion,
+        inner,
+        data,
+        value,
+        fun_interface,
+        operator,
+        infix,
+        inline,
+        suspend,
+        const_val,
+        lateinit,
+    } = modifiers;
+    let bits = [
+        companion,
+        inner,
+        data,
+        value,
+        fun_interface,
+        operator,
+        infix,
+        inline,
+        suspend,
+        const_val,
+        lateinit,
+    ]
+    .into_iter()
+    .enumerate()
+    .fold(0u16, |all, (bit, set)| all | (u16::from(set) << bit));
+    payload.extend_from_slice(&bits.to_be_bytes());
+}
+
+/// The bits [`put_modifiers`] sets.
 fn read_modifiers(payload: &mut Payload) -> io::Result<Modifiers> {
     let bits = u16::from_be_bytes([payload.byte()?, payload.byte()?]);
     let set = |bit: u16| bits & (1 << bit) != 0;
