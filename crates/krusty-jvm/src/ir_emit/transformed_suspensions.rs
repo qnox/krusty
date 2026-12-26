@@ -371,7 +371,7 @@ impl Emitter<'_> {
     /// narrowing a dependency's erased result to its declared type change it), a statement-less
     /// block (like the one a value-class tail that already is the callee's box leaves), and a `!!`,
     /// which checks the value in the slot that produced it. `None` for a point whose result is
-    /// `Unit`, and for any other value.
+    /// `Unit` (unless its declared result is a type parameter that `Unit` replaced), and for any other value.
     pub(super) fn erased_suspension_point(&self, mut e: ExprId) -> Option<ExprId> {
         loop {
             e = match self.ir.expr(e) {
@@ -401,7 +401,7 @@ impl Emitter<'_> {
         // erased-result consumer split.
         (self
             .transformed_result(e)
-            .is_some_and(|result| result != Ty::Unit)
+            .is_some_and(|result| result != Ty::Unit || self.returns_erased_generic_unit(e))
             && !self.transformed_suspensions.resumed_boxes.contains_key(&e))
         .then_some(e)
     }
