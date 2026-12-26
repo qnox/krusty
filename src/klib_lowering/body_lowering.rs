@@ -385,6 +385,14 @@ pub(super) trait CallLinker {
         self.link_accessor(ir, callee)
     }
 
+    /// Whether `callee`, a member no library serializes, is the invocation at `arity` of a
+    /// builtin function classifier its class inherits: `ComposableLambda.invoke` inherits the
+    /// invocation of the `Function2` its class declares. Common lowering realizes it as a
+    /// function-value invocation.
+    fn inherits_function_invocation(&self, _callee: &KlibPublicIdSignature, _arity: usize) -> bool {
+        false
+    }
+
     fn link_reference(
         &mut self,
         _ir: &mut IrFile,
@@ -507,6 +515,15 @@ pub(super) trait CallLinker {
         _callee: &crate::metadata::klib_ir::KlibIrSignature,
     ) -> Lowered<Option<crate::metadata::klib_ir::KlibIrSignature>> {
         Ok(None)
+    }
+
+    /// The name this unit gives the class private to its file `signature`. Template linkers
+    /// lower no such class.
+    fn file_private_class_name(
+        &self,
+        _signature: &crate::metadata::klib_ir::KlibIrSignature,
+    ) -> Option<crate::types::TypeName> {
+        None
     }
 
     fn link_local_function(
@@ -651,6 +668,19 @@ pub(super) trait CallLinker {
     ) -> Lowered<Vec<super::same_library_class::MemberOverride>> {
         let _ = (symbol, supertypes, declared_supertypes, property);
         Ok(Vec::new())
+    }
+
+    /// Publish the edge by which a member overrides the `invoke` of the function type `symbol`
+    /// names, when it names one. A linker with no declaration source cannot realize that
+    /// declaration.
+    fn publish_function_type_invoke(
+        &self,
+        ir: &mut IrFile,
+        symbol: &KlibIrSymbol,
+        member: super::function_type_invoke::InvokeImplementation<'_>,
+    ) -> Lowered<()> {
+        let _ = (ir, symbol, member);
+        Ok(())
     }
 
     /// The provider callable `identity` publishes an override edge as.
@@ -890,6 +920,11 @@ pub(super) struct BodyLowering<'a> {
     /// `nested_reads` was computed for this body's statements, so a local absent from it is known
     /// to be captured by no nested declaration.
     frame_values_recorded: bool,
+    /// The values this body and the declarations nested in it assign.
+    assigned: HashSet<&'a KlibIrSymbol>,
+    /// The closure parameters its function type proves non-null, which hold that proof while
+    /// the body assigns none of them.
+    proven_parameters: Vec<KlibIrSymbol>,
 }
 
 impl<'a> BodyLowering<'a> {
@@ -930,6 +965,8 @@ impl<'a> BodyLowering<'a> {
             local_functions: HashMap::default(),
             nested_reads: HashSet::default(),
             frame_values_recorded: false,
+            assigned: HashSet::default(),
+            proven_parameters: Vec::new(),
         })
     }
 
@@ -1140,8 +1177,8 @@ impl<'a> BodyLowering<'a> {
                 origin: None,
             } => {
                 // A block's type is its source block's, which checked FIR lowering records itself.
-                self.ty(expression, "block")?;
-                return self.block(statements);
+                let ty = self.ty(expression, "block")?;
+                return self.block_of_type(statements, ty);
             }
             KlibIrExprKind::Block {
                 statements,
@@ -1742,6 +1779,16 @@ impl<'a> BodyLowering<'a> {
             return self.deferred_variable(id, ty);
         };
         let init = self.operand(initializer, ty)?;
+        // A `var` that copies a read the body proves non-null, and no code assigns, keeps that
+        // proof: nothing can make it `null`.
+        let copies_proven_read = ty.is_nullable()
+            && !self.assigned.contains(&variable.base.symbol)
+            && NullProvenRead::from_read(self.arena, initializer)
+                .is_some_and(|proof| self.null_proven.contains(&proof));
+        if copies_proven_read {
+            self.null_proven
+                .insert(NullProvenRead::Value(variable.base.symbol.clone()));
+        }
         // Initializers can declare locals of their own. Allocate the enclosing declaration only
         // after those locals, as checked FIR does, and keep its symbol invisible until then.
         let local = self.shared_if_captured(variable, self.locals.slot(variable, ty)?);

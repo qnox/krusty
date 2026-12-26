@@ -398,8 +398,21 @@ pub(super) fn declarations(
             // A private class's constructor delegates to a public superclass constructor, which
             // no call of its body names.
             state.pending.extend(
-                crate::klib_lowering::delegated_superclass_constructor(bodies, &identity)
+                crate::klib_lowering::delegated_constructor_chain(bodies, &identity)
+                    .into_iter()
                     .map(|superclass| (superclass, None)),
+            );
+            // A member of a class private to its library is lowered with the class's constructors.
+            state.pending.extend(
+                crate::klib_lowering::declaring_class_constructors(bodies, &identity)
+                    .into_iter()
+                    .map(|constructor| (constructor, None)),
+            );
+            // And the class's own members, which it is lowered with whole.
+            state.pending.extend(
+                crate::klib_lowering::declaring_class_members(bodies, &identity)
+                    .into_iter()
+                    .map(|member| (member, None)),
             );
             read_values(
                 platform,
@@ -1564,8 +1577,8 @@ fn is_materialized_class_member(
 }
 
 /// The initialization edges of the object `class`, when its admitted initialization materializes
-/// it. Its private primary constructor has no provider declaration: the object's own members
-/// carry its class, and only its declaration creates its instance.
+/// it. The object's own members carry its class, and only its declaration creates its instance
+/// through its exact primary constructor.
 fn declared_instances_initialization(
     platform: &dyn SemanticPlatform,
     bodies: &KlibDeclarationBodies,

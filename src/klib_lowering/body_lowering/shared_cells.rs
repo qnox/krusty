@@ -13,6 +13,14 @@ impl<'a> BodyLowering<'a> {
     pub(super) fn capturing_nested_reads_of(&mut self, statements: &'a [KlibIrStatement]) {
         (self.nested_reads, _) = self.arena.lexical_frame_value_uses(statements);
         self.frame_values_recorded = true;
+        self.assigned = self.arena.assigned_value_symbols(statements);
+        // A parameter its closure's function type states non-null stays so until assigned.
+        for symbol in std::mem::take(&mut self.proven_parameters) {
+            if !self.assigned.contains(&symbol) {
+                self.null_proven
+                    .insert(super::safe_calls::NullProvenRead::Value(symbol));
+            }
+        }
     }
 
     /// `local`, the slot of `variable`, kept in a shared cell when it is a `var` a nested
