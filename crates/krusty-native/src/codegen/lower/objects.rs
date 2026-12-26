@@ -1014,10 +1014,7 @@ impl<'a> FileLowering<'a> {
                     Some(base) => self.import_data(base.descriptor)?,
                     // A library superclass the runtime does not name (`kotlin.Enum` below an enum)
                     // is still on this class's chain, by its declared identity.
-                    None => match self.nominal_descriptor(Ty::obj_name(parent))? {
-                        Some(descriptor) => descriptor,
-                        None => self.import_data("kt_type_any")?,
-                    },
+                    None => self.library_superclass_descriptor(parent)?,
                 }
             }
         };
@@ -1328,12 +1325,17 @@ impl<'a> FileLowering<'a> {
                                 .ir
                                 .external_secondary_super_constructors
                                 .get(&(declaration.fq_name, ordinal as u32))
-                                .map(|target| target.declaration)
+                                .map(|target| (target.declaration, target.default_entry))
                                 .ok_or_else(|| declined!(
                                     "a delegation to a dependency superclass without its exact selected constructor (`{}`)",
                                     owner.render()
                                 ))?;
-                            self.dependency_super_constructor(class, selected, target_params)?
+                            self.dependency_super_constructor(
+                                class,
+                                selected.0,
+                                target_params,
+                                selected.1,
+                            )?
                         };
                         (Some(constructor), parameters)
                     }
@@ -1757,7 +1759,7 @@ impl<'a> FileLowering<'a> {
                         .ir
                         .external_super_constructors
                         .get(&declaration.fq_name_id())
-                        .map(|target| target.declaration)
+                        .map(|target| (target.declaration, target.default_entry))
                         .ok_or_else(|| {
                             declined!(
                                 "a dependency superclass without its exact selected constructor (`{}`)",
@@ -1766,8 +1768,9 @@ impl<'a> FileLowering<'a> {
                         })?;
                     self.dependency_super_constructor(
                         class,
-                        selected,
+                        selected.0,
                         &declaration.super_ctor_params,
+                        selected.1,
                     )?
                 };
                 if declaration.super_args.len() != params.len()

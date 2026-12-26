@@ -140,6 +140,7 @@ impl FileLowering<'_> {
         class: ClassId,
         declaration: krusty::fir::ExternalCallableId,
         selected_declared_parameters: &[Ty],
+        default_entry: bool,
     ) -> Result<(FuncId, Vec<Ty>), Unsupported> {
         let name = self.ir.classes[class as usize].fq_name();
         let fact = self.callables.callable(declaration).ok_or_else(|| {
@@ -172,18 +173,32 @@ impl FileLowering<'_> {
             })?;
         let entry = self
             .laid_out_superclass(class)
-            .and_then(|record| record.published_constructors.get(identity).cloned())
+            .and_then(|record| {
+                let published = match default_entry {
+                    true => &record.published_constructor_defaults,
+                    false => &record.published_constructors,
+                };
+                published.get(identity).cloned()
+            })
             .ok_or_else(|| {
                 declined!("the selected superclass constructor of `{name}` has no published entry")
             })?;
-        let parameters = fact
+        let declared = fact
             .declared_params
             .as_deref()
             .unwrap_or(fact.params.as_slice())
             .to_vec();
+        // A default-argument entry takes the constructor's whole frame, then one `Int` mask word
+        // per 32 of its parameters.
+        let masks = match default_entry {
+            true => krusty::backend::default_arguments::mask_words(declared.len()),
+            false => 0,
+        };
+        let mut parameters = declared.clone();
+        parameters.extend(std::iter::repeat_n(Ty::Int, masks));
         if parameters.as_slice() != selected_declared_parameters
-            || fact.params.len() != parameters.len()
-            || fact.physical_params.len() != parameters.len()
+            || fact.params.len() != declared.len()
+            || fact.physical_params.len() != declared.len()
             || fact.physical_ret != Ty::Unit
         {
             return Err(declined!(
@@ -196,6 +211,7 @@ impl FileLowering<'_> {
         let mut expected_parameters = Vec::with_capacity(fact.physical_params.len() + 1);
         expected_parameters.push(Ty::obj_name(owner));
         expected_parameters.extend(fact.physical_params.iter().copied());
+        expected_parameters.extend(std::iter::repeat_n(Ty::Int, masks));
         let expected = self.signature_of(&expected_parameters, fact.physical_ret)?;
         let ObjectFunction::Linked { signature, .. } = &entry else {
             return Err(declined!(
@@ -425,6 +441,7 @@ impl FileLowering<'_> {
                 activation,
                 dependency_implementations,
                 published_constructors: HashMap::default(),
+                published_constructor_defaults: HashMap::default(),
                 published_methods: HashMap::default(),
             };
             record.published_layout = self.published_native_layout(class, &record)?;
@@ -557,6 +574,7 @@ impl FileLowering<'_> {
         }
 
         let mut constructors = krusty::fx_hash::HashMap::default();
+        let mut constructor_defaults = krusty::fx_hash::HashMap::default();
         let Some(entries) = self.extension_entries.get(&class) else {
             return Ok(None);
         };
@@ -577,6 +595,22 @@ impl FileLowering<'_> {
                 return Ok(None);
             };
             constructors.insert(declaration.clone(), function);
+            // The entry that fills this constructor's omitted defaults is one more constructor of
+            // the class, reached by its place among them.
+            let Some(target) = self
+                .ir
+                .constructor_default_entries
+                .get(&(class, ordinal as u32))
+            else {
+                continue;
+            };
+            let Some(Some(entry)) = entries.constructors.get(target.ordinal as usize) else {
+                continue;
+            };
+            let Some(function) = linked(&self.object_function(*entry)) else {
+                return Ok(None);
+            };
+            constructor_defaults.insert(declaration.clone(), function);
         }
 
         let mut methods = krusty::fx_hash::HashMap::default();
@@ -649,6 +683,7 @@ impl FileLowering<'_> {
                 vtable,
                 interface_bodies,
                 constructors,
+                constructor_defaults,
                 methods,
                 activation,
                 dependency_implementations,

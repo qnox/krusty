@@ -15,7 +15,7 @@
 
 use crate::fx_hash::{HashMap, HashSet};
 
-use crate::ir::{ExprId, IrExpr, IrFile};
+use crate::ir::{ExprId, IrExpr, IrFile, IrTypeOp};
 use crate::types::Ty;
 
 use super::block_splicing::{
@@ -408,6 +408,18 @@ fn hoist_stmt(
     value_types: &mut HashMap<u32, Ty>,
     out: &mut Vec<ExprId>,
 ) {
+    // A statement's value is discarded, so the coercion that would adapt it never runs: the
+    // statement is its operand. The splitter reads it the same way, so a suspension nested in the
+    // operand has to be hoisted from there.
+    if let IrExpr::TypeOp {
+        op: IrTypeOp::ImplicitCoercion,
+        arg,
+        ..
+    } = ir.exprs[stmt as usize]
+    {
+        hoist_stmt(ir, arg, suspend_set, typing, value_types, out);
+        return;
+    }
     if let Some(statements) = diverging_value_consumer_statements(ir, &ir.exprs[stmt as usize]) {
         for statement in statements {
             hoist_stmt(ir, statement, suspend_set, typing, value_types, out);
@@ -1952,7 +1964,7 @@ mod tests {
                 "bare-stmt" => invoke,
                 "nested-return" => {
                     let coerced = ir.add_expr(IrExpr::type_op(
-                        crate::ir::IrTypeOp::ImplicitCoercion,
+                        IrTypeOp::ImplicitCoercion,
                         invoke,
                         Ty::String,
                     ));

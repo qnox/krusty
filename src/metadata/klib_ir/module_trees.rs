@@ -750,7 +750,7 @@ impl KlibIrModuleTrees {
     }
 
     /// The class at `at`, with the arena that owns it.
-    fn class_at(&self, at: &ClassAt) -> Option<(&KlibIrArena, &KlibIrClass)> {
+    pub(crate) fn class_at(&self, at: &ClassAt) -> Option<(&KlibIrArena, &KlibIrClass)> {
         let tree = self.tree(at.tree as usize)?;
         let arena = &tree.arena;
         let mut class = match &tree.declaration {
@@ -822,17 +822,21 @@ impl KlibIrModuleTrees {
             .filter_map(|at| self.class_at(at))
     }
 
-    /// Every public class, outside enum entries, whose paths are `member`'s owner path
-    /// ([`KlibPublicIdSignature::owner_path`]).
-    pub(crate) fn classes_owning_member(
+    /// Every public class, outside enum entries, whose paths are `member`'s owner path, by handle.
+    pub(crate) fn class_handles_owning_member(
         &self,
         member: &crate::metadata::id_signature::KlibPublicIdSignature,
-    ) -> impl Iterator<Item = (&KlibIrArena, &KlibIrClass)> {
-        self.index
-            .classes
-            .owning_member(member)
-            .iter()
-            .filter_map(|at| self.class_at(at))
+    ) -> impl Iterator<Item = ClassAt> + '_ {
+        self.index.classes.owning_member(member).iter().cloned()
+    }
+
+    /// Every public class, outside enum entries, serialized under `class`'s package and
+    /// declaration paths, by handle.
+    pub(crate) fn class_handles_at_path(
+        &self,
+        class: &crate::metadata::id_signature::KlibPublicIdSignature,
+    ) -> impl Iterator<Item = ClassAt> + '_ {
+        self.index.classes.at_path(class).iter().cloned()
     }
 
     /// Every public class, outside enum entries, serialized under `class`'s package and

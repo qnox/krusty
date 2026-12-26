@@ -156,7 +156,7 @@ pub(crate) struct FileCtx {
 pub(crate) struct SrcTypeSegment {
     pub(crate) name: String,
     pub(crate) args: Vec<SrcType>,
-    annotations: Vec<String>,
+    annotations: Vec<SrcAnnotation>,
 }
 
 /// A source-level type reference: dotted name as written, its qualified segments, and array depth.
@@ -171,7 +171,7 @@ pub(crate) struct SrcType {
     pub(crate) wildcard: Option<SrcWildcard>,
     /// Annotation spellings in the member/parameter modifier prefix. Resolution decides whether a
     /// recognized qualifier permits declaration-site use or is only a leading type-use annotation.
-    modifier_annotations: Vec<String>,
+    modifier_annotations: Vec<SrcAnnotation>,
     /// Type-use annotations with their JVMS array-element path depth. Depth zero qualifies this
     /// type itself; positive depth qualifies an array component and must not affect outer
     /// nullability. An annotation on a nested argument lives on that argument's own `SrcType`.
@@ -180,8 +180,16 @@ pub(crate) struct SrcType {
 
 #[derive(Clone, Debug)]
 struct SrcTypeAnnotation {
-    spelling: String,
+    use_: SrcAnnotation,
     array_depth: u32,
+}
+
+/// One annotation use: the spelling it names its type by, and the constant of its `when` element,
+/// which JSR-305's `@Nonnull` states its nullability with.
+#[derive(Clone, Debug)]
+pub(crate) struct SrcAnnotation {
+    pub(crate) spelling: String,
+    pub(crate) when: Option<String>,
 }
 
 /// A Java wildcard type argument: `? extends B`, `? super B`, or an unbounded `?`.
@@ -201,11 +209,14 @@ impl SrcType {
         self.segments.iter().any(|segment| !segment.args.is_empty())
     }
 
-    pub(crate) fn modifier_annotations(&self) -> impl Iterator<Item = &str> {
-        self.modifier_annotations.iter().map(String::as_str)
+    pub(crate) fn modifier_annotations(&self) -> impl Iterator<Item = &SrcAnnotation> {
+        self.modifier_annotations.iter()
     }
 
-    pub(crate) fn outer_type_annotations(&self, nested_depth: usize) -> impl Iterator<Item = &str> {
+    pub(crate) fn outer_type_annotations(
+        &self,
+        nested_depth: usize,
+    ) -> impl Iterator<Item = &SrcAnnotation> {
         let outermost = self
             .segments
             .len()
@@ -222,28 +233,28 @@ impl SrcType {
                         .filter(move |(index, _)| {
                             Some(*index) == outermost || Some(*index) == innermost
                         })
-                        .flat_map(|(_, segment)| segment.annotations.iter().map(String::as_str))
+                        .flat_map(|(_, segment)| segment.annotations.iter())
                 });
         classifier_annotations.chain(
             self.type_annotations
                 .iter()
                 .filter(|annotation| annotation.array_depth == 0)
-                .map(|annotation| annotation.spelling.as_str()),
+                .map(|annotation| &annotation.use_),
         )
     }
 
-    fn prepend_modifier_annotations(&mut self, annotations: Vec<String>) {
+    fn prepend_modifier_annotations(&mut self, annotations: Vec<SrcAnnotation>) {
         self.modifier_annotations.splice(0..0, annotations);
     }
 
-    fn add_outer_array_dimension(&mut self, annotations: Vec<String>) {
+    fn add_outer_array_dimension(&mut self, annotations: Vec<SrcAnnotation>) {
         self.array += 1;
         for annotation in &mut self.type_annotations {
             annotation.array_depth += 1;
         }
         self.type_annotations
-            .extend(annotations.into_iter().map(|spelling| SrcTypeAnnotation {
-                spelling,
+            .extend(annotations.into_iter().map(|use_| SrcTypeAnnotation {
+                use_,
                 array_depth: 0,
             }));
     }
@@ -616,13 +627,22 @@ impl P<'_> {
             &self.spans[start..end],
         ));
     }
-    /// Skip an annotation use, returning its spelling: `@Name` or `@Name(...)` (`@` already
-    /// consumed).
-    fn skip_annotation(&mut self) -> Option<String> {
-        let name = self.dotted()?;
+    /// Skip an annotation use, `@Name` or `@Name(...)` (`@` already consumed), keeping its
+    /// spelling and its `when` constant.
+    fn skip_annotation(&mut self) -> Option<SrcAnnotation> {
+        let spelling = self.dotted()?;
+        let mut when = None;
         if self.eat_punct('(') {
             let mut depth = 1;
             while depth > 0 {
+                if depth == 1 && self.eat_ident("when") && self.eat_punct('=') {
+                    // Another annotation's `when` may hold any value; the skipping below
+                    // consumes one that is not a name.
+                    if let Some(constant) = self.dotted() {
+                        when = constant.rsplit('.').next().map(str::to_owned);
+                    }
+                    continue;
+                }
                 match self.bump() {
                     Some(Tok::Punct('(')) => depth += 1,
                     Some(Tok::Punct(')')) => depth -= 1,
@@ -631,7 +651,7 @@ impl P<'_> {
                 }
             }
         }
-        Some(name)
+        Some(SrcAnnotation { spelling, when })
     }
     fn skip_default_value(&mut self) -> Option<()> {
         if self.eat_punct('{') {
@@ -836,7 +856,7 @@ fn modifiers(p: &mut P) -> Option<u16> {
 }
 
 /// [`modifiers`], also returning the spellings of the annotation uses among them.
-fn modifiers_and_annotations(p: &mut P) -> Option<(u16, Vec<String>)> {
+fn modifiers_and_annotations(p: &mut P) -> Option<(u16, Vec<SrcAnnotation>)> {
     let mut acc = 0u16;
     let mut annotations = Vec::new();
     loop {
@@ -917,7 +937,7 @@ fn src_type_arguments(p: &mut P) -> Option<Vec<SrcType>> {
     }
 }
 
-fn annotation_uses(p: &mut P) -> Option<Vec<String>> {
+fn annotation_uses(p: &mut P) -> Option<Vec<SrcAnnotation>> {
     let mut annotations = Vec::new();
     while p.eat_punct('@') {
         annotations.push(p.skip_annotation()?);
@@ -1009,8 +1029,8 @@ fn src_type(p: &mut P) -> Option<SrcType> {
     let array = dimension_annotations.len() as u32;
     let mut type_annotations = Vec::new();
     for (array_depth, annotations) in dimension_annotations.into_iter().enumerate() {
-        type_annotations.extend(annotations.into_iter().map(|spelling| SrcTypeAnnotation {
-            spelling,
+        type_annotations.extend(annotations.into_iter().map(|use_| SrcTypeAnnotation {
+            use_,
             array_depth: array_depth as u32,
         }));
     }

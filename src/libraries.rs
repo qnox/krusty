@@ -77,8 +77,8 @@ pub(crate) use call_realization::KlibBodyCallableShape;
 pub use call_realization::KlibBodyCompanionReceiver;
 pub use call_realization::{
     CFunctionAbi, CStructMember, DefaultCallRealization, DirectCFunction, ExternalCallableKind,
-    ExternalCallableRealization, ExternalPropertyRealization, KlibBodyCallable,
-    KlibDeclarationSignature, KlibDependencyCallable, NonvirtualCallRealization,
+    ExternalCallableRealization, ExternalDeclarationOrder, ExternalPropertyRealization,
+    KlibBodyCallable, KlibDeclarationSignature, KlibDependencyCallable, NonvirtualCallRealization,
     OverriddenCallKind, OverriddenCallRealization,
 };
 pub use call_sig::{map_call_sig_args, required_arity, COMPOSABLE_ANNOTATION};
@@ -371,6 +371,11 @@ pub struct LibraryMember {
     pub default_values: Vec<Option<DefaultValue>>,
     /// Opaque default-argument bridge coupled to this selected declaration.
     pub default_realization: Option<Box<DefaultCallRealization>>,
+    /// The constructor fills its own omitted arguments: a dependency constructor whose defaults
+    /// belong to its declaring module, where that module's compilation realizes them as one entry
+    /// taking every operand and a mask of the omitted ones. See
+    /// [`LibraryCallable::defaults_from_declaration`].
+    pub defaults_from_declaration: bool,
     /// Exact nonvirtual target when the declaration's own entry point is not callable directly: a
     /// constructor behind a public marker accessor, or a `super` call to a legacy interface body
     /// that lives on a receiver-first static holder. Ordinary calls still dispatch as declared.
@@ -820,6 +825,18 @@ pub trait SemanticPlatform: crate::symbol_source::SymbolSource + Send + Sync {
         PropertySet::default()
     }
 
+    /// The writable face of a read-only synthetic accessor `property` seen through a Kotlin
+    /// receiver whose scope declares the paired setter. Targets without accessor-property interop
+    /// return nothing.
+    fn kotlin_receiver_synthetic_setter(
+        &self,
+        _source: &dyn crate::symbol_source::SymbolSource,
+        _receiver: Ty,
+        _property: &PropertyInfo,
+    ) -> Option<PropertyInfo> {
+        None
+    }
+
     /// Resolve a built-in type's SIMPLE name (`List`, `Map`, `Comparable`) to its front-end internal
     /// name, when the local type-reference resolver has no classpath/import context. The source owns
     /// this because built-in identity may come from compiled library metadata.
@@ -900,6 +917,7 @@ impl LibraryMember {
             return_value_status: None,
             default_values: Vec::new(),
             default_realization: None,
+            defaults_from_declaration: false,
             nonvirtual_realization: None,
             declared_ret: None,
             result_alias: None,
