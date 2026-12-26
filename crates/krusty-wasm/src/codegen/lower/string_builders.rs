@@ -409,14 +409,23 @@ impl Body<'_> {
             (Member::Set, [index, value]) => {
                 // `StringBuilder.set` throws for an index outside the units in use; both operands
                 // are evaluated first.
-                let (builder, offset) = (self.local(REFERENCE), self.local(ValType::I32));
+                let (builder, offset, unit) = (
+                    self.local(REFERENCE),
+                    self.local(ValType::I32),
+                    self.local(ValType::I32),
+                );
                 self.code.local_set(builder);
                 self.value(*index, Ty::Int)?;
-                self.code.local_tee(offset).local_get(builder).call(length);
-                self.throw_unless_index_below()?;
-                self.code.local_get(builder).local_get(offset);
+                self.code.local_set(offset);
                 self.value(*value, Ty::Char)?;
-                self.code.call(set);
+                self.code.local_set(unit);
+                self.code.local_get(offset).local_get(builder).call(length);
+                self.throw_unless_index_below()?;
+                self.code
+                    .local_get(builder)
+                    .local_get(offset)
+                    .local_get(unit)
+                    .call(set);
             }
             _ => return Err("a StringBuilder call with malformed operands".into()),
         }

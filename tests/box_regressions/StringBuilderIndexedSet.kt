@@ -25,5 +25,16 @@ fun box(): String {
         return "no exception below zero"
     } catch (e: IndexOutOfBoundsException) {
     }
+    var calls = 0
+    fun next(): Char {
+        calls++
+        return 'q'
+    }
+    try {
+        sb[5] = next()
+        return "no exception for side-effect value"
+    } catch (e: IndexOutOfBoundsException) {
+    }
+    if (calls != 1) return "value not evaluated before bounds check: $calls"
     return if (sb.toString() == "a\u20ac") "OK" else "changed: $sb"
 }
