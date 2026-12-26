@@ -279,8 +279,6 @@ impl crate::fir::SelectedResultPublicationSemantics for ProductionSignatureSeman
             };
             (published_owner == owner).then_some((ordinary, arguments.to_vec()))
         });
-        crate::fir::ResolvedTy::new(published)
-            .map(Some)
-            .map_err(|_| Self::failure())
+        Self::resolved(published).map(Some)
     }
 }
