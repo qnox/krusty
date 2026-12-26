@@ -180,12 +180,12 @@ fun box(): String = if (process() > 0) \"OK\" else \"fail\"
 ";
 
 /// The host target the regressions link and run on, when this machine can.
-fn host() -> Option<NativeTarget> {
+pub(super) fn host() -> Option<NativeTarget> {
     NativeTarget::host()
         .filter(|target| target.arch == Arch::X86_64 && krusty_native::can_link(*target))
 }
 
-fn require(what: &str) {
+pub(super) fn require(what: &str) {
     assert!(
         std::env::var_os("KRUSTY_REQUIRE_KOTLIN_NATIVE").is_none(),
         "{what} is required"
@@ -287,7 +287,7 @@ fn static_c_function_rejects_what_captures_with_kotlincs_diagnostic() {
 }
 
 /// What kotlinc-native's own program over the producer and consumer prints.
-fn official_program_output(work: &Path, producer: &str, consumer: &str) -> String {
+pub(super) fn official_program_output(work: &Path, producer: &str, consumer: &str) -> String {
     let library = work.join("lib.kt");
     let main = work.join("main.kt");
     std::fs::write(&library, producer).expect("write the producer source");
@@ -337,6 +337,24 @@ fn compile_consumer_with_platform(
     consumer: &str,
     platform: &krusty_native::PlatformLibraries,
 ) -> Result<Vec<Vec<u8>>, String> {
+    let (objects, imports) = compile_consumer_with_imports(target, libraries, consumer, platform)?;
+    // `krusty cinterop` carries the target C library's exports in every library it makes: it is
+    // offered to the link, and imported only for a name nothing else defines.
+    assert!(
+        imports
+            .iter()
+            .all(|library| library.soname() == "libc.so.6"),
+        "the consumer is offered no library but the target C library"
+    );
+    Ok(objects)
+}
+
+pub(super) fn compile_consumer_with_imports(
+    target: NativeTarget,
+    libraries: &[KlibLibraryInput],
+    consumer: &str,
+    platform: &krusty_native::PlatformLibraries,
+) -> Result<(Vec<Vec<u8>>, Vec<krusty_native::ImportLibrary>), String> {
     let (libraries, imports) = krusty_native::NativeKlibInputs::open_with_platform(
         libraries,
         target,
@@ -345,7 +363,6 @@ fn compile_consumer_with_platform(
     )
     .map(krusty_native::NativeKlibInputs::into_parts)
     .expect("open the consumer's KLIBs");
-    assert!(imports.is_empty(), "the consumer links no shared library");
     let inputs = [SourceInput::kotlin(consumer).with_file_stem("main")];
     let stems = ["main".to_owned()];
     let mut diags = DiagSink::new();
@@ -366,11 +383,14 @@ fn compile_consumer_with_platform(
     if !diags.diags.is_empty() {
         return Err(diags.render_all(&[("main.kt", consumer)], DiagnosticNames::Hidden));
     }
-    Ok(artifacts
-        .into_iter()
-        .filter(|(name, _)| name.ends_with(".o"))
-        .map(|(_, bytes)| bytes)
-        .collect())
+    Ok((
+        artifacts
+            .into_iter()
+            .filter(|(name, _)| name.ends_with(".o"))
+            .map(|(_, bytes)| bytes)
+            .collect(),
+        imports,
+    ))
 }
 
 /// Link `objects` as a static program and return what it prints.
@@ -423,7 +443,7 @@ fn krusty_posix(scratch: &Path) -> PathBuf {
     klib
 }
 
-fn stdlib() -> Option<KlibLibraryInput> {
+pub(super) fn stdlib() -> Option<KlibLibraryInput> {
     krusty::toolchain::kotlin_stdlib_klib(krusty::compilation_target::CompilationTarget::Native)
         .map(|stdlib| KlibLibraryInput::platform_stdlib(stdlib, KlibStdlibSemantics::Native))
 }
