@@ -354,6 +354,8 @@ pub struct NativePlugins {
     /// The compilation these extensions were stamped for. A plugin reads it when it selects a
     /// target representation.
     compilation_target: Option<CompilationTarget>,
+    /// Plugins the driver hosts outside the compiler whose status transformers the frontend asks.
+    status_plugin: Option<std::sync::Arc<dyn krusty_plugin_api::fir::DeclarationStatusPlugin>>,
 }
 
 #[derive(Clone, Debug)]
@@ -372,7 +374,25 @@ impl NativePlugins {
             config: PluginConfig::none(),
             classpath: Vec::new(),
             compilation_target: None,
+            status_plugin: None,
         }
+    }
+
+    /// Ask `plugin`'s status transformers about every declaration this compilation publishes.
+    pub fn with_status_plugin(
+        self,
+        plugin: std::sync::Arc<dyn krusty_plugin_api::fir::DeclarationStatusPlugin>,
+    ) -> Self {
+        Self {
+            status_plugin: Some(plugin),
+            ..self
+        }
+    }
+
+    pub(crate) fn status_plugin(
+        &self,
+    ) -> Option<&dyn krusty_plugin_api::fir::DeclarationStatusPlugin> {
+        self.status_plugin.as_deref()
     }
 
     /// Record the compilation these extensions run in, so a plugin can select its target
@@ -726,6 +746,7 @@ impl PluginRegistry {
             config: act.config.clone(),
             classpath: act.classpath.to_vec(),
             compilation_target: None,
+            status_plugin: None,
         };
         let order_constraints = match plugin_order::parse_constraints(&act.config.order_constraints)
         {

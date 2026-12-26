@@ -19,6 +19,7 @@ const _: Option<&str> = option_env!("KRUSTY_BUILD_CHECKOUT");
 pub mod analysis;
 mod annotation_names;
 mod convention;
+pub mod fir;
 pub mod ir;
 pub mod ksp;
 mod module_ir_plugin;
