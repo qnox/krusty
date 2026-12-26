@@ -1462,8 +1462,9 @@ pub(super) fn ordinary_roots<'a>(
         .chain(source.ir.external_secondary_super_constructors.values())
         .map(|target| target.declaration)
         .collect::<Vec<_>>();
-    delegations.sort_unstable_by_key(|target| target.raw());
-    delegations.dedup();
+    let mut distinct = std::collections::HashSet::new();
+    delegations.retain(|&target| distinct.insert(target));
+    delegations.sort_by_cached_key(|&target| source.callables.declaration_order_of(target));
     for target in delegations {
         let Some(selected) = source
             .callables
@@ -1505,8 +1506,9 @@ pub(super) fn ordinary_roots<'a>(
     let mut defaults = emitted_inherited_default_targets(&source.ir)
         .chain(emitted_super_default_targets(&source.ir))
         .collect::<Vec<_>>();
-    defaults.sort_unstable_by_key(|target| target.raw());
-    defaults.dedup();
+    let mut distinct = std::collections::HashSet::new();
+    defaults.retain(|&target| distinct.insert(target));
+    defaults.sort_by_cached_key(|&target| source.callables.declaration_order_of(target));
     for target in defaults {
         let frozen = source
             .callables

@@ -1267,6 +1267,7 @@ fn realize_expressions(
                 | krusty::libraries::CompilerIntrinsic::FloatingIsInfinite { .. }
                 | krusty::libraries::CompilerIntrinsic::FloatingAdjacent { .. }
                 | krusty::libraries::CompilerIntrinsic::CountLeadingZeroBits { .. }
+                | krusty::libraries::CompilerIntrinsic::CountOneBits { .. }
                 | krusty::libraries::CompilerIntrinsic::CharIsSurrogate(_)
                 | krusty::libraries::CompilerIntrinsic::RadixToString { .. }
                 | krusty::libraries::CompilerIntrinsic::ArrayStorageCopy
@@ -2709,6 +2710,7 @@ mod tests {
             annotations: Box::new([]),
             signature_polymorphic: false,
             contract: None,
+            klib_compiled_function_parameters: None,
         };
 
         assert!(super::is_array_clone(
