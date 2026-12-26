@@ -22,3 +22,13 @@ fn native_official_dependency_reads_out_projected_holder() {
         "DependencyReadsOutProjectedHolder",
     );
 }
+
+/// A library body passes a star-projected class value where its own unchecked cast named the
+/// class with an argument.
+#[test]
+fn native_official_dependency_passes_a_star_projected_class() {
+    run_native_against_official_producer(
+        include_str!("../box_regressions/multimodule/DependencyBodyPassesStarProjectedClass.kt"),
+        "DependencyBodyPassesStarProjectedClass",
+    );
+}
