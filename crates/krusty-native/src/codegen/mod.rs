@@ -403,6 +403,9 @@ impl Backend for CraneliftBackend {
             );
             return Vec::new();
         }
+        // A call of a small function of this file, whose target is exact, becomes the function's
+        // body, so the objects it builds and passes are visible to the replacement below.
+        file.ir.expand_known_calls();
         // An object a function only reads and writes through its fields becomes locals.
         file.ir.replace_allocations_by_fields();
         // The common realizations above add type operations; record what each KLIB platform

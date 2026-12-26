@@ -64,6 +64,7 @@ mod allocation_fields;
 mod enums;
 mod fresh_values;
 mod host_imports;
+mod known_call_expansion;
 pub use host_imports::IrHostImport;
 mod js_externals;
 pub use js_externals::{
