@@ -5,12 +5,12 @@ use super::*;
 
 /// A lambda passed to a composable lambda parameter of a composable call.
 pub(super) struct LambdaArgument {
-    pub(super) call: ExprId,
+    pub(super) site: LambdaSite,
     pub(super) lambda: ExprId,
     pub(super) implementation: FunId,
     /// Whether it captures values.
     pub(super) captures: bool,
-    /// The callee's parameter it is passed to.
+    /// The callee's parameter it is passed to; zero for a returned lambda.
     pub(super) parameter: u32,
     /// The anonymous function's `signatureString`, which its durable key names it by.
     pub(super) signature: String,
@@ -38,7 +38,7 @@ pub(super) fn lambda_arguments(
             {
                 if composable_lambda_parameter(ir, source, callee, parameter, composable) {
                     arguments.push(LambdaArgument {
-                        call,
+                        site: LambdaSite::Argument(call),
                         lambda: argument,
                         implementation: *impl_fn,
                         captures: !captures.is_empty(),
@@ -77,7 +77,12 @@ pub(super) fn has_receiver(ir: &IrFile, callee: &Callee, parameter: u32) -> bool
 /// `IrSimpleFunction.signatureString()` of the anonymous function a lambda passed to parameter
 /// `parameter` of `callee` lowers to: `[Receiver.]$anonymous$(Param,…)Unit`.
 fn anonymous_signature(ir: &IrFile, callee: &Callee, parameter: u32) -> String {
-    let declared = declared_function_type(ir, callee, parameter);
+    anonymous_signature_of(declared_function_type(ir, callee, parameter))
+}
+
+/// The `signatureString` of the anonymous function a lambda of the declared function type
+/// `declared` lowers to.
+pub(super) fn anonymous_signature_of(declared: Option<Ty>) -> String {
     let (receiver, parameters) = match declared.as_ref().map(|ty| ty.kind()) {
         Some(TyKind::Fun(signature)) => {
             let (receiver, rest) = match signature.params.split_first() {

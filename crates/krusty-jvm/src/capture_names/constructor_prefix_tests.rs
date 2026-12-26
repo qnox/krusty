@@ -300,3 +300,208 @@ fn unstored_and_stored_same_named_value_captures_keep_separate_namespaces() {
         ]
     );
 }
+
+#[test]
+fn value_class_constructor_and_member_receiver_captures() {
+    use krusty::ir::{IrEnclosure, IrGeneratedParameterRole, IrLambdaForm, IrLambdaOrigin};
+
+    let value_class = krusty::types::type_name("demo/Value");
+    let mut ir = IrFile::default();
+    let mut owner_class = IrClass::synthetic(value_class);
+
+    let add_static = |ir: &mut IrFile, params: Vec<Ty>| {
+        ir.add_fun(IrFunction {
+            name: "impl".into(),
+            params,
+            ret: Ty::Unit,
+            body: None,
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: vec![],
+        })
+    };
+
+    let primary_ctor = add_static(&mut ir, vec![Ty::String]);
+    ir.jvm_value_class_constructor_impls.insert(primary_ctor, 0);
+    owner_class.methods.push(primary_ctor);
+
+    let secondary_ctor = add_static(&mut ir, vec![Ty::Int]);
+    ir.jvm_value_class_constructor_impls
+        .insert(secondary_ctor, 1);
+    owner_class.methods.push(secondary_ctor);
+
+    let member = add_static(&mut ir, vec![Ty::String]);
+    ir.jvm_value_class_receiver_impls.insert(member);
+    ir.facts_mut(member).params = Some(FnParamInfo::identities(vec![
+        IrParameterIdentity::generated(IrGeneratedParameterRole::ValueClassCarrier, None),
+    ]));
+    owner_class.methods.push(member);
+
+    ir.add_class(owner_class);
+
+    let lambda_fn = add_static(&mut ir, vec![Ty::String]);
+    ir.lambda_origins.insert(
+        lambda_fn,
+        IrLambdaOrigin {
+            identity: 0,
+            lexical_owner: None,
+            enclosing_name: "constructor_impl".into(),
+            binding_name: None,
+            ordinal: 0,
+            implementation_name: "constructor_impl".into(),
+            implementation_ordinal: 0,
+            receiver_parameter: None,
+            label: None,
+            form: IrLambdaForm::Literal,
+            explicit_suspend: false,
+            restricted_receiver: false,
+            class_provenance: None,
+        },
+    );
+    let anon_fn = add_static(&mut ir, vec![Ty::String]);
+    ir.lambda_origins.insert(
+        anon_fn,
+        IrLambdaOrigin {
+            identity: 1,
+            lexical_owner: None,
+            enclosing_name: "constructor_impl".into(),
+            binding_name: None,
+            ordinal: 1,
+            implementation_name: "constructor_impl".into(),
+            implementation_ordinal: 1,
+            receiver_parameter: None,
+            label: None,
+            form: IrLambdaForm::AnonymousFunction,
+            explicit_suspend: false,
+            restricted_receiver: false,
+            class_provenance: None,
+        },
+    );
+    let local_fn = add_static(&mut ir, vec![Ty::String]);
+
+    assert!(prefix_local_capture(&ir, lambda_fn));
+    assert!(!prefix_local_capture(&ir, anon_fn));
+    assert!(!prefix_local_capture(&ir, local_fn));
+
+    let receivers = vec![IrCapturedReceiver::Enclosing {
+        classifier: value_class,
+        owner: None,
+    }];
+
+    assert_eq!(
+        realized_receiver(
+            &ir,
+            &receivers,
+            0,
+            ReceiverSite {
+                container: Some(primary_ctor),
+                written_in: None,
+                prefix_local_capture: true,
+            },
+        ),
+        ("$tmp0".to_string(), false)
+    );
+    assert_eq!(
+        realized_receiver(
+            &ir,
+            &receivers,
+            0,
+            ReceiverSite {
+                container: Some(primary_ctor),
+                written_in: None,
+                prefix_local_capture: false,
+            },
+        ),
+        ("tmp0".to_string(), false)
+    );
+    assert_eq!(
+        realized_receiver(
+            &ir,
+            &receivers,
+            0,
+            ReceiverSite {
+                container: Some(secondary_ctor),
+                written_in: None,
+                prefix_local_capture: true,
+            },
+        ),
+        ("$tmp0_$this".to_string(), false)
+    );
+    assert_eq!(
+        realized_receiver(
+            &ir,
+            &receivers,
+            0,
+            ReceiverSite {
+                container: Some(secondary_ctor),
+                written_in: None,
+                prefix_local_capture: false,
+            },
+        ),
+        ("tmp0_$this".to_string(), false)
+    );
+    assert_eq!(
+        realized_receiver(
+            &ir,
+            &receivers,
+            0,
+            ReceiverSite {
+                container: Some(member),
+                written_in: None,
+                prefix_local_capture: true,
+            },
+        ),
+        ("$arg0".to_string(), false)
+    );
+    assert_eq!(
+        realized_receiver(
+            &ir,
+            &receivers,
+            0,
+            ReceiverSite {
+                container: Some(member),
+                written_in: None,
+                prefix_local_capture: false,
+            },
+        ),
+        ("$arg0".to_string(), false)
+    );
+
+    // Local classes written directly in primary/secondary constructors still prefix the field
+    // (`$tmp0` / `$tmp0_$this`) and parameter.
+    for (container, expected) in [(primary_ctor, "$tmp0"), (secondary_ctor, "$tmp0_$this")] {
+        let mut local_class = IrClass::synthetic(krusty::types::type_name("demo/Value$Local"));
+        local_class.enclosure = Some(IrEnclosure::Function(container));
+        local_class.ctor_args = vec![enclosing_capture("demo/Value", Some(0))];
+        let captures = class_captures(&ir, &local_class);
+        let names = captures[0].as_ref().expect("captured value-class receiver");
+        assert_eq!(
+            (&names.parameter, &names.field),
+            (&expected.to_string(), &expected.to_string())
+        );
+    }
+
+    // Lifted local callables capturing through a local class's constructor follow the same rule as
+    // direct captures: lambda literals keep `$tmp0`, while anonymous and local functions drop `$`.
+    let local_owner = DeclarationId::from_raw(77);
+    let mut local_class = IrClass::synthetic(krusty::types::type_name("demo/Value$Local"));
+    local_class.enclosure = Some(IrEnclosure::Function(primary_ctor));
+    local_class.constructor_prefix_count = 1;
+    local_class.ctor_args = vec![enclosing_capture("demo/Value", Some(0))];
+    let local_class_id = ir.add_class(local_class);
+    ir.checked_classifier_classes
+        .insert(local_owner, local_class_id);
+
+    assert_eq!(
+        lifted_constructor_receiver(&ir, lambda_fn, local_owner, 0),
+        Some("$tmp0".to_string())
+    );
+    assert_eq!(
+        lifted_constructor_receiver(&ir, anon_fn, local_owner, 0),
+        Some("tmp0".to_string())
+    );
+    assert_eq!(
+        lifted_constructor_receiver(&ir, local_fn, local_owner, 0),
+        Some("tmp0".to_string())
+    );
+}

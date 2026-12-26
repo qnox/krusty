@@ -131,6 +131,14 @@ impl PluginRuntime for HandoffRuntime<'_> {
         self.bound.push((target, appended.into_boxed_slice()));
     }
 
+    fn overloads(&self, package: TypeName, name: &str) -> Vec<BoundRuntimeFunction> {
+        self.runtime.overloads(package, name)
+    }
+
+    fn record_overload_call(&mut self, overload: &BoundRuntimeFunction) {
+        self.bound.push((overload.target, Box::default()));
+    }
+
     fn classifier(&self, classifier: TypeName) -> Option<PluginClassifier> {
         let fact = self.classifiers.classifier(classifier)?;
         Some(PluginClassifier {

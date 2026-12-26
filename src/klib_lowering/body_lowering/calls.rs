@@ -102,6 +102,15 @@ impl BodyLowering<'_> {
             }
             return self.function_invocation(access, arity, ty, false);
         }
+        let values = arguments(access).len().saturating_sub(1);
+        if self.linker.inherits_function_invocation(callee, values) {
+            if !access.type_arguments.is_empty() {
+                return Err(mismatch(
+                    "a function invocation is called with type arguments",
+                ));
+            }
+            return self.function_invocation(access, values, ty, false);
+        }
         // A checked source call or retained external export needs the exact declaration edge.
         // Only a builtin without either obligation is folded into its common-IR operation.
         let operator = match self
@@ -731,7 +740,48 @@ impl BodyLowering<'_> {
     /// `f.invoke(arguments)` of a function value `f`, lowered as checked FIR lowers the source
     /// `f(arguments)`: an invocation of the value with the parameter types its function type
     /// declares, typed with the call's result.
-    fn function_invocation(
+    /// The function type a class implements at `arity`, as the class applies it: `ComposableLambda`
+    /// is a `Function2<Composer, Int, Any?>`. `None` when `actual` is no function value at `arity`.
+    pub(super) fn implemented_function_type(&self, actual: Ty, arity: usize) -> Option<Ty> {
+        let owner =
+            crate::libraries::function_classifiers::function_type(arity).kotlin_class_internal()?;
+        let applied = self.applied_supertype(actual.non_null(), owner)?;
+        match applied.kind() {
+            TyKind::Fun(_) => Some(applied),
+            TyKind::Obj(_, arguments) if arguments.len() == arity + 1 => {
+                Some(Ty::fun(arguments[..arity].to_vec(), arguments[arity]))
+            }
+            _ => None,
+        }
+    }
+
+    /// `func`, of the type `actual`, as the function value its invocation at `arity` takes. A
+    /// class that implements a function type is invoked through that supertype.
+    fn function_value(
+        &mut self,
+        func: ExprId,
+        actual: Ty,
+        arity: usize,
+        suspend: bool,
+    ) -> Lowered<(ExprId, Ty)> {
+        if suspend || matches!(actual.non_null().kind(), TyKind::Fun(_)) {
+            return Ok((func, actual));
+        }
+        let Some(function) = self.implemented_function_type(actual, arity) else {
+            return Ok((func, actual));
+        };
+        let function = if actual.is_nullable() {
+            Ty::nullable(function)
+        } else {
+            function
+        };
+        let converted = self
+            .upcast(func, actual, function)
+            .ok_or(KlibBodyDeclineReason::ImplicitConversion)?;
+        Ok((converted, function))
+    }
+
+    pub(super) fn function_invocation(
         &mut self,
         access: &KlibIrMemberAccess,
         arity: usize,
@@ -749,6 +799,7 @@ impl BodyLowering<'_> {
         }
         let func = self.expression(*function)?;
         let function_type = self.lowered_type(func);
+        let (func, function_type) = self.function_value(func, function_type, arity, suspend)?;
         let TyKind::Fun(signature) = function_type.non_null().kind() else {
             return Err(mismatch(
                 "a function invocation's value has no function type",
@@ -822,6 +873,19 @@ impl BodyLowering<'_> {
         access: &KlibIrMemberAccess,
         ty: Ty,
     ) -> Lowered<ExprId> {
+        if let (
+            KlibIrSymbolKind::Class,
+            KlibIrSignature::FileLocal { .. },
+            KlibIrSymbolKind::Function,
+            KlibIrSignature::FileLocal { .. },
+        ) = (
+            qualifier.kind,
+            &qualifier.signature,
+            access.symbol.kind,
+            &access.symbol.signature,
+        ) {
+            return self.super_call_of_file_private_class(qualifier, access, ty);
+        }
         let (KlibIrSymbolKind::Class, KlibIrSignature::Public(qualifier)) =
             (qualifier.kind, &qualifier.signature)
         else {
@@ -883,6 +947,34 @@ impl BodyLowering<'_> {
         let direct = DirectCall {
             qualifier: classifier_name(qualifier)?,
             function,
+        };
+        self.linked_call_with(linked, access, ty, CallDispatch::Direct(direct))
+    }
+
+    /// `super<Q>.f(…)` where `Q` is a class private to its file, so `f` is a member the library
+    /// serializes under a file-local signature and the unit lowers with the class. The callee is
+    /// the unit's own method; it runs without dispatch like any other `super` call.
+    fn super_call_of_file_private_class(
+        &mut self,
+        qualifier: &KlibIrSymbol,
+        access: &KlibIrMemberAccess,
+        ty: Ty,
+    ) -> Lowered<ExprId> {
+        let name = self
+            .linker
+            .file_private_class_name(&qualifier.signature)
+            .ok_or_else(|| mismatch("a `super` qualifier is a class this unit does not lower"))?;
+        let linked = self
+            .linker
+            .link_local_function(self.ir, &access.symbol.signature)?;
+        if !matches!(linked.callee, Callee::Local { .. }) || linked.receiver.is_none() {
+            return unsupported(
+                "a `super` call of a member of a file-private class this unit does not lower",
+            );
+        }
+        let direct = DirectCall {
+            qualifier: name,
+            function: None,
         };
         self.linked_call_with(linked, access, ty, CallDispatch::Direct(direct))
     }
@@ -1068,7 +1160,7 @@ impl BodyLowering<'_> {
         let declared_parameters = linked.params.clone();
         let declared_formals = linked.type_parameters.clone();
         let declared_result = linked.ret;
-        let linked = self.substituted(linked, access)?;
+        let linked = self.substituted(linked, access, ty)?;
         let operands = self.call_operands(
             access,
             ty,
@@ -1103,7 +1195,13 @@ impl BodyLowering<'_> {
             ));
         };
         let bindings = self
-            .bind_type_arguments(formals, access, &crate::fx_hash::HashMap::default(), None)?
+            .bind_type_arguments(
+                formals,
+                access,
+                &crate::fx_hash::HashMap::default(),
+                &crate::fx_hash::HashMap::default(),
+                None,
+            )?
             .bindings;
         for (formal, bounds) in formals.iter().zip(bounds) {
             for bound in bounds {
@@ -1240,10 +1338,16 @@ impl BodyLowering<'_> {
         }
         let singleton_dispatch = linked.singleton_dispatch;
         let expanded = match &callee {
-            Callee::Local { function, .. } | Callee::LocalWithDefaults { function, .. }
-                if self.ir.inline_only_fns.contains(function) =>
-            {
-                Some(*function)
+            Callee::Local {
+                function,
+                type_arguments,
+            }
+            | Callee::LocalWithDefaults {
+                function,
+                type_arguments,
+                ..
+            } if self.ir.inline_only_fns.contains(function) => {
+                Some((*function, type_arguments.clone()))
             }
             _ => None,
         };
@@ -1311,8 +1415,8 @@ impl BodyLowering<'_> {
                 args,
             }),
         };
-        if let (Some(function), Some(access)) = (expanded, access) {
-            self.record_inline_type_arguments(call, function, access)?;
+        if let (Some((function, bound)), Some(access)) = (expanded, access) {
+            self.record_inline_type_arguments(call, function, access, &bound)?;
         }
         if let Some(result) = suspend_result {
             self.ir.suspend_calls.insert(call, result);
@@ -1684,6 +1788,7 @@ impl BodyLowering<'_> {
             &linked.type_parameters,
             access,
             &crate::fx_hash::HashMap::default(),
+            &crate::fx_hash::HashMap::default(),
             target,
         )?;
         let declared_result = linked.ret;
@@ -2045,6 +2150,7 @@ impl BodyLowering<'_> {
         call: ExprId,
         function: crate::ir::FunId,
         access: &KlibIrMemberAccess,
+        bound_values: &[Ty],
     ) -> Lowered<()> {
         let Some(signature) = self.ir.signatures.get(&function) else {
             return Ok(());
@@ -2061,11 +2167,19 @@ impl BodyLowering<'_> {
             .collect::<Vec<_>>();
         let mut bound = Vec::with_capacity(formals.len());
         let mut reified = Vec::new();
-        for ((name, is_reified), argument) in formals.into_iter().zip(&access.type_arguments) {
-            let argument = argument.ok_or(KlibBodyDeclineReason::UnsupportedOperation(
-                "a call that leaves a type argument unset",
-            ))?;
-            let value = self.semantic(argument)?;
+        for (ordinal, ((name, is_reified), argument)) in
+            formals.into_iter().zip(&access.type_arguments).enumerate()
+        {
+            // An argument the call leaves unset is the one its serialized result type bound when
+            // the callee was linked.
+            let value = match argument {
+                Some(argument) => self.semantic(*argument)?,
+                None => *bound_values.get(ordinal).ok_or(
+                    KlibBodyDeclineReason::UnsupportedOperation(
+                        "a call that leaves a type argument unset",
+                    ),
+                )?,
+            };
             if is_reified {
                 reified.push((name.clone(), value));
             }
@@ -2078,6 +2192,44 @@ impl BodyLowering<'_> {
         Ok(())
     }
 
+    /// Binds each type argument the access leaves unset that no result names to its formal's
+    /// bound: the implicit `Any?`, or the one declared bound that names no type parameter.
+    /// kotlinc-native leaves such an argument unspecified, so the callee's parameters stay the
+    /// formal's erasure. A formal with several bounds, or one that names a type parameter, has no
+    /// single erasure to bind.
+    fn bind_unnamed_formals_to_their_bounds(
+        &self,
+        linked: &LinkedCallee,
+        access: &KlibIrMemberAccess,
+        unset: &mut crate::fx_hash::HashMap<crate::types::TyParamName, Ty>,
+    ) -> Lowered<()> {
+        for (ordinal, (formal, argument)) in linked
+            .type_parameters
+            .iter()
+            .zip(&access.type_arguments)
+            .enumerate()
+        {
+            if argument.is_some() || unset.contains_key(formal) {
+                continue;
+            }
+            let bounds = linked
+                .type_parameter_bounds
+                .as_ref()
+                .filter(|bounds| bounds.len() == linked.type_parameters.len())
+                .map(|bounds| bounds[ordinal].as_slice())
+                .ok_or(KlibBodyDeclineReason::UnsupportedOperation(
+                    "an access that leaves a type argument unset",
+                ))?;
+            let erasure = super::super::type_evidence::unnamed_formal_erasure(bounds).ok_or(
+                KlibBodyDeclineReason::UnsupportedOperation(
+                    "an access that leaves a type argument unset",
+                ),
+            )?;
+            unset.insert(*formal, erasure);
+        }
+        Ok(())
+    }
+
     /// `linked` at the call's type arguments: each of the callee's type parameters bound to the
     /// argument the call serializes for it, as checked FIR lowering records a source call of the
     /// generic declaration, with the same substituted parameters, result and substitutions.
@@ -2085,6 +2237,7 @@ impl BodyLowering<'_> {
         &self,
         mut linked: LinkedCallee,
         access: &KlibIrMemberAccess,
+        result: Ty,
     ) -> Lowered<LinkedCallee> {
         if linked.type_parameters.is_empty() && !access.type_arguments.is_empty() {
             // A linker that does not model the callee's type parameters links no generic call.
@@ -2099,6 +2252,18 @@ impl BodyLowering<'_> {
             return Ok(linked);
         }
         let captured = self.captured_type_arguments(&linked, access)?;
+        let mut unset = crate::fx_hash::HashMap::default();
+        if access.type_arguments.iter().any(Option::is_none)
+            && !super::super::type_evidence::bind_formals_from_result(
+                linked.ret,
+                result,
+                &linked.type_parameters,
+                &mut unset,
+            )
+        {
+            return unsupported("an access that leaves a type argument unset");
+        }
+        self.bind_unnamed_formals_to_their_bounds(&linked, access, &mut unset)?;
         // A captured projection is serialized approximated to its bound; the call binds the
         // projection itself, as checked FIR lowering records a source call that captures it. A
         // serialized argument that is not that bound is another call than the one captured.
@@ -2119,7 +2284,7 @@ impl BodyLowering<'_> {
             // substituted parameters and the declared result is coerced to the substituted one,
             // with no substitutions recorded on the call.
             let bound =
-                self.bind_type_arguments(&linked.type_parameters, access, &captured, None)?;
+                self.bind_type_arguments(&linked.type_parameters, access, &captured, &unset, None)?;
             *type_arguments = bound.values;
             let bindings = bound.bindings;
             // A member of a generic class keeps naming its class's type parameters, which
@@ -2143,8 +2308,13 @@ impl BodyLowering<'_> {
         else {
             return Err(mismatch("a generic callee is not a dependency function"));
         };
-        let bound =
-            self.bind_type_arguments(&linked.type_parameters, access, &captured, Some(*target))?;
+        let bound = self.bind_type_arguments(
+            &linked.type_parameters,
+            access,
+            &captured,
+            &unset,
+            Some(*target),
+        )?;
         let bindings = bound.bindings;
         substitutions.extend(bound.substitutions);
         let formals = linked.type_parameters.clone();
@@ -2182,6 +2352,7 @@ impl BodyLowering<'_> {
         formals: &[crate::types::TyParamName],
         access: &KlibIrMemberAccess,
         captured: &crate::fx_hash::HashMap<crate::types::TyParamName, Ty>,
+        unset: &crate::fx_hash::HashMap<crate::types::TyParamName, Ty>,
         target: Option<crate::fir::ExternalCallableId>,
     ) -> Lowered<TypeArgumentBindings> {
         let mut values = Vec::with_capacity(formals.len());
@@ -2190,10 +2361,17 @@ impl BodyLowering<'_> {
         for (ordinal, (parameter, argument)) in
             formals.iter().zip(&access.type_arguments).enumerate()
         {
-            let argument = argument.ok_or(KlibBodyDeclineReason::UnsupportedOperation(
-                "an access that leaves a type argument unset",
-            ))?;
-            let value = self.semantic(argument)?;
+            // An argument the access leaves unset is the one its serialized result type binds.
+            let value = match argument {
+                Some(argument) => self.semantic(*argument)?,
+                None => {
+                    *unset
+                        .get(parameter)
+                        .ok_or(KlibBodyDeclineReason::UnsupportedOperation(
+                            "an access that leaves a type argument unset",
+                        ))?
+                }
+            };
             let value = captured.get(parameter).copied().unwrap_or(value);
             values.push(value);
             bindings.insert(*parameter, value);

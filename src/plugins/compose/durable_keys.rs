@@ -66,6 +66,9 @@ pub(super) struct KeyPath<'a> {
     /// The simple name of the top-level class the function is a member of, which the path names
     /// between the function and the package.
     pub class: Option<&'a str>,
+    /// The property whose getter the function is: kotlinc enters `get` and `val-<name>` between
+    /// the function and the class or package.
+    pub property: Option<&'a str>,
 }
 
 impl KeyPath<'_> {
@@ -84,8 +87,12 @@ impl KeyPath<'_> {
         } else {
             self.package
         };
+        let property = self
+            .property
+            .map(|property| format!("/get/val-{property}"))
+            .unwrap_or_default();
         format!(
-            "fun-{}{class}/pkg-{package}/file-{}",
+            "fun-{}{property}{class}/pkg-{package}/file-{}",
             self.signature, self.file_name
         )
     }
@@ -124,6 +131,17 @@ impl KeyPath<'_> {
         java_string_hash(&self.lambda_path(lambda, callee, sibling, argument))
     }
 
+    /// The key of a composable lambda a function returns: kotlinc enters no scope between the
+    /// function and the lambda, so its path is the lambda's signature under the function's.
+    pub(super) fn returned_lambda_key(&self, lambda: &str) -> i32 {
+        java_string_hash(&self.returned_lambda_path(lambda))
+    }
+
+    /// The path `returned_lambda_key` hashes, which the declarations in the lambda extend.
+    pub(super) fn returned_lambda_path(&self, lambda: &str) -> String {
+        format!("fun-{lambda}/{}", self.path())
+    }
+
     /// The path `lambda_key` hashes, which the declarations in the lambda extend.
     pub(super) fn lambda_path(
         &self,
@@ -154,6 +172,7 @@ mod tests {
                 file_name,
                 within: None,
                 class: None,
+                property: None,
             }
             .key()
         };
@@ -172,6 +191,7 @@ mod tests {
             file_name: "Probe.kt",
             within: None,
             class: None,
+            property: None,
         };
         assert_eq!(
             card.lambda_key("$anonymous$()Unit", "Box", 0, 0),
@@ -181,6 +201,39 @@ mod tests {
             card.lambda_key("$anonymous$()Unit", "Box", 1, 0),
             -1215453532
         );
+    }
+
+    /// Keys kotlinc 2.5.0's Compose plugin gave the lambda `makeContent(text: String):
+    /// @Composable () -> Unit = { Mark(text) }` returns, in a file of the root package.
+    #[test]
+    fn a_returned_lambda_is_keyed_under_its_function() {
+        let make_content = KeyPath {
+            signature: "makeContent(String)ComposableFunction0",
+            package: "",
+            file_name: "Lib.kt",
+            within: None,
+            class: None,
+            property: None,
+        };
+        assert_eq!(
+            make_content.returned_lambda_key("$anonymous$()Unit"),
+            2051144105
+        );
+    }
+
+    /// The key kotlinc 2.5.0 gave the lambda `val propertyContent: @Composable () -> Unit
+    /// get() = { Mark("getter") }` returns, in a file of the root package.
+    #[test]
+    fn a_lambda_returned_by_a_getter_is_keyed_under_its_property() {
+        let getter = KeyPath {
+            signature: "$get-propertyContent$()ComposableFunction0",
+            package: "",
+            file_name: "Lib.kt",
+            within: None,
+            class: None,
+            property: Some("propertyContent"),
+        };
+        assert_eq!(getter.returned_lambda_key("$anonymous$()Unit"), -1334881766);
     }
 
     /// The key kotlinc 2.4.21 gave a lambda with a receiver passed to `Box`: its signature leads
@@ -193,6 +246,7 @@ mod tests {
             file_name: "receiverLambdas.kt",
             within: None,
             class: None,
+            property: None,
         };
         assert_eq!(
             screen.lambda_key("String.$anonymous$()Unit", "Box", 0, 0),
@@ -210,6 +264,7 @@ mod tests {
             file_name: "a.kt",
             within: None,
             class: None,
+            property: None,
         };
         let marker = |lambda, callee, sibling| {
             placed_lambda_marker_key(screen.lambda_key(lambda, callee, sibling, 0), 2, 9)
@@ -228,6 +283,7 @@ mod tests {
             file_name: "a.kt",
             within: None,
             class: None,
+            property: None,
         };
         assert_eq!(key.path(), "fun-Greeting(String)Unit/pkg-<root>/file-a.kt");
     }

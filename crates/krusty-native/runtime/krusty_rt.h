@@ -914,6 +914,8 @@ static inline kt_fn kt_dispatch(KRef receiver, uint32_t slot) {
    ever passes string literals with static storage duration, and the string records that it owns
    no heap text. */
 KRef kt_string_utf8(const char *bytes, kt_int byte_length);
+void *kt_string_to_c(KRef text);
+void Kotlin_interop_free(void *address);
 
 /* `a + b` on strings, after both operands have been rendered. */
 KRef kt_string_plus(KRef a, KRef b);
@@ -1198,6 +1200,23 @@ extern const KType kt_type_read_after_eof_exception;
 
 /* Allocate one. `message` may be NULL, which is Kotlin's `null` message. */
 KRef kt_throwable_new(const KType *type, KRef message);
+
+/* Stack traces. `kt_throwable_capture_stack` stores the stack of the caller's caller on a
+   throwable whose message and cause are written, as Kotlin/Native's `Throwable` does when it is
+   constructed. `kt_stack_capture(skip)` is the `NativePtrArray` of the return addresses of the
+   frames above its own, `skip` of them dropped. `kt_throwable_stack_frames` is the throwable's
+   `stackTraceStrings`. The `Kotlin_*` entries are the ones the standard library's `@GCUnsafeCall`
+   declarations name: `Throwable.getCurrentStackTrace`, `getStackTraceStrings` and the three
+   `NativePtrArray` members. */
+void kt_throwable_capture_stack(KRef self);
+KRef kt_throwable_stack_frames(KRef self);
+KRef kt_stack_capture(kt_int skip);
+KRef Kotlin_getCurrentStackTrace(void);
+KRef Kotlin_getStackTraceStrings(KRef trace);
+void *Kotlin_NativePtrArray_get(KRef array, kt_int index);
+void Kotlin_NativePtrArray_set(KRef array, kt_int index, void *address);
+kt_int Kotlin_NativePtrArray_getArrayLength(KRef array);
+extern const KType kt_type_native_ptr_array;
 
 /* `Throwable(message, cause)` and `Throwable(cause)`. The second fills the message from the cause,
    as Kotlin does, so the two one-argument constructors are not one function with a flag. */
@@ -1519,6 +1538,8 @@ void kt_print_uint(kt_int value);
 void kt_print_ulong(kt_long value);
 
 void kt_println_any(KRef value);
+/* `kotlin.io.printlnToStdErr`, the entry the standard library's `@GCUnsafeCall` names. */
+void Kotlin_io_Console_printlnToStdErr(KRef message);
 void kt_println_byte(kt_byte value);
 void kt_println_short(kt_short value);
 void kt_println_int(kt_int value);

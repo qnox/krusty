@@ -58,7 +58,6 @@ apiVersion/apiVersionGreaterThanLanguageSuppressUseless.args
 argFileCommonChecks/argfileWithEmptyArgument.args
 argFileCommonChecks/argfileWithUnfinishedQuoteAndEscape.args
 argumentPassedMultipleTimes.args
-compatqualDefault.args
 compatqualDisable.args
 compatqualEnable.args
 compatqualWrong.args
