@@ -49,6 +49,45 @@ fn native_objects_are_identical_across_compilations() {
     }
 }
 
+/// A coroutine program pulls `kotlin.Result` in from the standard library, a value class whose
+/// members each need a box-reading bridge. The bridges are defined from one lookup of the class
+/// tables, so their order is the order those are visited in.
+#[test]
+fn native_value_class_bridges_are_laid_out_in_one_order() {
+    let source = "import kotlin.coroutines.*\n\
+        import kotlin.coroutines.intrinsics.*\n\
+        var parked: Continuation<Int>? = null\n\
+        var observed: Any? = \"unset\"\n\
+        class Gauge {\n\
+        \x20   suspend fun count(): Int =\n\
+        \x20       suspendCoroutineUninterceptedOrReturn { parked = it; COROUTINE_SUSPENDED }\n\
+        \x20   suspend fun tick(): Unit { count() }\n\
+        }\n\
+        class Observer : Continuation<Unit> {\n\
+        \x20   override val context: CoroutineContext get() = EmptyCoroutineContext\n\
+        \x20   override fun resumeWith(result: Result<Unit>) { observed = result.getOrNull() }\n\
+        }\n\
+        fun box(): String {\n\
+        \x20   Gauge::tick.startCoroutine(Gauge(), Observer())\n\
+        \x20   parked!!.resume(7)\n\
+        \x20   return if (observed === Unit) \"OK\" else \"observed $observed\"\n\
+        }\n";
+    let sources = [("Coroutines", source)];
+    let target = krusty_native::NativeTarget::host().expect("a Native host");
+    let first = match common::native_objects(&sources, target, None) {
+        Ok(first) => first,
+        Err(common::native_backend::NativeBox::Unavailable) => return,
+        Err(other) => panic!("the program must compile: {other:?}"),
+    };
+    for _ in 0..8 {
+        let again = common::native_objects(&sources, target, None).expect("a later compilation");
+        assert_eq!(first.len(), again.len());
+        for (index, (a, b)) in first.iter().zip(&again).enumerate() {
+            assert!(a == b, "object {index} differs between compilations");
+        }
+    }
+}
+
 fn wasm_artifacts(
     sources: &[(&str, &str)],
     target: krusty_wasm::WasmTarget,

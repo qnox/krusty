@@ -606,11 +606,14 @@ impl<'a> FileLowering<'a> {
             }
             self.define_descriptor(class)?;
         }
-        let accessors: Vec<(Slot, FuncId)> = self
+        // Defined in declaration order: `accessors` is a hashed lookup, and iterating it would lay
+        // the functions out in an order that differs from one compilation to the next.
+        let mut accessors: Vec<(Slot, FuncId)> = self
             .accessors
             .iter()
             .map(|(slot, id)| (slot.clone(), *id))
             .collect();
+        accessors.sort_unstable_by_key(|&(_, id)| id);
         for (slot, id) in accessors {
             self.define_accessor(&slot, id)?;
         }
