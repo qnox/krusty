@@ -16,9 +16,7 @@ Xjsr305/jsr305DeprecatedEnable.args
 Xjsr305/jsr305FqNameIgnore.args
 Xjsr305/jsr305FqNameStrict.args
 Xjsr305/jsr305MigrationDefault.args
-Xjsr305/jsr305MigrationFqNameIgnore.args
 Xjsr305/jsr305MigrationIgnore.args
-Xjsr305/jsr305MigrationWarn.args
 XsupressWarnings/multipleWarningSuppression.args
 XsupressWarnings/suppressAllWarningsJvm.args
 XsupressWarnings/warningLevelAndNowarn.args
