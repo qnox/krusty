@@ -1197,41 +1197,14 @@ impl ProductionSignatureSemantics<'_> {
                 unit_coerced_lambda: &|_, _, _| None,
                 lambda_syntax: None,
                 score_candidate: &|params, call_sig, slots| {
-                    // Applicability is the shared per-argument rule: each argument must fit the
-                    // parameter it maps to (a vararg's element unless the argument is spread).
-                    let parameter_by_argument = super::super::call_argument_parameter_indices(
-                        slots.args.len(),
-                        params.len(),
-                        slots.arg_names,
-                        slots.trailing_lambda,
+                    super::super::typed_argument_scoring::score_typed_arguments(
+                        &*self.table.libraries,
+                        &source,
+                        argument_kinds,
+                        params,
                         call_sig,
-                    )?;
-                    for (argument, parameter) in parameter_by_argument.into_iter().enumerate() {
-                        let kind = &argument_kinds[argument];
-                        let declared = *params.get(parameter)?;
-                        let expected =
-                            if call_sig.vararg_index == Some(parameter) && !kind.is_spread() {
-                                declared.array_read_elem().unwrap_or(declared)
-                            } else {
-                                declared
-                            };
-                        if !kind.fits_parameter(&*self.table.libraries, &source, expected) {
-                            return None;
-                        }
-                    }
-                    let mapped = super::super::map_call_sig_args_with_trailing(
-                        slots.args,
-                        slots.arg_names,
-                        params.len(),
-                        call_sig,
-                        slots.trailing_lambda,
+                        slots,
                     )
-                    .ok()?;
-                    Some(super::super::CallCandidateScore::fitting((
-                        0,
-                        std::cmp::Reverse(mapped.iter().filter(|slot| slot.is_none()).count()),
-                        !call_sig.vararg,
-                    )))
                 },
             },
         )

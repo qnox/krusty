@@ -2080,30 +2080,14 @@ impl Checker<'_> {
                         unit_coerced_lambda: &|_, _, _| None,
                         lambda_syntax: None,
                         score_candidate: &|params, call_sig, slots| {
-                            let mapped = call_argument_parameter_indices(
-                                slots.args.len(),
-                                params.len(),
-                                slots.arg_names,
-                                slots.trailing_lambda,
+                            typed_argument_scoring::score_typed_arguments(
+                                self.libraries,
+                                &self.fed_source(),
+                                &call_args,
+                                params,
                                 call_sig,
-                            )?;
-                            let mut score = 0;
-                            for (source, parameter) in mapped.into_iter().enumerate() {
-                                let expected = *params.get(parameter)?;
-                                let actual = *args.get(source)?;
-                                if !call_sig.parameter_admits(parameter, expected, actual) {
-                                    return None;
-                                }
-                                score += self.member_argument_score(None, expected, actual)?;
-                            }
-                            Some(CallCandidateScore {
-                                rank: (score, std::cmp::Reverse(0), !call_sig.vararg),
-                                sam_signatures: vec![None; slots.args.len()],
-                                lambda_result_fits: true,
-                                unreachable_result: false,
-                                context_name_unresolved: false,
-                                discards_reference_result: false,
-                            })
+                                slots,
+                            )
                         },
                     },
                     MemberExtensionFunctionCall {
