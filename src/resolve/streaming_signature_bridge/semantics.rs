@@ -23,6 +23,7 @@ mod result_constraints;
 pub(super) mod scoped_constraint_frames;
 mod value_flow_constraints;
 mod value_invoke;
+mod written_type_operands;
 
 pub(super) use constructor_expectations::ReceiverLevelCall;
 use result_constraints::signature_call_result_constraint;
@@ -679,27 +680,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         operand: &mut dyn FnMut() -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId>,
         graph: &crate::fir::SignatureGraph,
     ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
-        let mut reference = graph.transient_type_ref(syntax).ok_or_else(Self::failure)?;
-        reference.flags = reference.flags.with_bare_runtime_operand(true);
-        let site = SelectedTypeSite::graph(graph.written_type_id(syntax), origin);
-        let written =
-            self.resolve_signature_type_reference_at(scope, scope, &reference, true, Some(site))?;
-        self.record_type_spelling_projection(Some(site), written);
-        if !self.project_graph_type_spelling_sites(graph, syntax, written) {
-            return Err(Self::failure());
-        }
-        let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
-        let source = self.source_over(&module);
-        if !crate::symbol_resolver::cast_target_takes_operand_arguments(&source, written) {
-            return crate::fir::ResolvedTy::new(written).map_err(|_| Self::failure());
-        }
-        let operand = operand()?;
-        let applied = crate::symbol_resolver::cast_target_with_operand_arguments(
-            &source,
-            operand.get(),
-            written,
-        );
-        crate::fir::ResolvedTy::new(applied).map_err(|_| Self::failure())
+        self.runtime_type_operand(scope, origin, syntax, operand, graph)
     }
 
     fn resolve_contextual_type(
@@ -710,39 +691,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         expected: crate::fir::ResolvedTy,
         graph: &crate::fir::SignatureGraph,
     ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
-        if let Ok(resolved) = self.resolve_type(scope, origin, syntax, graph) {
-            return Ok(resolved);
-        }
-        let reference = graph.transient_type_ref(syntax).ok_or_else(Self::failure)?;
-        if reference.name.contains(['.', '/', '$'])
-            || !reference.targs.is_empty()
-            || reference.arg.is_some()
-            || !reference.fun_params.is_empty()
-        {
-            return Err(Self::failure());
-        }
-        let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
-        let source = self.source_over(&module);
-        let crate::symbol_resolver::InheritedNestedClassifier::Found(classifier) =
-            super::super::context_sensitive_resolution::expected_nested_classifier(
-                &source,
-                expected.get(),
-                &reference.name,
-            )
-        else {
-            return Err(Self::failure());
-        };
-        let contextual = crate::symbol_resolver::apply_subtype_arguments_from_supertype(
-            &source,
-            Ty::obj_name(classifier),
-            expected.get(),
-        );
-        let contextual = if reference.nullable() {
-            Ty::nullable(contextual)
-        } else {
-            contextual
-        };
-        crate::fir::ResolvedTy::new(contextual).map_err(|_| Self::failure())
+        self.contextual_type(scope, origin, syntax, expected, graph)
     }
 
     fn select_value(
