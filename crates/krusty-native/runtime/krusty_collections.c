@@ -648,6 +648,17 @@ KRef kt_mutable_list_of(KRef elements) {
     return list;
 }
 
+/* `listOf(x)` as Kotlin/Native's standard library has it, `arrayListOf(x)`: a growable list of the
+   one element, which a program can cast to `MutableList` and add to. Emitted only where the
+   program asks for kotlinc-native's runtime; `kt_list_single` is this runtime's own answer. */
+KRef kt_mutable_list_single(KRef value) {
+    /* `value` stays live in this parameter across the allocations. */
+    KRef list = kt_mutable_list_with_capacity(1);
+    kt_elements_of(((KMutableList *)list)->elements)[0] = value;
+    ((KMutableList *)list)->size = 1;
+    return list;
+}
+
 /* ---- writing through a view ------------------------------------------------------------------
 
    Each write lands in the parent at the range's offset, so the parent stays the one place the
