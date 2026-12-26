@@ -699,11 +699,35 @@ fn compile_against_official_producer_with(
     target: WasmTarget,
     producer_arguments: &[&str],
 ) -> OfficialConsumer {
+    let modules =
+        krusty::conformance::split_modules(source).expect("the entire shared two-module program");
+    let units = krusty::conformance::module_units(&modules);
+    let lane = WasmLane { target };
+    assert!(focused_wasm_lane_available(
+        &lane,
+        &format!("official{name}")
+    ));
+    let work = crate::common::scratch_dir().expect("official dependency producer directory");
+    assert_eq!(
+        lane.compile_modules_and_run(&work, &format!("product{name}"), &units, source,),
+        Outcome::Pass,
+        "the product producer's program passes"
+    );
+    compile_consumer_against_official_producer(source, target, producer_arguments, work)
+}
+
+/// The consumer of the shared two-module program, compiled against the library the official
+/// producer writes from its module, in the scratch directory `work`.
+fn compile_consumer_against_official_producer(
+    source: &str,
+    target: WasmTarget,
+    producer_arguments: &[&str],
+    work: std::path::PathBuf,
+) -> OfficialConsumer {
     let options = krusty::conformance::WasmCompilerOptions::from_source(source)
         .expect("the original module graph's compilation options");
     let modules =
         krusty::conformance::split_modules(source).expect("the entire shared two-module program");
-    let units = krusty::conformance::module_units(&modules);
     let [producer, consumer] = modules.as_slice() else {
         panic!("producer and consumer modules")
     };
@@ -712,20 +736,10 @@ fn compile_against_official_producer_with(
         panic!("one complete producer")
     };
     let lane = WasmLane { target };
-    assert!(focused_wasm_lane_available(
-        &lane,
-        &format!("official{name}")
-    ));
     let backend = lane
         .backend(source)
         .expect("the module graph's Wasm configuration");
     let compilation_target = backend.compilation_target();
-    let work = crate::common::scratch_dir().expect("official dependency producer directory");
-    assert_eq!(
-        lane.compile_modules_and_run(&work, &format!("product{name}"), &units, source,),
-        Outcome::Pass,
-        "the product producer's program passes"
-    );
     let producer_path = work.join(format!("{producer_stem}.kt"));
     std::fs::write(&producer_path, producer_text).unwrap();
     let reference_arguments = options
@@ -1422,4 +1436,65 @@ fn wasm_library_declares_a_local_suspend_function() {
             target.name()
         );
     }
+}
+
+/// A library function whose whole body is `js(…)` and that hands an object of an `external`
+/// interface back to Kotlin, which then calls a method of it. The program is for a JavaScript host
+/// only, so it is not a shared program, and krusty cannot compile the producer from source.
+const JS_RETURNS_EXTERNAL_OBJECT: &str = r#"// TARGET_BACKEND: WASM_JS
+// MODULE: lib
+// FILE: Lib.kt
+package fixture.jsreturn
+
+external interface Counter : JsAny {
+    fun twice(value: Int): Int
+}
+
+internal fun makeCounter(): Counter? = js("({ twice: (value) => value * 2 })")
+
+internal fun missingCounter(): Counter? = js("null")
+
+fun probe(): Int = makeCounter()!!.twice(21)
+
+fun absent(): Boolean = missingCounter() == null
+
+// MODULE: main(lib)
+// FILE: Main.kt
+package fixture.jsreturn
+
+fun box(): String {
+    if (probe() != 42) return "fail: probe"
+    if (!absent()) return "fail: absent"
+    return "OK"
+}
+"#;
+
+/// A `js(…)` function of an official producer's library returns an object of an `external`
+/// interface, which a function of the library then calls a method on.
+#[test]
+fn wasm_official_dependency_js_function_returns_an_external_object() {
+    let source = JS_RETURNS_EXTERNAL_OBJECT;
+    let target = WasmTarget::Js;
+    let prepared =
+        krusty::conformance::prepare_test_source(source, WasmLane { target }.test_target());
+    let source = prepared.as_str();
+    let work = crate::common::scratch_dir().expect("official dependency producer directory");
+    let consumer = compile_consumer_against_official_producer(source, target, &[], work);
+    assert!(
+        consumer.diags.diags.is_empty(),
+        "{:#?}",
+        consumer.diags.diags
+    );
+    let outcome = consumer.lane.run_artifacts(
+        &consumer.work,
+        "officialJsReturnsExternalObject",
+        "import",
+        source,
+        box_lane::CompiledProgram {
+            artifacts: consumer.artifacts,
+            native_imports: Vec::new(),
+        },
+    );
+    assert_eq!(outcome, Outcome::Pass);
+    std::fs::remove_dir_all(consumer.work).unwrap();
 }
