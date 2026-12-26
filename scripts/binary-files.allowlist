@@ -1,0 +1,62 @@
+# Binary files tracked in git, and why. scripts/check-binary-files.sh fails on any tracked binary
+# that is not listed here, and on any entry that no longer names one, so this list only shrinks:
+# delete a line in the change that deletes (or regenerates from source) its file.
+#
+# Format: <path>  # <reason>
+#
+# Permanent: a pinned third-party artifact or brand asset that has no readable source.
+tools/kotlin-plugin-api/gradle/wrapper/gradle-wrapper.jar  # Gradle's own wrapper; scripts/check-gradle-wrappers.sh pins it to the published SHA-256
+tools/krusty-analysis-api/gradle/wrapper/gradle-wrapper.jar  # Gradle's own wrapper; scripts/check-gradle-wrappers.sh pins it to the published SHA-256
+tools/krusty-build-tools/gradle/wrapper/gradle-wrapper.jar  # Gradle's own wrapper; scripts/check-gradle-wrappers.sh pins it to the published SHA-256
+tools/krusty-gradle/gradle/wrapper/gradle-wrapper.jar  # Gradle's own wrapper; scripts/check-gradle-wrappers.sh pins it to the published SHA-256
+site/public/apple-touch-icon.png  # site brand image
+site/public/card.png  # site brand image
+site/public/favicon.ico  # site brand image
+site/public/krusty.avif  # site brand image
+site/public/krusty.png  # site brand image
+#
+# Temporary: built from readable sources; remove each line when its generator lands.
+tests/fixtures/klib_compiled_inline/compileInline.klib  # test KLIB input
+tests/fixtures/klib_compiled_member_override/compiledMemberOverride.klib  # test KLIB input
+tests/fixtures/klib_compiled_property/compiledProperty.klib  # test KLIB input
+tests/fixtures/klib_composable_parameter_flags/host.klib  # test KLIB input
+tests/fixtures/klib_compose/composable.klib  # test KLIB input
+tests/fixtures/klib_compose/composable_constructor.klib  # test KLIB input
+tests/fixtures/klib_compose/composable_pre24.klib  # test KLIB input
+tests/fixtures/klib_compose_split_entries/split.klib  # test KLIB input
+tests/fixtures/klib_copy_member_defaults/copyDefaults.klib  # test KLIB input
+tests/fixtures/klib_defined_iterator_binding/iteratorLoop.klib  # test KLIB input
+tests/fixtures/klib_dynamic/signatures.klib  # test KLIB input
+tests/fixtures/klib_function_type_annotations/annotations.klib  # test KLIB input
+tests/fixtures/klib_inherited_bound_member/inheritedBound.klib  # test KLIB input
+tests/fixtures/klib_internal_member/holder.klib  # test KLIB input
+tests/fixtures/klib_legacy_constructor_reference/constructorReference.klib  # test KLIB input
+tests/fixtures/klib_legacy_lexical_function_override/lexicalOverride.klib  # test KLIB input
+tests/fixtures/klib_legacy_lexical_override_paths/lexicalOverridePaths.klib  # test KLIB input
+tests/fixtures/klib_legacy_mutable_loop_guard/mutableLoopGuard.klib  # test KLIB input
+tests/fixtures/klib_legacy_negated_membership/membership.klib  # test KLIB input
+tests/fixtures/klib_legacy_private_generic_reference/privateGenericReference.klib  # test KLIB input
+tests/fixtures/klib_legacy_value_secondary_construction/valueSecondary.klib  # test KLIB input
+tests/fixtures/klib_legacy_value_secondary_returns/earlyReturn.klib  # test KLIB input
+tests/fixtures/klib_non_null_safe_snapshot/smartCastSafe.klib  # test KLIB input
+tests/fixtures/klib_private_member/holder.klib  # test KLIB input
+tests/fixtures/klib_signatures/signatures.klib  # test KLIB input
+tests/fixtures/klib_wasm_js_external/host.klib  # test KLIB input
+tests/fixtures/klib_wasm_js_external_class/host.klib  # test KLIB input
+tests/fixtures/klib_wasm_js_external_function/host.klib  # test KLIB input
+tests/fixtures/klib_whole_program_inheritance/alternate.klib  # test KLIB input
+tests/fixtures/klib_whole_program_inheritance/caller.klib  # test KLIB input
+tests/fixtures/klib_whole_program_inheritance/caller_with_manifest.klib  # test KLIB input
+tests/fixtures/klib_whole_program_inheritance/native/caller.klib  # test KLIB input
+tests/fixtures/klib_whole_program_inheritance/native/owner.klib  # test KLIB input
+tests/fixtures/klib_whole_program_inheritance/owner.klib  # test KLIB input
+tests/fixtures/klib_whole_program_link/caller.klib  # test KLIB input
+tests/fixtures/klib_whole_program_link/native/caller.klib  # test KLIB input
+tests/fixtures/klib_whole_program_link/native/owner.klib  # test KLIB input
+tests/fixtures/klib_whole_program_link/owner.klib  # test KLIB input
+tests/fixtures/native_cinterop/direct_call.klib  # test KLIB input
+tests/fixtures/native_cinterop/struct_fields.klib  # test KLIB input
+crates/krusty-native/platform/2.4.21/linux_x64/org.jetbrains.kotlin.native.platform.iconv.klib  # platform KLIB built by scripts/platform-libraries.sh
+crates/krusty-native/platform/2.4.21/linux_x64/org.jetbrains.kotlin.native.platform.posix.klib  # platform KLIB built by scripts/platform-libraries.sh
+crates/krusty-native/platform/2.5.0/linux_x64/org.jetbrains.kotlin.native.platform.iconv.klib  # platform KLIB built by scripts/platform-libraries.sh
+crates/krusty-native/platform/2.5.0/linux_x64/org.jetbrains.kotlin.native.platform.posix.klib  # platform KLIB built by scripts/platform-libraries.sh
