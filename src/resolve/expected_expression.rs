@@ -176,10 +176,43 @@ impl Checker<'_> {
                 )
                 && self.integer_constant_provenance(expression).is_some()
             {
-                self.selected_numeric_conversions
-                    .insert(expression, expected);
+                // A conditional of constants takes its type from its leaves: each constant is
+                // adapted where it is written, not converted after the conditional runs.
+                if !self.adapt_constant_conditional_leaves(scope, expression, contextual) {
+                    self.selected_numeric_conversions
+                        .insert(expression, expected);
+                }
             }
         }
         contextual
+    }
+
+    /// A conditional of integer constants adapts each constant where it is written, as kotlinc
+    /// types the leaves, instead of converting the conditional's `Int` value afterwards. Returns
+    /// whether `expression` is such a conditional.
+    pub(super) fn adapt_constant_conditional_leaves(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        expression: ExprId,
+        expected: Ty,
+    ) -> bool {
+        let Some(branches) =
+            super::integer_constants::integer_constant_branches(self.file, expression)
+        else {
+            return false;
+        };
+        for branch in branches {
+            let leaf = self.expr_types[branch.0 as usize];
+            let adapted = self.recorded_expression_type_for_expected_with_numeric_class(
+                scope, branch, leaf, expected, false,
+            );
+            // An arithmetic leaf keeps its operand width: its conversion is recorded, and its
+            // own type stays the one the arithmetic wraps in.
+            if self.selected_numeric_conversions.get(&branch) != Some(&adapted) {
+                self.set(branch, adapted);
+            }
+        }
+        self.set(expression, expected);
+        true
     }
 }
