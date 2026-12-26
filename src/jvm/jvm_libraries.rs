@@ -2973,10 +2973,12 @@ impl JvmLibraries {
             // A mapped builtin property and its JVM getter are one property declaration, not a
             // second source function. Keep the exact realization above, but do not publish the
             // accessor again in the function namespace (or interface delegation would forward both).
-            functions.overloads.retain(|function| {
-                function.callable.physical_name() != mapping.physical_name
-                    || function.callable.descriptor != mapping.descriptor
-            });
+            if !self.overrides_unmapped_superclass_method(cn, mapping) {
+                functions.overloads.retain(|function| {
+                    function.callable.physical_name() != mapping.physical_name
+                        || function.callable.descriptor != mapping.descriptor
+                });
+            }
         }
         self.register_external_callables(
             crate::libraries::Callables::from_parts(functions, PropertySet { overloads }),

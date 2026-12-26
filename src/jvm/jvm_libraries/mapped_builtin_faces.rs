@@ -93,6 +93,40 @@ impl JvmLibraries {
             .collect()
     }
 
+    /// Whether `internal`'s realizing method of a property `mapping` also overrides a method that a
+    /// superclass publishes as an ordinary function (`Hashtable.size()` over `Dictionary.size()`).
+    /// The method then stays a function too, flagged as the property's realization, so that it
+    /// implements and hides the superclass function.
+    pub(super) fn overrides_unmapped_superclass_method(
+        &self,
+        internal: TypeName,
+        mapping: &MappedBuiltinMember,
+    ) -> bool {
+        let declares = |class: TypeName| {
+            self.cp.find_name(class).is_some_and(|info| {
+                info.method(&mapping.physical_name, &mapping.descriptor)
+                    .is_some()
+            })
+        };
+        if !declares(internal) {
+            return false;
+        }
+        let superclass = |class: TypeName| self.cp.find_name(class)?.super_class;
+        let Some(owner) = std::iter::successors(superclass(internal), |class| superclass(*class))
+            .find(|class| declares(*class))
+        else {
+            return false;
+        };
+        !self
+            .mapped_collection_members(owner)
+            .iter()
+            .any(|inherited| {
+                inherited.is_property()
+                    && inherited.physical_name == mapping.physical_name
+                    && inherited.descriptor == mapping.descriptor
+            })
+    }
+
     /// Record that a member function realizes the Kotlin property of `source_name`. The link is
     /// this provider's mapped member: the same physical method, including on a Java face that
     /// keeps the method instead of publishing the property. Common candidate selection reads
