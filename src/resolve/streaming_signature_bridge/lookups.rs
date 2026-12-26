@@ -4,8 +4,13 @@ use super::super::alias_projection::{star_projected_alias_type, AliasArguments};
 use super::super::source_type_resolution::bound_function_type_annotations;
 use super::*;
 use crate::fir::SignatureScope;
+use crate::symbol_resolver::qualified_classifiers::UnresolvedSegment;
 
 impl ProductionSignatureSemantics<'_> {
+    pub(super) fn resolved(ty: Ty) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
+        crate::fir::ResolvedTy::new(ty).map_err(|_| Self::failure())
+    }
+
     /// The classifier a call spelling constructs: `lexical` when a nearer rung bound it, else the
     /// file/import tower's own selection. Either carries the alias declaration that named it.
     pub(super) fn constructed_classifier(
@@ -652,7 +657,7 @@ impl ProductionSignatureSemantics<'_> {
         &self,
         scope: crate::fir::SignatureScope,
         spelling: &str,
-    ) -> (Option<crate::types::TypeName>, Option<String>) {
+    ) -> (Option<crate::types::TypeName>, Option<UnresolvedSegment>) {
         let (selected, failed_segment) = self.qualified_scoped_classifier_binding(scope, spelling);
         (selected.map(|selected| selected.classifier), failed_segment)
     }
@@ -693,14 +698,14 @@ impl ProductionSignatureSemantics<'_> {
         spelling: &str,
     ) -> (
         Option<crate::symbol_resolver::ScopedClassifier>,
-        Option<String>,
+        Option<UnresolvedSegment>,
     ) {
         let segments = spelling.split('.').collect::<Vec<_>>();
         let Some(&first) = segments.first() else {
-            return (None, Some(spelling.to_string()));
+            return (None, Some(UnresolvedSegment::new(spelling, 0)));
         };
         let Some((lexical_owners, header_scope)) = self.classifier_path_scope(scope) else {
-            return (None, Some(first.to_string()));
+            return (None, Some(UnresolvedSegment::new(first, 0)));
         };
         // The stable declaration chain is the lexical classifier rung for a body. An enum-entry
         // body has no nominal classifier type, so its nested declarations are found here and
@@ -749,7 +754,7 @@ impl ProductionSignatureSemantics<'_> {
                         current = Some(classifier);
                     }
                     crate::symbol_resolver::CandidateSelection::Ambiguous => {
-                        return Some((None, Some(first.to_string())));
+                        return Some((None, Some(UnresolvedSegment::new(first, 0))));
                     }
                     crate::symbol_resolver::CandidateSelection::None => {}
                 }
@@ -771,14 +776,14 @@ impl ProductionSignatureSemantics<'_> {
             }
             let mut current = match current {
                 Some(classifier) => classifier,
-                None => return Some((None, Some(first.to_string()))),
+                None => return Some((None, Some(UnresolvedSegment::new(first, 0)))),
             };
-            for segment in &segments[1..] {
+            for (index, segment) in (1..).zip(&segments[1..]) {
                 let candidate = current
                     .existing_nested_child(segment)
                     .unwrap_or_else(|| crate::types::type_name_nested_child(current, segment));
                 if resolver.classifier(candidate).is_none() {
-                    return Some((None, Some(segment.to_string())));
+                    return Some((None, Some(UnresolvedSegment::new(*segment, index))));
                 }
                 current = candidate;
             }
@@ -788,7 +793,7 @@ impl ProductionSignatureSemantics<'_> {
             ))
         })
         .ok()
-        .unwrap_or_else(|| (None, Some(first.to_string())))
+        .unwrap_or_else(|| (None, Some(UnresolvedSegment::new(first, 0))))
     }
 
     /// Resolve a type path by considering only complete candidates at each scope-tower rung. This
@@ -809,7 +814,7 @@ impl ProductionSignatureSemantics<'_> {
             return (
                 None,
                 Some(crate::symbol_resolver::ClassifierMiss::Unresolved(
-                    spelling.to_string(),
+                    UnresolvedSegment::new(spelling, 0),
                 )),
             );
         };
@@ -817,7 +822,7 @@ impl ProductionSignatureSemantics<'_> {
             return (
                 None,
                 Some(crate::symbol_resolver::ClassifierMiss::Unresolved(
-                    first.to_string(),
+                    UnresolvedSegment::new(first, 0),
                 )),
             );
         };
@@ -902,7 +907,7 @@ impl ProductionSignatureSemantics<'_> {
                     return Some((
                         None,
                         Some(crate::symbol_resolver::ClassifierMiss::Unresolved(
-                            first.to_string(),
+                            UnresolvedSegment::new(first, 0),
                         )),
                     ));
                 }
@@ -934,7 +939,7 @@ impl ProductionSignatureSemantics<'_> {
             Some((
                 None,
                 Some(crate::symbol_resolver::ClassifierMiss::Unresolved(
-                    failure.unwrap_or_else(|| first.to_string()),
+                    failure.unwrap_or_else(|| UnresolvedSegment::new(first, 0)),
                 )),
             ))
         })
@@ -943,7 +948,7 @@ impl ProductionSignatureSemantics<'_> {
             (
                 None,
                 Some(crate::symbol_resolver::ClassifierMiss::Unresolved(
-                    first.to_string(),
+                    UnresolvedSegment::new(first, 0),
                 )),
             )
         })
