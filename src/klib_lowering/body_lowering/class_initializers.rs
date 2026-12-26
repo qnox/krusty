@@ -89,14 +89,18 @@ impl<'a> BodyLowering<'a> {
     /// `index`. A class and an object literal share this one lowering of their steps.
     pub(in super::super) fn initialization_statements(
         &mut self,
-        steps: &[InitializationStep<'_>],
+        steps: &[InitializationStep<'a>],
         mut store: impl FnMut(&mut Self, u32, KlibIrExprId) -> Lowered<ExprId>,
     ) -> Lowered<Vec<ExprId>> {
         let mut stmts = Vec::with_capacity(steps.len());
         for step in steps {
             stmts.push(match step {
                 InitializationStep::Field { index, value } => store(self, *index, *value)?,
-                InitializationStep::Block(statements) => self.block(statements)?,
+                InitializationStep::Block(statements) => {
+                    // The block declares the `var`s its closures may capture.
+                    self.capturing_nested_reads_of(statements);
+                    self.block(statements)?
+                }
             });
         }
         Ok(stmts)
@@ -373,7 +377,11 @@ impl<'a> BodyLowering<'a> {
                     let receiver = self.read(plan.receiver_symbol)?;
                     self.initializer_store(plan.fields[*index as usize].symbol, receiver, *value)?
                 }
-                InitializationStep::Block(statements) => self.block(statements)?,
+                InitializationStep::Block(statements) => {
+                    // The block declares the `var`s its closures may capture.
+                    self.capturing_nested_reads_of(statements);
+                    self.block(statements)?
+                }
             };
             stmts.push(statement);
         }
