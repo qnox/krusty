@@ -655,22 +655,24 @@ fn specialize_expression_placeholders(ir: &mut IrFile, ctx: &PluginContext) {
         let runtime = runtime_bindings::SerializationRuntime::of(ir);
         // The member of `StringFormat` the reified helper selects, called through the class the
         // call's receiver is declared as, as kotlinc dispatches it.
-        let bound_call = |ir: &mut IrFile, function: &runtime_bindings::BoundRuntimeFunction| {
-            let call = runtime_bindings::SerializationRuntime::call(
-                ir,
-                function,
-                Some(recv),
-                vec![ser, arg],
-            );
-            let call = runtime_bindings::SerializationRuntime::with_type_arguments(
-                ir,
-                call,
-                function,
-                &[serialized],
-            );
-            ir.dispatch_classes.insert(call, fmt);
-            call
-        };
+        let bound_call =
+            |ir: &mut IrFile,
+             function: &crate::plugins::runtime_declarations::BoundRuntimeFunction| {
+                let call = runtime_bindings::SerializationRuntime::call(
+                    ir,
+                    function,
+                    Some(recv),
+                    vec![ser, arg],
+                );
+                let call = runtime_bindings::SerializationRuntime::with_type_arguments(
+                    ir,
+                    call,
+                    function,
+                    &[serialized],
+                );
+                ir.dispatch_classes.insert(call, fmt);
+                call
+            };
         match kind {
             "encodeToString" => {
                 let call = bound_call(ir, &runtime.encode_to_string);
@@ -2523,8 +2525,7 @@ mod tests {
                 callee: call_callee,
                 dispatch_receiver,
                 args,
-            } if let Callee::External { target, .. } = &**call_callee =>
-            {
+            } if let Callee::External { target, .. } = &**call_callee => {
                 let runtime = runtime_bindings::SerializationRuntime::of(&ir);
                 assert_eq!(*target, runtime.encode_to_string.target);
                 assert_eq!(
@@ -2560,8 +2561,7 @@ mod tests {
                 callee: call_callee,
                 dispatch_receiver,
                 args,
-            } if let Callee::External { target, .. } = &**call_callee =>
-            {
+            } if let Callee::External { target, .. } = &**call_callee => {
                 let runtime = runtime_bindings::SerializationRuntime::of(&ir);
                 assert_eq!(*target, runtime.decode_from_string.target);
                 assert_eq!(
