@@ -1,4 +1,3 @@
-// KOTLINC_VERSION: [2.5.0,)
 // A lambda written in the program is passed to a suspend inline function of its own, which hands it
 // on inside another lambda to a library's suspend inline function. The lambda's lines are the
 // program's own lines: kotlinc maps them as they are, not through a source-map file of the lambda's
