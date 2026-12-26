@@ -451,9 +451,6 @@ compiler/testData/diagnostics/tests/inline/protectedMembers.kt
 compiler/testData/diagnostics/tests/inline/protectedMembersFromSuper.kt
 compiler/testData/diagnostics/tests/inline/protectedStaticAndInline.kt
 compiler/testData/diagnostics/tests/inline/publishedApiSpecialCases.kt
-compiler/testData/diagnostics/tests/inline/superCall.kt
-compiler/testData/diagnostics/tests/inline/superCallFromMultipleSubclasses.kt
-compiler/testData/diagnostics/tests/inline/superProperty.kt
 compiler/testData/diagnostics/tests/inlineClasses/basicInlineClassDeclaration.kt
 compiler/testData/diagnostics/tests/inlineClasses/inefficientEqualsOverridingInInlineClass.kt
 compiler/testData/diagnostics/tests/inlineClasses/inlineClassCanOnlyImplementInterfaces.kt

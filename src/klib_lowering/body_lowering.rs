@@ -662,6 +662,19 @@ pub(super) trait CallLinker {
         Ok(Vec::new())
     }
 
+    /// Publish the edge by which a member overrides the `invoke` of the function type `symbol`
+    /// names, when it names one. A linker with no declaration source cannot realize that
+    /// declaration.
+    fn publish_function_type_invoke(
+        &self,
+        ir: &mut IrFile,
+        symbol: &KlibIrSymbol,
+        member: super::function_type_invoke::InvokeImplementation<'_>,
+    ) -> Lowered<()> {
+        let _ = (ir, symbol, member);
+        Ok(())
+    }
+
     /// The provider callable `identity` publishes an override edge as.
     fn external_override(
         &self,
@@ -1158,8 +1171,8 @@ impl<'a> BodyLowering<'a> {
                 origin: None,
             } => {
                 // A block's type is its source block's, which checked FIR lowering records itself.
-                self.ty(expression, "block")?;
-                return self.block(statements);
+                let ty = self.ty(expression, "block")?;
+                return self.block_of_type(statements, ty);
             }
             KlibIrExprKind::Block {
                 statements,

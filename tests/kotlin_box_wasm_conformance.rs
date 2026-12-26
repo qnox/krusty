@@ -1026,14 +1026,6 @@ fn wasm_count_trailing_zero_bits_matches_the_jvm() {
 }
 
 #[test]
-fn wasm_subclass_and_library_iterator_share_a_primitive_iterator_type() {
-    expect_wasm_box(
-        include_str!("box_regressions/classMemberOverridesInterfaceMember.kt"),
-        "classMemberOverridesInterfaceMember",
-    );
-}
-
-#[test]
 fn wasm_array_list_ensure_capacity_matches_the_jvm() {
     expect_wasm_box(
         include_str!("box_regressions/arrayListEnsureCapacityGrowth.kt"),
@@ -3601,6 +3593,8 @@ fn wasm_library_dependency_body_reads_annotation_property_runs() {
 
 #[path = "wasm_dependency_constructor_arguments.rs"]
 mod dependency_constructor_arguments;
+#[path = "wasm_overrides.rs"]
+mod overrides;
 #[test]
 fn wasm_library_references_a_private_nested_class_constructor_runs() {
     let source = include_str!(
