@@ -678,13 +678,14 @@ pub trait SignatureSemantics:
     ) -> Result<ResolvedTy, DiagnosticId>;
 
     /// Resolve the type written on the right of `as`: a bare generic classifier (or a generic
-    /// alias of one) takes the arguments `operand` proves.
+    /// alias of one) takes the arguments `operand` proves. The operand is evaluated only when the
+    /// written type needs it, so a cast to an ordinary type never depends on its operand's type.
     fn resolve_runtime_type_operand(
         &self,
         scope: SignatureScope,
         origin: OriginId,
         syntax: HeaderTypeId,
-        _operand: ResolvedTy,
+        _operand: &mut dyn FnMut() -> Result<ResolvedTy, DiagnosticId>,
         graph: &SignatureGraph,
     ) -> Result<ResolvedTy, DiagnosticId> {
         self.resolve_type(scope, origin, syntax, graph)

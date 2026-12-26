@@ -36,3 +36,17 @@ fn an_expression_bodied_cast_to_a_bare_type_infers_the_operands_arguments() {
         &["-Xrender-internal-diagnostic-names".to_string()],
     );
 }
+
+/// A cast to an ordinary type is that type whatever its operand is, so an operand the signature
+/// stage cannot type (a lambda against a star-returning function type) does not block the result.
+#[test]
+fn an_expression_bodied_cast_to_an_ordinary_type_does_not_need_its_operand_typed() {
+    assert_eq!(
+        common::expect_box_run_with_stdlib(
+            "fun invoke(f: Function1<Any?, *>) = f(\"OK\")\n\
+             fun box() = invoke { it } as String\n",
+            "CastOperandNotTyped",
+        ),
+        "OK"
+    );
+}

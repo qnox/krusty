@@ -676,7 +676,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         scope: crate::fir::SignatureScope,
         origin: crate::fir::OriginId,
         syntax: crate::fir::HeaderTypeId,
-        operand: crate::fir::ResolvedTy,
+        operand: &mut dyn FnMut() -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId>,
         graph: &crate::fir::SignatureGraph,
     ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
         let mut reference = graph.transient_type_ref(syntax).ok_or_else(Self::failure)?;
@@ -689,8 +689,13 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             return Err(Self::failure());
         }
         let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
+        let source = self.source_over(&module);
+        if !crate::symbol_resolver::cast_target_takes_operand_arguments(&source, written) {
+            return crate::fir::ResolvedTy::new(written).map_err(|_| Self::failure());
+        }
+        let operand = operand()?;
         let applied = crate::symbol_resolver::cast_target_with_operand_arguments(
-            &self.source_over(&module),
+            &source,
             operand.get(),
             written,
         );

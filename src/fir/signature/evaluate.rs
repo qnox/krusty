@@ -1655,14 +1655,21 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         scope,
                         origin,
                     } => {
-                        let operand = evaluate_expression(
-                            semantics, owner, operand, graph, demand, memo, computing,
-                        )?;
                         let scope = graph
                             .scope(scope)
                             .expect("a runtime type operand must retain its declaration scope");
-                        semantics
-                            .resolve_runtime_type_operand(scope, origin, syntax, operand, graph)
+                        let mut operand = || {
+                            evaluate_expression(
+                                semantics, owner, operand, graph, demand, memo, computing,
+                            )
+                        };
+                        semantics.resolve_runtime_type_operand(
+                            scope,
+                            origin,
+                            syntax,
+                            &mut operand,
+                            graph,
+                        )
                     }
                     SigExpr::Value(selection) => {
                         let selection = graph
