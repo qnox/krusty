@@ -47,6 +47,15 @@ static void kt_thread_main(void *start);
 
 static uint32_t kt_mutator_lock;
 
+/* A thread that has waited a whole slice for the lock asks the holder to give it up: the holder
+   polls this word at every loop back edge (a load and a branch, nothing else), and when it is set
+   the holder calls `kt_safepoint_yield`. A thread that is woken by the unlock in time never sets it,
+   so a program whose threads block (a read, a wait) never makes a holder yield. */
+#define KT_SLICE_MICROS 2000
+#define KT_HANDOFF_MICROS 30
+
+uint64_t kt_safepoint_requested;
+
 static void kt_lock(void) {
     uint32_t state = 0;
     if (__atomic_compare_exchange_n(&kt_mutator_lock, &state, 1, false, __ATOMIC_ACQUIRE,
@@ -57,8 +66,11 @@ static void kt_lock(void) {
         state = __atomic_exchange_n(&kt_mutator_lock, 2, __ATOMIC_ACQUIRE);
     }
     while (state != 0) {
-        kt_sys_futex_wait(&kt_mutator_lock, 2);
+        kt_sys_futex_wait_micros(&kt_mutator_lock, 2, KT_SLICE_MICROS);
         state = __atomic_exchange_n(&kt_mutator_lock, 2, __ATOMIC_ACQUIRE);
+        if (state != 0) {
+            __atomic_store_n(&kt_safepoint_requested, 1, __ATOMIC_RELAXED);
+        }
     }
 }
 
@@ -232,6 +244,118 @@ static void kt_release(KThread *thread) {
     kt_running = NULL;
     kt_unlock();
 }
+
+/* ---- giving the lock to a waiting thread ----------------------------------------------------
+   Called from the safepoint stubs below, which have pushed every register the compiled code could
+   hold a reference in onto the stack, so `sp` (the lowest of those pushes) bounds the thread's roots
+   exactly as the registers `kt_native_enter` records do. The thread leaves the way it does for a
+   foreign call and takes the lock back after the waiter has had a chance to get it: the lock is not
+   fair, and without the pause the thread would often win it again before the waiter ran. */
+void kt_initializer_enter(void) { kt_running->initializer_depth++; }
+void kt_initializer_leave(void) { kt_running->initializer_depth--; }
+
+#if defined(__linux__)
+void kt_safepoint_yield(uintptr_t sp) {
+    KThread *thread = kt_running;
+    __atomic_store_n(&kt_safepoint_requested, 0, __ATOMIC_RELAXED);
+    if (thread->initializer_depth != 0) {
+        return;
+    }
+    thread->saved_sp = sp;
+    kt_release(thread);
+    /* Sleeps only while the lock is still free, and for no longer than a waiter needs to wake. */
+    kt_sys_futex_wait_micros(&kt_mutator_lock, 0, KT_HANDOFF_MICROS);
+    kt_acquire(thread);
+}
+#endif
+
+#if defined(__linux__) && defined(__x86_64__)
+/* `kt_safepoint_slow_preserved` is called by compiled code with Cranelift's `preserve_all` calling
+   convention: it must return with every register but the stack pointer as it found it. */
+__asm__(".text\n"
+        ".globl kt_safepoint_slow_preserved\n"
+        ".type kt_safepoint_slow_preserved, @function\n"
+        "kt_safepoint_slow_preserved:\n"
+        "  pushq %rax\n  pushq %rcx\n  pushq %rdx\n  pushq %rsi\n  pushq %rdi\n"
+        "  pushq %r8\n  pushq %r9\n  pushq %r10\n  pushq %r11\n"
+        "  pushq %rbx\n  pushq %rbp\n  pushq %r12\n  pushq %r13\n  pushq %r14\n  pushq %r15\n"
+        "  subq $256, %rsp\n"
+        "  movdqu %xmm0, 0(%rsp)\n   movdqu %xmm1, 16(%rsp)\n   movdqu %xmm2, 32(%rsp)\n"
+        "  movdqu %xmm3, 48(%rsp)\n  movdqu %xmm4, 64(%rsp)\n   movdqu %xmm5, 80(%rsp)\n"
+        "  movdqu %xmm6, 96(%rsp)\n  movdqu %xmm7, 112(%rsp)\n  movdqu %xmm8, 128(%rsp)\n"
+        "  movdqu %xmm9, 144(%rsp)\n movdqu %xmm10, 160(%rsp)\n movdqu %xmm11, 176(%rsp)\n"
+        "  movdqu %xmm12, 192(%rsp)\n movdqu %xmm13, 208(%rsp)\n movdqu %xmm14, 224(%rsp)\n"
+        "  movdqu %xmm15, 240(%rsp)\n"
+        "  movq %rsp, %rdi\n"
+        "  call kt_safepoint_yield\n"
+        "  movdqu 0(%rsp), %xmm0\n   movdqu 16(%rsp), %xmm1\n   movdqu 32(%rsp), %xmm2\n"
+        "  movdqu 48(%rsp), %xmm3\n  movdqu 64(%rsp), %xmm4\n   movdqu 80(%rsp), %xmm5\n"
+        "  movdqu 96(%rsp), %xmm6\n  movdqu 112(%rsp), %xmm7\n  movdqu 128(%rsp), %xmm8\n"
+        "  movdqu 144(%rsp), %xmm9\n movdqu 160(%rsp), %xmm10\n movdqu 176(%rsp), %xmm11\n"
+        "  movdqu 192(%rsp), %xmm12\n movdqu 208(%rsp), %xmm13\n movdqu 224(%rsp), %xmm14\n"
+        "  movdqu 240(%rsp), %xmm15\n"
+        "  addq $256, %rsp\n"
+        "  popq %r15\n  popq %r14\n  popq %r13\n  popq %r12\n  popq %rbp\n  popq %rbx\n"
+        "  popq %r11\n  popq %r10\n  popq %r9\n  popq %r8\n"
+        "  popq %rdi\n  popq %rsi\n  popq %rdx\n  popq %rcx\n  popq %rax\n"
+        "  ret\n"
+        ".size kt_safepoint_slow_preserved, .-kt_safepoint_slow_preserved\n");
+#elif defined(__linux__) && defined(__aarch64__)
+__asm__(".text\n"
+        ".globl kt_safepoint_slow_preserved\n"
+        ".type kt_safepoint_slow_preserved, %function\n"
+        "kt_safepoint_slow_preserved:\n"
+        "  sub sp, sp, #768\n"
+        "  stp x0, x1, [sp, #0]\n    stp x2, x3, [sp, #16]\n   stp x4, x5, [sp, #32]\n"
+        "  stp x6, x7, [sp, #48]\n   stp x8, x9, [sp, #64]\n   stp x10, x11, [sp, #80]\n"
+        "  stp x12, x13, [sp, #96]\n stp x14, x15, [sp, #112]\n stp x16, x17, [sp, #128]\n"
+        "  stp x18, x19, [sp, #144]\n stp x20, x21, [sp, #160]\n stp x22, x23, [sp, #176]\n"
+        "  stp x24, x25, [sp, #192]\n stp x26, x27, [sp, #208]\n stp x28, x29, [sp, #224]\n"
+        "  str x30, [sp, #240]\n"
+        "  stp q0, q1, [sp, #256]\n   stp q2, q3, [sp, #288]\n   stp q4, q5, [sp, #320]\n"
+        "  stp q6, q7, [sp, #352]\n   stp q8, q9, [sp, #384]\n   stp q10, q11, [sp, #416]\n"
+        "  stp q12, q13, [sp, #448]\n stp q14, q15, [sp, #480]\n stp q16, q17, [sp, #512]\n"
+        "  stp q18, q19, [sp, #544]\n stp q20, q21, [sp, #576]\n stp q22, q23, [sp, #608]\n"
+        "  stp q24, q25, [sp, #640]\n stp q26, q27, [sp, #672]\n stp q28, q29, [sp, #704]\n"
+        "  stp q30, q31, [sp, #736]\n"
+        "  mov x0, sp\n"
+        "  bl kt_safepoint_yield\n"
+        "  ldp q30, q31, [sp, #736]\n ldp q28, q29, [sp, #704]\n ldp q26, q27, [sp, #672]\n"
+        "  ldp q24, q25, [sp, #640]\n ldp q22, q23, [sp, #608]\n ldp q20, q21, [sp, #576]\n"
+        "  ldp q18, q19, [sp, #544]\n ldp q16, q17, [sp, #512]\n ldp q14, q15, [sp, #480]\n"
+        "  ldp q12, q13, [sp, #448]\n ldp q10, q11, [sp, #416]\n ldp q8, q9, [sp, #384]\n"
+        "  ldp q6, q7, [sp, #352]\n   ldp q4, q5, [sp, #320]\n   ldp q2, q3, [sp, #288]\n"
+        "  ldp q0, q1, [sp, #256]\n"
+        "  ldr x30, [sp, #240]\n"
+        "  ldp x28, x29, [sp, #224]\n ldp x26, x27, [sp, #208]\n ldp x24, x25, [sp, #192]\n"
+        "  ldp x22, x23, [sp, #176]\n ldp x20, x21, [sp, #160]\n ldp x18, x19, [sp, #144]\n"
+        "  ldp x16, x17, [sp, #128]\n ldp x14, x15, [sp, #112]\n ldp x12, x13, [sp, #96]\n"
+        "  ldp x10, x11, [sp, #80]\n  ldp x8, x9, [sp, #64]\n    ldp x6, x7, [sp, #48]\n"
+        "  ldp x4, x5, [sp, #32]\n    ldp x2, x3, [sp, #16]\n    ldp x0, x1, [sp, #0]\n"
+        "  add sp, sp, #768\n"
+        "  ret\n"
+        ".size kt_safepoint_slow_preserved, .-kt_safepoint_slow_preserved\n");
+#elif defined(__linux__) && defined(__riscv) && __riscv_xlen == 64
+/* riscv64 has no `preserve_all` in Cranelift: compiled code calls this as an ordinary function, so
+   the caller already keeps what it needs across the call. Only the registers a callee must keep (and
+   so may hold a reference the collector must see) are pushed. */
+__asm__(".text\n"
+        ".globl kt_safepoint_slow\n"
+        ".type kt_safepoint_slow, @function\n"
+        "kt_safepoint_slow:\n"
+        "  addi sp, sp, -112\n"
+        "  sd ra, 0(sp)\n   sd s0, 8(sp)\n   sd s1, 16(sp)\n  sd s2, 24(sp)\n  sd s3, 32(sp)\n"
+        "  sd s4, 40(sp)\n  sd s5, 48(sp)\n  sd s6, 56(sp)\n  sd s7, 64(sp)\n  sd s8, 72(sp)\n"
+        "  sd s9, 80(sp)\n  sd s10, 88(sp)\n sd s11, 96(sp)\n"
+        "  mv a0, sp\n"
+        "  call kt_safepoint_yield\n"
+        "  ld ra, 0(sp)\n   ld s0, 8(sp)\n   ld s1, 16(sp)\n  ld s2, 24(sp)\n  ld s3, 32(sp)\n"
+        "  ld s4, 40(sp)\n  ld s5, 48(sp)\n  ld s6, 56(sp)\n  ld s7, 64(sp)\n  ld s8, 72(sp)\n"
+        "  ld s9, 80(sp)\n  ld s10, 88(sp)\n ld s11, 96(sp)\n"
+        "  addi sp, sp, 112\n"
+        "  ret\n"
+        ".size kt_safepoint_slow, .-kt_safepoint_slow\n");
+#endif
 
 void kt_runtime_init(void *stack_bottom) {
     /* The thread that starts the program is the first attached thread, and the holder from here on.
