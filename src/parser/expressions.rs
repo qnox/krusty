@@ -1224,7 +1224,7 @@ impl Parser<'_> {
                 self.file.add_expr(Expr::ULongLit(v), span)
             }
             TokenKind::DoubleLit => {
-                let v = without_digit_separators(self.text())
+                let v = crate::lexer::without_digit_separators(self.text())
                     .parse::<f64>()
                     .unwrap_or(0.0);
                 self.bump();
@@ -1233,7 +1233,7 @@ impl Parser<'_> {
             TokenKind::FloatLit => {
                 // strip the trailing `f`/`F` suffix
                 let t = self.text();
-                let v = without_digit_separators(&t[..t.len() - 1])
+                let v = crate::lexer::without_digit_separators(&t[..t.len() - 1])
                     .parse::<f32>()
                     .unwrap_or(0.0);
                 self.bump();

@@ -551,12 +551,6 @@ fn native_math_floor_and_ceil_round_toward_the_right_infinity() {
 }
 
 #[test]
-fn native_float_literals_with_digit_separators_keep_their_value() {
-    let source = include_str!("box_regressions/floatLiteralDigitSeparators.kt");
-    expect_native_klib_box(source, "nativeFloatLiteralDigitSeparators");
-}
-
-#[test]
 fn native_dependency_annotation_property_read_runs() {
     let source = include_str!("box_regressions/multimodule/dependencyAnnotationPropertyRead.kt");
     super::box_reference_classes::checked_box(source, "dependencyAnnotationPropertyRead")

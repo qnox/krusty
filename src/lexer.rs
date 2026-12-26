@@ -390,6 +390,11 @@ struct Lexer<'a> {
     formatting: Option<FormattingState>,
 }
 
+/// A numeric literal's text without its `_` digit separators, which Kotlin allows between digits.
+pub(crate) fn without_digit_separators(text: &str) -> String {
+    text.chars().filter(|c| *c != '_').collect()
+}
+
 impl<'a> Lexer<'a> {
     fn run(mut self) -> Vec<Token> {
         loop {
@@ -797,18 +802,43 @@ impl<'a> Lexer<'a> {
         Token { kind, span }
     }
 
-    /// Decimal digits with `_` separators between them (`1_000`), as the fraction and the exponent of a
-    /// floating literal take them. The run must start with a digit (`1e_1` is not a literal) and a `_`
-    /// that no digit follows is not part of it.
+    /// Digits and `_` separators of a floating literal's fraction or exponent. Where the `_` stand is
+    /// judged for the whole literal by [`Lexer::check_digit_separators`].
     fn digits_with_separators(&mut self) {
-        if !self.b.get(self.i).is_some_and(u8::is_ascii_digit) {
-            return;
-        }
         while self.i < self.b.len() && (self.b[self.i].is_ascii_digit() || self.b[self.i] == b'_') {
             self.i += 1;
         }
-        while self.b[self.i - 1] == b'_' {
-            self.i -= 1;
+    }
+
+    /// kotlinc's rule for `_` in a numeric literal: each run of them sits between two digits, so
+    /// neither a trailing `_` (`1.5_`, `1_L`), one before the exponent's digits (`1e_5`) nor one
+    /// after a radix prefix (`0x_1`) is a separator. The literal stays one token, as kotlinc has it.
+    fn check_digit_separators(&mut self, lo: u32, digits_from: usize) {
+        let text = &self.b[lo as usize..self.i];
+        let digit = |byte: u8, index: usize| {
+            index >= digits_from - lo as usize
+                && if digits_from > lo as usize {
+                    byte.is_ascii_hexdigit()
+                } else {
+                    byte.is_ascii_digit()
+                }
+        };
+        let misplaced = text.iter().enumerate().any(|(index, &byte)| {
+            byte == b'_'
+                && !(text[..index]
+                    .iter()
+                    .rposition(|&before| before != b'_')
+                    .is_some_and(|before| digit(text[before], before))
+                    && text[index..]
+                        .iter()
+                        .position(|&after| after != b'_')
+                        .is_some_and(|after| digit(text[index + after], index + after)))
+        });
+        if misplaced {
+            self.diags.error(
+                Span::new(lo, self.i as u32),
+                "incorrect usage of underscore in numeric literal.",
+            );
         }
     }
 
@@ -837,6 +867,7 @@ impl<'a> Lexer<'a> {
             } else {
                 TokenKind::IntLit
             };
+            self.check_digit_separators(lo, lo as usize + 2);
             return Token {
                 kind,
                 span: Span::new(lo, self.i as u32),
@@ -883,6 +914,7 @@ impl<'a> Lexer<'a> {
         } else {
             TokenKind::IntLit
         };
+        self.check_digit_separators(lo, lo as usize);
         Token {
             kind,
             span: Span::new(lo, self.i as u32),
@@ -1362,9 +1394,11 @@ mod tests {
             kinds("3_600_000.0 1.2_5 1_000.5e2 2_5e-1"),
             vec![DoubleLit, DoubleLit, DoubleLit, DoubleLit, Eof]
         );
-        // The exponent digits must begin with a digit: the `_1` after `1e` is not swallowed into the literal.
-        assert_eq!(kinds("1e_1"), vec![DoubleLit, Ident, Eof]);
-        assert_eq!(kinds("1.2e_3"), vec![DoubleLit, Ident, Eof]);
+        // A misplaced `_` stays part of the literal, as kotlinc has it, and is reported there.
+        assert_eq!(
+            kinds("1e_1 1.5_ 1_.5"),
+            vec![DoubleLit, DoubleLit, DoubleLit, Eof]
+        );
     }
 
     #[test]
