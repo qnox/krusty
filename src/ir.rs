@@ -231,8 +231,9 @@ pub use package_declarations::{
 pub use progression::{IrProgressionSource, IrRuntimeConstruction, IrRuntimeFunction};
 pub use properties::{
     IrAccessorLines, IrCheckedProperty, IrInlinePropertySplice, IrInlineTypeSubstitution,
-    IrMemberKind, IrModuleProperty, IrProperty, IrPropertyDeclarationSource, IrPropertyModality,
-    IrPropertyModifiers, IrPropertyOrigin, MemberExtProp, PrivatePropertyAccessorCall,
+    IrMemberKind, IrModuleProperty, IrOverriddenProperty, IrProperty, IrPropertyDeclarationSource,
+    IrPropertyModality, IrPropertyModifiers, IrPropertyOrigin, MemberExtProp,
+    PrivatePropertyAccessorCall,
 };
 pub use property_layouts::IrLocalPropertyLayout;
 pub use references::{
@@ -251,8 +252,7 @@ pub use type_check_role::TypeCheckRole;
 pub use type_reflection::IrGenericTopLevelProperty;
 use type_reflection::TypeReflectionFacts;
 
-/// What checking decided about a context argument's evaluation, recorded with the argument so a copy
-/// of the call keeps it.
+/// Context argument evaluation decision kept with the call argument.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum IrContextArgumentRole {
     /// A value argument, or a context argument written as an ordinary source argument.

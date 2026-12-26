@@ -218,6 +218,32 @@ pub fn type_safe_override_realization(
     })
 }
 
+/// The call-site realization kotlinc gives an override of one mapped-builtin property
+/// declaration (`Collection.size`, `Map.keys`, `CharSequence.length`, ...), authenticated by its
+/// complete declared owner, source name, and erased getter descriptor.
+/// A member extension or contextual property never names a mapped-builtin property.
+pub fn mapped_property_override_realization(
+    owner: TypeName,
+    name: &str,
+    receiver: Option<crate::types::Ty>,
+    context_count: usize,
+    ty: crate::types::Ty,
+) -> Option<crate::libraries::OverriddenCallRealization> {
+    if receiver.is_some() || context_count > 0 {
+        return None;
+    }
+    let descriptor =
+        crate::jvm::names::method_descriptor(&[], crate::jvm::bridge_erasure::bridge_erasure(ty));
+    let (_, physical_name) =
+        realization_for_declaration(owner, name, &descriptor, MappedBuiltinMemberKind::Property)?;
+    Some(crate::libraries::OverriddenCallRealization {
+        kind: crate::libraries::OverriddenCallKind::PropertyGetter,
+        declaration_owner: owner,
+        physical_name: physical_name.to_string(),
+        descriptor,
+    })
+}
+
 /// How kotlinc writes the generic signature of one exact Kotlin collection declaration's
 /// realization, where it departs from the declaration's own types. Like the type-safe policy, this
 /// is behavior `.kotlin_builtins` does not encode, keyed by full declaration identity.

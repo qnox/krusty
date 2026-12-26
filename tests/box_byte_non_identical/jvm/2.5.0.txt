@@ -695,7 +695,6 @@ smartCasts/smartCastOnSuper.kt
 smartCasts/smartCastedGenericWhenSubjectInRangeCheck.kt
 specialBuiltins/bridges.kt
 specialBuiltins/irrelevantRemoveAtOverride.kt
-specialBuiltins/redundantStubForSize.kt
 specialBuiltins/removeAtTwoSpecialBridges.kt
 statics/incInClassObject.kt
 strictEquals/delegated.kt

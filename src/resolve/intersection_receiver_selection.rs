@@ -328,7 +328,7 @@ impl Checker<'_> {
     ) -> Option<Ty> {
         let path = self.flow_read_path(receiver)?;
         let bounds = self.lookup_intersection_narrowing(scope, &path);
-        self.intersection_property_receiver(&bounds, name, write)
+        self.intersection_property_receiver(&bounds, name, write, false)
     }
 
     /// The receiver view of a bare property `name` read through an implicit receiver whose flow
@@ -341,7 +341,7 @@ impl Checker<'_> {
         name: &str,
     ) -> ImplicitReceiver {
         self.implicit_intersection_view(receiver, |bounds| {
-            self.intersection_property_receiver(bounds, name, false)
+            self.intersection_property_receiver(bounds, name, false, false)
         })
     }
 
@@ -411,19 +411,19 @@ impl Checker<'_> {
         // setter-owning constituent is the semantic receiver view even though it is the only
         // writable contributor.
         if write {
-            return self.intersection_property_receiver(&bounds, name, true);
+            return self.intersection_property_receiver(&bounds, name, true, true);
         }
         // A single property-bearing parent is ordinary inheritance, not an intersection. Keep the
         // nominal receiver so nearer accessor overrides can refine a provider-derived property.
         let resolver = self.resolver();
         let contributors = bounds
             .iter()
-            .filter(|&&bound| resolver.select_member_property(bound, name).is_some())
+            .filter(|&&bound| bound_property(&resolver, bound, name, true).is_some())
             .count();
         if contributors < 2 {
             return None;
         }
-        self.intersection_property_receiver(&bounds, name, write)
+        self.intersection_property_receiver(&bounds, name, write, true)
     }
 
     /// Project a type-parameter receiver onto the constituent of its declared intersection that
@@ -501,7 +501,7 @@ impl Checker<'_> {
             return Some(bound);
         }
 
-        self.intersection_property_receiver(bounds, name, false)
+        self.intersection_property_receiver(bounds, name, false, false)
     }
 
     /// The member functions `name` each constituent of `bounds` declares, for the constituents
@@ -643,9 +643,16 @@ impl Checker<'_> {
     }
 
     /// Select the concrete receiver view for a synthetic intersection property. Equivalent fake
-    /// overrides may occur on several incomparable bounds; after covariant-result filtering they
-    /// denote the same property contract, so stable bound order breaks that semantic tie.
-    fn intersection_property_receiver(&self, bounds: &[Ty], name: &str, write: bool) -> Option<Ty> {
+    /// overrides may occur on several incomparable bounds; after covariant-result filtering,
+    /// concrete declarations take precedence over abstract ones before stable bound order breaks
+    /// any remaining semantic tie.
+    fn intersection_property_receiver(
+        &self,
+        bounds: &[Ty],
+        name: &str,
+        write: bool,
+        inherited_only: bool,
+    ) -> Option<Ty> {
         if bounds.len() < 2 {
             return None;
         }
@@ -654,7 +661,7 @@ impl Checker<'_> {
             .iter()
             .copied()
             .filter_map(|bound| {
-                let property = resolver.select_member_property(bound, name)?;
+                let property = bound_property(&resolver, bound, name, inherited_only)?;
                 if write
                     && !property
                         .property
@@ -663,32 +670,40 @@ impl Checker<'_> {
                 {
                     return None;
                 }
-                Some((bound, property.ty))
+                let concrete = property
+                    .property
+                    .as_ref()
+                    .is_some_and(|property| !property.getter.is_abstract);
+                Some((bound, property.ty, concrete))
             })
             .collect::<Vec<_>>();
-        if let [(bound, _)] = properties.as_slice() {
+        if let [(bound, _, _)] = properties.as_slice() {
             return Some(*bound);
         }
         if let Some(overriding) =
-            self.overriding_constituent(properties.iter().map(|(bound, _)| *bound))
+            self.overriding_constituent(properties.iter().map(|(bound, _, _)| *bound))
         {
             return Some(overriding);
         }
         let context = crate::assignable::TyCtx::new();
         let winners = properties
             .iter()
-            .filter(|(_, candidate)| {
-                properties.iter().all(|(_, other)| {
+            .filter(|(_, candidate, _)| {
+                properties.iter().all(|(_, other, _)| {
                     crate::assignable::is_subtype(&context, self, *candidate, *other)
                 })
             })
             .collect::<Vec<_>>();
         match winners.as_slice() {
             [winner] => Some(winner.0),
-            _ if winners.windows(2).all(|pair| pair[0].1 == pair[1].1) => winners
-                .into_iter()
-                .map(|winner| winner.0)
-                .min_by_key(|bound| bound.source_name()),
+            _ if winners.windows(2).all(|pair| pair[0].1 == pair[1].1) => {
+                let has_concrete = winners.iter().any(|(_, _, concrete)| *concrete);
+                winners
+                    .into_iter()
+                    .filter(|(_, _, concrete)| !has_concrete || *concrete)
+                    .map(|(bound, _, _)| *bound)
+                    .min_by_key(|bound| bound.source_name())
+            }
             _ => None,
         }
     }
@@ -727,4 +742,21 @@ fn declaring_constituent(matching: &[Ty], selected: &crate::libraries::FunctionI
         .filter(|bound| matches!(bound.kind(), TyKind::Obj(class, _) if class == declaring));
     let only = declared.next()?;
     declared.next().is_none().then_some(only)
+}
+
+fn bound_property(
+    resolver: &crate::symbol_resolver::SymbolResolver<'_>,
+    bound: Ty,
+    name: &str,
+    inherited_only: bool,
+) -> Option<crate::symbol_resolver::SelectedMemberProperty> {
+    if inherited_only {
+        resolver.select_member_property_applicable_where(bound, name, |property| {
+            (property.context_count == 0
+                && crate::symbol_resolver::member_is_inheritable(property.visibility))
+            .then_some((true, 0))
+        })
+    } else {
+        resolver.select_member_property(bound, name)
+    }
 }

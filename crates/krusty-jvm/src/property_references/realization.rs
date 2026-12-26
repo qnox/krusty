@@ -444,6 +444,7 @@ mod tests {
             placement: IrStaticPlacement::Package,
             compile_time_constant: None,
             overridden_types: overridden_types.into(),
+            overridden_declarations: Box::new([]),
             type_parameters: Box::new([]),
             owner_type_parameters: Box::new([]),
         }

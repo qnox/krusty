@@ -200,6 +200,7 @@ fn enclosing_super_accessor_publishes_dispatch_line_and_parameter_locals() {
             placement: krusty::ir::IrStaticPlacement::Package,
             compile_time_constant: None,
             overridden_types: Box::new([]),
+            overridden_declarations: Box::new([]),
             type_parameters: Box::new([]),
             owner_type_parameters: Box::new([]),
         },
