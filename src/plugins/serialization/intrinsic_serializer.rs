@@ -277,7 +277,7 @@ pub(super) fn specialize(
             let constructed = super::runtime_bindings::SerializationRuntime::construct(
                 ir,
                 *serializer,
-                runtime.standard_constructor(*serializer),
+                runtime.standard_constructor(*serializer, arguments.len()),
                 arguments.to_vec(),
             );
             ir.exprs[index] = ir.exprs[constructed as usize].clone();
