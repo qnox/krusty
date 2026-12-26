@@ -306,3 +306,165 @@ pub(super) fn realize(
     }
     bridge_adaptations.extend(adapters);
 }
+
+/// Drop bridges whose physical JVM `(name, descriptor)` matches an emitted method on the same
+/// class or an earlier kept bridge, preserving internal-name bridges whose module suffix is applied
+/// later and keeping each dropped bridge's adaptation ordinal aligned.
+pub(super) fn retain_distinct_bridges(
+    ir: &mut IrFile,
+    override_results: &crate::override_results::OverrideResults,
+    bridge_adaptations: &mut BridgeAdaptations,
+) {
+    let physical_methods: Vec<_> = ir
+        .classes
+        .iter()
+        .map(|class| {
+            class
+                .methods
+                .iter()
+                .map(|&fid| {
+                    let f = &ir.functions[fid as usize];
+                    let ret = override_results.physical_result(ir, fid);
+                    (f.name.clone(), ir_method_desc(&f.params, &ret))
+                })
+                .collect::<HashSet<_>>()
+        })
+        .collect();
+    for (c, mut method_keys) in ir.classes.iter_mut().zip(physical_methods) {
+        // A dropped bridge takes its plan with it, and a later one's plan follows its ordinal.
+        // An internal-name bridge still shares the implementation's name and descriptor: the
+        // module suffix is applied later. Only that bridge is kept; a duplicate whose target
+        // happens to spell the same name is still dropped.
+        let kept = c
+            .bridges
+            .iter()
+            .map(|b| {
+                let desc = ir_method_desc(&b.erased_params, &b.erased_ret);
+                method_keys.insert((b.name.clone(), desc)) || b.module_name_bridge
+            })
+            .collect::<Vec<_>>();
+        bridge_adaptations.retain(c.fq_name_id(), &kept);
+        let mut kept = kept.into_iter();
+        c.bridges
+            .retain(|_| kept.next().expect("one answer per bridge"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::retain_distinct_bridges;
+    use crate::bridge_adaptations::BridgeAdaptations;
+    use crate::override_results::box_scalar_override_results;
+    use crate::property_realizations::PropertyRealizations;
+    use krusty::backend::CheckedBackendCallables;
+    use krusty::fir::{CallableId, ResolvedFunctionOverrideTarget};
+    use krusty::ir::{Bridge, BridgeKind, IrClass, IrFile, IrFunction, IrFunctionOverride};
+    use krusty::types::{type_name, Ty};
+
+    fn scalar_bridge(target_function: u32, erased_ret: Ty) -> Bridge {
+        Bridge {
+            kind: BridgeKind::Function,
+            target_function: Some(target_function),
+            overridden_owner: None,
+            collection_barrier: None,
+            parameters: Vec::new(),
+            name: "foo".to_string(),
+            erased_params: Vec::new(),
+            erased_ret,
+            concrete_params: Vec::new(),
+            concrete_ret: Ty::Int,
+            target_ret: None,
+            barrier_plan: None,
+            special: false,
+            module_name_bridge: false,
+            target_name: None,
+            property_implementation: None,
+            suspends: false,
+            forwarded_member: None,
+        }
+    }
+
+    #[test]
+    fn boxed_scalar_override_keeps_primitive_supertype_bridge() {
+        let mut ir = IrFile::default();
+        let owner = type_name("test/PrimImpl");
+        let boxed_fn = ir.add_fun(IrFunction {
+            name: "foo".to_string(),
+            params: Vec::new(),
+            ret: Ty::Int,
+            body: None,
+            is_static: false,
+            dispatch_receiver: Some(owner),
+            param_checks: Vec::new(),
+        });
+        let unboxed_fn = ir.add_fun(IrFunction {
+            name: "foo".to_string(),
+            params: vec![Ty::Int],
+            ret: Ty::Int,
+            body: None,
+            is_static: false,
+            dispatch_receiver: Some(owner),
+            param_checks: Vec::new(),
+        });
+        let mut class = IrClass::synthetic(owner);
+        class.is_source_declared = true;
+        class.methods.push(boxed_fn);
+        class.methods.push(unboxed_fn);
+        class
+            .bridges
+            .push(scalar_bridge(boxed_fn, Ty::nullable(Ty::obj("kotlin/Any"))));
+        class.bridges.push(scalar_bridge(boxed_fn, Ty::Int));
+        let mut duplicate = scalar_bridge(unboxed_fn, Ty::Int);
+        duplicate.erased_params = vec![Ty::Int];
+        class.bridges.push(duplicate);
+        ir.add_class(class);
+
+        ir.function_overrides.insert(
+            owner,
+            vec![IrFunctionOverride {
+                implementation: ResolvedFunctionOverrideTarget::Module(CallableId::from_raw(1)),
+                implementation_function: Some(boxed_fn),
+                implementation_owner: owner,
+                overridden: ResolvedFunctionOverrideTarget::Module(CallableId::from_raw(2)),
+                overridden_owner: type_name("test/IAny"),
+                overridden_semantic_role: None,
+                collection_barrier: None,
+                overridden_is_interface: true,
+                name: "foo".into(),
+                declared_parameters: Vec::new(),
+                declared_result: Ty::obj("kotlin/Any"),
+                applied_parameters: Vec::new(),
+                applied_result: Ty::obj("kotlin/Any"),
+                implementation_parameters: Vec::new(),
+                implementation_parameter_identities: Vec::new(),
+                overridden_parameter_identities: Vec::new(),
+                implementation_result: Ty::Int,
+                suspend: false,
+                has_kotlin_superclass_override: false,
+                depth: 1,
+            }],
+        );
+
+        let override_results = box_scalar_override_results(
+            &ir,
+            &CheckedBackendCallables::default(),
+            &PropertyRealizations::default(),
+        )
+        .expect("override results");
+        assert!(override_results.boxes(boxed_fn));
+        assert!(!override_results.boxes(unboxed_fn));
+
+        let mut adaptations = BridgeAdaptations::default();
+        retain_distinct_bridges(&mut ir, &override_results, &mut adaptations);
+
+        let kept: Vec<_> = ir.classes[0]
+            .bridges
+            .iter()
+            .map(|bridge| (bridge.erased_params.len(), bridge.erased_ret))
+            .collect();
+        assert_eq!(
+            kept,
+            vec![(0, Ty::nullable(Ty::obj("kotlin/Any"))), (0, Ty::Int)]
+        );
+    }
+}

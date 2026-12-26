@@ -1384,7 +1384,7 @@ fn record_delegated_member_access(
     selected_parameters: Vec<Ty>,
 ) {
     if let Some(class) = delegate_dispatch_class(call) {
-        ir.dispatch_classes.insert(expression, class);
+        ir.member_dispatch.classes.insert(expression, class);
     }
     ir.module_member_accesses.insert(
         expression,
@@ -1892,7 +1892,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("expected function {name}"));
             let mut pending = vec![function.body.expect("body")];
             while let Some(current) = pending.pop() {
-                if let Some(&class) = ir.dispatch_classes.get(&current) {
+                if let Some(&class) = ir.member_dispatch.classes.get(&current) {
                     return Some(class);
                 }
                 crate::ir::for_each_child(&ir.exprs, current, &mut |child| pending.push(child));

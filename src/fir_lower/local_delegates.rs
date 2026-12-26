@@ -406,6 +406,7 @@ impl BodyLowering<'_> {
             arguments: &checked,
             specialized_parameters: &selected_parameters,
             substitutions: &call.substitutions,
+            fake_override_siblings: &[],
             source_line,
         })
         .ok_or(FirLoweringFailure::MissingCallable(target))?

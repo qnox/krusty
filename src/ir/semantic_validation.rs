@@ -834,7 +834,11 @@ impl IrFile {
         )?;
         reject_all(
             "member dispatch class",
-            self.dispatch_classes.values().copied().map(Ty::obj_name),
+            self.member_dispatch
+                .classes
+                .values()
+                .copied()
+                .map(Ty::obj_name),
         )?;
         reject_all(
             "declared call result",

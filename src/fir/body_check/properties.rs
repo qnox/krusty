@@ -1,7 +1,10 @@
 //! Translation of checker-selected source property accesses into stable checked FIR nodes.
 
 use super::*;
+
+mod accessor_property;
 use crate::fir::PropertyId;
+pub(super) use accessor_property::accessor_property;
 
 pub(super) struct ExternalPropertyTarget {
     pub(super) property: crate::fir::ExternalPropertyId,
@@ -45,19 +48,6 @@ struct PropertyIncDecTarget<'a> {
     dispatch_receiver: Option<FirReceiver>,
     extension_receiver: Option<FirReceiver>,
     context_args: &'a [crate::resolve::ResolvedContextArgument],
-}
-
-/// Property whose own accessor body `declaration` checks. A nested initializer is not an accessor
-/// and therefore keeps the enclosing accessor property supplied by the body-check session.
-pub(super) fn accessor_property(
-    index: &ResolvedModuleIndex,
-    declaration: DeclarationId,
-) -> Option<PropertyId> {
-    index
-        .declaration_anchor(declaration)
-        .filter(|anchor| anchor.kind == crate::fir::DeclarationKind::Accessor)
-        .and_then(|anchor| anchor.owner)
-        .and_then(|property| index.property_for_declaration(property))
 }
 
 impl BodyFirChecker<'_> {
@@ -1188,6 +1178,7 @@ impl BodyFirChecker<'_> {
                         arguments: Box::new([]),
                         substitutions: Box::new([]),
                         delegated_forwarder: None,
+                        fake_override_siblings: Box::new([]),
                     })));
                 }
                 let singleton_dispatch = access.property.getter.singleton_dispatch.as_deref();
@@ -3106,6 +3097,7 @@ impl BodyFirChecker<'_> {
             arguments: Box::new([]),
             substitutions: Box::new([]),
             delegated_forwarder: None,
+            fake_override_siblings: selected.fake_override_siblings,
         }))
     }
 }

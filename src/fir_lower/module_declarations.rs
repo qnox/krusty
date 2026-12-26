@@ -913,6 +913,11 @@ pub(super) fn publish_referenced(
             }
         }
     }
+    for sibling in ir.member_dispatch.fake_override_siblings.values().flatten() {
+        if let crate::fir::ResolvedFunctionOverrideTarget::Module(callable) = sibling {
+            callables.insert(*callable);
+        }
+    }
     for callable in callables {
         publish_callable(index, ir, callable)?;
     }

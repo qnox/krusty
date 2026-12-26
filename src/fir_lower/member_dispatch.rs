@@ -99,8 +99,34 @@ impl BodyLowering<'_> {
 
     pub(super) fn record_dispatch_class(&mut self, call: ExprId, class: Option<TypeName>) {
         if let Some(class) = class {
-            self.ir.dispatch_classes.insert(call, class);
+            self.ir.member_dispatch.classes.insert(call, class);
         }
+    }
+
+    pub(super) fn record_fake_override_siblings(
+        &mut self,
+        call: ExprId,
+        siblings: &[crate::fir::ResolvedFunctionOverrideTarget],
+    ) {
+        if siblings.is_empty() {
+            return;
+        }
+        let realized = siblings
+            .iter()
+            .copied()
+            .map(|sibling| match sibling {
+                crate::fir::ResolvedFunctionOverrideTarget::Module(callable) => {
+                    crate::fir::ResolvedFunctionOverrideTarget::Module(
+                        super::expect_realization::realized_callable(self.index, callable),
+                    )
+                }
+                external => external,
+            })
+            .collect();
+        self.ir
+            .member_dispatch
+            .fake_override_siblings
+            .insert(call, realized);
     }
 
     /// The forwarder of `class` the member call of the selected dependency declaration `target` is

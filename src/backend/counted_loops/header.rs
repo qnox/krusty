@@ -18,7 +18,7 @@ use crate::ir::{
     IrIntrinsic, IrProgressionSource, IrRuntimeConstruction, IrRuntimeFunction, IrShortCircuitKind,
 };
 use crate::libraries::ExternalCallableKind;
-use crate::types::{prim_array_element, wk, SemanticCallableOwner, Ty, TypeName};
+use crate::types::{prim_array_element, wk, SemanticCallableOwner, Ty, TyKind, TypeName};
 
 use super::{
     constant_bound, constant_node, constant_value, is_unsigned, step_constant, CounterLoopStyle,
@@ -278,14 +278,32 @@ impl Realizer<'_> {
                 if !is_non_negative_size_owner(declaration_owner, &property.name, true) {
                     return false;
                 }
-                let Some(receiver_class) =
-                    self.ir.dispatch_classes.get(&expr).copied().or_else(|| {
-                        self.ir
-                            .checked_type(*receiver)
-                            .and_then(|ty| ty.non_null().kotlin_class_internal())
-                    })
-                else {
-                    return false;
+                // `member_dispatch.classes` records the static dispatch classifier for direct,
+                // smart-cast, and multi-bound (`BoundView`) receivers; a single-bound type
+                // parameter intentionally records no entry there, so read its checked upper bound
+                // only when the receiver's checked type is a type parameter or captured type.
+                let receiver_class = match self.ir.member_dispatch.classes.get(&expr).copied() {
+                    Some(class) => class,
+                    None => {
+                        let Some(receiver_ty) = self.ir.checked_type(*receiver) else {
+                            return false;
+                        };
+                        match receiver_ty.non_null().kind() {
+                            TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => {
+                                let Some(class) = bound.kotlin_class_internal() else {
+                                    return false;
+                                };
+                                class
+                            }
+                            TyKind::Captured(_, bounds) => {
+                                let Some(class) = bounds.upper.kotlin_class_internal() else {
+                                    return false;
+                                };
+                                class
+                            }
+                            _ => return false,
+                        }
+                    }
                 };
                 is_non_negative_size_owner(receiver_class, &property.name, false)
             }

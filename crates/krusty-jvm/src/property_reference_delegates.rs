@@ -939,7 +939,7 @@ fn accessor_value(
 /// written on, as the call it replaces did.
 fn record_dispatch_class(ir: &mut IrFile, access: ExprId, reference: &Reference, dispatched: bool) {
     if let Some(class) = reference.reflection_owner.filter(|_| dispatched) {
-        ir.dispatch_classes.insert(access, class);
+        ir.member_dispatch.classes.insert(access, class);
     }
 }
 

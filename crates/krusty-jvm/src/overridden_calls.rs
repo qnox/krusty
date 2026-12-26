@@ -38,9 +38,12 @@ fn function_candidates(
     ir: &IrFile,
     callables: &CheckedBackendCallables,
     target: ResolvedFunctionOverrideTarget,
+    siblings: &[ResolvedFunctionOverrideTarget],
 ) -> Vec<OverriddenCallRealization> {
     let mut candidates = Vec::new();
-    let mut pending = vec![target];
+    let mut pending = Vec::with_capacity(1 + siblings.len());
+    pending.push(target);
+    pending.extend(siblings.iter().copied());
     let mut seen = krusty::fx_hash::HashSet::default();
     while let Some(current) = pending.pop() {
         if !seen.insert(current) {
@@ -192,6 +195,29 @@ fn external_declared_owner(
     match fact.declaration_owner {
         Some(krusty::types::SemanticCallableOwner::Classifier(owner)) => Some(owner),
         _ => Some(fact.physical_owner),
+    }
+}
+
+fn function_declared_owner(
+    ir: &IrFile,
+    callables: &CheckedBackendCallables,
+    target: ResolvedFunctionOverrideTarget,
+) -> Option<TypeName> {
+    match target {
+        ResolvedFunctionOverrideTarget::External(external) => {
+            external_declared_owner(callables, external)
+        }
+        ResolvedFunctionOverrideTarget::Module(callable) => ir
+            .referenced_module_callables
+            .get(&callable)
+            .and_then(|decl| decl.owner)
+            .or_else(|| {
+                let function = *ir.checked_callable_functions.get(&callable)?;
+                ir.classes
+                    .iter()
+                    .find(|class| class.methods.contains(&function))
+                    .map(|class| class.fq_name)
+            }),
     }
 }
 
@@ -413,6 +439,7 @@ fn fake_override_function_realization(
     owner: TypeName,
     declared_owner: TypeName,
     target: ResolvedFunctionOverrideTarget,
+    siblings: &[ResolvedFunctionOverrideTarget],
 ) -> Result<Option<OverriddenCallRealization>, MissingClassifier> {
     let FakeOverrideContext {
         ir,
@@ -431,7 +458,20 @@ fn fake_override_function_realization(
         return Ok(None);
     };
     let mut best: Option<(usize, TypeName, (String, String))> = None;
-    let mut pending = vec![target];
+    let mut pending = Vec::with_capacity(1 + siblings.len());
+    pending.push(target);
+    for &sibling in siblings {
+        pending.push(sibling);
+        if let Some(sibling_owner) = function_declared_owner(ir, callables, sibling) {
+            consider_candidate(
+                preorder_rank(&preorder, sibling_owner),
+                sibling_owner,
+                function_jvm_signature(ir, callables, override_results, sibling),
+                &mut best,
+                target_rank,
+            );
+        }
+    }
     let mut seen = krusty::fx_hash::HashSet::default();
     while let Some(current) = pending.pop() {
         if !seen.insert(current) {
@@ -857,7 +897,7 @@ pub(super) fn realize(
                             &dispatch,
                             *owner,
                             is_iface,
-                            ir.dispatch_classes.get(&id).copied(),
+                            ir.member_dispatch.classes.get(&id).copied(),
                         )?
                         .0,
                         Some(*owner),
@@ -870,12 +910,17 @@ pub(super) fn realize(
                         }),
                     )
                 };
+                let siblings = ir
+                    .member_dispatch
+                    .fake_override_siblings
+                    .get(&id)
+                    .map_or(&[][..], Box::as_ref);
                 let (candidates, fake_override) = match target {
                     Some(IrVirtualTarget::Function(target))
                         if !function_is_value_class_mangled(ir, callables, *target) =>
                     {
                         (
-                            function_candidates(ir, callables, *target),
+                            function_candidates(ir, callables, *target, siblings),
                             Some(TargetOverrideKind::Function(*target)),
                         )
                     }
@@ -921,11 +966,16 @@ pub(super) fn realize(
                     &dispatch,
                     declared_owner,
                     declaration.is_interface || declaration.is_annotation,
-                    ir.dispatch_classes.get(&id).copied(),
+                    ir.member_dispatch.classes.get(&id).copied(),
                 )?
                 .0;
                 let override_target = ResolvedFunctionOverrideTarget::Module(*target);
-                let candidates = function_candidates(ir, callables, override_target);
+                let siblings = ir
+                    .member_dispatch
+                    .fake_override_siblings
+                    .get(&id)
+                    .map_or(&[][..], Box::as_ref);
+                let candidates = function_candidates(ir, callables, override_target, siblings);
                 let fake_override = (!ir.method_visibility(*function).is_private())
                     .then_some(TargetOverrideKind::Function(override_target));
                 (id, owner, Some(declared_owner), candidates, fake_override)
@@ -946,9 +996,10 @@ pub(super) fn realize(
                     &dispatch,
                     declared_owner,
                     *interface,
-                    ir.dispatch_classes
+                    ir.member_dispatch
+                        .classes
                         .get(operation)
-                        .or_else(|| ir.dispatch_classes.get(&id))
+                        .or_else(|| ir.member_dispatch.classes.get(&id))
                         .copied(),
                 )?
                 .0;
@@ -977,9 +1028,10 @@ pub(super) fn realize(
                     &dispatch,
                     declared_owner,
                     *interface,
-                    ir.dispatch_classes
+                    ir.member_dispatch
+                        .classes
                         .get(operation)
-                        .or_else(|| ir.dispatch_classes.get(&id))
+                        .or_else(|| ir.member_dispatch.classes.get(&id))
                         .copied(),
                 )?
                 .0;
@@ -1006,9 +1058,16 @@ pub(super) fn realize(
                 override_results,
             };
             match override_kind {
-                TargetOverrideKind::Function(target) => {
-                    fake_override_function_realization(context, owner, declared_owner, target)?
-                }
+                TargetOverrideKind::Function(target) => fake_override_function_realization(
+                    context,
+                    owner,
+                    declared_owner,
+                    target,
+                    ir.member_dispatch
+                        .fake_override_siblings
+                        .get(&plan_expression)
+                        .map_or(&[][..], Box::as_ref),
+                )?,
                 TargetOverrideKind::PropertyGetter(target) => fake_override_property_realization(
                     context,
                     owner,
@@ -1198,7 +1257,7 @@ mod tests {
         };
 
         assert_eq!(
-            fake_override_function_realization(context, base, foo2, target),
+            fake_override_function_realization(context, base, foo2, target, &[]),
             Ok(Some(OverriddenCallRealization {
                 kind: OverriddenCallKind::Function,
                 declaration_owner: foo,
@@ -1207,7 +1266,7 @@ mod tests {
             }))
         );
         assert_eq!(
-            fake_override_function_realization(context, foo2, foo2, target),
+            fake_override_function_realization(context, foo2, foo2, target, &[]),
             Ok(None)
         );
 
@@ -1221,7 +1280,38 @@ mod tests {
             override_results: &override_results,
         };
         assert_eq!(
-            fake_override_function_realization(context, reversed, foo2, target),
+            fake_override_function_realization(context, reversed, foo2, target, &[]),
+            Ok(None)
+        );
+
+        let sibling = ResolvedFunctionOverrideTarget::Module(overridden_callable);
+        let mut sibling_ir = ir;
+        sibling_ir
+            .referenced_module_callables
+            .get_mut(&target_callable)
+            .expect("target callable")
+            .overridden_declarations = Box::new([]);
+        let forward = krusty::types::type_name("review/ForwardSiblings");
+        let mut sibling_facts = facts;
+        sibling_facts.0.insert(forward, class(&[foo, foo2]));
+        let sibling_classifiers = CheckedDispatchClassifiers::new(&sibling_ir, &sibling_facts);
+        let sibling_context = FakeOverrideContext {
+            ir: &sibling_ir,
+            classifiers: &sibling_classifiers,
+            callables: &callables,
+            override_results: &override_results,
+        };
+        assert_eq!(
+            fake_override_function_realization(sibling_context, forward, foo2, target, &[sibling]),
+            Ok(Some(OverriddenCallRealization {
+                kind: OverriddenCallKind::Function,
+                declaration_owner: foo,
+                physical_name: "test".to_string(),
+                descriptor: "(Ljava/lang/Object;)Ljava/lang/String;".to_string(),
+            }))
+        );
+        assert_eq!(
+            fake_override_function_realization(sibling_context, reversed, foo2, target, &[sibling]),
             Ok(None)
         );
     }

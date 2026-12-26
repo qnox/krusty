@@ -1863,7 +1863,8 @@ impl super::IrFile {
         self.ext_call_source_receiver
             .values_mut()
             .for_each(|value| *value = ty(*value, names));
-        self.dispatch_classes
+        self.member_dispatch
+            .classes
             .values_mut()
             .for_each(|value| *value = remapped_name(*value, names));
         self.call_declared_ret
@@ -2044,7 +2045,7 @@ fn remap_expression_facts(ir: &mut super::IrFile, expression: ExprId, names: &Id
     if let Some(owner) = ir.expression_owners.get_mut(&expression) {
         name(owner, names);
     }
-    if let Some(owner) = ir.dispatch_classes.get_mut(&expression) {
+    if let Some(owner) = ir.member_dispatch.classes.get_mut(&expression) {
         name(owner, names);
     }
     if let Some(value) = ir.suspend_calls.get_mut(&expression) {

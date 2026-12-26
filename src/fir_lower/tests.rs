@@ -339,6 +339,7 @@ fn disabled_assertion_drops_its_unlowered_operand_graph() {
             }]),
             substitutions: Box::new([]),
             delegated_forwarder: None,
+            fake_override_siblings: Box::new([]),
         }),
     });
     let root = body.add_statement(FirStatement {
@@ -539,6 +540,7 @@ fn checked_call_keeps_stable_target_and_final_argument_mapping() {
             ]),
             substitutions: Box::new([]),
             delegated_forwarder: None,
+            fake_override_siblings: Box::new([]),
         }),
     });
     let statement = body.add_statement(FirStatement {
@@ -630,6 +632,7 @@ fn external_default_call_keeps_only_supplied_common_operands() {
             ]),
             substitutions: Box::new([]),
             delegated_forwarder: None,
+            fake_override_siblings: Box::new([]),
         }),
     });
     let statement = body.add_statement(FirStatement {

@@ -1197,6 +1197,7 @@ impl Emitter<'_> {
                     | super::operand_representation::ErasedResult::BlockValue { .. }
                     | super::operand_representation::ErasedResult::Coerced { .. }
                     | super::operand_representation::ErasedResult::SharedCell { .. }
+                    | super::operand_representation::ErasedResult::OverriddenCall { .. }
                     | super::operand_representation::ErasedResult::SharedCellAssertion
             )
         ) {
