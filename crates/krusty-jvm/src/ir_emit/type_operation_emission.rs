@@ -590,9 +590,22 @@ impl Emitter<'_> {
             // kotlinc binds the operand to a temporary that the check and the cast both read, and
             // its optimizer folds that into a `dup`, except in a body kept for inlining with its
             // suspension markers, which keeps the written `store`/`load` pair.
-            let kept_temporary = (check == NonNullCastCheck::Temporary && self.keeps_marked_body)
-                .then(|| self.spill_operand(arg, physical_arg, code));
+            // The check block carries the cast's own line. When that line differs from the
+            // operand's, it sits between the temporary's store and its first load, which keeps
+            // the pair from folding.
+            let cast_line = self.ir.source_line(expression).filter(|&line| {
+                line != 0
+                    && code
+                        .current_line()
+                        .is_some_and(|current| current != line as u16)
+            });
+            let kept_temporary = (check == NonNullCastCheck::Temporary
+                && (self.keeps_marked_body || cast_line.is_some()))
+            .then(|| self.spill_operand(arg, physical_arg, code));
             if let Some((slot, ty, _)) = kept_temporary {
+                if let Some(line) = cast_line {
+                    self.mark_expression_line(expression, line, code);
+                }
                 load(ty, slot, code);
             } else if !reread {
                 code.dup();

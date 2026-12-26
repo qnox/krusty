@@ -24,3 +24,23 @@ class T {\n\
 fn a_non_null_cast_reserves_its_slot_while_the_operand_is_evaluated() {
     common::assert_class_code_matches_kotlinc("NonNullCastSlot", SOURCE, "T$f$1");
 }
+
+/// A cast on a line of its own writes that line between the temporary's store and its first
+/// load, which keeps kotlinc from folding the pair into a `dup`.
+const MULTI_LINE: &str = "\
+class Reg(val id: String, val service: Any)\n\
+\n\
+fun booted(): List<Reg> = listOf(Reg(\"a\", \"x\"))\n\
+\n\
+fun f(r: Reg): Int {\n\
+    val provider =\n\
+        r\n\
+            .service as String\n\
+    return provider.length\n\
+}\n\
+";
+
+#[test]
+fn a_cast_on_another_line_keeps_its_temporary() {
+    common::assert_class_code_matches_kotlinc("NonNullCastLine", MULTI_LINE, "NonNullCastLineKt");
+}
