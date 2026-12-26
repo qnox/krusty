@@ -81,6 +81,44 @@ pub(super) fn object_static_initializers(
 }
 
 impl Emitter<'_> {
+    /// Store each primary-constructor parameter that backs a field, unless its store ran before
+    /// `super(…)`. kotlinc maps each store to the parameter's own source line, so the pc where it
+    /// starts is recorded.
+    pub(super) fn store_parameter_fields(
+        &mut self,
+        class: &krusty::ir::IrClass,
+        owner: &str,
+        parameter_fields: &[Option<usize>],
+        value_tys: &[Ty],
+        (code, lines): (&mut CodeBuilder, &mut Vec<(u16, u32)>),
+        run: &EmitRun,
+    ) {
+        for (i, t) in value_tys.iter().enumerate() {
+            let Some(field_i) = parameter_fields.get(i).copied().flatten() else {
+                continue;
+            };
+            // The cutoff is semantic constructor metadata, independent of physical ABI names.
+            if class
+                .pre_super_param_fields
+                .iter()
+                .any(|&(_, pre_super_field)| pre_super_field as usize == field_i)
+            {
+                continue;
+            }
+            let pc = code.bytes.len() as u16;
+            if let Some(line) = property_line(self.ir, class, field_i as u32) {
+                lines.push((pc, line));
+            }
+            code.aload(0);
+            load(*t, self.slots[&(i as u32 + 1)].0, code);
+            let physical_name = instance_field_jvm_name(self.ir, run, class, field_i);
+            let fref = self
+                .cw
+                .fieldref(owner, &physical_name, &type_descriptor(*t));
+            code.putfield(fref, slot_words(*t) as i32);
+        }
+    }
+
     /// Store the constructor fields marked pre-super: an inner class's enclosing instance and a
     /// local class's captured values, which a superclass argument may read. Keeping this as
     /// ordering metadata avoids interpreting a JVM field name as source semantics. A `putfield` of
@@ -100,8 +138,7 @@ impl Emitter<'_> {
         superclass: &str,
         param_tys: &[Ty],
         code: &mut CodeBuilder,
-        ctor_lines: &mut Vec<(u16, u32)>,
-        ctor_restored_lines: &mut Vec<u16>,
+        (ctor_lines, ctor_restored_lines): (&mut Vec<(u16, u32)>, &mut Vec<u16>),
     ) -> u16 {
         let owner = self.owner.to_string();
         let (debug_start, pre_super_lines) =
@@ -169,8 +206,7 @@ impl Emitter<'_> {
         &mut self,
         class: krusty::ir::ClassId,
         code: &mut CodeBuilder,
-        lines: &mut Vec<(u16, u32)>,
-        restored_lines: &mut Vec<u16>,
+        (lines, restored_lines): (&mut Vec<(u16, u32)>, &mut Vec<u16>),
     ) -> Vec<krusty::ir::ExprId> {
         let ir_class = &self.ir.classes[class as usize];
         let Some(init_body) = ir_class.init_body else {
@@ -223,4 +259,14 @@ impl Emitter<'_> {
             self.emit(statement, code);
         }
     }
+}
+
+/// The named locals of `code` that have a length, as the constructor's debug table lists them.
+pub(super) fn sized_local_entries(code: &CodeBuilder) -> Vec<(u16, u16, u16, String, String)> {
+    code.named_local_entries()
+        .iter()
+        .filter_map(|&(start, length, slot, ref name, ref desc)| {
+            length.map(|length| (start, length, slot, name.clone(), desc.clone()))
+        })
+        .collect()
 }
