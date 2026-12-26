@@ -330,7 +330,6 @@ extensionFunctions/extensionReceiverIsNotInlined.kt
 extensionFunctions/kt23675.kt
 extensionProperties/extensionPropertyWithAnonymoesExtensionWithALabel.kt
 extensionProperties/extensionPropertyWithInline.kt
-extensionProperties/genericContextOverride.kt
 finally/returnNullFromInlined.kt
 finally/someStuff.kt
 fir/functionsDifferInTypeParameterBounds3.kt

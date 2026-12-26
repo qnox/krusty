@@ -1039,6 +1039,7 @@ fn attach_bridge_debug_tables(
             &identities,
             &semantic_types,
             &bridge.name,
+            bridge.overridden_is_external,
         );
         for (parameter, spelling) in jvm_tys(&bridge.erased_params).iter().zip(parameter_names) {
             let descriptor = local_variable_desc(*parameter);
