@@ -752,7 +752,10 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         };
         for realization in &dispatched_class_constructors {
             if let Some(root) = realization.klib_body_callable() {
-                if !roots.iter().any(|known| known.identity() == root.identity()) {
+                if !roots
+                    .iter()
+                    .any(|known| known.identity() == root.identity())
+                {
                     roots.push(root);
                 }
             }
@@ -1379,6 +1382,19 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             return Vec::new();
         }
 
+        // Plan this unit's classes before the units its bodies select are lowered: those read
+        // the plan, and lowering this unit afterwards consumes it.
+        backend.plan_dependency_unit(&mut support, state, diags);
+        if diags.has_errors() {
+            release_unit_reservations(
+                support_state,
+                &published,
+                &materialized,
+                &statics,
+                &initialized_files,
+            );
+            return Vec::new();
+        }
         // A common lowering may introduce real external calls (for example, continuation
         // resumption). Close those calls through the same provider-backed walk before lowering
         // this unit. Recursion emits dependencies first and sees this unit's reserved exports as

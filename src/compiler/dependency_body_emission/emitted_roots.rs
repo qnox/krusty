@@ -887,12 +887,16 @@ pub(super) fn declarations(
                 let constructors = ordinary_class_constructors(platform, bodies, &facts, class)?;
                 for constructor in &constructors {
                     if !state.dispatched_class_constructors.contains(constructor) {
-                        state.dispatched_class_constructors.push(constructor.clone());
+                        state
+                            .dispatched_class_constructors
+                            .push(constructor.clone());
                     }
                 }
-                state
-                    .pending
-                    .extend(constructors.into_iter().map(|constructor| (constructor, None)));
+                state.pending.extend(
+                    constructors
+                        .into_iter()
+                        .map(|constructor| (constructor, None)),
+                );
             }
         }
         if !state
