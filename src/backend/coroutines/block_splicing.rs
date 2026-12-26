@@ -193,9 +193,16 @@ pub fn diverging_control_core(ir: &IrFile, expression: ExprId) -> Option<ExprId>
     if !stmt_diverges(ir, expression) {
         return None;
     }
+    Some(peel_checked_wrappers(ir, expression))
+}
+
+/// What a checked coercion and a `Nothing` value's bottom wrapper surround. A `Nothing`-typed
+/// producer has no value on which either could run, so its own statements stand for the whole.
+fn peel_checked_wrappers(ir: &IrFile, expression: ExprId) -> ExprId {
     match &ir.exprs[expression as usize] {
-        IrExpr::TypeOp { arg, .. } => diverging_control_core(ir, *arg),
-        _ => Some(expression),
+        IrExpr::TypeOp { arg, .. } => peel_checked_wrappers(ir, *arg),
+        IrExpr::BottomValue { producer, .. } => peel_checked_wrappers(ir, *producer),
+        _ => expression,
     }
 }
 
