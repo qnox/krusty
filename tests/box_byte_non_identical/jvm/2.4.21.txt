@@ -688,9 +688,6 @@ specialBuiltins/irrelevantRemoveAtOverride.kt
 specialBuiltins/redundantStubForSize.kt
 specialBuiltins/removeAtTwoSpecialBridges.kt
 statics/incInClassObject.kt
-strings/charSequenceGet.kt
-strings/charSequenceSubSequence.kt
-strings/kt3571.kt
 strings/rawStringsWithManyQuotes.kt
 strings/trimOptimization.kt
 super/enclosedVar.kt
