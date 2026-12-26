@@ -1,10 +1,13 @@
 //! Static import adapters for the unit's authenticated JavaScript call edges.
 
 use crate::ir::{
-    Callee, FnParamInfo, IrFile, IrFunction, IrGeneratedParameterRole, IrParameterIdentity,
+    Callee, FnParamInfo, FunId, IrExpr, IrFile, IrFunction, IrGeneratedParameterRole,
+    IrJsExternalOperation, IrParameterIdentity,
 };
+use crate::klib_lowering::js_externals::JsExternalDeclaration;
 use crate::libraries::{KlibDeclarationSignature, KlibDependencyCallable};
 use crate::metadata::klib_ir::KlibIrSignature;
+use crate::types::Ty;
 
 use super::super::body_lowering::LinkedCallee;
 
@@ -32,36 +35,27 @@ impl super::Linker<'_, '_> {
         identity: &KlibDependencyCallable,
     ) -> Option<LinkedCallee> {
         let declaration = self.sources.callees.js_external(identity)?;
-        let function = *self.functions.entry(identity.clone()).or_insert_with(|| {
-            let params: Vec<_> = declaration
-                .receiver
-                .into_iter()
-                .chain(declaration.params.iter().copied())
-                .collect();
-            let identities = (0..params.len())
-                .map(|ordinal| {
-                    IrParameterIdentity::generated(
-                        IrGeneratedParameterRole::Positional {
-                            ordinal: ordinal as u32,
-                        },
-                        None,
-                    )
-                })
-                .collect();
-            let function = ir.add_fun(IrFunction {
-                name: declaration.name.clone(),
-                param_checks: vec![None; params.len()],
-                params,
-                ret: declaration.ret,
-                body: None,
-                is_static: true,
-                dispatch_receiver: None,
-            });
-            ir.facts_mut(function).params = Some(FnParamInfo::identities(identities));
-            ir.js_externals
-                .insert(function, declaration.operation.clone());
-            function
-        });
+        let function = match self.functions.get(identity) {
+            Some(&function) => function,
+            None => {
+                let function = declare_js_import(ir, declaration);
+                // A function whose whole body is `js(…)` is a function of its library file: the
+                // file's initialization runs before it, as before any function of the file. Its
+                // callers reach the function that calls the import after that initialization.
+                let function = if matches!(
+                    declaration.operation.operation,
+                    IrJsExternalOperation::Code { .. }
+                ) {
+                    let wrapper = declare_js_code_wrapper(ir, declaration, function);
+                    self.js_code_wrappers.insert(wrapper);
+                    wrapper
+                } else {
+                    function
+                };
+                self.functions.insert(identity.clone(), function);
+                function
+            }
+        };
         Some(LinkedCallee {
             callee: Callee::local(function),
             receiver: declaration.receiver,
@@ -77,4 +71,91 @@ impl super::Linker<'_, '_> {
             edge: Default::default(),
         })
     }
+}
+
+/// The import function that is `declaration`, a host function without a body.
+fn declare_js_import(ir: &mut IrFile, declaration: &JsExternalDeclaration) -> FunId {
+    let params: Vec<_> = declaration
+        .receiver
+        .into_iter()
+        .chain(declaration.params.iter().copied())
+        .collect();
+    let identities = (0..params.len())
+        .map(|ordinal| {
+            IrParameterIdentity::generated(
+                IrGeneratedParameterRole::Positional {
+                    ordinal: ordinal as u32,
+                },
+                None,
+            )
+        })
+        .collect();
+    let function = ir.add_fun(IrFunction {
+        name: declaration.name.clone(),
+        param_checks: vec![None; params.len()],
+        params,
+        ret: declaration.ret,
+        body: None,
+        is_static: true,
+        dispatch_receiver: None,
+    });
+    ir.facts_mut(function).params = Some(FnParamInfo::identities(identities));
+    ir.js_externals
+        .insert(function, declaration.operation.clone());
+    function
+}
+
+/// The function that calls `import` with its own parameters and returns its result.
+fn declare_js_code_wrapper(
+    ir: &mut IrFile,
+    declaration: &JsExternalDeclaration,
+    import: FunId,
+) -> FunId {
+    let params: Vec<_> = declaration.params.clone();
+    let identities = (0..params.len())
+        .map(|ordinal| {
+            IrParameterIdentity::generated(
+                IrGeneratedParameterRole::Positional {
+                    ordinal: ordinal as u32,
+                },
+                None,
+            )
+        })
+        .collect();
+    let wrapper = ir.add_fun(IrFunction {
+        name: declaration.name.clone(),
+        param_checks: vec![None; params.len()],
+        params: params.clone(),
+        ret: declaration.ret,
+        body: None,
+        is_static: true,
+        dispatch_receiver: None,
+    });
+    ir.facts_mut(wrapper).params = Some(FnParamInfo::identities(identities));
+    let args = params
+        .iter()
+        .enumerate()
+        .map(|(slot, &ty)| {
+            let read = ir.add_expr(IrExpr::GetValue(slot as u32));
+            ir.set_logical_type(read, ty);
+            read
+        })
+        .collect();
+    let call = ir.add_expr(IrExpr::Call {
+        callee: Box::new(Callee::local(import)),
+        dispatch_receiver: None,
+        args,
+    });
+    ir.set_logical_type(call, declaration.ret);
+    let last = match declaration.ret {
+        Ty::Unit => call,
+        _ => ir.add_expr(IrExpr::Return(Some(call))),
+    };
+    let body = ir.add_expr(IrExpr::Block {
+        stmts: vec![last],
+        value: None,
+    });
+    ir.callable_scopes.insert(body);
+    ir.functions[wrapper as usize].body = Some(body);
+    wrapper
 }
