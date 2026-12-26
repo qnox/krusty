@@ -463,6 +463,8 @@ pub(super) fn publish_call(
             member.enhanced_result.marks = marked_result(signature.ret).declared();
         }
     }
+    member.enhanced_result.marks = std::mem::take(&mut member.enhanced_result.marks)
+        .with_use_warning(method.return_warns_nullable);
 }
 
 /// Keep the indexed enhancement on nested Java result types so that a later member selection

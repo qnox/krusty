@@ -2,15 +2,17 @@
 //! stay flexible, so selection and inference are unaffected.
 //!
 //! An argument is noted where its selected call commits it and reported once the file is checked,
-//! when the call's type arguments are final.
+//! when the call's type arguments are final. A receiver is read back from the checked file: a
+//! value a Java declaration marks as possibly `null` keeps its flexible type until data flow
+//! proves it, so a receiver still typed that way is one kotlinc reports.
 
 use std::collections::BTreeMap;
 
 use super::selected_argument_commitment::{
     indexed_operator_argument_parameters, CalleeDeclaration,
 };
-use super::Checker;
-use crate::ast::ExprId;
+use super::{Checker, ExprLowering};
+use crate::ast::{BinOp, Expr, ExprId, Stmt};
 use crate::diag::Span;
 use crate::fx_hash::HashMap;
 use crate::libraries::FunctionInfo;
@@ -129,7 +131,12 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn report_java_nullable_arguments(&mut self) {
+    pub(super) fn report_java_nullability(&mut self) {
+        self.report_java_nullable_arguments();
+        self.report_java_nullable_receivers();
+    }
+
+    fn report_java_nullable_arguments(&mut self) {
         for noted in std::mem::take(&mut self.java_nullable_arguments).into_values() {
             let solutions: HashMap<String, Ty> = self
                 .selected_generic_calls
@@ -164,5 +171,109 @@ impl Checker<'_> {
                 ),
             );
         }
+    }
+
+    /// Report each explicit receiver that may be `null` by its Java declaration and is used by a
+    /// member, or by an extension whose receiver rejects `null`.
+    fn report_java_nullable_receivers(&mut self) {
+        let mut uses: BTreeMap<u32, Option<ExprId>> = BTreeMap::new();
+        let mut callees = crate::fx_hash::HashSet::default();
+        for (index, expression) in self.file.expr_arena.iter().enumerate() {
+            let used = ExprId(index as u32);
+            match expression {
+                Expr::Call { callee, .. } => {
+                    if let Expr::Member { receiver, .. } = self.file.expr(*callee) {
+                        callees.insert(*callee);
+                        uses.insert(receiver.0, Some(used));
+                    }
+                }
+                Expr::Index { array, .. } => {
+                    uses.insert(array.0, Some(used));
+                }
+                Expr::Unary { operand, .. } => {
+                    uses.insert(operand.0, Some(used));
+                }
+                Expr::Binary { op, lhs, .. }
+                    if !matches!(
+                        op,
+                        BinOp::Eq
+                            | BinOp::Ne
+                            | BinOp::RefEq
+                            | BinOp::RefNe
+                            | BinOp::And
+                            | BinOp::Or
+                    ) =>
+                {
+                    uses.insert(lhs.0, Some(used));
+                }
+                _ => {}
+            }
+        }
+        for (index, expression) in self.file.expr_arena.iter().enumerate() {
+            let used = ExprId(index as u32);
+            if let Expr::Member { receiver, .. } = expression {
+                if !callees.contains(&used) {
+                    uses.insert(receiver.0, Some(used));
+                }
+            }
+        }
+        for statement in &self.file.stmt_arena {
+            match statement {
+                Stmt::AssignMember {
+                    receiver,
+                    safe: false,
+                    ..
+                } => {
+                    uses.insert(receiver.0, None);
+                }
+                Stmt::AssignIndex { array, .. } => {
+                    uses.insert(array.0, None);
+                }
+                Stmt::ForEach { iterable, .. } => {
+                    uses.insert(iterable.0, None);
+                }
+                _ => {}
+            }
+        }
+        for (receiver, used) in uses {
+            self.report_java_nullable_receiver(ExprId(receiver), used);
+        }
+    }
+
+    fn report_java_nullable_receiver(&mut self, receiver: ExprId, used: Option<ExprId>) {
+        let ty = self.expr_types[receiver.0 as usize];
+        if !ty.is_platform_nullable()
+            || !self.value_enhancement(receiver).warns_on_use()
+            || used.is_some_and(|used| self.receiver_use_admits_null(used))
+        {
+            return;
+        }
+        let Some(span) = self.file.expr_span(receiver) else {
+            return;
+        };
+        let flexible = self.diagnostic_type_name(ty, &[ty]);
+        let name = format!("{}?", flexible.strip_suffix('!').unwrap_or(&flexible));
+        let message = crate::diagnostic_wording::unsafe_call(self.file.language.reference, &name);
+        self.diags.warning_named(
+            span,
+            crate::diag::names::RECEIVER_NULLABILITY_MISMATCH_BASED_ON_JAVA_ANNOTATIONS,
+            message.message,
+        );
+    }
+
+    /// Whether the selection `used` makes on its receiver is an extension declared on a receiver
+    /// that accepts `null`.
+    fn receiver_use_admits_null(&self, used: ExprId) -> bool {
+        let declared = if let Some(call) = self.resolved_calls.get(&used) {
+            call.extension_receiver_types()
+                .map(|(declared, applied)| declared.unwrap_or(applied))
+        } else {
+            match self.expr_lowers.get(&used) {
+                Some(ExprLowering::ExtensionPropertyGet { access }) => access.property.receiver,
+                Some(ExprLowering::MemberExtensionPropertyRead { receiver, .. }) => Some(*receiver),
+                _ => None,
+            }
+        };
+        declared.is_some_and(Ty::upper_bound_admits_null)
     }
 }

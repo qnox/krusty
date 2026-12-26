@@ -137,29 +137,8 @@ impl Checker<'_> {
         receiver: ExprId,
         call: &super::ResolvedCall,
     ) {
-        let (declared, applied) = match call {
-            // A non-generic extension has no generic signature; its selected declaration still
-            // records the receiver it declares.
-            super::ResolvedCall::Extension(extension) => (
-                extension
-                    .callable
-                    .generic_sig
-                    .as_ref()
-                    .and_then(|signature| signature.receiver)
-                    .or(extension.callable.source_receiver),
-                extension.receiver,
-            ),
-            super::ResolvedCall::MemberExtension {
-                generic_sig,
-                extension_receiver,
-                ..
-            } => (
-                generic_sig
-                    .as_ref()
-                    .and_then(|signature| signature.receiver),
-                *extension_receiver,
-            ),
-            _ => return,
+        let Some((declared, applied)) = call.extension_receiver_types() else {
+            return;
         };
         // The receiver an operator convention records is the operand as written; a declared
         // receiver that rejects `null` commits a Java operand to its non-null face.
@@ -267,6 +246,37 @@ impl Checker<'_> {
                     })
             })
             .collect()
+    }
+}
+
+impl super::ResolvedCall {
+    /// The receiver an extension call declares, when its selection records one, and that receiver
+    /// as the call applied it. `None` for a call that is not an extension.
+    pub(super) fn extension_receiver_types(&self) -> Option<(Option<Ty>, Ty)> {
+        match self {
+            // A non-generic extension has no generic signature; its selected declaration still
+            // records the receiver it declares.
+            Self::Extension(extension) => Some((
+                extension
+                    .callable
+                    .generic_sig
+                    .as_ref()
+                    .and_then(|signature| signature.receiver)
+                    .or(extension.callable.source_receiver),
+                extension.receiver,
+            )),
+            Self::MemberExtension {
+                generic_sig,
+                extension_receiver,
+                ..
+            } => Some((
+                generic_sig
+                    .as_ref()
+                    .and_then(|signature| signature.receiver),
+                *extension_receiver,
+            )),
+            _ => None,
+        }
     }
 }
 
