@@ -847,6 +847,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             };
             values.push(converted);
         }
+        if symbol == "kt_iterable_iterator" && self.frame_iterator_site && values.len() == 1 {
+            return self.frame_iterator_of(object, runtime_answer, ret);
+        }
         let Some(produced) = self.runtime_call(symbol, carried, runtime_answer, &values)? else {
             return Ok(None);
         };
