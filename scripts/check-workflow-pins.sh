@@ -12,7 +12,8 @@ cd "$root"
 
 # A tag can be moved to other code after review; a commit cannot. Dependabot advances the pins.
 actions() {
-  if grep -rnE '^ *(- )?uses: ' .github/workflows | grep -vE 'uses: [^ ]+@[0-9a-f]{40}( |$)'; then
+  # A `./` action lives in this repository, at the commit that is checked out, so it has no tag to move.
+  if grep -rnE '^ *(- )?uses: ' .github/workflows | grep -vE 'uses: (\./[^ ]*|[^ ]+@[0-9a-f]{40})( |$)'; then
     echo "pin each action above to a full commit SHA, with its version as a comment" >&2
     return 1
   fi

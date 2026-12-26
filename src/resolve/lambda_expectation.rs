@@ -298,6 +298,7 @@ pub(super) fn module_member_lambda_shape(
             ),
             expected_types: Some(shape.expected_types.clone()),
             fixed_expected_types: None,
+            bounded_results: None,
             receivers: Some(shape.receivers.clone()),
             // The context parameters of each expected function type; a parameter that is not
             // function-typed has none.
@@ -367,6 +368,16 @@ pub(super) fn shaped_argument_inlining(
     }
 }
 
+/// Whether any shaped call argument inlines its lambda into the caller's frame.
+pub(super) fn any_shaped_argument_inlined(
+    module: Option<&MemberLambdaShape>,
+    extension: Option<&crate::symbol_resolver::LambdaCallShape>,
+    argument_count: usize,
+) -> bool {
+    (0..argument_count)
+        .any(|argument| shaped_argument_inlining(module, extension, argument) == Some(true))
+}
+
 /// The `crossinline`/`noinline` modifier a source parameter wrote.
 pub(in crate::resolve) fn written_inline_modifier(
     parameter: &crate::ast::Param,
@@ -398,6 +409,9 @@ pub(super) struct FunctionalArgumentExpectation {
     /// remains open until this call's inference solves it. Other type parameters belong to an
     /// enclosing declaration and are fixed inside the body being checked.
     callee_formals: Vec<crate::types::TyParamName>,
+    /// The result is only bounded by the call's expected type: its variable was solved by that
+    /// bound alone, so the body sees it as a hint and the call keeps the variable open.
+    pub(super) result_bounded: bool,
 }
 
 impl FunctionalArgumentExpectation {
@@ -466,6 +480,7 @@ pub(super) fn functional_argument_expectation(
                     sam_conversion: false,
                     inlined,
                     callee_formals,
+                    result_bounded: false,
                 })
             }
             _ if has_receiver => {
@@ -501,6 +516,7 @@ pub(super) fn functional_argument_expectation(
                     sam_conversion: false,
                     inlined,
                     callee_formals,
+                    result_bounded: false,
                 })
             }
             _ => {
@@ -516,6 +532,7 @@ pub(super) fn functional_argument_expectation(
                         sam_conversion: false,
                         inlined,
                         callee_formals,
+                        result_bounded: false,
                     });
                 }
                 let sam = crate::symbol_resolver::semantic_sam_signature(sam_source, target)?;
@@ -535,9 +552,50 @@ pub(super) fn functional_argument_expectation(
                     sam_conversion: true,
                     inlined,
                     callee_formals,
+                    result_bounded: false,
                 })
             }
         }
+    }
+}
+
+impl<'a> super::Checker<'a> {
+    /// Check the lambda argument `argument` of a call whose selected parameter inlines it into the
+    /// caller's frame (`inlined`) or not. The same fact permits mutating captured locals in place
+    /// and lets a return leave through the lambda.
+    pub(super) fn with_argument_lambda<R>(
+        &mut self,
+        argument: crate::ast::ExprId,
+        inlined: bool,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        crate::trace_compiler!(
+            "resolve",
+            "argument lambda expression={argument:?} inlined={inlined}"
+        );
+        self.argument_lambda_inlining.insert(argument, inlined);
+        self.with_lambda_mutation(inlined, f)
+    }
+
+    pub(super) fn with_lambda_mutation<R>(
+        &mut self,
+        allow: bool,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let prev = std::mem::replace(&mut self.allow_lambda_mutation, allow);
+        let r = f(self);
+        self.allow_lambda_mutation = prev;
+        r
+    }
+
+    pub(super) fn enter_shaped_lambda_mutation(
+        &mut self,
+        module: Option<&MemberLambdaShape>,
+        extension: Option<&crate::symbol_resolver::LambdaCallShape>,
+        argument_count: usize,
+    ) -> bool {
+        let allow = any_shaped_argument_inlined(module, extension, argument_count);
+        std::mem::replace(&mut self.allow_lambda_mutation, allow)
     }
 }
 
@@ -558,6 +616,7 @@ mod tests {
                 .iter()
                 .map(|formal| crate::types::TyParamName::new(formal))
                 .collect(),
+            result_bounded: false,
         }
     }
 

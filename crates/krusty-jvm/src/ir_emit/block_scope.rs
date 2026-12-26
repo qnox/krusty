@@ -424,6 +424,9 @@ impl Emitter<'_> {
             if !dead {
                 if let Some(value) = value {
                     self.mark_statement_line(value, code);
+                    if self.opens_spliced_lambda_frame(stmts) {
+                        self.defer_lambda_return_to_frame_store(value);
+                    }
                     // `{ effects; }` coerced to `Unit` is `Block { effects, value: UnitInstance }`.
                     // The lambda `}` stands between those effects and `Unit.INSTANCE`.
                     if self.opens_spliced_lambda_frame(stmts) {
@@ -828,31 +831,23 @@ impl Emitter<'_> {
         if code.is_dead() {
             return;
         }
-        // The lambda body's block, and a coercion of it to the lambda's return type, carry the
-        // lambda's `}`; the return is its trailing expression's. An inlined call is that
-        // expression itself, not a body to look into.
-        let mut returned = value;
-        loop {
-            returned = match *self.ir.expr(returned) {
-                // A lambda the returned call runs closes its own frame, which resumes the call's
-                // line before the `nop`: the body's last line is not the return's.
-                IrExpr::Block { ref stmts, .. }
-                    if !crate::line_numbers::realizes_inlined_call(self.ir, returned)
-                        && opens_spliced_lambda_frame(self.ir, stmts) =>
-                {
-                    return;
-                }
-                IrExpr::Block {
-                    value: Some(inner), ..
-                } if !crate::line_numbers::realizes_inlined_call(self.ir, returned) => inner,
-                IrExpr::TypeOp {
-                    op: krusty::ir::IrTypeOp::ImplicitCoercion,
-                    arg,
-                    ..
-                } => arg,
-                _ => break,
-            };
+        let Some(LambdaReturn {
+            returned,
+            stored_by,
+        }) = self.lambda_return(value)
+        else {
+            return;
+        };
+        // A frame's store wrote its return where the early returns' exit follows it.
+        if stored_by.is_some() {
+            return;
         }
+        self.mark_lambda_return(returned, code);
+    }
+
+    /// Write the return of a lambda whose tail is `returned`: its line, and the `nop` the
+    /// inliner's `return` becomes when that line is new.
+    pub(super) fn mark_lambda_return(&mut self, returned: u32, code: &mut CodeBuilder) {
         let Some(line) = self
             .ir
             .end_line(returned)
@@ -865,6 +860,88 @@ impl Emitter<'_> {
         self.mark_expression_line(returned, line, code);
         if code.line_marks().last().copied() != before {
             code.nop();
+        }
+    }
+
+    /// Ask the store of a lambda body's result into its inline-return frame to write the lambda's
+    /// return: the early returns leave the frame after it, as they do after kotlinc's `return`.
+    fn defer_lambda_return_to_frame_store(&mut self, value: u32) {
+        if let Some(LambdaReturn {
+            returned,
+            stored_by: Some(store),
+        }) = self.lambda_return(value)
+        {
+            self.inline_returns.defer_lambda_return(store, returned);
+        }
+    }
+
+    /// The expression a spliced lambda returns, with the frame store that carries it when the
+    /// body has a labeled return.
+    fn lambda_return(&self, value: u32) -> Option<LambdaReturn> {
+        // The lambda body's block, and a coercion of it to the lambda's return type, carry the
+        // lambda's `}`; the return is its trailing expression's. An inlined call is that
+        // expression itself, not a body to look into.
+        let mut returned = value;
+        let mut stored_by = None;
+        loop {
+            returned = match *self.ir.expr(returned) {
+                // A lambda the returned call runs closes its own frame, which resumes the call's
+                // line before the `nop`: the body's last line is not the return's.
+                IrExpr::Block { ref stmts, .. }
+                    if !crate::line_numbers::realizes_inlined_call(self.ir, returned)
+                        && opens_spliced_lambda_frame(self.ir, stmts) =>
+                {
+                    return None;
+                }
+                // A body with a labeled return runs in a frame that stores its result: the
+                // return is the stored expression's, not the read that follows the frame.
+                IrExpr::Block { ref stmts, .. } if self.stored_frame_result(stmts).is_some() => {
+                    let (store, result) = self.stored_frame_result(stmts)?;
+                    stored_by = Some(store);
+                    result
+                }
+                IrExpr::Block {
+                    value: Some(inner), ..
+                } if !crate::line_numbers::realizes_inlined_call(self.ir, returned)
+                    && !self.opens_function_frame(returned) =>
+                {
+                    inner
+                }
+                IrExpr::TypeOp {
+                    op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } => arg,
+                _ => break,
+            };
+        }
+        Some(LambdaReturn {
+            returned,
+            stored_by,
+        })
+    }
+
+    /// The expression a value inline-return frame stores as its result: the frame declares the
+    /// result slot, then loops over `{ result = body; break }`.
+    fn stored_frame_result(&self, stmts: &[u32]) -> Option<(u32, u32)> {
+        let [declaration, frame_loop, ..] = stmts else {
+            return None;
+        };
+        if !self.ir.inline_return_frames.contains_key(declaration)
+            || !matches!(self.ir.expr(*declaration), IrExpr::Variable { .. })
+        {
+            return None;
+        }
+        let IrExpr::While { body, .. } = self.ir.expr(*frame_loop) else {
+            return None;
+        };
+        let IrExpr::Block { stmts, .. } = self.ir.expr(*body) else {
+            return None;
+        };
+        let store = *stmts.first()?;
+        match self.ir.expr(store) {
+            IrExpr::SetValue { value, .. } => Some((store, *value)),
+            _ => None,
         }
     }
 
@@ -1068,7 +1145,7 @@ impl Emitter<'_> {
             matches!(
                 self.ir.debug_local_provenance(statement),
                 Some(
-                    IrDebugLocalProvenance::FunctionFrameMarker
+                    IrDebugLocalProvenance::FunctionFrameMarker { .. }
                         | IrDebugLocalProvenance::AccessorFrameMarker { .. }
                 )
             )
@@ -1139,7 +1216,7 @@ impl Emitter<'_> {
         let opens_frame = matches!(
             self.ir.debug_local_provenance(statement),
             Some(
-                IrDebugLocalProvenance::FunctionFrameMarker
+                IrDebugLocalProvenance::FunctionFrameMarker { .. }
                     | IrDebugLocalProvenance::AccessorFrameMarker { .. }
                     | IrDebugLocalProvenance::DeadDefaultBranch
                     | IrDebugLocalProvenance::DefaultLambdaBranch
@@ -1178,7 +1255,7 @@ impl Emitter<'_> {
             // function's own frame marker stands.
             if matches!(
                 self.ir.debug_local_provenance(statement),
-                Some(IrDebugLocalProvenance::FunctionFrameMarker)
+                Some(IrDebugLocalProvenance::FunctionFrameMarker { .. })
             ) {
                 if let Some(default) = self
                     .copied_frames
@@ -1342,7 +1419,7 @@ impl Emitter<'_> {
             matches!(
                 self.ir.debug_local_provenance(statement),
                 Some(
-                    IrDebugLocalProvenance::FunctionFrameMarker
+                    IrDebugLocalProvenance::FunctionFrameMarker { .. }
                         | IrDebugLocalProvenance::AccessorFrameMarker { .. }
                         | IrDebugLocalProvenance::LambdaFrameMarker { .. }
                 )
@@ -2460,6 +2537,7 @@ mod tests {
         ir.set_debug_local_provenance(
             marker,
             IrDebugLocalProvenance::LambdaFrameMarker {
+                callee: None,
                 implementation: 0,
                 depth: 1,
                 default_entry: false,
@@ -2634,7 +2712,7 @@ impl StackFrameMarker {
             ) | (
                 Self::Function,
                 Some(
-                    IrDebugLocalProvenance::FunctionFrameMarker
+                    IrDebugLocalProvenance::FunctionFrameMarker { .. }
                         | IrDebugLocalProvenance::AccessorFrameMarker { .. }
                 )
             )
@@ -2824,4 +2902,10 @@ enum PendingResultCast {
     Call(Ty),
     /// A suspension point's erased result, narrowed to the callee's declared result.
     Suspension(Ty),
+}
+
+/// The expression a spliced lambda returns, and the inline-return frame store that carries it.
+struct LambdaReturn {
+    returned: u32,
+    stored_by: Option<u32>,
 }

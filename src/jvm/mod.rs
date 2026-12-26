@@ -12,6 +12,7 @@ pub mod classpath;
 pub mod classreader;
 mod common_metadata;
 pub mod compilation_inputs;
+pub mod declaration_checks;
 pub mod emission_readiness;
 pub mod emit_modes;
 mod facade_registration;

@@ -2,6 +2,7 @@
 
 use krusty::ir::{Callee, IrBinOp, IrExpr, IrFile, IrIntrinsic, IrTypeOp};
 use krusty::libraries::InlineKind;
+use krusty::types::TyKind;
 
 use super::Emitter;
 
@@ -186,7 +187,8 @@ fn straight_line_intrinsic(operation: &IrIntrinsic) -> bool {
             | IrIntrinsic::Ieee754Equals { .. }
     ) || matches!(
         operation,
-        IrIntrinsic::EnumValueOf { classifier } if !classifier.non_null().is_ty_param()
+        IrIntrinsic::EnumValueOf { classifier }
+            if matches!(classifier.non_null().kind(), TyKind::Obj(..))
     )
 }
 
@@ -281,6 +283,8 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
         // leave everything on the stack and declare no locals.
         IrExpr::ReifiedClassMarker { .. } => true,
         IrExpr::PrimitiveNeg { operand, .. } => evaluates_without_local_writes(ir, *operand, shape),
+        // `E.valueOf(name)`: the name and one `invokestatic`.
+        IrExpr::EnumValueOf { arg, .. } => evaluates_without_local_writes(ir, *arg, shape),
         IrExpr::When { branches, .. } => branches.iter().all(|&(condition, result)| {
             condition.is_none_or(|condition| evaluates_without_local_writes(ir, condition, shape))
                 && evaluates_without_local_writes(ir, result, shape)
@@ -298,7 +302,6 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
         }
         | IrExpr::LateinitInitialized { receiver, .. }
         | IrExpr::NewArray { size: receiver, .. }
-        | IrExpr::EnumValueOf { arg: receiver, .. }
         | IrExpr::NotNullAssert {
             operand: receiver, ..
         } => evaluates_without_local_writes(ir, *receiver, shape),

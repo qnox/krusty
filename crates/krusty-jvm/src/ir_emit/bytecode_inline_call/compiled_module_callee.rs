@@ -268,7 +268,11 @@ fn compile_callee(
         .or_else(|| {
             ir.foreign_inline_templates
                 .contains(&function)
-                .then(|| ir.functions[function as usize].dispatch_receiver)
+                .then(|| {
+                    ir.functions[function as usize]
+                        .dispatch_receiver
+                        .or_else(|| ir.companion_blocks.foreign_declaring_class(function))
+                })
                 .flatten()
         });
     let foreign = ir.foreign_inline_templates.contains(&function);
