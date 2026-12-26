@@ -341,6 +341,8 @@ int w_cmp(long a, long b) { return (a < b) + 2 * (a == b) + 4 * ((unsigned long)
 long w_index(long *p, int i) { return p[i] + p[i + 1]; }
 void w_store(long *p, int i, long v) { p[i] = v + p[i]; }
 long w_struct(struct S *s) { return s->l + s->i + s->s + s->c; }
+struct N { struct { int x, y; } i; long k; };
+int w_nested(struct N *p, long i) { return p[i].i.y + p[i].i.x; }
 double w_fp(double a, double b) { return a * b + a / b - a; }
 int w_fcmp(double a, double b) { return (a < b) + 2 * (a == b) + 4 * (a != b) + 8 * (a >= b); }
 double w_conv(int i, unsigned u, float f, long l) { return i + u + f + (double)l; }
@@ -362,6 +364,8 @@ int w_cmp(long, long);
 long w_index(long *, int);
 void w_store(long *, int, long);
 long w_struct(struct S *);
+struct N { struct { int x, y; } i; long k; };
+int w_nested(struct N *, long);
 double w_fp(double, double);
 int w_fcmp(double, double);
 double w_conv(int, unsigned, float, long);
@@ -387,6 +391,8 @@ int main(void) {
     printf(\"%ld %ld %ld\\n\", w_index(cells, 1), w_index(cells, 2), cells[2]);
     struct S s = {-3, 1000000000000L, -77, 12345};
     printf(\"%ld\\n\", w_struct(&s));
+    struct N nested[2] = {{{1, 2}, 3}, {{40, 50}, 6}};
+    printf(\"%d %d\\n\", w_nested(nested, 0), w_nested(nested, 1));
     double ds[] = {0.0, 1.5, -2.25, 1e10, 3.0};
     for (int x = 0; x < 5; x++) {
         for (int y = 0; y < 5; y++) {
@@ -415,7 +421,7 @@ fn translated_computing_helpers_behave_as_the_c_compilers_own() {
     };
     let names = [
         "w_arith", "w_div", "w_udiv", "w_sar", "w_ext", "w_trunc", "w_select", "w_cmp", "w_index",
-        "w_store", "w_struct", "w_fp", "w_fcmp", "w_conv", "w_toint", "w_ptr",
+        "w_store", "w_struct", "w_nested", "w_fp", "w_fcmp", "w_conv", "w_toint", "w_ptr",
     ];
     let object = translate(&module, &helpers(&names), target).expect("translate the helpers");
     let main = scratch.0.join("main.c");
