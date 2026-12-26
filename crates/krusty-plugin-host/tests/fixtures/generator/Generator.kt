@@ -124,6 +124,9 @@ class Generator(session: FirSession) : FirDeclarationGenerationExtension(session
         return listOf(
             createMemberFunction(context.owner, Key, callableId.callableName, builtins.stringType.coneType) {
                 valueParameter(Name.identifier("prefix"), builtins.stringType.coneType)
+            }.apply {
+                // The owner's annotations again, so their arguments make the whole round trip.
+                replaceAnnotations(context.owner.fir.annotations)
             }.symbol,
         )
     }
