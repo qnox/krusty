@@ -391,7 +391,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
 
 #[cfg(test)]
 mod tests {
-    use cranelift_codegen::ir::{Function, InstBuilder, Opcode, types};
+    use cranelift_codegen::ir::{types, Function, InstBuilder, Opcode};
     use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 
     use super::element_offset;
