@@ -19,6 +19,10 @@ fn c_value_class(ty: Ty) -> Option<krusty::types::TypeName> {
         .filter(|class| class.matches("kotlinx/cinterop/CValue"))
 }
 
+pub(super) fn is_c_value(ty: Ty) -> bool {
+    c_value_class(ty).is_some()
+}
+
 /// The struct class `S` of a `CValue<S>`.
 fn struct_class(ty: Ty) -> Option<krusty::types::TypeName> {
     c_value_class(ty)?;
@@ -62,6 +66,17 @@ fn external_call(
     expression
 }
 
+/// A call that passes or returns a `CValue`: the expression to rewrite, what it calls, the address
+/// of the C function when it goes through a pointer, and its checked signature.
+pub(super) struct StructCall {
+    pub expression: ExprId,
+    pub target: krusty::fir::ExternalCallableId,
+    pub pointer: Option<ExprId>,
+    pub params: Vec<Ty>,
+    pub ret: Ty,
+    pub args: Vec<ExprId>,
+}
+
 pub fn realize(ir: &mut IrFile, facts: &TargetCallFacts<'_>) -> Result<(), String> {
     let Some(bridge) = facts.struct_bridge else {
         return Ok(());
@@ -98,69 +113,98 @@ pub fn realize(ir: &mut IrFile, facts: &TargetCallFacts<'_>) -> Result<(), Strin
             }
         }
     }
-    let native_pointer = bridge.write.parameters[1];
     for (expression, target, params, ret, args) in calls {
-        let slot = ir.next_value_slot();
-        let mut result_slot = None;
-        let mut argument_writes = Vec::with_capacity(args.len());
-        for (argument, parameter) in args.iter().zip(&params) {
-            if c_value_class(*parameter).is_none() {
-                argument_writes.push(None);
-                continue;
-            }
-            let location = ir.add_expr(IrExpr::GetValue(slot));
-            ir.set_logical_type(location, native_pointer);
-            argument_writes.push(Some(external_call(
-                ir,
-                &bridge.write,
-                *argument,
-                *parameter,
-                vec![location],
-                Ty::Unit,
-                parameter.non_null().type_args()[0],
-            )));
-        }
-        let result_read = match struct_class(ret) {
-            None => None,
-            Some(class) => {
-                let layout = facts
-                    .classifiers
-                    .c_struct_layout(class)
-                    .ok_or_else(|| format!("`{}` has no C struct layout", class.render()))?;
-                // The scratch memory is the struct itself: an interop struct class is its address,
-                // which `readValue` reads through the `CPointed` it is.
-                let struct_type = ret.non_null().type_args()[0];
-                let read_slot = slot + 1;
-                result_slot = Some(read_slot);
-                let location = ir.add_expr(IrExpr::GetValue(read_slot));
-                ir.set_logical_type(location, struct_type);
-                let size = ir.add_expr(IrExpr::Const(IrConst::Long(i64::from(layout.size))));
-                ir.set_logical_type(size, Ty::Long);
-                let align = ir.add_expr(IrExpr::Const(IrConst::Int(layout.align as i32)));
-                ir.set_logical_type(align, Ty::Int);
-                Some(external_call(
-                    ir,
-                    &bridge.read_value,
-                    location,
-                    struct_type,
-                    vec![size, align],
-                    ret,
-                    ret.non_null().type_args()[0],
-                ))
-            }
+        let call = StructCall {
+            expression,
+            target,
+            pointer: None,
+            params,
+            ret,
+            args,
         };
-        ir.exprs[expression as usize] =
-            IrExpr::Checked(Box::new(IrCheckedOperation::ForeignStructCall {
-                target,
-                arguments: args,
-                parameters: params,
-                result: ret,
-                slot,
-                result_slot,
-                argument_writes,
-                result_read,
-            }));
-        ir.set_logical_type(expression, ret);
+        rewrite_struct_call(ir, facts, bridge, call)?;
     }
+    Ok(())
+}
+
+/// Rewrites the call `expression` of `target` (a direct C function, or `invoke` through the
+/// address `pointer` holds) that passes or returns a `CValue`.
+pub(super) fn rewrite_struct_call(
+    ir: &mut IrFile,
+    facts: &TargetCallFacts<'_>,
+    bridge: &krusty::backend::target_calls::StructBridge,
+    call: StructCall,
+) -> Result<(), String> {
+    let StructCall {
+        expression,
+        target,
+        pointer,
+        params,
+        ret,
+        args,
+    } = call;
+    let native_pointer = bridge.write.parameters[1];
+    let slot = ir.next_value_slot();
+    let mut result_slot = None;
+    let mut argument_writes = Vec::with_capacity(args.len());
+    for (argument, parameter) in args.iter().zip(&params) {
+        if c_value_class(*parameter).is_none() {
+            argument_writes.push(None);
+            continue;
+        }
+        let location = ir.add_expr(IrExpr::GetValue(slot));
+        ir.set_logical_type(location, native_pointer);
+        argument_writes.push(Some(external_call(
+            ir,
+            &bridge.write,
+            *argument,
+            *parameter,
+            vec![location],
+            Ty::Unit,
+            parameter.non_null().type_args()[0],
+        )));
+    }
+    let result_read = match struct_class(ret) {
+        None => None,
+        Some(class) => {
+            let layout = facts
+                .classifiers
+                .c_struct_layout(class)
+                .ok_or_else(|| format!("`{}` has no C struct layout", class.render()))?;
+            // The scratch memory is the struct itself: an interop struct class is its address,
+            // which `readValue` reads through the `CPointed` it is.
+            let struct_type = ret.non_null().type_args()[0];
+            let read_slot = slot + 1;
+            result_slot = Some(read_slot);
+            let location = ir.add_expr(IrExpr::GetValue(read_slot));
+            ir.set_logical_type(location, struct_type);
+            let size = ir.add_expr(IrExpr::Const(IrConst::Long(i64::from(layout.size))));
+            ir.set_logical_type(size, Ty::Long);
+            let align = ir.add_expr(IrExpr::Const(IrConst::Int(layout.align as i32)));
+            ir.set_logical_type(align, Ty::Int);
+            Some(external_call(
+                ir,
+                &bridge.read_value,
+                location,
+                struct_type,
+                vec![size, align],
+                ret,
+                ret.non_null().type_args()[0],
+            ))
+        }
+    };
+    ir.exprs[expression as usize] =
+        IrExpr::Checked(Box::new(IrCheckedOperation::ForeignStructCall {
+            target,
+            pointer,
+            arguments: args,
+            parameters: params,
+            result: ret,
+            slot,
+            result_slot,
+            argument_writes,
+            result_read,
+        }));
+    ir.set_logical_type(expression, ret);
     Ok(())
 }
