@@ -532,12 +532,10 @@ fn realize_expressions(
             target
         })?;
         // kotlinc 2.4's JVM backend fails lowering any use of a dependency's companion extension.
-        if ir
-            .reference
-            .has(krusty::kotlin_version::Quirk::JvmCompanionExtensionUseFromDependencyFailsToLower)
-            && classpath
-                .external_callable(target)
-                .is_some_and(|realization| realization.companion_extension)
+        if callable.companion_extension
+            && ir.reference.has(
+                krusty::kotlin_version::Quirk::JvmCompanionExtensionUseFromDependencyFailsToLower,
+            )
         {
             return Err(ExternalRealizationError::KotlincCannotLower);
         }
@@ -2715,6 +2713,7 @@ mod tests {
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
             synthetic_parameters: Default::default(),
+            companion_extension: false,
             target_scheme: None,
             annotations: Box::new([]),
             signature_polymorphic: false,

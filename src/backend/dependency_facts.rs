@@ -133,6 +133,9 @@ pub struct BackendCallableFact {
     /// The parameters the compiled entry takes after its source parameters, as the provider
     /// published them; see [`ExternalCallableRealization::synthetic_parameters`].
     pub synthetic_parameters: Box<[Ty]>,
+    /// Whether the declaration is a companion extension (`companion fun C.name`), as its provider
+    /// published it.
+    pub companion_extension: bool,
     /// Provider proof of the serialized parameters of a compiled KLIB function.
     pub klib_compiled_function_parameters:
         Option<std::sync::Arc<crate::libraries::KlibCompiledFunctionParameters>>,
@@ -442,6 +445,7 @@ mod tests {
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
             synthetic_parameters: Default::default(),
+            companion_extension: false,
             klib_compiled_function_parameters: None,
             target_scheme: None,
             annotations: Box::new([]),
@@ -913,6 +917,7 @@ mod tests {
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
             synthetic_parameters: Default::default(),
+            companion_extension: false,
             klib_compiled_function_parameters: None,
             target_scheme: None,
             annotations: Box::new([]),
@@ -1834,6 +1839,7 @@ impl CheckedBackendCallables {
                 let default_parameters = realization.default_parameters;
                 let composable_parameters = realization.composable_parameters;
                 let synthetic_parameters = realization.synthetic_parameters;
+                let companion_extension = realization.companion_extension;
                 let target_scheme = realization.target_scheme;
                 let callable = realization.callable;
                 let signature_polymorphic = callable.signature_polymorphic;
@@ -1888,6 +1894,7 @@ impl CheckedBackendCallables {
                     default_parameters,
                     composable_parameters,
                     synthetic_parameters,
+                    companion_extension,
                     klib_compiled_function_parameters: realization
                         .klib_compiled_function_parameters,
                     target_scheme,
