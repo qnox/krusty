@@ -1274,7 +1274,8 @@ impl Parser<'_> {
             // checker types it as a `suspend (…) -> …` function type and the lowerer builds a
             // SuspendLambda state machine for it (otherwise it misparses as a call to `suspend`).
             TokenKind::Ident
-                if self.keyword_text("suspend")
+                if self.syntax.suspend_lambda_modifier
+                    && self.keyword_text("suspend")
                     && self.at_lambda_or_labelled_lambda_at(self.i + 1) =>
             {
                 self.bump(); // 'suspend'
@@ -1323,7 +1324,7 @@ impl Parser<'_> {
                 }
                 let name = self.file.add_expr(Expr::Name(n), span);
                 if reserved_underscores {
-                    self.file.unescaped_underscore_names.insert(name.0);
+                    self.file.unescaped_underscore_names.record_reference(name);
                 }
                 name
             }

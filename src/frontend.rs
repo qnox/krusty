@@ -916,7 +916,7 @@ pub fn parse_source(src: &str, features: &LangFeatures, diags: &mut DiagSink) ->
 
 fn parse_source_kind(
     source: &SourceInput<'_>,
-    script_definition: &ScriptDefinition,
+    script_definition: Option<&ScriptDefinition>,
     features: &LangFeatures,
     diags: &mut DiagSink,
 ) -> (File, Vec<literal_spacing::SpacingError>) {
@@ -932,7 +932,7 @@ fn parse_source_kind(
             source.text,
             &tokens,
             source.file_stem,
-            script_definition,
+            script_definition.expect("a script source has its script definition"),
             features,
             diags,
         ),
@@ -1298,31 +1298,34 @@ where
     for (index, source) in sources.iter().enumerate() {
         diags.set_file(index as u32);
         let features = project_features.for_source(source.text);
-        let script_definition = source
-            .script_definition
-            .cloned()
-            .unwrap_or_else(|| ScriptDefinition::standard_for(features.reference()))
-            .on_classpath(|template| {
-                platform
-                    .platform
-                    .as_ref()
-                    .is_ok_and(|platform| platform.classifier(template).is_some())
-            });
+        // Only a script has a definition, and resolving it asks the classpath for its template.
+        let script_definition = (source.kind == SourceKind::KotlinScript).then(|| {
+            source
+                .script_definition
+                .cloned()
+                .unwrap_or_else(|| ScriptDefinition::standard_for(features.reference()))
+                .on_classpath(|template| {
+                    platform
+                        .platform
+                        .as_ref()
+                        .is_ok_and(|platform| platform.classifier(template).is_some())
+                })
+        });
         reparse_sources.sources.push(ReparseSource {
             kind: source.kind,
             is_common: source.is_common,
             fragment: source.fragment,
             text: source.text.into(),
             file_stem: source.file_stem.map(Into::into),
-            script_definition: (source.kind == SourceKind::KotlinScript)
-                .then(|| script_definition.clone()),
+            script_definition: script_definition.clone(),
             #[cfg(test)]
             parse_count: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             released_before_collection: false,
         });
         let diagnostics_before = diags.diags.len();
-        let (mut file, spacing) = parse_source_kind(source, &script_definition, &features, diags);
+        let (mut file, spacing) =
+            parse_source_kind(source, script_definition.as_ref(), &features, diags);
         let parser_error = source.kind != SourceKind::Java
             && diags.diags[diagnostics_before..]
                 .iter()
@@ -1722,6 +1725,10 @@ where
     symbols
         .source_fragments
         .publish_expect_sources(actual_expect_sources, aliased_expects);
+    // The reference compiler stops at syntax errors, and the declarations of a file that did not
+    // parse have no inventory to be paired by, so nothing is said about what they implement.
+    let actualization_unanswerable =
+        expect_bodies_rejected || syntax_errors.iter().any(|&error| error);
     if multiplatform {
         report_unmatched_expect_roots(
             UnmatchedExpectRoots {
@@ -1732,7 +1739,7 @@ where
                 session,
                 sources,
                 target,
-                silent: expect_bodies_rejected,
+                silent: actualization_unanswerable,
             },
             &mut parse_errors,
             diags,
@@ -1832,7 +1839,7 @@ where
         // published one: an inferred return (`actual fun f() = 1`) is `<not determined>` before
         // this point. The declarations themselves were selected while every file's syntax was
         // still live.
-        if !expect_bodies_rejected {
+        if !actualization_unanswerable {
             let counterparts = no_expect_for_actual::Counterparts {
                 incompatible_members: &mismatches.incompatible_members,
                 rejected: &mismatches.incompatible_actuals,
@@ -1840,6 +1847,7 @@ where
                 inferred_returns: &inferred_returns,
                 expect_members: &expect_members,
                 expect_classifiers: &expect_classifiers,
+                incompatible_results: &mismatches.incompatible_results,
                 expect_headers: &mismatches.expect_classifier_headers,
             };
             no_expect_for_actual::report(

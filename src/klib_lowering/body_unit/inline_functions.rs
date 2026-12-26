@@ -344,6 +344,7 @@ pub(in super::super) fn expand_calls_from(
     let mut expansion = Expansion {
         next_temporary: crate::inline_expansion::fresh_value_base(ir),
         stack: HashSet::default(),
+        definition_stacks: HashMap::default(),
         lambdas: HashMap::default(),
         blocks: HashSet::default(),
         prepared: HashSet::default(),
@@ -396,9 +397,14 @@ fn inline_callee(ir: &IrFile, site: ExprId) -> Result<Option<FunId>, KlibBodyDec
 struct InlinedLambda {
     function: FunId,
     captures: Vec<u32>,
+    /// The type arguments the lambda's body reads. A default lambda belongs to the inline function
+    /// it is a default of, so its body names that function's type parameters, which the call
+    /// expanding the default binds; a lambda a caller passes names the caller's own.
+    bindings: TypeBindings,
 }
 
 /// The type arguments an expanded body reads, by the type parameter they bind.
+#[derive(Clone, Default)]
 struct TypeBindings {
     arguments: HashMap<String, Ty>,
     reified: HashMap<String, Ty>,
@@ -409,6 +415,10 @@ struct Expansion {
     next_temporary: u32,
     /// The inline functions and lambdas whose expansion is in progress.
     stack: HashSet<FunId>,
+    /// The expansions in progress where each inlined lambda was written. A lambda's body runs in
+    /// its callee's expansion, but it belongs to the caller: a call in it is recursive only through
+    /// what was being expanded where the lambda is written.
+    definition_stacks: HashMap<FunId, HashSet<FunId>>,
     /// The local each inlined parameter's lambda stands in, by the slot the copied bodies read.
     lambdas: HashMap<u32, InlinedLambda>,
     /// The unintercepted suspension blocks expanded into the bodies that suspend through them.
@@ -516,13 +526,18 @@ impl Expansion {
                 })?;
                 let copy = self.default_copy(ir, default, &frame, &bindings)?;
                 if spliced && matches!(ir.expr(copy), IrExpr::Lambda { sam: None, .. }) {
-                    self.lambda(ir, copy, &mut statements)?
+                    let slot = self.lambda(ir, copy, &mut statements)?;
+                    if let Some(lambda) = slot.and_then(|slot| self.lambdas.get_mut(&slot)) {
+                        lambda.bindings = bindings.clone();
+                    }
+                    slot
                 } else {
                     let ty = parameter.ok_or_else(|| {
                         KlibBodyDeclineReason::SignatureMismatch(
                             "an inline call omits a parameter its function lacks".to_owned(),
                         )
                     })?;
+                    let ty = crate::types::ty_subst_keep_unbound(ty, &bindings.arguments);
                     Some(self.declare(ir, &mut statements, ty, copy)?)
                 }
             } else {
@@ -540,6 +555,7 @@ impl Expansion {
                 match (lambda, omits, parameter) {
                     (Some(slot), ..) => Some(slot),
                     (None, true, Some(ty)) => {
+                        let ty = crate::types::ty_subst_keep_unbound(ty, &bindings.arguments);
                         Some(self.declare(ir, &mut statements, ty, argument)?)
                     }
                     (None, ..) => {
@@ -580,21 +596,7 @@ impl Expansion {
         argument: ExprId,
         statements: &mut Vec<ExprId>,
     ) -> Result<Option<u32>, KlibBodyDeclineReason> {
-        // A lambda coerced to another function type, as binding a generic callee's type arguments
-        // coerces it, is the same lambda: function types share one representation.
-        let mut argument = argument;
-        while let IrExpr::TypeOp {
-            op: IrTypeOp::ImplicitCoercion,
-            arg,
-            type_operand,
-            ..
-        } = ir.expr(argument)
-        {
-            if !matches!(type_operand.kind(), TyKind::Fun(_)) {
-                break;
-            }
-            argument = *arg;
-        }
+        let argument = without_function_coercions(ir, argument);
         let lambda = match ir.expr(argument).clone() {
             // A parameter of an enclosing expansion passed on keeps standing in its lambda.
             IrExpr::GetValue(slot)
@@ -632,9 +634,13 @@ impl Expansion {
                 }
                 // The lambda is expanded at each invocation, never created.
                 ir.inline_only_fns.insert(impl_fn);
+                self.definition_stacks
+                    .entry(impl_fn)
+                    .or_insert_with(|| self.stack.clone());
                 InlinedLambda {
                     function: impl_fn,
                     captures: slots,
+                    bindings: TypeBindings::default(),
                 }
             }
             _ => return Ok(None),
@@ -732,7 +738,20 @@ impl Expansion {
             .map(|slot| InlineOperand::Slot(*slot))
             .chain(args.into_iter().map(InlineOperand::Value))
             .collect();
-        self.splice(ir, site, lambda.function, operands, Vec::new())?;
+        let written = self.definition_stacks.get(&lambda.function).cloned();
+        let running = written.map(|written| std::mem::replace(&mut self.stack, written));
+        let expanded = self.splice_bound(
+            ir,
+            site,
+            lambda.function,
+            operands,
+            Vec::new(),
+            &lambda.bindings,
+        );
+        if let Some(running) = running {
+            self.stack = running;
+        }
+        expanded?;
         Ok(())
     }
 
@@ -932,6 +951,26 @@ impl Expansion {
     }
 }
 
+/// `expression` without the coercions to a function type around it. A lambda coerced to another
+/// function type, as binding a generic callee's type arguments coerces it, is the same lambda:
+/// function types share one representation, so a parameter handed on through such a coercion is
+/// still handed on.
+fn without_function_coercions(ir: &IrFile, mut expression: ExprId) -> ExprId {
+    while let IrExpr::TypeOp {
+        op: IrTypeOp::ImplicitCoercion,
+        arg,
+        type_operand,
+        ..
+    } = ir.expr(expression)
+    {
+        if !matches!(type_operand.kind(), TyKind::Fun(_)) {
+            break;
+        }
+        expression = *arg;
+    }
+    expression
+}
+
 /// Whether `body` reads the parameter `slot` as a value: anywhere but the callee of an invocation
 /// and the capture list of a lambda, which an expansion binds to the same lambda.
 fn used_as_value(ir: &IrFile, body: ExprId, slot: u32) -> bool {
@@ -941,8 +980,7 @@ fn used_as_value(ir: &IrFile, body: ExprId, slot: u32) -> bool {
         if !seen.insert(expression) {
             continue;
         }
-        let expected =
-            |child: ExprId| matches!(ir.expr(child), IrExpr::GetValue(read) if *read == slot);
+        let expected = |child: ExprId| matches!(ir.expr(without_function_coercions(ir, child)), IrExpr::GetValue(read) if *read == slot);
         match ir.expr(expression) {
             IrExpr::InvokeFunction { func, args, .. } if expected(*func) => {
                 pending.extend(args.iter().copied());
@@ -1016,4 +1054,54 @@ pub(super) fn is_interface(
             "an object literal's supertype {name:?} is not a selected classifier"
         ))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A parameter of function type that a body invokes, or hands on, through an implicit
+    /// coercion to another function type is still invoked or handed on: only a read of it as a
+    /// value needs the lambda as an object. atomicfu's `findSegmentAndMoveForward` passes its
+    /// crossinline `refGetter` to `moveForward` as a function of the same class at other type
+    /// arguments, which a KLIB states with such a coercion.
+    #[test]
+    fn a_parameter_invoked_through_a_function_type_coercion_is_not_used_as_a_value() {
+        let function = Ty::fun(vec![], Ty::Int);
+        let mut ir = IrFile::default();
+        let parameter = ir.add_expr(IrExpr::GetValue(0));
+        let coerced = ir.add_expr(IrExpr::type_op(
+            IrTypeOp::ImplicitCoercion,
+            parameter,
+            function,
+        ));
+        let invoked = ir.add_expr(IrExpr::InvokeFunction {
+            func: coerced,
+            args: Vec::new(),
+            params: Vec::new(),
+            ret: Ty::Int,
+            owner: None,
+        });
+        assert!(!used_as_value(&ir, invoked, 0));
+        assert!(used_as_value(&ir, coerced, 0));
+        assert!(used_as_value(&ir, parameter, 0));
+    }
+
+    #[test]
+    fn a_coercion_to_another_type_keeps_the_value_it_reads() {
+        let mut ir = IrFile::default();
+        let parameter = ir.add_expr(IrExpr::GetValue(0));
+        let widened = ir.add_expr(IrExpr::type_op(
+            IrTypeOp::ImplicitCoercion,
+            parameter,
+            Ty::Long,
+        ));
+        assert_eq!(without_function_coercions(&ir, widened), widened);
+        let function = ir.add_expr(IrExpr::type_op(
+            IrTypeOp::ImplicitCoercion,
+            parameter,
+            Ty::fun(vec![], Ty::Int),
+        ));
+        assert_eq!(without_function_coercions(&ir, function), parameter);
+    }
 }

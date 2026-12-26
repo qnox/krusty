@@ -239,11 +239,27 @@ pub(crate) enum InapplicableJvmField {
     MultifileTopLevelProperty,
 }
 
+/// `CONTRACT_NOT_ALLOWED`: `reason` says where a contract is not allowed.
+pub(crate) fn contract_not_allowed(reason: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::CONTRACT_NOT_ALLOWED,
+        message: reason.to_string(),
+    }
+}
+
+/// `ERROR_IN_CONTRACT_DESCRIPTION` for one finding of the description.
+pub(crate) fn error_in_contract_description(finding: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::ERROR_IN_CONTRACT_DESCRIPTION,
+        message: format!("error in contract description: {finding}"),
+    }
+}
+
 /// `NO_CONTEXT_ARGUMENT` for the context parameter written `parameter`.
 pub(crate) fn no_context_argument(parameter: &str) -> NamedMessage {
     NamedMessage {
         name: names::NO_CONTEXT_ARGUMENT,
-        message: format!("no context argument for '{parameter}' found."),
+        message: format!("No context argument for '{parameter}' found."),
     }
 }
 
@@ -457,6 +473,39 @@ pub(crate) fn unresolved_label() -> NamedMessage {
     }
 }
 
+/// `NO_TYPE_ARGUMENTS_ON_RHS`: a bare generic type on the right of `is` or `as` whose arguments the
+/// operand's type does not give. `starred` is the type applied to star projections.
+pub(crate) fn no_type_arguments_on_rhs(count: usize, starred: &str) -> NamedMessage {
+    let expected = if count == 1 {
+        "One type argument".to_string()
+    } else {
+        format!("{count} type arguments")
+    };
+    NamedMessage {
+        name: names::NO_TYPE_ARGUMENTS_ON_RHS,
+        message: format!(
+            "{expected} expected. Use '{starred}' if you do not intend to pass type arguments."
+        ),
+    }
+}
+
+/// `RETURN_FOR_BUILT_IN_SUSPEND`: a `return@suspend` that leaves a lambda through the implicit label
+/// of the built-in `suspend` call it is passed to.
+pub(crate) fn return_for_built_in_suspend() -> NamedMessage {
+    NamedMessage {
+        name: names::RETURN_FOR_BUILT_IN_SUSPEND,
+        message: "Using implicit label for this lambda is prohibited.".to_string(),
+    }
+}
+
+/// `UNDERSCORE_IS_RESERVED`: a declaration named with underscores only and without back-ticks.
+pub(crate) fn underscore_is_reserved() -> NamedMessage {
+    NamedMessage {
+        name: names::UNDERSCORE_IS_RESERVED,
+        message: "Names _, __, ___, ... are reserved in Kotlin.".to_string(),
+    }
+}
+
 /// `CANNOT_CHECK_FOR_ERASED`: a runtime type test whose target's arguments the operand's type does
 /// not prove.
 pub(crate) fn cannot_check_for_erased(rendered: &str) -> NamedMessage {
@@ -654,6 +703,24 @@ pub fn java_field_shadowed_by_kotlin_property(property: &str) -> NamedMessage {
 /// kotlinc's text of the diagnostic `ReportSubclassCantCallCompanionProtectedNonStaticWithGenerics`
 /// turns from a warning into an error.
 pub const SUBCLASS_COMPANION_PROTECTED_MESSAGE: &str = "Using protected members that are not '@JvmStatic' in the superclass companion is not yet supported.";
+
+/// `===`/`!==` on operands kotlinc refuses to compare by identity (`FORBIDDEN_IDENTITY_EQUALS`).
+pub fn forbidden_identity_equals(left: &str, right: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::FORBIDDEN_IDENTITY_EQUALS,
+        message: format!(
+            "identity equality for arguments of types '{left}' and '{right}' is prohibited."
+        ),
+    }
+}
+
+/// A collection literal no factory can build (`UNRESOLVED_COLLECTION_LITERAL`); `detail` says why.
+pub fn unresolved_collection_literal(detail: impl Into<String>) -> NamedMessage {
+    NamedMessage {
+        name: names::UNRESOLVED_COLLECTION_LITERAL,
+        message: detail.into(),
+    }
+}
 
 #[cfg(test)]
 mod tests {

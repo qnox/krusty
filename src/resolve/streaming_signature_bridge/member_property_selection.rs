@@ -158,9 +158,8 @@ impl ProductionSignatureSemantics<'_> {
                             .map(|result| Some(finish(&publication, result, alias)));
                     }
                 }
-                return crate::fir::ResolvedTy::new(captures.published_result(extension.ty))
-                    .map(|result| Some(finish(&publication, result, None)))
-                    .map_err(|_| Self::failure());
+                return Self::resolved(captures.published_result(extension.ty))
+                    .map(|result| Some(finish(&publication, result, None)));
             }
         };
         if let (Some(origin), Some(property)) = (publication_origin, selected.property.as_ref()) {
@@ -198,13 +197,11 @@ impl ProductionSignatureSemantics<'_> {
                         signature.result.get(),
                     )
                     .projection_read_ty();
-                return crate::fir::ResolvedTy::new(captures.published_result(result))
-                    .map(|result| Some(finish(&publication, result, signature.result_alias())))
-                    .map_err(|_| Self::failure());
+                return Self::resolved(captures.published_result(result))
+                    .map(|result| Some(finish(&publication, result, signature.result_alias())));
             }
         }
-        crate::fir::ResolvedTy::new(captures.published_result(selected.ty))
+        Self::resolved(captures.published_result(selected.ty))
             .map(|result| Some(finish(&publication, result, None)))
-            .map_err(|_| Self::failure())
     }
 }

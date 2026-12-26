@@ -101,12 +101,12 @@ impl SecondaryDeclaration {
 pub(super) fn written_signature(
     ir: &IrFile,
     env: &EmitEnv<'_>,
-    constructor: &IrSecondaryCtor,
+    (class, constructor): (&IrClass, &IrSecondaryCtor),
     kept: Option<&[usize]>,
     owner_prefix_tys: &[Ty],
     access: u16,
 ) -> Option<String> {
-    let formatter = super::JvmSignatureFormatter::new(ir, env);
+    let formatter = super::JvmSignatureFormatter::new(ir, env).for_class(class);
     let source_tys = jvm_tys(&constructor.params);
     let all = (0..constructor.params.len()).collect::<Vec<_>>();
     let kept = kept.unwrap_or(&all);
@@ -218,7 +218,14 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
         let sc_signature = if generated {
             None
         } else {
-            written_signature(ir, env, sc, None, &owner_prefix_tys, sc_access)
+            written_signature(
+                ir,
+                env,
+                (self.class, sc),
+                None,
+                &owner_prefix_tys,
+                sc_access,
+            )
         };
         // Reserve this constructor's header — its declared annotations included — before its body
         // interns anything, matching the order kotlinc's writer produces.
