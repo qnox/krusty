@@ -263,6 +263,7 @@ fn build_below_sysroot(
                 .map_err(|error| CinteropError(format!("depends: {error}")))?,
             &options.libraries,
         )?,
+        c_compiler: super::library::c_compiler(),
     })?;
     if let Some(path) = &options.stock_only_signatures {
         writer.add_file(

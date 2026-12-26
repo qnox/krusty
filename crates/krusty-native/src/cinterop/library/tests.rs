@@ -71,6 +71,7 @@ fn build_fixing(name: &str, def: &str, libraries: &[&Path], fixes: QuirkFixes) -
         fixes,
         dependencies: super::super::tool::dependencies(&depends, &libraries)
             .expect("reads the dependencies"),
+        c_compiler: None,
     })
     .expect("builds the library");
     let root = std::env::temp_dir().join(format!("cinterop-{name}-{}", std::process::id()));

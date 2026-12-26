@@ -11,6 +11,7 @@
 //! library's own is declared in the library too, as cinterop does without platform libraries.
 
 mod callables;
+mod def_exports;
 mod emit;
 mod enums;
 mod headers;
@@ -34,6 +35,7 @@ use super::model::{Origin, Storage};
 use super::preprocessor::IncludeDir;
 use crate::NativeTarget;
 use callables::{function_stubs, global_property, Definition};
+pub(crate) use def_exports::c_compiler;
 use headers::{header_id, header_name, HeaderFilter};
 use krusty::klib::write::{KlibPlatform, KlibStamp, KlibWriter};
 use krusty::kotlin_version::{Quirk, QuirkFixes};
@@ -63,6 +65,9 @@ pub(crate) struct InteropRequest<'a> {
     pub(crate) fixes: QuirkFixes,
     /// The libraries the `.def` file's `depends` names, which declare their own headers' types.
     pub(crate) dependencies: Vec<InteropDependency>,
+    /// The C compiler that turns the `.def` file's code into machine code shipped in the library;
+    /// without one, a function that code defines stays declared but not callable.
+    pub(crate) c_compiler: Option<PathBuf>,
 }
 
 /// An interop library this one depends on: what its headers declare is referred to, not declared
@@ -249,6 +254,39 @@ pub(crate) fn interop_library(request: InteropRequest<'_>) -> Result<KlibWriter,
             .aliases
             .extend(enums::enum_aliases(&mapper, id).unwrap_or_default());
     }
+    let def_functions: Vec<&str> = registry
+        .functions
+        .iter()
+        .map(|&index| &declarations.functions[index])
+        .filter(|function| {
+            function.has_body
+                && &*function.origin.file == MAIN_FILE
+                && !excluded.contains(&*function.name)
+        })
+        .map(|function| &*function.name)
+        .collect();
+    let def_archive = match (&request.c_compiler, def_functions.is_empty()) {
+        (Some(compiler), false) => Some(def_exports::compile(
+            &def_exports::Section {
+                compiler,
+                target: request.target,
+                include_dirs: options.include_dirs.iter().map(PathBuf::from).collect(),
+                system_dirs: request
+                    .system_dirs
+                    .iter()
+                    .filter_map(|dir| match dir {
+                        IncludeDir::Disk(path) => Some(path.clone()),
+                        _ => None,
+                    })
+                    .collect(),
+                macros: options.macros.clone(),
+                headers: &header_list,
+                code: &def.code,
+            },
+            &def_functions,
+        )?),
+        _ => None,
+    };
     for &index in &registry.functions {
         let function = &declarations.functions[index];
         if excluded.contains(&*function.name) {
@@ -269,7 +307,7 @@ pub(crate) fn interop_library(request: InteropRequest<'_>) -> Result<KlibWriter,
             }
             true => Some(Definition::Header),
         };
-        if let Ok(stubs) = function_stubs(&mapper, function, definition) {
+        if let Ok(stubs) = function_stubs(&mapper, function, definition, def_archive.is_some()) {
             contents.functions.extend(stubs);
         }
     }
@@ -378,6 +416,15 @@ pub(crate) fn interop_library(request: InteropRequest<'_>) -> Result<KlibWriter,
     writer.set_property("package", &package);
     writer.add_directory("default/resources");
     writer.add_directory(&format!("default/targets/{konan_target}/included"));
+    if let Some(archive) = def_archive {
+        writer.add_file(
+            &format!(
+                "default/targets/{konan_target}/included/{}.a",
+                request.unique_name
+            ),
+            archive,
+        );
+    }
     writer.add_directory(&format!("default/targets/{konan_target}/native"));
     Ok(writer)
 }
