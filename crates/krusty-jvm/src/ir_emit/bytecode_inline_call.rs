@@ -1000,7 +1000,19 @@ impl Emitter<'_> {
             physical,
             supplies,
         } = *call;
-        self.cw.map_inline_callee_signature(target.descriptor);
+        // kotlinc maps the signature of an inline callee that has a method to call. An
+        // `@InlineOnly` callee has none (its body only exists copied into the caller), so the
+        // classes its signature names get no `InnerClasses` row from the call.
+        if !target.inline_only {
+            self.cw.map_inline_callee_signature(target.descriptor);
+        }
+        // The lambda's body is the caller's own code, and kotlinc's type mapper maps the type of
+        // each parameter it declares even though the inliner binds it beside copied instructions.
+        for lambda in lambdas {
+            for descriptor in &lambda.parameter_types {
+                self.cw.declare_inline_lambda_parameter_type(descriptor);
+            }
+        }
         let temporaries = parameters.temporaries();
 
         // Arguments, in order: each is stored right after it is evaluated.
@@ -1114,6 +1126,8 @@ impl Emitter<'_> {
             if omits_line {
                 code.line_mapper().open_no_line_scope();
             }
+            let outer_cast =
+                std::mem::replace(&mut self.inline_only_operand_cast, target.inline_only);
             self.emit_call_operand(
                 call_expression,
                 leading_non_argument_operands,
@@ -1122,6 +1136,7 @@ impl Emitter<'_> {
                 index,
                 code,
             );
+            self.inline_only_operand_cast = outer_cast;
             if index < leading_non_argument_operands {
                 self.cast_dispatch_receiver(args[index], physical[index], code);
             }
