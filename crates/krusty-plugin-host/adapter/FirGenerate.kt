@@ -302,6 +302,10 @@ private class Generation(
 
     private fun DataOutputStream.writeParameter(parameter: FirValueParameter, callable: List<FirTypeParameterSymbol>) {
         val name = parameter.name.asString()
+        if (parameter.isCrossinline || parameter.isNoinline) {
+            val modifier = if (parameter.isCrossinline) "crossinline" else "noinline"
+            throw Refused("the plugin generated the `$modifier` parameter $name, which krusty does not take yet")
+        }
         writeString(name)
         writeType(resolved(parameter.returnTypeRef, name), callable)
         writeBoolean(parameter.isVararg)
