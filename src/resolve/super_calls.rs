@@ -300,8 +300,10 @@ impl Checker<'_> {
         let access_receiver = receiver.ty;
         let matches_qualifier =
             |owner: TypeName| qualifier.is_none_or(|qualifier| owner.qualifier_matches(qualifier));
-        let select = |applied_owner: Ty, interface: bool| {
-            let owner = applied_owner.obj_internal()?;
+        // `forwarder` names the delegating superclass whose forwarder of the property selected on
+        // `applied_owner` the access names.
+        let select = |applied_owner: Ty, interface: bool, forwarder: Option<TypeName>| {
+            let owner = forwarder.or_else(|| applied_owner.obj_internal())?;
             let select_property = |property: &crate::libraries::PropertyInfo| {
                 let visibility = if setter {
                     property.setter_visibility
@@ -372,7 +374,8 @@ impl Checker<'_> {
             let property_producer = selected.property.as_ref().map(|property| property.producer);
             let shadowing_kotlin_property = selected.shadowing_kotlin_property;
             if setter {
-                let setter = selected.setter()?;
+                let mut setter = selected.setter()?;
+                setter.callable.is_abstract &= forwarder.is_none();
                 let mut target = ResolvedSuperCall::selected_setter(
                     receiver.clone(),
                     owner,
@@ -385,7 +388,7 @@ impl Checker<'_> {
                 Some(target)
             } else {
                 let member = selected.read(applied_owner)?;
-                if member.member.is_abstract() {
+                if member.member.is_abstract() && forwarder.is_none() {
                     return None;
                 }
                 let mut target =
@@ -402,7 +405,7 @@ impl Checker<'_> {
             .and_then(Ty::obj_internal)
             .filter(|owner| matches_qualifier(*owner))
         {
-            if let Some(target) = select(Ty::obj_name(owner), false) {
+            if let Some(target) = select(Ty::obj_name(owner), false, None) {
                 return Some(target);
             }
         }
@@ -417,8 +420,13 @@ impl Checker<'_> {
                         .is_none_or(|classifier| !classifier.is_interface())
             })
         }) {
-            if let Some(target) = select(superclass, false) {
-                return Some(target);
+            let target = select(superclass, false, None).or_else(|| {
+                self.delegated_super_member(superclass, |interface| {
+                    select(interface, false, superclass.obj_internal())
+                })
+            });
+            if target.is_some() {
+                return target;
             }
         }
         let matches = direct
@@ -431,7 +439,7 @@ impl Checker<'_> {
                             .is_some_and(|classifier| classifier.is_interface())
                 })
             })
-            .filter_map(|supertype| select(supertype, true))
+            .filter_map(|supertype| select(supertype, true, None))
             .collect::<Vec<_>>();
         match matches.as_slice() {
             [target] => Some(target.clone()),
@@ -539,41 +547,54 @@ impl Checker<'_> {
         if let Some(selected) = self.resolver().select_super_instance(recv, name, args) {
             return self.super_member_reachable(&selected).then_some(selected);
         }
-        let class = recv
-            .non_null()
-            .obj_internal()
-            .and_then(|owner| self.resolver().classifier(owner))?;
-        let delegated_interfaces = class
-            .stable_declaration
-            .and_then(|declaration| {
-                self.resolved_index
-                    .and_then(|index| index.classifier_header(declaration))
-            })
-            .map(|header| {
-                header
-                    .interface_delegations
-                    .iter()
-                    .map(|delegation| delegation.interface.get())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        let mut delegated = delegated_interfaces.iter().filter_map(|interface| {
+        self.delegated_super_member(recv, |interface| {
             self.resolver()
                 .select_symbol(
-                    crate::symbol_resolver::SymRecv::Value(*interface),
+                    crate::symbol_resolver::SymRecv::Value(interface),
                     name,
                     args,
                     &[],
                 )
                 .and_then(crate::symbol_resolver::Symbol::call)
                 .map(|selected| selected.member)
-        });
-        let selected = delegated.next()?;
-        delegated
-            .next()
-            .is_none()
-            .then_some(selected)
-            .filter(|member| self.super_member_reachable(member))
+        })
+        .filter(|member| self.super_member_reachable(member))
+    }
+
+    /// What `pick` answers through an interface that `recv`'s class, or else the nearest of its
+    /// superclasses, implements by delegation. A delegating class declares a forwarder for each
+    /// member of the interface, which is a concrete member a `super` access names. The interface is
+    /// given as that class applies it.
+    fn delegated_super_member<T>(&self, recv: Ty, pick: impl Fn(Ty) -> Option<T>) -> Option<T> {
+        let mut current = recv.non_null();
+        loop {
+            let class = self.resolver().classifier(current.obj_internal()?)?;
+            let header = class.stable_declaration.and_then(|declaration| {
+                self.resolved_index
+                    .and_then(|index| index.classifier_header(declaration))
+            });
+            let source = self.fed_source();
+            let supertypes = crate::symbol_resolver::direct_supertypes(&source, current);
+            let mut picked = header
+                .into_iter()
+                .flat_map(|header| header.interface_delegations.iter())
+                .filter_map(|delegation| {
+                    let interface = delegation.interface.get().obj_internal();
+                    supertypes
+                        .iter()
+                        .copied()
+                        .find(|supertype| supertype.obj_internal() == interface)
+                })
+                .filter_map(&pick);
+            if let Some(selected) = picked.next() {
+                return picked.next().is_none().then_some(selected);
+            }
+            current = supertypes.iter().copied().find(|supertype| {
+                supertype
+                    .obj_internal()
+                    .is_some_and(|owner| self.classifier_is_interface(owner) != Some(true))
+            })?;
+        }
     }
 
     /// A `super` call that selected no executable member. `searched` is the supertype list the
