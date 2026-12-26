@@ -420,6 +420,11 @@ fn hoist_stmt(
         hoist_stmt(ir, arg, suspend_set, typing, value_types, out);
         return;
     }
+    // A discarded bottom value runs its producer and nothing else, as in the splitter.
+    if let IrExpr::BottomValue { producer, .. } = ir.exprs[stmt as usize] {
+        hoist_stmt(ir, producer, suspend_set, typing, value_types, out);
+        return;
+    }
     if let Some(statements) = diverging_value_consumer_statements(ir, &ir.exprs[stmt as usize]) {
         for statement in statements {
             hoist_stmt(ir, statement, suspend_set, typing, value_types, out);
@@ -1652,6 +1657,48 @@ mod tests {
         assert_eq!(
             suspension_bindings, 2,
             "each reference to a shared expression is a distinct evaluation"
+        );
+    }
+
+    #[test]
+    fn a_discarded_bottom_value_hoists_the_suspensions_of_its_producer() {
+        let mut ir = IrFile::default();
+        let suspension = ir.add_expr(IrExpr::UnitInstance);
+        ir.intrinsic_suspension_points.insert(
+            suspension,
+            IrIntrinsicSuspensionPoint {
+                result: Ty::String,
+                kept_call: None,
+            },
+        );
+        let returned = ir.add_expr(IrExpr::Return(Some(suspension)));
+        let producer = ir.add_expr(IrExpr::Block {
+            stmts: vec![returned],
+            value: None,
+        });
+        let discarded = ir.add_expr(IrExpr::BottomValue {
+            producer,
+            completion: crate::ir::IrBottomValueCompletion::FallThroughWhenDiscarded,
+        });
+        let body = ir.add_expr(IrExpr::Block {
+            stmts: vec![discarded],
+            value: None,
+        });
+
+        hoist_suspensions(
+            &mut ir,
+            body,
+            &HashSet::default(),
+            &typing(),
+            &mut HashMap::default(),
+        );
+
+        let IrExpr::Block { stmts, .. } = &ir.exprs[body as usize] else {
+            panic!("hoisting must retain the function body block")
+        };
+        assert!(
+            !stmts.contains(&discarded),
+            "the producer is a statement of the body, not wrapped in the discarded value"
         );
     }
 
