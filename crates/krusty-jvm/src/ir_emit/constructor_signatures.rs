@@ -9,7 +9,7 @@ use super::capture_order::physical;
 use super::declaration_types::class_ctor_jvm_tys;
 use super::signature_formatter::{ConstructorParameter, JvmSignatureFormatter};
 use super::type_descriptor;
-use krusty::ir::{ClassId, IrClass, IrCtorParameterProvenance, IrFile};
+use krusty::ir::{ClassId, IrClass, IrCtorArg, IrCtorParameterProvenance, IrFile};
 use krusty::types::{Ty, TyKind};
 
 /// The primary constructor's `Signature`, or `None` when it needs none.
@@ -120,7 +120,7 @@ fn primary_constructor_parameters(
                 };
                 return ConstructorParameter::OuterInstance(outer);
             }
-            if super::capture_is_added_by_descriptor(ir, class_id, argument) {
+            if capture_is_added_by_descriptor(ir, class_id, argument) {
                 return ConstructorParameter::Descriptor(type_descriptor(descriptor));
             }
             ConstructorParameter::Regular {
@@ -129,4 +129,32 @@ fn primary_constructor_parameters(
             }
         })
         .collect()
+}
+
+/// Whether kotlinc adds the capture parameter to the class by descriptor, so it carries no generic
+/// signature: a capture the inlined call supplies, or any capture of an anonymous object
+/// regenerated at an inline call.
+fn capture_is_added_by_descriptor(
+    ir: &IrFile,
+    class_id: Option<ClassId>,
+    capture: &IrCtorArg,
+) -> bool {
+    capture.capture.as_ref().is_some_and(|capture| {
+        capture.inlined
+            || class_id.is_some_and(|id| ir.specialized_anonymous_classes.contains_key(&id))
+    })
+}
+
+/// Whether the field at `field_index` stores a capture parameter added by descriptor without a
+/// generic field signature.
+pub(super) fn field_is_inlined_capture(
+    ir: &IrFile,
+    class_id: Option<ClassId>,
+    c: &IrClass,
+    field_index: usize,
+) -> bool {
+    c.ctor_args.iter().any(|argument| {
+        argument.field_index == u32::try_from(field_index).ok()
+            && capture_is_added_by_descriptor(ir, class_id, argument)
+    })
 }

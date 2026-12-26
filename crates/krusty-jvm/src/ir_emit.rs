@@ -1626,32 +1626,6 @@ fn assert_determined_member_signatures(ir: &IrFile, c: &krusty::ir::IrClass) {
     }
 }
 
-/// Whether kotlinc adds the capture parameter to the class by descriptor, so it carries no generic
-/// signature: a capture the inlined call supplies, or any capture of an anonymous object
-/// regenerated at an inline call.
-pub(super) fn capture_is_added_by_descriptor(
-    ir: &IrFile,
-    class_id: Option<ClassId>,
-    capture: &krusty::ir::IrCtorArg,
-) -> bool {
-    capture.capture.as_ref().is_some_and(|capture| {
-        capture.inlined
-            || class_id.is_some_and(|id| ir.specialized_anonymous_classes.contains_key(&id))
-    })
-}
-
-fn field_is_inlined_capture(
-    ir: &IrFile,
-    class_id: Option<ClassId>,
-    c: &krusty::ir::IrClass,
-    field_index: usize,
-) -> bool {
-    c.ctor_args.iter().any(|argument| {
-        argument.field_index == u32::try_from(field_index).ok()
-            && capture_is_added_by_descriptor(ir, class_id, argument)
-    })
-}
-
 /// The identity source map of an anonymous object regenerated at an inline call. Its primary file
 /// is the declaration class, not the `$$inlined$` binary name the copy is emitted under.
 fn start_regenerated_anonymous_source_map(
@@ -1950,7 +1924,14 @@ fn emit_class(
         let field_sig = signature_formatter
             .backing_field_signature(c, field_index, ty, type_parameter)
             .filter(|_| !field.is_property_delegate())
-            .filter(|_| !field_is_inlined_capture(ir, Some(class_id), c, field_index));
+            .filter(|_| {
+                !constructor_signatures::field_is_inlined_capture(
+                    ir,
+                    Some(class_id),
+                    c,
+                    field_index,
+                )
+            });
         let physical_name = instance_field_jvm_name(ir, env.run, c, field_index);
         let field_desc = type_descriptor(jvm_value_ty(ty));
         // Coroutine continuation fields are compiler-generated storage, visited eagerly with no
@@ -2882,7 +2863,9 @@ fn emit_enum_class(
         let signature = signature_formatter
             .backing_field_signature(c, field_index, &f.ty, f.type_param.as_deref())
             .filter(|_| !f.is_property_delegate())
-            .filter(|_| !field_is_inlined_capture(ir, None, c, field_index));
+            .filter(|_| {
+                !constructor_signatures::field_is_inlined_capture(ir, None, c, field_index)
+            });
         cw.add_field_late_sig(
             access,
             &physical_name,
