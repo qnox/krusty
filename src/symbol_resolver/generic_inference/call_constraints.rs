@@ -1135,6 +1135,21 @@ fn collect_call_inference_constraints(
                 constraints,
             );
         }
+        // A definitely-non-null face (`T & Any`, as the enhanced Java parameter of `Optional.of`)
+        // constrains its variable from the non-null actual, like the nullable occurrence above.
+        // A nullable actual constrains nothing: `Optional.of(maybeNull)` leaves the variable
+        // uninferred and reports the mismatch, as kotlinc does.
+        TyKind::DefinitelyNotNull(_) if matches!(actual.kind(), TyKind::Nullable(_)) => {}
+        TyKind::DefinitelyNotNull(inner) => {
+            collect_call_inference_constraints(
+                source,
+                inner,
+                actual.non_null(),
+                position,
+                origin,
+                constraints,
+            );
+        }
         TyKind::PlatformNullable(inner) => {
             let actual = nullable_generic_actual(actual);
             // A Java `List<T>!` is published as `MutableList<T>!`. `listOf("x")` reaches `List`,
