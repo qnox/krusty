@@ -420,8 +420,13 @@ impl Checker<'_> {
                         .is_none_or(|classifier| !classifier.is_interface())
             })
         }) {
+            let declares = |class: Ty| {
+                self.resolver()
+                    .select_member_property_applicable_where(class, name, |_| Some((true, 0)))
+                    .is_some_and(|selected| Some(selected.owner) == class.obj_internal())
+            };
             let target = select(superclass, false, None).or_else(|| {
-                self.delegated_super_member(superclass, |interface| {
+                self.delegated_super_member(superclass, declares, |interface| {
                     select(interface, false, superclass.obj_internal())
                 })
             });
@@ -444,6 +449,41 @@ impl Checker<'_> {
         match matches.as_slice() {
             [target] => Some(target.clone()),
             _ => None,
+        }
+    }
+
+    /// A `super.name` read that selected no property: the abstract declaration it names is the
+    /// error (`ABSTRACT_SUPER_CALL`, at the name), otherwise the property is not found.
+    pub(super) fn report_unresolved_super_property_read(
+        &mut self,
+        expression: ExprId,
+        receiver: ImplicitReceiverSelection,
+        qualifier: Option<&str>,
+        name: &str,
+    ) {
+        let source = self.fed_source();
+        let declared_abstract = crate::symbol_resolver::direct_supertypes(&source, receiver.ty)
+            .into_iter()
+            .filter(|supertype| {
+                supertype
+                    .obj_internal()
+                    .is_some_and(|owner| qualifier.is_none_or(|q| owner.qualifier_matches(q)))
+            })
+            .any(|supertype| {
+                self.resolver()
+                    .select_member_property_applicable_where(supertype, name, |_| Some((true, 0)))
+                    .and_then(|selected| selected.read(supertype))
+                    .is_some_and(|member| member.member.is_abstract())
+            });
+        if declared_abstract {
+            let span = self.member_name_span(expression, name);
+            self.diags
+                .report_error(span, crate::diagnostic_wording::abstract_super_call());
+        } else {
+            self.diags.error(
+                self.span(expression),
+                format!("unresolved super property '{name}'"),
+            );
         }
     }
 
@@ -547,7 +587,18 @@ impl Checker<'_> {
         if let Some(selected) = self.resolver().select_super_instance(recv, name, args) {
             return self.super_member_reachable(&selected).then_some(selected);
         }
-        self.delegated_super_member(recv, |interface| {
+        let declares = |class: Ty| {
+            self.resolver()
+                .select_symbol(
+                    crate::symbol_resolver::SymRecv::Value(class),
+                    name,
+                    args,
+                    &[],
+                )
+                .and_then(crate::symbol_resolver::Symbol::call)
+                .is_some_and(|selected| selected.member.owner == class.obj_internal())
+        };
+        self.delegated_super_member(recv, declares, |interface| {
             self.resolver()
                 .select_symbol(
                     crate::symbol_resolver::SymRecv::Value(interface),
@@ -565,9 +616,20 @@ impl Checker<'_> {
     /// superclasses, implements by delegation. A delegating class declares a forwarder for each
     /// member of the interface, which is a concrete member a `super` access names. The interface is
     /// given as that class applies it.
-    fn delegated_super_member<T>(&self, recv: Ty, pick: impl Fn(Ty) -> Option<T>) -> Option<T> {
+    ///
+    /// The walk ends at the first class that declares the member itself (`declares`), abstract or
+    /// not: that declaration replaces any forwarder of a class above it.
+    fn delegated_super_member<T>(
+        &self,
+        recv: Ty,
+        declares: impl Fn(Ty) -> bool,
+        pick: impl Fn(Ty) -> Option<T>,
+    ) -> Option<T> {
         let mut current = recv.non_null();
         loop {
+            if declares(current) {
+                return None;
+            }
             let class = self.resolver().classifier(current.obj_internal()?)?;
             let header = class.stable_declaration.and_then(|declaration| {
                 self.resolved_index

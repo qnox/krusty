@@ -1179,18 +1179,16 @@ impl Body<'_> {
         let (class, index) = self.member_property(None, target)?;
         // An interface's property the named class implements by delegation: the access enters
         // the accessor that class runs for it.
-        if self.ir.classes[class as usize].is_interface {
+        if let Some(named) =
+            krusty::backend::class_tables::delegating_super_class(self.ir, owner, class)
+        {
             let role = if setter {
                 AccessorRole::Setter
             } else {
                 AccessorRole::Getter
             };
             let key = role.key(ResolvedPropertyOverrideTarget::Module(target));
-            let inherited = match self.ir.class_id_by_name(owner) {
-                Some(owner) => self.file_classes()?.tables.table(owner).method(&key),
-                None => None,
-            };
-            if let Some(method) = inherited {
+            if let Some(method) = self.file_classes()?.tables.table(named).method(&key) {
                 return self.direct_member_call(method, receiver, args);
             }
         }
@@ -1245,16 +1243,17 @@ impl Body<'_> {
         let Callee::Super { owner, .. } = callee else {
             return Ok(function);
         };
-        let inherited = declaration
+        let Some(declaring) = declaration
             .dispatch_receiver
             .and_then(|receiver| self.ir.class_id_by_name(receiver))
-            .zip(self.ir.class_id_by_name(*owner));
-        let Some((declaring, class)) = inherited else {
+        else {
             return Ok(function);
         };
-        if class == declaring || !self.ir.classes[declaring as usize].is_interface {
+        let Some(class) =
+            krusty::backend::class_tables::delegating_super_class(self.ir, *owner, declaring)
+        else {
             return Ok(function);
-        }
+        };
         let key = function_key(self.ir, declaring, function);
         let method = self.file_classes()?.tables.table(class).method(&key);
         Ok(method.unwrap_or(function))

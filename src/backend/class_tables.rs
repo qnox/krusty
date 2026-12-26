@@ -390,6 +390,15 @@ pub struct ClassTable {
     pub function_invokes: Vec<FunctionInvoke>,
 }
 
+/// The class a `super` access naming `owner` enters for a member of interface `declaring`: the
+/// named class's own slot when it is not that interface, as an interface delegation's forwarder
+/// fills it. `None` when the access enters the interface's own member. Every backend decides this
+/// here and only looks up its own table for the class.
+pub fn delegating_super_class(ir: &IrFile, owner: TypeName, declaring: ClassId) -> Option<ClassId> {
+    let class = ir.class_id_by_name(owner)?;
+    (class != declaring && ir.classes[declaring as usize].is_interface).then_some(class)
+}
+
 impl ClassTable {
     /// The method this class runs for the member `key` names, when a method fills that slot. It
     /// is what a `super` access naming this class enters for a member it inherits from an

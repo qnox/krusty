@@ -38909,7 +38909,7 @@ impl<'a> Checker<'a> {
                         .strip_prefix("super<")
                         .and_then(|tail| tail.split('>').next());
                     if let Some(target) = self.select_super_property_accessor(
-                        dispatch_receiver,
+                        dispatch_receiver.clone(),
                         qualifier,
                         &name,
                         false,
@@ -38919,8 +38919,12 @@ impl<'a> Checker<'a> {
                         self.resolved_super_calls.insert(e, target);
                         return self.set(e, ret);
                     }
-                    self.diags
-                        .error(self.span(e), format!("unresolved super property '{name}'"));
+                    self.report_unresolved_super_property_read(
+                        e,
+                        dispatch_receiver,
+                        qualifier,
+                        &name,
+                    );
                     return self.set(e, Ty::Error);
                 }
             }

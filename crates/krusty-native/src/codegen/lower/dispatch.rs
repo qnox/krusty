@@ -858,11 +858,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// The method class `owner` runs for `function`, an interface's member it does not declare.
     fn inherited_function(&self, owner: TypeName, function: FunId) -> Option<FunId> {
         let ir = self.file.ir;
-        let class = ir.class_id_by_name(owner)?;
         let declaring = ir.class_id_by_name(ir.functions[function as usize].dispatch_receiver?)?;
-        if class == declaring || !ir.classes[declaring as usize].is_interface {
-            return None;
-        }
+        let class = krusty::backend::class_tables::delegating_super_class(ir, owner, declaring)?;
         let key = model::function_key(ir, declaring, function);
         self.file.model.method(class, &key)
     }
@@ -877,17 +874,16 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let CheckedProperty::Member(declaring, _) = self.checked_property(&property)? else {
             return Ok(None);
         };
-        if !self.file.ir.classes[declaring as usize].is_interface {
+        let ir = self.file.ir;
+        let Some(class) =
+            krusty::backend::class_tables::delegating_super_class(ir, owner, declaring)
+        else {
             return Ok(None);
-        }
+        };
         let key = role.key(krusty::fir::ResolvedPropertyOverrideTarget::Module(
             property,
         ));
-        Ok(self
-            .file
-            .ir
-            .class_id_by_name(owner)
-            .and_then(|class| self.file.model.method(class, &key)))
+        Ok(self.file.model.method(class, &key))
     }
 
     /// A direct call of method `fid` of this file on `receiver`.
