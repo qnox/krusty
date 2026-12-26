@@ -331,6 +331,17 @@ fn kotlin_native_root(version: &str, use_environment: bool) -> Option<PathBuf> {
     })
 }
 
+/// Where `just platform-libraries` makes krusty's platform libraries in a checkout:
+/// `target/cache/platform-libraries`, laid out as `<release>/<target>/<module>.klib`.
+pub fn provisioned_platform_libraries() -> Option<PathBuf> {
+    Some(
+        workspace_root()?
+            .join("target")
+            .join("cache")
+            .join("platform-libraries"),
+    )
+}
+
 /// The Kotlin/Native distribution of `release`, whose `konan/konan.properties` names that
 /// release's target toolchains. It is the one whose stdlib KLIB serves the release.
 pub fn kotlin_native_distribution_for_release(
