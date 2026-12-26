@@ -622,6 +622,17 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 function_interface,
             );
         }
+        // A value already carried as the value class it is cast to is that class: the cast asks
+        // nothing of a box that does not exist.
+        if matches!(
+            op,
+            IrTypeOp::Cast | IrTypeOp::CastNonNull | IrTypeOp::ImplicitCoercion
+        ) && self.physical_type(arg) == Some(type_operand)
+            && self.file.values.unboxed(type_operand) == type_operand.obj_internal()
+            && !type_operand.is_nullable()
+        {
+            return self.expression(arg);
+        }
         let CastFacts {
             erased,
             same_erased_upper_bound,
