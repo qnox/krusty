@@ -1929,11 +1929,7 @@ fn emit_class(
             .map(|(_, parameter)| parameter.as_str())
             .or(field.type_param.as_deref());
         let field_sig = signature_formatter
-            .field_signature(
-                ty,
-                type_parameter,
-                field_visibility::backs_var_property(c, field_index),
-            )
+            .backing_field_signature(c, field_index, ty, type_parameter)
             .filter(|_| !field.is_property_delegate())
             .filter(|_| !field_is_inlined_capture(c, field_index));
         let physical_name = instance_field_jvm_name(ir, env.run, c, field_index);
@@ -2865,11 +2861,7 @@ fn emit_enum_class(
             .flatten();
         let access = field_visibility::declared_field_access(c, field_index, false);
         let signature = signature_formatter
-            .field_signature(
-                &f.ty,
-                f.type_param.as_deref(),
-                field_visibility::backs_var_property(c, field_index),
-            )
+            .backing_field_signature(c, field_index, &f.ty, f.type_param.as_deref())
             .filter(|_| !f.is_property_delegate())
             .filter(|_| !field_is_inlined_capture(c, field_index));
         cw.add_field_late_sig(
