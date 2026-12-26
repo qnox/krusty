@@ -744,18 +744,30 @@ impl<'s> Linker<'_, 's> {
                 "a type-parameter bound `{name:?}` has no exact serialized class declaration"
             ))
         };
+        // A bound a library whose bodies are not read declares (`Any` among them) is answered by
+        // its published metadata, as the provider answers for every other classifier.
+        let published = || {
+            self.sources
+                .declarations
+                .classifier(name)
+                .map(|record| record.is_interface())
+                .ok_or_else(missing)
+        };
         let bodies = self.sources.bodies;
-        let class = match types.bound_classifier(name).ok_or_else(missing)? {
-            KlibIrSignature::Public(signature) => match bodies.public_class(module, signature) {
-                LocatedClass::One(class) => class,
-                LocatedClass::Missing => return Err(missing()),
-                LocatedClass::Several => {
-                    return Err(KlibBodyDeclineReason::SignatureMismatch(format!(
-                        "multiple libraries serialize type-parameter bound `{name:?}`"
-                    )));
+        let class = match types.bound_classifier(name) {
+            None => return published(),
+            Some(KlibIrSignature::Public(signature)) => {
+                match bodies.public_class(module, signature) {
+                    LocatedClass::One(class) => class,
+                    LocatedClass::Missing => return published(),
+                    LocatedClass::Several => {
+                        return Err(KlibBodyDeclineReason::SignatureMismatch(format!(
+                            "multiple libraries serialize continuation bound `{name:?}`"
+                        )));
+                    }
                 }
-            },
-            signature => bodies
+            }
+            Some(signature) => bodies
                 .module_declared_class(module, signature)
                 .map(|(_, class)| class)
                 .ok_or_else(missing)?,

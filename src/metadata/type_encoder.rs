@@ -1330,22 +1330,22 @@ fn encode_type_with_parameter(
                 message.field_varint(3, 1);
             }
             message.field_varint(6, classifier as u64);
-            let annotations = type_annotations(strings, spelled);
+            // kotlinc interns every annotation of the function type, the extension and context
+            // markers included, before the node's abbreviation.
+            let mut annotations = type_annotations(strings, spelled);
             if signature.has_receiver {
-                // kotlinc interns `@ExtensionFunctionType` before the node's abbreviation, though
-                // the annotation message is written after it.
-                strings.class_id(crate::types::type_name("kotlin/ExtensionFunctionType"));
+                annotations.push(extension_function_annotation(strings));
+            }
+            if signature.context_count > 0 {
+                annotations.push(context_function_annotation(
+                    strings,
+                    signature.context_count,
+                ));
             }
             if expansion == Expansion::Expanded {
                 encode_abbreviation(&mut message, strings, spelled, nullable, type_parameters)?;
             }
             add_type_annotations(&mut message, strings, annotations);
-            if signature.has_receiver {
-                add_extension_function_annotation(&mut message, strings);
-            }
-            if signature.context_count > 0 {
-                add_context_function_annotation(&mut message, strings, signature.context_count);
-            }
             if signature.suspend {
                 message.field_varint(1, 1); // Type.flags: SUSPEND_TYPE
             }
@@ -1601,20 +1601,16 @@ fn parameter_name_annotation(strings: &mut StringTable<'_>, name: &str) -> Pb {
     annotation
 }
 
-pub(crate) fn add_extension_function_annotation(message: &mut Pb, strings: &mut StringTable<'_>) {
+fn extension_function_annotation(strings: &mut StringTable<'_>) -> Pb {
     let annotation_id = strings.class_id(crate::types::type_name("kotlin/ExtensionFunctionType"));
     let mut annotation = Pb::new();
     annotation.field_varint(1, annotation_id as u64);
-    message.field_message(strings.type_annotation_field(), &annotation);
+    annotation
 }
 
 /// `@ContextFunctionTypeParams(count = N)` on a context function type. The count is the number of
 /// leading context parameters; they stay ordinary type arguments of `FunctionN`.
-pub(crate) fn add_context_function_annotation(
-    message: &mut Pb,
-    strings: &mut StringTable<'_>,
-    count: usize,
-) {
+fn context_function_annotation(strings: &mut StringTable<'_>, count: usize) -> Pb {
     let annotation_id =
         strings.class_id(crate::types::type_name("kotlin/ContextFunctionTypeParams"));
     let mut value = Pb::new();
@@ -1629,7 +1625,7 @@ pub(crate) fn add_context_function_annotation(
     let mut annotation = Pb::new();
     annotation.field_varint(1, annotation_id as u64);
     annotation.field_message(2, &argument);
-    message.field_message(strings.type_annotation_field(), &annotation);
+    annotation
 }
 
 fn zigzag_i64(value: i64) -> u64 {

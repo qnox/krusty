@@ -538,9 +538,10 @@ fn abbreviation_spelling(
     result: crate::types::Ty,
     abbreviations: &crate::fir::ResolvedTypeAbbreviations,
 ) -> Spelled {
-    let mut spelling = abbreviations
+    let siblings = abbreviations.iter().cloned().collect::<Vec<_>>();
+    let mut spelling = siblings
         .iter()
-        .map(|abbreviation| single_abbreviation_spelling(table, result, abbreviation))
+        .map(|abbreviation| single_abbreviation_spelling(table, result, abbreviation, &siblings))
         .reduce(merge_spellings)
         .unwrap_or_default();
     if let Some(names) = abbreviations.parameter_names() {
@@ -582,12 +583,55 @@ fn merge_spellings(first: Spelled, second: Spelled) -> Spelled {
     base
 }
 
+/// An alias argument that was itself written through an alias keeps that alias where the argument
+/// lands in the expansion: `ArrayList<Names>()` abbreviates as `ArrayList<Names>`, not as
+/// `ArrayList<List<String>>`. `siblings` are the result's other abbreviations; the one at the
+/// expansion's argument position that is exactly the alias parameter names that parameter's
+/// argument.
+fn spell_nested_alias_arguments(
+    table: &SymbolTable,
+    result: crate::types::Ty,
+    (formals, expansion): (&[String], crate::types::Ty),
+    siblings: &[crate::fir::ResolvedTypeAbbreviation],
+    alias_args: &mut [(crate::types::Ty, Spelled)],
+) {
+    let result_arguments = result.non_null().type_args();
+    for (position, argument) in expansion.non_null().type_args().iter().enumerate() {
+        let crate::types::TyKind::TyParam(name, _) = argument.kind() else {
+            continue;
+        };
+        let Some(slot) = formals
+            .iter()
+            .position(|formal| crate::types::TyParamName::from(formal) == name)
+        else {
+            continue;
+        };
+        let (Some(nested), Some(&written)) = (
+            siblings
+                .iter()
+                .find(|sibling| *sibling.argument_path == [position as u32]),
+            result_arguments.get(position),
+        ) else {
+            continue;
+        };
+        let Some((_, spelling)) = alias_args.get_mut(slot) else {
+            continue;
+        };
+        let rooted = crate::fir::ResolvedTypeAbbreviation {
+            argument_path: Box::new([]),
+            ..nested.clone()
+        };
+        *spelling = single_abbreviation_spelling(table, written, &rooted, &[]);
+    }
+}
+
 fn single_abbreviation_spelling(
     table: &SymbolTable,
     result: crate::types::Ty,
     abbreviation: &crate::fir::ResolvedTypeAbbreviation,
+    siblings: &[crate::fir::ResolvedTypeAbbreviation],
 ) -> Spelled {
-    let alias_args = abbreviation
+    let mut alias_args = abbreviation
         .arguments
         .iter()
         .map(|&argument| (argument, Spelled::default()))
@@ -606,6 +650,17 @@ fn single_abbreviation_spelling(
                 )
             })
         });
+    if abbreviation.argument_path.is_empty() {
+        if let Some((_, formals, expansion)) = template {
+            spell_nested_alias_arguments(
+                table,
+                result,
+                (formals, expansion),
+                siblings,
+                &mut alias_args,
+            );
+        }
+    }
     let alias = Spelled {
         alias: Some(abbreviation.alias),
         args: super::type_spellings::expansion_arg_spellings(template, &alias_args),
