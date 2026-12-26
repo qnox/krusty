@@ -513,9 +513,21 @@ impl Checker<'_> {
     /// result with its variables bound by the returned value seen as that classifier.
     fn open_producer_result(&self, returned: Ty, tail: Ty, formals: &[TyParamName]) -> Ty {
         let source = self.fed_source();
-        let mut binds = crate::symbol_resolver::GSigBinds::default();
-        crate::symbol_resolver::unify_ty_from_symbols(&source, tail, returned, &mut binds);
-        let joined = crate::symbol_resolver::ty_subst_keep_unbound(tail, &binds);
+        let producer = crate::libraries::GenericSig {
+            formal_bounds: vec![Vec::new(); formals.len()],
+            formals: formals.to_vec(),
+            receiver: None,
+            params: vec![tail],
+            ret: tail,
+            return_policy: Default::default(),
+        };
+        let binds = crate::symbol_resolver::infer_generic_call_bindings_from_symbols(
+            &source,
+            &producer,
+            [(0, returned, false)],
+            None,
+        );
+        let joined = crate::types::ty_subst_keep_unbound_closed(tail, &binds);
         if crate::types::ty_mentions_param(joined, formals) {
             returned
         } else {

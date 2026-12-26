@@ -83,7 +83,7 @@ impl Checker<'_> {
             {
                 continue;
             }
-            let expected = crate::symbol_resolver::ty_subst_keep_unbound(declared, known_bindings);
+            let expected = crate::types::ty_subst_keep_unbound_closed(declared, known_bindings);
             // The result must be solved by something other than that producer's own completion
             // (`run { m() }` records `Nothing`), which would fix the variable to `Nothing`.
             let solved = matches!(expected.non_null().kind(), TyKind::Fun(function)
