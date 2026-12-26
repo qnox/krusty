@@ -4,6 +4,7 @@ pub(super) mod argument_boundaries;
 mod dependency_inline;
 pub(super) use dependency_inline::ConstructorExpansion;
 mod inline_route;
+mod operand_folding;
 mod reordered_operands;
 
 pub(super) use inline_route::InlineParameterValues;
@@ -24,6 +25,7 @@ use super::checked_arguments::{
 use super::dependency_templates::DependencyInlineDecision;
 use super::inline_body::{ExternalCollectionTransformPlan, ExternalInlineCallRequest};
 use super::{BodyLowering, FirLoweringFailure};
+use reordered_operands::{OperandPlacement, OperandSpill};
 
 #[derive(Clone, Copy)]
 enum CheckedArgumentPolicy<'a> {
@@ -1157,13 +1159,18 @@ impl BodyLowering<'_> {
         } else {
             dispatch_receiver.or(extension_receiver)
         };
+        let placement = OperandPlacement {
+            direct,
+            passable,
+            fallback: OperandSpill::Call,
+        };
         let receiver = match (receiver, receiver_ty) {
-            (Some(receiver), Some(receiver_ty)) if direct => {
-                Some(self.direct_call_operand(receiver, receiver_ty.get()))
-            }
-            (Some(receiver), Some(receiver_ty)) => {
-                Some(self.spill_call_operand(receiver, receiver_ty.get(), &mut statements))
-            }
+            (Some(receiver), Some(receiver_ty)) => Some(self.place_call_operand(
+                receiver,
+                receiver_ty.get(),
+                placement,
+                &mut statements,
+            )),
             (None, None) => None,
             (Some(_), None) | (None, Some(_)) => return None,
         };
@@ -1173,11 +1180,12 @@ impl BodyLowering<'_> {
             let extension_receiver = extension_receiver?;
             Some((
                 parameter,
-                if direct {
-                    self.direct_call_operand(extension_receiver, parameter_ty)
-                } else {
-                    self.spill_call_operand(extension_receiver, parameter_ty, &mut statements)
-                },
+                self.place_call_operand(
+                    extension_receiver,
+                    parameter_ty,
+                    placement,
+                    &mut statements,
+                ),
             ))
         } else {
             None
@@ -1279,196 +1287,6 @@ impl BodyLowering<'_> {
         children
             .into_iter()
             .any(|child| self.writes_value(child, slot))
-    }
-
-    /// Drop an operand local the splice contract does not need.
-    ///
-    /// A dependency inline call keeps its non-lambda operands in source-order locals so that a
-    /// captured lambda operand can reference them. A root operand that is already a plain value —
-    /// a local read or a constant — and is used exactly once by this very call needs no local of
-    /// its own: re-reading it where the call consumes it is the same value in the same order. So
-    /// does the last operand local whatever its value, unless it suspends. A receiver with no
-    /// supplied value arguments can suspend in place: there is no intervening operand evaluation,
-    /// and coroutine lowering still identifies the suspension within the receiver.
-    /// Evaluating the folded value where the call consumes it still runs it after every surviving
-    /// statement. The target then reads an `@InlineOnly` callee's argument in place as kotlinc does.
-    /// A direct element of a vararg operand also folds back because the array is built when that
-    /// argument is evaluated, so the element runs after the
-    /// arguments before it and is stored into the array instead of into a local of its own.
-    /// Keeping a foldable local costs a slot and a copy the reference compiler does not emit, and
-    /// shifts every local the spliced body goes on to use.
-    ///
-    /// Only a value whose source is not written by any surviving statement qualifies, so folding it
-    /// back cannot move a read across a write.
-    fn fold_back_unneeded_operand_locals(
-        &mut self,
-        statements: Vec<ExprId>,
-        receiver: Option<ExprId>,
-        args: Vec<ExprId>,
-    ) -> (Vec<ExprId>, Option<ExprId>, Vec<ExprId>) {
-        let reads_of = |lowering: &Self, slot: u32, expression: ExprId| -> usize {
-            let mut seen = 0;
-            lowering.for_each_value_read(expression, &mut |read| {
-                if read == slot {
-                    seen += 1;
-                }
-            });
-            seen
-        };
-        let mut statements = statements;
-        let mut receiver = receiver;
-        let mut args = args;
-        // Walk back from the last statement: an operand whose evaluation has effects folds back
-        // only while it is the last statement left, so it still runs after every one before it.
-        let mut index = statements.len();
-        while index > 0 {
-            index -= 1;
-            let IrExpr::Variable {
-                index: slot,
-                init: Some(init),
-                ..
-            } = self.ir.expr(statements[index]).clone()
-            else {
-                continue;
-            };
-            // A representation coercion of a constant or of a local read (`4` read as `Int!`)
-            // evaluates nothing of its own, so it folds back like the value it wraps.
-            let mut plain = init;
-            while let IrExpr::TypeOp {
-                op: IrTypeOp::ImplicitCoercion,
-                arg,
-                ..
-            } = self.ir.expr(plain)
-            {
-                plain = *arg;
-            }
-            let sole_receiver = || {
-                args.is_empty()
-                    && receiver
-                        .is_some_and(|operand| self.reads_slot_through_coercions(operand, slot))
-            };
-            let source = match self.ir.expr(plain) {
-                IrExpr::GetValue(source) => Some(*source),
-                IrExpr::Const(_) => None,
-                _ if index + 1 == statements.len()
-                    && (sole_receiver() || !self.operand_suspends(init)) =>
-                {
-                    None
-                }
-                _ => continue,
-            };
-            // Replacement is a root call operand, or one direct element of its vararg array.
-            // Require exactly one such read, and fail closed if the slot is also read by a nested
-            // operand or surviving statement; otherwise removing the declaration would leave that
-            // nested read dangling.
-            let root_uses = args
-                .iter()
-                .chain(receiver.iter())
-                .filter(|&&operand| self.reads_slot_through_coercions(operand, slot))
-                .count();
-            // One direct `GetValue` element of a vararg array is the same single use as a root
-            // operand: folding it back evaluates the element while the array is filled.
-            let element_uses = args
-                .iter()
-                .chain(receiver.iter())
-                .map(|&operand| {
-                    let IrExpr::Vararg { elements, .. } = self.ir.expr(operand) else {
-                        return 0;
-                    };
-                    let elements = elements.clone();
-                    elements
-                        .iter()
-                        .filter(|&&element| {
-                            matches!(self.ir.expr(element), IrExpr::GetValue(read) if *read == slot)
-                        })
-                        .count()
-                })
-                .sum::<usize>();
-            let all_uses: usize = args
-                .iter()
-                .chain(receiver.iter())
-                .map(|&operand| reads_of(self, slot, operand))
-                .sum::<usize>()
-                + statements
-                    .iter()
-                    .enumerate()
-                    .filter(|(other, _)| *other != index)
-                    .map(|(_, &statement)| reads_of(self, slot, statement))
-                    .sum::<usize>();
-            let rewritten = source.is_some_and(|source| {
-                statements.iter().enumerate().any(|(other, &statement)| {
-                    other != index && self.writes_value(statement, source)
-                })
-            });
-            let uses = root_uses + element_uses;
-            if uses != 1 || all_uses != uses || rewritten {
-                continue;
-            }
-            statements.remove(index);
-            let mut vararg_elements = Vec::new();
-            for operand in args.iter_mut().chain(receiver.iter_mut()) {
-                if matches!(self.ir.expr(*operand), IrExpr::GetValue(read) if *read == slot) {
-                    *operand = init;
-                    continue;
-                }
-                // A coercion of the read stays, around the folded value.
-                let mut wrapper = *operand;
-                while let IrExpr::TypeOp {
-                    op: IrTypeOp::ImplicitCoercion,
-                    arg,
-                    ..
-                } = self.ir.expr(wrapper)
-                {
-                    if matches!(self.ir.expr(*arg), IrExpr::GetValue(read) if *read == slot) {
-                        if let IrExpr::TypeOp { arg, .. } = &mut self.ir.exprs[wrapper as usize] {
-                            *arg = init;
-                        }
-                        break;
-                    }
-                    wrapper = *arg;
-                }
-                let IrExpr::Vararg { elements, .. } = self.ir.expr(*operand) else {
-                    continue;
-                };
-                let indexes = elements
-                    .clone()
-                    .into_iter()
-                    .enumerate()
-                    .filter(|(_, element)| {
-                        matches!(self.ir.expr(*element), IrExpr::GetValue(read) if *read == slot)
-                    })
-                    .map(|(index, _)| index)
-                    .collect::<Vec<_>>();
-                if !indexes.is_empty() {
-                    vararg_elements.push((*operand, indexes));
-                }
-            }
-            for (operand, indexes) in vararg_elements {
-                let IrExpr::Vararg { elements, .. } = &mut self.ir.exprs[operand as usize] else {
-                    continue;
-                };
-                for index in indexes {
-                    elements[index] = init;
-                }
-            }
-        }
-        (statements, receiver, args)
-    }
-
-    /// Whether `operand` is a read of `slot`, possibly under representation coercions.
-    fn reads_slot_through_coercions(&self, operand: ExprId, slot: u32) -> bool {
-        let mut current = operand;
-        loop {
-            match self.ir.expr(current) {
-                IrExpr::GetValue(read) => return *read == slot,
-                IrExpr::TypeOp {
-                    op: IrTypeOp::ImplicitCoercion,
-                    arg,
-                    ..
-                } => current = *arg,
-                _ => return false,
-            }
-        }
     }
 
     pub(super) fn wrap_call_statements(&mut self, statements: Vec<ExprId>, call: ExprId) -> ExprId {
@@ -1820,9 +1638,10 @@ impl BodyLowering<'_> {
         Some(self.wrap_call_statements(statements, construction))
     }
 
-    /// A receiver operand (dispatch or extension) of an inline call whose declaration takes it as
-    /// `declared`, selected as `specialized`: passed in place or held in a temporary, and coerced
-    /// to a reference where the declaration takes a scalar receiver as one.
+    /// A receiver operand (dispatch or extension) of a same-file or inline call whose declaration
+    /// takes it as `declared`, selected as `specialized`: passed in place when ordered or
+    /// non-effectful, or held in a temporary at its evaluated representation when reordered with
+    /// effects, and coerced to a reference where the call takes a scalar receiver as one.
     pub(super) fn inline_receiver_operand(
         &mut self,
         receiver: ExprId,
@@ -1832,14 +1651,11 @@ impl BodyLowering<'_> {
         statements: &mut Vec<ExprId>,
         boundary_coercions: Option<&mut Vec<ExprId>>,
     ) -> ExprId {
-        let receiver = if direct {
+        let receiver = if direct || self.passes_reordered_operand_in_place(receiver) {
             // Passed in place, a scalar receiver the declaration takes as a reference
-            // (`Int?.inc()` on an `Int` value) is boxed here, where a materialized one
-            // was boxed by its reference-typed temporary.
-            let operand = self
-                .ir
-                .physical_type(receiver)
-                .or_else(|| self.ir.logical_type(receiver));
+            // (`Int?.inc()` on an `Int` value) is boxed here; when spilled as a reordered
+            // operand, `spill_reordered_operand` keeps the unboxed temporary and boxes at replay.
+            let operand = self.ir.carried_type(receiver);
             let receiver = self.direct_call_operand(receiver, specialized);
             if operand.is_some_and(|operand| !operand.is_reference()) && specialized.is_reference()
             {
@@ -1852,7 +1668,7 @@ impl BodyLowering<'_> {
                 receiver
             }
         } else {
-            self.spill_call_operand(receiver, specialized, statements)
+            self.spill_reordered_operand(receiver, specialized, statements)
         };
         if !specialized.is_reference() && declared.is_reference() {
             let coercion = self.ir.add_expr(IrExpr::type_op(
@@ -1945,7 +1761,7 @@ impl BodyLowering<'_> {
             .collect::<crate::fx_hash::HashMap<_, _>>();
 
         let dispatch_receiver = match dispatch_receiver {
-            Some(receiver) if direct => {
+            Some(receiver) if direct || self.passes_reordered_operand_in_place(receiver) => {
                 let classifier = self.index.enclosing_classifier(callable.declaration)?;
                 Some(self.direct_call_operand(receiver, Ty::obj_name(classifier.classifier)))
             }
@@ -1955,7 +1771,7 @@ impl BodyLowering<'_> {
                 let semantic_receiver =
                     Ty::obj_name(dispatch_class.unwrap_or(classifier.classifier));
                 let storage_receiver = self.ir.physical_type(receiver).unwrap_or(semantic_receiver);
-                Some(self.spill_call_operand(receiver, storage_receiver, &mut statements))
+                Some(self.spill_reordered_operand(receiver, storage_receiver, &mut statements))
             }
             None => None,
         };
@@ -2392,14 +2208,14 @@ impl BodyLowering<'_> {
                         }
                         let value = if preserve || self.ir.is_delegated_property_operand(value) {
                             value
-                        } else if direct
-                            || (passable
-                                && (implicit_context_values.contains(&value)
-                                    || self.passes_reordered_operand_in_place(value)))
-                        {
-                            self.direct_call_operand(value, parameter_ty)
                         } else {
-                            self.spill_reordered_operand(value, parameter_ty, &mut statements)
+                            let placement = OperandPlacement {
+                                direct: direct
+                                    || (passable && implicit_context_values.contains(&value)),
+                                passable,
+                                fallback: OperandSpill::Materialized,
+                            };
+                            self.place_call_operand(value, parameter_ty, placement, &mut statements)
                         };
                         Some(match policy {
                             CheckedArgumentPolicy::SameFileInline {
@@ -2493,33 +2309,6 @@ impl BodyLowering<'_> {
             defaults,
             boundary_coercions,
         })
-    }
-
-    pub(super) fn spill_call_operand(
-        &mut self,
-        value: ExprId,
-        ty: Ty,
-        statements: &mut Vec<ExprId>,
-    ) -> ExprId {
-        let (declaration, temporary) = self.value_temporary(value, ty);
-        self.ir.call_operand_bindings.insert(declaration);
-        statements.push(declaration);
-        let read = self.ir.add_expr(IrExpr::GetValue(temporary));
-        // This read is generated while normalizing checked argument evaluation order, so it has no
-        // source FIR node of its own. Preserve the already-specialized semantic operand type anyway:
-        // a backend may need to distinguish `UInt` from its `int` carrier when the selected
-        // declaration stores the value in an erased reference slot.
-        self.ir.set_logical_type(read, ty);
-        read
-    }
-
-    /// Preserve the checker-selected logical operand type on the allocation-free ordered path.
-    /// Any representation-changing conversion is already explicit on the checked FIR receiver or
-    /// argument and was lowered before this point. The consumer's selected parameter is already on
-    /// the call node; writing it onto `value` would mutate the producer's semantic type (`Char - Int`
-    /// consumed by `compareTo(Int)` must remain `Char`).
-    fn direct_call_operand(&mut self, value: ExprId, _target: Ty) -> ExprId {
-        value
     }
 }
 

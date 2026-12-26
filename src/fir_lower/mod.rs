@@ -94,6 +94,11 @@ mod sink;
 mod source_calls;
 mod statement;
 mod string_concatenation;
+mod synthesized_lambda;
+pub(crate) use synthesized_lambda::{
+    declare_synthesized_lambda, expand_synthesized_invocation, finish_synthesized_lambda,
+    release_expanded_lambda_name, SynthesizedLambdaBody, SynthesizedLambdaDeclaration,
+};
 mod tailrec;
 mod type_operations;
 mod version_wrappers;
