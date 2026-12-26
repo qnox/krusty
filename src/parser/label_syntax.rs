@@ -34,7 +34,7 @@ mod tests {
     #[test]
     fn explicit_type_arguments_are_followed_by_a_labelled_trailing_lambda() {
         let source = "\
-fun f(r: R) {
+fun f(r: Receiver) {
     run<Unit> l@{ return@l }
     r.run<Unit> m@{ return@m }
 }
