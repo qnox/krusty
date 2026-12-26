@@ -16,7 +16,8 @@ use krusty_native::{Arch, CraneliftBackend, Entry, NativeTarget};
 
 use super::common;
 use super::interop::{
-    c_compiler, c_object, fixture, Scratch, POINTER_IMPLEMENTATION, SUM_IMPLEMENTATION,
+    c_compiler, c_object, fixture, struct_fields, Scratch, POINTER_IMPLEMENTATION,
+    SUM_IMPLEMENTATION,
 };
 use krusty::features::Session;
 
@@ -435,10 +436,13 @@ fn an_official_library_body_calls_its_interop_klib_c_function_directly() {
         return require("the Native stdlib KLIB");
     };
     let scratch = Scratch::new();
+    let Some(interop) = fixture() else {
+        return require("the Kotlin/Native distribution");
+    };
     let Some(library) = official_library(
         &scratch.0,
         SUM_PRODUCER,
-        &["-l".to_owned(), fixture().display().to_string()],
+        &["-l".to_owned(), interop.display().to_string()],
     ) else {
         return require("the Kotlin/Native distribution");
     };
@@ -446,7 +450,7 @@ fn an_official_library_body_calls_its_interop_klib_c_function_directly() {
         target,
         &[
             stdlib,
-            KlibLibraryInput::dependency(fixture()),
+            KlibLibraryInput::dependency(interop),
             KlibLibraryInput::dependency(library),
         ],
         SUM_CONSUMER,
@@ -783,8 +787,9 @@ fn an_official_library_body_takes_the_address_of_an_interop_struct() {
         return require("the Native stdlib KLIB");
     };
     let scratch = Scratch::new();
-    let structs = Path::new(krusty::toolchain::checkout_root())
-        .join("tests/fixtures/native_cinterop/struct_fields.klib");
+    let Some(structs) = struct_fields() else {
+        return require("the Kotlin/Native distribution");
+    };
     let Some(library) = official_library(
         &scratch.0,
         POINTED_PRODUCER,
@@ -920,8 +925,9 @@ fn an_official_library_body_reads_and_writes_the_fields_of_an_interop_struct() {
         return require("the Native stdlib KLIB");
     };
     let scratch = Scratch::new();
-    let structs = Path::new(krusty::toolchain::checkout_root())
-        .join("tests/fixtures/native_cinterop/struct_fields.klib");
+    let Some(structs) = struct_fields() else {
+        return require("the Kotlin/Native distribution");
+    };
     let Some(library) = official_library(
         &scratch.0,
         RECORD_PRODUCER,
@@ -1008,8 +1014,9 @@ fn an_official_library_body_carries_an_interop_struct_through_a_type_parameter()
         return require("the Native stdlib KLIB");
     };
     let scratch = Scratch::new();
-    let structs = Path::new(krusty::toolchain::checkout_root())
-        .join("tests/fixtures/native_cinterop/struct_fields.klib");
+    let Some(structs) = struct_fields() else {
+        return require("the Kotlin/Native distribution");
+    };
     let Some(library) = official_library(
         &scratch.0,
         GENERIC_PRODUCER,
@@ -1082,8 +1089,9 @@ fn an_official_library_body_compares_two_pointers_to_one_interop_struct() {
         return require("the Native stdlib KLIB");
     };
     let scratch = Scratch::new();
-    let structs = Path::new(krusty::toolchain::checkout_root())
-        .join("tests/fixtures/native_cinterop/struct_fields.klib");
+    let Some(structs) = struct_fields() else {
+        return require("the Kotlin/Native distribution");
+    };
     let Some(library) = official_library(
         &scratch.0,
         POINTER_EQUALITY_PRODUCER,
@@ -1145,8 +1153,9 @@ fn an_official_library_body_reads_the_address_of_an_interop_struct() {
         return require("the Native stdlib KLIB");
     };
     let scratch = Scratch::new();
-    let structs = Path::new(krusty::toolchain::checkout_root())
-        .join("tests/fixtures/native_cinterop/struct_fields.klib");
+    let Some(structs) = struct_fields() else {
+        return require("the Kotlin/Native distribution");
+    };
     let Some(library) = official_library(
         &scratch.0,
         ADDRESS_PRODUCER,
@@ -1207,10 +1216,13 @@ fn an_official_library_body_passes_the_ptr_of_a_pointed_to_a_values_ref_paramete
         return require("the Native stdlib KLIB");
     };
     let scratch = Scratch::new();
+    let Some(interop) = fixture() else {
+        return require("the Kotlin/Native distribution");
+    };
     let Some(library) = official_library(
         &scratch.0,
         POINTER_ARGUMENT_PRODUCER,
-        &["-l".to_owned(), fixture().display().to_string()],
+        &["-l".to_owned(), interop.display().to_string()],
     ) else {
         return require("the Kotlin/Native distribution");
     };
@@ -1218,7 +1230,7 @@ fn an_official_library_body_passes_the_ptr_of_a_pointed_to_a_values_ref_paramete
         target,
         &[
             stdlib,
-            KlibLibraryInput::dependency(fixture()),
+            KlibLibraryInput::dependency(interop),
             KlibLibraryInput::dependency(library),
         ],
         POINTER_ARGUMENT_CONSUMER,

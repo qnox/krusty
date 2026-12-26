@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
 use krusty::backend::Backend as _;
 use krusty::diag::DiagSink;
@@ -73,9 +74,34 @@ impl Drop for Scratch {
     }
 }
 
-pub(super) fn fixture() -> PathBuf {
-    Path::new(krusty::toolchain::checkout_root())
-        .join("tests/fixtures/native_cinterop/direct_call.klib")
+/// Kotlin/Native's own interop library of `tests/fixtures/native_cinterop/<name>.def`, made once
+/// per process by the provisioned distribution's `cinterop` (recorded under the shared reference
+/// archive) and left unpacked in the scratch root. `None` without a Kotlin/Native distribution.
+fn interop_library(name: &str, cell: &'static OnceLock<Option<PathBuf>>) -> Option<PathBuf> {
+    cell.get_or_init(|| {
+        crate::reference_recording_support::kotlin_native_root()?;
+        let include = shared_fixtures();
+        let out = common::scratch_dir()?.join(name);
+        Some(common::kotlin_native_cinterop(
+            &include.join(format!("{name}.def")),
+            &include,
+            &["-compiler-option", &format!("-I{}", include.display())],
+            &out,
+        ))
+    })
+    .clone()
+}
+
+/// `direct_call.def`: one scalar function and one pointer function taking a `CValuesRef`.
+pub(super) fn fixture() -> Option<PathBuf> {
+    static LIBRARY: OnceLock<Option<PathBuf>> = OnceLock::new();
+    interop_library("direct_call", &LIBRARY)
+}
+
+/// `struct_fields.def`: a C struct with scalar, floating-point and self-pointer members.
+pub(super) fn struct_fields() -> Option<PathBuf> {
+    static LIBRARY: OnceLock<Option<PathBuf>> = OnceLock::new();
+    interop_library("struct_fields", &LIBRARY)
 }
 
 fn libraries(target: NativeTarget) -> Option<krusty_native::NativeKlibInputs> {
@@ -85,7 +111,7 @@ fn libraries(target: NativeTarget) -> Option<krusty_native::NativeKlibInputs> {
     Some(
         krusty_native::NativeKlibInputs::open(
             &[
-                krusty::klib_libraries::KlibLibraryInput::dependency(fixture()),
+                krusty::klib_libraries::KlibLibraryInput::dependency(fixture()?),
                 krusty::klib_libraries::KlibLibraryInput::platform_stdlib(
                     stdlib,
                     krusty::klib_libraries::KlibStdlibSemantics::Native,
