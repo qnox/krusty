@@ -52,7 +52,6 @@ coroutines/inlineClasses/resume/covariantOverrideSuspendFunWithNullableInlineCla
 coroutines/inlinedTryCatchFinally.kt
 coroutines/kt45377.kt
 coroutines/longRangeInSuspendCall.kt
-coroutines/tailCallOptimizations/crossinline.kt
 coroutines/tailCallOptimizations/unit/functionReference.kt
 coroutines/tryFinallyWithHandleResult.kt
 coroutines/varSpilling/fakeInlinerVariables.kt

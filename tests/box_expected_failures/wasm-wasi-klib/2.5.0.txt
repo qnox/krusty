@@ -50,7 +50,6 @@ coroutines/inlineGenericFunCalledFromSubclass.kt
 coroutines/inlinedTryCatchFinally.kt
 coroutines/kt45377.kt
 coroutines/longRangeInSuspendCall.kt
-coroutines/tailCallOptimizations/crossinline.kt
 coroutines/tryFinallyWithHandleResult.kt
 coroutines/varSpilling/fakeInlinerVariables.kt
 delegatedProperty/delegateToConstVal.kt

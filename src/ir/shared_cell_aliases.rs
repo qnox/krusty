@@ -9,6 +9,8 @@
 use super::{ExprId, IrExpr, IrFile};
 use crate::types::Ty;
 
+pub mod holders;
+
 impl IrFile {
     /// The element type of the cell `init` yields, when it is a cell: one a declaration creates,
     /// or the one a marked class capture field stores.
