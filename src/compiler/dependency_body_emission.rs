@@ -708,6 +708,8 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                     !iteration_roots
                         .iter()
                         .any(|root| root.identity() == *constructor)
+                        && !support_state.emitted.contains_key(*constructor)
+                        && !support_state.in_progress.contains_key(*constructor)
                 })
                 .filter_map(|constructor| platform.external_callable_by_dependency(constructor))
                 .map(|(_, realization)| realization)
