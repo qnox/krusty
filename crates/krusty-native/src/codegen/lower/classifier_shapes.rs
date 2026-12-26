@@ -145,6 +145,41 @@ const RUNTIME_PROVIDED: &[(&str, &str)] = &[
     ("kotlin/ranges/IntRange", "kt_type_int_range"),
     ("kotlin/ranges/ClosedRange", "kt_type_closed_range"),
     ("kotlin/enums/EnumEntries", "kt_type_enum_entries_interface"),
+    ("kotlin/Pair", "kt_type_pair"),
+    ("kotlin/ranges/IntProgression", "kt_type_int_progression"),
+    ("kotlin/ranges/LongProgression", "kt_type_long_progression"),
+    ("kotlin/ranges/CharProgression", "kt_type_char_progression"),
+    ("kotlin/ranges/UIntProgression", "kt_type_uint_progression"),
+    (
+        "kotlin/ranges/ULongProgression",
+        "kt_type_ulong_progression",
+    ),
+];
+
+/// The classifiers the runtime names a descriptor for that no source can type-test or extend: the
+/// runtime's own bookkeeping classes, and library classes that are internal or whose checks the
+/// compiler settles without a descriptor. `every_named_runtime_descriptor_is_accounted_for` fails
+/// for a descriptor that is neither in [`RUNTIME_PROVIDED`] nor here, so a new one is a decision.
+#[cfg(test)]
+const RUNTIME_ONLY: &[&str] = &[
+    "kotlin.Any",
+    "kotlin.Result",
+    "kotlin.Result.Failure",
+    "kotlin.collections.AbstractList.IteratorImpl",
+    "kotlin.collections.ArrayList.Itr",
+    "kotlin.collections.EmptyIterator",
+    "kotlin.collections.EmptyMap",
+    "kotlin.collections.EmptySet",
+    "kotlin.collections.IndexedValue",
+    "kotlin.collections.IndexingIterable",
+    "kotlin.collections.IndexingIterator",
+    "kotlin.collections.SubList",
+    "kotlin.enums.EnumEntriesList",
+    "kotlin.native.internal.KTypeImplForTypeParametersWithRecursiveBounds",
+    "kotlin.native.internal.KTypeParameterImpl",
+    "kotlin.native.internal.NativePtr",
+    "kotlin.reflect.KTypeImpl",
+    "kotlinx.cinterop.CPointer",
 ];
 
 /// The runtime's own descriptor of a standard-library classifier whose instances the runtime makes.
@@ -1019,6 +1054,57 @@ mod tests {
             }
         }
         None
+    }
+
+    #[test]
+    fn every_named_runtime_descriptor_is_accounted_for() {
+        let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime");
+        let mut unaccounted = Vec::new();
+        for entry in std::fs::read_dir(directory).expect("read the runtime sources") {
+            let path = entry.expect("a runtime entry").path();
+            if !path.extension().is_some_and(|extension| extension == "c") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).expect("read a runtime source");
+            for marker in ["KT_NAMED(", "KT_RANGE_TYPE("] {
+                for (at, _) in source.match_indices(marker) {
+                    let mut rest = &source[at + marker.len()..];
+                    if marker == "KT_RANGE_TYPE(" {
+                        // The first argument is the descriptor's own identifier.
+                        let Some((_, after)) = rest.split_once(',') else {
+                            continue;
+                        };
+                        rest = after;
+                    }
+                    // Only a call that writes both names as literals: `"package.", "Simple"`.
+                    let literals = |text: &str| -> Option<(String, String)> {
+                        let text = text.trim_start().strip_prefix('"')?;
+                        let (package, text) = text.split_once('"')?;
+                        let text = text.trim_start().strip_prefix(',')?;
+                        let text = text.trim_start().strip_prefix('"')?;
+                        let (name, _) = text.split_once('"')?;
+                        (package.ends_with('.') && !name.is_empty())
+                            .then(|| (package.to_owned(), name.to_owned()))
+                    };
+                    let Some((package, name)) = literals(rest) else {
+                        continue;
+                    };
+                    let qualified = format!("{package}{name}");
+                    let provided = RUNTIME_PROVIDED
+                        .iter()
+                        .any(|(identity, _)| identity.replace('/', ".") == qualified);
+                    if !provided && !RUNTIME_ONLY.contains(&qualified.as_str()) {
+                        unaccounted.push(qualified);
+                    }
+                }
+            }
+        }
+        unaccounted.sort();
+        unaccounted.dedup();
+        assert!(
+            unaccounted.is_empty(),
+            "runtime descriptors with neither a RUNTIME_PROVIDED row nor a RUNTIME_ONLY reason: {unaccounted:?}"
+        );
     }
 
     #[test]
