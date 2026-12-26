@@ -1225,6 +1225,23 @@ impl<'s> CallLinker for Linker<'_, 's> {
         self.sources.callees.continuation_intrinsic(&identity)
     }
 
+    fn coroutine_context(
+        &self,
+        signature: &KlibDeclarationSignature,
+    ) -> Result<bool, KlibBodyDeclineReason> {
+        let identity = match self
+            .sources
+            .bodies
+            .linked_origin(&self.active_module, signature)
+        {
+            KlibCalleeOrigin::Exact(identity) => identity,
+            // An intrinsic is a positive fact about one exact declaration; the call's own
+            // linking reports the canonical producer-origin ambiguity.
+            KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => return Ok(false),
+        };
+        self.sources.callees.coroutine_context(&identity)
+    }
+
     fn unintercepted_suspension(
         &self,
         signature: &KlibDeclarationSignature,
