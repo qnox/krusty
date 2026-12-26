@@ -1610,6 +1610,18 @@ where
             },
             diags,
         );
+        no_expect_for_actual::report_weak_incompatibilities(
+            &mismatches.incompatible_results,
+            &files,
+            &pass1_headers,
+            session,
+            target,
+            &no_expect_for_actual::ModuleNames {
+                sources,
+                compilation: session.module_name(),
+            },
+            diags,
+        );
         no_expect_for_actual::report_ir_unactualized_members(
             &mismatches.unactualized_members,
             &files,

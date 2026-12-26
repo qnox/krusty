@@ -89,6 +89,9 @@ pub(crate) fn expect_actual_ir_incompatibility(
 /// `expect` member without an implementation.
 pub(crate) const CLASS_SCOPES_REASON: &str = "some 'expect' members have no 'actual' ones";
 
+/// Why a pair whose written result types differ is incompatible.
+pub(crate) const RETURN_TYPE_REASON: &str = "the return types are different";
+
 /// `EXPECT_ACTUAL_IR_MISMATCH`, which kotlinc's IR actualizer reports for an `expect` callable whose
 /// same-named `actual` cannot be its counterpart at all. The text follows the actualizer's own
 /// template, with each declaration rendered as it renders the symbols of `NO_ACTUAL_FOR_EXPECT`.

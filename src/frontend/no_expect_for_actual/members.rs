@@ -267,7 +267,7 @@ pub(super) fn report_members(
                         expect,
                         (
                             crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_RETURN_TYPE,
-                            "the return types are different",
+                            crate::diagnostic_wording::RETURN_TYPE_REASON,
                         ),
                         &Owner {
                             counterparts,
