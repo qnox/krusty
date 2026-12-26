@@ -120,7 +120,7 @@ fn comment_end(bytes: &[u8], piece: &Piece) -> usize {
 }
 
 /// The first offset at or after `at` that is not whitespace or part of a comment.
-fn skip_trivia(bytes: &[u8], mut at: usize) -> usize {
+pub(crate) fn skip_trivia(bytes: &[u8], mut at: usize) -> usize {
     while at < bytes.len() {
         match (bytes[at], bytes.get(at + 1)) {
             (b' ' | b'\t' | b'\r' | b'\n', _) => at += 1,
