@@ -800,7 +800,17 @@ fn native_a_string_encodes_to_a_byte_array() {
 // program. Its answer is kotlinc-native's, checked by compiling it with kotlinc-native 2.4.21.
 #[test]
 fn native_a_lone_surrogate_encodes_to_the_replacement_character() {
-    let source = include_str!("box_regressions/stringEncodeLoneSurrogateNative.kt");
+    // Kept here, not in `box_regressions/`, which the JVM conformance run discovers whole.
+    let source = r#"fun box(): String {
+    val lone = charArrayOf('a', "D800".toInt(16).toChar(), 'b').concatToString()
+    if (!lone.encodeToByteArray().contentEquals(byteArrayOf(97, -17, -65, -67, 98))) return "lone surrogate"
+    try {
+        return "strict accepted " + lone.encodeToByteArray(throwOnInvalidSequence = true).size
+    } catch (e: CharacterCodingException) {
+    }
+    return "OK"
+}
+"#;
     let target = host().expect("Native KLIB/runtime is required for this test");
     let lane = NativeLane {
         target: Some(target),
