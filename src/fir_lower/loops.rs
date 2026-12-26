@@ -590,10 +590,11 @@ impl BodyLowering<'_> {
         // iterable's own `next()`; `hasNext()` stays the protocol's.
         let (iterator_value, iterator_local_ty) = match receiver_next {
             Some(_) => (iterable_value, iterable_ty),
-            None => (
-                self.iterator_call(iterator, iterable_value, iterable_ty)?,
-                iterator_ty.get(),
-            ),
+            None => {
+                let call = self.iterator_call(iterator, iterable_value, iterable_ty)?;
+                self.ir.loop_iterator_calls.insert(call);
+                (call, iterator_ty.get())
+            }
         };
         let iterator_slot = self.allocate_temporary();
         let iterator_declaration = self.ir.add_expr(IrExpr::Variable {

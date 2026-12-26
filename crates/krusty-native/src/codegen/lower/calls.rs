@@ -788,7 +788,7 @@ impl BodyLowering<'_, '_, '_> {
                                     return realized;
                                 }
                                 if let Some(realized) =
-                                    self.iteration_member(signature, receiver, args, *ret)
+                                    self.iteration_member(site, signature, receiver, args, *ret)
                                 {
                                     return realized;
                                 }
@@ -885,7 +885,7 @@ impl BodyLowering<'_, '_, '_> {
                             return realized;
                         }
                         if let Some(realized) =
-                            self.iteration_member(signature, receiver, args, *ret)
+                            self.iteration_member(site, signature, receiver, args, *ret)
                         {
                             return realized;
                         }

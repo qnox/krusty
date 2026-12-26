@@ -2006,6 +2006,11 @@ pub struct IrFile {
     /// `ForLoopsLowering` rebuilt as a `while` is (an `IrComposite`): the declarations it opens with
     /// stay in scope until the loop ends.
     pub transparent_loop_bodies: crate::fx_hash::HashSet<ExprId>,
+    /// The `iterator()` calls of `for` loops over an iterable that is not itself the iterator. The
+    /// iterator such a call returns is held by a compiler-made local that only the loop's own
+    /// `hasNext()` and `next()` read, so a target that realizes the runtime's own iterators may keep
+    /// one in its frame instead of the heap.
+    pub loop_iterator_calls: crate::fx_hash::HashSet<ExprId>,
     /// Post-test loops a counted `for` loop was realized as that keep the `for` loop's origin, with
     /// a body opening with the loop variable's initialization (kotlinc's `FOR_LOOP_NEXT` block
     /// heading a `FOR_LOOP_INNER_WHILE` body: the guarded do-while that steps first). kotlinc's
