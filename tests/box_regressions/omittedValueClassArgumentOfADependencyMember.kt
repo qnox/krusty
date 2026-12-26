@@ -3,6 +3,7 @@
 // value class's carrier to its `$default` stub.
 // MODULE: lib
 // FILE: lib.kt
+import kotlin.jvm.JvmInline
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
