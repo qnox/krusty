@@ -11,6 +11,7 @@ use crate::fir::{
 };
 use crate::fx_hash::HashSet;
 use crate::ir::{ExprId, FunId, IrCheckedArgument, IrExpr, SameModuleInlining};
+use crate::types::TyKind;
 
 #[cfg(test)]
 mod tests;
@@ -173,10 +174,14 @@ impl BodyLowering<'_> {
         };
         // A private `suspend inline` function is only ever inlined: kotlinc writes no state
         // machine for it, so its compiled body is the one method, with the suspension markers
-        // kotlinc's inliner places. Every other suspend callee stays an expansion until its
-        // compiled body reaches parity.
+        // kotlinc's inliner places. So is one the call regenerates a class of for a function
+        // value it passes. Every other suspend callee stays an expansion until its compiled body
+        // reaches parity.
         let suspend_callee = header.flags.has(DeclarationFlags::SUSPEND);
-        if suspend_callee && !self.ir.method_visibility(function).is_private() {
+        if suspend_callee
+            && !self.ir.method_visibility(function).is_private()
+            && !self.regenerates_for_suspend_values(function, inline_lambdas)
+        {
             return Some(ExpansionReason::SuspendCallee);
         }
         let Some(_) = self.index.signature(declaration) else {
@@ -191,6 +196,40 @@ impl BodyLowering<'_> {
             return Some(ExpansionReason::NoTemplate);
         };
         self.template_exclusion(function, body)
+    }
+
+    /// Whether a call to `function` regenerates a class for function values alone: it passes no
+    /// literal lambda, and a suspend lambda of the body captures one of the `crossinline` suspend
+    /// parameters. kotlinc regenerates that lambda's class for the call
+    /// (`NonInlineArgumentForInlineSuspendParameter`), which the compiled body's inliner does and
+    /// the IR expansion does not.
+    fn regenerates_for_suspend_values(
+        &self,
+        function: FunId,
+        inline_lambdas: &[Option<ExprId>],
+    ) -> bool {
+        if inline_lambdas.iter().any(Option::is_some) {
+            return false;
+        }
+        let Some(shape) = self.ir.functions.get(function as usize) else {
+            return false;
+        };
+        let Some(body) = shape.body else {
+            return false;
+        };
+        let first = u32::from(shape.dispatch_receiver.is_some() && !shape.is_static);
+        let values: HashSet<u32> = self
+            .ir
+            .crossinline_parameter_values(function)
+            .into_iter()
+            .filter(|value| {
+                shape.params.get((value - first) as usize).is_some_and(|ty| {
+                    matches!(ty.non_null().kind(), TyKind::Fun(signature) if signature.suspend)
+                })
+            })
+            .collect();
+        !values.is_empty()
+            && retains_in_suspend_lambda(self.ir, body, &values, &mut HashSet::default())
     }
 
     /// What in the IR template `body` of the callee `function` keeps a call to it expanded in IR.
