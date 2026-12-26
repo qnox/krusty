@@ -20,9 +20,14 @@ use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantic
 const PROGRAM: &str =
     include_str!("box_regressions/multimodule/dependencySuspendInlineWithoutPreparedCopy.kt");
 
+/// A library whose reified inline function hands a lambda to a function that is not inline, built
+/// the same way.
+const REIFIED_LAMBDA_PROGRAM: &str =
+    include_str!("box_regressions/multimodule/DependencyReifiedLambdaKeptAsValue.kt");
+
 /// The program's library and consumer sources, by file stem.
-fn modules() -> [(String, String); 2] {
-    let modules = krusty::conformance::split_modules(PROGRAM).expect("a two-module program");
+fn modules(program: &str) -> [(String, String); 2] {
+    let modules = krusty::conformance::split_modules(program).expect("a two-module program");
     let [library, consumer] = modules.as_slice() else {
         panic!("the program declares a library and its consumer");
     };
@@ -37,6 +42,15 @@ fn modules() -> [(String, String); 2] {
 
 #[test]
 fn dependency_suspend_inline_calls_expand_from_bodies_serialized_without_a_prepared_copy() {
+    run_without_prepared_copy(PROGRAM);
+}
+
+#[test]
+fn dependency_reified_lambda_kept_as_a_value_is_specialized_per_expansion() {
+    run_without_prepared_copy(REIFIED_LAMBDA_PROGRAM);
+}
+
+fn run_without_prepared_copy(program: &str) {
     let Some(root) = std::env::var_os("KRUSTY_KOTLIN_NATIVE").map(std::path::PathBuf::from) else {
         assert!(
             std::env::var_os("KRUSTY_REQUIRE_KLIB").is_none(),
@@ -44,7 +58,7 @@ fn dependency_suspend_inline_calls_expand_from_bodies_serialized_without_a_prepa
         );
         return;
     };
-    let [(library_stem, library), (consumer_stem, consumer)] = modules();
+    let [(library_stem, library), (consumer_stem, consumer)] = modules(program);
     let (library_file, consumer_file) =
         (format!("{library_stem}.kt"), format!("{consumer_stem}.kt"));
     assert_eq!(

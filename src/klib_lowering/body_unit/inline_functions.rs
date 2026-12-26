@@ -808,6 +808,16 @@ impl Expansion {
         ir.inline_regions.insert(site);
         let mut copies = spliced.copies.into_values().collect::<Vec<_>>();
         copies.sort_unstable();
+        // A lambda the body keeps as a value is the declaration's own implementation, which still
+        // names the declaration's reified parameters: each expansion gets its own, as an inline
+        // function's expansion does in source.
+        crate::fir_lower::specialize_dependency_lambdas(
+            ir,
+            &copies,
+            function,
+            &bindings.arguments,
+            &bindings.reified,
+        );
         for copy in copies {
             if inline_callee(ir, copy)?.is_some() {
                 self.call(ir, copy)?;
