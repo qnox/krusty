@@ -847,6 +847,10 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             };
             values.push(converted);
         }
+        let (symbol, runtime_answer) = match super::lists::scalar_answer_entry(symbol, ret) {
+            Some(scalar) => (scalar, ret),
+            None => (symbol, runtime_answer),
+        };
         let Some(produced) = self.runtime_call(symbol, carried, runtime_answer, &values)? else {
             return Ok(None);
         };
