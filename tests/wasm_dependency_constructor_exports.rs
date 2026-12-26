@@ -496,7 +496,6 @@ fn wasm_dependency_preserves_defined_iterator_loop_binding() {
 fn wasm_legacy_dependency_publishes_all_lexical_function_override_slots() {
     run_against_legacy_lexical_override(
         include_str!("box_regressions/multimodule/dependencyLexicalFunctionOverrideClosure.kt"),
-        include_bytes!("fixtures/klib_legacy_lexical_function_override/lexicalOverride.klib"),
         "lexicalOverride",
     );
 }
@@ -506,16 +505,18 @@ fn wasm_legacy_dependency_publishes_all_lexical_function_override_slots() {
 fn wasm_legacy_dependency_keeps_lexical_property_implementation_identity() {
     run_against_legacy_lexical_override(
         include_str!("box_regressions/multimodule/dependencyLexicalOverridePaths.kt"),
-        include_bytes!("fixtures/klib_legacy_lexical_override_paths/lexicalOverridePaths.klib"),
         "lexicalOverridePaths",
     );
 }
 
-fn run_against_legacy_lexical_override(source: &str, archive: &[u8], name: &str) {
+fn run_against_legacy_lexical_override(source: &str, name: &str) {
     let modules =
         krusty::conformance::split_modules(source).expect("the shared two-module program");
-    let [_, consumer] = modules.as_slice() else {
+    let [producer, consumer] = modules.as_slice() else {
         panic!("one producer and one consumer");
+    };
+    let [(_, producer_source)] = producer.files.as_slice() else {
+        panic!("the complete producer is in one file");
     };
     let [(_, main)] = consumer.files.as_slice() else {
         panic!("the complete consumer is in one file");
@@ -535,6 +536,13 @@ fn run_against_legacy_lexical_override(source: &str, archive: &[u8], name: &str)
     let consumer = work.join("Main.kt");
     let library = work.join(format!("{name}.klib"));
     std::fs::write(&consumer, &source).expect("write the shared consumer");
+    // The Kotlin/Wasm 2.0.0 producer's exact fake override signatures: the archive is built by
+    // that release, not by the harness's.
+    let archive = crate::fixture_klib_support::wasm_js_klib(
+        "2.0.0",
+        name,
+        &[("Producer.kt", producer_source)],
+    );
     std::fs::write(&library, archive).expect("write the Kotlin/Wasm 2.0.0 archive");
     let reference = crate::reference_wasm_program::run_wasm_reference_program_with_libraries(
         backend.compilation_target(),

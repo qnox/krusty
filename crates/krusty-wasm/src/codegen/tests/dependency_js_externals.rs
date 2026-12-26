@@ -18,6 +18,36 @@ fn serialized_external_functions_run_against_the_javascript_host() {
     );
 }
 
+/// The fixture's `host` library, built from the sources beside it by the newest supported
+/// Kotlin/Wasm compiler and kept in the fixture cache.
+fn host_klib(directory: &str) -> std::path::PathBuf {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+    let names: &[&str] = if directory == "klib_wasm_js_external" {
+        &["Producer.kt", "Pulse.kt"]
+    } else {
+        &["Producer.kt"]
+    };
+    let texts: Vec<String> = names
+        .iter()
+        .map(|name| std::fs::read_to_string(root.join(directory).join(name)).unwrap())
+        .collect();
+    let sources: Vec<(&str, &str)> = names
+        .iter()
+        .zip(&texts)
+        .map(|(name, text)| (*name, text.as_str()))
+        .collect();
+    let release = krusty_test_support::fixture_klib::whole_program_release();
+    let stdlib = krusty::toolchain::kotlin_stdlib_klib_for_release(
+        krusty::compilation_target::CompilationTarget::WasmJs,
+        krusty::kotlin_version::KotlinVersion::parse(&release).expect("a Kotlin release"),
+    )
+    .expect("the Kotlin/Wasm JS standard library of the producing release");
+    krusty_test_support::fixture_klib::cached_wasm_js_library_file(
+        &release, &stdlib, "host", &sources,
+    )
+    .unwrap_or_else(|error| panic!("build the {directory} fixture: {error}"))
+}
+
 fn run_fixture(directory: &str, main: &str) {
     let target = WasmTarget::Js;
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -29,7 +59,7 @@ fn run_fixture(directory: &str, main: &str) {
     .expect("the exact Wasm JS stdlib");
     let provider = KlibLibraries::open(&[
         KlibLibraryInput::platform_stdlib(stdlib, KlibStdlibSemantics::Wasm),
-        KlibLibraryInput::dependency(fixture.join("host.klib")),
+        KlibLibraryInput::dependency(host_klib(directory)),
     ])
     .expect("the Kotlin/Wasm dependency libraries");
     let (outputs, diagnostics) =
