@@ -404,6 +404,7 @@ impl<'a, 'b> Extraction<'a, 'b> {
                 op,
                 arg,
                 same_erased_upper_bound,
+                narrowed_operand,
                 ..
             } => {
                 self.extract(arg)?;
@@ -413,6 +414,9 @@ impl<'a, 'b> Extraction<'a, 'b> {
                     Some(token) => self.token_after(arg, expression, token)?,
                     None => None,
                 };
+                if let Some(narrowed) = narrowed_operand {
+                    self.store_narrowed_operand(expression, narrowed)?;
+                }
                 match op {
                     IrTypeOp::InstanceOf | IrTypeOp::NotInstanceOf => {
                         written.map_or(Draw::Nothing, Draw::At)
@@ -530,6 +534,35 @@ impl<'a, 'b> Extraction<'a, 'b> {
             at += 1;
         }
         Err("an operator that is not written between its operands")
+    }
+
+    /// A written cast keeps the smart cast of its operand on itself. kotlinc's plugin sees that
+    /// smart cast as an operand of its own and stores it first.
+    fn store_narrowed_operand(
+        &mut self,
+        cast: ExprId,
+        narrowed: Ty,
+    ) -> Result<(), &'static str> {
+        let IrExpr::TypeOp { arg, .. } = self.ir.exprs[cast as usize] else {
+            return Err("this cast");
+        };
+        let implicit = self.ir.add_expr(IrExpr::type_op(
+            IrTypeOp::cast_to(narrowed),
+            arg,
+            narrowed,
+        ));
+        self.ir.copy_position(arg, implicit);
+        self.store(implicit, Draw::Ordered)?;
+        if let IrExpr::TypeOp {
+            arg,
+            narrowed_operand,
+            ..
+        } = &mut self.ir.exprs[cast as usize]
+        {
+            *arg = implicit;
+            *narrowed_operand = None;
+        }
+        Ok(())
     }
 
     /// Where `token` is written after `operand`, inside `expression`.
