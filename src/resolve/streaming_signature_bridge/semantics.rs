@@ -1900,12 +1900,10 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 &resolved_type_arguments,
             )?;
             Some({
-                // `select_symbol` has already run the ordinary top-level generic inference
-                // engine. Its callable parameters are the selected declaration's value
-                // parameters after substitution; use them to contextualize postponed
-                // arguments instead of rebuilding inference in the signature graph. The
-                // unique-candidate branch is only a provisional shape used when postponed
-                // arguments prevent applicability from being decided yet.
+                // `select_symbol` already runs top-level generic inference and substitutes the selected
+                // declaration's value parameters; use them to contextualize postponed arguments instead
+                // of rebuilding inference here. The unique-candidate branch is only a provisional shape
+                // while postponed arguments prevent deciding applicability.
                 let beside_reference = arguments.iter().any(|argument| {
                     matches!(argument, Probe::PostponedCallableReference { .. })
                 });
