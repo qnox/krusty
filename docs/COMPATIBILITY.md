@@ -11,11 +11,13 @@ What a compilation does by default depends on the platform:
   its defects. `-Xfix-kotlinc-defects` and `-Xjvm-platform-behavior` correct them.
 - **Kotlin/Native and Kotlin/Wasm follow the language and the declared library contracts by
   default.** Every defect and platform behavior of their kotlinc is fixed, so a program does what
-  the language and the documentation say. `-Xkotlinc-compatible` reproduces kotlinc exactly,
-  and the quirk keys then fix only the quirks they name. Kotlin/Wasm has no compiler entry point of
-  its own yet: its in-process hosts apply the same default (`QuirkFixes::contract`).
+  the language and the documentation say. `-Xkotlinc-compatible` reproduces kotlinc's defects and
+  platform behaviors, and the quirk keys then fix only the quirks they name. Kotlin/Wasm has no
+  compiler entry point of its own yet; the in-process lanes keep reproducing kotlinc, and a future
+  entry point applies the default (`QuirkFixes::contract`).
 
-Native also leaves out some runtime details by default (below); that is a separate key.
+Native also leaves out some runtime details by default (below); `-Xkotlinc-native-runtime` reproduces
+those, so a program that depends on kotlinc-native's exact runtime asks for both keys.
 
 ## Quirks
 

@@ -86,11 +86,11 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
     let mut nopack = false;
     let mut module_name = None;
     let mut fixes = QuirkFixes::NONE;
-    let mut compatible = false;
     let mut arguments = arguments.iter();
     while let Some(argument) = arguments.next() {
         if argument == krusty::kotlin_version::KOTLINC_COMPATIBLE {
-            compatible = true;
+            // The shared reader takes it, after it has expanded the argument files.
+            shared.push(argument.clone());
             continue;
         }
         if let Some(requested) = QuirkFixes::from_argument(argument) {
@@ -209,8 +209,10 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
         .collect();
     let mut options = NativeCompileOptions::new(sources, target);
     // Kotlin/Native follows the language and the declared library contracts by default; only
-    // `-Xkotlinc-compatible` reproduces kotlinc-native's defects and platform behaviors.
-    let fixes = if compatible {
+    // `-Xkotlinc-compatible` reproduces kotlinc-native's defects and platform behaviors. The
+    // shared reader has also read the quirk arguments of argument files.
+    let fixes = fixes.union(read.quirk_fixes);
+    let fixes = if read.kotlinc_compatible {
         fixes
     } else {
         QuirkFixes::contract().union(fixes)
@@ -417,6 +419,25 @@ mod tests {
             fixes("-Xkotlinc-compatible -target linux_x64 a.kt"),
             QuirkFixes::NONE
         );
+    }
+
+    #[test]
+    fn an_argument_file_can_ask_for_kotlinc_compatibility() {
+        let directory = std::env::temp_dir().join(format!("compat-args-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("a scratch directory");
+        let file = directory.join("compat.args");
+        std::fs::write(&file, "-Xkotlinc-compatible\n").expect("an argument file");
+        let Invocation::Compile(options) = parse(&[
+            "-target".to_string(),
+            "linux_x64".to_string(),
+            "a.kt".to_string(),
+            format!("@{}", file.display()),
+        ])
+        .expect("parses") else {
+            panic!("not a compilation");
+        };
+        assert_eq!(options.features.reference().fixes(), QuirkFixes::NONE);
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]

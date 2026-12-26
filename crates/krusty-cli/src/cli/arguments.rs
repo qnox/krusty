@@ -181,8 +181,9 @@ pub(super) fn take_quirk_fixes(arguments: Vec<String>, opts: &mut Options) -> Ve
     let mut sources_only = false;
     for argument in arguments {
         sources_only |= argument == "--";
-        // The JVM is kotlinc-compatible already: the argument asks for what it does.
+        // The JVM is kotlinc-compatible already; Kotlin/Native reads the choice from the options.
         if !sources_only && argument == krusty::kotlin_version::KOTLINC_COMPATIBLE {
+            opts.kotlinc_compatible = true;
             continue;
         }
         match QuirkFixes::from_argument(&argument).filter(|_| !sources_only) {
