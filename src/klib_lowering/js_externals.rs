@@ -44,7 +44,11 @@ pub(crate) fn authenticate_file_private_global(
         return Ok(None);
     };
     if function.base.flags & crate::metadata::function_flags::IS_EXTERNAL == 0 {
-        return Ok(None);
+        // A function private to its file whose whole body is `js(…)`.
+        let Ok(header) = raw_function_header(None, HeaderPurpose::External, arena, function) else {
+            return Ok(None);
+        };
+        return js_code_declaration(source, bodies, identity, (arena, function), &header);
     }
     if crate::metadata::semantic::declaration_visibility(function.base.flags)
         != crate::types::Visibility::Private
@@ -363,6 +367,23 @@ fn authenticate_js_code(
     let Some((arena, function)) = bodies.function(identity) else {
         return Ok(None);
     };
+    // Any operand this contract cannot carry is left to the backend, which declines it by name.
+    let Ok(header) = raw_function_header(Some(selected), HeaderPurpose::External, arena, function)
+    else {
+        return Ok(None);
+    };
+    js_code_declaration(source, bodies, identity, (arena, function), &header)
+}
+
+/// The external declaration `function` is when its whole body is `js(code)` and an operand of it
+/// crosses as a reference or a function value.
+fn js_code_declaration(
+    source: &dyn SymbolSource,
+    bodies: &KlibDeclarationBodies,
+    identity: &KlibDependencyCallable,
+    (arena, function): (&KlibIrArena, &KlibIrFunction),
+    header: &FunctionHeader,
+) -> Result<Option<JsExternalDeclaration>, KlibBodyDeclineReason> {
     let Some((code, returns)) = js_code_body(arena, function) else {
         return Ok(None);
     };
@@ -374,12 +395,7 @@ fn authenticate_js_code(
         .iter()
         .map(|parameter| parameter.name.clone())
         .collect();
-    // Any operand this contract cannot carry is left to the backend, which declines it by name.
-    let Ok(header) = raw_function_header(Some(selected), HeaderPurpose::External, arena, function)
-    else {
-        return Ok(None);
-    };
-    let Ok(shape) = Shape::of(&header) else {
+    let Ok(shape) = Shape::of(header) else {
         return Ok(None);
     };
     let Ok(mut declaration) = external_declaration(
@@ -393,7 +409,7 @@ fn authenticate_js_code(
             returns,
         },
         shape,
-        selected.name(),
+        &function.name,
     ) else {
         return Ok(None);
     };

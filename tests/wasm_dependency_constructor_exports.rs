@@ -1454,7 +1454,9 @@ internal fun makeCounter(): Counter? = js("({ twice: (value) => value * 2 })")
 
 internal fun missingCounter(): Counter? = js("null")
 
-fun probe(): Int = makeCounter()!!.twice(21)
+private fun hiddenCounter(): Counter? = js("({ twice: (value) => value + value + 1 })")
+
+fun probe(): Int = makeCounter()!!.twice(21) + hiddenCounter()!!.twice(1) - 3
 
 fun absent(): Boolean = missingCounter() == null
 
