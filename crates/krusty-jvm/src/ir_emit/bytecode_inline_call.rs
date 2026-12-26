@@ -996,7 +996,12 @@ impl Emitter<'_> {
             physical,
             supplies,
         } = *call;
-        self.cw.map_inline_callee_signature(target.descriptor);
+        // kotlinc maps the signature of an inline callee that has a method to call. An
+        // `@InlineOnly` callee has none (its body only exists copied into the caller), so the
+        // classes its signature names get no `InnerClasses` row from the call.
+        if !target.inline_only {
+            self.cw.map_inline_callee_signature(target.descriptor);
+        }
         let temporaries = parameters.temporaries();
 
         // Arguments, in order: each is stored right after it is evaluated.
