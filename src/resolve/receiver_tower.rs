@@ -38,22 +38,6 @@ pub(super) fn is_unavailable_dispatch_property(
     unavailable_dispatch_receiver(checker, scope) == Some(receiver_identity)
 }
 
-/// The receivers a bare call tries: the available tower, then the class rung a constructor header
-/// may not read yet, which is absent when another callable already owns the name. It is a
-/// candidate that only wins when nothing else applies.
-pub(super) fn unavailable_receiver_last<'a>(
-    receivers: &'a [ImplicitReceiver],
-    unavailable: &'a [ImplicitReceiver],
-    other_candidate_owns_the_name: bool,
-) -> impl Iterator<Item = ImplicitReceiver> + 'a {
-    receivers.iter().copied().chain(
-        unavailable
-            .iter()
-            .copied()
-            .filter(move |_| !other_candidate_owns_the_name),
-    )
-}
-
 /// The class rung a constructor header may not read yet is the last candidate of a name read: an
 /// applicable candidate from any other rung wins, and only when none is left does the selection
 /// land here and report `INSTANCE_ACCESS_BEFORE_SUPER_CALL`.
@@ -663,13 +647,20 @@ impl Checker<'_> {
     /// Report an expression whose selection landed on the class rung a constructor header may not
     /// read yet, at the name it binds.
     pub(super) fn check_expression_unavailable_instance(&mut self, expression: ExprId) {
-        if self.discover_anonymous_captures || !self.unavailable_instance_uses.remove(&expression) {
+        let (used, span) = match self.file.expr(expression) {
+            Expr::Call { callee, .. } => (
+                self.unavailable_instance_uses.remove(&expression)
+                    | self.unavailable_instance_uses.remove(callee),
+                self.span(*callee),
+            ),
+            _ => (
+                self.unavailable_instance_uses.remove(&expression),
+                self.span(expression),
+            ),
+        };
+        if self.discover_anonymous_captures || !used {
             return;
         }
-        let span = match self.file.expr(expression) {
-            Expr::Call { callee, .. } => self.span(*callee),
-            _ => self.span(expression),
-        };
         self.diags.report_error(
             span,
             crate::diagnostic_wording::instance_access_before_super_call(),

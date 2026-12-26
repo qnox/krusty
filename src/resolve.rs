@@ -12272,11 +12272,7 @@ impl<'a> Checker<'a> {
                     Some(CallableCandidateSelection::Selected(_))
                         | Some(CallableCandidateSelection::Ambiguous(..))
                 );
-                for implicit_receiver in receiver_tower::unavailable_receiver_last(
-                    &callee_receivers,
-                    &unavailable_callee_receivers,
-                    top_level_owns_the_name,
-                ) {
+                for implicit_receiver in callee_receivers.iter().copied() {
                     if top_level_owns_the_name
                         && context_receiver_priority::is_context_parameter_receiver(
                             scope,
@@ -12334,11 +12330,7 @@ impl<'a> Checker<'a> {
                 // Member functions on implicit receivers have already had their closer call-tower
                 // opportunity above. A non-callable property contributes no call candidate and does
                 // not shadow a function at a later rung.
-                for implicit_receiver in receiver_tower::unavailable_receiver_last(
-                    &callee_receivers,
-                    &unavailable_callee_receivers,
-                    top_level_owns_the_name,
-                ) {
+                for implicit_receiver in callee_receivers.iter().copied() {
                     if top_level_owns_the_name
                         && context_receiver_priority::is_context_parameter_receiver(
                             scope,
@@ -12394,6 +12386,26 @@ impl<'a> Checker<'a> {
                         receiver_ty,
                         span,
                         CallResultConstraint::direct(expected),
+                    ) {
+                        return ret;
+                    }
+                }
+                // The class under construction is the last candidate of every callable form.
+                if !top_level_owns_the_name {
+                    if let Some(ret) = self.call_unavailable_receiver(
+                        scope,
+                        CallArgs {
+                            call,
+                            args,
+                            arg_tys: &arg_tys,
+                        },
+                        (callee, &fname),
+                        implicit_receiver_calls::UnavailableCallRung {
+                            receivers: &unavailable_callee_receivers,
+                            expected,
+                            span,
+                        },
+                        &mut retained_receiver_call_rejections,
                     ) {
                         return ret;
                     }

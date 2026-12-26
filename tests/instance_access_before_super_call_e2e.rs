@@ -74,3 +74,26 @@ fn an_inapplicable_outer_function_does_not_hide_the_member_under_construction() 
          }\n",
     );
 }
+
+#[test]
+fn an_outer_callable_property_wins_over_the_member_function_under_construction() {
+    common::assert_accepted_like_kotlinc(
+        "open class Base(x: Any)\n\
+         val action: () -> Int = { 1 }\n\
+         class A : Base {\n\
+         \x20   fun action() = 2\n\
+         \x20   constructor() : super(action())\n\
+         }\n",
+    );
+}
+
+#[test]
+fn a_function_valued_member_property_in_a_super_call_argument_is_an_instance_access() {
+    common::assert_error_names_match_kotlinc(
+        "open class Base(x: Any)\n\
+         class A : Base {\n\
+         \x20   val f: () -> Int = { 1 }\n\
+         \x20   constructor() : super(f())\n\
+         }\n",
+    );
+}
