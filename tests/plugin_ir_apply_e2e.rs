@@ -60,6 +60,7 @@ fn callable_type_param(index: u32) -> TypeIdentity {
         classifier: Classifier::TypeParameter {
             owner: TypeParameterOwner::Callable,
             index,
+            definitely_non_null: false,
         },
         nullable: false,
         annotations: Vec::new(),

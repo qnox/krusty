@@ -116,8 +116,21 @@ pub struct ClassHeader {
     pub annotations: Vec<ClassName>,
     /// The class's own type parameters.
     pub type_parameters: Vec<TypeParameterHeader>,
+    /// The type parameters of enclosing declarations that an inner or local class captures, as
+    /// kotlinc lists them after its own.
+    pub captured_type_parameters: Vec<CapturedTypeParameter>,
     pub supertypes: Vec<TypeIdentity>,
     pub members: Vec<MemberHeader>,
+}
+
+/// One type parameter an inner or local class captures.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CapturedTypeParameter {
+    /// The type parameter at `index` of an enclosing class that was sent.
+    Class { owner: ClassName, index: u32 },
+    /// An enclosing function's or property's. A type names it as the capturing class's own, at
+    /// its position among these counted on from the class's type parameters.
+    Callable(TypeParameterHeader),
 }
 
 /// A function or property declared directly in a file of `package` (dot-separated).

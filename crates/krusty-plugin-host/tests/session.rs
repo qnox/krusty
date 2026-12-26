@@ -68,7 +68,11 @@ fn kotlin(name: &str) -> TypeIdentity {
 
 fn type_parameter(owner: TypeParameterOwner, index: u32) -> TypeIdentity {
     TypeIdentity {
-        classifier: Classifier::TypeParameter { owner, index },
+        classifier: Classifier::TypeParameter {
+            owner,
+            index,
+            definitely_non_null: false,
+        },
         nullable: false,
         annotations: Vec::new(),
     }
