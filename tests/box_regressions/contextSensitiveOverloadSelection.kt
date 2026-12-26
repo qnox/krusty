@@ -1,3 +1,4 @@
+// KOTLINC_VERSION: [2.5.0,)
 // LANGUAGE: +ContextSensitiveResolutionUsingExpectedType
 
 enum class MyEnum { EnumValue1, EnumValue2 }
