@@ -8308,9 +8308,7 @@ impl<'a> Checker<'a> {
                         {
                             None
                         } else {
-                            self.check_call_argument_or_postpone_context_sensitive_name(
-                                scope, *argument,
-                            )
+                            self.probe_call_argument_holding_lambda_diagnostics(scope, *argument)
                         }
                     })
                     .collect::<Vec<_>>();
