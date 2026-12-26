@@ -12,7 +12,7 @@ use super::block_splicing::splice_return_blocks;
 use super::control_flow::stmt_diverges;
 use super::suspension_points::expr_calls_suspend;
 use super::value_namespace::{max_value_index, temporary_initializer};
-use super::value_when::owned_nested_blocks;
+use super::value_when::{bind_value_when_to_fresh_local, owned_nested_blocks};
 use super::CoroutineRepresentation;
 
 /// The semantic pieces of a value-position `try`, after peeling the optional result coercion that
@@ -220,6 +220,14 @@ pub(super) fn assign_branch_to_tmp(
             {
                 stmts.push(declaration);
                 stmts.push(value_try);
+                stmts.push(ir.add_expr(IrExpr::SetValue { var: tmp, value }));
+            } else if let Some((declaration, conditional, value)) =
+                bind_value_when_to_fresh_local(ir, representation, v, ty, suspend_set)
+            {
+                // A suspending value-`when` yielded by the branch: its own arms assign the bound
+                // local, so each arm's suspension is a statement of the enclosing region.
+                stmts.push(declaration);
+                stmts.push(conditional);
                 stmts.push(ir.add_expr(IrExpr::SetValue { var: tmp, value }));
             } else if expr_calls_suspend(ir, v, suspend_set) {
                 bound_suspending_value = true;
