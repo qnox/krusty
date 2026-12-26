@@ -1519,10 +1519,17 @@ impl Checker<'_> {
         // members above ordinary extensions, and skip a rung whose only candidates lack context.
         // Later rules share one rung. Argument score there is type fit and omitted defaults;
         // a vararg loses only after element specificity, as a tie-break among equal shapes.
+        let low_priority_annotation =
+            crate::types::type_name("kotlin/internal/LowPriorityInOverloadResolution");
         let tower_rank = |index: usize, candidate: &SelectedCallable| {
-            // Kotlin continues up the tower when only an empty-intersection candidate applies.
-            // A regular applicable candidate wins even when its scope rung is farther away.
+            // Kotlin continues up the tower when only a `@LowPriorityInOverloadResolution` or an
+            // empty-intersection candidate applies. A regular applicable candidate wins even when
+            // its scope rung is farther away.
             (
+                candidate
+                    .callable
+                    .annotations
+                    .contains(&low_priority_annotation),
                 empty_intersection_diagnostics.contains_key(&index),
                 crate::symbol_resolver::site_tower_rank(
                     {
@@ -1548,18 +1555,6 @@ impl Checker<'_> {
         applicable.retain(|(_, _, index, _, _, candidate, _, _)| {
             tower_rank(*index, candidate) == nearest_available_rung
         });
-        let low_priority_annotation =
-            crate::types::type_name("kotlin/internal/LowPriorityInOverloadResolution");
-        let ordinary_priority = |candidate: &SelectedCallable| {
-            !candidate
-                .callable
-                .annotations
-                .contains(&low_priority_annotation)
-        };
-        call_applicability::retain_preferred(
-            &mut applicable,
-            |(_, _, _, _, _, candidate, _, _)| ordinary_priority(candidate),
-        );
         call_applicability::retain_eager_fits(self.file, &mut applicable, |c| {
             !misfits.contains(&c.2)
         });
