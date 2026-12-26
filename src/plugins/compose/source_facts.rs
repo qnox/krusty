@@ -776,6 +776,7 @@ pub(super) fn record(
                 .member
                 .as_ref()
                 .map(|member| member.simple.as_str()),
+            property: None,
         };
         // The recompose lambda names its captured receiver `this_<function>`.
         let receiver = declaration.receiver.map(|ty| (format!("this_{name}"), ty));
