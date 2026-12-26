@@ -518,6 +518,46 @@ impl BodyLowering<'_, '_, '_> {
         Ok(Some(self.builder.block_params(merge)[0]))
     }
 
+    /// The payload of a runtime box read in place. A box is the header followed by its value, so
+    /// the read is one load; a `null` takes the runtime's own unbox, which raises Kotlin's
+    /// `NullPointerException` and is followed by the pending check every runtime call carries.
+    fn unbox_payload(
+        &mut self,
+        object: Value,
+        ty: Ty,
+        suffix: &str,
+    ) -> Result<Option<Value>, Unsupported> {
+        let clif = self.carrier(ty).clif().expect("a box holds a value");
+        let is_null = self.is_null(object);
+        let present = self.builder.create_block();
+        let absent = self.builder.create_block();
+        let merge = self.builder.create_block();
+        self.builder.append_block_param(merge, clif);
+        self.builder.set_cold_block(absent);
+        self.builder.ins().brif(is_null, absent, &[], present, &[]);
+        self.continue_in(present);
+        self.builder.seal_block(present);
+        let payload = self
+            .builder
+            .ins()
+            .load(clif, trusted(), object, model::HEADER_SIZE as i32);
+        self.builder.ins().jump(merge, &[BlockArg::Value(payload)]);
+        self.continue_in(absent);
+        self.builder.seal_block(absent);
+        let raised = self
+            .runtime_call(
+                &format!("kt_unbox_{suffix}"),
+                &[Ty::obj("kotlin/Any")],
+                ty,
+                &[object],
+            )?
+            .expect("a runtime unbox answers its value");
+        self.builder.ins().jump(merge, &[BlockArg::Value(raised)]);
+        self.continue_in(merge);
+        self.builder.seal_block(merge);
+        Ok(Some(self.builder.block_params(merge)[0]))
+    }
+
     /// A representation change between carriers of types already PROJECTED: boxing a scalar into
     /// a reference, unboxing one out, or widening/narrowing between scalars. An undetermined
     /// source leaves the value alone.
@@ -567,6 +607,9 @@ impl BodyLowering<'_, '_, '_> {
                 let Some(suffix) = box_suffix(ty) else {
                     return Err(declined!("an unboxing to `{ty:?}`"));
                 };
+                if is_runtime_payload_box(ty) {
+                    return self.unbox_payload(value, ty, suffix);
+                }
                 self.runtime_call(
                     &format!("kt_unbox_{suffix}"),
                     &[Ty::obj("kotlin/Any")],
@@ -581,6 +624,15 @@ impl BodyLowering<'_, '_, '_> {
             (Some(Carrier::Void), _) => Err("a coercion from `Unit`".into()),
         }
     }
+}
+
+/// Whether the runtime boxes `ty` as the header followed by the bare value: the signed integers,
+/// `Char`, `Boolean` and the floating-point types. The unsigned boxes are descriptors of their own.
+fn is_runtime_payload_box(ty: Ty) -> bool {
+    matches!(
+        ty,
+        Ty::Boolean | Ty::Byte | Ty::Short | Ty::Char | Ty::Int | Ty::Long | Ty::Float | Ty::Double
+    )
 }
 
 /// The file whose layout a boxed value class has: this one, or another, reached through the box
