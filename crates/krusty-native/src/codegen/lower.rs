@@ -45,6 +45,7 @@ mod imported_functions;
 mod interface_descriptors;
 mod interface_records;
 pub(super) use imported_functions::ImportedAbis;
+mod leaf_inlining;
 mod lists;
 pub(super) use classifier_shapes::represents_dependency_classifier;
 pub(super) use lists::realizes_dependency_getter;
@@ -355,6 +356,8 @@ pub fn lower_file(
         dependency_bridges: 0,
         statics: Vec::new(),
         file_init: None,
+        leaves: leaf_inlining::LeafBodies::default(),
+        cannot_throw: Default::default(),
         class_statics: class_statics::FileClassStatics::plan(ir)?,
         file_initialization: krusty::backend::file_initialization::FileInitializationPlan::new(ir),
         lambdas: HashMap::default(),
@@ -417,7 +420,7 @@ pub fn lower_file(
         .iter()
         .map(|(&class, &initializer)| (initializer as usize, class))
         .collect();
-    for index in 0..ir.functions.len() {
+    for index in leaf_inlining::first_lowered(ir) {
         lowering.define_function(index, initialized_enum.get(&index).copied())?;
         if let Some(((_, parameters), entry)) = selected
             .filter(|(function, _)| *function == index as u32)
@@ -617,6 +620,8 @@ struct FileLowering<'a> {
     /// `kt_fileinit_<source>`, declared before any body so a body that touches one of the file's
     /// top-level properties can run the file's initialization first.
     file_init: Option<FuncId>,
+    leaves: leaf_inlining::LeafBodies,
+    cannot_throw: krusty::fx_hash::HashSet<FuncId>,
     /// Which statics wait for their class, and each class's emitted initializer.
     class_statics: class_statics::FileClassStatics,
     /// Which accesses initialize this file, and whether the program's start does.
@@ -853,6 +858,9 @@ impl<'a> FileLowering<'a> {
             .declare_function(symbol, Linkage::Import, &signature)
             .map_err(|error| format!("importing `{symbol}` ({error})"))?;
         self.imports.insert(symbol, id, signature);
+        if exceptions::runtime_cannot_throw(symbol) {
+            self.cannot_throw.insert(id);
+        }
         Ok(id)
     }
 
@@ -957,6 +965,7 @@ impl<'a> FileLowering<'a> {
         // converted into it — a carrier cannot, because `Boolean` and `UByte` share one.
         let carried = self.carrier(result);
         let frontend_config = self.module.target_config();
+        let mut propagates = true;
         let mut context = self.module.make_context();
         context.func.signature = signature;
         let mut builder_context = FunctionBuilderContext::new();
@@ -1011,6 +1020,7 @@ impl<'a> FileLowering<'a> {
                 }
                 // After the body, because only the body knows whether any call was made: a frame
                 // with nothing to propagate through never creates the block at all.
+                propagates = body.propagate.is_some();
                 body.seal_propagation();
                 // Last, because the two above may still be emitting into a dead block — the final
                 // `trap` just above is emitted into one whenever the body ended terminated.
@@ -1022,6 +1032,8 @@ impl<'a> FileLowering<'a> {
         // The emitted function, for when a compiled program answers wrongly and the IR that made it
         // reads correctly — the difference is then in this, and nothing else shows it.
         krusty::trace_compiler!("native", "{name}\n{}", context.func.display());
+        self.leaves.inline_into(&mut context)?;
+        self.leaves.remember(id, &context.func);
         if let Err(error) = self.module.define_function(id, &mut context) {
             return Err(declined!(
                 "compiling `{name}` ({error:?})\n{}",
@@ -1029,6 +1041,9 @@ impl<'a> FileLowering<'a> {
             ));
         }
         self.module.clear_context(&mut context);
+        if !propagates {
+            self.cannot_throw.insert(id);
+        }
         Ok(())
     }
 

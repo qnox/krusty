@@ -4,6 +4,7 @@
 //! source implementor once and enter its own slot before falling through to the runtime shape.
 
 use super::lists::RuntimeEntry;
+use super::objects::TYPE_OFFSET;
 use super::*;
 use krusty::ir::function_bridge_parameters::BridgeArgumentCheck;
 
@@ -59,6 +60,9 @@ pub(super) struct InterfaceStub<'a> {
 /// A class of another file of the module is an arm too: an arm names its class by descriptor.
 pub(super) struct ImplementorArm {
     descriptor: DataId,
+    /// Whether no class can extend the arm's class, so an instance test of it is a comparison of
+    /// the receiver's own descriptor: a final class of this file with no subclass beside it.
+    exact: bool,
     slot: u32,
     params: Vec<ParameterBoundary>,
     declared_ret: Ty,
@@ -77,6 +81,61 @@ pub(super) struct ParameterBoundary {
 }
 
 impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
+    /// Whether `class` is final and no class of this file extends it, which is when an instance
+    /// test of it can only be answered by the receiver's own descriptor.
+    fn class_has_no_subclass(&self, class: ClassId) -> bool {
+        let ir = self.file.ir;
+        let declared = &ir.classes[class as usize];
+        !declared.is_open
+            && !declared.is_abstract
+            && !declared.is_interface
+            && !ir
+                .classes
+                .iter()
+                .any(|other| other.superclass == declared.fq_name)
+    }
+
+    /// Whether `object` is an instance of the class `descriptor` describes, answered as a Boolean.
+    /// A class nothing extends is the receiver's own descriptor and is compared in place; any
+    /// other is the runtime's walk of the receiver's supertypes.
+    fn is_instance_of_class(
+        &mut self,
+        object: Value,
+        descriptor: DataId,
+        exact: bool,
+    ) -> Result<Value, Unsupported> {
+        let address = self.data_address(descriptor);
+        if !exact {
+            return Ok(self
+                .runtime_call(
+                    "kt_is_instance",
+                    &[any(), any()],
+                    Ty::Boolean,
+                    &[object, address],
+                )?
+                .expect("`kt_is_instance` returns a Boolean"));
+        }
+        let loaded = self.builder.create_block();
+        let done = self.builder.create_block();
+        self.builder.append_block_param(done, types::I8);
+        let absent = self.builder.ins().iconst(types::I8, 0);
+        let is_null = self.is_null(object);
+        self.builder
+            .ins()
+            .brif(is_null, done, &[absent.into()], loaded, &[]);
+        self.continue_in(loaded);
+        self.builder.seal_block(loaded);
+        let own = self
+            .builder
+            .ins()
+            .load(types::I64, trusted(), object, TYPE_OFFSET);
+        let same = self.builder.ins().icmp(IntCC::Equal, own, address);
+        self.builder.ins().jump(done, &[same.into()]);
+        self.builder.switch_to_block(done);
+        self.builder.seal_block(done);
+        Ok(self.builder.block_params(done)[0])
+    }
+
     /// The slot that implements one exact dependency declaration in `class`, each parameter paired
     /// with `declared`, the parameter types the dependency declaration states.
     ///
@@ -139,6 +198,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             .collect();
         Some(ImplementorArm {
             descriptor: self.file.classes[class as usize].descriptor,
+            exact: self.class_has_no_subclass(class),
             slot,
             params,
             declared_ret: edge.declared_result,
@@ -177,6 +237,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             .slot(class, &crate::classes::SlotKey::Getter(target))?;
         Some(ImplementorArm {
             descriptor: self.file.classes[class as usize].descriptor,
+            exact: self.class_has_no_subclass(class),
             slot,
             params: Vec::new(),
             declared_ret,
@@ -225,6 +286,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         };
         Ok(Some(ImplementorArm {
             descriptor,
+            exact: false,
             slot,
             params: Vec::new(),
             declared_ret: declared,
@@ -1059,15 +1121,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             self.builder.append_block_param(merge, clif);
         }
         for arm in implementors {
-            let type_address = self.data_address(arm.descriptor);
-            let matches = self
-                .runtime_call(
-                    "kt_is_instance",
-                    &[any(), any()],
-                    Ty::Boolean,
-                    &[object, type_address],
-                )?
-                .expect("`kt_is_instance` returns a Boolean");
+            let matches = self.is_instance_of_class(object, arm.descriptor, arm.exact)?;
             let mine = self.builder.create_block();
             let rest = self.builder.create_block();
             self.builder.ins().brif(matches, mine, &[], rest, &[]);
