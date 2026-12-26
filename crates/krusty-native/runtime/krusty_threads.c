@@ -382,6 +382,7 @@ void kt_runtime_init(void *stack_bottom) {
         kt_running->stack_bottom = (uintptr_t)stack_bottom;
         return;
     }
+    kt_box_caches_fill();
     kt_lock();
     kt_running = kt_thread_new((uintptr_t)stack_bottom, kt_current_thread_id());
     kt_running->number = KT_MAIN_THREAD;

@@ -139,6 +139,9 @@ extern KThread *kt_running;
 /* Whether a second thread has ever been attached; once set it stays, and allocation goes through
    per-thread chunk leases. */
 extern bool kt_multi;
+
+/* Fills the boxed small-value caches; `kt_runtime_init` calls it once, before any thread but the first. */
+void kt_box_caches_fill(void);
 extern bool kt_parallel;
 /* This thread's exception slot in a program that runs its threads in parallel: a field of the block
    `%fs` (`tpidr_el0`, `tp`) points to. Defined by the POSIX layer. */

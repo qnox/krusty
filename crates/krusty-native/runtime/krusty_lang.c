@@ -1047,8 +1047,7 @@ kt_int kt_reference_hash_code(KRef self) {
    the `catch` that names it, and registering the slot is what keeps it alive across the
    allocations a `finally` or a handler's own code may perform along the way.
 
-   `kt_pending_root` is what makes the registration happen once, from whichever entry point runs
-   first, rather than needing a startup hook the generated program has to remember to call.
+   The collector marks the running thread's slot itself, so nothing registers it as a root.
 
    The slot is EXPORTED because generated code reads it directly rather than through a call. That
    is not a micro-optimization: a call clobbers the caller-saved registers, so putting one after
@@ -1056,14 +1055,6 @@ kt_int kt_reference_hash_code(KRef self) {
    A 100,000-deep recursion in the corpus overflowed its stack on exactly that. A load and a
    perfectly predicted branch per call that can throw is the whole price of this design. */
 KRef kt_pending;
-static kt_boolean kt_pending_root;
-
-static void kt_pending_register(void) {
-    if (!kt_pending_root) {
-        kt_pending_root = 1;
-        kt_gc_add_global_root((void **)&kt_pending);
-    }
-}
 
 /* `throw e`: record it and RETURN. The caller's next act is the check below, which is what turns
    the return into propagation. Not unwind tables, because this target has no unwinder: it would
@@ -1072,7 +1063,6 @@ static void kt_pending_register(void) {
    cannot express that, so a value kept in a register across a `try` would be stale after the jump.
    A pending slot is ordinary control flow, identical on every architecture. */
 void kt_throw(KRef thrown) {
-    kt_pending_register();
     KT_PENDING = thrown;
 }
 

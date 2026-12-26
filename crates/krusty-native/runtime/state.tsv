@@ -25,7 +25,6 @@ gc	kt_weak_entries	lock	weak reference table
 gc	kt_weak_reference_type	lock	recorded when the first weak reference is made
 lang	kt_literals	lock	string literal list; grows when a literal is first used
 lang	kt_pending	thread	the exception in flight of the running thread; unused in a -Xnative-parallel program, whose threads keep it in their block
-lang	kt_pending_root	lock	whether kt_pending is registered as a root
 maps	kt_boolean_companion.object	init-once	static object whose fields are never written
 maps	kt_byte_companion.object	init-once	static object whose fields are never written
 maps	kt_char_companion.object	init-once	static object whose fields are never written
@@ -55,13 +54,13 @@ posix_string	kt_shared_error_text	lock	strerror text of a thread with no block o
 posix_thread	kt_finished_threads	atomic	exchanged with C11 atomics
 posix_thread	kt_main_os_thread	thread	the first thread's block
 posix_thread	kt_main_os_thread_set	init-once	set when the first thread starts
-posix_thread	kt_shared_error	lock	errno of a thread with no block of its own
-rt	kt_cache_boolean	lock	boxed small-value cache, filled on first use
-rt	kt_cache_byte	lock	boxed small-value cache, filled on first use
-rt	kt_cache_char	lock	boxed small-value cache, filled on first use
-rt	kt_cache_int	lock	boxed small-value cache, filled on first use
-rt	kt_cache_long	lock	boxed small-value cache, filled on first use
-rt	kt_cache_short	lock	boxed small-value cache, filled on first use
+posix_thread	kt_shared_error	thread	errno of a thread with no block of its own (only foreign threads); one word, a race between two such threads loses a value
+rt	kt_cache_boolean	init-once	filled by kt_box_caches_fill at start, read only afterwards
+rt	kt_cache_byte	init-once	filled by kt_box_caches_fill at start, read only afterwards
+rt	kt_cache_char	init-once	filled by kt_box_caches_fill at start, read only afterwards
+rt	kt_cache_int	init-once	filled by kt_box_caches_fill at start, read only afterwards
+rt	kt_cache_long	init-once	filled by kt_box_caches_fill at start, read only afterwards
+rt	kt_cache_short	init-once	filled by kt_box_caches_fill at start, read only afterwards
 rt	kt_library_quirks	init-once	set by the program before it runs Kotlin code
 start	kt_argc	init-once	program arguments
 start	kt_argv	init-once	program arguments
