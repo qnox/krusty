@@ -441,6 +441,41 @@ impl<'a> Checker<'a> {
     /// Shared operator selection with an optional checked semantic view of the arguments. Range
     /// membership uses this only to authorize a direct comparison through a type parameter's
     /// declared primitive bound; the ordinary call path always derives kinds from source values.
+    /// The bound of a type-parameter operand that declares the operator `name` `site` denotes,
+    /// recorded for the operand as a member call records it. `receiver` otherwise.
+    fn operator_bound_receiver(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        site: ExprId,
+        receiver: Ty,
+        name: &str,
+    ) -> Ty {
+        let Some(bound) = self.type_parameter_member_receiver(scope, receiver, name) else {
+            return receiver;
+        };
+        let operand = match self.file.expr(site) {
+            Expr::Binary { lhs, .. } => *lhs,
+            Expr::Index { array, .. } => *array,
+            Expr::Unary { operand, .. } => *operand,
+            _ => site,
+        };
+        self.selected_bound_receivers.insert(operand, bound);
+        bound
+    }
+
+    /// The receiver type `array[…]`, written at `site`, selects its `get` on: the already
+    /// selected one of a safe access, else the operand's.
+    pub(super) fn indexed_operand(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        site: ExprId,
+        array: ExprId,
+        selected: Option<Ty>,
+    ) -> Ty {
+        let at = selected.unwrap_or_else(|| self.expr(scope, array));
+        self.operator_bound_receiver(scope, site, at, "get")
+    }
+
     fn select_operator(
         &mut self,
         call: OperatorCall<'_, '_>,
@@ -456,6 +491,8 @@ impl<'a> Checker<'a> {
             span,
             expected_result,
         } = call;
+        // A type parameter's operator may be declared by a later bound, as a named member may.
+        let receiver = self.operator_bound_receiver(scope, site, receiver, name);
         // A value typed by a capture selects its operators through the bound the capture reads.
         let receiver = match receiver.kind() {
             TyKind::Captured(_, bounds) => bounds.upper,
@@ -1362,6 +1399,12 @@ impl Checker<'_> {
         span: Span,
         operator_span: Option<Span>,
     ) -> Result<Option<ResolvedOperatorCall>, ()> {
+        let recv = match site {
+            Some(IncDecSite::Expression(site)) => {
+                self.operator_bound_receiver(scope, site, recv, name)
+            }
+            _ => recv,
+        };
         // Collect the semantic family once. Member and extension overload selection are distinct
         // precedence rungs around member extensions, but neither may repeat hierarchy/import walks.
         let callables = self.stable_receiver_callables(recv, name);
