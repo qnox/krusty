@@ -964,8 +964,8 @@ fn implements_abstract_function(
             declaration,
             implementation,
         ) || flexible_function_keys_match(implementation, declaration));
-    // A member that takes the same inputs is the implementation whatever its result: a result that
-    // does not refine the declaration's is the override's own error, not a missing implementation.
+    // An override whose inputs match the declaration implements it: kotlinc reports a result that
+    // does not refine the declaration's as its own error, not as a missing implementation.
     ordinary_implementation
         || provider_slot_implements(
             source,
