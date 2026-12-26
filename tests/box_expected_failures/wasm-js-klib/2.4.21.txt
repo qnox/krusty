@@ -126,7 +126,6 @@ reflection/typeOf/nonReifiedTypeParameters/innerGeneric.kt
 reflection/typeOf/nonReifiedTypeParameters/typeParameterFlags.kt
 reflection/typeOf/nonReifiedTypeParameters/upperBoundUsesOuterClassParameter.kt
 reflection/typeOf/nonReifiedTypeParameters/upperBounds.kt
-reified/callableReferenceInlinedFunFromOtherModule.kt
 reified/reifiedIntersectionTypeArgumentCrossModule.kt
 sam/constructors/sameWrapperClass2.kt
 sam/samWithAbstractToString.kt
