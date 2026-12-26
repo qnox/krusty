@@ -609,7 +609,8 @@ pub fn native_library(
     for (file, text) in sources {
         std::fs::write(work.join(file), text).map_err(|error| error.to_string())?;
     }
-    let output = Command::new(root.join("bin/kotlinc-native"))
+    let mut command = Command::new(root.join("bin/kotlinc-native"));
+    command
         .current_dir(&work)
         .args(["-p", "library", "-module-name", name])
         .arg(format!("-Xklib-relative-path-base={}", work.display()))
@@ -617,9 +618,13 @@ pub fn native_library(
         .arg("-o")
         .arg(work.join(name))
         // Relative to `current_dir`: the fragment arguments name the files the same way.
-        .args(sources.iter().map(|(file, _)| file))
-        .output()
-        .map_err(|error| format!("run kotlinc-native: {error}"))?;
+        .args(sources.iter().map(|(file, _)| file));
+    let output = live_reference::run_reference(
+        &mut command,
+        "fixture-kotlinc-native",
+        live_reference::Weight::Heavy,
+    )
+    .map_err(|error| format!("run kotlinc-native: {error}"))?;
     let result = if output.status.success() {
         std::fs::read(work.join(format!("{name}.klib"))).map_err(|error| error.to_string())
     } else {
