@@ -1297,6 +1297,24 @@ impl JvmBackend {
         emit_opts.inner_class_resolver = Some(inner_class_resolver);
         emit_opts.multifile_facade = multifile_facade.clone();
         emit_opts.plugins = std::rc::Rc::new(native_plugins.host(module_name));
+        let Ok(access_plan) = crate::ir_emit::AccessPlan::compute(
+            &ir,
+            &facade_name,
+            emit_opts.jvm_default,
+            &crate::ir_emit::AccessPlanFacts {
+                signature_symbols,
+                property_realizations: &pass_facts.property_realizations,
+                property_reference_realizations: &pass_facts.property_reference_realizations,
+                local_delegate_access: &pass_facts.local_delegate_access,
+                generated_members: &pass_facts.generated_members,
+            },
+        ) else {
+            diags.error(
+                krusty::diag::Span::new(0, 0),
+                "member access bridges are missing a checked backend classifier fact".to_string(),
+            );
+            return outputs;
+        };
         let run = crate::ir_emit::EmitRun::default();
         let emit_metadata = crate::ir_emit::EmitMetadata {
             facade: metadata.as_ref(),
@@ -1326,6 +1344,7 @@ impl JvmBackend {
                 sam_wrapper_realizations: &pass_facts.sam_wrapper_realizations,
                 local_delegate_access: &pass_facts.local_delegate_access,
                 generated_members: &pass_facts.generated_members,
+                access_plan: &access_plan,
             },
             &emit_opts,
             &run,

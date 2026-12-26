@@ -30,6 +30,8 @@ use krusty::kt_string::KtStringBuf;
 use krusty::types::{stored_value_ty, Ty, TyKind, TypeName, TypeVariance};
 
 mod access_bridges;
+mod access_plan;
+pub(crate) use access_plan::{AccessPlan, AccessPlanFacts};
 mod accessor_emission_order;
 use accessor_emission_order::has_ctor_marker_accessor;
 mod annotation_impl;
@@ -354,8 +356,6 @@ pub(crate) struct EmitRun {
     /// The synthetic accessors each static owner declares for its private static declarations
     /// used from other classes; see [`static_accessors`].
     static_accessor_plan: std::cell::RefCell<static_accessors::StaticAccessorPlan>,
-    /// Every accessor the file may need, from which each pass selects its own plan.
-    static_accessor_candidates: std::cell::RefCell<static_accessors::StaticAccessorPlan>,
     /// Spill plans discovered for the suspend functions whose coroutine machine emission owns.
     /// Absent on the discovery pass and present on the one that builds the machine.
     machine_plans: std::cell::RefCell<coroutine_machine::MachinePlans>,
@@ -503,6 +503,8 @@ pub(super) struct EmitEnv<'a> {
     default_call_operands: &'a crate::default_call_operands::DefaultCallOperands,
     /// The functions the JVM lowered its generated members into.
     generated_members: &'a crate::generated_members::GeneratedMembers,
+    /// The bridges and accessor candidates planned before emission.
+    access_plan: &'a AccessPlan,
     /// Metadata's direct declaration inventory, using this IR's realized class identities.
     nested_classifiers: krusty::metadata::class_declarations::NestedClassifierInventory<'a>,
     /// File-wide `InnerClasses` candidates prepared once from stable classifier identities.
@@ -518,24 +520,7 @@ pub(super) struct EmitEnv<'a> {
     metadata_stamp: krusty::jvm::classfile::MetadataStamp,
 }
 
-use crate::override_results::boxes_sam_result;
 pub use krusty::jvm::emit_modes::{JvmDefaultMode, LambdaMode, LambdaModes, WhenExpressionMode};
-
-/// How the closure of a lambda (or a conversion to `sam`) of `arity` parameters is realized under
-/// `modes`. A callable-reference adapter, a high-arity function, and a SAM method with a boxed
-/// result are classes under any mode, as kotlinc writes them.
-fn lambda_mode_for(
-    modes: LambdaModes,
-    sam: Option<&krusty::ir::IrSamTarget>,
-    arity: u8,
-) -> LambdaMode {
-    match sam {
-        Some(target) if target.function_adapter || boxes_sam_result(target) => LambdaMode::Class,
-        Some(_) => modes.sam_conversions,
-        None if is_high_arity_function(arity) => LambdaMode::Class,
-        None => modes.lambdas,
-    }
-}
 
 /// Physical JVM realization of one exact common data-class declaration. The role was bound to its
 /// [`krusty::ir::FunId`] before backend renaming, so this reads the final function directly rather
@@ -954,13 +939,7 @@ fn emit_all_with_class_meta_impl(
         optimizer_quirks: Some(ir.reference),
         ..opts.clone()
     };
-    // The member bridges depend on neither dead nor rescued lambdas, so they are planned once,
-    // before any emission pass, from the same class-member inventory the passes use.
-    let class_member_fids = class_member_function_ids(ir, env);
-    let contexts = static_accessors::emission_contexts(ir, &class_member_fids);
-    access_bridges::plan_member_bridges(ir, facade, env, opts, &contexts);
-    static_accessors::plan_candidates(ir, env, &contexts, &class_member_fids);
-    drop(contexts);
+    env.access_plan.members.install(env.run);
     let lambda_rescue::DiscoveredLambdas {
         first,
         used,
@@ -1013,16 +992,6 @@ fn emit_all_with_class_meta_impl(
     emit_pass(ir, facade, env, metadata, opts, class_meta)
 }
 
-/// The functions emitted as members of a class, including the ones the lowering generated, as
-/// opposed to the file facade's own.
-fn class_member_function_ids(ir: &IrFile, env: &EmitEnv) -> krusty::fx_hash::HashSet<u32> {
-    ir.classes
-        .iter()
-        .flat_map(|c| c.methods.iter().copied())
-        .chain(env.generated_members.functions())
-        .collect()
-}
-
 fn emit_pass(
     ir: &IrFile,
     facade: &str,
@@ -1052,7 +1021,7 @@ fn emit_pass(
     // to a class — including a `static` member like the serialization plugin's `serializer()` accessor,
     // which has no dispatch receiver — is emitted on its class (below), NOT here; otherwise two classes'
     // same-signature statics (`C.serializer()`/`D.serializer()`) would collide on the facade.
-    let class_member_fids = class_member_function_ids(ir, env);
+    let class_member_fids = access_plan::class_member_function_ids(ir, env.generated_members);
     let contexts = static_accessors::emission_contexts(ir, &class_member_fids);
     entries_mappings::seed_class_mappings(ir, facade, &contexts, env.signature_symbols, env.run);
     static_accessors::select_for_pass(ir, env);
@@ -4191,6 +4160,9 @@ struct Emitter<'a> {
     inside_condition: bool,
     /// Words of the temporary of an elvis whose safe-call left value is being emitted.
     inside_folded_elvis_safe_call: Option<u16>,
+    /// An operand of an `@InlineOnly` call is being evaluated: kotlinc coerces it into the
+    /// inliner's temporary with an ASM type, so a cast it needs maps no nested class.
+    inline_only_operand_cast: bool,
     /// The receiver temporary of the safe call whose block is being opened. kotlinc's chain folding
     /// declares it inside the guard's null-test condition, so its initializer is emitted with
     /// `isInsideCondition` set.
@@ -4339,6 +4311,7 @@ impl<'a> Emitter<'a> {
             render_initializer_boundaries: false,
             inside_condition: false,
             inside_folded_elvis_safe_call: None,
+            inline_only_operand_cast: false,
             guard_receiver_declaration: None,
             receivers_reserved_ahead: Default::default(),
             copied_operand_binding: None,
@@ -4363,10 +4336,10 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// Whether code emitted by this source owner reaches a private member of another source class.
-    /// Generated holders have no source owner and therefore always use the declaring class's bridge.
+    /// Whether a private member is reached through its class's bridge: from another source class or
+    /// a generated holder (which has no source owner), or from an inline body other classes copy.
     fn reaches_through_bridge(&self, owner: TypeName, function: u32) -> bool {
-        self.static_owner != Some(StaticOwner::Class(owner))
+        (self.static_owner != Some(StaticOwner::Class(owner)) || self.export_private_calls)
             && self
                 .run
                 .private_member_access_bridges
@@ -4684,7 +4657,7 @@ impl<'a> Emitter<'a> {
                         // An inlined `return` stores on the return's line, after the value.
                         self.mark_expression_start(e, code);
                         let slot = self.activate_inline_return_frame_result(var, jt);
-                        store(jt, slot, code);
+                        self.store_frame_result(e, jt, slot, code);
                     }
                 }
                 self.unassigned_values.remove(&var);
@@ -5798,6 +5771,8 @@ mod invariant_tests {
             crate::read_only_collection_stubs::CollectionMemberPlans::default();
         let local_delegate_access = crate::local_delegate_accessors::HelperAccess::default();
         let dependency_callables = krusty::backend::CheckedBackendCallables::default();
+        let signature_symbols = super::metadata_name_tests::DeclarationNames(ir);
+        let access_plan = AccessPlan::for_tests(ir, facade, &signature_symbols);
         emit_all_with_checked_classifiers(
             ir,
             (krusty::types::type_name(facade), facade),
@@ -5815,7 +5790,7 @@ mod invariant_tests {
                     suspended_result_returns: &suspended_result_returns,
                     intrinsic_probe_continuations,
                 },
-                signature_symbols: &super::metadata_name_tests::DeclarationNames(ir),
+                signature_symbols: &signature_symbols,
                 source_member_annotations: &Default::default(),
                 dependency_callables: &dependency_callables,
                 property_realizations: &property_realizations,
@@ -5825,6 +5800,7 @@ mod invariant_tests {
                 sam_wrapper_realizations: &sam_wrapper_realizations,
                 local_delegate_access: &local_delegate_access,
                 generated_members: &crate::generated_members::GeneratedMembers::default(),
+                access_plan: &access_plan,
             },
             &EmitOptions::default(),
             run,

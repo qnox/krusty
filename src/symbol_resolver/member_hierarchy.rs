@@ -6,8 +6,13 @@ mod bound_inner_constructors;
 #[cfg(test)]
 mod family_memo_tests;
 mod java_accessor_overrides;
+#[cfg(test)]
+mod nested_classifier_path_tests;
+mod override_inputs;
 mod parameter_enhancement;
 mod receiver_parameter_overrides;
+pub(crate) use override_inputs::inherited_override_inputs;
+use override_inputs::with_plain_vararg_array;
 pub(crate) use receiver_parameter_overrides::extension_overrides_receiver_parameter;
 mod result_enhancement;
 
@@ -19,9 +24,10 @@ pub(crate) use bound_inner_constructors::bound_inner_constructor_candidates;
 pub(crate) use bound_inner_constructors::BoundInnerConstructorContext;
 
 use super::{
-    classifier_bindings, projected_supertypes, resolution_subtype, specialize_call_sig,
-    specialize_callable, specialize_member_type, ty_subst_keep_unbound, PropertyAccess,
-    TypePosition,
+    classifier_bindings, projected_supertypes,
+    qualified_classifiers::{direct_nested_classifier_suffix, UnresolvedSegment},
+    resolution_subtype, specialize_call_sig, specialize_callable, specialize_member_type,
+    ty_subst_keep_unbound, PropertyAccess, TypePosition,
 };
 use crate::libraries::{Callables, FnKind, FunctionInfo, FunctionSet, PropKind, PropertySet};
 use crate::symbol_source::{HierarchyMemberView, SymbolNamespace, SymbolSource};
@@ -161,41 +167,13 @@ pub(crate) fn function_input_shapes_match(
         return false;
     }
     let inherited_params = inherited_override_inputs(inherited);
-    let implementation_params = implementation.semantic_params();
+    let implementation_params =
+        with_plain_vararg_array(implementation, implementation.semantic_params());
     override_input_shapes_match(
         source,
         function_override_input_shape(inherited, &inherited_params),
         function_override_input_shape(implementation, &implementation_params),
     )
-}
-
-/// The inputs of an inherited declaration as an override slot sees them: its receiver-specialized
-/// inputs, with the Java flexibility of a type variable written as a classifier argument retained.
-/// kotlinc matches `Class<out File?>` against `Class<? extends T>` with `T = File` because the
-/// inherited argument is `File!`. The specialized inputs stay the single source of the slot; the
-/// declared inputs only say where a flexible variable stood.
-pub(crate) fn inherited_override_inputs(inherited: &FunctionInfo) -> std::borrow::Cow<'_, [Ty]> {
-    let specialized = inherited.semantic_params();
-    match inherited.source_inputs.as_deref() {
-        Some(declaration) if declaration.signature.params.len() == specialized.len() => {
-            std::borrow::Cow::Owned(
-                declaration
-                    .signature
-                    .params
-                    .iter()
-                    .zip(specialized.iter())
-                    .map(|(declared, specialized)| {
-                        super::member_specialization::retain_flexible_type_arguments(
-                            *declared,
-                            *specialized,
-                            super::member_specialization::BoundTypeParameters::Rigid,
-                        )
-                    })
-                    .collect(),
-            )
-        }
-        _ => specialized,
-    }
 }
 
 /// The result of an inherited declaration as an override slot sees it: its receiver-specialized
@@ -2197,7 +2175,7 @@ pub(crate) enum InheritedNestedClassifierPath {
     Ambiguous,
     /// Root matched an inherited nested classifier, but this suffix segment is not a direct
     /// nested classifier of the preceding owner.
-    MissingSegment(String),
+    MissingSegment(UnresolvedSegment),
     NotFound,
 }
 
@@ -2219,9 +2197,7 @@ pub(crate) fn inherited_nested_classifier_path(
     };
     match inherited_nested_classifier_name(first, roots, direct_supertypes, root_exists) {
         InheritedNestedClassifier::Found(root) => {
-            match super::qualified_classifiers::direct_nested_classifier_suffix(
-                source, root, segments,
-            ) {
+            match direct_nested_classifier_suffix(source, root, 1, segments) {
                 Ok(classifier) => InheritedNestedClassifierPath::Found(classifier),
                 Err(segment) => InheritedNestedClassifierPath::MissingSegment(segment),
             }
@@ -2963,124 +2939,6 @@ mod tests {
             assert_eq!(set.overloads[0].call_sig.param_defaults.as_slice(), [true]);
             assert_eq!(set.overloads[0].call_sig.required, 0);
         }
-    }
-
-    #[test]
-    fn inherited_nested_classifier_path_resolves_direct_suffixes_and_stops_at_missing_segments() {
-        use crate::types::type_name;
-
-        let child = type_name("test/Child");
-        let base = type_name("test/Base");
-        let dir_base = type_name("test/DirBase");
-        let base_dir = type_name("test/Base$Dir");
-        let base_dir_sub = type_name("test/Base$Dir$Sub");
-        let base_dir_sub_deep = type_name("test/Base$Dir$Sub$Deep");
-        let left = type_name("test/Left");
-        let right = type_name("test/Right");
-
-        struct SuffixSource {
-            base_dir: TypeName,
-            base_dir_sub: TypeName,
-            base_dir_sub_deep: TypeName,
-            dir_base: TypeName,
-        }
-
-        impl SymbolSource for SuffixSource {
-            fn classifier_symbols(
-                &self,
-                namespace: crate::symbol_source::SymbolNamespace,
-                name: &str,
-            ) -> std::sync::Arc<crate::libraries::ClassifierFacet> {
-                let classifier_name = match (namespace, name) {
-                    (crate::symbol_source::SymbolNamespace::Classifier(owner), "Sub")
-                        if owner == self.base_dir =>
-                    {
-                        Some(self.base_dir_sub)
-                    }
-                    (crate::symbol_source::SymbolNamespace::Classifier(owner), "Deep")
-                        if owner == self.base_dir_sub =>
-                    {
-                        Some(self.base_dir_sub_deep)
-                    }
-                    (crate::symbol_source::SymbolNamespace::Classifier(owner), "OnlyInDirBase")
-                        if owner == self.dir_base =>
-                    {
-                        Some(type_name("test/DirBase$OnlyInDirBase"))
-                    }
-                    _ => None,
-                };
-                std::sync::Arc::new(crate::libraries::ClassifierFacet {
-                    classifier_name,
-                    ..Default::default()
-                })
-            }
-        }
-
-        let suffix_source = SuffixSource {
-            base_dir,
-            base_dir_sub,
-            base_dir_sub_deep,
-            dir_base,
-        };
-
-        let resolve = |spelling: &str, root: TypeName| {
-            inherited_nested_classifier_path(
-                spelling,
-                vec![root],
-                |owner| {
-                    if owner == child {
-                        vec![base]
-                    } else if owner == base_dir {
-                        vec![dir_base]
-                    } else {
-                        Vec::new()
-                    }
-                },
-                |candidate| {
-                    matches!(
-                        candidate,
-                        c if c == base_dir
-                            || c == type_name("test/Left$Clash")
-                            || c == type_name("test/Right$Clash")
-                    )
-                },
-                &suffix_source,
-            )
-        };
-
-        assert_eq!(
-            resolve("Dir", child),
-            InheritedNestedClassifierPath::Found(base_dir)
-        );
-        assert_eq!(
-            resolve("Dir.Sub", child),
-            InheritedNestedClassifierPath::Found(base_dir_sub)
-        );
-        assert_eq!(
-            resolve("Dir.Sub.Deep", child),
-            InheritedNestedClassifierPath::Found(base_dir_sub_deep)
-        );
-        assert_eq!(
-            resolve("Dir.OnlyInDirBase", child),
-            InheritedNestedClassifierPath::MissingSegment("OnlyInDirBase".to_string())
-        );
-        assert_eq!(
-            resolve("Missing.Sub", child),
-            InheritedNestedClassifierPath::NotFound
-        );
-        assert_eq!(
-            inherited_nested_classifier_path(
-                "Clash.Sub",
-                vec![left, right],
-                |_| Vec::new(),
-                |candidate| {
-                    candidate == type_name("test/Left$Clash")
-                        || candidate == type_name("test/Right$Clash")
-                },
-                &suffix_source,
-            ),
-            InheritedNestedClassifierPath::Ambiguous
-        );
     }
 
     #[test]

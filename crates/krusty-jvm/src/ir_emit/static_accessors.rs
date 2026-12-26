@@ -522,35 +522,30 @@ pub(super) fn static_methodref(
     }
 }
 
-/// Plan every static accessor the file may need, whichever lambda implementations a pass emits,
-/// and keep the result on the emit run for [`select_for_pass`] to narrow. It reads the private
-/// bridge calls and protected bridges [`access_bridges::plan_member_bridges`] recorded, so it runs
-/// after them and before the first pass.
+/// Plan every static accessor the file may need, whichever lambda implementations a pass emits.
+/// [`select_for_pass`] narrows the result for each pass. It reads the bridges
+/// [`access_bridges::plan_member_bridges`] planned, so it runs after them.
 pub(super) fn plan_candidates(
     ir: &IrFile,
-    env: &EmitEnv,
+    facts: &super::access_plan::AccessPlanFacts,
+    bridges: &access_bridges::MemberAccessBridges,
     contexts: &[EmissionContext],
     class_member_fids: &HashSet<u32>,
-) {
-    let (protected_calls, private_member_bridges) = (
-        env.run.protected_member_access_bridges.borrow(),
-        env.run.private_member_access_bridges.borrow(),
-    );
-    let candidates = plan(
+) -> StaticAccessorPlan {
+    plan(
         ir,
         &PlanInputs {
-            classifiers: env.signature_symbols,
-            property_realizations: env.property_realizations,
-            local_delegate_access: env.local_delegate_access,
-            property_reference_realizations: env.property_reference_realizations,
-            protected_calls: &protected_calls,
-            private_member_bridges: &private_member_bridges,
+            classifiers: facts.signature_symbols,
+            property_realizations: facts.property_realizations,
+            local_delegate_access: facts.local_delegate_access,
+            property_reference_realizations: facts.property_reference_realizations,
+            protected_calls: &bridges.protected,
+            private_member_bridges: &bridges.private,
         },
         contexts,
         class_member_fids,
-        &env.run.private_member_bridge_calls.borrow(),
-    );
-    *env.run.static_accessor_candidates.borrow_mut() = candidates;
+        &bridges.private_calls,
+    )
 }
 
 /// Publish the accessors the pass in progress needs: the planned candidates less the forwarders
@@ -560,7 +555,7 @@ pub(super) fn select_for_pass(ir: &IrFile, env: &EmitEnv) {
         env.run.dead_lambdas.borrow(),
         env.run.rescued_lambdas.borrow(),
     );
-    let selected = env.run.static_accessor_candidates.borrow().select(
+    let selected = env.access_plan.candidates.select(
         ir,
         super::lambda_implementation_placement::LambdaElision {
             dead: &dead,
@@ -1514,23 +1509,32 @@ impl Walk<'_> {
         };
         let owner = &self.ir.classes[class as usize];
         let declared = owner.properties.get(property as usize)?;
-        let private_default_setter_write = !read
-            && declared.has_private_default_setter()
-            && self
-                .ir
-                .jvm_companion_property_static(owner.fq_name, property)
-                .is_none();
-        if !private && !private_default_setter_write {
+        // A setter narrower than its property is private on its own. A declared one is a method,
+        // so it is bridged like any private accessor; a default one is a write of the field,
+        // which a hoisted companion property reaches through the outer class's `$cp` accessor.
+        let private_setter_write = !read
+            && declared.has_private_setter()
+            && (declared.modifiers.declared_setter
+                || self
+                    .ir
+                    .jvm_companion_property_static(owner.fq_name, property)
+                    .is_none());
+        if !private && !private_setter_write {
             return None;
         }
         // A same-class read still needs the accessor when an inline template is copied out.
         // `collect` keeps it only for another class or such a template.
-        declared.backing_field?;
         let accessor = match (read, declared.getter.is_some(), declared.setter.is_some()) {
             (true, true, _) => return None,
-            (true, false, _) => StaticAccessor::FieldGetter { class, property },
+            (true, false, _) => {
+                declared.backing_field?;
+                StaticAccessor::FieldGetter { class, property }
+            }
             (false, _, true) => StaticAccessor::MemberSetter { class, property },
-            (false, _, false) => StaticAccessor::FieldSetter { class, property },
+            (false, _, false) => {
+                declared.backing_field?;
+                StaticAccessor::FieldSetter { class, property }
+            }
         };
         Some((StaticOwner::Class(owner.fq_name), accessor))
     }
