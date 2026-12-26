@@ -43,8 +43,8 @@ pub use binary_reference_tokens::BinaryReferenceTokens;
 pub(crate) use call_shape::explicit_call_receiver;
 pub use call_shape::{first_lambda_param_or_it, lambda_params_or_implicit};
 pub use constructors::{
-    CtorDelegation, CtorDelegationCall, PrimaryConstructorModifiers, PrimaryCtorLines,
-    SecondaryCtor,
+    parenless_base_supertype, CtorDelegation, CtorDelegationCall, PrimaryConstructorModifiers,
+    PrimaryCtorLines, SecondaryCtor,
 };
 pub use declaration_prefixes::{
     DeclarationPrefix, DeclarationPrefixes, ModifierKeyword, WrittenModifiers,
@@ -247,6 +247,8 @@ pub enum Expr {
         cond: ExprId,
         then_branch: ExprId,
         else_branch: Option<ExprId>,
+        /// kotlinc's syntactic `usedAsExpression`, from the position alone.
+        used_as_expression: bool,
     },
     /// `{ stmts; trailing? }` — block as an expression; trailing expr is its value.
     Block {
@@ -261,6 +263,8 @@ pub enum Expr {
         arms: Vec<WhenArm>,
         /// Span of the `when` token, independent of the expression range.
         keyword_span: Span,
+        /// kotlinc's syntactic `usedAsExpression`, as on [`Expr::If`].
+        used_as_expression: bool,
     },
     /// `receiver::name` or `::name` (top-level) — a callable reference or class literal.
     /// krusty parses these to avoid cascade errors but does not implement them at runtime.
@@ -1280,35 +1284,6 @@ impl ClassDecl {
     pub fn is_annotation(&self) -> bool {
         self.kind == ClassKind::Annotation
     }
-}
-
-/// A class with NO primary constructor names its base class WITHOUT parentheses — `class D : Base {
-/// constructor(): super(…) }` — because the base arguments come from each secondary `super(…)`. The
-/// parser parks every parenless supertype in `supertypes` and promotes only the ones naming a class
-/// declared in the SAME FILE (`fixup_parenless_base_classes`); it cannot see another source file or
-/// a classpath, where a base class and an interface look identical. Semantic callers pass one
-/// origin-neutral `is_base_class` query and get back the supertype that is really the base.
-pub fn parenless_base_supertype(
-    class: &ClassDecl,
-    mut is_base_class: impl FnMut(&str) -> bool,
-) -> Option<&str> {
-    if class.primary_ctor_annotations.is_some() || class.base_class.is_some() {
-        return None;
-    }
-    let delegates_to_super = class.secondary_ctors.iter().any(|constructor| {
-        matches!(
-            constructor.delegation,
-            CtorDelegation::Super(_) | CtorDelegation::None
-        )
-    });
-    if !delegates_to_super {
-        return None;
-    }
-    class
-        .supertypes
-        .iter()
-        .map(|supertype| supertype.name.as_str())
-        .find(|name| is_base_class(name))
 }
 
 /// A primary-constructor init step (source-ordered): a body-property initializer or an `init` block.
@@ -2396,6 +2371,7 @@ impl File {
                 cond,
                 then_branch,
                 else_branch,
+                ..
             } => fe(*cond) || fe(*then_branch) || else_branch.is_some_and(&mut *fe),
             Expr::Block { stmts, trailing } => {
                 stmts.iter().any(|&s| fs(s)) || trailing.is_some_and(&mut *fe)
@@ -2941,6 +2917,7 @@ impl File {
                 cond,
                 then_branch,
                 else_branch,
+                ..
             } => {
                 out.push_str("(if ");
                 self.write_expr(*cond, out);

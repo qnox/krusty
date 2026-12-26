@@ -39,14 +39,19 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         e: ExprId,
         branch_wanted: Wanted,
-        subject: Option<ExprId>,
-        arms: Vec<WhenArm>,
-        keyword_span: Span,
     ) -> Ty {
-        let Wanted {
-            expected,
-            value_required,
-        } = branch_wanted;
+        let Expr::When {
+            subject,
+            arms,
+            keyword_span,
+            ..
+        } = self.file.expr(e).clone()
+        else {
+            unreachable!("expr_inner_when is dispatched on a `when`");
+        };
+        let Wanted { expected, .. } = branch_wanted;
+        let value_required = branch_wanted.value_required;
+        let used_as_expression = self.file.used_as_expression(e);
         let t = {
             let subj_ty = subject.map(|s| self.expr(scope, s));
             let platform_subject = self.nullable_platform_when_subject(scope, subject.zip(subj_ty));
@@ -349,12 +354,12 @@ impl Checker<'_> {
                     crate::diag::names::NO_ELSE_IN_WHEN,
                     "'when' expression must be exhaustive. Add an 'else' branch ('when' with expect sealed subject cannot be exhaustive without else branch).",
                 );
-                if value_required {
+                if used_as_expression {
                     Ty::Error
                 } else {
                     Ty::Unit
                 }
-            } else if value_required {
+            } else if used_as_expression {
                 self.diags.report_error(
                     keyword_span,
                     crate::diagnostic_wording::no_else_in_when(missing),

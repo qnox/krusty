@@ -1217,7 +1217,6 @@ compiler/testData/diagnostics/tests/controlFlowAnalysis/referenceToPropertyIniti
 compiler/testData/diagnostics/tests/controlFlowAnalysis/repeatUnitializedErrorOnlyForLocalVars.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/safeCallAfterVariableInitialization.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/smartcastOnThisInInitializationSection.kt
-compiler/testData/diagnostics/tests/controlFlowAnalysis/tryCatchFinallyIfs.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/uninintializedProperyWithDirectAndDelayedInitialization.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/uninitializedCompanionOfEnum.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/uninitializedQualifiedEnumEntry.kt
@@ -1246,7 +1245,6 @@ compiler/testData/diagnostics/tests/controlStructures/forLoopWithNullableRange.k
 compiler/testData/diagnostics/tests/controlStructures/forWithIncorrectTypeSpecializer.kt
 compiler/testData/diagnostics/tests/controlStructures/forWithNullableIterator.kt
 compiler/testData/diagnostics/tests/controlStructures/ifToAnyDiscriminatingUsages.kt
-compiler/testData/diagnostics/tests/controlStructures/ifWhenToAnyComplexExpressions.kt
 compiler/testData/diagnostics/tests/controlStructures/ifWhenWithoutElse.kt
 compiler/testData/diagnostics/tests/controlStructures/improperElseInExpression.kt
 compiler/testData/diagnostics/tests/controlStructures/jumpAcrossFunctionBoundary.kt
@@ -1261,7 +1259,6 @@ compiler/testData/diagnostics/tests/controlStructures/localReturnInsidePropertyA
 compiler/testData/diagnostics/tests/controlStructures/loopFunctionAmbiguity.kt
 compiler/testData/diagnostics/tests/controlStructures/nestedLoopsWithMultipleLabels.kt
 compiler/testData/diagnostics/tests/controlStructures/noTypeMismatchWithWhenWithoutElse.kt
-compiler/testData/diagnostics/tests/controlStructures/nonExhaustiveIfInElvis.kt
 compiler/testData/diagnostics/tests/controlStructures/notAFunctionLabel.kt
 compiler/testData/diagnostics/tests/controlStructures/returnFromLambdaInDefaultArgument.kt
 compiler/testData/diagnostics/tests/controlStructures/valVarCatchParameter.kt
@@ -1885,7 +1882,6 @@ compiler/testData/diagnostics/tests/exhaustiveness/negative/inheritorNameClashes
 compiler/testData/diagnostics/tests/exhaustiveness/negative/missingBooleanBranch.kt
 compiler/testData/diagnostics/tests/exhaustiveness/negative/missingEnumEntry.kt
 compiler/testData/diagnostics/tests/exhaustiveness/negative/missingSealedInheritor.kt
-compiler/testData/diagnostics/tests/exhaustiveness/negative/nonExhaustiveWhenWithoutCoercionToUnit.kt
 compiler/testData/diagnostics/tests/exhaustiveness/positive/complexHierarchyOfInterfaces.kt
 compiler/testData/diagnostics/tests/exhaustiveness/positive/exhaustiveness_enum.kt
 compiler/testData/diagnostics/tests/exhaustiveness/positive/exhaustiveness_enumJava.kt
@@ -2379,7 +2375,6 @@ compiler/testData/diagnostics/tests/inference/coercionToUnit/coercionToUnitWithN
 compiler/testData/diagnostics/tests/inference/coercionToUnit/coercionWithExpectedType.kt
 compiler/testData/diagnostics/tests/inference/coercionToUnit/coercionWithoutExpectedType.kt
 compiler/testData/diagnostics/tests/inference/coercionToUnit/coersionWithAnonymousFunctionsAndUnresolved.kt
-compiler/testData/diagnostics/tests/inference/coercionToUnit/kt30242.kt
 compiler/testData/diagnostics/tests/inference/coercionToUnit/lastStatementInNonUnitLambda.kt
 compiler/testData/diagnostics/tests/inference/coercionToUnit/lastStatementInNonUnitLambdaWithRegularReturn.kt
 compiler/testData/diagnostics/tests/inference/coercionToUnit/noCoercion.kt
@@ -4722,7 +4717,6 @@ compiler/testData/diagnostics/tests/smartCasts/loops/doWhileContinue.kt
 compiler/testData/diagnostics/tests/smartCasts/loops/doWhileInCondition.kt
 compiler/testData/diagnostics/tests/smartCasts/loops/doWhileWithAssignment.kt
 compiler/testData/diagnostics/tests/smartCasts/loops/elvisAtTheEndOfLoop.kt
-compiler/testData/diagnostics/tests/smartCasts/loops/elvisIfBreakInsideWhileTrue.kt
 compiler/testData/diagnostics/tests/smartCasts/loops/elvisInsideDoWhile.kt
 compiler/testData/diagnostics/tests/smartCasts/loops/endlessLoops.kt
 compiler/testData/diagnostics/tests/smartCasts/loops/forLoopWithAssignment.kt
@@ -5281,7 +5275,6 @@ compiler/testData/diagnostics/tests/when/ExhaustiveSealedIntersection.kt
 compiler/testData/diagnostics/tests/when/ExhaustiveSelftype.kt
 compiler/testData/diagnostics/tests/when/ExhaustiveValOverConditionalInit.kt
 compiler/testData/diagnostics/tests/when/ExhaustiveVarOverConditionalInit.kt
-compiler/testData/diagnostics/tests/when/NoElseReturnedFromLambdaExpectedInt.kt
 compiler/testData/diagnostics/tests/when/NonExhaustiveAfterSmartcast.kt
 compiler/testData/diagnostics/tests/when/NonExhaustiveWarning.kt
 compiler/testData/diagnostics/tests/when/NonExhaustiveWarningForSealedClass.kt

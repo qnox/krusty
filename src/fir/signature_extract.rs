@@ -1368,6 +1368,7 @@ impl SignatureConstraintExtractor {
                 cond,
                 then_branch,
                 else_branch,
+                ..
             } => {
                 let _ = self.expression(file, *cond, scope, origin);
                 let positive = self.positive_smartcasts(file, *cond, scope, origin)?;

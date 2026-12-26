@@ -924,6 +924,27 @@ fun nullable(e: E?): Int = when (e) { E.A -> 1; E.B -> 2; E.C -> 3 }
                 "Exhaustive.kt:9:28: error: [NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add the 'null' branch or an 'else' branch.",
             ],
         },
+        // kotlinc's `usedAsExpression` is syntactic: only a position that uses the value makes a
+        // missing `else` an error. A lambda tail, a statement and a loop body never do.
+        Case {
+            file: "UsedAsExpression.kt",
+            source: "\
+fun a(b: Boolean, x: Int, l: List<Int>) {
+    val v = if (b) 1
+    l.forEach { if (b) println(it) }
+    l.map { if (b) println(it) }
+    run { when (x) { 1 -> println() } }
+    for (i in l) if (b) println(i)
+    when (x) { 1 -> if (b) println() }
+    val w = when (x) { 1 -> if (b) 2 else 3 }
+}
+",
+            arguments: &[],
+            diagnostics: &[
+                "UsedAsExpression.kt:2:13: error: [INVALID_IF_AS_EXPRESSION] 'if' must have both main and 'else' branches when used as an expression.",
+                "UsedAsExpression.kt:8:13: error: [NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add an 'else' branch.",
+            ],
+        },
         // A runtime type test whose target's arguments the operand does not prove.
         Case {
             file: "Erased.kt",

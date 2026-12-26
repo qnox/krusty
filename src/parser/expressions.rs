@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod value_use;
+
 impl Parser<'_> {
     fn parse_call_type_args(&mut self) -> Option<(Vec<TypeRef>, Span)> {
         (self.at(TokenKind::Lt) && self.lookahead_is_type_args_call())
@@ -1438,6 +1440,7 @@ impl Parser<'_> {
                 cond,
                 then_branch,
                 else_branch,
+                used_as_expression: true,
             },
             Span::new(start.lo, end.hi),
         )
@@ -1641,6 +1644,7 @@ impl Parser<'_> {
                 subject,
                 arms,
                 keyword_span: start,
+                used_as_expression: true,
             },
             span,
         );
@@ -1980,6 +1984,15 @@ impl Parser<'_> {
     }
 
     pub(super) fn parse_branch(&mut self, trailing_is_value: bool) -> ExprId {
+        let branch = self.parse_branch_value(trailing_is_value);
+        if !trailing_is_value {
+            // A loop body evaluates for effect.
+            self.mark_value_unused(branch);
+        }
+        branch
+    }
+
+    fn parse_branch_value(&mut self, trailing_is_value: bool) -> ExprId {
         if self.at(TokenKind::LBrace) {
             // A branch body `{ … }` is a BLOCK — unless it is a LAMBDA (`when (x) { … -> { _ -> body } }`
             // returning a function type), detected by a top-level `->` before the closing `}`.
