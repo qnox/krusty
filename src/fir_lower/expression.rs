@@ -5,7 +5,7 @@ use crate::fir::{
 use crate::ir::{Callee, ExprId, IrBinOp, IrCatch, IrConst, IrExpr, IrIntrinsic, IrTypeOp};
 use crate::types::Ty;
 
-use super::{BodyLowering, CheckedWhen, FirLoweringFailure, LoweringState};
+use super::{BodyLowering, CheckedWhen, ElvisChainLink, FirLoweringFailure, LoweringState};
 
 /// The unoptimized lowering dispatcher reserves frames of the same order as the checker's. Check
 /// before the first frame and then every 64 nested frames: that keeps the largest unchecked run
@@ -1040,100 +1040,130 @@ impl BodyLowering<'_> {
             }
             FirExprKind::Elvis { lhs, rhs } => {
                 // Set only while this elvis is the next link of an enclosing chain.
-                let chain_start = self.elvis_chain_start.take();
+                let chain_link = self.elvis_chain_start.take();
+                let chain_start = chain_link.map(|link| link.start);
+                let lhs_expression = *lhs;
                 let first_link_node = self.ir.exprs.len();
                 let lhs_value = self.expression(*lhs)?;
-                let temporary = self.allocate_temporary();
-                let variable = self.ir.add_expr(IrExpr::Variable {
-                    index: temporary,
-                    ty: self
-                        .body
-                        .expr(*lhs)
-                        .ok_or(FirLoweringFailure::MissingExpression(*lhs))?
-                        .ty
-                        .get(),
-                    init: Some(lhs_value),
-                    named: false,
-                });
-                // fir2ir declares the temporary where the elvis starts: for a later link of a
-                // chain, where the chain starts. Its store marks that line, after a multi-line left
-                // side has marked its own.
-                let start = chain_start
-                    .unwrap_or_else(|| self.body.expression_debug_lines(expression_id).start);
-                if start != 0 {
-                    self.ir.elvis_temporaries.insert(variable, start);
-                    self.ir.set_start_line_if_absent(variable, start);
-                    self.ir.set_source_line(variable, start);
-                }
-                let condition_lhs = self.ir.add_expr(IrExpr::GetValue(temporary));
-                let null = self.ir.add_expr(IrExpr::Const(IrConst::Null));
-                let condition =
-                    self.ir
-                        .add_expr(IrExpr::primitive_bin_op(IrBinOp::Eq, condition_lhs, null));
-                let next_link = match self.body.expr(*rhs).map(|rhs| &rhs.kind) {
-                    Some(FirExprKind::Elvis { lhs: next, .. }) => Some(*next),
-                    _ => None,
-                };
-                let chained = next_link.is_some();
-                if chained && start != 0 {
-                    self.elvis_chain_start = Some(start);
-                }
-                let elvis_ty = bottom_assertion
-                    .filter(|_| expression.ty.get() == Ty::Nothing)
-                    .map(BottomAssertionCoercion::target)
-                    .unwrap_or_else(|| expression.ty.get());
-                let rhs = self.lower_expression(
-                    *rhs,
-                    bottom_assertion.map(|c| BottomAssertionCoercion::Direct(c.target())),
-                );
-                self.elvis_chain_start = None;
-                let rhs = rhs?;
-                let rhs = self.coerce_result(rhs, elvis_ty);
-                let lhs = self.ir.add_expr(IrExpr::GetValue(temporary));
-                let lhs = self.coerce_result(lhs, elvis_ty);
-                let result = self.ir.add_expr(IrExpr::When {
-                    branches: vec![(Some(condition), rhs), (None, lhs)],
-                    origin: crate::ir::IrWhenOrigin::Synthesized,
-                });
-                self.ir.set_logical_type(result, elvis_ty);
-                // The fold's right-side condition marks the elvis's line. Where the right side is
-                // the chain's next link, kotlinc's chain marks that link's operand line there
-                // instead, and the last link marks the line the chain started on.
-                let line = match (next_link, chain_start) {
-                    (Some(next), _) => self.body.expression_debug_lines(next).start,
-                    (None, Some(chain_start)) => chain_start,
-                    (None, None) => self.body.expression_debug_lines(expression_id).source,
-                };
-                self.ir.whens.elvises.insert(result, line);
-                if let Some(chain_start) = chain_start {
-                    // fir2ir builds a chain left-nested, `(a ?: b) ?: c`, so every link after the
-                    // first is an elvis starting where the chain starts; folding the chain leaves
-                    // that link's temporary and null test at that position, in the chain's block.
-                    self.ir.whens.elvis_chain_links.insert(result);
-                    let position = crate::ir::IrNodePosition {
-                        start_line: Some(chain_start),
-                        source_line: Some(chain_start),
-                        end_line: Some(self.body.expression_debug_lines(expression_id).end)
-                            .filter(|&end| end != 0),
-                        ..crate::ir::IrNodePosition::default()
-                    };
-                    self.ir
-                        .settle_positions(first_link_node..self.ir.exprs.len(), position);
-                }
-                // An elvis over a safe call is one more guard of that call's chain: its left
-                // value's null check joins the chain's, and every `null` reaches the right side.
-                let over_safe_call = matches!(
+                let lhs_is_safe_call = matches!(
                     self.ir.expr(lhs_value),
                     IrExpr::Block { value: Some(guard), .. } if self.ir.null_guards.contains(guard)
                 );
-                if over_safe_call {
-                    self.ir.null_guards.insert(result);
-                    self.ir.elvis_safe_call_guards.insert(result);
+                let inlined = chain_link.is_some_and(|link| link.follows_safe_call_head)
+                    && lhs_is_safe_call
+                    && self.safe_call_selects_non_null_reference(lhs_expression);
+                if inlined {
+                    self.safe_call_inlined_into_chain(
+                        (lhs_value, *rhs),
+                        chain_link.map_or(0, |link| link.start),
+                        expression.ty.get(),
+                        bottom_assertion,
+                    )?
+                } else {
+                    let temporary = self.allocate_temporary();
+                    let variable = self.ir.add_expr(IrExpr::Variable {
+                        index: temporary,
+                        ty: self
+                            .body
+                            .expr(*lhs)
+                            .ok_or(FirLoweringFailure::MissingExpression(*lhs))?
+                            .ty
+                            .get(),
+                        init: Some(lhs_value),
+                        named: false,
+                    });
+                    // fir2ir declares the temporary where the elvis starts: for a later link of a
+                    // chain, where the chain starts. Its store marks that line, after a multi-line left
+                    // side has marked its own.
+                    let start = chain_start
+                        .unwrap_or_else(|| self.body.expression_debug_lines(expression_id).start);
+                    if start != 0 {
+                        self.ir.elvis_temporaries.insert(variable, start);
+                        self.ir.set_start_line_if_absent(variable, start);
+                        self.ir.set_source_line(variable, start);
+                    }
+                    let condition_lhs = self.ir.add_expr(IrExpr::GetValue(temporary));
+                    let null = self.ir.add_expr(IrExpr::Const(IrConst::Null));
+                    let condition = self.ir.add_expr(IrExpr::primitive_bin_op(
+                        IrBinOp::Eq,
+                        condition_lhs,
+                        null,
+                    ));
+                    let next_link = match self.body.expr(*rhs).map(|rhs| &rhs.kind) {
+                        Some(FirExprKind::Elvis { lhs: next, .. }) => Some(*next),
+                        _ => None,
+                    };
+                    let chained = next_link.is_some();
+                    if chained && start != 0 {
+                        self.elvis_chain_start = Some(ElvisChainLink {
+                            start,
+                            follows_safe_call_head: chain_link.is_none() && lhs_is_safe_call,
+                        });
+                    }
+                    let elvis_ty = bottom_assertion
+                        .filter(|_| expression.ty.get() == Ty::Nothing)
+                        .map(BottomAssertionCoercion::target)
+                        .unwrap_or_else(|| expression.ty.get());
+                    let rhs = self.lower_expression(
+                        *rhs,
+                        bottom_assertion.map(|c| BottomAssertionCoercion::Direct(c.target())),
+                    );
+                    self.elvis_chain_start = None;
+                    let rhs = rhs?;
+                    let rhs = self.coerce_result(rhs, elvis_ty);
+                    let lhs = self.ir.add_expr(IrExpr::GetValue(temporary));
+                    let lhs = self.coerce_result(lhs, elvis_ty);
+                    let result = self.ir.add_expr(IrExpr::When {
+                        branches: vec![(Some(condition), rhs), (None, lhs)],
+                        origin: crate::ir::IrWhenOrigin::Synthesized,
+                    });
+                    self.ir.set_logical_type(result, elvis_ty);
+                    // The fold's right-side condition marks the elvis's line. Where the right side is
+                    // the chain's next link, kotlinc's chain marks that link's operand line there
+                    // instead, and the last link marks the line the chain started on.
+                    let line = match (next_link, chain_start) {
+                        (Some(next), _) => self.body.expression_debug_lines(next).start,
+                        (None, Some(chain_start)) => chain_start,
+                        (None, None) => self.body.expression_debug_lines(expression_id).source,
+                    };
+                    self.ir.whens.elvises.insert(result, line);
+                    if let Some(chain_start) = chain_start {
+                        // fir2ir builds a chain left-nested, `(a ?: b) ?: c`, so every link after the
+                        // first is an elvis starting where the chain starts; folding the chain leaves
+                        // that link's temporary and null test at that position, in the chain's block.
+                        self.ir.whens.elvis_chain_links.insert(result);
+                        let position = crate::ir::IrNodePosition {
+                            start_line: Some(chain_start),
+                            source_line: Some(chain_start),
+                            end_line: Some(self.body.expression_debug_lines(expression_id).end)
+                                .filter(|&end| end != 0),
+                            ..crate::ir::IrNodePosition::default()
+                        };
+                        self.ir
+                            .settle_positions(first_link_node..self.ir.exprs.len(), position);
+                    }
+                    // An elvis over a safe call is one more guard of that call's chain: its left
+                    // value's null check joins the chain's, and every `null` reaches the right side.
+                    // In a chain only the head and the safe call right after a safe-call head do
+                    // (`a?.f() ?: b?.g() ?: c`, when `g` returns a value that is not nullable); a later
+                    // link's left operand is a value the folded chain tests.
+                    let over_safe_call = lhs_is_safe_call
+                        && match chain_link {
+                            None => true,
+                            Some(link) => {
+                                link.follows_safe_call_head
+                                    && self.safe_call_selects_non_null(lhs_expression)
+                            }
+                        };
+                    if over_safe_call {
+                        self.ir.null_guards.insert(result);
+                        self.ir.elvis_safe_call_guards.insert(result);
+                    }
+                    self.ir.add_expr(IrExpr::Block {
+                        stmts: vec![variable],
+                        value: Some(result),
+                    })
                 }
-                self.ir.add_expr(IrExpr::Block {
-                    stmts: vec![variable],
-                    value: Some(result),
-                })
             }
             FirExprKind::Throw(value) => {
                 let operand = self.expression(*value)?;
@@ -2261,6 +2291,92 @@ impl BodyLowering<'_> {
         });
         self.ir.set_logical_type(block, result_type);
         Ok(block)
+    }
+
+    /// Whether the safe call at `expression` selects a value that is not nullable, so its folded
+    /// branch yields a value no later check of the chain can find `null`.
+    fn safe_call_selects_non_null(&self, expression: FirExprId) -> bool {
+        let Some(FirExprKind::SafeCall { selector, .. }) = self
+            .body
+            .expr(expression)
+            .map(|expression| &expression.kind)
+        else {
+            return false;
+        };
+        self.body
+            .expr(*selector)
+            .is_some_and(|checked| !checked.ty.get().is_nullable())
+            && !self.body.is_enhanced_result(*selector)
+    }
+
+    /// Whether the safe call at `expression` selects a reference that is not nullable.
+    fn safe_call_selects_non_null_reference(&self, expression: FirExprId) -> bool {
+        let Some(FirExprKind::SafeCall { selector, .. }) = self
+            .body
+            .expr(expression)
+            .map(|expression| &expression.kind)
+        else {
+            return false;
+        };
+        self.body.expr(*selector).is_some_and(|checked| {
+            let ty = checked.ty.get();
+            !ty.is_nullable()
+                && !ty.is_jvm_scalar()
+                && ty
+                    .obj_internal()
+                    .is_some_and(|classifier| !self.ir.is_value_class_name(classifier))
+        }) && !self.body.is_enhanced_result(*selector)
+    }
+
+    /// The right side of a safe-call head, itself a safe call that selects a non-null reference:
+    /// `JvmSafeCallChainFoldingLowering` inlines its branches into the chain, so its `null` goes to
+    /// the next link and its selected value leaves the chain unchecked. The safe call's own guard
+    /// takes the next link where it would yield `null`.
+    fn safe_call_inlined_into_chain(
+        &mut self,
+        (safe_call, rhs): (ExprId, FirExprId),
+        chain_start: u32,
+        elvis_ty: Ty,
+        bottom_assertion: Option<BottomAssertionCoercion>,
+    ) -> Result<ExprId, FirLoweringFailure> {
+        let IrExpr::Block {
+            value: Some(guard), ..
+        } = self.ir.expr(safe_call).clone()
+        else {
+            unreachable!("a safe call is a block over its guard");
+        };
+        let IrExpr::When { branches, origin } = self.ir.expr(guard).clone() else {
+            unreachable!("a safe call's value is its guard");
+        };
+        let [(Some(condition), _), (None, selector)] = branches.as_slice() else {
+            unreachable!("a safe call's guard has a null arm and a selector");
+        };
+        let (condition, selector) = (*condition, *selector);
+        let chained = matches!(
+            self.body.expr(rhs).map(|rhs| &rhs.kind),
+            Some(FirExprKind::Elvis { .. })
+        );
+        if chained && chain_start != 0 {
+            self.elvis_chain_start = Some(ElvisChainLink {
+                start: chain_start,
+                follows_safe_call_head: false,
+            });
+        }
+        let fallback = self.lower_expression(
+            rhs,
+            bottom_assertion.map(|c| BottomAssertionCoercion::Direct(c.target())),
+        );
+        self.elvis_chain_start = None;
+        let fallback = self.coerce_result(fallback?, elvis_ty);
+        let selector = self.coerce_result(selector, elvis_ty);
+        self.ir.exprs[guard as usize] = IrExpr::When {
+            branches: vec![(Some(condition), fallback), (None, selector)],
+            origin,
+        };
+        self.ir.whens.exhaustive.insert(guard, elvis_ty);
+        self.ir.set_logical_type(guard, elvis_ty);
+        self.ir.set_logical_type(safe_call, elvis_ty);
+        Ok(safe_call)
     }
 
     fn safe_call_expression(
