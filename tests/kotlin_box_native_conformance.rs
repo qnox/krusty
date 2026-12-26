@@ -612,6 +612,26 @@ fn native_library_body_calls_its_own_suspend_function() {
 }
 
 #[test]
+fn native_dependency_inline_suspending_when_argument_at_erased_type_parameter() {
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyInlineSuspendingWhenArgumentAtErasedTypeParameter.kt"
+    );
+    super::box_reference_classes::checked_box(
+        source,
+        "DependencyInlineSuspendingWhenArgumentAtErasedTypeParameter",
+    )
+    .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(
+            source,
+            "DependencyInlineSuspendingWhenArgumentAtErasedTypeParameter"
+        ),
+        Outcome::Pass,
+        "a suspending `if` handed to a generic call in an expanded inline member must keep its value at the erased parameter's bound"
+    );
+}
+
+#[test]
 fn native_count_trailing_zero_bits_reaches_the_runtime() {
     let source = include_str!("box_regressions/countTrailingZeroBits.kt");
     expect_native_klib_box(source, "nativeCountTrailingZeroBits");
