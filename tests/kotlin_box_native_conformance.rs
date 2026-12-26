@@ -23,6 +23,8 @@ use super::box_ratchet::Platform;
 
 #[path = "kotlin_box_native_conformance/projected_library_types.rs"]
 mod projected_library_types;
+#[path = "kotlin_box_native_conformance/thread_allocation_leases.rs"]
+mod thread_allocation_leases;
 
 /// The prefix the native backend puts on every decline; what follows names the construct.
 const DECLINE_PREFIX: &str = "krusty: the native backend does not support ";
