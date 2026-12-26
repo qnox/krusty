@@ -274,9 +274,29 @@ static size_t kt_weak_capacity;
 static const KType *kt_weak_reference_type;
 
 /* Drain the mark stack, tracing each object's reference fields PRECISELY from its type. */
+/* Objects taken off the mark stack wait here, prefetched, before they are read: the header of an
+   object nothing has touched since the last collection is a cache miss, and the next objects'
+   misses are served while this one is traced. Marking is most of a collection, and most of it is
+   waiting for memory. */
+#define KT_PREFETCH_SLOTS 8u
+
 static void kt_trace(void) {
-    while (kt_mark_top > 0) {
-        uint8_t *object = (uint8_t *)kt_mark_stack[--kt_mark_top];
+    uint8_t *queue[KT_PREFETCH_SLOTS];
+    uint32_t head = 0;
+    uint32_t queued = 0;
+    for (;;) {
+        while (queued < KT_PREFETCH_SLOTS && kt_mark_top > 0) {
+            uint8_t *next = (uint8_t *)kt_mark_stack[--kt_mark_top];
+            __builtin_prefetch(next);
+            queue[(head + queued) % KT_PREFETCH_SLOTS] = next;
+            queued++;
+        }
+        if (queued == 0) {
+            break;
+        }
+        uint8_t *object = queue[head];
+        head = (head + 1) % KT_PREFETCH_SLOTS;
+        queued--;
         const KType *type = ((KObjectHeader *)object)->type;
         if (type == NULL) {
             continue;
