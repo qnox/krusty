@@ -915,6 +915,7 @@ impl Checker<'_> {
         } else {
             self.clear_selected_generic_call(expression);
         }
+        self.note_java_nullable_indexed(expression, selected, params, vararg, indices, false);
         self.commit_selected_argument_slots(expression, slots, defaults)
     }
 

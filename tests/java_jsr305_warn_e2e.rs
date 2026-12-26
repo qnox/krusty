@@ -121,6 +121,40 @@ fn a_recently_non_null_parameter_is_reported() {
     assert_warns_like_kotlinc(kotlin, &classpath, &["-Xjsr305=ignore"], &[&expected]);
 }
 
+/// The innermost default decides: a `warn` one on a class replaces the `strict` one of its package.
+#[test]
+fn a_warn_default_replaces_an_outer_strict_one() {
+    let classpath = compile_java(&[
+        (
+            "lib/package-info.java",
+            "@javax.annotation.ParametersAreNonnullByDefault\npackage lib;\n",
+        ),
+        (
+            "lib/Lenient.java",
+            "package lib;\n\
+             import java.lang.annotation.*;\n\
+             @javax.annotation.Nonnull\n\
+             @javax.annotation.meta.TypeQualifierDefault(ElementType.PARAMETER)\n\
+             @Retention(RetentionPolicy.RUNTIME)\n\
+             public @interface Lenient {}\n",
+        ),
+        (
+            "lib/Api.java",
+            "package lib;\n\
+             @Lenient\n\
+             public class Api {\n\
+             \x20   public static void save(String s) {}\n\
+             }\n",
+        ),
+    ]);
+    let kotlin = "import lib.Api\n\
+        \n\
+        fun use(s: String?) = Api.save(s)\n";
+    let expected = mismatch("3:32", "String?", "String");
+    let flags = ["-Xjsr305=strict", "-Xjsr305=@lib.Lenient:warn"];
+    assert_warns_like_kotlinc(kotlin, &classpath, &flags, &[&expected]);
+}
+
 /// An operator convention passes its operands to the same Java parameters a named call does.
 #[test]
 fn a_nullable_operand_of_an_operator_is_reported() {

@@ -6,7 +6,9 @@
 
 use std::collections::BTreeMap;
 
-use super::selected_argument_commitment::CalleeDeclaration;
+use super::selected_argument_commitment::{
+    indexed_operator_argument_parameters, CalleeDeclaration,
+};
 use super::Checker;
 use crate::ast::ExprId;
 use crate::diag::Span;
@@ -105,6 +107,25 @@ impl Checker<'_> {
             call
         } else {
             argument
+        }
+    }
+
+    /// [`Self::note_java_nullable_operands`] for `a[i]`, or `a[i] = value` when `set`, whose
+    /// value fills the last parameter.
+    pub(super) fn note_java_nullable_indexed(
+        &mut self,
+        expression: ExprId,
+        selected: &FunctionInfo,
+        params: &[Ty],
+        vararg: Option<usize>,
+        operands: &[ExprId],
+        set: bool,
+    ) {
+        if let Some(parameters) =
+            indexed_operator_argument_parameters(params, vararg, operands.len(), set)
+        {
+            let parameters = parameters.into_iter().map(|index| (index, params[index]));
+            self.note_java_nullable_operands(expression, selected, operands, parameters);
         }
     }
 

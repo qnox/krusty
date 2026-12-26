@@ -36740,12 +36740,6 @@ impl<'a> Checker<'a> {
                 ) {
                     return self.set(e, Ty::Error);
                 }
-                if let Some(parameters) =
-                    indexed_operator_argument_parameters(&params, vararg, indices.len(), false)
-                {
-                    let parameters = parameters.into_iter().map(|index| (index, params[index]));
-                    self.note_java_nullable_operands(e, &selected, &indices, parameters);
-                }
                 if let Some((committed, results)) = through.intersection {
                     self.record_intersection_member_result(e, committed, results);
                 }
@@ -41738,13 +41732,6 @@ impl<'a> Checker<'a> {
         self.resolved_calls
             .insert(call, ResolvedCall::Member(selected));
         Some(ret)
-    }
-
-    fn inferred_member_ret(&self, receiver: Ty, name: &str, params: &[Ty]) -> Option<Ty> {
-        let internal = receiver.obj_internal()?;
-        self.inferred_method_rets
-            .get(&(internal, name.to_string(), params.to_vec()))
-            .copied()
     }
 
     fn record_library_extension_call_with_arg_kinds(

@@ -588,12 +588,7 @@ impl<'a> Checker<'a> {
             ) {
                 return None;
             }
-            if let Some(parameters) =
-                super::indexed_operator_argument_parameters(&params, vararg, arg_exprs.len(), true)
-            {
-                let parameters = parameters.into_iter().map(|index| (index, params[index]));
-                self.note_java_nullable_operands(site, &selected, arg_exprs, parameters);
-            }
+            self.note_java_nullable_indexed(site, &selected, &params, vararg, arg_exprs, true);
             let target = if selected.kind == crate::libraries::FnKind::Member {
                 let mut member = selected.member_with_return(ret);
                 member.params = params;

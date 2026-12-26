@@ -907,7 +907,8 @@ impl Checker<'_> {
                 &mut bindings,
             );
         }
-        // A formal only the parameters mention is fixed by the values passed to them.
+        // A formal only the parameters mention is fixed by the values passed to them. This reads
+        // the arguments before the result below, which overrides it for a formal it decides.
         if let Some(commitment) = self.resolved_call_arg_slots.get(&call) {
             let arguments = commitment.argument_bindings.iter().filter_map(|binding| {
                 let parameter = *parameter_indices.get(binding.parameter)?;
