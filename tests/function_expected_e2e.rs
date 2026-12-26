@@ -99,3 +99,10 @@ fn a_mapped_property_is_not_invoked_through_its_realizing_method() {
     const SOURCE: &str = "fun use(s: String, c: CharSequence, j: java.lang.String, k: java.lang.CharSequence) {\n    s.length()\n    c.length()\n    j.length()\n    k.length()\n}\n";
     common::assert_named_error_blocks_match_kotlinc(&[("MappedPropertyInvocation.kt", SOURCE)]);
 }
+
+/// A subscript on a type without an applicable `get` is `NO_GET_METHOD`, reported at the brackets.
+#[test]
+fn a_subscript_without_get_is_no_get_method_at_the_brackets() {
+    const SOURCE: &str = "class Plain\nfun use(plain: Plain) {\n    plain[0]\n    plain[0, 1]\n    plain [\n        2\n    ]\n}\n";
+    common::assert_named_error_blocks_match_kotlinc(&[("NoGetMethod.kt", SOURCE)]);
+}

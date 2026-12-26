@@ -367,6 +367,14 @@ pub fn upper_bound_violated(
     }
 }
 
+/// `NO_GET_METHOD`: a subscript on a type with no applicable `get` operator.
+pub fn no_get_method() -> NamedMessage {
+    NamedMessage {
+        name: names::NO_GET_METHOD,
+        message: "No 'get' operator method providing array access.".to_string(),
+    }
+}
+
 /// `FUNCTION_EXPECTED`: a value that is not a function invoked with call syntax.
 pub fn function_expected(name: &str, ty: &str) -> NamedMessage {
     NamedMessage {

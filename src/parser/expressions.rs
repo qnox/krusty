@@ -1098,6 +1098,7 @@ impl Parser<'_> {
                 }
                 // `array[index]` element access, or `receiver[i, j, …]` — a multi-index `get` operator.
                 TokenKind::LBracket => {
+                    let open_bracket = self.tok().span;
                     self.bump();
                     let indices = self.with_newlines_insignificant(|parser| {
                         let mut indices = vec![parser.parse_expr()];
@@ -1118,13 +1119,17 @@ impl Parser<'_> {
                     {
                         safe_index
                     } else {
-                        self.file.add_expr(
+                        let index = self.file.add_expr(
                             Expr::Index {
                                 array: lhs,
                                 indices,
                             },
                             span,
-                        )
+                        );
+                        self.file
+                            .index_bracket_spans
+                            .insert(index.0, Span::new(open_bracket.lo, end.hi));
+                        index
                     };
                 }
                 // `expr<TypeArgs>(args)` — generic call with explicit type arguments.

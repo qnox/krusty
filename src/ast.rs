@@ -1792,6 +1792,9 @@ pub struct File {
     /// Exact `(` locations for syntactically empty calls. For non-empty calls, diagnostics can point at
     /// the first argument; keeping this map sparse avoids adding location fields to every call node.
     pub empty_call_open_paren_spans: crate::fx_hash::HashMap<u32, Span>,
+    /// The `[` … `]` of a written subscript, keyed by its [`Expr::Index`]. A missing `get`
+    /// operator is reported at the brackets, not at the whole expression.
+    pub index_bracket_spans: crate::fx_hash::HashMap<u32, Span>,
     /// Exact raw name locations for parsed member accesses, and for other name-bearing expressions
     /// whose member location cannot be recovered from the expression end (for example safe calls
     /// with argument lists). Parsed members retain this unconditionally so synthetic reads preserve
@@ -2082,6 +2085,7 @@ impl File {
         self.collection_literal_calls = Default::default();
         self.call_arg_name_spans = Default::default();
         self.empty_call_open_paren_spans = Default::default();
+        self.index_bracket_spans = Default::default();
         self.exact_member_name_spans = Default::default();
         self.operator_token_spans = Default::default();
         self.binary_reference_tokens = Default::default();
