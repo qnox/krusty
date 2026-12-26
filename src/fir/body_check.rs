@@ -44,6 +44,7 @@ mod enum_entries;
 mod enum_reflection;
 mod failure;
 mod for_each;
+mod implicit_receivers;
 mod inline_body_plan;
 #[cfg(test)]
 mod invoke_tests;
