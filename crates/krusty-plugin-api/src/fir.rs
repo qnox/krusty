@@ -140,6 +140,7 @@ pub struct MemberHeader {
     pub modality: Option<Modality>,
     /// Whether the declaration is written `override`.
     pub is_override: bool,
+    pub modifiers: Modifiers,
     pub annotations: Vec<AnnotationHeader>,
     pub type_parameters: Vec<TypeParameterHeader>,
     pub context_parameters: Vec<ParameterHeader>,
@@ -162,6 +163,7 @@ pub struct ClassHeader {
     pub kind: ClassKind,
     pub visibility: Visibility,
     pub modality: Option<Modality>,
+    pub modifiers: Modifiers,
     pub annotations: Vec<AnnotationHeader>,
     /// The class's own type parameters.
     pub type_parameters: Vec<TypeParameterHeader>,
@@ -237,7 +239,6 @@ pub struct Modifiers {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GeneratedCallable {
     pub header: MemberHeader,
-    pub modifiers: Modifiers,
     /// The class of the plugin's declaration key, which marks what the declaration is generated for.
     pub generated_by: String,
 }

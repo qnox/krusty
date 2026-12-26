@@ -272,6 +272,7 @@ private class Generation(
         writeVisibility(status.visibility, name)
         writeModality(status.modality)
         writeBoolean(status.isOverride)
+        writeModifiers(status, name)
         writeAnnotations(declaration.annotations)
         writeInt(declared.size)
         for (parameter in declared) writeTypeParameter(parameter, declared)
@@ -295,7 +296,6 @@ private class Generation(
                 throw Refused("the plugin gave the setter of $name its own visibility, which krusty does not apply yet")
             }
         }
-        writeModifiers(status, name)
         writeString(generator(declaration))
     }
 

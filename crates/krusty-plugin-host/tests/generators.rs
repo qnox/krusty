@@ -45,6 +45,7 @@ fn sent(simple: &str, kind: ClassKind, annotations: Vec<ClassName>) -> ClassHead
         kind,
         visibility: Visibility::Public,
         modality: None,
+        modifiers: Modifiers::default(),
         annotations: annotations
             .into_iter()
             .map(AnnotationHeader::bare)
@@ -63,6 +64,7 @@ fn callable(kind: MemberKind, simple: &str, ty: TypeIdentity) -> MemberHeader {
         visibility: Visibility::Public,
         modality: Some(Modality::Final),
         is_override: false,
+        modifiers: Modifiers::default(),
         annotations: vec![],
         type_parameters: vec![],
         context_parameters: vec![],
@@ -77,7 +79,6 @@ const KEY: &str = "fixture.Key";
 fn generated(header: MemberHeader) -> GeneratedCallable {
     GeneratedCallable {
         header,
-        modifiers: Modifiers::default(),
         generated_by: KEY.into(),
     }
 }
@@ -393,6 +394,55 @@ fn metro_generates_a_factory_for_an_injected_class_and_a_graph_implementation() 
     assert_eq!(declarations.classes[0].annotations, [hidden_from_sources()]);
     assert_eq!(declarations.members, []);
     assert_eq!(declarations.callables, []);
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable and Metro"]
+fn metro_gives_a_graphs_own_companion_its_creator() {
+    let (runtime, env) = runtime_running_java(METRO_JAVA);
+    let mut host = start(&runtime, &env);
+    host.load(&[metro()], &[]).unwrap();
+    host.open_session(&session(&runtime, vec![stdlib(&runtime), metro_runtime()]))
+        .unwrap();
+    let graph = vec![name("dev.zacsweers.metro", &["DependencyGraph"])];
+    let mut companion = sent("Companion", ClassKind::Object, vec![]);
+    companion.name = name("demo", &["AppGraph", "Companion"]);
+    companion.modifiers.companion = true;
+    // The constructor a source object has, as krusty sends it.
+    companion.members = vec![MemberHeader {
+        visibility: Visibility::Private,
+        ..callable(
+            MemberKind::PrimaryConstructor,
+            "<init>",
+            class_type(name("demo", &["AppGraph", "Companion"]), Vec::new(), false),
+        )
+    }];
+    let module = ModuleHeaders {
+        classes: vec![sent("AppGraph", ClassKind::Interface, graph), companion],
+        callables: vec![],
+    };
+
+    let declarations = host.fir_generate(&module).unwrap();
+
+    let classes: Vec<_> = declarations
+        .classes
+        .iter()
+        .map(|class| class.name.clone())
+        .collect();
+    assert_eq!(classes, [name("demo", &["AppGraph", "Impl"])]);
+    let functions: Vec<_> = declarations
+        .members
+        .iter()
+        .filter(|member| member.callable.header.kind == MemberKind::Function)
+        .map(|member| (member.owner.clone(), member.callable.header.name.clone()))
+        .collect();
+    assert_eq!(
+        functions,
+        [(
+            name("demo", &["AppGraph", "Companion"]),
+            "invoke".to_string()
+        )]
+    );
 }
 
 /// The annotation Metro hides its synthesized declarations with.
