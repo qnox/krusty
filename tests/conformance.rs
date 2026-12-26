@@ -80,6 +80,8 @@ mod native_dependency_body_conversions;
 mod native_dependency_default_lambda_twice;
 #[path = "native_dependency_delegated_property_setter.rs"]
 mod native_dependency_delegated_property_setter;
+#[path = "native_dependency_generic_member_reference.rs"]
+mod native_dependency_generic_member_reference;
 #[path = "native_dependency_inherited_stable_property.rs"]
 mod native_dependency_inherited_stable_property;
 #[path = "native_dependency_local_function_reference.rs"]
