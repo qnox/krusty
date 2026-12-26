@@ -22,3 +22,12 @@ fn native_official_dependency_reads_out_projected_holder() {
         "DependencyReadsOutProjectedHolder",
     );
 }
+
+/// Two library functions expand an inline function whose lambda parameter takes its default.
+#[test]
+fn native_official_dependency_expands_a_default_lambda_twice_runs() {
+    run_native_against_official_producer(
+        include_str!("../box_regressions/multimodule/DependencyBodyExpandsADefaultLambdaTwice.kt"),
+        "DependencyBodyExpandsADefaultLambdaTwice",
+    );
+}

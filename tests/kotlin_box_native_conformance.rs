@@ -21,8 +21,6 @@ use krusty_native::{CraneliftBackend, Entry, NativeTarget};
 use super::box_lane::{self, Lane, ModuleCase, Outcome};
 use super::box_ratchet::Platform;
 
-#[path = "kotlin_box_native_conformance/default_lambda_expansion.rs"]
-mod default_lambda_expansion;
 #[path = "kotlin_box_native_conformance/projected_library_types.rs"]
 mod projected_library_types;
 
