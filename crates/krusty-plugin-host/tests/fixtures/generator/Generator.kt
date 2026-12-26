@@ -44,6 +44,7 @@ import org.jetbrains.kotlin.name.SpecialNames
 object Key : GeneratedDeclarationKey()
 
 private val MARKED = LookupPredicate.create { annotated(FqName("demo.Marker")) }
+private val INLINING = LookupPredicate.create { annotated(FqName("demo.Inlining")) }
 private val REGISTRY = ClassId(FqName("demo"), Name.identifier("Registry"))
 private val COUNT = CallableId(FqName("demo"), Name.identifier("markedCount"))
 private val COMPARABLE = ClassId(FqName("kotlin"), Name.identifier("Comparable"))
@@ -51,10 +52,16 @@ private val COMPARABLE = ClassId(FqName("kotlin"), Name.identifier("Comparable")
 class Generator(session: FirSession) : FirDeclarationGenerationExtension(session) {
     override fun FirDeclarationPredicateRegistrar.registerPredicates() {
         register(MARKED)
+        register(INLINING)
     }
 
     private val marked by lazy {
         session.predicateBasedProvider.getSymbolsByPredicate(MARKED).filterIsInstance<FirRegularClassSymbol>().toSet()
+    }
+
+    /** A class that gets a function krusty cannot take. */
+    private val inlining by lazy {
+        session.predicateBasedProvider.getSymbolsByPredicate(INLINING).filterIsInstance<FirRegularClassSymbol>().toSet()
     }
 
     override fun getTopLevelClassIds(): Set<ClassId> = setOf(REGISTRY)
@@ -90,6 +97,7 @@ class Generator(session: FirSession) : FirDeclarationGenerationExtension(session
         context: MemberGenerationContext,
     ): Set<Name> = when {
         classSymbol in marked -> setOf(Name.identifier("describe"))
+        classSymbol in inlining -> setOf(Name.identifier("run"))
         classSymbol is FirRegularClassSymbol && classSymbol.rawStatus.isCompanion -> setOf(SpecialNames.INIT)
         else -> emptySet()
     }
@@ -105,6 +113,13 @@ class Generator(session: FirSession) : FirDeclarationGenerationExtension(session
         if (context == null) {
             if (callableId != COUNT) return emptyList()
             return listOf(createTopLevelFunction(Key, callableId, builtins.intType.coneType).symbol)
+        }
+        if (callableId.callableName.asString() == "run") {
+            return listOf(
+                createMemberFunction(context.owner, Key, callableId.callableName, builtins.unitType.coneType) {
+                    valueParameter(Name.identifier("block"), builtins.anyType.coneType, isNoinline = true)
+                }.symbol,
+            )
         }
         return listOf(
             createMemberFunction(context.owner, Key, callableId.callableName, builtins.stringType.coneType) {

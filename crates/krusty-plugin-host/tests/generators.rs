@@ -10,8 +10,8 @@ use krusty_plugin_api::ir::{
 };
 use krusty_plugin_host::{
     ClassHeader, ClassKind, GeneratedCallable, GeneratedClass, GeneratedDeclarations,
-    GeneratedMember, GeneratedTopLevel, MemberHeader, MemberKind, Modality, Modifiers,
-    ModuleHeaders, ParameterHeader, TypeParameterHeader, Variance, Visibility,
+    GeneratedMember, GeneratedTopLevel, Host, HostError, MemberHeader, MemberKind, Modality,
+    Modifiers, ModuleHeaders, ParameterHeader, TypeParameterHeader, Variance, Visibility,
 };
 use support::{kotlinc, runtime, start};
 
@@ -100,18 +100,26 @@ fn generator_plugin(directory: &std::path::Path) -> String {
     classes.to_string_lossy().into_owned()
 }
 
-#[test]
-#[ignore = "downloads kotlin-compiler-embeddable"]
-fn generators_add_classes_members_and_top_level_callables() {
+/// A host with the generator fixture loaded and a session over the standard library open.
+fn hosted_generator(test: &str) -> Host {
     let (runtime, env) = runtime();
-    let directory = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("plugin-host-generator-{}", std::process::id()));
+    let directory = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "plugin-host-generator-{test}-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&directory);
     let plugin = generator_plugin(&directory);
     let mut host = start(&runtime, &env);
     host.load(&[plugin], &[]).unwrap();
     host.open_session(&session(&runtime, vec![stdlib(&runtime)]))
         .unwrap();
+    host
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn generators_add_classes_members_and_top_level_callables() {
+    let mut host = hosted_generator("adds");
     let module = ModuleHeaders {
         classes: vec![
             sent("Marker", ClassKind::Annotation, vec![]),
@@ -198,6 +206,31 @@ fn generators_add_classes_members_and_top_level_callables() {
                 package: "demo".into(),
                 callable: generated(callable(MemberKind::Function, "markedCount", kotlin("Int"))),
             }],
+        }
+    );
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn a_generated_parameter_modifier_krusty_cannot_take_is_refused_by_name() {
+    let mut host = hosted_generator("refuses");
+    let module = ModuleHeaders {
+        classes: vec![
+            sent("Inlining", ClassKind::Annotation, vec![]),
+            sent(
+                "Runner",
+                ClassKind::Class,
+                vec![name("demo", &["Inlining"])],
+            ),
+        ],
+        callables: vec![],
+    };
+
+    assert_eq!(
+        host.fir_generate(&module).unwrap_err(),
+        HostError::Plugin {
+            message: "the plugin generated the `noinline` parameter block, which krusty does not take yet"
+                .into()
         }
     );
 }
