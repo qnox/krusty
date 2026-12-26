@@ -1,5 +1,5 @@
 // WITH_STDLIB
-@JvmInline
+OPTIONAL_JVM_INLINE_ANNOTATION
 value class OpId(val value: String) {
     companion object {
         operator fun invoke(): OpId = OpId("n")
