@@ -9,12 +9,16 @@ class Counter {
 
     fun raise(to: Int): Boolean = total.raiseTo(to)
 
+    fun raiseInLambda(to: Int): Boolean = total.raiseWithin(to)
+
     fun rename(next: String): Boolean = slots.replaceWith(next)
 
     fun current(): Int = total.value
 }
 
 private inline fun AtomicInt.raiseTo(to: Int): Boolean = advanceTo(to)
+
+private inline fun AtomicInt.raiseWithin(to: Int): Boolean = run { advanceTo(to) }
 
 private inline fun AtomicInt.advanceTo(to: Int): Boolean {
     while (true) {
@@ -38,7 +42,9 @@ fun box(): String {
     val counter = Counter()
     if (!counter.raise(3)) return "fail: first raise"
     if (counter.raise(2)) return "fail: lower raise"
-    if (counter.current() != 3) return "fail: current ${counter.current()}"
+    if (counter.raiseInLambda(3)) return "fail: lambda lower raise"
+    if (!counter.raiseInLambda(4)) return "fail: lambda raise"
+    if (counter.current() != 4) return "fail: current ${counter.current()}"
     if (!counter.rename("a")) return "fail: first rename"
     if (counter.rename("a")) return "fail: repeated rename"
     return "OK"

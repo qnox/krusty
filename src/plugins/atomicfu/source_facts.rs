@@ -1873,7 +1873,11 @@ refusal: false,
             // An extension's own receiver handed to another extension: each specialization
             // calls the callee's with its own handler.
             if let Some(at) = extension_receivers.get(&read) {
-                if !at.implementation && !at.materialized {
+                if at.implementation && !at.materialized {
+                    // The lambda's implementation function repeats the inline body's read; the
+                    // copies of the body only map the inline body.
+                    receivers.push(read);
+                } else if !at.materialized {
                     receivers.push(read);
                     self.extensions[at.extension]
                         .forwards
