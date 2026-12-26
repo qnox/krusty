@@ -157,12 +157,13 @@ impl Parser<'_> {
                             }
                             self.bump();
                         }
-                        self.skip_destructuring_entry_annotations();
+                        let annotations = self.parse_destructuring_entry_annotations();
                         let ignored = self.at(TokenKind::Ident)
                             && self.text() == "_"
                             && !self.escaped_ident();
                         let n = self.ident_or_error("variable name");
                         let name_span = self.declaration_name_span;
+                        self.hold_destructuring_entry_annotations(name_span, annotations);
                         let entry_span = if had_kw { kw_span } else { name_span };
                         let mut property_span = name_span;
                         let mut entry_type = self.eat(TokenKind::Colon).then(|| self.parse_type());
@@ -220,12 +221,13 @@ impl Parser<'_> {
                         if had_kw {
                             self.bump();
                         }
-                        self.skip_destructuring_entry_annotations();
+                        let annotations = self.parse_destructuring_entry_annotations();
                         let ignored = self.at(TokenKind::Ident)
                             && self.text() == "_"
                             && !self.escaped_ident();
                         let n = self.ident_or_error("variable name");
                         let name_span = self.declaration_name_span;
+                        self.hold_destructuring_entry_annotations(name_span, annotations);
                         let entry_span = if had_kw { kw_span } else { name_span };
                         let entry_type = self.eat(TokenKind::Colon).then(|| self.parse_type());
                         entries.push(DestructureEntry {
@@ -300,6 +302,7 @@ impl Parser<'_> {
             let init = self.file.add_expr(Expr::Name(synth), sp);
             let d = self.file.add_stmt(Stmt::Destructure { entries, init }, sp);
             self.file.destructuring.lambda_parameters.insert(d);
+            self.attach_destructuring_entry_annotations(d);
             if source_props.iter().any(|s| s.is_some()) {
                 self.file
                     .destructuring
