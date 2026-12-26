@@ -205,7 +205,6 @@ coroutines/kt28844.kt
 coroutines/kt30858.kt
 coroutines/kt44781.kt
 coroutines/kt46813.kt
-coroutines/kt49168.kt
 coroutines/kt51530.kt
 coroutines/kt51718.kt
 coroutines/kt56407.kt
@@ -302,17 +301,11 @@ enum/enumEntriesNameClashes.kt
 enum/kt20651_inlineLambda.kt
 enum/kt7257.kt
 enum/kt7257_anonObjectInit.kt
-evaluate/intrinsicConst/bitwiseOperations.kt
-evaluate/intrinsicConst/equals_after.kt
 evaluate/intrinsicConst/kCallableNameWithSideEffect.kt
 evaluate/serialization/annotationOnFakeOverride.kt
 evaluate/serialization/annotationSerialization.kt
 evaluate/serialization/typeAnnotation.kt
-evaluate/ubyteOperations.kt
-evaluate/uintOperations.kt
-evaluate/ulongOperations.kt
 evaluate/useCorrectToString.kt
-evaluate/ushortOperations.kt
 extensionFunctions/extensionFunctionAsAnExpression.kt
 extensionFunctions/extensionFunctionAsAnExpressionWithNestedType.kt
 extensionFunctions/extensionReceiverIsNotInlined.kt
@@ -337,7 +330,6 @@ funInterface/kt46908_functionSupertype.kt
 funInterface/kt79092-sam.kt
 funInterface/nonAbstractMethod.kt
 funInterface/suspendFunInterfaceConversionCodegen.kt
-funInterface/suspendFunctionAndFunInterfaceSharedClassSplit.kt
 funInterface/typealiasedFunInterface.kt
 function/localFunction2.kt
 functions/functionExpression/functionExpression.kt
@@ -357,7 +349,6 @@ inference/capturedSelfInsideIntersection.kt
 inference/capturedTypesSubstitutionIntoAbbreviation.kt
 inference/coercionToUnitWithLastLambdaExpression.kt
 inference/coerctionToUnitForLastExpressionWithStarProjection.kt
-inference/earlierReifiedFix.kt
 inference/earlierReifiedFixFlexible.kt
 inference/kt38664.kt
 inference/kt49838.kt
@@ -445,7 +436,6 @@ inlineClasses/interfaceMethodCalls/genericDefaultInterfaceExtensionFunCallGeneri
 inlineClasses/iterateOverArrayOfInlineClassValues.kt
 inlineClasses/iterateOverArrayOfInlineClassValuesGeneric.kt
 inlineClasses/jvmInline.kt
-inlineClasses/kt25246.kt
 inlineClasses/kt27096Generic.kt
 inlineClasses/kt27096_enum.kt
 inlineClasses/kt27096_enumGeneric.kt
@@ -571,7 +561,6 @@ regressions/commonSupertypeContravariant.kt
 regressions/companionBlockFunctionValueClassResult.kt
 regressions/crossFileInlineWhenMapping.kt
 regressions/crossinlineReferenceToPrivateFunctionAcrossModules.kt
-regressions/dependencyMemberExtensionPropertyCarrier.kt
 regressions/emptyArrayOfConstructorDelegation.kt
 regressions/finallyOnEveryExit.kt
 regressions/floatingSign.kt
@@ -675,7 +664,6 @@ super/superConstructor/objectExtendsLocalInner.kt
 suspendConversion/chainedFunSuspendConversionForSimpleExpression.kt
 suspendConversion/suspendAndFunConversionInDisabledMode.kt
 suspendConversion/suspendConversionNullableCCE.kt
-suspendConversion/suspendConversionWithFunInterfaces.kt
 syntheticAccessors/inline.kt
 traits/doubleGenericDiamond.kt
 traits/receiverOfIntersectionType.kt

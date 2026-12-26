@@ -221,6 +221,17 @@ typedef struct KSubList {
 
 static const uint32_t kt_sub_list_offsets[] = {offsetof(KSubList, parent)};
 
+/* `kt_list_get` for a call site whose element type is `Int`: the number itself, so the site has
+   no box to unbox. The answer is the unboxed element of whichever list this is, and an exception
+   the read raised is the one that propagates. */
+kt_int kt_list_get_int(KRef list, kt_int index) {
+    KRef element = kt_list_get(list, index);
+    if (kt_pending_exception() != NULL) {
+        return 0;
+    }
+    return kt_unbox_int(element);
+}
+
 static kt_int kt_sub_list_collection_size(KRef self);
 
 const KType kt_type_sub_list = {KT_NAMED("kotlin.collections.", "SubList"),
@@ -656,6 +667,17 @@ KRef kt_mutable_list_of(KRef elements) {
     KRef list = kt_mutable_list_with_capacity(length);
     kt_array_copy_into(((KMutableList *)list)->elements, 0, elements);
     ((KMutableList *)list)->size = length;
+    return list;
+}
+
+/* `listOf(x)` as Kotlin/Native's standard library has it, `arrayListOf(x)`: a growable list of the
+   one element, which a program can cast to `MutableList` and add to. Emitted only where the
+   program asks for kotlinc-native's runtime; `kt_list_single` is this runtime's own answer. */
+KRef kt_mutable_list_single(KRef value) {
+    /* `value` stays live in this parameter across the allocations. */
+    KRef list = kt_mutable_list_with_capacity(1);
+    kt_elements_of(((KMutableList *)list)->elements)[0] = value;
+    ((KMutableList *)list)->size = 1;
     return list;
 }
 
