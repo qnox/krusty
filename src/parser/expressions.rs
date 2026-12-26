@@ -1328,7 +1328,7 @@ impl Parser<'_> {
                 }
                 let name = self.file.add_expr(Expr::Name(n), span);
                 if reserved_underscores {
-                    self.file.unescaped_underscore_names.insert(name.0);
+                    self.file.unescaped_underscore_names.record_reference(name);
                 }
                 name
             }

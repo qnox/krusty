@@ -65,6 +65,14 @@ pub(super) fn retire_unbox_type_operation_edge(ir: &mut IrFile, call: ExprId) {
         .remove(&call);
 }
 
+/// `receiver` is about to be stripped out of the IR, so drop any unbox edge that pointed to it.
+pub(super) fn retire_unbox_type_operation_receiver(ir: &mut IrFile, receiver: ExprId) {
+    ir.value_class_unbox_type_operation_edges
+        .retain(|_, recorded| *recorded != receiver);
+    ir.value_class_null_safe_unbox_type_operation_edges
+        .retain(|_, recorded| *recorded != receiver);
+}
+
 /// Exact type-operation receivers of generated value-class unbox calls still present in the IR.
 pub(super) fn recorded_unbox_type_operation_receivers(
     ir: &IrFile,
@@ -303,5 +311,32 @@ mod tests {
             ir.value_class_type_operations[&unbox_cast].role,
             IrValueClassTypeRole::Carrier
         );
+    }
+
+    #[test]
+    fn stripping_a_recorded_unbox_receiver_drops_its_type_operation_edge() {
+        let array = krusty::types::type_name("kotlin/UIntArray");
+        let carrier = Ty::obj("kotlin/IntArray");
+        let mut under = Under::default();
+        under.insert(array, carrier);
+        let mut ir = IrFile::default();
+        let value = ir.add_expr(IrExpr::GetValue(0));
+        let cast = ir.add_expr(IrExpr::type_op(
+            IrTypeOp::CastNonNull,
+            value,
+            Ty::obj_name(array),
+        ));
+        let unbox = super::super::unboxing_rewrites::unbox_call(&mut ir, cast, array);
+        assert_eq!(ir.value_class_unbox_type_operation_edges[&unbox], cast);
+        ir.exprs[cast as usize] = IrExpr::Block {
+            stmts: vec![],
+            value: Some(value),
+        };
+        retire_unbox_type_operation_receiver(&mut ir, cast);
+
+        record_primitive_array_type_operations(&mut ir, &under);
+
+        assert!(ir.value_class_unbox_type_operation_edges.is_empty());
+        assert!(!ir.value_class_type_operations.contains_key(&cast));
     }
 }

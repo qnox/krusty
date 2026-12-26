@@ -207,6 +207,7 @@ impl<'a> ExplicitReceiverPostponed<'a> {
                 label: self.label,
                 formals: &shape.generic_formals,
                 declared: shape.argument_parameters.get(index).copied(),
+                expected_only: &shape.expected_only_formals,
                 types,
                 context_count: function.context_count,
                 suspend: function.suspend,
