@@ -28,11 +28,16 @@ pub(crate) const DEFAULT_PROPERTY_ACCESSOR: &str = "DEFAULT_PROPERTY_ACCESSOR";
 
 mod body_facts;
 mod direct_member_slots;
+mod expansion_copies;
 mod inheritance;
 mod js_external_members;
+mod signature_conversion;
 mod signature_links;
 mod stock_only;
+
 pub(crate) use inheritance::member_signature;
+use signature_conversion::declaration_signature;
+pub(super) use signature_conversion::ir_signature;
 pub use signature_links::KlibSignatureLink;
 pub(super) use stock_only::parse as parse_stock_only;
 
@@ -2589,18 +2594,6 @@ fn declaration_owner(signature: &KlibIrSignature) -> Option<TypeName> {
     Some(identity)
 }
 
-pub(super) fn ir_signature(declaration: &KlibDeclarationSignature) -> KlibIrSignature {
-    match declaration {
-        KlibDeclarationSignature::Public(signature) => KlibIrSignature::Public(signature.clone()),
-        KlibDeclarationSignature::Accessor(signature) => {
-            KlibIrSignature::Accessor(signature.clone())
-        }
-        &KlibDeclarationSignature::FileLocal { file, slot } => {
-            KlibIrSignature::FileLocal { file, slot }
-        }
-    }
-}
-
 /// The library-private class whose constructor `symbol` names, resolved in `trees`, the decoded trees
 /// whose signature tables numbered the symbol, with the arena that serializes the class and its
 /// constructor.
@@ -2635,21 +2628,6 @@ fn read_local_object<'a>(
         crate::metadata::semantic::class_kind(class.base.flags)
             == crate::libraries::TypeKind::Object
     })
-}
-
-fn declaration_signature(signature: &KlibIrSignature) -> Option<KlibDeclarationSignature> {
-    match signature {
-        KlibIrSignature::Public(signature) => {
-            Some(KlibDeclarationSignature::Public(signature.clone()))
-        }
-        KlibIrSignature::Accessor(signature) => {
-            Some(KlibDeclarationSignature::Accessor(signature.clone()))
-        }
-        &KlibIrSignature::FileLocal { file, slot } => {
-            Some(KlibDeclarationSignature::FileLocal { file, slot })
-        }
-        KlibIrSignature::TypeParameter { .. } => None,
-    }
 }
 
 #[cfg(test)]
