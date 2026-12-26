@@ -1135,6 +1135,13 @@ impl<'a> FileLowering<'a> {
 /// parameter values, lowers whatever the function is.
 type Fill<'f> = dyn FnMut(&mut BodyLowering<'_, '_, '_>, &[Value]) -> Result<(), Unsupported> + 'f;
 
+/// Which targets of `BodyLowering::branch_on` received an edge.
+#[derive(Clone, Copy)]
+struct BranchReach {
+    on_true: bool,
+    on_false: bool,
+}
+
 /// One enclosing loop, for `break`/`continue` to target.
 struct LoopFrame {
     label: Option<String>,
@@ -1710,43 +1717,75 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             self.builder.ins().jump(body_block, &[]);
             return Ok(());
         }
-        self.branch_on(cond, body_block, exit)
+        self.branch_on(cond, body_block, exit)?;
+        Ok(())
     }
 
     /// Branch to `on_true` or `on_false` by `condition`. A source `&&`/`||` is tested operand by
     /// operand, each jumping straight to the targets, instead of computing the Boolean the generic
-    /// `when` it was lowered to produces and branching on that.
+    /// `when` it was lowered to produces and branching on that. The answer says which targets got
+    /// an edge: an operand that leaves (`a || return`) ends the current block, yet the target an
+    /// earlier operand already jumped to is still reached.
     fn branch_on(
         &mut self,
         condition: u32,
         on_true: Block,
         on_false: Block,
-    ) -> Result<(), Unsupported> {
+    ) -> Result<BranchReach, Unsupported> {
         if let Some((first, second, kind)) = self.file.ir.short_circuit_operands(condition) {
             let second_operand = self.builder.create_block();
-            match kind {
+            let first_reach = match kind {
                 krusty::ir::IrShortCircuitKind::And => {
-                    self.branch_on(first, second_operand, on_false)?;
+                    self.branch_on(first, second_operand, on_false)?
                 }
                 krusty::ir::IrShortCircuitKind::Or => {
-                    self.branch_on(first, on_true, second_operand)?;
+                    self.branch_on(first, on_true, second_operand)?
                 }
-            }
-            if self.terminated {
-                return Ok(());
+            };
+            let (reaches_second, first_target) = match kind {
+                krusty::ir::IrShortCircuitKind::And => (first_reach.on_true, first_reach.on_false),
+                krusty::ir::IrShortCircuitKind::Or => (first_reach.on_false, first_reach.on_true),
+            };
+            if !reaches_second {
+                return Ok(match kind {
+                    krusty::ir::IrShortCircuitKind::And => BranchReach {
+                        on_true: false,
+                        on_false: first_target,
+                    },
+                    krusty::ir::IrShortCircuitKind::Or => BranchReach {
+                        on_true: first_target,
+                        on_false: false,
+                    },
+                });
             }
             self.continue_in(second_operand);
-            return self.branch_on(second, on_true, on_false);
+            let second_reach = self.branch_on(second, on_true, on_false)?;
+            return Ok(match kind {
+                krusty::ir::IrShortCircuitKind::And => BranchReach {
+                    on_true: second_reach.on_true,
+                    on_false: first_target || second_reach.on_false,
+                },
+                krusty::ir::IrShortCircuitKind::Or => BranchReach {
+                    on_true: first_target || second_reach.on_true,
+                    on_false: second_reach.on_false,
+                },
+            });
         }
         let value = self.coerce(condition, Ty::Boolean)?;
         if self.terminated {
-            return Ok(());
+            return Ok(BranchReach {
+                on_true: false,
+                on_false: false,
+            });
         }
         let Some(value) = value else {
             return Err("a condition of no value".into());
         };
         self.builder.ins().brif(value, on_true, &[], on_false, &[]);
-        Ok(())
+        Ok(BranchReach {
+            on_true: true,
+            on_false: true,
+        })
     }
 
     fn loop_statement(
@@ -1850,12 +1889,15 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 Some(condition) => {
                     let then_block = self.builder.create_block();
                     let else_block = self.builder.create_block();
-                    self.branch_on(*condition, then_block, else_block)?;
-                    if self.terminated {
+                    let reach = self.branch_on(*condition, then_block, else_block)?;
+                    if reach.on_true {
+                        self.continue_in(then_block);
+                        self.arm(*body, result, merge, &mut reaches_merge)?;
+                    }
+                    if !reach.on_false {
+                        self.terminate();
                         break;
                     }
-                    self.continue_in(then_block);
-                    self.arm(*body, result, merge, &mut reaches_merge)?;
                     self.continue_in(else_block);
                 }
                 None => {
