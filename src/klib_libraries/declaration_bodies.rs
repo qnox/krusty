@@ -28,10 +28,13 @@ pub(crate) const DEFAULT_PROPERTY_ACCESSOR: &str = "DEFAULT_PROPERTY_ACCESSOR";
 
 mod body_facts;
 mod direct_member_slots;
+mod file_local_members;
 mod inheritance;
 mod js_external_members;
 mod signature_links;
 mod stock_only;
+
+pub(crate) use file_local_members::{FileLocalFunctionKind, KlibCalleeOrigin};
 pub(crate) use inheritance::member_signature;
 pub use signature_links::KlibSignatureLink;
 pub(super) use stock_only::parse as parse_stock_only;
@@ -65,10 +68,8 @@ pub struct KlibDeclarationBodies {
     /// The declarations a platform library Kotlin/Native ships declares and krusty's replacement
     /// of it does not, by the replacement's module.
     stock_only: stock_only::StockOnlyDeclarations,
-    /// What common lowering's emitted body of each declaration reaches.
-    lowered_bodies: body_facts::BodyFacts<EmittedBody>,
-    /// The public classifiers each body's type table names.
-    body_type_classifiers: body_facts::BodyFacts<Vec<TypeName>>,
+    /// What the linked libraries answer about each body, dropped when the link changes.
+    facts: body_facts::BodyFactTables,
 }
 
 /// The direct supertypes of the classes a library declares in its metadata alone.
@@ -205,13 +206,6 @@ impl KlibBodyLibrary {
             is_wasm_js: false,
         }
     }
-}
-
-/// Exact origin of a serialized body call in the producer's dependency graph.
-pub(crate) enum KlibCalleeOrigin {
-    Exact(KlibDependencyCallable),
-    Missing,
-    Ambiguous,
 }
 
 /// Two library inputs claim one module identity, or duplicate one declaration inside it.
@@ -606,8 +600,7 @@ impl KlibDeclarationBodies {
             signature_links: HashMap::default(),
             link: KlibSignatureLink::DeclaringModule,
             stock_only: stock_only::StockOnlyDeclarations::default(),
-            lowered_bodies: Default::default(),
-            body_type_classifiers: Default::default(),
+            facts: Default::default(),
             dependencies: dependencies
                 .into_iter()
                 .map(|(module, dependencies)| (module, dependencies.into_iter().collect()))
@@ -639,8 +632,7 @@ impl KlibDeclarationBodies {
     pub(crate) fn linked_by(mut self, link: KlibSignatureLink) -> Self {
         self.link = link;
         // A body fact names the declarations its references link to, so none outlives the link.
-        self.lowered_bodies = Default::default();
-        self.body_type_classifiers = Default::default();
+        self.facts = Default::default();
         let Some((order, winner)) = self.signature_link_order() else {
             self.signature_links.clear();
             return self;
@@ -1071,7 +1063,7 @@ impl KlibDeclarationBodies {
         let signature = ir_signature(&identity.declaration);
         if let KlibDeclarationSignature::FileLocal { .. } = identity.declaration {
             let trees = &self.libraries[*self.modules.get(&identity.module)?];
-            let (arena, function) = trees.file_private_function(&signature)?;
+            let (arena, function) = trees.file_local_declared_function(&signature)?;
             return Some((trees, arena, function));
         }
         let trees = &self.libraries[self.owner(&identity.module, &signature)?];
@@ -1789,7 +1781,7 @@ impl KlibDeclarationBodies {
         &self,
         identity: &KlibDependencyCallable,
     ) -> std::sync::Arc<Vec<TypeName>> {
-        self.body_type_classifiers.get_or_derive(identity, || {
+        self.facts.type_classifiers.get_or_derive(identity, || {
             let Some((arena, _)) = self.function(identity) else {
                 return Vec::new();
             };
@@ -1810,7 +1802,9 @@ impl KlibDeclarationBodies {
         identity: &KlibDependencyCallable,
         derive: impl FnOnce() -> Result<EmittedBody, &'static str>,
     ) -> Result<std::sync::Arc<EmittedBody>, &'static str> {
-        self.lowered_bodies.try_get_or_derive(identity, derive)
+        self.facts
+            .lowered_bodies
+            .try_get_or_derive(identity, derive)
     }
 
     /// Exact producer-resolved callees named directly by this function body. Missing and
@@ -2302,9 +2296,7 @@ impl KlibDeclarationBodies {
                 let mut roots = class_arena.class_materialization_roots(class);
                 let delegations = class_arena.class_superclass_delegations(class);
                 delegations.iter().for_each(|delegation| {
-                    if let KlibIrExprKind::DelegatingConstructorCall(access) =
-                        &class_arena.expr(*delegation).kind
-                    {
+                    if let Some((_, access)) = class_arena.delegation(*delegation) {
                         superclass_delegations.push(&access.symbol);
                     }
                 });

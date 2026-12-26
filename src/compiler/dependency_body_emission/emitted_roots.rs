@@ -398,8 +398,21 @@ pub(super) fn declarations(
             // A private class's constructor delegates to a public superclass constructor, which
             // no call of its body names.
             state.pending.extend(
-                crate::klib_lowering::delegated_superclass_constructor(bodies, &identity)
+                crate::klib_lowering::delegated_constructor_chain(bodies, &identity)
+                    .into_iter()
                     .map(|superclass| (superclass, None)),
+            );
+            // A member of a class private to its library is lowered with the class's constructors.
+            state.pending.extend(
+                crate::klib_lowering::declaring_class_constructors(bodies, &identity)
+                    .into_iter()
+                    .map(|constructor| (constructor, None)),
+            );
+            // And the class's own members, which it is lowered with whole.
+            state.pending.extend(
+                crate::klib_lowering::declaring_class_members(bodies, &identity)
+                    .into_iter()
+                    .map(|member| (member, None)),
             );
             read_values(
                 platform,
@@ -1462,8 +1475,9 @@ pub(super) fn ordinary_roots<'a>(
         .chain(source.ir.external_secondary_super_constructors.values())
         .map(|target| target.declaration)
         .collect::<Vec<_>>();
-    delegations.sort_unstable_by_key(|target| target.raw());
+    delegations.sort_unstable();
     delegations.dedup();
+    delegations.sort_by_cached_key(|&target| source.callables.declaration_order_of(target));
     for target in delegations {
         let Some(selected) = source
             .callables
@@ -1505,8 +1519,9 @@ pub(super) fn ordinary_roots<'a>(
     let mut defaults = emitted_inherited_default_targets(&source.ir)
         .chain(emitted_super_default_targets(&source.ir))
         .collect::<Vec<_>>();
-    defaults.sort_unstable_by_key(|target| target.raw());
+    defaults.sort_unstable();
     defaults.dedup();
+    defaults.sort_by_cached_key(|&target| source.callables.declaration_order_of(target));
     for target in defaults {
         let frozen = source
             .callables

@@ -1839,54 +1839,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
         getter: &KlibIrSignature,
         property: &KlibIrSymbol,
     ) -> Result<EmittedProperty, KlibBodyDeclineReason> {
-        let &KlibIrSignature::FileLocal { file, slot } = getter else {
-            return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                "a property private to its file whose getter is not file-local",
-            ));
-        };
-        let identity = match self.file_local_origin(file, slot) {
-            KlibCalleeOrigin::Exact(identity) => identity,
-            KlibCalleeOrigin::Missing => {
-                return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                    "a property private to its file whose getter no library declares",
-                ))
-            }
-            KlibCalleeOrigin::Ambiguous => {
-                return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                    "a property private to its file whose getter several libraries declare",
-                ))
-            }
-        };
-        let Some(name) =
-            self.sources
-                .bodies
-                .top_level_property_name(&identity.module, property, getter)
-        else {
-            return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                "a property private to its file that no single property declares with its getter",
-            ));
-        };
-        let name = Box::<str>::from(name);
-        let linked = self.link_local_function(ir, getter)?;
-        let Callee::Local {
-            function: getter, ..
-        } = linked.callee
-        else {
-            return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                "a property private to its file whose getter is not a function of this unit",
-            ));
-        };
-        if linked.receiver.is_some() || !linked.params.is_empty() {
-            return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                "a property private to its file whose getter takes a receiver or parameters",
-            ));
-        }
-        Ok(EmittedProperty {
-            name,
-            getter,
-            owner: None,
-            ret: linked.ret,
-        })
+        self.link_declared_file_private_property(ir, getter, property)
     }
 
     fn link_reflected_accessor(
@@ -2671,18 +2624,12 @@ impl<'s> Linker<'_, 's> {
             return Ok(declared);
         }
         let statements = block_statements(function)?;
-        // A suspend member of a generic materialized class builds a continuation frame that declares
-        // the class's formals, so the class publishes its signature as an installed class does.
-        if header.suspends() {
-            if let Some(member) = &value_member {
-                self.publish_continuation_owner(
-                    ir,
-                    &identity.module,
-                    ir.classes[member.class as usize].fq_name_id(),
-                    header.type_parameters(),
-                )?;
-            }
-        }
+        self.publish_suspend_member_owner(
+            ir,
+            &identity.module,
+            &header,
+            (value_member.as_ref(), selected),
+        )?;
         let declared = declare_function(ir, &header);
         // The runtime calls a function the library exports to it back through that symbol.
         if let Some(symbol) = crate::klib_libraries::runtime_export_symbol(arena, function) {

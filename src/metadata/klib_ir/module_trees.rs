@@ -499,6 +499,30 @@ impl KlibIrModuleTrees {
             .then(|| self.resolve_function(entry, signature))?
     }
 
+    /// The function private to its file under the file-local `signature` that its tree declares:
+    /// the top-level declaration or accessor of [`Self::file_private_function`], or a member of
+    /// the class the tree declares or of a class nested in it. A function local to a body, a
+    /// lambda's included, is declared by none of them.
+    pub(crate) fn file_local_declared_function(
+        &self,
+        signature: &KlibIrSignature,
+    ) -> Option<(&KlibIrArena, &KlibIrFunction)> {
+        let entry = self.local_function_entry(signature)?;
+        let (arena, function) = self.resolve_function(entry, signature)?;
+        let tree = self.tree(entry.tree as usize)?;
+        let id = KlibIrFunctionId(
+            u32::try_from(
+                arena
+                    .functions
+                    .iter()
+                    .position(|candidate| std::ptr::eq(candidate, function))?,
+            )
+            .expect("arena fits u32"),
+        );
+        (entry.top_level || tree.declaration.declares_class_member(&tree.arena, id))
+            .then_some((arena, function))
+    }
+
     /// The serialized file whose top-level declaration, or top-level property accessor, is the
     /// function this module serializes under `signature`. `None` for a member, a local function
     /// or a signature the module does not serialize.
@@ -750,7 +774,7 @@ impl KlibIrModuleTrees {
     }
 
     /// The class at `at`, with the arena that owns it.
-    fn class_at(&self, at: &ClassAt) -> Option<(&KlibIrArena, &KlibIrClass)> {
+    pub(crate) fn class_at(&self, at: &ClassAt) -> Option<(&KlibIrArena, &KlibIrClass)> {
         let tree = self.tree(at.tree as usize)?;
         let arena = &tree.arena;
         let mut class = match &tree.declaration {
@@ -822,17 +846,21 @@ impl KlibIrModuleTrees {
             .filter_map(|at| self.class_at(at))
     }
 
-    /// Every public class, outside enum entries, whose paths are `member`'s owner path
-    /// ([`KlibPublicIdSignature::owner_path`]).
-    pub(crate) fn classes_owning_member(
+    /// Every public class, outside enum entries, whose paths are `member`'s owner path, by handle.
+    pub(crate) fn class_handles_owning_member(
         &self,
         member: &crate::metadata::id_signature::KlibPublicIdSignature,
-    ) -> impl Iterator<Item = (&KlibIrArena, &KlibIrClass)> {
-        self.index
-            .classes
-            .owning_member(member)
-            .iter()
-            .filter_map(|at| self.class_at(at))
+    ) -> impl Iterator<Item = ClassAt> + '_ {
+        self.index.classes.owning_member(member).iter().cloned()
+    }
+
+    /// Every public class, outside enum entries, serialized under `class`'s package and
+    /// declaration paths, by handle.
+    pub(crate) fn class_handles_at_path(
+        &self,
+        class: &crate::metadata::id_signature::KlibPublicIdSignature,
+    ) -> impl Iterator<Item = ClassAt> + '_ {
+        self.index.classes.at_path(class).iter().cloned()
     }
 
     /// Every public class, outside enum entries, serialized under `class`'s package and

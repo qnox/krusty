@@ -63,6 +63,7 @@ pub use callee_facts::KlibCalleeFacts;
 pub(crate) use callee_facts::{CallEdge, DeclaredInstancesInitialization};
 pub(crate) use class_headers::is_unpublished_member;
 pub(crate) use class_initialization::{
+    declaring_class_constructors, declaring_class_members, delegated_constructor_chain,
     delegated_superclass_constructor, initializing_constructors, value_class_overrides,
     InheritedDefault,
 };
@@ -74,6 +75,7 @@ pub use plugin_function::module_function_signature;
 pub use plugin_function::{klib_function, ExternalCallees, KlibFunction};
 pub use program_redeclarations::ProgramRedeclarations;
 pub(crate) use receiver_members::{emits_represented_final_member, is_receiver_member};
+pub(crate) use same_library_class::file_private::declared_supertypes;
 pub(crate) use serialized_class_contract::serialized_class_contract;
 
 /// The classifier a serialized object symbol names, when its signature names a class.
