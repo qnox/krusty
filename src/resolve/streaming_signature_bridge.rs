@@ -712,7 +712,6 @@ impl ProductionSignatureSemantics<'_> {
         declaration: crate::fir::DeclarationId,
         source: crate::fir::SourceFileId,
         span: Span,
-        name: Option<crate::diag::DiagnosticName>,
         identity: crate::diag::DiagnosticIdentity,
         finding: impl Into<crate::diag::Finding>,
     ) -> crate::fir::DiagnosticId {
@@ -728,8 +727,7 @@ impl ProductionSignatureSemantics<'_> {
             declaration,
             file,
             span,
-            name,
-            message,
+            finding.into(),
             identity,
         ));
         crate::fir::DiagnosticId::from_raw(diagnostics.len() as u32)
@@ -1381,7 +1379,7 @@ impl ProductionSignatureSemantics<'_> {
         arguments: &[crate::fir::SigCallArgumentProbe<'_>],
         trailing_lambda: bool,
     ) -> Option<crate::libraries::FunctionInfo> {
-        let names = crate::fir::probe_argument_names(arguments);
+        let names = crate::resolve::signature_call_expectations::probe_argument_names(arguments);
         let extra_admitted = |first: usize, extra: usize| {
             Self::same_vararg_element_probe(&arguments[first], &arguments[extra])
         };
@@ -1422,6 +1420,14 @@ impl ProductionSignatureSemantics<'_> {
                 crate::symbol_resolver::CallArgKind::LambdaLiteral(Ty::Error)
             }
         }
+    }
+
+    pub(super) fn enter_deferred_body(&self, declaration: crate::fir::DeclarationId) {
+        self.deferred_body_depth.borrow_mut().enter(declaration);
+    }
+
+    pub(super) fn exit_deferred_body(&self, declaration: crate::fir::DeclarationId) {
+        self.deferred_body_depth.borrow_mut().exit(declaration);
     }
 
     fn demanded_source_signature(

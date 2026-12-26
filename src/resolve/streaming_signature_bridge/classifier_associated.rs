@@ -52,7 +52,8 @@ impl ProductionSignatureSemantics<'_> {
     ) -> CallExpectationMatch {
         let ClassifierCallee(scope, classifier, spelling) = callee;
         let resolved_type_arguments: Vec<_> = type_arguments.iter().map(|a| a.get()).collect();
-        let argument_names = crate::fir::probe_argument_names(arguments);
+        let argument_names =
+            crate::resolve::signature_call_expectations::probe_argument_names(arguments);
         self.with_resolver(scope, |resolver| {
             let (receiver, raw_candidates) =
                 resolver.classifier_call_candidates(classifier, spelling)?;
@@ -492,6 +493,7 @@ impl ProductionSignatureSemantics<'_> {
                     functions,
                     expected,
                     crate::fir::IntegerLiteralBounds::empty(),
+                    true,
                     demand,
                 )
                 .map(Some);

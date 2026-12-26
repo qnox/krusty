@@ -176,7 +176,8 @@ impl ProductionSignatureSemantics<'_> {
         // written arguments (a required parameter the call omits) must not join the family, or an
         // omitted slot makes it look as applicable as the overload that defaults it.
         let callables = {
-            let names = crate::fir::probe_argument_names(arguments);
+            let names =
+                crate::resolve::signature_call_expectations::probe_argument_names(arguments);
             let (mut functions, properties) = callables.into_parts();
             functions.overloads = Self::structurally_applicable_call_candidates(
                 std::mem::take(&mut functions.overloads),
@@ -251,7 +252,7 @@ impl ProductionSignatureSemantics<'_> {
         }) {
             return None;
         }
-        let names = crate::fir::probe_argument_names(arguments);
+        let names = crate::resolve::signature_call_expectations::probe_argument_names(arguments);
         let extra_admitted = |first: usize, extra: usize| {
             Self::same_vararg_element_probe(&arguments[first], &arguments[extra])
         };
@@ -524,48 +525,6 @@ impl ProductionSignatureSemantics<'_> {
             arguments: source_arguments.to_vec(),
             bindings: recorded,
         }
-    }
-
-    /// Normalize selected declaration parameters into the callable shapes used to materialize
-    /// postponed lambdas and references. Package, top-level, classifier, and receiver expectation
-    /// paths all consume this operation; none may independently reinterpret SAMs or lambda receiver
-    /// metadata.
-    pub(super) fn functional_parameter_shapes(
-        resolver: &crate::symbol_resolver::SymbolResolver<'_>,
-        selected: &crate::libraries::FunctionInfo,
-        parameters: impl IntoIterator<Item = Ty>,
-    ) -> Vec<Ty> {
-        parameters
-            .into_iter()
-            .enumerate()
-            .map(|(parameter_index, parameter)| {
-                let expectation = resolver
-                    .functional_expectation(parameter)
-                    .unwrap_or(parameter);
-                let TyKind::Fun(signature) = expectation.non_null().kind() else {
-                    return expectation;
-                };
-                let has_receiver = selected
-                    .call_sig
-                    .lambda_receiver_params
-                    .get(parameter_index)
-                    .copied()
-                    .unwrap_or(false);
-                let context_count = selected
-                    .call_sig
-                    .lambda_context_counts
-                    .get(parameter_index)
-                    .copied()
-                    .unwrap_or(signature.context_count);
-                Ty::fun_with_shape(
-                    signature.params.clone(),
-                    signature.ret,
-                    context_count,
-                    has_receiver || signature.has_receiver,
-                    signature.suspend,
-                )
-            })
-            .collect()
     }
 
     /// Commit the constraint `actual <: expected` puts on the active postponed variables `actual`

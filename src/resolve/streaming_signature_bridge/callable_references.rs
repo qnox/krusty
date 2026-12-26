@@ -395,6 +395,7 @@ impl ProductionSignatureSemantics<'_> {
         candidates: Vec<crate::libraries::FunctionInfo>,
         expected: &'static crate::types::FnSig,
         integer_literal_bounds: &crate::fir::IntegerLiteralBounds,
+        keep_shape: bool,
         demand: &mut crate::fir::SignatureDemand<'_>,
     ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
         let selected = self.applicable_receiverless_reference_types(

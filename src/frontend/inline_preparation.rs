@@ -220,23 +220,37 @@ fn default_check_selection(
         };
         selected_roots.insert(root_id);
 
-        let selected_containers = containers.get_mut(root.source.raw() as usize)?;
+        let Some(selected_containers) = containers.get_mut(root.source.raw() as usize) else {
+            return Err(DefaultPreparationFailure::at_declaration(
+                work.provider,
+                "a default argument's lexical root is outside the compilation",
+            ));
+        };
         let mut seen = crate::fx_hash::HashSet::default();
         let mut reached_root = work.provider == root_id;
         let mut current = provider.owner;
         while let Some(declaration) = current {
             if !seen.insert(declaration) {
-                return None;
+                return Err(DefaultPreparationFailure::at_declaration(
+                    work.provider,
+                    "the owner chain of a default argument is cyclic",
+                ));
             }
             let Some(anchor) = index.declaration_anchor(declaration) else {
                 crate::trace_compiler!(
                     "fir",
                     "Pass 1 default container has no finalized anchor: {declaration:?}",
                 );
-                return None;
+                return Err(DefaultPreparationFailure::at_declaration(
+                    work.provider,
+                    "a container of a default argument has no finalized anchor",
+                ));
             };
             if anchor.source != provider.source {
-                return None;
+                return Err(DefaultPreparationFailure::at_declaration(
+                    work.provider,
+                    "a default argument and its container are declared in different source files",
+                ));
             }
             if declaration == root_id {
                 reached_root = true;
@@ -259,10 +273,17 @@ fn default_check_selection(
                 work.provider,
                 root_id,
             );
-            return None;
+            return Err(DefaultPreparationFailure::at_declaration(
+                work.provider,
+                "the owner chain of a default argument does not reach its lexical root",
+            ));
         }
     }
-    Ok(DefaultCheckSelection { roots, bodies })
+    Ok(DefaultCheckSelection {
+        roots,
+        bodies,
+        containers,
+    })
 }
 
 /// Check every signature-owned default immediately after signature finalization, while the

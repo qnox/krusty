@@ -89,6 +89,16 @@ impl Ty {
         approximate(self, Flow::Read, Projected::Approximate, None)
     }
 
+    /// Whether a capture sits below a classifier argument (`Box<Owner<Cap>>`). Projecting it
+    /// there gives `Box<Owner<*>>`, which is not a supertype of the captured type: only an argument
+    /// that is itself the capture can be read back as its projection.
+    pub fn mentions_nested_capture(self) -> bool {
+        matches!(self.non_null().kind(), TyKind::Obj(_, arguments)
+        if arguments.iter().any(|argument| {
+            argument.mentions_capture() && !argument.non_null().is_captured()
+        }))
+    }
+
     /// The type of a lambda expression with its own parameters read: a lambda declares its
     /// parameters, so a capture among them (a function type's parameter, or a SAM type's argument
     /// that `in` projects) is read as its upper bound (`{ it.foo() }` for an `Action<in Cap>` has

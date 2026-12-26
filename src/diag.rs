@@ -318,7 +318,7 @@ impl DiagSink {
         let restore = self.current_file;
         for failure in failures {
             self.current_file = failure.file;
-            self.error(failure.span, format!("internal error: {}", failure.reason));
+            self.internal_error(failure.span, format!("internal error: {}", failure.reason));
         }
         self.current_file = restore;
         reported

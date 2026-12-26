@@ -4,7 +4,7 @@ use super::super::alias_projection::{star_projected_alias_type, AliasArguments};
 use super::super::source_type_resolution::bound_function_type_annotations;
 use super::*;
 use crate::fir::SignatureScope;
-use crate::symbol_resolver::qualified_classifiers::ClassifierRootMode;
+use crate::symbol_resolver::qualified_classifiers::{ClassifierRootMode, UnresolvedSegment};
 
 impl ProductionSignatureSemantics<'_> {
     pub(super) fn resolved(ty: Ty) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
@@ -324,7 +324,6 @@ impl ProductionSignatureSemantics<'_> {
                     scope.owner,
                     scope.source,
                     reference.span,
-                    None,
                     crate::diag::DiagnosticIdentity::classifier_access(reference.span, internal),
                     super::super::inaccessible_classifier_message(&reference.name, &denial),
                 );
@@ -584,7 +583,6 @@ impl ProductionSignatureSemantics<'_> {
                 scope.owner,
                 scope.source,
                 span,
-                None,
                 identity,
                 message,
             );
@@ -687,7 +685,7 @@ impl ProductionSignatureSemantics<'_> {
         &self,
         scope: crate::fir::SignatureScope,
         spelling: &str,
-    ) -> (Option<crate::types::TypeName>, Option<String>) {
+    ) -> (Option<crate::types::TypeName>, Option<UnresolvedSegment>) {
         let (selected, failed_segment) =
             self.qualified_scoped_classifier_binding(scope, spelling, ClassifierRootMode::Type);
         (selected.map(|selected| selected.classifier), failed_segment)
@@ -1337,7 +1335,7 @@ impl ProductionSignatureSemantics<'_> {
         &self,
         receiver: Ty,
         call: super::semantics::ReceiverLevelCall<'_, '_>,
-    ) -> Option<Box<[Option<crate::fir::CallArgumentExpectation>]>> {
+    ) -> Option<Box<[crate::fir::SigCallArgumentExpectation]>> {
         let super::semantics::ReceiverLevelCall {
             scope,
             spelling,
@@ -1459,9 +1457,9 @@ impl ProductionSignatureSemantics<'_> {
         &self,
         receiver: Ty,
         call: super::semantics::ReceiverLevelCall<'_, '_>,
-    ) -> Result<Option<Box<[Option<crate::fir::CallArgumentExpectation>]>>, crate::fir::DiagnosticId>
+    ) -> Result<Option<Box<[crate::fir::SigCallArgumentExpectation]>>, crate::fir::DiagnosticId>
     {
-        if let Some((parameters, slots)) =
+        if let Some((parameters, slots, inlined)) =
             self.receiver_member_level_expectations(receiver, call)?
         {
             crate::trace_compiler!(
@@ -1496,7 +1494,7 @@ impl ProductionSignatureSemantics<'_> {
         refresh_typed_postponed: bool,
         expected: Option<Ty>,
         demand: &mut crate::fir::SignatureDemand<'_>,
-    ) -> Result<Box<[Option<crate::fir::CallArgumentExpectation>]>, crate::fir::DiagnosticId> {
+    ) -> Result<Box<[crate::fir::SigCallArgumentExpectation]>, crate::fir::DiagnosticId> {
         let call = super::semantics::ReceiverLevelCall {
             scope,
             spelling,

@@ -233,7 +233,10 @@ impl SymbolResolver<'_> {
         &self,
         spelling: &str,
         mode: ClassifierRootMode,
-    ) -> (CandidateSelection<ScopedClassifier>, Option<String>) {
+    ) -> (
+        CandidateSelection<ScopedClassifier>,
+        Option<UnresolvedSegment>,
+    ) {
         let segments = spelling
             .split(['.', '/'])
             .filter(|segment| !segment.is_empty())

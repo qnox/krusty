@@ -360,7 +360,7 @@ fn emit_analyzed_into<B: Backend>(
             "production streaming state is unavailable after Pass 1"
         );
         if !diags.has_errors() && !diags.report_unexplained_failures() {
-            diags.error(
+            diags.internal_error(
                 Span::new(0, 0),
                 "internal error: module signatures were not finalized before body lowering",
             );

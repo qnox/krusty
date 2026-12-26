@@ -1,6 +1,8 @@
 //! Pure call-expectation projection for postponed signature arguments and nested contextual calls.
 
-use crate::fir::{ResolvedTy, SigCallArgumentExpectation, SigCallArgumentProbe};
+use crate::fir::{
+    IntegerLiteralBounds, ResolvedTy, SigCallArgumentExpectation, SigCallArgumentProbe,
+};
 use crate::libraries::{map_call_args, CallSig, FunctionInfo, ParameterSlots};
 use crate::symbol_resolver::{CallArgKind, SymbolResolver};
 use crate::types::{InlineParameterModifier, Ty, TyKind};
@@ -105,12 +107,10 @@ pub(crate) fn postponed_call_expectations_beside(
     call_sig: &CallSig,
     inlined: &[bool],
     trailing_lambda: bool,
+    integer_literal_bounds: &IntegerLiteralBounds,
     refresh_typed_postponed: bool,
 ) -> Option<Box<[SigCallArgumentExpectation]>> {
-    let names = arguments
-        .iter()
-        .map(|argument| argument.name().map(str::to_owned))
-        .collect::<Vec<_>>();
+    let names = probe_argument_names(arguments);
     let sources = (0..arguments.len()).collect::<Vec<_>>();
     let slots = map_call_args(
         &sources,
@@ -155,6 +155,7 @@ pub(crate) fn postponed_call_expectations_beside(
             .flatten()
             .map_or_else(SigCallArgumentExpectation::default, |ty| {
                 SigCallArgumentExpectation::new(Some(ty), inline_eager)
+                    .with_integer_literal_bounds(reference_bounds(argument, integer_literal_bounds))
             });
     }
     Some(expectations)
@@ -165,6 +166,7 @@ pub(crate) fn postponed_expectations_beside(
     slots: &[Option<usize>],
     parameters: &[Ty],
     inlined: &[bool],
+    integer_literal_bounds: &IntegerLiteralBounds,
     refresh_typed_postponed: bool,
 ) -> Box<[SigCallArgumentExpectation]> {
     let mut expectations = SigCallArgumentExpectation::empty(arguments.len());
@@ -194,11 +196,28 @@ pub(crate) fn postponed_expectations_beside(
                     .then(|| ResolvedTy::new(parameter).ok())
                     .flatten()
             }) {
-                expectations[source] = SigCallArgumentExpectation::new(Some(ty), inline_eager);
+                expectations[source] = SigCallArgumentExpectation::new(Some(ty), inline_eager)
+                    .with_integer_literal_bounds(reference_bounds(
+                        &arguments[source],
+                        integer_literal_bounds,
+                    ));
             }
         }
     }
     expectations
+}
+
+/// The sibling arguments' integer-literal bounds, which only a postponed callable reference selects
+/// against. In `choose(1, ::pick)` the sibling `1` still constrains a candidate parameter mapped
+/// against the open formal `T`.
+fn reference_bounds(
+    argument: &SigCallArgumentProbe<'_>,
+    bounds: &IntegerLiteralBounds,
+) -> IntegerLiteralBounds {
+    match argument {
+        SigCallArgumentProbe::PostponedCallableReference { .. } => bounds.clone(),
+        _ => IntegerLiteralBounds::EMPTY,
+    }
 }
 
 /// Normalize selected declaration parameters into the callable shapes used to materialize
@@ -340,21 +359,4 @@ pub(crate) fn postponed_expectations(
         IntegerLiteralBounds::empty(),
         refresh_typed_postponed,
     )
-}
-
-/// The type parameters `ty` mentions that no visible declaration owns: variables of a call that
-/// nothing has solved yet. With no visible set, none are known to be unsolved.
-pub(crate) fn unsolved_call_variables(
-    ty: Ty,
-    visible: Option<crate::fx_hash::HashSet<&'static str>>,
-) -> Vec<crate::types::TyParamName> {
-    let mut mentioned = crate::fx_hash::HashSet::default();
-    crate::types::collect_type_parameters(ty, &mut mentioned);
-    visible.map_or_else(Vec::new, |visible| {
-        mentioned
-            .into_iter()
-            .filter(|parameter| !visible.contains(*parameter))
-            .map(crate::types::TyParamName::new)
-            .collect()
-    })
 }
