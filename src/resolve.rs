@@ -36014,7 +36014,7 @@ impl<'a> Checker<'a> {
                 self.record_labelled_lambda_exit(target, label.is_some(), value.is_none());
                 if let Some(v) = value {
                     let returned = if label.is_none() || matches!(target, ReturnTarget::Function) {
-                        self.expr_expected(scope, v, self.ret_ty)
+                        self.returned_function_value(scope, v)
                     } else {
                         match target {
                             ReturnTarget::Lambda(lambda) => {
