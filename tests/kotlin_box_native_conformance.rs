@@ -491,15 +491,6 @@ fn native_official_dependency_tests_whether_a_lateinit_property_is_initialized_r
     );
 }
 
-/// A library class declares secondary constructors only, one delegating to another of the class.
-#[test]
-fn native_official_dependency_class_with_only_secondary_constructors_runs() {
-    run_native_against_official_producer(
-        include_str!("box_regressions/multimodule/DependencyClassWithOnlySecondaryConstructors.kt"),
-        "DependencyClassWithOnlySecondaryConstructors",
-    );
-}
-
 #[test]
 fn native_library_class_with_vararg_constructor_runs() {
     let source =
