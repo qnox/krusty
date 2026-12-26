@@ -73,6 +73,7 @@ pub(crate) fn declare_synthesized_lambda(
             form: IrLambdaForm::Literal,
             explicit_suspend: false,
             restricted_receiver: false,
+            result_spelling: Default::default(),
         },
     );
     let segments = vec![enclosing_name.clone()];

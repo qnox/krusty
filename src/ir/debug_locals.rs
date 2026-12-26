@@ -219,7 +219,7 @@ pub enum IrInlineLocalRole {
 /// source lambda can be lowered more than once (for example into multiple constructors); every such
 /// implementation carries the same origin so a backend can realize one closure artifact without
 /// recovering identity from generated method names or scanning unrelated expression/value tables.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct IrLambdaOrigin {
     /// File-local semantic identity assigned while a checked source lambda is consumed. It is not
     /// an AST id, text offset, or body locator.
@@ -252,6 +252,9 @@ pub struct IrLambdaOrigin {
     pub explicit_suspend: bool,
     /// Whether a suspend lambda's extension receiver directly declares `RestrictsSuspension`.
     pub restricted_receiver: bool,
+    /// The source attributes (`@ParameterName` of a reflective result) the lambda's checked
+    /// function type keeps, for the metadata of the class a suspend lambda compiles to.
+    pub result_spelling: crate::spelling::Spelled,
     /// The naming walk's position for the class the lambda would compile to. A lambda spliced into
     /// an inline call writes no class, but a target spells its inline-depth marker from this
     /// provenance. The realized spelling stays in that target's own state.

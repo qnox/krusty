@@ -1376,7 +1376,29 @@ impl Checker<'_> {
     fn lambda_parameter_names(&self, lambda: ExprId, body: ExprId) -> FlexibleValue {
         let tail = super::conditional_branch::branch_value_expression(self.file, body);
         let result = self.flexible_value(tail).only_parameter_names();
-        let mut fact = FlexibleValue::rigid_shape(self.expr_types[lambda.0 as usize]);
+        let lambda_type = self.expr_types[lambda.0 as usize];
+        // A suspend function type has no rigid shape of its own: the lambda's fact keeps only the
+        // result names its class metadata records.
+        let mut fact = match lambda_type.non_null().kind() {
+            TyKind::Fun(signature) if signature.suspend => FlexibleValue {
+                parameter_name: None,
+                source: Some(lambda_type),
+                publication: None,
+                upper: None,
+                shape: FlexibleShape::Fun {
+                    context_count: signature.context_count,
+                    has_receiver: signature.has_receiver,
+                    params: signature
+                        .params
+                        .iter()
+                        .copied()
+                        .map(FlexibleValue::rigid_shape)
+                        .collect(),
+                    ret: Box::new(FlexibleValue::rigid_shape(signature.ret)),
+                },
+            },
+            _ => FlexibleValue::rigid_shape(lambda_type),
+        };
         match &mut fact.shape {
             FlexibleShape::Fun { ret, .. } if !result.is_none() => {
                 **ret = result;
@@ -1430,6 +1452,17 @@ impl Checker<'_> {
         let mut names = Spelled::default();
         self.record_reference_parameter_spelling(expression, reference_type, &mut names);
         fact = fact.with_parameter_names(reference_type, &names);
+        if matches!(self.file.expr(expression), Expr::Lambda { .. }) {
+            let mut spelling = Spelled::default();
+            if let (FlexibleShape::Fun { ret, .. }, TyKind::Fun(signature)) =
+                (&fact.shape, reference_type.non_null().kind())
+            {
+                ret.apply(signature.ret, &mut spelling);
+            }
+            if let Some(facts) = self.lambda_body_facts.get_mut(&expression) {
+                facts.result_spelling = spelling;
+            }
+        }
         if fact.is_none() {
             self.flexible_values.expressions.remove(&expression);
         } else {

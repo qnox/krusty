@@ -371,6 +371,7 @@ mod tests {
                 form,
                 explicit_suspend: false,
                 restricted_receiver: false,
+                result_spelling: Default::default(),
                 class_provenance: None,
             },
         );

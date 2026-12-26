@@ -28,12 +28,15 @@ pub enum ReturnTarget {
 }
 
 /// Implementation details published by the checker for a source lambda.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct LambdaBodyFacts {
     /// The body's own result before coercion to the selected function type's return.
     pub inferred_result: Ty,
     /// The suspend lambda's extension receiver directly declares `RestrictsSuspension`.
     pub restricted_receiver: bool,
+    /// The source attributes (`@ParameterName` of a reflective result) the lambda's checked
+    /// function type keeps.
+    pub result_spelling: crate::spelling::Spelled,
 }
 
 /// Where the lambda's result constraint came from. An open call-inference variable can currently
@@ -666,6 +669,7 @@ impl Checker<'_> {
             LambdaBodyFacts {
                 inferred_result: inferred,
                 restricted_receiver: false,
+                result_spelling: Default::default(),
             },
         );
         match result_constraint {
