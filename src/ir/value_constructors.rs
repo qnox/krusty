@@ -20,6 +20,8 @@ impl IrFile {
             || !class.pre_super_param_fields.is_empty()
             || !class.super_args.is_empty()
             || !class.super_arg_prelude.is_empty()
+            // Entering the constructor initializes the class's companion, which has effects of its own.
+            || class.companion_class.is_some()
         {
             return false;
         }

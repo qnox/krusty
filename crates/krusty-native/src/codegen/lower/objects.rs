@@ -2475,21 +2475,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         if self.terminated {
             return Ok(None);
         }
-        // A value class whose constructor only stores its argument is that argument: there is no
-        // object to build and read back.
-        if ordinal == 0
-            && enum_base.is_none()
-            && self.file.ir.value_constructor_only_stores(class)
-            && self
-                .file
-                .values
-                .is_value_class(self.file.ir.classes[class as usize].fq_name)
-        {
-            let field_type = model::field_storage_ty(self.file.values, self.file.ir, class, 0)?;
-            let [argument] = arguments[..] else {
-                return Err(declined!("a value class construction of `{name}`"));
-            };
-            return self.convert(argument, Some(params[0]), field_type);
+        if self.constructs_as_its_value(class, ordinal, enum_base.is_some()) {
+            return self.value_of_construction(class, &arguments, params[0], &name);
         }
         let object = match (&enum_base, placement) {
             // A constant published before its construction is constructed in place.
@@ -2568,50 +2555,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             return Ok(None);
         }
         self.dispatch_through(object, slot, &params, ret, &arguments)
-    }
-
-    /// A call of a member of a value class: the member takes the VALUE as its receiver, and the
-    /// receiver operand, a reference, is the class's box, whose value is read back out of it.
-    fn value_method_call(
-        &mut self,
-        class: ClassId,
-        fid: FunId,
-        receiver: u32,
-        args: &[u32],
-    ) -> Result<Option<Value>, Unsupported> {
-        let Some(id) = self.file.functions[fid as usize] else {
-            return Err(declined!(
-                "a direct call of the abstract method `{}`",
-                self.file.ir.functions[fid as usize].name
-            ));
-        };
-        let params = super::super::super::captures::carried_parameters(self.file.ir, fid);
-        let classifier = self.file.ir.classes[class as usize].fq_name;
-        // A receiver already carried as the class's value is the value itself: boxing it to read
-        // the value back out of the box would allocate for nothing.
-        let value = if matches!(
-            self.physical_type(receiver).map(|ty| self.carrier(ty)),
-            Some(Carrier::Scalar(_, _))
-        ) && self.physical_type(receiver) == Some(Ty::obj_name(classifier))
-        {
-            let Some(value) = self.expression(receiver)? else {
-                return Ok(None);
-            };
-            value
-        } else {
-            let Some(object) = self.receiver(receiver)? else {
-                return Ok(None);
-            };
-            self.unbox_value(object, classifier)?
-        };
-        let mut arguments = vec![value];
-        arguments.extend(self.arguments(args, &params)?);
-        if self.terminated {
-            return Ok(None);
-        }
-        let func_ref = self.func_ref(id);
-        let call = self.emit_call(func_ref, &arguments)?;
-        Ok(self.builder.inst_results(call).first().copied())
     }
 
     /// A call of a method its class's table does not dispatch: a member of a dependency class
