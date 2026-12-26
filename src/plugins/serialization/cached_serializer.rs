@@ -177,66 +177,70 @@ pub(super) fn add_cached_serializer_delegate(
 /// and an abstract class's: a `private static final Lazy $cachedSerializer$delegate` on the class
 /// holding `serializer`, read through a `public static final Lazy
 /// access$get$cachedSerializer$delegate$cp()` accessor, and a `Companion.serializer()` delegating
-/// to a private `get$cachedSerializer()`. Returns the initializer and the accessor, which the
-/// class itself declares.
+/// to a private `get$cachedSerializer()`. Returns the initializer and, where the target keeps
+/// private fields private, the accessor, which the class itself declares.
 pub(super) fn add_companion_cached_serializer(
     ir: &mut IrFile,
+    ctx: &crate::plugins::PluginContext,
     class_id: ClassId,
     class_name: TypeName,
     serializer: ExprId,
-) -> [FunId; 2] {
+) -> Vec<FunId> {
     // The ANNOTATED start line (the `@Serializable` line), not the declaration keyword's — kotlinc
     // maps every generated member, and the delegate's `<clinit>` store, to where the declaration
     // begins, annotations included.
     let owner_line = ir.classes[class_id as usize].decl_start_line;
     let initializer = add_cached_serializer_delegate(ir, class_id, class_name, serializer);
+    let delegate_index = u32::try_from(ir.statics.len() - 1).expect("static index fits u32");
+    // A target without private-field access rules reads the class's static directly and has no
+    // accessor.
+    let direct = ctx.property_bound_getters();
     // `public static final Lazy access$get$cachedSerializer$delegate$cp()` — reads the private field.
-    let read =
-        ir.external_static_field_name(class_name, CACHED_SERIALIZER_DELEGATE, "Lkotlin/Lazy;");
-    let acc_ret = ir.add_expr(IrExpr::Return(Some(read)));
-    let acc_body = ir.add_expr(IrExpr::Block {
-        stmts: vec![acc_ret],
-        value: None,
-    });
-    let acc = ir.add_fun(IrFunction {
-        name: "access$get$cachedSerializer$delegate$cp".to_string(),
-        params: vec![],
-        // RAW `Lazy` on purpose: the FIELD carries the generic `Signature`, the synthetic
-        // accessor does not — kotlinc gives this bridge neither a `Signature` nor nullability.
-        ret: class_ty("kotlin/Lazy"),
-        body: Some(acc_body),
-        is_static: true,
-        dispatch_receiver: None,
-        param_checks: Vec::new(),
-    });
-    ir.synthetic_methods.insert(acc);
-    ir.classes[class_id as usize].methods.push(acc);
-    if owner_line != 0 {
-        ir.function_position_mut(acc).decl_line = Some(owner_line);
-        ir.function_position_mut(acc).signature_line = Some(owner_line);
-    }
-    // `Companion.serializer()` returns `(KSerializer) access$…$cp().getValue()` (the cached instance).
-    let acc_call = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Static {
-            owner: class_name,
+    let accessor = if direct {
+        None
+    } else {
+        let read =
+            ir.external_static_field_name(class_name, CACHED_SERIALIZER_DELEGATE, "Lkotlin/Lazy;");
+        let acc_ret = ir.add_expr(IrExpr::Return(Some(read)));
+        let acc_body = ir.add_expr(IrExpr::Block {
+            stmts: vec![acc_ret],
+            value: None,
+        });
+        let acc = ir.add_fun(IrFunction {
             name: "access$get$cachedSerializer$delegate$cp".to_string(),
-            descriptor: "()Lkotlin/Lazy;".to_string(),
-            inline: InlineKind::None,
-        }),
-        dispatch_receiver: None,
-        args: vec![],
-    });
-    let get_value = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::realized_virtual(
-            type_name("kotlin/Lazy"),
-            "getValue".to_string(),
-            String::new(),
-            Some((vec![], class_ty("kotlin/Any"))),
-            true,
-        )),
-        dispatch_receiver: Some(acc_call),
-        args: vec![],
-    });
+            params: vec![],
+            // RAW `Lazy` on purpose: the FIELD carries the generic `Signature`, the synthetic
+            // accessor does not — kotlinc gives this bridge neither a `Signature` nor nullability.
+            ret: class_ty("kotlin/Lazy"),
+            body: Some(acc_body),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: Vec::new(),
+        });
+        ir.synthetic_methods.insert(acc);
+        ir.classes[class_id as usize].methods.push(acc);
+        if owner_line != 0 {
+            ir.function_position_mut(acc).decl_line = Some(owner_line);
+            ir.function_position_mut(acc).signature_line = Some(owner_line);
+        }
+        Some(acc)
+    };
+    // `Companion.serializer()` returns `(KSerializer) access$…$cp().getValue()` (the cached instance).
+    let acc_call = if direct {
+        ir.add_expr(IrExpr::GetStatic(delegate_index))
+    } else {
+        ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Static {
+                owner: class_name,
+                name: "access$get$cachedSerializer$delegate$cp".to_string(),
+                descriptor: "()Lkotlin/Lazy;".to_string(),
+                inline: InlineKind::None,
+            }),
+            dispatch_receiver: None,
+            args: vec![],
+        })
+    };
+    let get_value = read_lazy_value(ir, acc_call);
     let cast = ir.add_expr(IrExpr::type_op(
         IrTypeOp::Cast,
         get_value,
@@ -302,7 +306,7 @@ pub(super) fn add_companion_cached_serializer(
         value: None,
     });
     super::complete_frontend_serializer_accessor(ir, companion, sbody);
-    [initializer, acc]
+    std::iter::once(initializer).chain(accessor).collect()
 }
 
 /// Whether kotlinc serializes `class` through a runtime serializer over its subclasses: an abstract
@@ -372,7 +376,7 @@ pub(super) fn add_polymorphic_serializer(
     ));
     // kotlinc generates the cached serializer after the deserialization constructor, beside the
     // child-serializer cache, so the JVM emits both of its class members with that cache.
-    for function in add_companion_cached_serializer(ir, class_id, class_name, serializer) {
+    for function in add_companion_cached_serializer(ir, ctx, class_id, class_name, serializer) {
         ir.serialization_cache_methods.insert(function);
     }
     // The class initializer ends with that store, and kotlinc returns from it on the class's last
@@ -526,22 +530,18 @@ pub(super) fn add_object_serializer(
     let owner_line = ir.classes[class_id as usize].decl_start_line;
 
     // `get$cachedSerializer()`: `(KSerializer) $cachedSerializer$delegate.getValue()`.
-    let read = ir.add_expr(IrExpr::ExternalStaticField {
-        owner: object,
-        name: CACHED_SERIALIZER_DELEGATE.to_string(),
-        descriptor: "Lkotlin/Lazy;".to_string(),
-    });
-    let get_value = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::realized_virtual(
-            type_name("kotlin/Lazy"),
-            "getValue".to_string(),
-            String::new(),
-            Some((vec![], class_ty("kotlin/Any"))),
-            true,
-        )),
-        dispatch_receiver: Some(read),
-        args: vec![],
-    });
+    // The delegate is the next static `add_cached_serializer_delegate` pushes.
+    let read = if ctx.property_bound_getters() {
+        let delegate = u32::try_from(ir.statics.len()).expect("static index fits u32");
+        ir.add_expr(IrExpr::GetStatic(delegate))
+    } else {
+        ir.add_expr(IrExpr::ExternalStaticField {
+            owner: object,
+            name: CACHED_SERIALIZER_DELEGATE.to_string(),
+            descriptor: "Lkotlin/Lazy;".to_string(),
+        })
+    };
+    let get_value = read_lazy_value(ir, read);
     let cast = ir.add_expr(IrExpr::type_op(
         IrTypeOp::Cast,
         get_value,
@@ -619,6 +619,21 @@ pub(super) fn add_object_serializer(
     ir.place_static_initializer_after_source(delegate);
 }
 
+/// `lazy.value`, read through the runtime's bound member getter. The value arrives as `Object`,
+/// which the use site narrows to what it takes.
+pub(super) fn read_lazy_value(ir: &mut IrFile, lazy: ExprId) -> ExprId {
+    let runtime = super::runtime_bindings::SerializationRuntime::of(ir);
+    let value = super::runtime_bindings::SerializationRuntime::call(
+        ir,
+        &runtime.lazy_value,
+        Some(lazy),
+        Vec::new(),
+    );
+    ir.dispatch_classes
+        .insert(value, type_name(super::runtime_bindings::LAZY));
+    value
+}
+
 /// `lazy(LazyThreadSafetyMode.PUBLICATION, supplier)`, the cell every cached serializer lives in.
 pub(super) fn lazy_publication(ir: &mut IrFile, supplier: ExprId) -> ExprId {
     let runtime = super::runtime_bindings::SerializationRuntime::of(ir);
@@ -675,6 +690,84 @@ mod tests {
                 && spreads.is_empty()
                 && elements.is_empty()
         ));
+    }
+
+    /// A class with a nested `Companion`, the shape that serves an enum's cached serializer.
+    fn class_with_companion(ir: &mut IrFile) -> (ClassId, TypeName) {
+        let class = type_name("sample/Color");
+        let companion = type_name("sample/Color$Companion");
+        let mut owner = crate::ir::IrClass::synthetic(class);
+        owner.companion_class = Some(companion);
+        let owner_id = ir.classes.len() as ClassId;
+        ir.classes.push(owner);
+        ir.classes.push(crate::ir::IrClass::synthetic(companion));
+        // The `serializer()` the frontend declares on the companion, which the plugin completes.
+        let placeholder = super::super::generated_body_placeholder(ir, companion);
+        let accessor = ir.add_fun(IrFunction {
+            name: "serializer".to_string(),
+            params: vec![],
+            ret: Ty::obj(super::super::KSERIALIZER_FQ),
+            body: Some(placeholder),
+            is_static: false,
+            dispatch_receiver: Some(companion),
+            param_checks: Vec::new(),
+        });
+        ir.classes[owner_id as usize + 1].methods.push(accessor);
+        ir.plugin_declaration_functions
+            .entry(crate::libraries::PluginExpressionDeclaration {
+                plugin: "serialization",
+                operation: "serializer",
+            })
+            .or_default()
+            .push(accessor);
+        (owner_id, class)
+    }
+
+    #[test]
+    fn a_target_with_private_fields_reads_the_cached_delegate_through_its_accessor() {
+        let mut ir = IrFile::default();
+        super::super::runtime_bindings::record_for_test(&mut ir);
+        let (class_id, class) = class_with_companion(&mut ir);
+        let serializer = ir.add_expr(IrExpr::Const(IrConst::Null));
+
+        let generated = add_companion_cached_serializer(
+            &mut ir,
+            &crate::plugins::PluginContext::default(),
+            class_id,
+            class,
+            serializer,
+        );
+
+        assert_eq!(generated.len(), 2);
+        assert_eq!(
+            ir.functions[generated[1] as usize].name,
+            "access$get$cachedSerializer$delegate$cp"
+        );
+    }
+
+    #[test]
+    fn a_target_without_private_field_rules_reads_the_cached_delegate_as_a_static() {
+        let mut ir = IrFile::default();
+        super::super::runtime_bindings::record_for_test(&mut ir);
+        let (class_id, class) = class_with_companion(&mut ir);
+        let serializer = ir.add_expr(IrExpr::Const(IrConst::Null));
+
+        let generated = add_companion_cached_serializer(
+            &mut ir,
+            &crate::plugins::PluginContext::default().with_property_bound_getters(),
+            class_id,
+            class,
+            serializer,
+        );
+
+        assert_eq!(generated.len(), 1, "no accessor outside the JVM");
+        let delegate = u32::try_from(ir.statics.len() - 1).expect("static index");
+        let static_reads = ir
+            .exprs
+            .iter()
+            .filter(|expr| matches!(expr, IrExpr::GetStatic(index) if *index == delegate))
+            .count();
+        assert_eq!(static_reads, 1);
     }
 
     #[test]
