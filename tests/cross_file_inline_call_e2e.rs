@@ -52,7 +52,7 @@ fn local_contract_shadow_executes_in_cross_file_inline_facade() {
     const LIB: &str = "import kotlin.contracts.*\n\
                        var localContractResult = \"\"\n\
                        inline fun runLocalContract(): String {\n\
-                       \x20   fun contract(block: () -> Unit) { block() }\n\
+                       \x20   val contract: (() -> Unit) -> Unit = { it() }\n\
                        \x20   contract { localContractResult = \"OK\" }\n\
                        \x20   return localContractResult\n\
                        }\n";
