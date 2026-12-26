@@ -76,6 +76,7 @@ start	kt_stdin_start	lock	standard input buffer
 threads	kt_mutator_lock	atomic	the lock word
 threads	kt_numbered_threads	lock	thread numbering
 threads	kt_running	lock	the lock holder; the current thread in a parallel runtime
+threads	kt_safepoint_requested	atomic	set by a thread that waited a slice for the lock, read by the holder at loop back edges
 threads	kt_threads	lock	thread registry
 workers	kt_external_free	lock	free list of external references
 workers	kt_job_free	lock	free list of worker jobs
