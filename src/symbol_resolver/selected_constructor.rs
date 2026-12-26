@@ -278,6 +278,36 @@ fn bind_direct_supertype(
     }
 }
 
+/// Infer a class's own formals from the arguments of one of its constructors, through the same
+/// constraint system calls use: a projected argument and an invariant one that constrain one
+/// formal (`SearchParameters<out B>` beside `PairBox<B, R>`) meet in that variable under the
+/// source hierarchy. An argument that is `None` (a nested call still awaiting its parameter)
+/// contributes nothing.
+pub(crate) fn infer_class_formals(
+    source: &dyn SymbolSource,
+    (formals, formal_bounds): (&[String], &[Vec<Ty>]),
+    parameters: &[Ty],
+    arguments: Vec<Option<Ty>>,
+) -> super::GSigBinds {
+    let signature = GenericSig {
+        formals: formals.iter().map(TyParamName::from).collect(),
+        formal_bounds: formal_bounds.to_vec(),
+        receiver: None,
+        params: parameters.to_vec(),
+        ret: Ty::Unit,
+        return_policy: Default::default(),
+    };
+    super::infer_generic_call_bindings_from_symbols(
+        source,
+        &signature,
+        arguments
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, argument)| Some((index, argument?, false))),
+        None,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
