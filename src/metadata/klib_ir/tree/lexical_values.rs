@@ -19,6 +19,8 @@ pub(crate) struct FrameValueUses<'a> {
     pub(crate) writes: HashSet<&'a KlibIrSymbol>,
     /// The values the nested declarations assign.
     pub(crate) nested_writes: HashSet<&'a KlibIrSymbol>,
+    /// The assignments the frame itself evaluates, by the value they assign.
+    pub(crate) stores: crate::fx_hash::HashMap<&'a KlibIrSymbol, Vec<KlibIrExprId>>,
 }
 
 impl KlibIrArena {
@@ -231,6 +233,8 @@ impl KlibIrArena {
         let mut nested = HashSet::default();
         let mut nested_writes = HashSet::default();
         let mut writes = HashSet::default();
+        let mut stores: crate::fx_hash::HashMap<&KlibIrSymbol, Vec<KlibIrExprId>> =
+            crate::fx_hash::HashMap::default();
         let mut pending = Vec::new();
         self.push_frame_statements(statements, &mut nested, &mut nested_writes, &mut pending);
         while let Some(id) = pending.pop() {
@@ -255,6 +259,7 @@ impl KlibIrArena {
                 }
                 KlibIrExprKind::SetValue { symbol, value, .. } => {
                     writes.insert(symbol);
+                    stores.entry(symbol).or_default().push(id);
                     pending.push(*value);
                 }
                 kind => push_child_expressions(self, kind, &mut pending),
@@ -264,6 +269,7 @@ impl KlibIrArena {
             nested,
             writes,
             nested_writes,
+            stores,
         }
     }
 

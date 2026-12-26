@@ -491,6 +491,48 @@ fn a_null_test_narrows_a_var_only_its_closures_read() {
     );
 }
 
+/// `var v: Boolean? = true; if (v != null) { <closure reading !v> } else {}`, followed by a store
+/// of `null` to `v` when `store_after` is set.
+fn closure_reading_a_guarded_var(store_after: bool) -> super::demo_package::Demo {
+    demo(&[("a", &[T::Int, T::String], T::Int)], move |_, body| {
+        let initial = body.boolean(true);
+        let (declaration, symbol) = body.var(T::NullableBoolean, initial);
+        let tested = body.get(&symbol, T::NullableBoolean);
+        let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+        let equals = body.builtin(eqeq(), vec![tested, null], Some("EQEQ"));
+        let condition = body.builtin(not(), vec![equals], Some("EXCLEQ"));
+        let read = body.get(&symbol, T::NullableBoolean);
+        let negated = body.builtin(not(), vec![read], None);
+        let lambda = closure(body, Some(2), Some(negated), false, Some("LAMBDA"));
+        let present = body.block(vec![KlibIrStatement::Expression(lambda)], T::Unit);
+        let absent = body.block(Vec::new(), T::Unit);
+        let guard = body.when_("IF", vec![(condition, present)], absent, T::Unit);
+        let mut statements = vec![declaration, KlibIrStatement::Expression(guard)];
+        if store_after {
+            let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+            statements.push(body.set(&symbol, null));
+        }
+        let answer = body.int(0);
+        statements.push(body.ret(answer));
+        Some(statements)
+    })
+}
+
+/// A closure created where a null test holds keeps the narrowing of a `var` nothing assigns after
+/// the closure exists, and loses it for one the frame assigns afterwards.
+#[test]
+fn a_closure_keeps_the_narrowing_of_a_var_assigned_only_before_it() {
+    let mut unit = DependencyBodyUnit::default();
+    closure_reading_a_guarded_var(false)
+        .lower(&mut unit, "a", &[])
+        .expect("no assignment follows the closure");
+    validated(unit.ir());
+    assert_eq!(
+        closure_reading_a_guarded_var(true).declined("a", &[]),
+        "the KLIB body of `demo.a` (it converts a value implicitly)"
+    );
+}
+
 #[test]
 fn a_foreign_read_rolls_back_an_already_declared_serialized_closure() {
     let fixture = demo(&[("a", &[T::Int, T::String], T::Int)], |_, body| {

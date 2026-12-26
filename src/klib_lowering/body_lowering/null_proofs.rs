@@ -209,12 +209,30 @@ impl BodyLowering<'_> {
         self.null_proven
             .iter()
             .filter_map(|proof| match proof {
-                NullProvenRead::Value(symbol) | NullProvenRead::SafeCallReceiver(symbol) => {
-                    self.stable_value_proof(symbol, false)
-                }
+                NullProvenRead::Value(symbol) | NullProvenRead::SafeCallReceiver(symbol) => self
+                    .stable_value_proof(symbol, false)
+                    .or_else(|| self.unassigned_after_capture(symbol)),
                 _ => None,
             })
             .collect()
+    }
+
+    /// The proof of a `var` for a closure created here, when no assignment of it can follow the
+    /// closure: no nested declaration assigns it, every assignment of this frame is already
+    /// lowered, and no loop encloses the closure to run one again. kotlinc keeps a smart cast of
+    /// such a `var` inside the closure.
+    fn unassigned_after_capture(
+        &self,
+        symbol: &crate::metadata::klib_ir::KlibIrSymbol,
+    ) -> Option<NullProvenRead> {
+        let all_stored = self.frame_stores.get(symbol).is_none_or(|stores| {
+            stores
+                .iter()
+                .all(|store| self.lowered_stores.contains(store))
+        });
+        (self.loops.is_empty() && all_stored)
+            .then(|| self.stable_value_proof(symbol, true))
+            .flatten()
     }
 
     /// The proof for the value `symbol`, when it is stable (a parameter or an immutable local) or,

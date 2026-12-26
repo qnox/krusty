@@ -889,6 +889,9 @@ pub(super) struct BodyLowering<'a> {
     nested_reads: HashSet<&'a KlibIrSymbol>,
     /// The values the closures and local declarations nested in this body assign.
     nested_writes: HashSet<&'a KlibIrSymbol>,
+    /// The assignments of this frame, by the value they assign, and the ones lowered so far.
+    frame_stores: HashMap<&'a KlibIrSymbol, Vec<KlibIrExprId>>,
+    lowered_stores: HashSet<KlibIrExprId>,
     /// `nested_reads` was computed for this body's statements, so a local absent from it is known
     /// to be captured by no nested declaration.
     frame_values_recorded: bool,
@@ -932,6 +935,8 @@ impl<'a> BodyLowering<'a> {
             local_functions: HashMap::default(),
             nested_reads: HashSet::default(),
             nested_writes: HashSet::default(),
+            frame_stores: HashMap::default(),
+            lowered_stores: HashSet::default(),
             frame_values_recorded: false,
         })
     }
@@ -1047,6 +1052,7 @@ impl<'a> BodyLowering<'a> {
                 origin: _,
             } => {
                 let ty = self.ty(expression, "assignment")?;
+                self.lowered_stores.insert(id);
                 (self.assignment(symbol, *value, ty)?, ty)
             }
             KlibIrExprKind::ConstructorCall {

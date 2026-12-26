@@ -14,6 +14,7 @@ impl<'a> BodyLowering<'a> {
         let uses = self.arena.lexical_frame_value_uses(statements);
         self.nested_reads = uses.nested;
         self.nested_writes = uses.nested_writes;
+        self.frame_stores = uses.stores;
         self.frame_values_recorded = true;
     }
 

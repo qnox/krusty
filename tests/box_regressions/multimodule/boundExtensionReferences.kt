@@ -91,7 +91,8 @@ fun mergedRuns(values: List<Int?>): String {
         }
     }
     val last = listOf(0).map { run?.joinToString("+") ?: "-" }.single()
-    return parts.joinToString(",") + "|" + last
+    val doubled = if (run == null) emptyList() else listOf(0).map { run + run }.single()
+    return parts.joinToString(",") + "|" + last + "|" + doubled.size
 }
 // MODULE: main(lib)
 // FILE: Consumer.kt
@@ -152,7 +153,7 @@ fun box(): String {
     if (boundReferenceThenLocalFunction("O")("K") != "OK") return "local function after a reference"
     if (localClassUsedFromProperties("K") != "KKK!") return "local constructor capture in a property"
     if (localClassDeclaredInMember("OK") != "OK") return "local class nested in a member"
-    if (mergedRuns(listOf(1, 2, null, 3, null, 4)) != "1+2,3|4")
+    if (mergedRuns(listOf(1, 2, null, 3, null, 4)) != "1+2,3|4|2")
         return "smart cast of a var a closure only reads"
     if (namedLocalClassifier()::class.simpleName != "Named") return "local classifier name"
     if (anonymousLocalClassifier()::class.simpleName != null) return "anonymous classifier name"
