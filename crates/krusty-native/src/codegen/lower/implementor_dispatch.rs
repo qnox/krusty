@@ -772,6 +772,18 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             super::lists::collection_runtime_member(self.file, ty, signature, call.physical)
                 .filter(|(_, carried, _)| carried.len() == call.args.len() + 1)
         });
+        // The member's interface stub reaches every implementation record, this file's classes
+        // included, so the call costs the same however many classes implement the interface. The
+        // runtime's own objects are tried first, and any other goes through the stub. A member
+        // Kotlin gives a special bridge, and `compareTo`, keep the arm of each class.
+        let implementors = if stub.is_some()
+            && !bridge
+            && !super::super::super::intrinsics::is_comparable_compare_to(signature)
+        {
+            Vec::new()
+        } else {
+            implementors
+        };
         Some(self.dependency_interface_dispatch(
             &implementors,
             &runtime,
