@@ -69,6 +69,7 @@ pub(super) fn normalize(
     owned_type_parameters: &[IrTypeParameter],
 ) {
     splice_return_blocks(ir, body);
+    super::statement_normalization::unwrap_diverging_assignments(ir, body);
     demote_unobserved_tail(ir, body, &function_result);
     // Every function's declared result, before the continuation pass gave a suspend one `Any?`.
     let orig_rets = (0..ir.functions.len() as u32)
