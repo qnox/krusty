@@ -2738,7 +2738,6 @@ compiler/testData/diagnostics/tests/inference/regressions/kt2445.kt
 compiler/testData/diagnostics/tests/inference/regressions/kt2741.kt
 compiler/testData/diagnostics/tests/inference/regressions/kt32862_none.kt
 compiler/testData/diagnostics/tests/inference/regressions/kt34282.kt
-compiler/testData/diagnostics/tests/inference/regressions/kt3559.kt
 compiler/testData/diagnostics/tests/inference/regressions/kt35844.kt
 compiler/testData/diagnostics/tests/inference/regressions/kt36342.kt
 compiler/testData/diagnostics/tests/inference/regressions/kt36342_2.kt
