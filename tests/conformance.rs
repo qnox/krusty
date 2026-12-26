@@ -82,6 +82,8 @@ mod native_dependency_default_lambda_twice;
 mod native_dependency_delegated_property_setter;
 #[path = "native_dependency_inherited_stable_property.rs"]
 mod native_dependency_inherited_stable_property;
+#[path = "native_dependency_local_function_reference.rs"]
+mod native_dependency_local_function_reference;
 #[path = "native_dependency_suspend_value_when_in_try.rs"]
 mod native_dependency_suspend_value_when_in_try;
 #[path = "plugin_box_corpus.rs"]

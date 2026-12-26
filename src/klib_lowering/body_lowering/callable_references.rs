@@ -2,7 +2,7 @@
 
 use super::LinkedReferenceTarget;
 use super::*;
-use crate::ir::{IrCallableReference, IrCallableReferenceTarget};
+use crate::ir::{IrCallableReference, IrCallableReferenceTarget, IrCapturingCallable};
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbolKind};
 use crate::types::TyKind;
 
@@ -46,22 +46,51 @@ impl BodyLowering<'_> {
             Ty::fun(parameters, result)
         };
         let bound_count = usize::from(reference.receiver.is_some());
-        let header =
-            super::super::function_lowering::reference_header(self.arena, &reference, self.header)?;
-        let function_invocation = if reference.access.symbol.kind == KlibIrSymbolKind::Constructor {
-            None
-        } else {
-            Some(self.function_reference_invocation(&reference, &header)?)
+        // A function local to a body is not a declaration of the unit: its reference takes the
+        // values the function captures, which the wrapper holds like a closure's captures.
+        let local = self.local_functions.get(reference.target).cloned();
+        let (header, captured) = match &local {
+            Some(_) => {
+                if reference.receiver.is_some() || !reference.access.type_arguments.is_empty() {
+                    return unsupported("a reference to a generic or bound local function");
+                }
+                let inputs = self.closure_inputs(
+                    self.arena.function(reference.invoke),
+                    IrCapturingCallable::Lambda,
+                )?;
+                let header = super::super::function_lowering::captured_reference_header(
+                    self.arena,
+                    &reference,
+                    self.header,
+                    &inputs.captures,
+                )?;
+                (header, Some(inputs))
+            }
+            None => (
+                super::super::function_lowering::reference_header(
+                    self.arena,
+                    &reference,
+                    self.header,
+                )?,
+                None,
+            ),
         };
+        let capture_count = captured.as_ref().map_or(0, |inputs| inputs.captures.len());
+        let function_invocation =
+            if reference.access.symbol.kind == KlibIrSymbolKind::Constructor || local.is_some() {
+                None
+            } else {
+                Some(self.function_reference_invocation(&reference, &header)?)
+            };
         let (declaration_parameters, declaration_result): (Box<[Ty]>, Ty) =
             match &function_invocation {
                 Some(invocation) => (
                     invocation.declaration_parameters.clone(),
                     invocation.declaration_result,
                 ),
-                None => (header.params().into(), header.result()),
+                None => (header.params()[capture_count..].into(), header.result()),
             };
-        if header.params()[bound_count..] != arguments[..reference.arity]
+        if header.params()[capture_count + bound_count..] != arguments[..reference.arity]
             || header.result() != arguments[reference.arity]
         {
             return unsupported("an adapted, generic or receiver-bearing declaration reference");
@@ -80,10 +109,20 @@ impl BodyLowering<'_> {
         } else {
             None
         };
+        let mut capture_operands = Vec::with_capacity(capture_count);
+        if let Some(inputs) = &captured {
+            for (capture, cell) in inputs.captures.iter().zip(&inputs.cells) {
+                let symbol = capture.symbol.clone();
+                capture_operands.push(self.capture_operand(&symbol, cell.is_some(), capture.ty)?);
+            }
+        }
         let adapter = super::super::function_lowering::declare_function(self.ir, &header);
         self.ir
             .lambda_own_params_from
-            .insert(adapter, bound_count as u32);
+            .insert(adapter, (capture_count + bound_count) as u32);
+        if let Some(inputs) = captured {
+            self.publish_capture_facts(adapter, inputs, 0);
+        }
         self.ir
             .set_method_visibility(adapter, crate::types::Visibility::Private);
         // Admission proved this exact forwarding call, including the declared bound-receiver
@@ -102,6 +141,7 @@ impl BodyLowering<'_> {
                 self.ir,
                 self.linker,
             )?;
+            lowering.local_functions = self.local_functions.clone();
             let (call, identity) = match function_invocation {
                 Some(FunctionReferenceInvocation {
                     callee, identity, ..
@@ -109,6 +149,20 @@ impl BodyLowering<'_> {
                     lowering.linked_call(callee, reference.access, call_result)?,
                     identity,
                 ),
+                None if local.is_some() => {
+                    let local = local.as_ref().expect("a local function reference");
+                    (
+                        lowering.expression(reference.call)?,
+                        IrCallableReferenceTarget::Local {
+                            owner: None,
+                            name: lowering.ir.functions[local.fun as usize]
+                                .name
+                                .as_str()
+                                .into(),
+                            function: local.fun,
+                        },
+                    )
+                }
                 None => lowering.constructor_reference_call(
                     reference.access,
                     &declaration_parameters,
@@ -136,7 +190,7 @@ impl BodyLowering<'_> {
             .add_expr(IrExpr::CallableReference(Box::new(IrCallableReference {
                 target: identity,
                 adapter,
-                captures: Vec::new(),
+                captures: capture_operands,
                 bound_receiver,
                 bound_contexts: 0,
                 function_type,

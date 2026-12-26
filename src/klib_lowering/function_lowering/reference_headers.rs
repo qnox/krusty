@@ -55,3 +55,33 @@ pub(in super::super) fn reference_header(
     // unlike lexical closures, a bound reference must not prepend another capture parameter.
     Ok(header)
 }
+
+/// The header of a reference wrapper that calls a function local to a body: the `captures` the
+/// local function takes, as a closure holds them, then the wrapper's invocation inputs.
+pub(in super::super) fn captured_reference_header(
+    arena: &KlibIrArena,
+    reference: &DeclarationReference<'_>,
+    enclosing: &FunctionHeader,
+    captures: &[CaptureParameter],
+) -> Result<FunctionHeader, KlibBodyDeclineReason> {
+    let mut header = closure_header(
+        arena,
+        arena.function(reference.invoke),
+        enclosing.type_parameters.clone(),
+        captures,
+    )?;
+    if header.params.len() != captures.len() + reference.arity {
+        return Err(mismatch(
+            "a reference wrapper changed its admitted parameter roles".to_owned(),
+        ));
+    }
+    for ordinal in 0..reference.arity {
+        header.identities[captures.len() + ordinal] = IrParameterIdentity::generated(
+            IrGeneratedParameterRole::ReferenceInvokeValue {
+                ordinal: u32::try_from(ordinal).expect("reference arity fits u32"),
+            },
+            None,
+        );
+    }
+    Ok(header)
+}
