@@ -848,86 +848,92 @@ impl Checker<'_> {
             member_bindings.push(inferred);
         }
 
-        let (candidate_index, selected) =
-            match self.select_source_constructor(scope, &arguments, &candidates, false) {
-                SourceConstructorSelection::Selected {
-                    candidate_index,
-                    resolved,
-                } => (candidate_index, *resolved),
-                SourceConstructorSelection::NoMatch { mismatch, rejected } => {
-                    if let Some(mismatch) = mismatch {
-                        let rejections = RejectedProviderConstructors::new(
-                            internal, classifier, candidates, rejected,
-                        );
-                        return Err(LibraryConstructorFailure::TypeMismatch {
-                            source_argument: mismatch.source_argument,
-                            expected: mismatch.expected,
-                            actual: mismatch.actual,
-                            result: members.first().map(|member| member.ret),
-                            rejections,
-                        });
-                    }
-                    if candidates.is_empty() {
-                        if mapping_failures.is_empty() {
-                            if let Some(failure) =
-                                bound_failures
-                                    .into_iter()
-                                    .min_by_key(|failure| match failure {
-                                        LibraryConstructorFailure::TypeMismatch {
-                                            source_argument,
-                                            ..
-                                        } => *source_argument,
-                                        LibraryConstructorFailure::ArgumentContradictions(
-                                            contradictions,
-                                        ) => contradictions.first_argument(),
-                                        LibraryConstructorFailure::Mapping(_)
-                                        | LibraryConstructorFailure::TypeArgumentMismatch {
-                                            ..
-                                        } => usize::MAX,
-                                    })
-                            {
-                                return Err(failure);
-                            }
+        let (candidate_index, selected) = match self.select_visible_source_constructor(
+            scope,
+            &arguments,
+            &candidates,
+            false,
+            |index| {
+                let member = &members[index];
+                self.constructor_visible(internal, member.visibility, member.external_identity)
+            },
+        ) {
+            SourceConstructorSelection::Selected {
+                candidate_index,
+                resolved,
+            } => (candidate_index, *resolved),
+            SourceConstructorSelection::NoMatch { mismatch, rejected } => {
+                if let Some(mismatch) = mismatch {
+                    let rejections = RejectedProviderConstructors::new(
+                        internal, classifier, candidates, rejected,
+                    );
+                    return Err(LibraryConstructorFailure::TypeMismatch {
+                        source_argument: mismatch.source_argument,
+                        expected: mismatch.expected,
+                        actual: mismatch.actual,
+                        result: members.first().map(|member| member.ret),
+                        rejections,
+                    });
+                }
+                if candidates.is_empty() {
+                    if mapping_failures.is_empty() {
+                        if let Some(failure) =
+                            bound_failures
+                                .into_iter()
+                                .min_by_key(|failure| match failure {
+                                    LibraryConstructorFailure::TypeMismatch {
+                                        source_argument,
+                                        ..
+                                    } => *source_argument,
+                                    LibraryConstructorFailure::ArgumentContradictions(
+                                        contradictions,
+                                    ) => contradictions.first_argument(),
+                                    LibraryConstructorFailure::Mapping(_)
+                                    | LibraryConstructorFailure::TypeArgumentMismatch { .. } => {
+                                        usize::MAX
+                                    }
+                                })
+                        {
+                            return Err(failure);
                         }
-                        if let Some((
-                            (expected, actual),
+                    }
+                    if let Some((
+                        (expected, actual),
+                        constructor,
+                        bound_constructor,
+                        postponed_arguments,
+                    )) = type_argument_bound_failure
+                    {
+                        return Err(LibraryConstructorFailure::TypeArgumentMismatch {
+                            expected,
+                            actual,
+                            classifier: internal,
+                            explicit: explicit_type_arguments,
                             constructor,
                             bound_constructor,
                             postponed_arguments,
-                        )) = type_argument_bound_failure
-                        {
-                            return Err(LibraryConstructorFailure::TypeArgumentMismatch {
-                                expected,
-                                actual,
-                                classifier: internal,
-                                explicit: explicit_type_arguments,
-                                constructor,
-                                bound_constructor,
-                                postponed_arguments,
-                            });
-                        }
-                        if let Some((failure, (params, call_sig))) =
-                            take_unanimous_mapping_error(&mut mapping_failures)
-                        {
-                            return Err(LibraryConstructorFailure::mapping(
-                                failure,
-                                params,
-                                call_sig,
-                                internal.nested_segment_ref().to_string(),
-                            ));
-                        }
+                        });
                     }
-                    let rejections = (!rejected.is_empty()).then(|| {
-                        RejectedProviderConstructors::new(
-                            internal, classifier, candidates, rejected,
-                        )
-                    });
-                    return Ok(LibraryConstructorSelection::NoMatch(rejections));
+                    if let Some((failure, (params, call_sig))) =
+                        take_unanimous_mapping_error(&mut mapping_failures)
+                    {
+                        return Err(LibraryConstructorFailure::mapping(
+                            failure,
+                            params,
+                            call_sig,
+                            internal.nested_segment_ref().to_string(),
+                        ));
+                    }
                 }
-                SourceConstructorSelection::Ambiguous { .. } => {
-                    return Ok(LibraryConstructorSelection::NoMatch(None));
-                }
-            };
+                let rejections = (!rejected.is_empty()).then(|| {
+                    RejectedProviderConstructors::new(internal, classifier, candidates, rejected)
+                });
+                return Ok(LibraryConstructorSelection::NoMatch(rejections));
+            }
+            SourceConstructorSelection::Ambiguous { .. } => {
+                return Ok(LibraryConstructorSelection::NoMatch(None));
+            }
+        };
         match preselection {
             ConstructorPreselection::Ambiguous => {
                 return Ok(LibraryConstructorSelection::NoMatch(None))
