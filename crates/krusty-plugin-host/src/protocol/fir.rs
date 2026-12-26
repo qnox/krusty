@@ -5,10 +5,10 @@ use std::io;
 
 use super::{malformed, put_list, put_str, put_type, read_class_name, read_type, Payload};
 use crate::fir::{
-    CapturedTypeParameter, ClassKind, ClassStatus, GeneratedCallable, GeneratedClass,
-    GeneratedDeclarations, GeneratedMember, GeneratedTopLevel, MemberHeader, MemberKind,
-    MemberStatus, Modality, Modifiers, ModuleHeaders, ModuleStatuses, ParameterHeader,
-    TypeParameterHeader, Variance, Visibility,
+    AnnotationHeader, AnnotationValue, CapturedTypeParameter, ClassKind, ClassStatus,
+    GeneratedCallable, GeneratedClass, GeneratedDeclarations, GeneratedMember, GeneratedTopLevel,
+    MemberHeader, MemberKind, MemberStatus, Modality, Modifiers, ModuleHeaders, ModuleStatuses,
+    ParameterHeader, TypeParameterHeader, Variance, Visibility,
 };
 use krusty_plugin_api::ir::{ClassName, TypeIdentity};
 
@@ -29,7 +29,7 @@ pub(super) fn put_headers(payload: &mut Vec<u8>, headers: &ModuleHeaders) {
         });
         put_visibility(payload, header.visibility);
         put_modality(payload, header.modality);
-        put_list(payload, &header.annotations, put_class);
+        put_list(payload, &header.annotations, put_annotation);
         put_list(payload, &header.type_parameters, put_type_parameter);
         put_list(payload, &header.captured_type_parameters, put_captured);
         put_list(payload, &header.supertypes, put_type);
@@ -53,7 +53,7 @@ fn put_member(payload: &mut Vec<u8>, member: &MemberHeader) {
     put_visibility(payload, member.visibility);
     put_modality(payload, member.modality);
     payload.push(u8::from(member.is_override));
-    put_list(payload, &member.annotations, put_class);
+    put_list(payload, &member.annotations, put_annotation);
     put_list(payload, &member.type_parameters, put_type_parameter);
     put_list(payload, &member.context_parameters, put_parameter);
     put_optional_type(payload, member.receiver.as_ref());
@@ -91,7 +91,111 @@ fn put_parameter(payload: &mut Vec<u8>, parameter: &ParameterHeader) {
     put_type(payload, &parameter.ty);
     payload.push(u8::from(parameter.vararg));
     payload.push(u8::from(parameter.has_default));
-    put_list(payload, &parameter.annotations, put_class);
+    put_list(payload, &parameter.annotations, put_annotation);
+}
+
+/// The tags `adapter/FirAnnotations.kt` reads.
+fn put_annotation(payload: &mut Vec<u8>, annotation: &AnnotationHeader) {
+    put_class(payload, &annotation.class);
+    put_list(payload, &annotation.arguments, |payload, (name, value)| {
+        put_str(payload, name);
+        put_value(payload, value);
+    });
+}
+
+fn put_value(payload: &mut Vec<u8>, value: &AnnotationValue) {
+    match value {
+        AnnotationValue::Boolean(value) => payload.extend([0, u8::from(*value)]),
+        AnnotationValue::Byte(value) => payload.extend([1, *value as u8]),
+        AnnotationValue::Short(value) => put_scalar(payload, 2, &value.to_be_bytes()),
+        AnnotationValue::Int(value) => put_scalar(payload, 3, &value.to_be_bytes()),
+        AnnotationValue::Long(value) => put_scalar(payload, 4, &value.to_be_bytes()),
+        AnnotationValue::UByte(value) => payload.extend([5, *value]),
+        AnnotationValue::UShort(value) => put_scalar(payload, 6, &value.to_be_bytes()),
+        AnnotationValue::UInt(value) => put_scalar(payload, 7, &value.to_be_bytes()),
+        AnnotationValue::ULong(value) => put_scalar(payload, 8, &value.to_be_bytes()),
+        AnnotationValue::Float(bits) => put_scalar(payload, 9, &bits.to_be_bytes()),
+        AnnotationValue::Double(bits) => put_scalar(payload, 10, &bits.to_be_bytes()),
+        AnnotationValue::Char(unit) => put_scalar(payload, 11, &unit.to_be_bytes()),
+        AnnotationValue::String(units) => {
+            payload.push(12);
+            put_list(payload, units, |payload, unit| {
+                payload.extend_from_slice(&unit.to_be_bytes())
+            });
+        }
+        AnnotationValue::Enum { class, entry } => {
+            payload.push(13);
+            put_class(payload, class);
+            put_str(payload, entry);
+        }
+        AnnotationValue::Class {
+            class,
+            array_dimensions,
+        } => {
+            payload.push(14);
+            put_class(payload, class);
+            payload.extend_from_slice(&array_dimensions.to_be_bytes());
+        }
+        AnnotationValue::Annotation(annotation) => {
+            payload.push(15);
+            put_annotation(payload, annotation);
+        }
+        AnnotationValue::Array(elements) => {
+            payload.push(16);
+            put_list(payload, elements, put_value);
+        }
+    }
+}
+
+fn put_scalar(payload: &mut Vec<u8>, tag: u8, bytes: &[u8]) {
+    payload.push(tag);
+    payload.extend_from_slice(bytes);
+}
+
+fn read_annotation(payload: &mut Payload) -> io::Result<AnnotationHeader> {
+    Ok(AnnotationHeader {
+        class: read_class_name(payload)?,
+        arguments: payload.list(|payload| Ok((payload.string()?, read_value(payload)?)))?,
+    })
+}
+
+fn read_value(payload: &mut Payload) -> io::Result<AnnotationValue> {
+    Ok(match payload.byte()? {
+        0 => AnnotationValue::Boolean(read_flag(payload)?),
+        1 => AnnotationValue::Byte(payload.byte()? as i8),
+        2 => AnnotationValue::Short(i16::from_be_bytes(read_bytes(payload)?)),
+        3 => AnnotationValue::Int(i32::from_be_bytes(read_bytes(payload)?)),
+        4 => AnnotationValue::Long(i64::from_be_bytes(read_bytes(payload)?)),
+        5 => AnnotationValue::UByte(payload.byte()?),
+        6 => AnnotationValue::UShort(u16::from_be_bytes(read_bytes(payload)?)),
+        7 => AnnotationValue::UInt(u32::from_be_bytes(read_bytes(payload)?)),
+        8 => AnnotationValue::ULong(u64::from_be_bytes(read_bytes(payload)?)),
+        9 => AnnotationValue::Float(u32::from_be_bytes(read_bytes(payload)?)),
+        10 => AnnotationValue::Double(u64::from_be_bytes(read_bytes(payload)?)),
+        11 => AnnotationValue::Char(u16::from_be_bytes(read_bytes(payload)?)),
+        12 => AnnotationValue::String(
+            payload.list(|payload| Ok(u16::from_be_bytes(read_bytes(payload)?)))?,
+        ),
+        13 => AnnotationValue::Enum {
+            class: read_class_name(payload)?,
+            entry: payload.string()?,
+        },
+        14 => AnnotationValue::Class {
+            class: read_class_name(payload)?,
+            array_dimensions: payload.u32()?,
+        },
+        15 => AnnotationValue::Annotation(read_annotation(payload)?),
+        16 => AnnotationValue::Array(payload.list(read_value)?),
+        tag => return Err(malformed(format!("unknown annotation value {tag}"))),
+    })
+}
+
+fn read_bytes<const N: usize>(payload: &mut Payload) -> io::Result<[u8; N]> {
+    let mut bytes = [0; N];
+    for byte in &mut bytes {
+        *byte = payload.byte()?;
+    }
+    Ok(bytes)
 }
 
 fn put_optional_type(payload: &mut Vec<u8>, ty: Option<&TypeIdentity>) {
@@ -191,7 +295,7 @@ fn read_generated_class(payload: &mut Payload) -> io::Result<GeneratedClass> {
         visibility: read_visibility(payload)?,
         modality: read_modality(payload)?,
         modifiers: read_modifiers(payload)?,
-        annotations: payload.list(read_class_name)?,
+        annotations: payload.list(read_annotation)?,
         type_parameters: payload.list(read_type_parameter)?,
         captured_type_parameters: payload.list(read_captured)?,
         supertypes: payload.list(read_type)?,
@@ -222,7 +326,7 @@ fn read_member(payload: &mut Payload) -> io::Result<MemberHeader> {
         visibility: read_visibility(payload)?,
         modality: read_modality(payload)?,
         is_override: read_flag(payload)?,
-        annotations: payload.list(read_class_name)?,
+        annotations: payload.list(read_annotation)?,
         type_parameters: payload.list(read_type_parameter)?,
         context_parameters: payload.list(read_parameter)?,
         receiver: read_optional_type(payload)?,
@@ -262,7 +366,7 @@ fn read_parameter(payload: &mut Payload) -> io::Result<ParameterHeader> {
         ty: read_type(payload)?,
         vararg: read_flag(payload)?,
         has_default: read_flag(payload)?,
-        annotations: payload.list(read_class_name)?,
+        annotations: payload.list(read_annotation)?,
     })
 }
 

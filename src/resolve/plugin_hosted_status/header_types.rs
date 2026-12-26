@@ -10,7 +10,8 @@ use crate::fx_hash::HashMap;
 use crate::plugin_ir::types::{class_name, identity, TypeParameters};
 use crate::types::{type_parameter_source_name, Ty, TyParamName, TypeName, TypeVariance};
 use krusty_plugin_api::fir::{
-    CapturedTypeParameter, MemberHeader, ParameterHeader, TypeParameterHeader, Variance,
+    AnnotationHeader, CapturedTypeParameter, MemberHeader, ParameterHeader, TypeParameterHeader,
+    Variance,
 };
 use krusty_plugin_api::ir::{Classifier, TypeArgument, TypeIdentity};
 
@@ -365,7 +366,7 @@ impl Declarations<'_> {
                 let span = self.headers.syntax.ty(*annotation)?.span;
                 let key = (stub.source.raw(), span.lo, span.hi);
                 let bound = self.table.resolved_annotations.get(&key)?;
-                Some(class_name(bound.classifier))
+                Some(AnnotationHeader::bare(class_name(bound.classifier)))
             })
             .collect();
         let vararg = parameter.flags.is_vararg();

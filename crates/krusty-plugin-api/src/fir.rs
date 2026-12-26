@@ -25,6 +25,55 @@ pub enum ClassKind {
     AnonymousObject,
 }
 
+/// An annotation a declaration states, with the arguments written on it, by parameter name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AnnotationHeader {
+    pub class: ClassName,
+    pub arguments: Vec<(String, AnnotationValue)>,
+}
+
+impl AnnotationHeader {
+    /// An annotation written without arguments.
+    pub fn bare(class: ClassName) -> Self {
+        Self {
+            class,
+            arguments: Vec::new(),
+        }
+    }
+}
+
+/// A constant annotation argument.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AnnotationValue {
+    Boolean(bool),
+    Byte(i8),
+    Short(i16),
+    Int(i32),
+    Long(i64),
+    UByte(u8),
+    UShort(u16),
+    UInt(u32),
+    ULong(u64),
+    /// The value's bits, so that every `NaN` stays what it was.
+    Float(u32),
+    Double(u64),
+    /// A UTF-16 code unit.
+    Char(u16),
+    /// UTF-16 code units: a Kotlin string may hold an unpaired surrogate.
+    String(Vec<u16>),
+    Enum {
+        class: ClassName,
+        entry: String,
+    },
+    /// `class::class`, inside `array_dimensions` levels of `Array`.
+    Class {
+        class: ClassName,
+        array_dimensions: u32,
+    },
+    Annotation(AnnotationHeader),
+    Array(Vec<AnnotationValue>),
+}
+
 /// A declaration's modality. `None` where a declaration states none and kotlinc's default applies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Modality {
@@ -79,7 +128,7 @@ pub struct ParameterHeader {
     pub ty: TypeIdentity,
     pub vararg: bool,
     pub has_default: bool,
-    pub annotations: Vec<ClassName>,
+    pub annotations: Vec<AnnotationHeader>,
 }
 
 /// A declared callable: what a status transformer reads of it, and what it may change.
@@ -91,7 +140,7 @@ pub struct MemberHeader {
     pub modality: Option<Modality>,
     /// Whether the declaration is written `override`.
     pub is_override: bool,
-    pub annotations: Vec<ClassName>,
+    pub annotations: Vec<AnnotationHeader>,
     pub type_parameters: Vec<TypeParameterHeader>,
     pub context_parameters: Vec<ParameterHeader>,
     pub receiver: Option<TypeIdentity>,
@@ -113,7 +162,7 @@ pub struct ClassHeader {
     pub kind: ClassKind,
     pub visibility: Visibility,
     pub modality: Option<Modality>,
-    pub annotations: Vec<ClassName>,
+    pub annotations: Vec<AnnotationHeader>,
     /// The class's own type parameters.
     pub type_parameters: Vec<TypeParameterHeader>,
     /// The type parameters of enclosing declarations that an inner or local class captures, as
@@ -201,7 +250,7 @@ pub struct GeneratedClass {
     pub visibility: Visibility,
     pub modality: Option<Modality>,
     pub modifiers: Modifiers,
-    pub annotations: Vec<ClassName>,
+    pub annotations: Vec<AnnotationHeader>,
     pub type_parameters: Vec<TypeParameterHeader>,
     pub captured_type_parameters: Vec<CapturedTypeParameter>,
     pub supertypes: Vec<TypeIdentity>,
