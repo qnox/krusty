@@ -505,7 +505,9 @@ pub(in crate::resolve) use type_spellings::{spelling_of_ref, spelling_of_ref_wit
 mod singleton_receivers;
 pub use singleton_receivers::SingletonValue;
 mod anonymous_capture_remap;
+mod constructor_property_writes;
 mod constructor_receiver_frames;
+use constructor_property_writes::InitializedProperty;
 mod lexical_receivers;
 mod primary_constructor_arguments;
 mod source_constructors;
@@ -13585,24 +13587,14 @@ impl<'a> Checker<'a> {
                 receiver_identity, ..
             }) = scoped.map(|binding| binding.origin)
             {
-                // Initializing a `val` in `init` is a stable write: later reads through the same
-                // dispatch receiver see the assigned value's type (`func = {}; func()`).
                 if enum_entry_property.is_none() {
-                    let path = NarrowPath::root_only(scope::PathRoot::Receiver(receiver_identity))
-                        .then(scope::PathProperty {
-                            owner,
-                            name: name.clone(),
-                            ty,
-                            stability: scope::PropertyPathStability::Stable,
-                        });
-                    if let Some(implications) = self.value_implications(scope, value, ty) {
-                        scope.record_value_implications(path.clone(), implications);
-                    }
-                    if let Some(narrowed) =
-                        self.assignment_narrowing(&name, ty, vt, self.span(value))
-                    {
-                        self.record_path_narrowing(scope, path, narrowed);
-                    }
+                    let initialized = InitializedProperty {
+                        receiver_identity,
+                        owner,
+                        name: &name,
+                        ty,
+                    };
+                    self.record_initialized_property(scope, initialized, value, vt);
                 }
                 if let Some(selected) = self
                     .implicit_receivers(scope)
@@ -13795,30 +13787,6 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-    }
-
-    fn is_deferred_constructor_property_write(
-        &self,
-        scope: &CheckerScope<'_>,
-        receiver: ExprId,
-        name: &str,
-        owner: TypeName,
-    ) -> bool {
-        matches!(self.file.expr(receiver), Expr::Name(this) if this == "this")
-            && scope.ancestors().any(|rung| {
-                rung.own_binding(name, Ns::Value)
-                    .and_then(|binding| binding.value())
-                    .is_some_and(|local| {
-                        local.is_var
-                            && matches!(
-                                local.origin,
-                                ReceiverFnValueOrigin::DispatchProperty {
-                                    owner: binding_owner,
-                                    ..
-                                } if binding_owner == owner
-                            )
-                    })
-            })
     }
 
     fn stmt_assign_member(
