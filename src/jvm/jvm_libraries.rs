@@ -2880,6 +2880,7 @@ impl JvmLibraries {
                 }
             }
         }
+        self.record_kotlin_property_realizations(cn, name, &mut functions);
         if !overloads
             .iter()
             .any(|property| property.producer != PropertyProducer::Field)
@@ -2976,14 +2977,16 @@ impl JvmLibraries {
             use classpath_annotation_classes::java_annotation_element_properties as elements;
             overloads.extend(elements(class, cn, recv, name, &mut functions));
         }
-        self.record_kotlin_property_realizations(cn, name, &mut functions);
         if let Some(mapping) = mapped_property {
             // A mapped builtin property and its JVM getter are one property declaration, not a
             // second source function. Keep the exact realization above, but do not publish the
             // accessor again in the function namespace (or interface delegation would forward both).
+            let overrides =
+                self.overrides_superclass_function(cn, &mapping.physical_name, &mapping.descriptor);
             functions.overloads.retain(|function| {
                 function.callable.physical_name() != mapping.physical_name
                     || function.callable.descriptor != mapping.descriptor
+                    || (overrides && function.flags.realizes_kotlin_property)
             });
         }
         self.register_external_callables(

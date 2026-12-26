@@ -93,6 +93,32 @@ impl JvmLibraries {
             .collect()
     }
 
+    /// Whether `internal`'s zero-argument property realization `physical_name` also overrides a
+    /// method that a superclass publishes as an ordinary function (`Hashtable.size()` over
+    /// `Dictionary.size()`). The method then stays a function too, flagged as the property's
+    /// realization, so that it implements and hides the superclass function.
+    pub(super) fn overrides_superclass_function(
+        &self,
+        internal: TypeName,
+        physical_name: &str,
+        descriptor: &str,
+    ) -> bool {
+        let superclass = |class: &TypeName| self.cp.find_name(*class)?.super_class;
+        std::iter::successors(superclass(&internal), superclass)
+            .find(|class| {
+                self.cp
+                    .find_name(*class)
+                    .is_some_and(|info| info.method(physical_name, descriptor).is_some())
+            })
+            .and_then(|owner| self.classifier_record(owner))
+            .is_some_and(|owner| {
+                owner
+                    .declared_callables
+                    .get(physical_name)
+                    .is_some_and(|callables| !callables.functions().is_empty())
+            })
+    }
+
     /// Record that a member function realizes the Kotlin property of `source_name`. The link is
     /// this provider's mapped member: the same physical method, including on a Java face that
     /// keeps the method instead of publishing the property. Common candidate selection reads
