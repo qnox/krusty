@@ -1531,6 +1531,8 @@ private fun hiddenCounter(): Counter? = js("({ twice: (value) => value + value +
 
 fun probe(): Int = makeCounter()!!.twice(21) + hiddenCounter()!!.twice(1) - 3
 
+fun publicCounter(): Counter? = js("({ twice: (value) => value * 5 })")
+
 fun absent(): Boolean = missingCounter() == null
 
 // MODULE: main(lib)
@@ -1540,6 +1542,7 @@ package fixture.jsreturn
 fun box(): String {
     if (probe() != 42) return "fail: probe"
     if (!absent()) return "fail: absent"
+    if (publicCounter() == null) return "fail: direct call"
     return "OK"
 }
 "#;
