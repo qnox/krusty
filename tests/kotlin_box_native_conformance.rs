@@ -21,6 +21,8 @@ use krusty_native::{CraneliftBackend, Entry, NativeTarget};
 use super::box_lane::{self, Lane, ModuleCase, Outcome};
 use super::box_ratchet::Platform;
 
+#[path = "kotlin_box_native_conformance/dependency_inline_suspension.rs"]
+mod dependency_inline_suspension;
 #[path = "kotlin_box_native_conformance/projected_library_types.rs"]
 mod projected_library_types;
 
@@ -595,39 +597,6 @@ fn native_list_plus_assign_reaches_whoever_made_the_list() {
         run_native_abi_case(source, "mutableListAlgorithmsByMaker"),
         Outcome::Pass,
         "a list of a library class and a runtime list must each take `+=` through their own members"
-    );
-}
-
-#[test]
-fn native_library_body_calls_its_own_suspend_function() {
-    let source =
-        include_str!("box_regressions/multimodule/DependencyBodyCallsItsOwnSuspendFunction.kt");
-    super::box_reference_classes::checked_box(source, "DependencyBodyCallsItsOwnSuspendFunction")
-        .expect("pinned kotlinc must run the exact KLIB module graph");
-    assert_eq!(
-        run_native_abi_case(source, "DependencyBodyCallsItsOwnSuspendFunction"),
-        Outcome::Pass,
-        "a library body must call a suspend function its library declares"
-    );
-}
-
-#[test]
-fn native_dependency_inline_suspending_when_argument_at_erased_type_parameter() {
-    let source = include_str!(
-        "box_regressions/multimodule/DependencyInlineSuspendingWhenArgumentAtErasedTypeParameter.kt"
-    );
-    super::box_reference_classes::checked_box(
-        source,
-        "DependencyInlineSuspendingWhenArgumentAtErasedTypeParameter",
-    )
-    .expect("pinned kotlinc must run the exact KLIB module graph");
-    assert_eq!(
-        run_native_abi_case(
-            source,
-            "DependencyInlineSuspendingWhenArgumentAtErasedTypeParameter"
-        ),
-        Outcome::Pass,
-        "a suspending `if` handed to a generic call in an expanded inline member must keep its value at the erased parameter's bound"
     );
 }
 
