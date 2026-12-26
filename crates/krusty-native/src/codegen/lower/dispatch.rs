@@ -331,6 +331,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         {
             return self.direct_method_call(function, receiver, args);
         }
+        if self.file.ir.is_final_class_member(class, function) {
+            return self.final_class_member_call(function, receiver, args);
+        }
         let key = super::super::super::classes::function_key(self.file.ir, class, function);
         let Some(through) = self.file.dispatch_of(class, &key) else {
             return Err(declined!(
