@@ -443,7 +443,7 @@ pub(crate) fn authenticate_js_property_initializer(
     if !bodies.is_wasm_js_module(module) {
         return Ok(None);
     }
-    let Some(code) = js_call_code(arena, initializer) else {
+    let Some(code) = js_call_code(source, bodies, module, arena, initializer) else {
         return Ok(None);
     };
     let mut callbacks = Vec::new();
@@ -498,8 +498,6 @@ pub(crate) fn authenticate_js_property_initializer(
 
 /// The code of a body that is exactly `return js(code)` or `js(code)`, with a constant `code`,
 /// and whether it returns the call.
-/// The call is authenticated as the wasm-js `JsCode` intrinsic by the exact declaration the
-/// producer graph links its symbol to, not by its spelling.
 fn js_code_body(
     source: &dyn SymbolSource,
     bodies: &KlibDeclarationBodies,
@@ -517,11 +515,19 @@ fn js_code_body(
         KlibIrExprKind::Return { value, .. } => (*value, true),
         _ => (*statement, false),
     };
-    js_call_code(arena, call).map(|code| (code, returns))
+    js_call_code(source, bodies, module, arena, call).map(|code| (code, returns))
 }
 
-/// The constant code of `call` when it is a `js(code)` call.
-fn js_call_code(arena: &KlibIrArena, call: KlibIrExprId) -> Option<String> {
+/// The constant code of `call` when it is a `js(code)` call: a call whose callee the provider
+/// authenticates as the wasm-js `JsCode` intrinsic, by the exact declaration the producer graph
+/// links the symbol to and not by its spelling.
+fn js_call_code(
+    source: &dyn SymbolSource,
+    bodies: &KlibDeclarationBodies,
+    module: &str,
+    arena: &KlibIrArena,
+    call: KlibIrExprId,
+) -> Option<String> {
     let KlibIrExprKind::Call { access, .. } = &arena.expr(call).kind else {
         return None;
     };
