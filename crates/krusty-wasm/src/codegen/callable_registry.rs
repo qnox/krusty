@@ -1086,6 +1086,7 @@ mod tests {
             name: "fromBits".to_string(),
             physical_name: None,
             reflection_name: None,
+            multifile_facade: None,
             physical_owner: type_name("kotlin/Float"),
             visibility: krusty::types::Visibility::Public,
             declaration_owner: None,

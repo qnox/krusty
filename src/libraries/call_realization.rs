@@ -832,6 +832,7 @@ impl LibraryCallable {
             name: name.into(),
             physical_name: None,
             reflection_name: None,
+            multifile_facade: None,
             compiler_intrinsic: None,
             semantic_role: None,
             property_accessor_role: None,

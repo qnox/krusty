@@ -487,6 +487,7 @@ impl JvmLibraries {
                 // Selected by its Kotlin name, which reflection names (see the extension path).
                 reflection_name: Some(source_name.clone()),
                 physical_name: (c.name != source_name).then(|| c.name.clone()),
+                multifile_facade: c.facade,
                 ..LibraryCallable::library(
                     c.owner,
                     source_name,

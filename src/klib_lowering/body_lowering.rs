@@ -1088,10 +1088,34 @@ impl<'a> BodyLowering<'a> {
                 }
                 if !super::closure_forms::unbound_rich_reference(&expression.kind)
                     && !super::closure_forms::adapted_rich_reference(self.arena, expression)
+                    && !super::closure_forms::inlined_declaration_reference(self.arena, expression)
                 {
                     return unsupported("a bound or reflective rich function reference");
                 }
                 let ty = self.ty(expression, "closure")?;
+                // A reference to a declaration is typed as its reflective function class, which
+                // applies the function type's parameters and result; its inlined wrapper is the
+                // function of that function type.
+                let ty = match ty.kind() {
+                    crate::types::TyKind::Obj(_, arguments)
+                        if !arguments.is_empty()
+                            && super::closure_forms::inlined_declaration_reference(
+                                self.arena, expression,
+                            ) =>
+                    {
+                        let (result, parameters) =
+                            arguments.split_last().expect("a non-empty application");
+                        if self.arena.function(*invoke).base.flags
+                            & crate::metadata::function_flags::IS_SUSPEND
+                            != 0
+                        {
+                            Ty::fun_suspend(parameters.to_vec(), *result)
+                        } else {
+                            Ty::fun(parameters.to_vec(), *result)
+                        }
+                    }
+                    _ => ty,
+                };
                 let crate::types::TyKind::Fun(signature) = ty.kind() else {
                     // A lambda converted to a functional interface implements the interface's
                     // one abstract method, the declaration the reference overrides.
@@ -1112,7 +1136,13 @@ impl<'a> BodyLowering<'a> {
                         if overridden.kind
                             == crate::metadata::klib_ir::KlibIrSymbolKind::Function =>
                     {
-                        if signature.suspend {
+                        // A reference to a declaration overrides the invocation its reflective
+                        // function class inherits.
+                        if super::closure_forms::inlined_declaration_reference(
+                            self.arena, expression,
+                        ) {
+                            super::klib_types::reference_invocation_arity(invoke, signature.suspend)
+                        } else if signature.suspend {
                             super::klib_types::suspend_function_invocation_arity(invoke)
                         } else {
                             super::klib_types::function_invocation_arity(invoke)

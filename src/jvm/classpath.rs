@@ -40,6 +40,7 @@ pub(crate) mod module_descriptor;
 use builtin_signatures::{
     builtin_bounds, builtin_declared_return, builtin_descriptor, builtin_erased, builtin_ty,
 };
+mod ext_candidate_record;
 pub mod mapped_builtin_realizations;
 mod metadata_alignment;
 mod metadata_indexes;
@@ -52,6 +53,7 @@ mod process_caches;
 mod property_access;
 mod property_identity;
 mod stub_overlay;
+use ext_candidate_record::ExtCandidateRecord;
 pub(super) use stub_overlay::StubOverlayGuard;
 #[cfg(test)]
 mod alias_declaration_names_tests;
@@ -602,43 +604,6 @@ impl ExtByName {
     }
 }
 
-#[derive(Clone, Debug)]
-struct ExtCandidateRecord {
-    owner: NameId,
-    name: String,
-    descriptor: String,
-    ret_desc: String,
-    signature: Option<String>,
-    public: bool,
-    paired_common: bool,
-}
-
-impl ExtCandidateRecord {
-    fn from_candidate(owner: NameId, cand: &ExtCandidate) -> Self {
-        ExtCandidateRecord {
-            owner,
-            name: cand.name.clone(),
-            descriptor: cand.descriptor.clone(),
-            ret_desc: cand.ret_desc.clone(),
-            signature: cand.signature.clone(),
-            public: cand.public,
-            paired_common: cand.paired_common,
-        }
-    }
-
-    fn render(&self, owner_names: &NameTree) -> ExtCandidate {
-        ExtCandidate {
-            owner: type_name_from(owner_names, self.owner),
-            name: self.name.clone(),
-            descriptor: self.descriptor.clone(),
-            ret_desc: self.ret_desc.clone(),
-            signature: self.signature.clone(),
-            public: self.public,
-            paired_common: self.paired_common,
-        }
-    }
-}
-
 /// Process-global memoization of the lazy ext index's REBUILT candidates (method name → grouped
 /// candidates), keyed by classpath and SHARED across worker threads. The rebuild (super-walk of a name's
 /// facades) then runs once per name for the whole process, not once per thread; grouping by receiver keeps
@@ -827,6 +792,10 @@ pub struct ExtCandidate {
     /// Only that pairing may actualize a common declaration identity; another jar with the same
     /// owner or method shape remains unrelated.
     pub(super) paired_common: bool,
+    /// The public multifile facade a non-public candidate's part names in its own Kotlin metadata
+    /// (`@Metadata.xs`), where kotlinc reflects the function. `None` for a public candidate, whose
+    /// owner is the facade already.
+    pub facade: Option<TypeName>,
 }
 
 /// ONE classpath entry's contribution to the extension/top-level-function index, built once per
@@ -1995,6 +1964,7 @@ impl Classpath {
     fn rebuild_ext_candidate_records(
         &self,
         owner: NameId,
+        owner_names: &NameTree,
         root: TypeName,
         name: &str,
     ) -> Vec<ExtCandidateRecord> {
@@ -2028,6 +1998,13 @@ impl Classpath {
                     signature: m.signature.clone(),
                     public: root_public && m.is_public(),
                     paired_common,
+                    facade: if root_public && m.is_public() {
+                        None
+                    } else {
+                        ci.meta.multifile_facade.as_deref().map(|facade| {
+                            crate::types::insert_type_name_in(owner_names, type_name(facade))
+                        })
+                    },
                 });
             }
             cur = ci.super_class.and_then(|next| {
@@ -3107,6 +3084,11 @@ impl Classpath {
                     signature: m.signature.clone(),
                     public,
                     paired_common,
+                    facade: if public {
+                        None
+                    } else {
+                        ci.meta.multifile_facade.as_deref().map(type_name)
+                    },
                 });
             }
             cur = ci.super_class;
@@ -3198,8 +3180,14 @@ impl Classpath {
                     }
                     let jvm_name = cand.name.clone();
                     let idx = m.candidates.len();
-                    m.candidates
-                        .push(ExtCandidateRecord::from_candidate(candidate_owner, cand));
+                    let candidate_facade = cand
+                        .facade
+                        .map(|facade| crate::types::insert_type_name_in(&m.owner_names, facade));
+                    m.candidates.push(ExtCandidateRecord::from_candidate(
+                        candidate_owner,
+                        candidate_facade,
+                        cand,
+                    ));
                     m.by_jvm.entry(jvm_name).or_default().push(idx);
                     m.by_source.entry(source).or_default().push(idx);
                 }
@@ -3349,7 +3337,12 @@ impl Classpath {
                     continue;
                 }
                 let owner = grouped.owner_names.insert_from(&p.owner_names, owner_id);
-                for cand in self.rebuild_ext_candidate_records(owner, root, method_name) {
+                for cand in self.rebuild_ext_candidate_records(
+                    owner,
+                    &grouped.owner_names,
+                    root,
+                    method_name,
+                ) {
                     let cand_idx = grouped.all.len();
                     if let Some(recv) = descriptor_parts(&cand.descriptor).and_then(|(fp, _)| fp) {
                         grouped.by_recv.entry(recv).or_default().push(cand_idx);
@@ -4154,6 +4147,7 @@ mod fq_tests {
             signature: None,
             public: true,
             paired_common: false,
+            facade: None,
         };
 
         cached.all.push(record);
@@ -4182,6 +4176,7 @@ mod fq_tests {
             signature: None,
             public: true,
             paired_common: false,
+            facade: None,
         });
         members
             .by_source
