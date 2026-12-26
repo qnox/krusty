@@ -154,7 +154,9 @@ impl<'a> FileLowering<'a> {
     /// The runtime descriptor for a represented type: a class of this file or of another file of
     /// the module, or a built-in.
     pub(super) fn type_descriptor(&mut self, ty: Ty) -> Result<Option<DataId>, Unsupported> {
-        let target = ty.non_null();
+        // A function type is an instance of the function classifier its arity names, so a class
+        // literal of one (`T::class` for a reified `T` of `(A) -> R`) is that classifier's.
+        let target = krusty::libraries::function_classifiers::supertype_classifier(ty.non_null());
         // A materialized KLIB body can declare helpers of a class whose box is still owned by
         // the runtime. Type checks must name the descriptor the runtime put on the object.
         if let Some(runtime) = target
