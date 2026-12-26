@@ -18,7 +18,7 @@ pub(super) struct SelectedTypeAlias {
 }
 
 /// What the classifier rungs above the file's imports answer for one root name.
-enum LexicalRung<T> {
+pub(super) enum LexicalRung<T> {
     Bound(T),
     InvalidAlias,
     Ambiguous,
@@ -168,15 +168,21 @@ impl Checker<'_> {
         }
     }
 
-    /// Whether a rung above the file's imports binds `name` as a classifier. Such a binding also
-    /// commits an expression's bare name, so no imported or same-package singleton of that name can
-    /// supply its value.
-    pub(super) fn binds_lexical_classifier(&self, scope: &CheckerScope<'_>, name: &str) -> bool {
+    /// The classifier a rung above the file's imports supplies as `name`'s value, and whether a
+    /// typealias named it. Such a rung outranks every imported or same-package singleton. A
+    /// classifier without an object value supplies none, so the search goes on past it, although
+    /// it still binds the name as a qualifier.
+    pub(super) fn lexical_singleton_rung(
+        &self,
+        scope: &CheckerScope<'_>,
+        name: &str,
+    ) -> LexicalRung<(TypeName, bool)> {
         let source = self.fed_source();
-        !matches!(
-            self.walk_lexical_classifier_rungs(scope, &source, name, |_, _| Some(())),
-            LexicalRung::Absent
-        )
+        self.walk_lexical_classifier_rungs(scope, &source, name, |classifier, alias| {
+            self.classifier_singleton_value(classifier)
+                .is_some()
+                .then_some((classifier, alias.is_some()))
+        })
     }
 
     /// The scope tower's classifier rungs above the file's imports, nearest first. `offer` may
@@ -207,9 +213,12 @@ impl Checker<'_> {
                 return LexicalRung::Bound(bound);
             }
         }
-        if let Some(internal) = self.enclosing_nested_type_name(name) {
-            if let Some(bound) = offer(internal, None) {
-                return LexicalRung::Bound(bound);
+        // Each enclosing class is its own rung, nearest first.
+        for owner in self.lexical_source_class_names() {
+            if let Some(internal) = self.static_rung_nested_type_name(source, owner, name) {
+                if let Some(bound) = offer(internal, None) {
+                    return LexicalRung::Bound(bound);
+                }
             }
         }
         let inherited = match self.inherited_nested_type_name(name) {
@@ -662,15 +671,6 @@ impl Checker<'_> {
             }
         }
         CompleteImportedSelection::None(nearest_miss)
-    }
-
-    fn enclosing_nested_type_name(&self, name: &str) -> Option<TypeName> {
-        // Probe the current class and its structural lexical owners in nearest-first order. Each
-        // owner's companion object contributes its static classifier scope right after the owner.
-        let source = self.fed_source();
-        self.lexical_source_class_names()
-            .into_iter()
-            .find_map(|outer| self.static_rung_nested_type_name(&source, outer, name))
     }
 
     /// A nested classifier of one lexical class rung: the owner's own nested classifiers, then

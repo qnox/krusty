@@ -16,6 +16,51 @@ object InCompanion {
     val tag = "file"
 }
 
+// A nested classifier without an object value leaves the name to an outer rung.
+object Hidden
+
+object Twice {
+    val tag = "file"
+}
+
+object Inner {
+    val tag = "file"
+}
+
+class Valueless {
+    class Hidden
+
+    fun value(): Any = Hidden
+}
+
+class Outer {
+    object Twice {
+        val tag = "outer"
+    }
+
+    class Middle {
+        class Twice
+
+        fun value(): Any = Twice
+    }
+}
+
+class Derived : Base() {
+    class Middle {
+        class Inherited
+
+        fun value(): Any = Inherited
+    }
+}
+
+class Accompanied {
+    class Inner {
+        companion object
+    }
+
+    fun value(): Any = Inner
+}
+
 open class Base {
     object Inherited {
         val tag = "inherited"
@@ -61,5 +106,9 @@ fun box(): String {
     if (holder.inCompanion() != "in companion") return "in companion: ${holder.inCompanion()}"
     if (holder.bare() !== Holder.Sibling) return "bare"
     if (holder.aliased() != "nested") return "aliased: ${holder.aliased()}"
+    if (Valueless().value() !== Hidden) return "valueless"
+    if (Outer.Middle().value() !== Outer.Twice) return "outer"
+    if (Derived.Middle().value() !== Base.Inherited) return "inherited outward"
+    if (Accompanied().value() !== Accompanied.Inner.Companion) return "accompanied"
     return "OK"
 }
