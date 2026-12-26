@@ -28015,8 +28015,12 @@ impl<'a> Checker<'a> {
         parameter: usize,
         fixed: impl FnOnce(usize) -> bool,
     ) -> Option<String> {
-        let (TyKind::TyParam(formal, bound) | TyKind::Var(formal, bound)) =
-            (*signature.params.get(parameter)?).kind()
+        let declared = *signature.params.get(parameter)?;
+        let (occurrence, intersected) = match declared.kind() {
+            TyKind::DefinitelyNotNull(inner) => (inner, true),
+            _ => (declared, false),
+        };
+        let (TyKind::TyParam(formal, bound) | TyKind::Var(formal, bound)) = occurrence.kind()
         else {
             return None;
         };
@@ -28026,7 +28030,7 @@ impl<'a> Checker<'a> {
             .position(|candidate| candidate == formal)?;
         let declared_bounds = signature.formal_bounds.get(formal_index)?;
         (!fixed(formal_index)
-            && !bound.admits_null()
+            && (intersected || !bound.admits_null())
             && declared_bounds.iter().all(|bound| bound.admits_null()))
         .then(|| crate::types::type_parameter_source_name(formal.as_str()).to_string())
     }

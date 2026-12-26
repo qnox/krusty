@@ -783,8 +783,9 @@ impl Ty {
         match self.kind() {
             TyKind::Null => Ty::Nothing,
             TyKind::DefinitelyNotNull(_) | TyKind::MutabilityFlexible(_) => self,
-            // A parameter keeps its declared bound; the intersection is what excludes null.
-            TyKind::TyParam(..) | TyKind::Var(..) => self.marked_definitely_not_null(),
+            TyKind::TyParam(..) | TyKind::Var(..) => {
+                self.with_symbol_bound(self.ty_param_bound().unwrap().definitely_non_null())
+            }
             TyKind::Captured(_, bounds) if bounds.upper.upper_bound_admits_null() => {
                 Ty::intern(TyKind::DefinitelyNotNull(self))
             }

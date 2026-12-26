@@ -455,7 +455,10 @@ impl<'a> JvmSignatureFormatter<'a> {
     }
 
     fn can_have_subtypes_ignoring_nullability(&self, ty: Ty) -> Option<bool> {
-        let ty = ty.non_null();
+        let ty = match ty.non_null().kind() {
+            TyKind::DefinitelyNotNull(inner) => inner,
+            _ => ty.non_null(),
+        };
         if ty == Ty::Nothing {
             return Some(false);
         }
