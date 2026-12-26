@@ -10,6 +10,7 @@ use krusty::jvm::type_intrinsics::{
     cast, function_arity_check, instance_check, CastCheck, InstanceCheck, IntrinsicCall,
     SUSPEND_FUNCTION_MARKER,
 };
+use krusty::kotlin_version::Quirk;
 use krusty::types::{stored_value_ty, Ty};
 
 use super::{
@@ -493,6 +494,15 @@ impl Emitter<'_> {
             // `x as UInt` of an operand that holds the box (a generic `T` bound to `UInt`) is a
             // cast to the value class itself: the box is still cast and read, never left as is.
             && !type_operand.non_null().is_unsigned()
+            // kotlinc keeps no null check on a nullable unsigned cast to a non-null supertype
+            // ([`Quirk::NullableBoxedValueClassCastToSupertypeKeepsNull`]); fixed, the cast keeps
+            // the check that rejects a `null`.
+            && (!semantic_arg.is_nullable()
+                || type_operand.is_nullable()
+                || self
+                    .ir
+                    .reference
+                    .has(Quirk::NullableBoxedValueClassCastToSupertypeKeepsNull))
     }
 
     /// kotlinc's `TypeIntrinsics.checkcast` for a non-safe cast to a mutable collection or a
@@ -1469,6 +1479,47 @@ mod tests {
         assert_eq!(code[0], 0x2a, "{code:?}");
         assert_eq!(code[1], CHECKCAST, "{code:?}");
         assert_eq!(code.len(), 5, "{code:?}");
+    }
+
+    #[test]
+    fn a_nullable_unsigned_cast_to_any_keeps_its_null_check_once_the_defect_is_fixed() {
+        use krusty::kotlin_version::{KotlinVersion, QuirkFixes, ReferenceProfile};
+        let emit = |fixes: QuirkFixes| {
+            let mut ir = IrFile::default();
+            ir.reference = ReferenceProfile::new(KotlinVersion::V2_5_0, fixes);
+            let read = ir.add_expr(IrExpr::GetValue(0));
+            ir.set_logical_type(read, Ty::nullable(Ty::UInt));
+            let cast = ir.add_expr(
+                IrExpr::type_op(IrTypeOp::CastNonNull, read, Ty::obj("kotlin/Any"))
+                    .with_upcast(true),
+            );
+            ir.written_casts.insert(cast);
+            let ret = ir.add_expr(IrExpr::Return(Some(cast)));
+            ir.add_fun(IrFunction {
+                name: "cast".into(),
+                params: vec![Ty::nullable(Ty::UInt)],
+                ret: Ty::obj("kotlin/Any"),
+                body: Some(ret),
+                is_static: true,
+                dispatch_receiver: None,
+                param_checks: vec![],
+            });
+            let classes = emit_for_test(&ir, "demo/CastKt", &EmitRun::default())
+                .expect("test emission should succeed");
+            let facade = &classes
+                .iter()
+                .find(|(name, _)| name == "demo/CastKt")
+                .expect("demo/CastKt facade emitted")
+                .1;
+            read_method_code(facade, "cast", "(Lkotlin/UInt;)Ljava/lang/Object;")
+                .expect("cast method present")
+                .code
+        };
+        let reproduced = emit(QuirkFixes::NONE);
+        let fixed = emit(QuirkFixes::all(krusty::kotlin_version::QuirkKind::Defect));
+        // Reproduced, nothing is emitted; fixed, the operand is checked for null first.
+        assert_eq!(reproduced, vec![0x2a, 0xb0], "{reproduced:?}");
+        assert!(fixed.len() > reproduced.len(), "{fixed:?}");
     }
 
     #[test]
