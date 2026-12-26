@@ -219,6 +219,11 @@ impl Emitter<'_> {
         }
     }
 
+    /// Whether `e` is itself a suspension point of the method's machine or an inlined invoke.
+    pub(super) fn is_suspension_point(&self, e: u32) -> bool {
+        self.machine_suspensions.contains_key(&e) || self.is_inlined_invoke(e)
+    }
+
     /// Whether operands already on the stack must be moved to temporaries before `e` is emitted.
     ///
     /// kotlinc keeps an operand prefix on the stack across ordinary branches in a later operand
