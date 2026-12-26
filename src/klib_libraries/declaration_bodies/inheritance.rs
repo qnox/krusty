@@ -146,19 +146,35 @@ impl KlibDeclarationBodies {
             }
             KlibCalleeOrigin::Missing => {}
         }
-        let mut builtin = false;
+        let mut builtin = Vec::new();
         let found = self
             .inherited_through(body_module, declaration, &mut builtin)
             .map_err(|()| "an overridden declaration's class is not unique")?;
         // A member the compiler declares on a builtin function classifier has no serialized
         // declaration to name; the target realizes it.
-        if found.is_empty() && builtin {
+        if found.is_empty() && !builtin.is_empty() {
             return Ok(found);
         }
         if found.is_empty() {
             return Err("an overridden declaration reaches no serialized declaration");
         }
         Ok(found)
+    }
+
+    /// The members of builtin function classifiers that `declaration`, a member no library
+    /// serializes, inherits: `ComposableLambda.invoke` inherits `Function2.invoke` from the
+    /// function supertype its class declares.
+    pub(crate) fn inherited_function_classifier_members(
+        &self,
+        body_module: &str,
+        declaration: &KlibDeclarationSignature,
+    ) -> Vec<KlibPublicIdSignature> {
+        let mut builtin = Vec::new();
+        match self.inherited_through(body_module, declaration, &mut builtin) {
+            Ok(_) => builtin,
+            // An ambiguous hierarchy inherits no one function classifier member.
+            Err(()) => Vec::new(),
+        }
     }
 
     /// The declarations an override edge of a body in `body_module` overrides, as
@@ -248,8 +264,26 @@ impl KlibDeclarationBodies {
         };
         let mut overridden = Vec::new();
         for symbol in &declaration.overridden {
-            let signature = member_signature(&symbol.signature)
-                .ok_or("an override names a declaration that is not a member")?;
+            let signature = match member_signature(&symbol.signature) {
+                Some(signature) => signature,
+                // A member of a class private to its library file names its overridden
+                // declaration by file-local slot. Only a declaration that supplies a default
+                // could answer here, and a file-local one has no public signature to name.
+                None => {
+                    let KlibIrSignature::FileLocal { .. } = &symbol.signature else {
+                        return Err("an override names a declaration that is not a member");
+                    };
+                    let (_, local) = self
+                        .module_local_function(&identity.module, &symbol.signature)
+                        .ok_or("an override names a declaration that is not a member")?;
+                    if local.declares_default() {
+                        return Err(
+                            "an override of a file-local declaration that declares a default",
+                        );
+                    }
+                    continue;
+                }
+            };
             for found in self.overridden_closure(&identity.module, &signature)? {
                 if !overridden.contains(&found) {
                     overridden.push(found);
@@ -275,27 +309,30 @@ impl KlibDeclarationBodies {
         body_module: &str,
         declaration: &KlibDeclarationSignature,
     ) -> Result<Vec<KlibDependencyCallable>, ()> {
-        self.inherited_through(body_module, declaration, &mut false)
+        self.inherited_through(body_module, declaration, &mut Vec::new())
     }
 
-    /// [`Self::inherited`], recording in `builtin` that the walk reached a member of a builtin
-    /// function classifier. The compiler declares that member and no library serializes it.
+    /// [`Self::inherited`], recording in `builtin` each member of a builtin function classifier
+    /// the walk reached. The compiler declares that member and no library serializes it.
     fn inherited_through(
         &self,
         body_module: &str,
         declaration: &KlibDeclarationSignature,
-        builtin: &mut bool,
+        builtin: &mut Vec<KlibPublicIdSignature>,
     ) -> Result<Vec<KlibDependencyCallable>, ()> {
         let mut found = Vec::new();
         // Breadth first, each class's supertypes in their declared order: the order kotlinc's
         // fake-override builder meets the inherited declarations in.
+        // A member a class private to its file inherits is queued with that class's own
+        // file-local signature, which the supertype named: it is resolved once, there.
         let mut pending = std::collections::VecDeque::from([(
             declaration.clone(),
             applied_member::Application::default(),
+            None::<KlibIrSignature>,
         )]);
         let mut visited = HashSet::default();
-        while let Some((declaration, application)) = pending.pop_front() {
-            if !visited.insert(declaration.clone()) {
+        while let Some((declaration, application, private_class)) = pending.pop_front() {
+            if !visited.insert((declaration.clone(), private_class.clone())) {
                 continue;
             }
             // The root is the fake override itself, which no module serializes.
@@ -321,12 +358,18 @@ impl KlibDeclarationBodies {
                 }
                 continue;
             }
-            let Some((arena, class, member)) = self.member_class(body_module, &declaration)? else {
-                *builtin |= matches!(
-                    &declaration,
-                    KlibDeclarationSignature::Public(member)
-                        if is_function_classifier_member(member)
-                );
+            let resolved = match &private_class {
+                Some(local) => self
+                    .module_local_class(body_module, local)
+                    .map(|(arena, class)| (arena, class, declaration.clone())),
+                None => self.member_class(body_module, &declaration)?,
+            };
+            let Some((arena, class, member)) = resolved else {
+                if let KlibDeclarationSignature::Public(member) = &declaration {
+                    if is_function_classifier_member(member) {
+                        builtin.push(member.clone());
+                    }
+                }
                 // A class no tree serializes states its supertypes elsewhere: the language for
                 // a function classifier, the library's metadata for an interop struct.
                 let supertypes = language_function_supertypes(&declaration)
@@ -341,7 +384,7 @@ impl KlibDeclarationBodies {
                     } else {
                         outside_interop_library(&inherited)
                     };
-                    Some((inherited, applied_member::Application::default()))
+                    Some((inherited, applied_member::Application::default(), None))
                 }));
                 continue;
             };
@@ -374,9 +417,12 @@ impl KlibDeclarationBodies {
                     }
                     None => applied_member::Application::default(),
                 };
+                let private_class = private_supertype
+                    .is_some()
+                    .then(|| classifier.signature.clone());
                 pending.extend(
                     as_member_of(&member, supertype_signature)
-                        .map(|inherited| (inherited, applied.clone())),
+                        .map(|inherited| (inherited, applied.clone(), private_class)),
                 );
                 // A fake override's id hashes the parameters as the inheriting class applies the
                 // supertype's arguments, so the supertype's own declaration of the member is the
@@ -384,13 +430,17 @@ impl KlibDeclarationBodies {
                 if let Some((supertype_arena, supertype_class)) =
                     self.declaring_class_of(body_module, supertype_signature)?
                 {
-                    pending.extend(self.declared_with_applied_id(
-                        body_module,
-                        supertype_arena,
-                        supertype_class,
-                        &member,
-                        &applied,
-                    ));
+                    pending.extend(
+                        self.declared_with_applied_id(
+                            body_module,
+                            supertype_arena,
+                            supertype_class,
+                            &member,
+                            &applied,
+                        )
+                        .into_iter()
+                        .map(|(declaration, application)| (declaration, application, None)),
+                    );
                 }
             }
         }
@@ -871,23 +921,10 @@ impl KlibDeclarationBodies {
                 }
                 KlibIrSignature::TypeParameter { .. } => None,
             })
+            // `wanted` already chose the member functions; the linkage rule is the one shared with
+            // the callee edges.
             .filter_map(|declaration| {
-                match self.linked_origin(&identity.module, &declaration) {
-                    KlibCalleeOrigin::Exact(function) => Some(function),
-                    // A public signature of a class private to its library is linked as a
-                    // file-local declaration of the library itself.
-                    KlibCalleeOrigin::Missing
-                        if self
-                            .module_local_function(&identity.module, &ir_signature(&declaration))
-                            .is_some() =>
-                    {
-                        Some(KlibDependencyCallable {
-                            module: identity.module.clone(),
-                            declaration,
-                        })
-                    }
-                    KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
-                }
+                self.reached_callable(&identity.module, &declaration, |_| true)
             })
             .collect()
     }
