@@ -64,3 +64,35 @@ pub(crate) fn internal_member() -> PathBuf {
         )],
     )
 }
+
+/// `tests/fixtures/klib_dynamic`: Kotlin/JS 2.4.21's library for `Signatures.kt`.
+pub(crate) fn dynamic() -> PathBuf {
+    js(
+        "2.4.21",
+        "signatures",
+        &[(
+            "Signatures.kt",
+            include_str!("../tests/fixtures/klib_dynamic/Signatures.kt"),
+        )],
+    )
+}
+
+/// `tests/fixtures/klib_function_type_annotations`: Kotlin/JS 2.4.20's library for
+/// `Annotations.kt`.
+pub(crate) fn function_type_annotations() -> PathBuf {
+    js(
+        "2.4.20",
+        "annotations",
+        &[(
+            "Annotations.kt",
+            include_str!("../tests/fixtures/klib_function_type_annotations/Annotations.kt"),
+        )],
+    )
+}
+
+fn js(release: &str, name: &str, sources: &[(&str, &str)]) -> PathBuf {
+    krusty_test_support::fixture_klib::cached_js_library_file(release, name, sources)
+        .unwrap_or_else(|error| {
+            panic!("build the {name} fixture with Kotlin/JS {release}: {error}")
+        })
+}
