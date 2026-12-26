@@ -1454,6 +1454,18 @@ impl<'a> Body<'a> {
             return Err("a `Unit` value where a value is expected".to_string());
         };
         if source == target {
+            // A value class travels as the object of its own class: an erased reference read as
+            // one is asked first.
+            if source == REFERENCE && source_ty.non_null() != target_ty.non_null() {
+                if let Some(structure) = self.boxed_value_class_structure(target_ty) {
+                    let value = self.local(REFERENCE);
+                    self.code
+                        .local_tee(value)
+                        .ref_test(true, HeapType::Concrete(structure));
+                    self.throw_class_cast_unless()?;
+                    self.code.local_get(value);
+                }
+            }
             // An `Int` stored where a `Byte`, `Short` or `Char` is declared (`b++` on a `Byte`)
             // wraps to that width. `UByte` and `UShort` keep their low bits on the same carrier.
             numeric_conversions::fit(&mut self.code, source_ty, target_ty);
@@ -1470,6 +1482,12 @@ impl<'a> Body<'a> {
                     let value = self.local(REFERENCE);
                     self.code.local_tee(value);
                     self.reference_type_test(Ty::String, true)?;
+                    self.throw_class_cast_unless()?;
+                    self.code.local_get(value);
+                } else if source == REFERENCE && matches!(heap, HeapType::Concrete(_)) {
+                    // A class of its own layout, a value class's box among them.
+                    let value = self.local(REFERENCE);
+                    self.code.local_tee(value).ref_test(true, heap);
                     self.throw_class_cast_unless()?;
                     self.code.local_get(value);
                 }
