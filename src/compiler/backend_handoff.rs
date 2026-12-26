@@ -140,7 +140,8 @@ pub(super) fn checked_ir_file<'a>(
         .unwrap_or_default();
     let mut parameters = completed.checked_parameters.into_iter().collect::<Vec<_>>();
     parameters.sort_unstable_by_key(|(span, _)| (span.lo, span.hi));
-    let mut runtime = plugin_handoff::HandoffRuntime::new(symbols.plugin_runtime(), &classifiers);
+    let mut runtime =
+        plugin_handoff::HandoffRuntime::new(symbols.plugin_runtime(), &classifiers, source);
     let rejections = crate::plugins::record_enabled_source_facts(
         &mut ir,
         symbols.native_plugins(),

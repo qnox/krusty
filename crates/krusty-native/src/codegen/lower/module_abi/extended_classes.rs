@@ -138,10 +138,10 @@ impl FileLowering<'_> {
     pub(in super::super) fn dependency_super_constructor(
         &mut self,
         class: ClassId,
-        declaration: krusty::fir::ExternalCallableId,
+        target: &krusty::ir::IrExternalConstructorTarget,
         selected_declared_parameters: &[Ty],
-        default_entry: bool,
     ) -> Result<(FuncId, Vec<Ty>), Unsupported> {
+        let (declaration, default_entry) = (target.declaration, target.default_entry);
         let name = self.ir.classes[class as usize].fq_name();
         let fact = self.callables.callable(declaration).ok_or_else(|| {
             declined!("a superclass constructor of `{name}` without its frozen declaration")

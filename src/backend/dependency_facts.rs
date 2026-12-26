@@ -1186,11 +1186,12 @@ impl CheckedBackendCallables {
             .klib_body_callable_with_singleton(dispatch, class_contract)
     }
 
-    /// Selected KLIB callables in provider-identity order. Dependency-body lowering consumes this
-    /// frozen semantic view; deterministic ordering keeps generated support-unit symbols stable.
+    /// Selected KLIB callables in declaration order. Dependency-body lowering consumes this frozen
+    /// semantic view; an order that depends on the declarations alone keeps generated support-unit
+    /// symbols stable.
     pub(crate) fn klib_body_callables(&self) -> Vec<crate::libraries::KlibBodyCallable<'_>> {
         let mut callables = self.callables.iter().collect::<Vec<_>>();
-        callables.sort_unstable_by_key(|(identity, _)| identity.raw());
+        callables.sort_by_cached_key(|&(&identity, callable)| callable.declaration_order(identity));
         let mut selected = Vec::new();
         for (identity, callable) in callables {
             match self.singleton_selections.get(identity) {
@@ -1429,8 +1430,8 @@ impl CheckedBackendCallables {
                 self.record_sibling_inherited_default_holder(default, provider);
             }
         }
-        identities.sort_unstable();
-        identities.dedup();
+        let mut seen = std::collections::HashSet::new();
+        identities.retain(|&identity| seen.insert(identity));
         let mut callable = |identity| provider.external_callable(identity);
         identities.sort_by_cached_key(|&identity| {
             callable(identity).map_or(
@@ -1997,26 +1998,30 @@ impl CheckedBackendCallables {
             })
     }
 
+    /// The position among external declarations of the one `identity` names, from whichever of
+    /// this file's frozen tables holds it. An identity none holds orders by its provider number,
+    /// after every declaration.
+    pub fn declaration_order_of(&self, identity: ExternalCallableId) -> ExternalDeclarationOrder {
+        self.callables
+            .get(&identity)
+            .or_else(|| self.superclass_override_declarations.get(&identity))
+            .or_else(|| self.sam_declarations.get(&identity))
+            .map_or(
+                ExternalDeclarationOrder::ProviderLocal(identity.raw()),
+                |callable| callable.declaration_order(identity),
+            )
+    }
+
     /// The source interface and dependency default of the first (in declaration order) inherited
     /// default no holder decision can serve, for a backend to decline with.
     pub fn first_source_intermediate_default(&self) -> Option<(ExternalCallableId, TypeName)> {
-        let order = |identity| {
-            self.callables
-                .get(&identity)
-                .or_else(|| self.superclass_override_declarations.get(&identity))
-                .or_else(|| self.sam_declarations.get(&identity))
-                .map_or(
-                    ExternalDeclarationOrder::ProviderLocal(identity.raw()),
-                    |callable| callable.declaration_order(identity),
-                )
-        };
         self.inherited_default_holders
             .iter()
             .filter(|(_, holder)| matches!(holder, InheritedDefaultHolder::SourceIntermediate))
             .map(|(&(identity, interface), _)| (identity, interface))
             .min_by(|&(left, left_interface), &(right, right_interface)| {
-                order(left)
-                    .cmp(&order(right))
+                self.declaration_order_of(left)
+                    .cmp(&self.declaration_order_of(right))
                     .then_with(|| left_interface.path_cmp(right_interface))
             })
     }

@@ -1325,17 +1325,12 @@ impl<'a> FileLowering<'a> {
                                 .ir
                                 .external_secondary_super_constructors
                                 .get(&(declaration.fq_name, ordinal as u32))
-                                .map(|target| (target.declaration, target.default_entry))
+                                .cloned()
                                 .ok_or_else(|| declined!(
                                     "a delegation to a dependency superclass without its exact selected constructor (`{}`)",
                                     owner.render()
                                 ))?;
-                            self.dependency_super_constructor(
-                                class,
-                                selected.0,
-                                target_params,
-                                selected.1,
-                            )?
+                            self.dependency_super_constructor(class, &selected, target_params)?
                         };
                         (Some(constructor), parameters)
                     }
@@ -1759,7 +1754,7 @@ impl<'a> FileLowering<'a> {
                         .ir
                         .external_super_constructors
                         .get(&declaration.fq_name_id())
-                        .map(|target| (target.declaration, target.default_entry))
+                        .cloned()
                         .ok_or_else(|| {
                             declined!(
                                 "a dependency superclass without its exact selected constructor (`{}`)",
@@ -1768,9 +1763,8 @@ impl<'a> FileLowering<'a> {
                         })?;
                     self.dependency_super_constructor(
                         class,
-                        selected.0,
+                        &selected,
                         &declaration.super_ctor_params,
-                        selected.1,
                     )?
                 };
                 if declaration.super_args.len() != params.len()
