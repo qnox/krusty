@@ -50,3 +50,28 @@ fn a_suspending_caller_keeps_the_catch_parameter_in_the_arrays_slot() {
         "Reader",
     );
 }
+
+const EXTENSION_RECEIVER: &str = "\
+fun spell(vararg parts: String): String = parts[0]\n\
+\n\
+suspend fun StringBuilder.count(): Int = length\n\
+\n\
+class Reader {\n\
+    suspend fun read() {\n\
+        try {\n\
+            java.lang.StringBuilder().append(spell(\"x\")).count()\n\
+        } catch (e: IllegalStateException) {\n\
+            throw e\n\
+        }\n\
+    }\n\
+}\n\
+";
+
+#[test]
+fn a_checked_extension_receiver_reserves_its_slot_too() {
+    common::assert_class_code_matches_kotlinc(
+        "PlatformValueCheckSlotReceiver",
+        EXTENSION_RECEIVER,
+        "Reader",
+    );
+}
