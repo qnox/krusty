@@ -2479,7 +2479,7 @@ impl BodyLowering<'_> {
                 if !valid_owner || field >= self.class_constructor_capture_count {
                     return Err(FirLoweringFailure::InvalidConstructorCapture { owner, field });
                 }
-                let read = self.ir.add_expr(IrExpr::GetValue(field + 1));
+                let read = self.constructor_capture_read(field + 1);
                 let parameter = self.class_capture_crossinline_parameter(owner, field)?;
                 self.record_crossinline_read(read, parameter);
                 return Ok(read);
@@ -2493,9 +2493,19 @@ impl BodyLowering<'_> {
                 enclosing_depth,
                 source,
             })?;
-        let read = self.ir.add_expr(IrExpr::GetValue(capture.slot));
+        let read = self.constructor_capture_read(capture.slot);
         self.record_crossinline_read(read, capture.crossinline_parameter);
         Ok(read)
+    }
+
+    /// A read of the constructor capture held in `slot`. A constructor never reassigns what it
+    /// captured (a captured `var` that changes is held in a cell), so the read is stable.
+    fn constructor_capture_read(&mut self, slot: u32) -> ExprId {
+        let read = self.ir.add_expr(IrExpr::GetValue(slot));
+        self.ir
+            .binding_read_stability
+            .insert(read, crate::ir::IrBindingStability::Stable);
+        read
     }
 
     /// This body's captured copy of the class field `field` of `owner`, held in the capture table
