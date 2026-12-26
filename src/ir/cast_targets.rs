@@ -358,9 +358,10 @@ impl IrFile {
                 .dispatch_receiver
                 .or_else(|| top_level_owner(function))
             {
-                Some(owner) => {
-                    format!("{source} of {}.{name}", rendered_owner(owner, qualify_root))
-                }
+                Some(owner) => format!(
+                    "{source} of {}.{name}",
+                    self.rendered_declaring_class(owner, qualify_root)
+                ),
                 None => format!("{source} of {name}"),
             };
         }
@@ -370,9 +371,23 @@ impl IrFile {
                 .iter()
                 .any(|parameter| parameter.semantic_name == identity)
         }) {
-            return format!("{source} of {}", rendered_owner(owner, qualify_root));
+            return format!(
+                "{source} of {}",
+                self.rendered_declaring_class(owner, qualify_root)
+            );
         }
         source.to_string()
+    }
+
+    /// The class declaring a type parameter, as IR renders its fully qualified name: a local
+    /// classifier by the declaration path its backend recorded, so an anonymous object reads
+    /// `<no name provided>` and a function enclosing it appears.
+    fn rendered_declaring_class(&self, owner: TypeName, qualify_root: bool) -> String {
+        match self.declaration_paths.get(&owner) {
+            Some(path) if qualify_root && owner.package_matches("") => format!("<root>.{path}"),
+            Some(path) => path.clone(),
+            None => rendered_owner(owner, qualify_root),
+        }
     }
 }
 
