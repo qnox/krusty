@@ -1970,6 +1970,12 @@ pub(crate) fn apply_only_input_type_bindings<F: crate::types::TyParamKey>(
             let Some(candidate) = one_input.get(formal).copied() else {
                 return;
             };
+            // A star argument witnesses the type it reads as: `Set<*>` beside a
+            // `Collection<String>` receiver lets the element variable be `Any?`.
+            let candidate = match candidate.kind() {
+                TyKind::StarProjection(_) => candidate.contributed_to_out_projection(),
+                _ => candidate,
+            };
             if !proper_witness(candidate) {
                 return;
             }
