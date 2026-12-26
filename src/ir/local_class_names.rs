@@ -1022,6 +1022,7 @@ fn remap_expression(expression: &mut IrExpr, names: &IdentityRemap<'_>) {
         | IrExpr::SetStatic { .. }
         | IrExpr::StaticInstance { .. }
         | IrExpr::UnitInstance
+        | IrExpr::Allocation { .. }
         | IrExpr::NoResult
         | IrExpr::CurrentContinuation
         | IrExpr::InlineFrameMarker

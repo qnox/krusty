@@ -2184,6 +2184,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             IrExpr::SingletonValue { classifier } => self.singleton(classifier),
             IrExpr::GetStatic(index) => self.static_read(index),
             IrExpr::NewArray { array_type, size } => self.new_array(array_type, size),
+            IrExpr::Allocation { class } => self.allocation(class),
             IrExpr::Vararg {
                 array_type,
                 spreads,
