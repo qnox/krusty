@@ -2978,7 +2978,7 @@ impl JvmLibraries {
             overloads.extend(elements(class, cn, recv, name, &mut functions));
         }
         if let Some(mapping) = mapped_property {
-            self.drop_mapped_property_accessor(cn, &mapping, &mut functions);
+            self.drop_mapped_property_accessor(cn, mapping, &mut functions);
         }
         self.register_external_callables(
             crate::libraries::Callables::from_parts(functions, PropertySet { overloads }),
