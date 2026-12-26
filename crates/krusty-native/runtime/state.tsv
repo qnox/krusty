@@ -1,0 +1,86 @@
+# Every mutable global the native runtime defines, by object file (runtime source without krusty_) and symbol.
+# tag: lock | thread | world-stopped | init-once | atomic. See "Runtime state and threads" in docs/NATIVE.md.
+# Checked both ways by runtime_state::every_mutable_runtime_global_is_classified.
+collections	kt_walk_counter_origin	init-once	never written; tests read it
+gc	kt_all_chunks	lock	chunk list; registered by allocation
+gc	kt_allocated_since_collect	lock	allocation counter; per-thread lease in a parallel runtime
+gc	kt_class_chunks	lock	size-class chunk lists
+gc	kt_class_cursor	lock	size-class allocation cursors; per-thread buffers in a parallel runtime
+gc	kt_collecting	world-stopped	set and cleared by the collecting thread
+gc	kt_global_capacity	lock	global root table; kt_gc_add_global_root
+gc	kt_global_count	lock	global root table; kt_gc_add_global_root
+gc	kt_globals	lock	global root table; kt_gc_add_global_root
+gc	kt_heap_bytes	lock	heap size; changes when chunks are mapped or freed
+gc	kt_last_collection	world-stopped	statistics of the last collection
+gc	kt_mark_capacity	world-stopped	mark stack
+gc	kt_mark_stack	world-stopped	mark stack
+gc	kt_mark_top	world-stopped	mark stack
+gc	kt_next_collect_at	lock	collection trigger; written by the collector, read by the allocator
+gc	kt_sorted	lock	page registry; changes when chunks are registered
+gc	kt_sorted_capacity	lock	page registry
+gc	kt_sorted_count	lock	page registry
+gc	kt_weak_capacity	lock	weak reference table; registered by mutators
+gc	kt_weak_count	lock	weak reference table
+gc	kt_weak_entries	lock	weak reference table
+gc	kt_weak_reference_type	lock	recorded when the first weak reference is made
+lang	kt_literals	lock	string literal list; grows when a literal is first used
+lang	kt_pending	thread	the exception in flight of the running thread
+lang	kt_pending_root	lock	whether kt_pending is registered as a root
+maps	kt_boolean_companion.object	init-once	static object whose fields are never written
+maps	kt_byte_companion.object	init-once	static object whose fields are never written
+maps	kt_char_companion.object	init-once	static object whose fields are never written
+maps	kt_double_companion.object	init-once	static object whose fields are never written
+maps	kt_float_companion.object	init-once	static object whose fields are never written
+maps	kt_int_companion.object	init-once	static object whose fields are never written
+maps	kt_long_companion.object	init-once	static object whose fields are never written
+maps	kt_short_companion.object	init-once	static object whose fields are never written
+maps	kt_string_companion.object	init-once	static object whose fields are never written
+maps	kt_the_empty_iterator	init-once	static object whose fields are never written
+maps	kt_the_empty_map	init-once	static object whose fields are never written
+maps	kt_the_empty_set	init-once	static object whose fields are never written
+maps	kt_ubyte_companion.object	init-once	static object whose fields are never written
+maps	kt_uint_companion.object	init-once	static object whose fields are never written
+maps	kt_ulong_companion.object	init-once	static object whose fields are never written
+maps	kt_unit.unit	init-once	static object whose fields are never written
+maps	kt_ushort_companion.object	init-once	static object whose fields are never written
+math_atan	pi_lo_e_atan2	init-once	constant
+math_atan	tiny_e_atan2	init-once	constant
+posix_io	kt_stderr_file	lock	C library stream buffer
+posix_io	kt_stdin_file	lock	C library stream buffer
+posix_io	kt_stdout_file	lock	C library stream buffer
+posix_io	stderr	init-once	pointer to its stream
+posix_io	stdin	init-once	pointer to its stream
+posix_io	stdout	init-once	pointer to its stream
+posix_string	kt_shared_error_text	lock	strerror text of a thread with no block of its own
+posix_thread	kt_finished_threads	atomic	exchanged with C11 atomics
+posix_thread	kt_main_os_thread	thread	the first thread's block
+posix_thread	kt_main_os_thread_set	init-once	set when the first thread starts
+posix_thread	kt_shared_error	lock	errno of a thread with no block of its own
+rt	kt_cache_boolean	lock	boxed small-value cache, filled on first use
+rt	kt_cache_byte	lock	boxed small-value cache, filled on first use
+rt	kt_cache_char	lock	boxed small-value cache, filled on first use
+rt	kt_cache_int	lock	boxed small-value cache, filled on first use
+rt	kt_cache_long	lock	boxed small-value cache, filled on first use
+rt	kt_cache_short	lock	boxed small-value cache, filled on first use
+rt	kt_library_quirks	init-once	set by the program before it runs Kotlin code
+start	kt_argc	init-once	program arguments
+start	kt_argv	init-once	program arguments
+start	kt_envp	init-once	program environment
+start	kt_line	lock	readLine scratch
+start	kt_line_capacity	lock	readLine scratch
+start	kt_line_length	lock	readLine scratch
+start	kt_stdin_buffer	lock	standard input buffer
+start	kt_stdin_end	lock	standard input buffer
+start	kt_stdin_ended	lock	standard input buffer
+start	kt_stdin_start	lock	standard input buffer
+threads	kt_mutator_lock	atomic	the lock word
+threads	kt_numbered_threads	lock	thread numbering
+threads	kt_running	lock	the lock holder; the current thread in a parallel runtime
+threads	kt_threads	lock	thread registry
+workers	kt_external_free	lock	free list of external references
+workers	kt_job_free	lock	free list of worker jobs
+workers	kt_next_termination_future	lock	future numbering
+workers	kt_next_worker_id	lock	worker numbering
+workers	kt_termination_futures	lock	termination futures
+workers	kt_worker_exits	atomic	futex word advanced with C11 atomics
+workers	kt_workers	lock	worker registry
