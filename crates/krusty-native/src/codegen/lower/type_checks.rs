@@ -633,6 +633,16 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     return self.language_instance_check(op, arg, settled);
                 }
                 let Some(descriptor) = self.instance_check_descriptor(tested)? else {
+                    // A library object the program never emitted has no instance to test, as
+                    // for a `catch` of one: `is` answers `false` (`null` only for `is X?`).
+                    if self.file.is_unmaterialized_library_object(tested) {
+                        let settled = if tested.is_nullable() {
+                            Settled::Null
+                        } else {
+                            Settled::Never
+                        };
+                        return self.language_instance_check(op, arg, settled);
+                    }
                     return Err(declined!(
                         "an `is` check against `{}`",
                         type_name_of(type_operand)
