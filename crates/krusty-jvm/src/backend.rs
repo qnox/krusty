@@ -1926,6 +1926,7 @@ pub fn facade_package_metadata_from_ir(
                         None => krusty::jvm::names::property_getter_name(&declaration.name),
                     }),
                     value_class_accessor_descriptor(ir, getter_function)
+                        .or_else(|| retyped_getter_descriptor(ir, getter_function, declaration.ty))
                         .unwrap_or_else(|| format!("({descriptor_parameters}){value_descriptor}")),
                 )
             });
@@ -2035,6 +2036,18 @@ fn value_class_accessor_descriptor(
         &function.params,
         &function.ret,
     ))
+}
+
+/// The descriptor of a getter whose result a plugin retyped: kotlinc records the getter it emits,
+/// not the one the declared property type would give.
+fn retyped_getter_descriptor(
+    ir: &krusty::ir::IrFile,
+    getter: Option<u32>,
+    declared: Ty,
+) -> Option<String> {
+    let function = &ir.functions[getter? as usize];
+    (function.ret != declared)
+        .then(|| krusty::jvm::method_descriptors::ir_method_desc(&function.params, &function.ret))
 }
 
 /// The physical name and descriptor of the static field holding a delegated package property's
