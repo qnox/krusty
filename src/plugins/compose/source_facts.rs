@@ -46,7 +46,9 @@ use inline_library_calls::{
     file_reference, has_result, unexpanded_marker_refusals, InlineCallMarker, LambdaPlacement,
 };
 pub(super) use returned_lambdas::LambdaSite;
-use returned_lambdas::{returned_lambda, returned_lambda_of};
+use returned_lambdas::{
+    getter_lambda_names, getter_lambda_taker, returned_lambda, returned_lambda_of,
+};
 use static_values::StaticValues;
 
 /// The Compose facts of one file.
@@ -1052,17 +1054,10 @@ pub(super) fn record(
             continue;
         };
         answered_lambdas.insert(lambda.lambda);
-        lambda_takers.push(LambdaTaker {
-            function: *getter,
-            parameters: Vec::new(),
-            returns_lambda: true,
-            inferred_target: None,
-        });
-        let name = format!("<get-{}>", property.name);
-        let signature = signature_string(
-            &format!("$get-{}$", property.name),
-            None,
-            std::iter::empty(),
+        lambda_takers.push(getter_lambda_taker(*getter));
+        let (qualified, signature) = getter_lambda_names(
+            &package,
+            &property.name,
             (ir.functions[*getter as usize].ret, Some(arity)),
         );
         let path = KeyPath {
@@ -1072,11 +1067,6 @@ pub(super) fn record(
             within: None,
             class: None,
             property: Some(&property.name),
-        };
-        let qualified = if package.is_empty() {
-            name
-        } else {
-            format!("{package}.{name}")
         };
         scope.register_lambdas(
             ir,
