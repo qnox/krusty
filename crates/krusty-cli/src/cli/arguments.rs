@@ -181,6 +181,10 @@ pub(super) fn take_quirk_fixes(arguments: Vec<String>, opts: &mut Options) -> Ve
     let mut sources_only = false;
     for argument in arguments {
         sources_only |= argument == "--";
+        // The JVM is kotlinc-compatible already: the argument asks for what it does.
+        if !sources_only && argument == krusty::kotlin_version::KOTLINC_COMPATIBLE {
+            continue;
+        }
         match QuirkFixes::from_argument(&argument).filter(|_| !sources_only) {
             Some(Ok(fixes)) => opts.quirk_fixes = opts.quirk_fixes.union(fixes),
             Some(Err(error)) => opts.errors.push(error),

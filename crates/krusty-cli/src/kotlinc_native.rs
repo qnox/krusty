@@ -86,8 +86,13 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
     let mut nopack = false;
     let mut module_name = None;
     let mut fixes = QuirkFixes::NONE;
+    let mut compatible = false;
     let mut arguments = arguments.iter();
     while let Some(argument) = arguments.next() {
+        if argument == krusty::kotlin_version::KOTLINC_COMPATIBLE {
+            compatible = true;
+            continue;
+        }
         if let Some(requested) = QuirkFixes::from_argument(argument) {
             fixes = fixes.union(requested?);
             continue;
@@ -203,6 +208,13 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
         })
         .collect();
     let mut options = NativeCompileOptions::new(sources, target);
+    // Kotlin/Native follows the language and the declared library contracts by default; only
+    // `-Xkotlinc-compatible` reproduces kotlinc-native's defects and platform behaviors.
+    let fixes = if compatible {
+        fixes
+    } else {
+        QuirkFixes::contract().union(fixes)
+    };
     options.features = read.language_settings.features.with_fixes(fixes);
     options.api_version = read.language_settings.api_version;
     options.libraries = libraries;
@@ -235,7 +247,7 @@ mod tests {
         .expect("parses") else {
             panic!("not a compilation");
         };
-        assert_eq!(options.features.reference().fixes(), QuirkFixes::NONE);
+        assert_eq!(options.features.reference().fixes(), QuirkFixes::contract());
         let mut expected = NativeCompileOptions::new(
             vec![
                 NativeSource::plain(PathBuf::from("a.kt")),
@@ -245,7 +257,8 @@ mod tests {
         );
         expected.features = crate::cli::language_settings(Vec::<String>::new())
             .settings
-            .features;
+            .features
+            .with_fixes(QuirkFixes::contract());
         expected.libraries = vec![PathBuf::from("a.klib"), PathBuf::from("b")];
         expected.output = Some(PathBuf::from("out/app"));
         expected.module_name = Some("app".to_string());
@@ -392,6 +405,21 @@ mod tests {
     }
 
     #[test]
+    fn kotlin_native_follows_the_contract_unless_it_asks_to_be_kotlinc_compatible() {
+        let fixes = |line: &str| {
+            let Invocation::Compile(options) = parse(&arguments(line)).expect("parses") else {
+                panic!("not a compilation");
+            };
+            options.features.reference().fixes()
+        };
+        assert_eq!(fixes("-target linux_x64 a.kt"), QuirkFixes::contract());
+        assert_eq!(
+            fixes("-Xkotlinc-compatible -target linux_x64 a.kt"),
+            QuirkFixes::NONE
+        );
+    }
+
+    #[test]
     fn fixing_kotlinc_quirks_is_asked_by_name() {
         use krusty::kotlin_version::{Quirk, QuirkKind};
         let fixes = |line: &str| {
@@ -399,6 +427,13 @@ mod tests {
                 panic!("not a compilation");
             };
             options.features.reference().fixes()
+        };
+        // Compatible with kotlinc, so that only the fixes a line names are asked for.
+        let fixes = |line: &str| {
+            fixes(&format!(
+                "{} {line}",
+                krusty::kotlin_version::KOTLINC_COMPATIBLE
+            ))
         };
         assert_eq!(
             fixes("-Xfix-kotlinc-defects -target linux_x64 a.kt"),
