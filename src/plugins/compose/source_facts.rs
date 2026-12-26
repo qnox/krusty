@@ -22,6 +22,7 @@ use super::{ComposeOptions, COMPOSABLE};
 mod argument_types;
 mod bodiless;
 mod branches;
+mod cached_lambdas;
 mod call_values;
 mod callback_parameters;
 mod composable_types;
@@ -31,6 +32,7 @@ mod property_reads;
 mod static_values;
 pub(super) use branches::{BranchGroup, BranchGroups};
 use branches::{Branched, GroupPlacement};
+pub(super) use cached_lambdas::CachedLambda;
 use call_values::{argument_state, capture_kind, CallValues, CaptureKind};
 use callback_parameters::reject_result_callback_arguments;
 use composable_types::{
@@ -125,6 +127,9 @@ pub(super) struct RestartableFunction {
     pub(super) calls: Vec<ComposableCallSite>,
     /// The `if` statements whose branches call composables, each branch a replace group.
     pub(super) branches: Vec<BranchGroups>,
+    /// The lambdas its calls pass to parameters that are not composable, which its composition
+    /// keeps, in source order.
+    pub(super) cached: Vec<CachedLambda>,
     /// The lifting sequence the function's recompose lambda is numbered in, and the function's
     /// source order among the file's declarations, when it has a recompose lambda.
     pub(super) lifting: Option<(crate::ir::IrLiftingSequence, u32)>,
@@ -563,7 +568,23 @@ pub(super) fn record(
             continue;
         }
         let inlined = scope.inlined_lambdas(ir, &direct, &lambda_arguments);
-        if declaration.member.is_some() && !(lambda_arguments.is_empty() && inlined.is_empty()) {
+        let mut cached =
+            match scope.cached_lambdas(ir, &direct, &lambda_arguments, span, &stabilities) {
+                Ok(cached) => cached,
+                Err((lambda, what)) => {
+                    rejections.push(PluginRejection {
+                        refusal: true,
+                        span: source.expression_span(ir, lambda).unwrap_or(span),
+                        message: unsupported(what),
+                    });
+                    include_lambda_calls(ir, &lambda_arguments, &calls, &mut direct_calls);
+                    continue;
+                }
+            };
+        cached.sort_by_key(|lambda| (lambda.span.lo, lambda.span.hi));
+        if declaration.member.is_some()
+            && !(lambda_arguments.is_empty() && inlined.is_empty() && cached.is_empty())
+        {
             rejections.push(PluginRejection {
                 refusal: true,
                 span,
@@ -576,7 +597,14 @@ pub(super) fn record(
         }
         if let Some(what) = (!plain)
             .then(|| {
-                unsupported_body_expression(ir, body.block, &lambda_arguments, &lambdas, &inlined)
+                unsupported_body_expression(
+                    ir,
+                    body.block,
+                    &lambda_arguments,
+                    &lambdas,
+                    &inlined,
+                    &cached,
+                )
             })
             .flatten()
         {
@@ -686,15 +714,26 @@ pub(super) fn record(
                 }
                 // A remembered lambda's `rememberComposableLambda` call is a group of its own,
                 // which the function's source information lists before the call it is passed to.
+                // So does the group of a lambda the composition keeps.
+                let mut written = lambda_arguments
+                    .iter()
+                    .filter(|argument| {
+                        argument.call == call
+                            && argument.captures
+                            && !scope.places_lambda(ir, argument.call, argument.lambda)
+                    })
+                    .filter_map(|argument| source.expression_span(ir, argument.lambda))
+                    .chain(
+                        cached
+                            .iter()
+                            .filter(|lambda| lambda.call == call)
+                            .map(|lambda| lambda.span),
+                    )
+                    .collect::<Vec<_>>();
+                written.sort_by_key(|span| (span.lo, span.hi));
                 bucketed[bucket].extend(
-                    lambda_arguments
-                        .iter()
-                        .filter(|argument| {
-                            argument.call == call
-                                && argument.captures
-                                && !scope.places_lambda(ir, argument.call, argument.lambda)
-                        })
-                        .filter_map(|argument| source.expression_span(ir, argument.lambda))
+                    written
+                        .into_iter()
                         .map(|lambda| call_location(&positions, lambda)),
                 );
                 sites.push(site);
@@ -843,6 +882,7 @@ pub(super) fn record(
             dispatch: declaration.member.is_some(),
             calls: sites,
             branches,
+            cached,
             lifting: Some((lifting, declaration.source_order)),
         });
     }
@@ -1403,6 +1443,7 @@ fn unsupported_body_expression(
     passed: &[LambdaArgument],
     lambdas: &[Option<u32>],
     inlined: &crate::fx_hash::HashSet<ExprId>,
+    cached: &[CachedLambda],
 ) -> Option<&'static str> {
     let mut pending = vec![block];
     while let Some(expression) = pending.pop() {
@@ -1427,6 +1468,9 @@ fn unsupported_body_expression(
             }
             // A lambda an inline library composable inlines runs in place and is never emitted.
             IrExpr::Lambda { .. } if inlined.contains(&expression) => {}
+            // A lambda the composition keeps is created in the group of its call. The lambdas
+            // written in its body are lifted with it, and its captures are parameters.
+            IrExpr::Lambda { .. } if cached.iter().any(|cached| cached.lambda == expression) => {}
             IrExpr::Lambda { .. } => return Some("a lambda in a composable function"),
             _ => crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child)),
         }
@@ -2091,14 +2135,30 @@ impl BodyScope<'_> {
                     {
                         return Some(ArgumentState::Uncertain);
                     }
-                    return composable_lambda_parameter(
+                    if composable_lambda_parameter(
                         ir,
                         self.source,
                         callee,
                         parameter,
                         self.composable,
-                    )
-                    .then_some(ArgumentState::Static);
+                    ) {
+                        return Some(ArgumentState::Static);
+                    }
+                    // Any other lambda is kept in the composition by what it captures: it is the
+                    // same value in every execution only when it captures nothing.
+                    let IrExpr::Lambda {
+                        captures,
+                        sam: None,
+                        ..
+                    } = &ir.exprs[argument as usize]
+                    else {
+                        return None;
+                    };
+                    return Some(if captures.is_empty() {
+                        ArgumentState::Static
+                    } else {
+                        ArgumentState::Uncertain
+                    });
                 }
                 // The result of a composable call is computed in the body, never a static value.
                 let mut computed = Vec::new();
@@ -2280,7 +2340,7 @@ impl BodyScope<'_> {
         // one is remembered in the composition this lambda's group opens.
         let nested = lambda_arguments(ir, self.source, &direct, self.composable);
         if let Some(what) =
-            unsupported_body_expression(ir, body.block, &nested, &[], &Default::default())
+            unsupported_body_expression(ir, body.block, &nested, &[], &Default::default(), &[])
         {
             reject(rejections, what);
             return None;
