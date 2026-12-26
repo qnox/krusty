@@ -787,6 +787,9 @@ pub struct FunDecl {
     /// a `$default` stub's entry pc to this line, which differs from [`Self::decl_line`] exactly when
     /// an expression body starts on a later line than the signature. Filled by the same post-pass.
     pub sig_line: u32,
+    /// The 1-based source line each declared parameter stands on, in `params` order. Filled by the
+    /// same parser post-pass as `sig_line`.
+    pub param_lines: Vec<u32>,
     /// The lines the body ENDS on. Filled by the same parser post-pass as `decl_line`.
     pub body_lines: FunBodyLines,
     /// Bit-packed `is_inline`/`is_final`/`is_open`/`is_override`/`is_abstract`/`is_suspend`/`is_tailrec`/
