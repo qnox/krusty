@@ -142,7 +142,29 @@ typedef struct KType {
        check against it also accepts any type on an object's chain that publishes the same
        qualified name. */
     uint32_t nominal;
+    /* The order the runtime itself defines for this type (`KT_ORDER_*`), or zero when it defines
+       none: the program's own `Comparable` classes order themselves. Read by `kt_has_builtin_order`
+       and `kt_compare_any` instead of comparing the descriptor against each built-in type. Appended
+       last, and zero in every descriptor the compiler emits. */
+    uint32_t order_kind;
 } KType;
+
+enum {
+    KT_ORDER_NONE = 0,
+    KT_ORDER_STRING,
+    KT_ORDER_BYTE,
+    KT_ORDER_SHORT,
+    KT_ORDER_INT,
+    KT_ORDER_LONG,
+    KT_ORDER_CHAR,
+    KT_ORDER_BOOLEAN,
+    KT_ORDER_FLOAT,
+    KT_ORDER_DOUBLE,
+    KT_ORDER_UBYTE,
+    KT_ORDER_USHORT,
+    KT_ORDER_UINT,
+    KT_ORDER_ULONG,
+};
 
 /* The read-only members of `Map` a program class answers, each a thunk with the fixed signature
    written here that dispatches to the class's override virtually, so a subclass overriding one is
@@ -167,7 +189,8 @@ _Static_assert(offsetof(KType, map_members) == 168, "KType.map_members moved");
 _Static_assert(offsetof(KType, reference_context_offsets) == 176, "KType.reference_context_offsets moved");
 _Static_assert(offsetof(KType, reference_context_count) == 184, "KType.reference_context_count moved");
 _Static_assert(offsetof(KType, nominal) == 188, "KType.nominal moved");
-_Static_assert(sizeof(KType) == 192, "KType changed size");
+_Static_assert(offsetof(KType, order_kind) == 192, "KType.order_kind moved");
+_Static_assert(sizeof(KType) == 200, "KType changed size");
 
 /* The walk member `field` of `type`, or of the nearest superclass that has one. A class of the
    program inherits the walk thunks of the class it extends, which dispatch VIRTUALLY on a slot
