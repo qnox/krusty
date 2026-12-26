@@ -139,7 +139,7 @@ impl MissingContextParameter {
     pub(super) fn display(self, names: &[String]) -> String {
         names
             .get(self.index)
-            .filter(|name| !name.is_empty() && name.as_str() != "_")
+            .filter(|name| !name.is_empty())
             .map_or_else(
                 || self.ty.source_name(),
                 |name| format!("{name}: {}", self.ty.source_name()),
@@ -561,6 +561,12 @@ impl SymbolTable {
             &self
                 .native_plugins
                 .runtime_requirements(self.session.module_name()),
+        )
+        .with_overloads(
+            &*self.libraries,
+            &self
+                .native_plugins
+                .runtime_overload_requirements(self.session.module_name()),
         );
         let char_sequence_protocol = char_sequence_protocol::selected(&*self.libraries);
         let enum_entries_factory = enum_entries_factory::selected(&*self.libraries);

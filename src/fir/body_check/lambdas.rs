@@ -285,7 +285,7 @@ impl BodyFirChecker<'_> {
         // function result on the FIR node. In particular, an effect-only block (`{ while (…) {} }`)
         // has source type `Unit`; when selected as `() -> Any?`, lowering must materialize the Unit
         // value before returning it instead of treating the effect-only root as an Object value.
-        let result = nested.value_at_selected_boundary(root, result_type)?;
+        let result = nested.lambda_result_at_coerced_boundary(root, result_type)?;
         let result_origin = nested.expression_origin(root)?;
         let statement = nested.body.add_statement(FirStatement {
             origin: result_origin,

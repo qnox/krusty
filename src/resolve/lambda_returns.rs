@@ -386,6 +386,13 @@ impl Checker<'_> {
         }
     }
 
+    /// A `throw`: its operand is checked against `Throwable`, as kotlinc does, so a generic call in
+    /// it (`throw a()`) infers its type argument from that expectation. The expression is `Nothing`.
+    pub(super) fn check_throw_operand(&mut self, scope: &CheckerScope<'_>, operand: ExprId) -> Ty {
+        self.expr_expected(scope, operand, Ty::obj("kotlin/Throwable"));
+        Ty::Nothing
+    }
+
     pub(super) fn check_return_target(
         &mut self,
         target: Option<ReturnTarget>,
@@ -551,11 +558,26 @@ impl Checker<'_> {
         self.report_return_in_implicit_expression_body(lambda, body);
         let checked = self.check_lambda_body(scope, body, coerce_return_to_unit, result_constraint);
         let unit_from_exits = self.lambda_returns.take_unit_from_exits(lambda);
-        self.record_lambda_result_enhancement(
+        let enhanced_head = self.record_lambda_result_enhancement(
             lambda,
             body,
             coerce_return_to_unit || unit_from_exits,
         );
+        // An enhanced Java result is not-null where it is produced, but the lambda's result is a
+        // type for the enclosing call's variable to take, which carries no such attribute: it is
+        // the flexible type, as kotlinc infers it (`every { Optional.of("K") }` is a
+        // `Scope<Optional<String!>!>`).
+        let checked = if !coerce_return_to_unit
+            && !unit_from_exits
+            && !matches!(result_constraint, LambdaResultConstraint::Fixed(_))
+            && !checked.admits_null()
+            && !matches!(checked, Ty::Unit | Ty::Nothing | Ty::Error)
+            && enhanced_head
+        {
+            Ty::platform_nullable(checked)
+        } else {
+            checked
+        };
         (checked, unit_from_exits)
     }
 
@@ -1078,6 +1100,45 @@ impl Checker<'_> {
                     signature.ret,
                     bounded,
                 ),
+            },
+            label,
+        )
+    }
+
+    /// A lambda literal against the complete function type its call's shape fixed, with the inputs
+    /// the shape specialized. `bounded` holds, per source argument, which of those results only the
+    /// call's expected type fixed: those stay bounds, as in
+    /// [`Self::check_lambda_against_expected_result`].
+    pub(super) fn check_shaped_lambda_literal(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        lambda: ExprId,
+        (signature, specialized_params): (&'static crate::types::FnSig, &[Ty]),
+        (shape, argument): (Option<&crate::symbol_resolver::LambdaCallShape>, usize),
+        label: Option<&str>,
+    ) -> Ty {
+        let bounded = shape
+            .and_then(|shape| shape.bounded_results.as_ref())
+            .is_some_and(|bounded| bounded.get(argument) == Some(&true));
+        if !bounded {
+            return self.check_lambda_with_fixed_function_type_and_params_labeled(
+                scope,
+                lambda,
+                signature,
+                specialized_params,
+                signature.has_receiver,
+                label,
+            );
+        }
+        let result_constraint = self.lambda_result_constraint(scope, lambda, signature.ret, true);
+        self.check_lambda_with_function_type_and_params_mode_labeled(
+            scope,
+            lambda,
+            super::FunctionLambdaShape {
+                signature,
+                specialized_params,
+                has_receiver: signature.has_receiver,
+                result_constraint,
             },
             label,
         )
