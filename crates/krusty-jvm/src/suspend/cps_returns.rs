@@ -5,6 +5,97 @@ use super::{object_ty, stmt_diverges};
 use krusty::ir::{for_each_child, ExprId, IrExpr, IrFile, IrTypeOp};
 use krusty::types::Ty;
 
+/// kotlinc's result of a suspend body that ends in a call that `returns_erased_generic_unit`
+/// describes: the call's erased result is what the function returns, where the lowering left it
+/// as a statement ahead of the `Unit` return, or under the `Unit` that widens it.
+pub(super) fn return_erased_generic_unit_call(
+    ir: &mut IrFile,
+    body: ExprId,
+    defaults: &crate::default_call_operands::DefaultCallOperands,
+) {
+    let IrExpr::Block { stmts, value: None } = ir.exprs[body as usize].clone() else {
+        return;
+    };
+    let [.., tail] = stmts.as_slice() else {
+        return;
+    };
+    let tail = *tail;
+    match ir.exprs[tail as usize].clone() {
+        IrExpr::Return(None) if ir.implicit_return_end_line(tail).is_some() => {
+            let [before @ .., statement, _] = stmts.as_slice() else {
+                return;
+            };
+            let call = through_empty_blocks(ir, *statement);
+            if !defaults.returns_erased_generic_unit(ir, call) {
+                return;
+            }
+            ir.exprs[tail as usize] = IrExpr::Return(Some(call));
+            ir.exprs[body as usize] = IrExpr::Block {
+                stmts: before.iter().copied().chain([tail]).collect(),
+                value: None,
+            };
+        }
+        IrExpr::Return(Some(value)) => {
+            // The `Unit` coercion of a call is a block that runs it and yields the singleton.
+            let mut parent = None;
+            let mut current = value;
+            loop {
+                match ir.exprs[current as usize] {
+                    IrExpr::TypeOp { arg, .. } => {
+                        parent = Some(current);
+                        current = arg;
+                    }
+                    IrExpr::Block {
+                        ref stmts,
+                        value: Some(inner),
+                    } if stmts.is_empty() => {
+                        parent = Some(current);
+                        current = inner;
+                    }
+                    _ => break,
+                }
+            }
+            let IrExpr::Block {
+                stmts,
+                value: Some(unit),
+            } = ir.exprs[current as usize].clone()
+            else {
+                return;
+            };
+            let [call] = stmts.as_slice() else {
+                return;
+            };
+            let call = through_empty_blocks(ir, *call);
+            if !matches!(ir.exprs[unit as usize], IrExpr::UnitInstance)
+                || !defaults.returns_erased_generic_unit(ir, call)
+            {
+                return;
+            }
+            match parent.map(|parent| &mut ir.exprs[parent as usize]) {
+                Some(IrExpr::TypeOp { arg, .. }) => *arg = call,
+                Some(IrExpr::Block { value, .. }) => *value = Some(call),
+                _ => ir.exprs[tail as usize] = IrExpr::Return(Some(call)),
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `expression` without the statement-less blocks that only group it.
+fn through_empty_blocks(ir: &IrFile, mut expression: ExprId) -> ExprId {
+    while let IrExpr::Block {
+        stmts,
+        value: Some(inner),
+    } = &ir.exprs[expression as usize]
+    {
+        if !stmts.is_empty() {
+            break;
+        }
+        expression = *inner;
+    }
+    expression
+}
+
 /// Ensure a leaf suspend fn's body ends with a `return` (its CPS method returns `Object`; without this a
 /// fall-through body verifies as "control flow falls through code end"). Idempotent: a body already
 /// ending in `return`/`throw` is left alone. A trailing VALUE becomes `return box(value)`; a statement

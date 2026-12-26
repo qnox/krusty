@@ -39,7 +39,9 @@ mod call_operand_realization;
 mod cps_bridges;
 pub(crate) use cps_bridges::finalize_suspend_bridges;
 mod cps_returns;
-use cps_returns::{box_returns, ensure_fallthrough_return, ensure_tail_return};
+use cps_returns::{
+    box_returns, ensure_fallthrough_return, ensure_tail_return, return_erased_generic_unit_call,
+};
 pub(crate) mod cps;
 pub(crate) use cps::{EmitTimeMachines, SuspendLambdaClass, TransformedMachine};
 mod debug_metadata;
@@ -230,6 +232,9 @@ pub(crate) fn lower_suspend(
             continue;
         }
         let body = ir.functions[fid as usize].body;
+        if let Some(b) = body {
+            return_erased_generic_unit_call(ir, b, outputs.default_call_operands);
+        }
         // A pure TAIL-CALL forward (`suspend fun f(…) = g(…)` where `g` is the sole suspension) needs NO
         // state machine — kotlinc forwards `$completion` to the callee and returns its result. Detect it on
         // the RAW body, before splice/hoist/desugar reshape the tail suspension into a bound resume point.
