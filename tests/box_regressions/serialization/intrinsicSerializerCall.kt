@@ -103,6 +103,7 @@ import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.descriptors.buildClassSerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.modules.SerializersModule
 import kotlinx.serialization.serializer
 
 interface SettingValueSerializer<T : Any> {
@@ -151,6 +152,15 @@ fun box(): String {
     val expectedExternal =
         "dep.Reading|dep.DepObject|dep.Reading|dep.Reading?|dep.Entry|dep.GenericBox|dep.DepObject|kotlin.Int|kotlin.Int?|kotlin.String"
     if (external != expectedExternal) return "external: $external"
+
+    val module = SerializersModule { }
+    val viaModule = listOf(
+        module.serializer<Reading>().descriptor.serialName,
+        module.serializer<Entry?>().descriptor.serialName,
+        module.serializer<MainPlain>().descriptor.serialName,
+        module.serializer<Int>().descriptor.serialName,
+    ).joinToString("|")
+    if (viaModule != "dep.Reading|dep.Entry?|MainPlain|kotlin.Int") return "module: $viaModule"
 
     val sibling = siblingIntrinsicNames()
     val local = listOf(
