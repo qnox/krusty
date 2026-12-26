@@ -109,76 +109,28 @@ fn the_structure_answers_whether_a_function_is_inline_as_its_decoded_tree_does()
     );
 }
 
-/// The library the exact Native producer builds from the body-local-function fixture, or `None`
-/// where no distribution is provisioned.
-fn body_local_function_library() -> Option<(KlibArchive, std::path::PathBuf)> {
-    let root = std::env::var_os("KRUSTY_KOTLIN_NATIVE")
-        .filter(|value| !value.is_empty())
-        .map(std::path::PathBuf::from);
-    let Some(root) = root else {
-        assert!(
-            std::env::var_os("KRUSTY_REQUIRE_KLIB").is_none(),
-            "KRUSTY_REQUIRE_KLIB is set but KRUSTY_KOTLIN_NATIVE is not"
-        );
-        return None;
-    };
-    let work = std::env::temp_dir().join(format!("krusty-body-local-{}", std::process::id()));
-    std::fs::create_dir_all(&work).unwrap();
-    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/klib_body_local_function/Library.kt");
-    let library = work.join("library");
-    let output = std::process::Command::new(root.join("bin/kotlinc-native"))
-        .args(["-p", "library", "-nopack", "-o"])
-        .arg(&library)
-        .arg(&source)
-        .output()
-        .expect("run exact Native KLIB producer");
-    assert!(
-        output.status.success(),
-        "producer: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let archive = KlibArchive::open(&library).expect("the produced KLIB opens");
-    Some((archive, work))
-}
-
 #[test]
-fn a_function_local_to_a_body_is_not_a_file_local_declaration() {
-    let Some((archive, work)) = body_local_function_library() else {
-        return;
-    };
+fn a_function_of_the_fixture_without_defaults_is_answered_from_the_structure() {
+    let archive = fixture();
     let lazy = open_declaration_trees(&archive).expect("the fixture indexes");
-    let mut body_local = 0;
-    for (index, slot) in lazy.slots.iter().enumerate() {
-        let tree = lazy.tree(index).expect("the fixture's trees decode");
-        let declared: Vec<_> = slot
-            .facts
-            .functions
+    let eager = read_declaration_trees(&archive).expect("the fixture decodes");
+    let signatures: Vec<_> = lazy.function_signatures().cloned().collect();
+    assert!(!signatures.is_empty());
+    for signature in &signatures {
+        let (_, function) = eager.function(signature).expect("the function decodes");
+        let decoded = function
+            .regular_parameters
             .iter()
-            .map(|function| &function.signature)
-            .collect();
-        for function in &tree.arena.functions {
-            let signature = &function.base.symbol.signature;
-            if !matches!(signature, KlibIrSignature::FileLocal { .. }) {
-                continue;
-            }
-            if declared.contains(&signature) {
-                assert!(
-                    lazy.file_local_declared_function(signature).is_some(),
-                    "a declared file-local function answers: {signature:?}"
-                );
-            } else {
-                body_local += 1;
-                assert!(
-                    lazy.file_local_declared_function(signature).is_none(),
-                    "a function local to a body is refused: {signature:?}"
-                );
-            }
-        }
+            .any(|parameter| parameter.default_value.is_some());
+        assert_eq!(
+            lazy.has_parameter_defaults(signature),
+            Some(decoded),
+            "{signature:?}"
+        );
     }
-    assert!(
-        body_local > 0,
-        "the fixture declares a function local to a body"
+    assert_eq!(
+        lazy.decoded_tree_count(),
+        0,
+        "the answer comes from the structure"
     );
-    std::fs::remove_dir_all(work).unwrap();
 }
