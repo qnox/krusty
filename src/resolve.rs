@@ -2641,9 +2641,8 @@ pub enum ExprLowering {
     BuiltinUnaryCall {
         operation: BuiltinUnaryOperation,
     },
-    /// Runtime type-test plan selected from declaration facts. `target` carries any normalized
-    /// callable shape, and the erased-bound equality is final; lowering never reopens a provider or
-    /// reinterprets the source type reference.
+    /// Runtime type-test plan selected from declaration facts: `target` carries any normalized
+    /// callable shape and the erased-bound equality is final; lowering never reopens a provider.
     RuntimeTypeTest {
         target: Ty,
         same_erased_upper_bound: bool,
@@ -2653,6 +2652,7 @@ pub enum ExprLowering {
         erased: Option<Ty>,
         trusts_smart_cast: bool,
         same_erased_upper_bound: bool,
+        statically_satisfied: bool,
         parameter_names: Option<Box<crate::ir::CastParameterNames>>,
     },
     /// `receiver.(callable)` after the callable has been proven to have an extension-function type.
@@ -6934,27 +6934,27 @@ impl<'a> Checker<'a> {
                     return Ty::Error;
                 }
                 None => {
-                    self.diags.error(
+                    self.diags.report_error(
                         span,
-                        format!(
+                        crate::diagnostic_wording::unresolved_collection_literal(format!(
                             "no applicable standard collection factory '{}'",
                             factory.callable
-                        ),
+                        )),
                     );
                     return Ty::Error;
                 }
             }
         }
 
-        self.diags.error(
+        self.diags.report_error(
             span,
-            match expected {
+            crate::diagnostic_wording::unresolved_collection_literal(match expected {
                 Some(expected) => format!(
                     "no applicable 'operator fun of' for collection literal type '{}'",
                     expected.source_name()
                 ),
                 None => "not enough information to infer collection literal type".to_string(),
-            },
+            }),
         );
         Ty::Error
     }
@@ -36014,7 +36014,7 @@ impl<'a> Checker<'a> {
                 self.record_labelled_lambda_exit(target, label.is_some(), value.is_none());
                 if let Some(v) = value {
                     let returned = if label.is_none() || matches!(target, ReturnTarget::Function) {
-                        self.expr_expected(scope, v, self.ret_ty)
+                        self.returned_function_value(scope, v)
                     } else {
                         match target {
                             ReturnTarget::Lambda(lambda) => {
@@ -36043,7 +36043,7 @@ impl<'a> Checker<'a> {
                 return self.expr_inner_lambda(scope, e, expected, params, body, None)
             }
             Expr::Index { array, indices } => {
-                return self.expr_inner_index(scope, e, array, indices, None)
+                return self.expr_inner_index(scope, e, array, indices, None, expected)
             }
             Expr::SafeIndex {
                 receiver,
@@ -36564,6 +36564,7 @@ impl<'a> Checker<'a> {
         array: ExprId,
         indices: Vec<ExprId>,
         selected_receiver: Option<Ty>,
+        expected: Option<Ty>,
     ) -> Ty {
         let t = {
             // `a[i]` / `recv[i, j, …]` — a subscript. A SINGLE index over an array is element access
@@ -36599,10 +36600,10 @@ impl<'a> Checker<'a> {
                 .resolver()
                 .select_receiver_indexed_get_function_with_params(
                     at,
-                    "get",
                     &index_kinds,
                     &[],
                     &members,
+                    expected,
                 ) {
                 crate::symbol_resolver::CandidateSelection::Selected(selected) => Some(selected),
                 crate::symbol_resolver::CandidateSelection::Ambiguous => {
@@ -36683,10 +36684,9 @@ impl<'a> Checker<'a> {
                         kinds: MemberExtensionSelection::Operators,
                         receivers: None,
                         rejections: RejectedMemberExtensions::Report,
-                        // A subscript's expectation describes the ELEMENT the `get` yields, which
-                        // is this selection's result; it is threadable, but `get` seeding is its
-                        // own change with its own fixtures.
-                        result: CallResultConstraint::direct(None),
+                        // A subscript's expectation describes the element the `get` yields, which
+                        // is this selection's result.
+                        result: CallResultConstraint::direct(expected),
                         inference_bindings: None,
                     },
                 ) {
@@ -36698,10 +36698,10 @@ impl<'a> Checker<'a> {
                     .resolver()
                     .select_receiver_indexed_get_function_with_params(
                         at,
-                        "get",
                         &index_kinds,
                         &[],
                         &callables,
+                        expected,
                     ) {
                     crate::symbol_resolver::CandidateSelection::Selected(selected) => {
                         Some(selected)
