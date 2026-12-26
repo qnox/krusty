@@ -19,7 +19,6 @@ use crate::types::{Ty, TypeName, TypeNameList};
 
 mod checked_klib_facts;
 mod function_facts;
-pub mod shared_cell_holders;
 pub use function_facts::{FunctionFactColumn, FunctionFacts, IrVersionWrapper};
 mod checked_klib_sam;
 pub(crate) use checked_klib_facts::{CheckedKlibDependencyFacts, CheckedKlibTypeFacts};
@@ -56,7 +55,7 @@ mod endless_loops;
 mod enum_static_member;
 pub use enum_static_member::StaticMember;
 mod enum_switch_whens;
-mod shared_cell_aliases;
+pub mod shared_cell_aliases;
 pub mod version_overloads;
 pub use enum_switch_whens::EnumSwitchWhen;
 mod declared_hierarchy;
