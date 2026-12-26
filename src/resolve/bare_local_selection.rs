@@ -86,7 +86,90 @@ fn choose_bare_local(
     }
 }
 
+/// The arguments of a bare call whose nearest local rung is being selected.
+#[derive(Clone, Copy)]
+pub(super) struct BareLocalCall<'a> {
+    pub(super) args: &'a [ExprId],
+    pub(super) arg_tys: Option<&'a [Ty]>,
+    pub(super) argument_names: Option<&'a [Option<String>]>,
+    pub(super) trailing_lambda: bool,
+    pub(super) applicability_known: bool,
+}
+
 impl Checker<'_> {
+    /// The local selection of a bare call, and whether it was decided before its arguments were
+    /// checked: a singleton local extension takes context-dependent arguments by its declaration.
+    pub(super) fn bare_local_selection(
+        &self,
+        scope: &CheckerScope<'_>,
+        rungs: &[Vec<LexicalCallable>],
+        call: BareLocalCall<'_>,
+    ) -> (BareLocalSelection, bool) {
+        if !call.applicability_known {
+            if let Some(selection) = rungs
+                .first()
+                .and_then(|rung| self.singleton_local_extension(scope, rung))
+            {
+                return (selection, true);
+            }
+        }
+        let selection = call.arg_tys.map_or(BareLocalSelection::None, |arg_tys| {
+            self.select_bare_local_candidate(
+                scope,
+                rungs,
+                call.args,
+                arg_tys,
+                call.argument_names,
+                call.trailing_lambda,
+            )
+        });
+        (selection, call.applicability_known)
+    }
+
+    /// The only local extension of the nearest rung, on the first implicit receiver that takes it.
+    ///
+    /// Its arguments are context-dependent (a lambda or a callable reference), so the call cannot
+    /// be scored before they are checked; like a singleton direct local, it is selected by its
+    /// declaration alone and its arguments are then checked against its parameters.
+    pub(super) fn singleton_local_extension(
+        &self,
+        scope: &CheckerScope<'_>,
+        rung: &[LexicalCallable],
+    ) -> Option<BareLocalSelection> {
+        let [callable] = rung else {
+            return None;
+        };
+        let LexicalCallableOrigin::Local(statement) = callable.origin else {
+            return None;
+        };
+        if callable.signature.context_count != 0
+            || !matches!(self.file.stmt(statement), Stmt::LocalFun(function) if function.receiver.is_some())
+        {
+            return None;
+        }
+        self.implicit_receivers(scope)
+            .into_iter()
+            .find_map(|receiver| {
+                let (signature, bindings) =
+                    local_extension_applicability::applicable_local_extension_signature_with_bindings(
+                        &self.fed_source(),
+                        &callable.signature,
+                        receiver.ty,
+                        |actual, bound| self.generic_bound_admits(actual, bound),
+                        |actual, expected| self.receiver_is_assignable(actual, expected),
+                    )?;
+                Some(BareLocalSelection::Extension {
+                    receiver,
+                    selected: Box::new(SelectedLocalExtension {
+                        statement,
+                        signature,
+                        context_args: Vec::new(),
+                        bindings,
+                    }),
+                })
+            })
+    }
+
     /// The local extensions of one lexical rung named by the call, each ranked for the call on
     /// `request.receiver`. A declaration whose receiver or type-argument count cannot take the
     /// call is no candidate at this level.

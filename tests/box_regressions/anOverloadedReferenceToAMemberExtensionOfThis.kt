@@ -25,7 +25,17 @@ class Concrete {
     private fun Concrete.consume(c: (Src) -> String): String = c(Impl())
 }
 
+// A local extension is nearer than the member extension and takes the reference's overload.
+class Local {
+    private fun Local.consume(c: (Src) -> String): String = "member " + c(Impl())
+    fun viaLocal(): String {
+        fun Local.consume(c: (Src, Long) -> String): String = "local " + c(Impl(), 1L)
+        return consume(Src::read)
+    }
+}
+
 fun box(): String {
+    if (Local().viaLocal() != "local long") return Local().viaLocal()
     val b = B()
     val all = listOf(b.only(), b.sized(), b.explicit(), Concrete().fixed())
     return if (all.all { it == "OK" }) "OK" else all.toString()
