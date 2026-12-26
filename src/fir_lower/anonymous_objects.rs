@@ -86,6 +86,27 @@ impl BodyLowering<'_> {
             .ok_or(FirLoweringFailure::ValueIdentityOverflow)?;
         arguments.extend(delegates);
 
+        for lines in &object.method_lines {
+            let Some(function) = self
+                .index
+                .callable_for_declaration(lines.declaration)
+                .and_then(|callable| {
+                    self.ir
+                        .checked_callable_functions
+                        .get(&callable.id)
+                        .copied()
+                })
+            else {
+                continue;
+            };
+            let position = self.ir.function_position_mut(function);
+            position.decl_line.get_or_insert(lines.decl_line);
+            position.signature_line.get_or_insert(lines.signature_line);
+            if lines.end_line != 0 {
+                position.end_line.get_or_insert(lines.end_line);
+            }
+        }
+
         let mut forwards = Vec::with_capacity(object.super_arguments.len());
         for argument in &object.super_arguments {
             let ty = self
