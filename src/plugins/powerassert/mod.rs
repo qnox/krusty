@@ -78,7 +78,7 @@ impl IrPlugin for PowerAssertPlugin {
         runtime: &mut dyn PluginRuntime,
         rejections: &mut Vec<PluginRejection>,
     ) {
-        for site in self.sites(ir, source, rejections) {
+        for site in self.sites(ir, source) {
             let Some(span) = source.call_span(ir, site.call) else {
                 continue;
             };
@@ -94,20 +94,30 @@ impl IrPlugin for PowerAssertPlugin {
 }
 
 impl PowerAssertPlugin {
-    fn sites(
-        &self,
-        ir: &IrFile,
-        source: &PluginSourceView<'_>,
-        rejections: &mut Vec<PluginRejection>,
-    ) -> Vec<Site> {
+    fn sites(&self, ir: &IrFile, source: &PluginSourceView<'_>) -> Vec<Site> {
         let mut sites = Vec::new();
         let mut owner = crate::fx_hash::HashMap::default();
         for (function, declaration) in ir.functions.iter().enumerate() {
-            let mut pending = declaration.body.into_iter().collect::<Vec<_>>();
-            while let Some(expression) = pending.pop() {
-                let free = declaration.dispatch_receiver.is_none() && declaration.is_static;
-                owner.insert(expression, (function as u32, free));
-                crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+            let mut pending = declaration
+                .body
+                .map(|body| (body, function as u32))
+                .into_iter()
+                .collect::<Vec<_>>();
+            while let Some((expression, function)) = pending.pop() {
+                owner.insert(expression, function);
+                // The copy of a lambda's body that is spliced at an inline call belongs to the
+                // lambda too.
+                if let IrExpr::Lambda {
+                    impl_fn,
+                    inline_body: Some(inline_body),
+                    ..
+                } = ir.exprs[expression as usize]
+                {
+                    pending.push((inline_body, impl_fn));
+                }
+                crate::ir::for_each_child(&ir.exprs, expression, &mut |child| {
+                    pending.push((child, function))
+                });
             }
         }
         for call in 0..ir.exprs.len() as ExprId {
@@ -125,24 +135,16 @@ impl PowerAssertPlugin {
             }) else {
                 continue;
             };
-            let Some(span) = source.call_span(ir, call) else {
+            // A node no body reaches is never run.
+            let Some(&enclosing) = owner.get(&call) else {
                 continue;
             };
-            match owner.get(&call) {
-                Some(&(enclosing, true)) => sites.push(Site {
-                    call,
-                    enclosing,
-                    package: configured.package,
-                    name: configured.name.clone(),
-                }),
-                _ => rejections.push(PluginRejection {
-                    span,
-                    message: "krusty does not support Power-Assert of a call outside a top-level \
-                              function yet"
-                        .to_string(),
-                    refusal: true,
-                }),
-            }
+            sites.push(Site {
+                call,
+                enclosing,
+                package: configured.package,
+                name: configured.name.clone(),
+            });
         }
         sites
     }
@@ -238,50 +240,86 @@ fn transform_call(
         ir,
         source,
         next,
+        branched: false,
         statements: Vec::new(),
         marks: Vec::new(),
         values: Vec::new(),
     };
-    extraction.extract(condition)?;
-    // The extraction numbers a mark by its value; the message reads the parameter of the same
-    // number.
-    let values = std::mem::take(&mut extraction.values);
-    let mut captured = values.iter().map(|&(_, ty)| ty).collect::<Vec<_>>();
-    let mut captures = values
-        .iter()
-        .map(|&(local, _)| extraction.ir.add_expr(IrExpr::GetValue(local)))
-        .collect::<Vec<_>>();
-    let prefix = written.map(|message| {
-        let parameter = captured.len() as u32;
-        captured.push(params[1]);
-        captures.push(message);
-        let func = extraction.ir.add_expr(IrExpr::GetValue(parameter));
-        extraction.ir.add_expr(IrExpr::InvokeFunction {
-            func,
-            args: Vec::new(),
-            params: Vec::new(),
-            ret: Ty::obj("kotlin/Any"),
-            owner: None,
-        })
+    // The written message is one function value, kept in a local so that every path can pass it.
+    let written = written.map(|message| {
+        let local = extraction.next;
+        extraction.next += 1;
+        let declaration = extraction.ir.add_expr(IrExpr::Variable {
+            index: local,
+            ty: params[1],
+            init: Some(message),
+            named: false,
+        });
+        extraction.statements.push(declaration);
+        (local, params[1])
     });
-    let body = extraction.message(span, prefix);
-    let name = format!(
-        "{}$power_assert",
-        extraction.ir.functions[site.enclosing as usize].name
-    );
-    let implementation = extraction.function(name, captured.clone(), Ty::String, body);
-    let statements = std::mem::take(&mut extraction.statements);
-    let lambda = publish_lambda(ir, source, site, implementation, captured.len(), captures);
-    let call = ir.add_expr(IrExpr::Call {
-        callee,
-        dispatch_receiver: None,
-        args: vec![condition, lambda],
-    });
-    ir.copy_types(site.call, call);
-    ir.copy_position(site.call, call);
+    let hoisted = std::mem::take(&mut extraction.statements);
+    let call = site.call;
+    let enclosing = site.enclosing;
+    let paths = {
+        let finish = move |extraction: &mut transform::Extraction<'_, '_>, value: ExprId| {
+            let values = extraction.values.clone();
+            let mut captured = values.iter().map(|&(_, ty)| ty).collect::<Vec<_>>();
+            let mut captures = values
+                .iter()
+                .map(|&(local, _)| extraction.ir.add_expr(IrExpr::GetValue(local)))
+                .collect::<Vec<_>>();
+            let prefix = written.map(|(local, ty)| {
+                let parameter = captured.len() as u32;
+                captured.push(ty);
+                captures.push(extraction.ir.add_expr(IrExpr::GetValue(local)));
+                let func = extraction.ir.add_expr(IrExpr::GetValue(parameter));
+                extraction.ir.add_expr(IrExpr::InvokeFunction {
+                    func,
+                    args: Vec::new(),
+                    params: Vec::new(),
+                    ret: Ty::obj("kotlin/Any"),
+                    owner: None,
+                })
+            });
+            let body = extraction.message(span, prefix);
+            let name = format!(
+                "{}$power_assert",
+                extraction.ir.functions[enclosing as usize].name
+            );
+            let parameters = captured.len();
+            let implementation = extraction.function(name, captured, Ty::String, body);
+            let sequence = IrLiftingSequence {
+                source: extraction.source.source,
+                owner: "file".into(),
+                container: extraction.ir.functions[enclosing as usize]
+                    .name
+                    .as_str()
+                    .into(),
+            };
+            let lambda = publish_lambda(
+                extraction.ir,
+                sequence,
+                enclosing,
+                implementation,
+                parameters,
+                captures,
+            );
+            let passed = extraction.again(value)?;
+            let rewritten = extraction.ir.add_expr(IrExpr::Call {
+                callee: callee.clone(),
+                dispatch_receiver: None,
+                args: vec![passed, lambda],
+            });
+            extraction.ir.copy_types(call, rewritten);
+            extraction.ir.copy_position(call, rewritten);
+            Ok(rewritten)
+        };
+        extraction.paths(condition, &finish)?
+    };
     ir.exprs[site.call as usize] = IrExpr::Block {
-        stmts: statements,
-        value: Some(call),
+        stmts: hoisted,
+        value: Some(paths),
     };
     Ok(())
 }
@@ -289,8 +327,8 @@ fn transform_call(
 /// The function value over `implementation`, placed as a lambda of the enclosing function.
 fn publish_lambda(
     ir: &mut IrFile,
-    source: &PluginSourceView<'_>,
-    site: &Site,
+    sequence: IrLiftingSequence,
+    enclosing: u32,
     implementation: u32,
     parameters: usize,
     captures: Vec<ExprId>,
@@ -306,12 +344,26 @@ fn publish_lambda(
             IrParameterIdentity::captured_value(Some(format!("p{ordinal}")), ordinal, capture)
         })
         .collect();
-    ir.publish_generated_facade_function(IrGeneratedFunctionPublication {
+    let publication = IrGeneratedFunctionPublication {
         function: implementation,
         parameter_identities,
         metadata: None,
         debug: IrGeneratedDeclarationDebug::LocalsOnly,
-    });
+    };
+    // A lambda of a member is a member of that class; the facade's private functions are not
+    // accessible from it.
+    let owner = ir
+        .classes
+        .iter()
+        .position(|class| class.methods.contains(&enclosing));
+    match owner {
+        Some(owner) => {
+            let name = ir.classes[owner].fq_name;
+            ir.classes[owner].methods.push(implementation);
+            ir.publish_generated_debug_member(name, publication);
+        }
+        None => ir.publish_generated_facade_function(publication),
+    }
     let lambda = ir.add_expr(IrExpr::Lambda {
         impl_fn: implementation,
         arity: 0,
@@ -321,15 +373,10 @@ fn publish_lambda(
     });
     ir.set_logical_type(lambda, Ty::fun(Vec::new(), Ty::String));
     ir.note_synthesized_lambda(lambda);
-    let enclosing = ir.functions[site.enclosing as usize].name.clone();
     ir.place_generated_lambda(
-        IrLiftingSequence {
-            source: source.source,
-            owner: "file".into(),
-            container: enclosing.into(),
-        },
+        sequence,
         0,
-        IrEnclosure::Function(site.enclosing),
+        IrEnclosure::Function(enclosing),
         implementation,
     );
     lambda

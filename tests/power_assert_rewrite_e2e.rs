@@ -53,8 +53,75 @@ fun box(): String {
 }
 "#;
 
-/// The classes krusty writes for `SOURCE` with the built-in Power-Assert drawing `kotlin.require`.
-/// The classes, or every error.
+const LOGIC_AND_MEMBERS: &str = r#"
+fun message(block: () -> Unit): String =
+    try {
+        block()
+        "no failure"
+    } catch (e: IllegalArgumentException) {
+        "${e.message}"
+    }
+
+var calls = 0
+
+fun yes(): Boolean {
+    calls++
+    return true
+}
+
+fun no(): Boolean {
+    calls++
+    return false
+}
+
+object Limits {
+    val low = 3
+}
+
+class Holder(val size: Int) {
+    fun own() = this
+
+    fun explicit() = message { require(this.size == 2) }
+
+    fun implicit() = message { require(own().size == size + Limits.low) }
+}
+
+fun box(): String {
+    val a = 1
+    val b = 2
+    val actual = listOf(
+        message { require(a == 1 && b == 1) },
+        message { require(a == 2 && b == 1) },
+        message { require(a == 2 || b == 1) },
+        message { require(a == 1 || b == 1) },
+        message { require(a == 1 && b == 2 && no()) },
+        message { require(no() || no() || yes() && no()) },
+        message { require((a == 2 || yes()) && b == 1) { "with a message" } },
+        Holder(1).explicit(),
+        Holder(1).implicit(),
+        message { with("abc") { require(length > 5) } },
+        "calls: $calls",
+    )
+    val expected = listOf(
+        "\nrequire(a == 1 && b == 1)\n        | |       | |\n        | |       | false\n        | |       2\n        | true\n        1\n",
+        "\nrequire(a == 2 && b == 1)\n        | |\n        | false\n        1\n",
+        "\nrequire(a == 2 || b == 1)\n        | |       | |\n        | |       | false\n        | |       2\n        | false\n        1\n",
+        "no failure",
+        "\nrequire(a == 1 && b == 2 && no())\n        | |       | |       |\n        | |       | |       false\n        | |       | true\n        | |       2\n        | true\n        1\n",
+        "\nrequire(no() || no() || yes() && no())\n        |       |       |        |\n        |       |       |        false\n        |       |       true\n        |       false\n        false\n",
+        "with a message\nrequire((a == 2 || yes()) && b == 1) { \"with a message\" }\n         | |       |         | |\n         | |       |         | false\n         | |       |         2\n         | |       true\n         | false\n         1\n",
+        "\nrequire(this.size == 2)\n        |    |    |\n        |    |    false\n        |    1\n        Holder@\n",
+        "\nrequire(own().size == size + Limits.low)\n        |     |    |  |    |        |\n        |     |    |  |    |        3\n        |     |    |  |    4\n        |     |    |  1\n        |     |    false\n        |     1\n        Holder@\n",
+        "\nrequire(length > 5)\n        |      |\n        |      false\n        3\n",
+        "calls: 6",
+    )
+    val shown = actual.map { it.replace(Regex("@[0-9a-f]+"), "@") }
+    return if (shown == expected) "OK" else "FAIL: " + shown.joinToString("@@@")
+}
+"#;
+
+/// The classes krusty writes for `source` with the built-in Power-Assert drawing
+/// `kotlin.require`, or every error.
 fn compile_with_rewrite(
     source: &str,
     classpath: Vec<PathBuf>,
@@ -119,13 +186,22 @@ fn compile_with_rewrite(
         .collect())
 }
 
-#[test]
-fn the_built_in_version_draws_the_forms_the_plugin_host_cannot_run() {
+fn assert_box_ok(source: &str) {
     let classpath = vec![common::stdlib_jar()];
-    let classes = compile_with_rewrite(SOURCE, classpath.clone()).expect("krusty compiles");
+    let classes = compile_with_rewrite(source, classpath.clone()).expect("krusty compiles");
     let box_class = common::find_box_class(&classes).expect("a class with box()");
     let result = common::run_box(&classes, &box_class, &classpath);
     assert_eq!(result.as_deref(), Some("OK"));
+}
+
+#[test]
+fn the_built_in_version_draws_the_forms_the_plugin_host_cannot_run() {
+    assert_box_ok(SOURCE);
+}
+
+#[test]
+fn the_built_in_version_draws_logic_in_members_and_lambdas() {
+    assert_box_ok(LOGIC_AND_MEMBERS);
 }
 
 /// kotlinc's plugin drops these messages without evaluating them, so they are not compiled.
