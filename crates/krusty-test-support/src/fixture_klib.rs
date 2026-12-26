@@ -784,7 +784,7 @@ pub fn compose_library(
             command.arg("-Xwasm-target=wasm-js");
         }
     }
-    let output = command
+    command
         .arg(format!(
             "-Xplugin={}",
             lib.join("compose-compiler-plugin.jar").display()
@@ -795,9 +795,13 @@ pub fn compose_library(
         .arg(&work)
         .arg("-libraries")
         .arg(std::env::join_paths(classpath).map_err(|error| error.to_string())?)
-        .args(sources.iter().map(|(file, _)| file))
-        .output()
-        .map_err(|error| format!("run {tool}: {error}"))?;
+        .args(sources.iter().map(|(file, _)| file));
+    let output = live_reference::run_reference(
+        &mut command,
+        "fixture-compose",
+        live_reference::Weight::Light,
+    )
+    .map_err(|error| format!("run {tool}: {error}"))?;
     let result = if output.status.success() {
         std::fs::read(work.join(format!("{name}.klib"))).map_err(|error| error.to_string())
     } else {
