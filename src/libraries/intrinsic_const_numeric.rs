@@ -125,13 +125,27 @@ pub(crate) fn selected_callable_unary(
 pub(crate) fn member_operation(
     declaration: &BuiltinMemberDeclaration<'_>,
 ) -> Option<ConstNumericOperation> {
-    if declaration.is_property || declaration.is_infix {
+    if declaration.is_property {
         return None;
     }
     if !is_intrinsic_const(declaration.annotations) {
         return None;
     }
     let owner = unsigned_owner(declaration.owner)?;
+    if matches!(owner, Ty::UByte | Ty::UShort) && !declaration.is_operator {
+        if let Some(bitwise) = subword_bitwise_operation(
+            declaration.name,
+            declaration.is_infix,
+            declaration.params,
+            owner,
+            declaration.ret,
+        ) {
+            return Some(bitwise);
+        }
+    }
+    if declaration.is_infix {
+        return None;
+    }
     match (declaration.name, declaration.params) {
         ("compareTo", [other]) => (declaration.is_operator
             && is_unsigned(*other)
@@ -146,12 +160,15 @@ pub(crate) fn member_operation(
     }
 }
 
-/// The operation of an annotated `kotlin` package extension: a conversion of a signed value to an
-/// unsigned type, or `floorDiv`/`mod` on signed values.
+/// The operation of a `kotlin.experimental` sub-word bitwise extension (`Byte`/`Short`), or an
+/// annotated `kotlin` package extension (`floorDiv`/`mod` on signed values).
 pub(crate) fn function_operation(
     declaration: &BuiltinFunctionDeclaration<'_>,
     annotations: &[TypeName],
 ) -> Option<ConstNumericOperation> {
+    if let Some(bitwise) = experimental_bitwise_operation(declaration) {
+        return Some(bitwise);
+    }
     if !function_shape(declaration, annotations) {
         return None;
     }
@@ -170,6 +187,56 @@ pub(crate) fn function_operation(
             .then_some(ConstNumericOperation::Modulo)
         }
         _ => None,
+    }
+}
+
+fn experimental_bitwise_operation(
+    declaration: &BuiltinFunctionDeclaration<'_>,
+) -> Option<ConstNumericOperation> {
+    if !declaration.package.matches("kotlin/experimental")
+        || declaration.kind != FnKind::Extension
+        || declaration.context_count != 0
+        || declaration.type_parameter_count != 0
+        || declaration.vararg.is_some()
+        || declaration.is_suspend
+        || declaration.is_operator
+    {
+        return None;
+    }
+    let receiver = declaration
+        .receiver
+        .filter(|&ty| matches!(ty, Ty::Byte | Ty::Short))?;
+    subword_bitwise_operation(
+        declaration.name,
+        declaration.is_infix,
+        declaration.params,
+        receiver,
+        declaration.ret,
+    )
+}
+
+fn subword_bitwise_operation(
+    name: &str,
+    is_infix: bool,
+    params: &[Ty],
+    element: Ty,
+    ret: Ty,
+) -> Option<ConstNumericOperation> {
+    if ret != element {
+        return None;
+    }
+    if is_infix {
+        if params != [element] {
+            return None;
+        }
+        match name {
+            "and" => Some(ConstNumericOperation::BitwiseAnd),
+            "or" => Some(ConstNumericOperation::BitwiseOr),
+            "xor" => Some(ConstNumericOperation::BitwiseXor),
+            _ => None,
+        }
+    } else {
+        (params.is_empty() && name == "inv").then_some(ConstNumericOperation::BitwiseNot)
     }
 }
 
@@ -310,6 +377,182 @@ mod tests {
         assert_eq!(
             member_operation(&member("compareTo", &[Ty::UByte], Ty::Int, &annotated)),
             Some(ConstNumericOperation::CompareTo)
+        );
+    }
+
+    #[test]
+    fn subword_bitwise_members_and_experimental_extensions_classify_by_complete_shape() {
+        let annotated = [crate::types::wk::intrinsic_const_evaluation()];
+        let ubyte_member = |name, is_infix, params, ret, annotations| BuiltinMemberDeclaration {
+            owner: crate::types::wk::ubyte(),
+            name,
+            params,
+            ret,
+            is_property: false,
+            is_operator: false,
+            is_infix,
+            annotations,
+        };
+        assert_eq!(
+            member_operation(&ubyte_member(
+                "and",
+                true,
+                &[Ty::UByte],
+                Ty::UByte,
+                &annotated
+            )),
+            Some(ConstNumericOperation::BitwiseAnd)
+        );
+        assert_eq!(
+            member_operation(&ubyte_member("inv", false, &[], Ty::UByte, &annotated)),
+            Some(ConstNumericOperation::BitwiseNot)
+        );
+        // Unannotated or non-infix binary `UByte` bitwise calls stay unclassified.
+        assert_eq!(
+            member_operation(&ubyte_member("or", true, &[Ty::UByte], Ty::UByte, &[])),
+            None
+        );
+        assert_eq!(
+            member_operation(&ubyte_member(
+                "xor",
+                false,
+                &[Ty::UByte],
+                Ty::UByte,
+                &annotated
+            )),
+            None
+        );
+        // `UInt` bitwise operations keep their `CompilerIntrinsic::PrimitiveBit*`.
+        let uint_and = BuiltinMemberDeclaration {
+            owner: crate::types::wk::uint(),
+            name: "and",
+            params: &[Ty::UInt],
+            ret: Ty::UInt,
+            is_property: false,
+            is_operator: false,
+            is_infix: true,
+            annotations: &annotated,
+        };
+        assert_eq!(member_operation(&uint_and), None);
+
+        let exp = |package, name, is_infix, receiver, params, ret| BuiltinFunctionDeclaration {
+            package: crate::types::type_name(package),
+            name,
+            kind: FnKind::Extension,
+            receiver: Some(receiver),
+            params,
+            ret,
+            context_count: 0,
+            type_parameter_count: 0,
+            vararg: None,
+            is_suspend: false,
+            is_operator: false,
+            is_infix,
+        };
+        assert_eq!(
+            function_operation(
+                &exp(
+                    "kotlin/experimental",
+                    "and",
+                    true,
+                    Ty::Byte,
+                    &[Ty::Byte],
+                    Ty::Byte
+                ),
+                &[]
+            ),
+            Some(ConstNumericOperation::BitwiseAnd)
+        );
+        assert_eq!(
+            function_operation(
+                &exp(
+                    "kotlin/experimental",
+                    "or",
+                    true,
+                    Ty::Short,
+                    &[Ty::Short],
+                    Ty::Short
+                ),
+                &[]
+            ),
+            Some(ConstNumericOperation::BitwiseOr)
+        );
+        assert_eq!(
+            function_operation(
+                &exp(
+                    "kotlin/experimental",
+                    "xor",
+                    true,
+                    Ty::Byte,
+                    &[Ty::Byte],
+                    Ty::Byte
+                ),
+                &[]
+            ),
+            Some(ConstNumericOperation::BitwiseXor)
+        );
+        assert_eq!(
+            function_operation(
+                &exp(
+                    "kotlin/experimental",
+                    "inv",
+                    false,
+                    Ty::Short,
+                    &[],
+                    Ty::Short
+                ),
+                &[]
+            ),
+            Some(ConstNumericOperation::BitwiseNot)
+        );
+        assert_eq!(
+            function_operation(
+                &exp("kotlin", "and", true, Ty::Byte, &[Ty::Byte], Ty::Byte),
+                &[]
+            ),
+            None
+        );
+        assert_eq!(
+            function_operation(
+                &exp(
+                    "kotlin/experimental",
+                    "and",
+                    true,
+                    Ty::Int,
+                    &[Ty::Int],
+                    Ty::Int
+                ),
+                &[]
+            ),
+            None
+        );
+        assert_eq!(
+            function_operation(
+                &exp(
+                    "kotlin/experimental",
+                    "and",
+                    false,
+                    Ty::Byte,
+                    &[Ty::Byte],
+                    Ty::Byte
+                ),
+                &[]
+            ),
+            None
+        );
+        assert_eq!(
+            function_operation(
+                &exp(
+                    "kotlin/experimental",
+                    "and",
+                    true,
+                    Ty::Byte,
+                    &[Ty::Byte],
+                    Ty::Int
+                ),
+                &[]
+            ),
+            None
         );
     }
 }

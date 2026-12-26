@@ -279,6 +279,7 @@ pub(super) fn instantiate_member_extension_with(
     // only lower bounds solved, but never contradicts their solution or decides applicability.
     // A contradiction is the call's result mismatch, not an inapplicable candidate. A formal it
     // fills can expose another through that formal's bound.
+    let mut expected_only_formals = Vec::new();
     if let Some(expected) = result_constraint.expected() {
         let declared_ret = generic.map_or(function.signature.ret, |signature| signature.ret);
         let declared_ret = result_constraint.declaration_result(declared_ret);
@@ -335,6 +336,9 @@ pub(super) fn instantiate_member_extension_with(
         // (`U` of an enclosing `wrongTable<U>`) are fixed types, never variables of this call.
         let mut completed = bindings.clone();
         let mut refined = false;
+        // The formals only the expectation solved: it bounds each from above, so a lambda that
+        // produces one keeps its own result type.
+        let mut solved_by_expected = Vec::new();
         for (formal, solution) in from_expected {
             let name = formal.to_string();
             let own_formal = generic.is_some_and(|generic| generic.formals.contains(&formal));
@@ -352,6 +356,9 @@ pub(super) fn instantiate_member_extension_with(
                 }
             };
             if admitted {
+                if !completed.contains_key(&formal) {
+                    solved_by_expected.push(formal);
+                }
                 completed.insert(formal, solution);
                 refined = true;
             }
@@ -373,6 +380,7 @@ pub(super) fn instantiate_member_extension_with(
                 |actual, bound| crate::symbol_resolver::resolution_subtype(source, actual, bound),
             ) {
                 bindings = completed;
+                expected_only_formals = solved_by_expected;
             }
         }
     }
@@ -481,6 +489,7 @@ pub(super) fn instantiate_member_extension_with(
         visible_params,
         open_visible_params,
         open_formals,
+        expected_only_formals,
         context_sources,
         ret,
         call_sig,
@@ -506,6 +515,8 @@ pub(super) struct InstantiatedMemberExtension {
     pub(super) open_visible_params: Vec<Ty>,
     /// The method formals that evidence leaves open in `open_visible_params`.
     pub(super) open_formals: Vec<crate::types::TyParamName>,
+    /// The method formals only the call's expected result solved.
+    pub(super) expected_only_formals: Vec<crate::types::TyParamName>,
     pub(super) context_sources: Vec<Option<ResolvedContextArgument>>,
     pub(super) ret: Ty,
     pub(super) call_sig: crate::libraries::CallSig,

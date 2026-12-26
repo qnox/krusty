@@ -122,6 +122,11 @@ impl Parser<'_> {
             let (name, name_span) = if self.at(TokenKind::Ident) {
                 let span = self.tok().span;
                 let name = self.text().to_string();
+                if name.bytes().all(|byte| byte == b'_') && !self.escaped_ident() {
+                    self.file
+                        .unescaped_underscore_names
+                        .record_type_parameter(span);
+                }
                 self.bump();
                 (name, span)
             } else {
