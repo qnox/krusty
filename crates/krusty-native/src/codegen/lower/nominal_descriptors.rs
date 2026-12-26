@@ -99,7 +99,6 @@ impl FileLowering<'_> {
             ),
             (objects::ktype::SIMPLE_NAME_LENGTH, simple.len() as u32),
             (objects::ktype::CLASS_NAMES, 1), // non-local declaration
-            (objects::ktype::NOMINAL, 1),
         ] {
             bytes[offset as usize..offset as usize + 4].copy_from_slice(&value.to_le_bytes());
         }
