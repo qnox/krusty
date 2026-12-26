@@ -606,6 +606,11 @@ fn add_lambda_composer_parameters(ir: &mut IrFile, lambda: &ComposableLambda) {
     *arity = composer_arity(lambda.parameters.len());
     // The value is called through the runtime's wrapper, never inlined.
     let template = inline_body.take();
+    // The lambda is a function of the values it is called with and the composer and `$changed`.
+    ir.set_logical_type(
+        lambda.lambda,
+        runtime::composable_function(&lambda.parameter_types()),
+    );
     if let Some(template) = template {
         retire_library_calls(ir, template);
     }
@@ -783,7 +788,7 @@ fn instantiate(ir: &mut IrFile, runtime: &ComposeRuntime, lambda: &ComposableLam
     pass_wrapped(ir, lambda, key, created);
 }
 
-/// Replace `lambda` in its call's arguments by `wrapper`, cast to the composable calling
+/// Replace `lambda` where it is used by `wrapper`, cast to the composable calling
 /// convention. `key` is the wrapper's first argument.
 fn pass_wrapped(ir: &mut IrFile, lambda: &ComposableLambda, key: ExprId, wrapper: ExprId) {
     let value = ir.add_expr(IrExpr::type_op(
@@ -797,14 +802,7 @@ fn pass_wrapped(ir: &mut IrFile, lambda: &ComposableLambda, key: ExprId, wrapper
             ir.set_source_line(expression, lambda.opening_line);
         }
     }
-    let IrExpr::Call { args, .. } = &mut ir.exprs[lambda.call as usize] else {
-        unreachable!("a composable lambda is a call's argument");
-    };
-    let argument = args
-        .iter_mut()
-        .find(|argument| **argument == lambda.lambda)
-        .expect("the call passes the lambda");
-    *argument = value;
+    lambda.replace_with(ir, value);
 }
 
 /// The statements a group runs when it executes: `executed`, then `statements` between the trace
