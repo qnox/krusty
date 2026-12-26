@@ -127,6 +127,16 @@ fn demote_unobserved_tail(ir: &mut IrFile, body: ExprId, function_result: &Ty) {
     };
     if *function_result == Ty::Nothing || stmt_diverges(ir, value) {
         demote_block_value_to_statement(ir, body);
+    } else if matches!(ir.exprs[value as usize], IrExpr::BottomValue { .. }) {
+        // A bottom value that falls through when discarded (a generic call whose type argument was
+        // inferred as `Nothing`) can still complete, and as the tail its value is the function's
+        // result: return it, so it is a statement of the body like any other.
+        let returned = ir.add_expr(IrExpr::Return(Some(value)));
+        let IrExpr::Block { mut stmts, .. } = ir.exprs[body as usize].clone() else {
+            return;
+        };
+        stmts.push(returned);
+        ir.exprs[body as usize] = IrExpr::Block { stmts, value: None };
     }
 }
 
