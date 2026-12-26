@@ -979,6 +979,27 @@ fn an_array_constructor_loop_marks_no_line_of_its_own() {
 const ARRAY_CONSTRUCTOR_LOOP_LINES: &str =
     include_str!("box_regressions/arrayConstructorLoopLines.kt");
 
+/// A `for` loop that is the last expression of a lambda is not a statement of its enclosing
+/// function: its control returns to the loop's own line, never to the line of the call the lambda
+/// is inlined into.
+// PLATFORM-SPECIFIC: complete JVM class bytes and line tables; the whole runtime program is shared.
+#[test]
+fn a_for_loop_closing_an_inlined_lambda_returns_to_its_own_line() {
+    let source = NULLABLE_LET_FOR_LOOP_LINES;
+    common::byte_diff_against_kotlinc_cp(
+        "NullableLetForLoopLines",
+        source,
+        "NullableLetForLoopLinesKt",
+        &[common::stdlib_jar()],
+    )
+    .expect("the reference kotlinc is provisioned")
+    .unwrap_or_else(|why| panic!("{why}"));
+    common::expect_box_same_as_kotlinc(source, "NullableLetForLoopLinesBox");
+}
+
+const NULLABLE_LET_FOR_LOOP_LINES: &str =
+    include_str!("box_regressions/nullableLetForLoopLines.kt");
+
 /// A literal piece of a multi-line template is a constant at its own offsets: it marks the line its
 /// text starts on, and the append that follows goes back to the template's line.
 // PLATFORM-SPECIFIC: complete JVM class bytes and line tables; the whole runtime program is shared.

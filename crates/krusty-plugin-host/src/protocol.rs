@@ -90,7 +90,7 @@ pub(crate) enum Reply {
     Resolved(Vec<String>),
     /// The module the plugins' IR generation left.
     Generated(ModuleIr),
-    /// The modality each class and its functions ended with, in the order the headers were sent.
+    /// What each class and its members ended with, in the order the headers were sent.
     FirStatuses(Vec<ClassStatus>),
     ScriptDefined(ScriptTemplateDefinition),
     /// The request failed in the host; the message says why, as kotlinc would.
@@ -658,7 +658,7 @@ mod tests {
 
     #[test]
     fn a_fir_status_request_frames_each_header_in_field_order() {
-        use crate::fir::{ClassKind, FunctionHeader, Modality};
+        use crate::fir::{ClassKind, MemberHeader, MemberKind, Modality};
         let header = ClassHeader {
             name: ClassName {
                 package: "demo".into(),
@@ -668,9 +668,12 @@ mod tests {
             modality: Some(Modality::Open),
             annotations: vec![],
             supertypes: vec![],
-            functions: vec![FunctionHeader {
+            members: vec![MemberHeader {
+                kind: MemberKind::Property,
                 name: "run".into(),
                 modality: None,
+                is_override: true,
+                annotations: vec![],
             }],
         };
         let mut frame = Vec::new();
@@ -680,24 +683,34 @@ mod tests {
         expected.extend_from_slice(&1u32.to_be_bytes());
         put_str(&mut expected, "Service");
         expected.extend_from_slice(&[1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+        expected.push(1);
         put_str(&mut expected, "run");
-        expected.push(0);
+        expected.extend_from_slice(&[0, 1, 0, 0, 0, 0]);
         let mut framed = (expected.len() as u32).to_be_bytes().to_vec();
         framed.extend(expected);
         assert_eq!(frame, framed);
     }
 
     #[test]
-    fn a_fir_statuses_reply_reads_each_class_and_its_functions() {
-        use crate::fir::Modality;
-        let payload = [FIR_STATUSES, 0, 0, 0, 1, 2, 0, 0, 0, 2, 2, 0];
+    fn a_fir_statuses_reply_reads_each_class_and_its_members() {
+        use crate::fir::{MemberStatus, Modality};
+        let payload = [FIR_STATUSES, 0, 0, 0, 1, 2, 0, 0, 0, 2, 2, 0, 0, 1];
         let mut frame = Vec::new();
         write_frame(&mut frame, &payload).unwrap();
         assert_eq!(
             read_reply(&mut frame.as_slice()).unwrap(),
             Reply::FirStatuses(vec![ClassStatus {
                 modality: Some(Modality::Open),
-                functions: vec![Some(Modality::Open), None],
+                members: vec![
+                    MemberStatus {
+                        modality: Some(Modality::Open),
+                        is_override: false
+                    },
+                    MemberStatus {
+                        modality: None,
+                        is_override: true
+                    },
+                ],
             }])
         );
     }
