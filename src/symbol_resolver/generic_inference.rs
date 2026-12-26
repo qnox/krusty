@@ -2548,6 +2548,19 @@ pub(crate) fn result_classifier_reaches(
     return_shape_at_expected_owner(source, declared, expected).is_some()
 }
 
+/// What a call's expected result asks of its formals: the bindings the expected type spells for
+/// them, and that type.
+pub(crate) struct ExpectedResult<'a> {
+    bindings: &'a GSigBinds,
+    ty: Ty,
+}
+
+impl<'a> ExpectedResult<'a> {
+    pub(crate) fn new(bindings: &'a GSigBinds, ty: Ty) -> Self {
+        Self { bindings, ty }
+    }
+}
+
 /// Widen argument-derived bindings that an expected result fixes invariantly. Value arguments only
 /// contribute lower bounds — `reply("s")` infers `T = String` — but an invariant occurrence of the
 /// formal in the declared return admits exactly one solution, so `Reply<Any>` in return position
@@ -2562,11 +2575,10 @@ pub(crate) fn widen_invariant_expected_bindings(
     explicit_type_arguments: impl ExplicitTypeArgumentFixity,
     receiver_bindings: &GSigBinds,
     bindings: &mut GSigBinds,
-    expected_bindings: &GSigBinds,
-    expected: Ty,
+    expected: ExpectedResult<'_>,
     mut admits: impl FnMut(Ty, Ty) -> bool,
 ) {
-    let Some((declared, expected)) = matched_result_shapes(source, signature.ret, expected) else {
+    let Some((declared, shape)) = matched_result_shapes(source, signature.ret, expected.ty) else {
         return;
     };
     // Declaration order, not map order: a widening is accepted against the bindings the earlier
@@ -2575,13 +2587,14 @@ pub(crate) fn widen_invariant_expected_bindings(
         if explicit_type_arguments.fixes(index) {
             continue;
         }
-        let Some((&expected_argument, &inferred)) = expected_bindings
+        let Some((&expected_argument, &inferred)) = expected
+            .bindings
             .get(formal.as_str())
             .zip(bindings.get(formal.as_str()))
         else {
             continue;
         };
-        if !formal_has_unprojected_expected_occurrence(declared, expected, formal) {
+        if !formal_has_unprojected_expected_occurrence(declared, shape, formal) {
             continue;
         }
         if inferred == expected_argument
