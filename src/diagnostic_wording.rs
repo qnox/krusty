@@ -706,6 +706,14 @@ pub fn forbidden_identity_equals(left: &str, right: &str) -> NamedMessage {
     }
 }
 
+/// A collection literal no factory can build (`UNRESOLVED_COLLECTION_LITERAL`); `detail` says why.
+pub fn unresolved_collection_literal(detail: impl Into<String>) -> NamedMessage {
+    NamedMessage {
+        name: names::UNRESOLVED_COLLECTION_LITERAL,
+        message: detail.into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
