@@ -213,3 +213,19 @@ fn break_out_of_an_endless_loop_still_needs_a_return() {
 fn break_from_a_lambda_leaves_the_endless_loop() {
     assert_missing_return("fun f(x: Int?): Int { while (true) { x?.let { break } } }");
 }
+
+#[test]
+fn an_unreachable_break_does_not_complete_an_endless_loop() {
+    assert_accepts("fun f(): Int { while (true) { return 1; break } }");
+    assert_accepts("fun f(x: Int): Int { while (true) { if (x > 0) return 1 else throw Error(); break } }");
+    assert_accepts("fun f(x: Int): Int { while (true) { when { x > 0 -> continue; else -> return 2 }; break } }");
+    assert_accepts("fun f(): Int { while (true) { while (true) { }; break } }");
+    assert_missing_return("fun f(): Int { do { if (false) { break } } while (true) }");
+}
+
+#[test]
+fn a_return_to_the_lambda_leaves_the_loop_but_not_the_function() {
+    assert_missing_return("fun f(): Int { run { while (true) { return@run 1 } } }");
+    assert_missing_return("fun f(): Int { run { do { return@run 1 } while (false) } }");
+    assert_accepts("fun f(): Int { while (true) { run { return@run } } }");
+}

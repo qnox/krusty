@@ -327,12 +327,14 @@ impl Checker<'_> {
     }
 
     /// A loop that control cannot fall out of: its condition leaves the function, or it is `true`
-    /// and no `break` targets the loop. A `do`/`while` also never completes when its body leaves the
+    /// and no reachable `break` targets the loop and no `return` leaves for a lambda around it. A
+    /// `do`/`while` also never completes when its body leaves the
     /// function, because the body runs before the condition.
     fn loop_never_completes(&self, statement: StmtId) -> bool {
         let endless = |cond: ExprId, body: ExprId, label: &Option<String>| {
+            let exit = self.loop_exit(body, LoopTransfer::BreakOf(label));
             matches!(self.file.expr(cond), Expr::BoolLit(true))
-                && !self.expression_escapes_loop(body, &[], LoopExit::BreakOf(label))
+                && !self.expression_escapes_loop(body, &[], exit)
         };
         match self.file.stmt(statement) {
             Stmt::While { cond, body, label } => {
@@ -395,12 +397,12 @@ impl Checker<'_> {
     /// reaches this loop. A transfer inside a `try` whose `finally` itself leaves the function is
     /// covered by that `finally` and does not reach the loop.
     fn do_while_body_exits_function(&self, body: ExprId) -> bool {
+        let exit = self.loop_exit(body, LoopTransfer::Any);
         let Expr::Block { stmts, trailing } = self.file.expr(body) else {
-            return !self.expression_escapes_loop(body, &[], LoopExit::AnyTransfer)
-                && self.body_terminates(body);
+            return !self.expression_escapes_loop(body, &[], exit) && self.body_terminates(body);
         };
         for statement in stmts {
-            if self.statement_escapes_loop(*statement, &[], LoopExit::AnyTransfer) {
+            if self.statement_escapes_loop(*statement, &[], exit) {
                 return false;
             }
             if self.stmt_terminates(*statement) {
@@ -408,13 +410,61 @@ impl Checker<'_> {
             }
         }
         trailing.is_some_and(|trailing| {
-            !self.expression_escapes_loop(trailing, &[], LoopExit::AnyTransfer)
-                && self.body_terminates(trailing)
+            !self.expression_escapes_loop(trailing, &[], exit) && self.body_terminates(trailing)
         })
     }
 
-    /// `nested` lists loops inside the `do`/`while` being asked about, innermost last. A transfer
-    /// leaves that `do`/`while` when it targets the `do`/`while` itself or a loop further out.
+    fn loop_exit<'a>(&self, body: ExprId, transfer: LoopTransfer<'a>) -> LoopExit<'a> {
+        LoopExit {
+            transfer,
+            body: self.span(body),
+        }
+    }
+
+    /// Whether a `return` with this target goes to a lambda around the loop: it leaves the loop
+    /// without leaving the function.
+    fn returns_to_enclosing_lambda(&self, target: Option<&ReturnTarget>, exit: LoopExit) -> bool {
+        matches!(target, Some(ReturnTarget::Lambda(lambda))
+            if self.span(*lambda).lo < exit.body.lo || self.span(*lambda).hi > exit.body.hi)
+    }
+
+    /// Whether control never reaches what follows statement `s` in its block.
+    fn statement_never_completes(&self, s: StmtId) -> bool {
+        match self.file.stmt(s) {
+            Stmt::Break(_) | Stmt::Continue(_) => true,
+            Stmt::Expr(expression) => self.expression_never_completes(*expression),
+            _ => self.stmt_terminates(s),
+        }
+    }
+
+    fn expression_never_completes(&self, e: ExprId) -> bool {
+        self.body_terminates(e)
+            || match self.file.expr(e) {
+                Expr::Break { .. } | Expr::Continue { .. } => true,
+                Expr::Block { stmts, trailing } => {
+                    stmts.iter().any(|s| self.statement_never_completes(*s))
+                        || trailing.is_some_and(|t| self.expression_never_completes(t))
+                }
+                Expr::If {
+                    then_branch,
+                    else_branch: Some(else_branch),
+                    ..
+                } => {
+                    self.expression_never_completes(*then_branch)
+                        && self.expression_never_completes(*else_branch)
+                }
+                Expr::When { arms, .. } => {
+                    !arms.is_empty()
+                        && arms
+                            .iter()
+                            .all(|arm| self.expression_never_completes(arm.body))
+                }
+                _ => false,
+            }
+    }
+
+    /// `nested` lists loops inside the loop being asked about, innermost last. A transfer leaves
+    /// that loop when it targets the loop itself or one further out. Unreachable code is not read.
     fn statement_escapes_loop(
         &self,
         statement: StmtId,
@@ -424,6 +474,10 @@ impl Checker<'_> {
         match self.file.stmt(statement) {
             Stmt::Break(label) => exit.matches(label, nested, false),
             Stmt::Continue(label) => exit.matches(label, nested, true),
+            Stmt::Return(value, ..) => {
+                self.returns_to_enclosing_lambda(self.stmt_return_targets.get(&statement), exit)
+                    || value.is_some_and(|value| self.expression_escapes_loop(value, nested, exit))
+            }
             Stmt::While { cond, body, label } => {
                 let deeper = push_loop(nested, label);
                 // A `while` condition is outside that loop: `while (break)` leaves the enclosing one.
@@ -471,6 +525,21 @@ impl Checker<'_> {
         match self.file.expr(expression) {
             Expr::Break { label } => exit.matches(label, nested, false),
             Expr::Continue { label } => exit.matches(label, nested, true),
+            Expr::Return { value, .. } => {
+                self.returns_to_enclosing_lambda(self.expr_return_targets.get(&expression), exit)
+                    || value.is_some_and(|value| self.expression_escapes_loop(value, nested, exit))
+            }
+            Expr::Block { stmts, trailing } => {
+                for statement in stmts {
+                    if self.statement_escapes_loop(*statement, nested, exit) {
+                        return true;
+                    }
+                    if self.statement_never_completes(*statement) {
+                        return false;
+                    }
+                }
+                trailing.is_some_and(|t| self.expression_escapes_loop(t, nested, exit))
+            }
             Expr::Try {
                 body,
                 catches,
@@ -499,11 +568,18 @@ impl Checker<'_> {
     }
 }
 
-/// Which transfers out of the loop under analysis a walk looks for.
+/// What a walk over the loop under analysis looks for.
 #[derive(Clone, Copy)]
-enum LoopExit<'a> {
+struct LoopExit<'a> {
+    transfer: LoopTransfer<'a>,
+    /// The loop body: a lambda inside it is left without leaving the loop.
+    body: Span,
+}
+
+#[derive(Clone, Copy)]
+enum LoopTransfer<'a> {
     /// A `break` or `continue` that targets the loop or one further out.
-    AnyTransfer,
+    Any,
     /// A `break` that targets the loop with this label, so control continues after it.
     BreakOf(&'a Option<String>),
 }
@@ -513,7 +589,8 @@ impl LoopExit<'_> {
     /// targets the innermost loop. A label that names one of `nested` stays inside it.
     fn matches(self, label: &Option<String>, nested: &[Option<String>], continues: bool) -> bool {
         let Some(name) = label else {
-            return nested.is_empty() && !(continues && matches!(self, Self::BreakOf(_)));
+            return nested.is_empty()
+                && !(continues && matches!(self.transfer, LoopTransfer::BreakOf(_)));
         };
         if nested
             .iter()
@@ -521,9 +598,9 @@ impl LoopExit<'_> {
         {
             return false;
         }
-        match self {
-            Self::AnyTransfer => true,
-            Self::BreakOf(own) => !continues && own.as_deref() == Some(name.as_str()),
+        match self.transfer {
+            LoopTransfer::Any => true,
+            LoopTransfer::BreakOf(own) => !continues && own.as_deref() == Some(name.as_str()),
         }
     }
 }
