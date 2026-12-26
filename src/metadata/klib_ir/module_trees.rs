@@ -753,6 +753,14 @@ impl KlibIrModuleTrees {
         file: u32,
         path: &crate::metadata::id_signature::KlibDeclarationPath,
     ) -> Option<(&KlibIrArena, &KlibIrClass)> {
+        self.file_private_class_in(file, path)
+    }
+
+    fn file_private_class_in(
+        &self,
+        file: u32,
+        path: &crate::metadata::id_signature::KlibDeclarationPath,
+    ) -> Option<(&KlibIrArena, &KlibIrClass)> {
         let mut found = None;
         for signature in self.local_class_signatures() {
             if !matches!(&signature, KlibIrSignature::FileLocal { file: owner, .. } if *owner == file)
