@@ -541,7 +541,6 @@ compiler/testData/diagnostics/tests/cast/IsErasedTasT.kt
 compiler/testData/diagnostics/tests/cast/IsErasedUpcastToNonReified.kt
 compiler/testData/diagnostics/tests/cast/IsRecursionSustainable.kt
 compiler/testData/diagnostics/tests/cast/NullableToNullable.kt
-compiler/testData/diagnostics/tests/cast/StableTypeForUselessCast.kt
 compiler/testData/diagnostics/tests/cast/UselessSafeCast.kt
 compiler/testData/diagnostics/tests/cast/WhenErasedDisallowFromAny.kt
 compiler/testData/diagnostics/tests/cast/bare/AsNestedBare.kt
@@ -1600,7 +1599,6 @@ compiler/testData/diagnostics/tests/delegation/memberHidesSupertypeOverride/seve
 compiler/testData/diagnostics/tests/delegation/memberHidesSupertypeOverride/simple.kt
 compiler/testData/diagnostics/tests/delegation/memberHidesSupertypeOverride/simpleProp.kt
 compiler/testData/diagnostics/tests/delegation/multipleDelegationRegression.kt
-compiler/testData/diagnostics/tests/delegationTypeMismatch.kt
 compiler/testData/diagnostics/tests/deparenthesize/ParenthesizedVariable.kt
 compiler/testData/diagnostics/tests/deparenthesize/checkDeparenthesizedType.kt
 compiler/testData/diagnostics/tests/dependentContext.kt
@@ -4428,7 +4426,6 @@ compiler/testData/diagnostics/tests/resolve/specialConstructions/reportTypeMisma
 compiler/testData/diagnostics/tests/resolve/starProjectionAndFunctionType.kt
 compiler/testData/diagnostics/tests/resolve/superInvoke.kt
 compiler/testData/diagnostics/tests/resolve/underscoreInCatchBlockWithEnabledFeature.kt
-compiler/testData/diagnostics/tests/resolve/wrongNumberOfTypeArguments.kt
 compiler/testData/diagnostics/tests/resolve/wrongReceiver.kt
 compiler/testData/diagnostics/tests/restrictsSuspensionDifference.kt
 compiler/testData/diagnostics/tests/returnFromDelegatedConstuctor.kt

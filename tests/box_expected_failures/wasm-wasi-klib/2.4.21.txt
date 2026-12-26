@@ -47,13 +47,8 @@ coroutines/defaultParameterLambdaInSuspend.kt
 coroutines/featureIntersection/breakWithNonEmptyStack.kt
 coroutines/inlineGenericFunCalledFromSubclass.kt
 coroutines/inlinedTryCatchFinally.kt
-coroutines/kt21080.kt
 coroutines/kt45377.kt
 coroutines/longRangeInSuspendCall.kt
-coroutines/suspendFunctionAsCoroutine/superCall.kt
-coroutines/suspendFunctionAsCoroutine/superCallAbstractClass.kt
-coroutines/suspendFunctionAsCoroutine/superCallInterface.kt
-coroutines/suspendFunctionAsCoroutine/superCallOverload.kt
 coroutines/tailCallOptimizations/crossinline.kt
 coroutines/tailCallToNothing.kt
 coroutines/tryFinallyWithHandleResult.kt

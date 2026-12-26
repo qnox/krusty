@@ -1507,3 +1507,14 @@ fn a_source_mem_scoped_allocates_and_reads_native_memory() {
         "`memScoped {{ alloc<IntVar>() }}` allocates, writes and reads native memory"
     );
 }
+
+// PLATFORM-SPECIFIC: the program is consumed from an official Kotlin/Native library; the same
+// inference is checked on every backend by box_regressions/DependencyMemberGenericResultFromLambda.kt.
+#[test]
+fn a_library_member_generic_call_infers_the_result_from_a_lambda_using_the_producer_type() {
+    run_against_official_library_with_carried_posix(
+        "package lib\n\nenum class Mode { SAFE, UNSAFE }\nclass Box<T>(val value: T)\nclass Runner {\n    fun <T1, T2> exec(mode: Mode, producer: () -> T1, job: (T1) -> T2): Box<T2> = Box(job(producer()))\n}\n",
+        "import lib.*\n\nfun <X> pass(runner: Runner, x: X): X = runner.exec(Mode.SAFE, { x }) { it }.value\n\nfun box(): String = if (Runner().exec(Mode.SAFE, { 20 }) { it + 1 }.value == 21 && pass(Runner(), \"carried\") == \"carried\") \"OK\" else \"wrong\"\n",
+        "T2 is inferred from the lambda body that uses T1",
+    );
+}

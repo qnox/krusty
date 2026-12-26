@@ -9,6 +9,12 @@ use crate::types::TypeName;
 
 impl JvmLibraries {
     /// Select which `@SinceKotlin` declarations this compilation may call.
+    /// The `-Xjsr305` settings Java declarations are read with.
+    pub fn with_jsr305(mut self, settings: crate::jvm::jsr305::Jsr305Settings) -> Self {
+        self.jsr305 = settings;
+        self
+    }
+
     pub fn with_api_version(mut self, api_version: LanguageVersion) -> Self {
         self.api_version = api_version;
         self.memos = Default::default();
