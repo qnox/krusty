@@ -33,8 +33,9 @@ mod linker;
 mod platform_libraries;
 mod prebuilt;
 mod runtime;
-mod runtime_quirks;
 #[cfg(test)]
+mod runtime_entries;
+mod runtime_quirks;
 mod runtime_state;
 mod symbols;
 
