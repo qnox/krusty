@@ -47,7 +47,7 @@ pub(crate) fn for_checked_klib_bodies<'a>(
     roots: impl IntoIterator<Item = crate::libraries::KlibBodyCallable<'a>>,
     represented: &[TypeName],
 ) -> Result<CheckedKlibDependencyFacts, CheckedKlibBodyError> {
-    for_checked_klib_bodies_reading(source, bodies, roots, represented, &[])
+    for_checked_klib_bodies_reading(source, bodies, roots, represented, &[], None)
 }
 
 /// [`for_checked_klib_bodies`] for a file that also reads the library objects `read_objects` as
@@ -59,15 +59,16 @@ pub(crate) fn for_checked_klib_bodies_reading<'a>(
     roots: impl IntoIterator<Item = crate::libraries::KlibBodyCallable<'a>>,
     represented: &[TypeName],
     read_objects: &[TypeName],
+    added_constructors: Option<crate::backend::target_calls::TargetAddedConstructors>,
 ) -> Result<CheckedKlibDependencyFacts, CheckedKlibBodyError> {
     // A source that keeps the compilation's graph extends it; any other checks a graph of its own.
     let Some(shared) = source.checked_klib_body_graph() else {
         let mut graph = BodyGraph::default();
-        graph.extend(source, bodies, roots, read_objects)?;
+        graph.extend(source, bodies, roots, read_objects, added_constructors)?;
         return graph.facts(source, represented);
     };
     shared.read::<BodyGraph, _, _>(|graph| {
-        if let Err(error) = graph.extend(source, bodies, roots, read_objects) {
+        if let Err(error) = graph.extend(source, bodies, roots, read_objects, added_constructors) {
             // A failed walk may already have marked declarations as visited. Retry from a fresh
             // graph so another entry point cannot accept that incomplete frontier.
             *graph = BodyGraph::default();
@@ -122,6 +123,7 @@ impl BodyGraph {
         bodies: &crate::klib_libraries::KlibDeclarationBodies,
         roots: impl IntoIterator<Item = crate::libraries::KlibBodyCallable<'a>>,
         read_objects: &[TypeName],
+        added_constructors: Option<crate::backend::target_calls::TargetAddedConstructors>,
     ) -> Result<(), CheckedKlibBodyError> {
         let Self {
             members,
@@ -252,6 +254,23 @@ impl BodyGraph {
                 // declaration, under the same property-or-function name the source handoff uses.
                 if realization.kind == crate::libraries::ExternalCallableKind::Member {
                     note_member(source, members, implementations, external)?;
+                }
+                // A target whose rewrite of this call builds constructors no serialized body names
+                // (the call is `KType.arguments` where the target builds the stdlib's projection
+                // list) reaches them with the call: the target's own declaration of what it adds
+                // decides, so the frozen edges and the emitted roots cannot disagree.
+                if let Some(added) =
+                    added_constructors.filter(|added| (added.rewrites)(&realization))
+                {
+                    pending.extend(
+                        (added.constructors)(
+                            crate::resolve::ktype_selection::selected_projection_list(source)
+                                .as_ref(),
+                        )
+                        .into_iter()
+                        .filter_map(|constructor| source.external_callable(constructor))
+                        .filter_map(|constructor| constructor.dependency_callable),
+                    );
                 }
                 let Some(selected) = realization.klib_body_callable() else {
                     continue;

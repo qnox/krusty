@@ -261,6 +261,10 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 selected.iter().copied(),
                 &dispatched_classes,
                 &read_objects,
+                backend
+                    .common_ir_preparation()
+                    .and_then(|preparation| preparation.target_calls)
+                    .and_then(|calls| calls.added_constructors),
             ) {
                 Ok(facts) => facts,
                 Err(error) => {
@@ -523,6 +527,21 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             }
         }
     }
+    // The constructors the target's rewrites build for the calls the library bodies make. A unit
+    // roots them once a body it reaches makes such a call, so each is cut with its superclasses.
+    let target_added_constructors = backend
+        .common_ir_preparation()
+        .and_then(|preparation| preparation.target_calls)
+        .and_then(|calls| calls.added_constructors);
+    let added_constructors: Vec<_> = target_added_constructors
+        .map(|added| {
+            let projection_list = super::backend_handoff::projection_list(platform);
+            (added.constructors)(projection_list.as_ref())
+                .into_iter()
+                .filter_map(|constructor| platform.external_callable(constructor))
+                .collect()
+        })
+        .unwrap_or_default();
     let mut dispatched_calls = HashSet::default();
     for use_ in uses {
         match emitted_roots::dispatched_source_calls(use_.file) {
@@ -640,28 +659,67 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             target_represents_classifier: &target_represents_classifier,
             target_boxes_arrays_by_overrides: backend.boxes_array_value_classes_by_overrides(),
         };
-        let closure = match emitted_roots::declarations(
-            platform,
-            bodies,
-            intrinsics,
-            emitted_roots::ClosureRoots {
-                callables: &roots,
-                objects: root_objects,
-                boxed_arrays,
-                dispatched_calls: &dispatched_calls,
-            },
-            &externals,
-            &capabilities,
-            !requires_intrinsic_link,
-        ) {
-            Ok(closure) => closure,
-            Err(error) => {
-                diags.error(
-                    Span::new(0, 0),
-                    format!("cannot close a selected ordinary KLIB body: {error}"),
-                );
-                return Vec::new();
+        // The bodies the closure reaches include the members a materialized class's construction
+        // and dispatch reach and no root's call edge names. A body only the closure reaches may
+        // make a call the target rewrites into a construction no serialized edge names, so the
+        // constructors the rewrite adds are rooted and the closure is cut again with them.
+        let closure = loop {
+            let closure = match emitted_roots::declarations(
+                platform,
+                bodies,
+                intrinsics,
+                emitted_roots::ClosureRoots {
+                    callables: &roots,
+                    objects: root_objects,
+                    boxed_arrays,
+                    dispatched_calls: &dispatched_calls,
+                },
+                &externals,
+                &capabilities,
+                !requires_intrinsic_link,
+            ) {
+                Ok(closure) => closure,
+                Err(error) => {
+                    diags.error(
+                        Span::new(0, 0),
+                        format!("cannot close a selected ordinary KLIB body: {error}"),
+                    );
+                    return Vec::new();
+                }
+            };
+            if requires_intrinsic_link {
+                break closure;
             }
+            let missing: Vec<_> = added_constructors
+                .iter()
+                .filter_map(|realization| realization.klib_body_callable())
+                .filter(|root| {
+                    !roots
+                        .iter()
+                        .any(|known| known.identity() == root.identity())
+                })
+                .collect();
+            if missing.is_empty() {
+                break closure;
+            }
+            let reached: Vec<_> = roots
+                .iter()
+                .copied()
+                .chain(
+                    closure
+                        .declarations
+                        .iter()
+                        .filter_map(|(_, declaration)| declaration.klib_body_callable()),
+                )
+                .collect();
+            let adds_constructors = target_added_constructors.is_some_and(|added| {
+                emitted_roots::reads_rewritten_call(platform, bodies, &reached, &added.rewrites)
+            });
+            if !adds_constructors {
+                break closure;
+            }
+            drop(reached);
+            roots.extend(missing);
         };
         let emitted_roots::FrozenClosure {
             declarations,
@@ -1120,6 +1178,10 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             platform,
             &dispatched_classes,
             &[],
+            backend
+                .common_ir_preparation()
+                .and_then(|preparation| preparation.target_calls)
+                .and_then(|calls| calls.added_constructors),
         ) {
             diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
             return Vec::new();

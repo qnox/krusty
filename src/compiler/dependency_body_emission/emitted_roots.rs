@@ -2068,6 +2068,39 @@ fn walk_value_class_overrides(
     Ok(())
 }
 
+/// Whether a body reachable from `roots` makes a call the target rewrites into a construction of
+/// the constructors it adds. The rewrite introduces them after the body's serialized edges were
+/// read, so the unit roots them like any other constructor, which lays out their superclasses
+/// beside them.
+pub(super) fn reads_rewritten_call(
+    platform: &dyn SemanticPlatform,
+    bodies: &KlibDeclarationBodies,
+    roots: &[KlibBodyCallable<'_>],
+    rewrites: &dyn Fn(&ExternalCallableRealization) -> bool,
+) -> bool {
+    let mut seen: HashSet<KlibDependencyCallable> = HashSet::default();
+    let mut pending: Vec<KlibDependencyCallable> =
+        roots.iter().map(|root| root.identity().clone()).collect();
+    while let Some(identity) = pending.pop() {
+        if !seen.insert(identity.clone()) {
+            continue;
+        }
+        let Ok(body) = crate::klib_lowering::emitted_body(bodies, &identity) else {
+            continue;
+        };
+        for callee in &body.callables {
+            if platform
+                .external_callable_by_dependency(callee)
+                .is_some_and(|(_, realization)| rewrites(&realization))
+            {
+                return true;
+            }
+        }
+        pending.extend(body.callables.iter().cloned());
+    }
+    false
+}
+
 /// The objects the target reads for the classes the `typeOf` calls reachable from `roots` and
 /// from the emitted source are bound to. The unit roots them with its other objects, so it is cut
 /// once, with the hierarchy of each laid out beside it.

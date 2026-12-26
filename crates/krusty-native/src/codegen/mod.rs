@@ -271,6 +271,7 @@ impl Backend for CraneliftBackend {
             target_calls: Some(krusty::backend::target_calls::TargetCalls {
                 realize: ktype_arguments::realize_target_calls,
                 bound_objects: Some(interop_type_of::companions),
+                added_constructors: Some(ktype_arguments::ADDED_CONSTRUCTORS),
             }),
         })
     }

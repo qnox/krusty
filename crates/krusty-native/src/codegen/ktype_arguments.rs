@@ -153,3 +153,19 @@ fn part(
     seen.insert(array);
     array
 }
+
+/// The constructor a rewrite of a `KType.arguments` read builds, which a library unit holding
+/// such a read is closed over with its superclasses.
+pub(super) const ADDED_CONSTRUCTORS: krusty::backend::target_calls::TargetAddedConstructors =
+    krusty::backend::target_calls::TargetAddedConstructors {
+        rewrites: krusty::backend::target_calls::is_ktype_arguments_getter,
+        constructors: projection_list_constructors,
+    };
+
+fn projection_list_constructors(
+    projection_list: Option<&krusty::ir::IrRuntimeConstruction>,
+) -> Vec<krusty::fir::ExternalCallableId> {
+    projection_list
+        .map(|construction| vec![construction.constructor])
+        .unwrap_or_default()
+}
