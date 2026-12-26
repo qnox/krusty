@@ -114,6 +114,23 @@ pub struct IrSamTarget {
 }
 
 impl IrSamTarget {
+    /// Whether a contravariantly projected slot has no declared upper bound. The releases before
+    /// 2.5 wrap a reference converted through such a slot instead of fusing it with the
+    /// interface; a bounded slot (`T : Top`) is fused.
+    pub fn projects_unbounded_slot(&self) -> bool {
+        let default_bound = Ty::nullable(Ty::obj("kotlin/Any"));
+        self.contravariant_parameters
+            .iter()
+            .zip(self.declared_parameters.iter())
+            .any(|(&projected, declared)| {
+                projected
+                    && !matches!(
+                        declared.kind(),
+                        crate::types::TyKind::TyParam(_, bound) if bound != default_bound
+                    )
+            })
+    }
+
     /// Two conversions compare by the function value they wrap, which is their first capture: a
     /// reference converted to a fun interface, or a function value converted to one. A lambda
     /// literal converted in place stays equal only to itself, and so does a conversion that
