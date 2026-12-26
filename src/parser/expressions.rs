@@ -720,6 +720,23 @@ impl Parser<'_> {
         }
     }
 
+    /// Whether the `{` on a following line is the trailing lambda of the call `lhs` whose value
+    /// arguments end just before it. kotlinc takes a lambda after a line break as the trailing
+    /// argument of a call that already has parentheses (`f(a)` newline `{ … }`); after a bare
+    /// name or selector, which has no call suffix yet, the line break ends the expression.
+    fn at_trailing_lambda_after_call(&self, lhs: ExprId) -> bool {
+        self.at(TokenKind::LBrace)
+            && !self.no_trailing_lambda
+            && self.i > 0
+            && self.t[self.i - 1].kind == TokenKind::RParen
+            && !self.parenthesized_expressions.contains(&lhs.0)
+            && !self.file.call_has_trailing_lambda.contains(&lhs.0)
+            && matches!(
+                self.file.expr(lhs),
+                Expr::Call { .. } | Expr::SafeCall { args: Some(_), .. }
+            )
+    }
+
     fn parse_postfix(&mut self, mut lhs: ExprId) -> ExprId {
         // Explicit type arguments parsed just before a call paren (`foo<Int>(…)`), attached to the
         // call once it is built so a constructor instantiation (`ArrayList<Int>()`) keeps its args.
@@ -728,7 +745,7 @@ impl Parser<'_> {
         // once it is parsed so a `return@outer` inside it finds its target.
         let mut pending_lambda_labels: Vec<String> = Vec::new();
         loop {
-            if self.interrupted_with_newline() {
+            if self.interrupted_with_newline() && !self.at_trailing_lambda_after_call(lhs) {
                 break;
             }
             match self.kind() {

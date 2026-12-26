@@ -43,6 +43,7 @@ impl Parser<'_> {
                     }
                     self.bump();
                 }
+                self.skip_destructuring_entry_annotations();
                 let ignored =
                     self.at(TokenKind::Ident) && self.text() == "_" && !self.escaped_ident();
                 let n = self.ident_or_error("variable name");
