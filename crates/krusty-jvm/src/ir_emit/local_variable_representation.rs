@@ -712,33 +712,27 @@ impl Emitter<'_> {
                                         },
                                     )
                                 }
-                                None => 'plain: {
-                                    // A smart cast is kotlinc's implicit cast, which the slot's
-                                    // store materializes at its own declared type.
-                                    if slot_ty.is_reference()
-                                        && !krusty::jvm::names::same_type_descriptor(
-                                            self.value_ty(initializer),
-                                            slot_ty,
-                                        )
-                                    {
-                                        if let Some(uncast) =
-                                            self.uncast_for_declared_consumer(initializer)
-                                        {
-                                            break 'plain PendingInitializerAdaptation::Slot(
-                                                self.emit_consumed_operand(uncast, code),
-                                            );
-                                        }
-                                    }
+                                None => {
                                     let value_class_receiver = self
                                         .loads_value_class_local_receiver(declaration, initializer);
                                     let saved = self.operand_lines.suppress_unsigned_local_line;
                                     self.operand_lines.suppress_unsigned_local_line |=
                                         value_class_receiver;
-                                    let adaptation = self.emit_initializer_operand(
-                                        initializer,
-                                        defer_coercion,
-                                        code,
-                                    );
+                                    let adaptation = match self
+                                        .reference_slot_operand(initializer, slot_ty)
+                                        .filter(|&uncast| {
+                                            self.conditional_distributing_to(uncast, slot_ty)
+                                                .is_none()
+                                        }) {
+                                        Some(uncast) => PendingInitializerAdaptation::Slot(
+                                            self.emit_consumed_operand(uncast, code),
+                                        ),
+                                        None => self.emit_initializer_operand(
+                                            initializer,
+                                            defer_coercion,
+                                            code,
+                                        ),
+                                    };
                                     self.operand_lines.suppress_unsigned_local_line = saved;
                                     if let Some((block, line)) =
                                         self.operand_lines.value_class_receiver_line.take()

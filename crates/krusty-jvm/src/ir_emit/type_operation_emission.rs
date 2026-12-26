@@ -1216,20 +1216,32 @@ impl Emitter<'_> {
 
     /// The value a consumer that materializes it at its own slot reads in place of `expression`:
     /// the operand beneath every smart cast [`Self::implicit_reference_cast_operand`] finds. A
-    /// narrowing to or from a carried value class or unsigned type stays: the value-class adapter
-    /// owns that representation.
+    /// carried value-class or unsigned source stays (its adapter owns that representation); a
+    /// compiler-inserted reference cast to a boxed value-class target (`is_boxed_reference_target`)
+    /// is an ordinary reference `checkcast` that the consumer materializes at its own slot.
     pub(super) fn consumed_implicit_cast_operand(&self, expression: ExprId) -> Option<ExprId> {
         let mut uncast = None;
         let mut current = expression;
         while let Some(operand) = self.implicit_reference_cast_operand(current) {
-            let IrExpr::TypeOp { type_operand, .. } = *self.ir.expr(current) else {
+            let IrExpr::TypeOp {
+                op, type_operand, ..
+            } = *self.ir.expr(current)
+            else {
                 break;
             };
+            let carried_target = self.is_carried_value(type_operand)
+                && !(op == IrTypeOp::Cast && self.is_boxed_reference_target(type_operand));
+            if carried_target {
+                break;
+            }
             let source = self
                 .ir
                 .logical_type(operand)
                 .unwrap_or_else(|| self.value_ty(operand));
-            if self.is_carried_value(type_operand) || self.is_carried_value(source) {
+            if self.is_carried_value(source) {
+                if let Some(inner) = self.consumed_implicit_cast_operand(operand) {
+                    uncast = Some(inner);
+                }
                 break;
             }
             uncast = Some(operand);
@@ -1252,6 +1264,18 @@ impl Emitter<'_> {
                         IrExpr::GetValue(slot) if self.safe_cast_locals.contains(slot)
                     )
             })
+    }
+
+    /// The reference operand beneath every smart cast of `expression` when a consumer materializes
+    /// it into a reference `slot`: [`Self::uncast_for_declared_consumer`] when it is a reference.
+    /// The consumer then emits the single `checkcast` required by `slot` (or none for
+    /// `java/lang/Object` or an identical descriptor).
+    pub(super) fn reference_slot_operand(&self, expression: ExprId, slot: Ty) -> Option<ExprId> {
+        if !slot.is_reference() {
+            return None;
+        }
+        self.uncast_for_declared_consumer(expression)
+            .filter(|&uncast| self.value_ty(uncast).is_reference())
     }
 
     /// The operand of a cast. A function value's `invoke` result reaches the cast in its erased
@@ -1618,5 +1642,262 @@ mod tests {
             "(I)Ljava/lang/Comparable;",
         );
         assert!(code.contains(&CHECKCAST), "{code:?}");
+    }
+
+    #[test]
+    fn boxed_value_class_smart_casts_materialize_only_at_reference_consumer_slots() {
+        let mut ir = IrFile::default();
+        let any_ty = Ty::obj("java/lang/Object");
+        let v_ty = Ty::obj("demo/V");
+        let i_ty = Ty::obj("demo/I");
+        let holder_ty = Ty::obj("demo/Holder");
+
+        let mut v_cls = blank_class("demo/V");
+        v_cls.declaration_name = Some(krusty::types::ClassifierDeclarationName::TopLevel {
+            package: type_name("demo"),
+            name: "V".into(),
+        });
+        v_cls.is_value = true;
+        v_cls
+            .fields
+            .push(krusty::ir::IrField::new("x".into(), Ty::Int));
+        v_cls.properties.push(krusty::ir::IrProperty {
+            name: "x".into(),
+            origin: krusty::ir::IrPropertyOrigin::Declaration,
+            declaration_span: None,
+            diagnostic_span: None,
+            getter_diagnostic_span: None,
+            setter_diagnostic_span: None,
+            context_params: Vec::new(),
+            source_order: 0,
+            decl_line: 0,
+            accessor_lines: Default::default(),
+            ty: Ty::Int,
+            type_params: Vec::new(),
+            visibility: krusty::types::Visibility::Public,
+            return_value_status: Default::default(),
+            annotations: Box::new([]),
+            initializer: None,
+            has_constant_initializer: false,
+            storage_ty: None,
+            backing_field: Some(0),
+            is_var: false,
+            is_open: false,
+            dispatched: false,
+            modifiers: Default::default(),
+            delegate_field: None,
+            is_private: false,
+            setter_visibility: krusty::types::Visibility::Public,
+            getter: None,
+            setter: None,
+            needs_access_bridge: false,
+            accessor_annotations: Default::default(),
+        });
+        ir.add_class(v_cls);
+
+        let mut i_cls = blank_class("demo/I");
+        i_cls.declaration_name = Some(krusty::types::ClassifierDeclarationName::TopLevel {
+            package: type_name("demo"),
+            name: "I".into(),
+        });
+        ir.add_class(i_cls);
+
+        let mut holder_cls = blank_class("demo/Holder");
+        holder_cls.declaration_name = Some(krusty::types::ClassifierDeclarationName::TopLevel {
+            package: type_name("demo"),
+            name: "Holder".into(),
+        });
+        holder_cls
+            .fields
+            .push(krusty::ir::IrField::new("f".into(), any_ty));
+        let holder_class_id = ir.add_class(holder_cls);
+        krusty::metadata::class_declarations::record_all(&mut ir);
+
+        let make_smart_cast_to_v = |ir: &mut IrFile| {
+            let read = ir.add_expr(IrExpr::GetValue(0));
+            ir.add_expr(IrExpr::type_op(IrTypeOp::Cast, read, v_ty))
+        };
+
+        // `fun retAny(x: Any): Any = x /* smart-cast to V */`
+        let ret_any_val = make_smart_cast_to_v(&mut ir);
+        let ret_any_body = ir.add_expr(IrExpr::Return(Some(ret_any_val)));
+        ir.add_fun(IrFunction {
+            name: "retAny".into(),
+            params: vec![any_ty],
+            ret: any_ty,
+            body: Some(ret_any_body),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: vec![],
+        });
+
+        // `fun retNullableAny(x: Any): Any? = x /* smart-cast to V, widened to Any? */`
+        let nullable_inner = make_smart_cast_to_v(&mut ir);
+        let nullable_coerced = ir.add_expr(IrExpr::type_op(
+            IrTypeOp::ImplicitCoercion,
+            nullable_inner,
+            Ty::nullable(any_ty),
+        ));
+        let ret_nullable_body = ir.add_expr(IrExpr::Return(Some(nullable_coerced)));
+        ir.add_fun(IrFunction {
+            name: "retNullableAny".into(),
+            params: vec![any_ty],
+            ret: Ty::nullable(any_ty),
+            body: Some(ret_nullable_body),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: vec![],
+        });
+
+        // `fun retSuper(x: Any): I = x /* smart-cast to V */`
+        let ret_super_val = make_smart_cast_to_v(&mut ir);
+        let ret_super_body = ir.add_expr(IrExpr::Return(Some(ret_super_val)));
+        ir.add_fun(IrFunction {
+            name: "retSuper".into(),
+            params: vec![any_ty],
+            ret: i_ty,
+            body: Some(ret_super_body),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: vec![],
+        });
+
+        // `fun localAny(x: Any): Any { val local: Any = x /* smart-cast to V */; return local }`
+        let local_init = make_smart_cast_to_v(&mut ir);
+        let local_decl = ir.add_expr(IrExpr::Variable {
+            index: 1,
+            ty: any_ty,
+            init: Some(local_init),
+            named: true,
+        });
+        let local_read = ir.add_expr(IrExpr::GetValue(1));
+        let local_ret = ir.add_expr(IrExpr::Return(Some(local_read)));
+        let local_body = ir.add_expr(IrExpr::Block {
+            stmts: vec![local_decl, local_ret],
+            value: None,
+        });
+        ir.add_fun(IrFunction {
+            name: "localAny".into(),
+            params: vec![any_ty],
+            ret: any_ty,
+            body: Some(local_body),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: vec![],
+        });
+
+        // `fun assignAny(x: Any): Any { var y: Any = x; y = x /* smart-cast to V */; return y }`
+        let var_init = ir.add_expr(IrExpr::GetValue(0));
+        let var_decl = ir.add_expr(IrExpr::Variable {
+            index: 1,
+            ty: any_ty,
+            init: Some(var_init),
+            named: true,
+        });
+        let assign_val = make_smart_cast_to_v(&mut ir);
+        let assign_stmt = ir.add_expr(IrExpr::SetValue {
+            var: 1,
+            value: assign_val,
+        });
+        let var_read = ir.add_expr(IrExpr::GetValue(1));
+        let var_ret = ir.add_expr(IrExpr::Return(Some(var_read)));
+        let assign_body = ir.add_expr(IrExpr::Block {
+            stmts: vec![var_decl, assign_stmt, var_ret],
+            value: None,
+        });
+        ir.add_fun(IrFunction {
+            name: "assignAny".into(),
+            params: vec![any_ty],
+            ret: any_ty,
+            body: Some(assign_body),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: vec![],
+        });
+
+        // `fun fieldAny(x: Any, holder: Holder) { holder.f = x /* smart-cast to V */ }`
+        let holder_recv = ir.add_expr(IrExpr::GetValue(1));
+        let field_val = make_smart_cast_to_v(&mut ir);
+        let field_write = ir.add_expr(IrExpr::SetField {
+            receiver: holder_recv,
+            class: holder_class_id,
+            index: 0,
+            value: field_val,
+        });
+        let field_ret = ir.add_expr(IrExpr::Return(None));
+        let field_body = ir.add_expr(IrExpr::Block {
+            stmts: vec![field_write, field_ret],
+            value: None,
+        });
+        ir.add_fun(IrFunction {
+            name: "fieldAny".into(),
+            params: vec![any_ty, holder_ty],
+            ret: Ty::Unit,
+            body: Some(field_body),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: vec![],
+        });
+
+        // `fun writtenCastToV(x: Any): Any = x as V`
+        let written_read = ir.add_expr(IrExpr::GetValue(0));
+        let written_cast = ir.add_expr(IrExpr::type_op(IrTypeOp::Cast, written_read, v_ty));
+        ir.written_casts.insert(written_cast);
+        let written_ret = ir.add_expr(IrExpr::Return(Some(written_cast)));
+        ir.add_fun(IrFunction {
+            name: "writtenCastToV".into(),
+            params: vec![any_ty],
+            ret: any_ty,
+            body: Some(written_ret),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: vec![],
+        });
+
+        let run = EmitRun::default();
+        let classes = emit_for_test(&ir, "demo/FacadeKt", &run)
+            .unwrap_or_else(|| panic!("emission bailed: {:?}", run.inline_bail()));
+        let facade_bytes = &classes
+            .iter()
+            .find(|(name, _)| name == "demo/FacadeKt")
+            .expect("demo/FacadeKt facade emitted")
+            .1;
+
+        for (method, desc) in [
+            ("retAny", "(Ljava/lang/Object;)Ljava/lang/Object;"),
+            ("retNullableAny", "(Ljava/lang/Object;)Ljava/lang/Object;"),
+            ("localAny", "(Ljava/lang/Object;)Ljava/lang/Object;"),
+            ("assignAny", "(Ljava/lang/Object;)Ljava/lang/Object;"),
+            ("fieldAny", "(Ljava/lang/Object;Ldemo/Holder;)V"),
+        ] {
+            let code = read_method_code(facade_bytes, method, desc)
+                .unwrap_or_else(|| panic!("{method} missing"));
+            assert!(
+                !code.code.contains(&0xc0),
+                "{method} must emit no checkcast for Any slot: {:?}",
+                code.code
+            );
+        }
+
+        let ret_super = read_method_code(facade_bytes, "retSuper", "(Ljava/lang/Object;)Ldemo/I;")
+            .expect("retSuper missing");
+        let super_casts = ret_super.code.iter().filter(|&&op| op == 0xc0).count();
+        assert_eq!(
+            super_casts, 1,
+            "retSuper must cast once directly to interface I: {:?}",
+            ret_super.code
+        );
+
+        let written = read_method_code(
+            facade_bytes,
+            "writtenCastToV",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+        )
+        .expect("writtenCastToV missing");
+        assert!(
+            written.code.contains(&0xc0),
+            "written `as V` cast must keep its checkcast: {:?}",
+            written.code
+        );
     }
 }
