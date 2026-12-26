@@ -30,9 +30,9 @@ use bound_relations::complete_dependent_bound_bindings;
 pub(crate) use bound_relations::{
     complete_dependency_instantiated_bound_bindings,
     complete_return_only_captured_receiver_bindings, enclosing_bound_is_satisfiable,
-    generic_binding_bound_violation, generic_bindings_admit_expected_return_intersection,
-    generic_bindings_satisfy_bounds, generic_bound_failures_wait_on,
-    resolve_bound_violating_bindings, unsolved_formal_bound,
+    generic_binding_bound_violation, generic_binding_bound_violation_with_open,
+    generic_bindings_admit_expected_return_intersection, generic_bindings_satisfy_bounds,
+    generic_bound_failures_wait_on, resolve_bound_violating_bindings, unsolved_formal_bound,
 };
 pub(crate) use call_constraints::{
     collect_assignability_constraints_from_symbols, infer_generic_call_constraints_from_symbols,
@@ -1764,6 +1764,27 @@ pub(crate) fn infer_generic_call_bindings_with_receiver_from_symbols(
     actuals: impl IntoIterator<Item = (usize, Ty, bool)>,
     vararg_index: Option<usize>,
 ) -> GSigBinds {
+    infer_generic_call_solution_with_receiver_from_symbols(
+        source,
+        generic_sig,
+        actual_receiver,
+        actuals,
+        vararg_index,
+    )
+    .0
+}
+
+/// The solve of [`infer_generic_call_bindings_with_receiver_from_symbols`] together with the
+/// formals whose binding rests only on upper constraints (contravariant input positions). Such a
+/// binding is the tightest observed upper bound, not a fixed type: the formal's declared bounds
+/// still intersect with it, so they are not violated by it.
+pub(crate) fn infer_generic_call_solution_with_receiver_from_symbols(
+    source: &dyn SymbolSource,
+    generic_sig: &GenericSig,
+    actual_receiver: Option<Ty>,
+    actuals: impl IntoIterator<Item = (usize, Ty, bool)>,
+    vararg_index: Option<usize>,
+) -> (GSigBinds, crate::fx_hash::HashSet<String>) {
     let mut inferred = infer_generic_call_constraints_with_receiver_from_symbols(
         source,
         generic_sig,
@@ -1778,7 +1799,7 @@ pub(crate) fn infer_generic_call_bindings_with_receiver_from_symbols(
         inferred.bindings.entry(formal).or_insert(binding);
         inferred.bindings.mark_open(formal);
     }
-    inferred.bindings
+    (inferred.bindings, inferred.upper_only)
 }
 
 /// Specialize a fully typed call against one semantic declaration signature.
@@ -2518,6 +2539,13 @@ fn return_shape_at_expected_owner(
                         .is_some_and(|owner| owner == expected_owner)
                 })
         }
+        // A functional interface produced where its function type is expected (a signature-stage
+        // expectation for a SAM parameter) relates through its single abstract method's shape:
+        // `Comparator<T>` against `(J, J) -> Int` binds `T`.
+        (TyKind::Obj(..), TyKind::Fun(_)) => Some(
+            super::sam::semantic_sam_signature(source, declared.non_null())
+                .map_or(declared, |signature| signature.function_shape()),
+        ),
         _ => Some(declared),
     }
 }

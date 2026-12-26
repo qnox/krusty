@@ -2010,6 +2010,15 @@ fn merge_class_initialization(
             }
         }
         steps.sort_by_key(|(order, _)| *order);
+        if ir.classes[class_id as usize].has_primary_ctor {
+            separate_initializer_step_values(
+                ir,
+                class_id,
+                primary_header
+                    .into_iter()
+                    .chain(steps.iter().map(|(_, step)| *step)),
+            )?;
+        }
         let initialization = ir.add_expr(IrExpr::Block {
             stmts: primary_header
                 .into_iter()
@@ -2065,6 +2074,38 @@ fn merge_class_initialization(
                 ir.classes[class_id as usize].secondary_ctors[ordinal].body = Some(body);
             }
         }
+    }
+    Ok(())
+}
+
+/// The steps of a primary constructor's initialization (the header, each property initializer and
+/// each `init` block) are lowered one by one, so each numbers its own locals from the first value
+/// above the constructor's parameters. They then run as one function body, where a slot is declared
+/// once with one type: a step whose local reuses a slot an earlier step declared with another type
+/// moves its locals above every earlier one. Steps that never disagree keep their numbering.
+fn separate_initializer_step_values(
+    ir: &mut IrFile,
+    class_id: crate::ir::ClassId,
+    steps: impl Iterator<Item = ExprId>,
+) -> Result<(), FirFileLoweringFailure> {
+    let class = &ir.classes[class_id as usize];
+    let prefix = u32::try_from(class.ctor_args.len())
+        .map_err(|_| FirFileLoweringFailure::ValueIdentityOverflow)?
+        .max(class.ctor_param_count);
+    let mut declared: HashMap<u32, Ty> = HashMap::default();
+    for step in steps {
+        let locals = ir.declared_value_slot_types(step);
+        let conflicts = locals
+            .iter()
+            .any(|(slot, ty)| declared.get(slot).is_some_and(|earlier| earlier != ty));
+        let locals = if conflicts {
+            let highest = declared.keys().copied().max().unwrap_or(prefix).max(prefix);
+            rebase_initializer_values(ir, step, prefix, highest - prefix)?;
+            ir.declared_value_slot_types(step)
+        } else {
+            locals
+        };
+        declared.extend(locals);
     }
     Ok(())
 }

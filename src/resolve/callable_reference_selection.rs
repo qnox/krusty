@@ -441,18 +441,21 @@ impl TypeVariableInputs {
     }
 }
 
-/// The function type an instance reference is selected against, with its type-variable inputs.
+/// The function type an instance reference is selected against, with its type-variable inputs and
+/// any integer-literal lower bounds imposed on those open type variables by sibling arguments.
 #[derive(Clone, Copy)]
-pub(super) struct InstanceReferenceExpectation {
+pub(super) struct InstanceReferenceExpectation<'a> {
     pub(super) shape: &'static crate::types::FnSig,
     pub(super) type_variable_inputs: TypeVariableInputs,
+    pub(super) integer_literal_bounds: &'a crate::fir::IntegerLiteralBounds,
 }
 
-impl From<&'static crate::types::FnSig> for InstanceReferenceExpectation {
+impl<'a> From<&'static crate::types::FnSig> for InstanceReferenceExpectation<'a> {
     fn from(shape: &'static crate::types::FnSig) -> Self {
         Self {
             shape,
             type_variable_inputs: TypeVariableInputs::NONE,
+            integer_literal_bounds: crate::fir::IntegerLiteralBounds::empty(),
         }
     }
 }
@@ -928,10 +931,34 @@ pub(super) fn realize_expected_shape(
 pub(super) fn input_parameter_fits(
     expected: Ty,
     target: Ty,
+    is_assignable: impl FnMut(Ty, Ty) -> bool,
+) -> bool {
+    input_parameter_fits_with_bounds(
+        expected,
+        target,
+        crate::fir::IntegerLiteralBounds::empty(),
+        is_assignable,
+    )
+}
+
+pub(super) fn input_parameter_fits_with_bounds(
+    expected: Ty,
+    target: Ty,
+    bounds: &crate::fir::IntegerLiteralBounds,
     mut is_assignable: impl FnMut(Ty, Ty) -> bool,
 ) -> bool {
     match (expected.non_null().kind(), target.non_null().kind()) {
-        (TyKind::TyParam(_, bound) | TyKind::Var(_, bound), _) => is_assignable(target, bound),
+        (TyKind::TyParam(name, bound), _) => {
+            is_assignable(target, bound)
+                && crate::symbol_resolver::contextual_call_parameters::integer_literal_bound_fits(
+                    expected,
+                    name,
+                    target,
+                    bounds,
+                    is_assignable,
+                )
+        }
+        (TyKind::Var(_, bound), _) => is_assignable(target, bound),
         (_, TyKind::TyParam(_, bound) | TyKind::Var(_, bound)) => is_assignable(expected, bound),
         _ => is_assignable(expected, target),
     }
@@ -944,7 +971,14 @@ pub(super) fn plain_parameter_plan(
     expected_params: &[Ty],
     is_assignable: impl FnMut(Ty, Ty) -> bool,
 ) -> Option<Vec<AdaptedRefArgument>> {
-    parameter_plan(params, call_sig, 0, expected_params, is_assignable)
+    parameter_plan_with_bounds(
+        params,
+        call_sig,
+        0,
+        expected_params,
+        crate::fir::IntegerLiteralBounds::empty(),
+        is_assignable,
+    )
 }
 
 pub(super) fn parameter_plan(
@@ -952,44 +986,54 @@ pub(super) fn parameter_plan(
     call_sig: &CallSig,
     context_count: usize,
     expected_params: &[Ty],
-    mut is_assignable: impl FnMut(Ty, Ty) -> bool,
+    is_assignable: impl FnMut(Ty, Ty) -> bool,
 ) -> Option<Vec<AdaptedRefArgument>> {
-    fn whole_vararg_array_fits(
-        actual: Ty,
-        target: Ty,
-        is_assignable: &mut impl FnMut(Ty, Ty) -> bool,
-    ) -> bool {
-        input_parameter_fits(actual, target, &mut *is_assignable)
+    parameter_plan_with_bounds(
+        params,
+        call_sig,
+        context_count,
+        expected_params,
+        crate::fir::IntegerLiteralBounds::empty(),
+        is_assignable,
+    )
+}
+
+struct ParameterPlan<'a, F> {
+    params: &'a [Ty],
+    call_sig: &'a CallSig,
+    expected_params: &'a [Ty],
+    bounds: &'a crate::fir::IntegerLiteralBounds,
+    is_assignable: F,
+}
+
+impl<F: FnMut(Ty, Ty) -> bool> ParameterPlan<'_, F> {
+    fn fits(&mut self, actual: Ty, target: Ty) -> bool {
+        input_parameter_fits_with_bounds(actual, target, self.bounds, &mut self.is_assignable)
+    }
+
+    fn whole_vararg_array_fits(&mut self, actual: Ty, target: Ty) -> bool {
+        self.fits(actual, target)
             || (actual.is_reference_array()
                 && target.is_reference_array()
                 && actual
                     .array_read_elem()
                     .zip(target.array_read_elem())
-                    .is_some_and(|(actual, target)| {
-                        input_parameter_fits(actual, target, &mut *is_assignable)
-                    }))
+                    .is_some_and(|(actual, target)| self.fits(actual, target)))
     }
 
-    fn map_from(
-        params: &[Ty],
-        call_sig: &CallSig,
-        expected_params: &[Ty],
-        target: usize,
-        value: usize,
-        out: &mut Vec<AdaptedRefArgument>,
-        is_assignable: &mut impl FnMut(Ty, Ty) -> bool,
-    ) -> bool {
-        if target == params.len() {
-            return value == expected_params.len();
+    fn map_from(&mut self, target: usize, value: usize, out: &mut Vec<AdaptedRefArgument>) -> bool {
+        if target == self.params.len() {
+            return value == self.expected_params.len();
         }
-        if call_sig.vararg_index == Some(target) {
-            let array = params[target];
+        if self.call_sig.vararg_index == Some(target) {
+            let array = self.params[target];
             let Some(element) = array.array_elem() else {
                 return false;
             };
-            let default_at_or_before = (0..=target).any(|index| call_sig.param_has_default(index));
-            if value < expected_params.len()
-                && whole_vararg_array_fits(expected_params[value], array, is_assignable)
+            let default_at_or_before =
+                (0..=target).any(|index| self.call_sig.param_has_default(index));
+            if value < self.expected_params.len()
+                && self.whole_vararg_array_fits(self.expected_params[value], array)
             {
                 out.push(AdaptedRefArgument::Vararg {
                     values: vec![value],
@@ -998,50 +1042,34 @@ pub(super) fn parameter_plan(
                     default_at_or_before,
                     array,
                 });
-                if map_from(
-                    params,
-                    call_sig,
-                    expected_params,
-                    target + 1,
-                    value + 1,
-                    out,
-                    is_assignable,
-                ) {
+                if self.map_from(target + 1, value + 1, out) {
                     return true;
                 }
                 out.pop();
             }
-            let available = expected_params.len().saturating_sub(value);
+            let available = self.expected_params.len().saturating_sub(value);
             for count in (1..=available).rev() {
-                if !expected_params[value..value + count]
+                if !self.expected_params[value..value + count]
                     .iter()
-                    .all(|actual| input_parameter_fits(*actual, element, &mut *is_assignable))
+                    .all(|actual| self.fits(*actual, element))
                 {
                     continue;
                 }
                 out.push(AdaptedRefArgument::Vararg {
                     values: (value..value + count).collect(),
                     whole_array: false,
-                    mapped_whole: call_sig.vararg_element_mapped_whole
+                    mapped_whole: self.call_sig.vararg_element_mapped_whole
                         && count == 1
-                        && value + 1 == expected_params.len(),
+                        && value + 1 == self.expected_params.len(),
                     default_at_or_before,
                     array,
                 });
-                if map_from(
-                    params,
-                    call_sig,
-                    expected_params,
-                    target + 1,
-                    value + count,
-                    out,
-                    is_assignable,
-                ) {
+                if self.map_from(target + 1, value + count, out) {
                     return true;
                 }
                 out.pop();
             }
-            if call_sig.param_has_default(target) {
+            if self.call_sig.param_has_default(target) {
                 out.push(AdaptedRefArgument::Default);
             } else {
                 out.push(AdaptedRefArgument::Vararg {
@@ -1052,55 +1080,40 @@ pub(super) fn parameter_plan(
                     array,
                 });
             }
-            if map_from(
-                params,
-                call_sig,
-                expected_params,
-                target + 1,
-                value,
-                out,
-                is_assignable,
-            ) {
+            if self.map_from(target + 1, value, out) {
                 return true;
             }
             out.pop();
             return false;
         }
-        if value < expected_params.len()
-            && input_parameter_fits(expected_params[value], params[target], &mut *is_assignable)
+        if value < self.expected_params.len()
+            && self.fits(self.expected_params[value], self.params[target])
         {
             out.push(AdaptedRefArgument::Value(value));
-            if map_from(
-                params,
-                call_sig,
-                expected_params,
-                target + 1,
-                value + 1,
-                out,
-                is_assignable,
-            ) {
+            if self.map_from(target + 1, value + 1, out) {
                 return true;
             }
             out.pop();
         }
-        if call_sig.param_has_default(target) {
+        if self.call_sig.param_has_default(target) {
             out.push(AdaptedRefArgument::Default);
-            if map_from(
-                params,
-                call_sig,
-                expected_params,
-                target + 1,
-                value,
-                out,
-                is_assignable,
-            ) {
+            if self.map_from(target + 1, value, out) {
                 return true;
             }
             out.pop();
         }
         false
     }
+}
 
+pub(super) fn parameter_plan_with_bounds(
+    params: &[Ty],
+    call_sig: &CallSig,
+    context_count: usize,
+    expected_params: &[Ty],
+    bounds: &crate::fir::IntegerLiteralBounds,
+    is_assignable: impl FnMut(Ty, Ty) -> bool,
+) -> Option<Vec<AdaptedRefArgument>> {
     // Leading context parameters are filled from the reference site; the expected shape maps onto
     // the remaining declaration inputs only.
     let context_count = context_count.min(params.len());
@@ -1109,16 +1122,14 @@ pub(super) fn parameter_plan(
         AdaptedRefArgument::Context,
         context_count,
     ));
-    map_from(
+    let mut mapper = ParameterPlan {
         params,
         call_sig,
         expected_params,
-        context_count,
-        0,
-        &mut plan,
-        &mut is_assignable,
-    )
-    .then_some(plan)
+        bounds,
+        is_assignable,
+    };
+    mapper.map_from(context_count, 0, &mut plan).then_some(plan)
 }
 
 /// Select an expected-shape instance reference from ordinary member candidates.
@@ -1132,13 +1143,14 @@ fn select_adapted_bound_instance_candidate(
     profile: crate::kotlin_version::ReferenceProfile,
     overloads: &[FunctionInfo],
     bind_contexts: bool,
-    expected: InstanceReferenceExpectation,
+    expected: InstanceReferenceExpectation<'_>,
     mut is_assignable: impl FnMut(Ty, Ty) -> bool,
     shape_at_least_as_specific: impl FnMut(&[Ty], &[Ty]) -> bool,
 ) -> Option<(FunctionInfo, Vec<AdaptedRefArgument>, Vec<Ty>)> {
     let InstanceReferenceExpectation {
         shape: expected,
         type_variable_inputs,
+        integer_literal_bounds,
     } = expected;
     let mut candidates = overloads
         .iter()
@@ -1169,7 +1181,7 @@ fn select_adapted_bound_instance_candidate(
                 &mut is_assignable,
             )
             .ok()?;
-            let plan = parameter_plan(
+            let plan = parameter_plan_with_bounds(
                 &candidate.semantic_params(),
                 &candidate.call_sig,
                 if bind_contexts {
@@ -1178,6 +1190,7 @@ fn select_adapted_bound_instance_candidate(
                     0
                 },
                 &expected.params,
+                integer_literal_bounds,
                 &mut is_assignable,
             )?;
             if !is_compatible(
@@ -1239,18 +1252,19 @@ fn select_adapted_bound_instance_candidate(
 /// `Classifier::member`: its leading contextual input supplies the dispatch receiver, while the
 /// returned argument plan owns only declaration value parameters. Bound and unbound callers share
 /// this entry point so they cannot drift into different specialization or overload-selection rules.
-pub(super) fn select_adapted_instance_candidate(
+pub(super) fn select_adapted_instance_candidate<'a>(
     reference: ReferenceSource<'_>,
     overloads: &[FunctionInfo],
     bind_contexts: bool,
     unbound_receiver: Option<Ty>,
-    expected: impl Into<InstanceReferenceExpectation>,
+    expected: impl Into<InstanceReferenceExpectation<'a>>,
     mut is_assignable: impl FnMut(Ty, Ty) -> bool,
     shape_at_least_as_specific: impl FnMut(&[Ty], &[Ty]) -> bool,
 ) -> Option<(FunctionInfo, Vec<AdaptedRefArgument>, Vec<Ty>)> {
     let InstanceReferenceExpectation {
         shape: expected,
         type_variable_inputs,
+        integer_literal_bounds,
     } = expected.into();
     let type_variable_inputs = match unbound_receiver {
         Some(_) => type_variable_inputs.without(0),
@@ -1259,7 +1273,12 @@ pub(super) fn select_adapted_instance_candidate(
     let method = match unbound_receiver {
         Some(receiver) => {
             let (&expected_receiver, expected_values) = expected.params.split_first()?;
-            if !input_parameter_fits(expected_receiver, receiver, &mut is_assignable) {
+            if !input_parameter_fits_with_bounds(
+                expected_receiver,
+                receiver,
+                integer_literal_bounds,
+                &mut is_assignable,
+            ) {
                 return None;
             }
             let TyKind::Fun(method) = Ty::fun_with_shape(
@@ -1284,6 +1303,7 @@ pub(super) fn select_adapted_instance_candidate(
         InstanceReferenceExpectation {
             shape: method,
             type_variable_inputs,
+            integer_literal_bounds,
         },
         is_assignable,
         shape_at_least_as_specific,

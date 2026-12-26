@@ -317,7 +317,9 @@ pub fn compile_native(
     );
     let artifacts = match options.produce {
         NativeProduct::Program => {
-            let mut backend = CraneliftBackend::new(options.target).with_entry(Entry::Main);
+            let mut backend = CraneliftBackend::new(options.target)
+                .with_entry(Entry::Main)
+                .with_reference(session.reference());
             if let Some(actualization) = separate_actualization {
                 backend = backend.with_separate_actualization(actualization);
             }

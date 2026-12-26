@@ -11652,6 +11652,8 @@ impl<'a> Checker<'a> {
                 // A selected constructor the site cannot see. It yields to every later callable
                 // level and is reported only once they have all declined.
                 let mut invisible_constructor: Option<Box<InvisibleConstructor>> = None;
+                // The callee span of a top-level function every candidate of which the site cannot see.
+                let mut invisible_top_level_function: Option<Span> = None;
                 // The scope tower's constructors are ordinary candidates of this bare call: shared
                 // selection chooses among them, and the provider path materializes only the
                 // declaration it chose. A low-priority winner keeps its place after the implicit
@@ -12220,12 +12222,10 @@ impl<'a> Checker<'a> {
                         .iter()
                         .all(|candidate| !self.source_callable_visible(candidate))
                 {
-                    let span = self.call_callee_name_span(call);
-                    self.report_invisible_reference(
-                        span,
-                        format!("cannot access '{fname}': it is private in its file"),
-                    );
-                    return Ty::Error;
+                    // The invisible top-level functions yield to every later callable level, as an
+                    // invisible constructor does: an implicit receiver's function-valued property
+                    // or a companion `invoke` still owns the call. The report waits for them all.
+                    invisible_top_level_function = Some(self.call_callee_name_span(call));
                 }
                 let top_level = top_level_sam_pick
                     .map(|(info, bindings)| self.picked_sam_callable(info, bindings, &arg_tys))
@@ -12623,6 +12623,13 @@ impl<'a> Checker<'a> {
                 }
                 if let Some(invisible) = invisible_constructor {
                     self.report_invisible_constructor(call, &invisible);
+                    return Ty::Error;
+                }
+                if let Some(span) = invisible_top_level_function {
+                    self.report_invisible_reference(
+                        span,
+                        format!("cannot access '{fname}': it is private in its file"),
+                    );
                     return Ty::Error;
                 }
                 let mut candidates = inapplicable_associated;
@@ -31886,9 +31893,8 @@ impl<'a> Checker<'a> {
                 body_local_class,
                 &mut props,
             );
-            let methods: Vec<&FunDecl> = cl.methods.iter().collect();
             let mut deferred_results = override_results::DeferredOverrideResults::default();
-            self.check_conflicting_member_overloads(d, current_owner, &methods);
+            self.check_conflicting_member_declarations(d, current_owner, cl);
             if let Some(internal) = current_owner {
                 // An `override` member must match one complete invariant input signature in the
                 // declaration hierarchy. HIDDEN declarations remain eligible here even though the

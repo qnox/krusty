@@ -20,6 +20,10 @@
 //! requires them to give what kotlinc-wasm gives. It also pins kotlinc-wasm's answer for a
 //! `// MODULE:` graph, whose program it links from kotlinc-wasm's own KLIBs. No krusty entry
 //! point compiles Kotlin/Wasm under a fix flag yet.
+//!
+//! A Native runtime detail ([`QuirkKind::NativeRuntime`]) is the other way round: kotlinc-native
+//! has it, krusty's runtime leaves it out by default, and `-Xkotlinc-native-runtime` reproduces
+//! it. Each has a program in `tests/kotlinc_native_runtime/`.
 
 use std::path::Path;
 
@@ -473,6 +477,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             separate_fragments: false,
             with_defect: Outcome::Answer("<null>".to_string()),
             fixed: Outcome::Answer("/ by zero".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
+        Quirk::NativeEncodesALoneSurrogateAsTheReplacementCharacter => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: include_str!("kotlinc_defects/stringEncodeLoneSurrogate.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("97,-17,-65,-67,98".to_string()),
+            fixed: Outcome::Answer("97,63,98".to_string()),
             wasm: None,
             otherwise: &[],
         }),
@@ -1081,7 +1095,102 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::NanResultFoldedToConstant
         | Quirk::StableDelegateCastReceiversAreInlined
         | Quirk::KlibReferenceAdapterParametersHaveAdapterOrigin
-        | Quirk::NanOperandFoldedToConstant => None,
+        | Quirk::NanOperandFoldedToConstant
+        // A Native runtime detail has its program in `runtime_detail`.
+        | Quirk::SingleElementListIsArrayList
+        | Quirk::IterableToListRunsTheStandardLibraryBody => None,
+    }
+}
+
+/// A program that observes a detail of kotlinc-native's runtime which krusty's Native runtime
+/// leaves out by default ([`QuirkKind::NativeRuntime`]).
+struct RuntimeDetail {
+    source: &'static str,
+    /// `box()`'s answer from kotlinc-native, and from krusty under `-Xkotlinc-native-runtime`.
+    kotlinc_native: &'static str,
+    /// `box()`'s answer from krusty by default.
+    krusty: &'static str,
+}
+
+fn runtime_detail(quirk: Quirk) -> Option<RuntimeDetail> {
+    match quirk {
+        Quirk::SingleElementListIsArrayList => Some(RuntimeDetail {
+            source: include_str!("kotlinc_native_runtime/singleElementListIsArrayList.kt"),
+            kotlinc_native: "grew to 2",
+            krusty: "read-only",
+        }),
+        Quirk::IterableToListRunsTheStandardLibraryBody => Some(RuntimeDetail {
+            source: include_str!(
+                "kotlinc_native_runtime/iterableToListRunsTheStandardLibraryBody.kt"
+            ),
+            kotlinc_native: "listOf mutable same=false; mutableListOf mutable [1, 2, 3]; \
+                             sublist mutable [2, 3]; set mutable [3, 1, 2]; \
+                             range mutable [1, 2, 3]; iterable mutable [1, 2, 3, 4]; \
+                             empty read-only",
+            krusty: "listOf read-only same=true; mutableListOf read-only [1, 2, 3]; \
+                     sublist read-only [2, 3]; set read-only [3, 1, 2]; \
+                     range read-only [1, 2, 3]; iterable read-only [1, 2, 3, 4]; \
+                     empty read-only",
+        }),
+        _ => None,
+    }
+}
+
+#[test]
+fn every_native_runtime_detail_and_only_one_has_a_program() {
+    for &quirk in Quirk::ALL {
+        assert_eq!(
+            runtime_detail(quirk).is_some(),
+            quirk.kind() == QuirkKind::NativeRuntime,
+            "{quirk:?}"
+        );
+        if quirk.kind() == QuirkKind::NativeRuntime {
+            assert_eq!(quirk.platforms(), [KotlincPlatform::Native], "{quirk:?}");
+        }
+    }
+}
+
+/// kotlinc-native has each runtime detail, krusty leaves it out by default and under the defect
+/// flag, and `-Xkotlinc-native-runtime`, alone or naming the quirk, reproduces it.
+#[test]
+fn krusty_reproduces_a_native_runtime_detail_only_when_asked() {
+    let release = environment_release();
+    for &quirk in Quirk::ALL {
+        let Some(detail) = runtime_detail(quirk) else {
+            continue;
+        };
+        let asked = ReferenceProfile::new(
+            release,
+            krusty::kotlin_version::QuirkFixes::all(QuirkKind::NativeRuntime),
+        );
+        let (kotlinc_native, krusty) = if asked.has(quirk) {
+            (detail.kotlinc_native, detail.krusty)
+        } else {
+            // A release without the detail agrees with krusty in every mode.
+            (detail.krusty, detail.krusty)
+        };
+        if let Some(answer) = common::kotlin_native_box(detail.source) {
+            assert_eq!(answer, kotlinc_native, "{quirk:?} kotlinc-native {release}");
+        }
+        let together = common::FragmentCompilation::Together;
+        let reproduce = QuirkKind::NativeRuntime
+            .reproduce_argument()
+            .expect("the kind has a flag");
+        let named = format!("{reproduce}={}", quirk.name());
+        for (arguments, expected) in [
+            (&[][..], krusty),
+            (&[reproduce][..], kotlinc_native),
+            (&[named.as_str()][..], kotlinc_native),
+            (&["-Xfix-kotlinc-defects"][..], krusty),
+        ] {
+            if let Some(outcome) = krusty_native_outcome(detail.source, together, arguments) {
+                assert_eq!(
+                    outcome,
+                    Outcome::Answer(expected.to_owned()),
+                    "{quirk:?} {arguments:?}"
+                );
+            }
+        }
     }
 }
 
@@ -1107,7 +1216,10 @@ fn every_fixable_quirk_and_only_one_has_a_program() {
     for &quirk in Quirk::ALL {
         assert_eq!(
             defect(quirk).is_some(),
-            quirk.kind() != QuirkKind::Output,
+            matches!(
+                quirk.kind(),
+                QuirkKind::Defect | QuirkKind::PlatformBehavior
+            ),
             "{quirk:?}"
         );
     }

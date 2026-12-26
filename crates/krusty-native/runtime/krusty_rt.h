@@ -603,6 +603,8 @@ KRef kt_mutable_list_with_capacity(kt_int capacity);
 KRef kt_mutable_list_build(KRef self);
 /* A growable list holding a COPY of an array's elements. */
 KRef kt_mutable_list_of(KRef elements);
+KRef kt_mutable_list_single(KRef value);
+KRef kt_iterable_read_only_list(KRef iterable);
 /* `ArrayList(elements)`: a growable list holding a copy of any collection's elements. */
 KRef kt_mutable_list_copy_of(KRef elements);
 kt_boolean kt_mutable_list_add(KRef self, KRef value);
@@ -629,6 +631,10 @@ KRef kt_list_iterator_previous(KRef iterator);
 kt_int kt_list_iterator_next_index(KRef iterator);
 kt_int kt_list_iterator_previous_index(KRef iterator);
 void kt_list_iterator_set(KRef iterator, KRef element);
+void kt_iterator_remove(KRef iterator);
+kt_boolean kt_is_map_iterator(KRef value);
+void kt_map_iterator_remove(KRef iterator);
+void kt_list_iterator_add(KRef iterator, KRef element);
 
 /* Iteration through a receiver the generator could only type by the INTERFACE, where either of the
    two iterable things this runtime has may turn up. The descriptor decides which, and `next`
@@ -915,6 +921,8 @@ static inline kt_fn kt_dispatch(KRef receiver, uint32_t slot) {
    ever passes string literals with static storage duration, and the string records that it owns
    no heap text. */
 KRef kt_string_utf8(const char *bytes, kt_int byte_length);
+void *kt_string_to_c(KRef text);
+void Kotlin_interop_free(void *address);
 
 /* `a + b` on strings, after both operands have been rendered. */
 KRef kt_string_plus(KRef a, KRef b);
@@ -965,6 +973,8 @@ enum {
     KT_LIBRARY_REFERENCE_EQUALITY_ASKS_RECEIVER = 4,
     /* The integral ranges inherit progression equality and hashing from Kotlin 2.5. */
     KT_LIBRARY_RANGES_USE_PROGRESSION_MEMBERS = 8,
+    /* `Quirk::NativeEncodesALoneSurrogateAsTheReplacementCharacter`. */
+    KT_LIBRARY_ENCODES_LONE_SURROGATE_AS_REPLACEMENT = 16,
 };
 
 /* The library behaviours `kt_runtime_library_quirks` set. */
@@ -1457,6 +1467,8 @@ kt_double Kotlin_math_floor(kt_double x);
 kt_double Kotlin_math_ceil(kt_double x);
 kt_float Kotlin_math_floorf(kt_float x);
 kt_float Kotlin_math_ceilf(kt_float x);
+kt_double Kotlin_math_round(kt_double x);
+kt_float Kotlin_math_roundf(kt_float x);
 
 /* `countLeadingZeroBits`: the zero bits above the highest set one; the whole width for zero. */
 kt_int kt_count_leading_zero_bits_int(kt_int value);
@@ -1498,6 +1510,7 @@ kt_int kt_compare_double(kt_double a, kt_double b);
    unsigned. The interface dispatcher routes program classes to their linked implementations.
    Two runtime values of different types raise `ClassCastException`, as the JVM does. */
 kt_boolean kt_has_builtin_order(KRef object);
+kt_boolean kt_has_no_interface_table(KRef object);
 kt_int kt_compare_any(KRef a, KRef b);
 
 /* The `kotlin.Unit` singleton. */

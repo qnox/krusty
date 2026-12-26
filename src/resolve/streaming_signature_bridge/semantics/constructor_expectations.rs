@@ -198,6 +198,7 @@ impl ProductionSignatureSemantics<'_> {
                 &slots,
                 &parameters,
                 &[],
+                crate::fir::IntegerLiteralBounds::empty(),
                 refresh_typed_postponed,
             ),
         )

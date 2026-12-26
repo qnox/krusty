@@ -33,7 +33,14 @@ impl ProductionSignatureSemantics<'_> {
                 self.bound_classifier_identity(declaration),
                 None,
             )),
-            None => self.qualified_scoped_classifier_binding(scope, spelling).0,
+            None => {
+                self.qualified_scoped_classifier_binding(
+                    scope,
+                    spelling,
+                    crate::symbol_resolver::qualified_classifiers::ClassifierRootMode::Type,
+                )
+                .0
+            }
         }
     }
 
@@ -99,6 +106,33 @@ impl ProductionSignatureSemantics<'_> {
             return Ok(expected);
         }
         if expected.get().mentions_ty_param() {
+            // The tail is a lower bound of the variables the expectation names, so the builder
+            // frame solves them from the body and the tail together.
+            if let Some(anchor) = self.headers.declarations.anchor(declaration) {
+                let scope = crate::fir::SignatureScope {
+                    owner: declaration,
+                    source: anchor.source,
+                };
+                // A variable of a call inside the tail that nothing has solved yet is not a type
+                // the builder can see: it is fixed against the frame's solution when the tail is
+                // completed again, and relating it now would leak it into the frame's bounds.
+                let mut tail_parameters = crate::fx_hash::HashSet::default();
+                crate::types::collect_type_parameters(actual.get(), &mut tail_parameters);
+                let unsolved = match self.lexically_visible_type_parameters(scope) {
+                    Ok(visible) => tail_parameters
+                        .into_iter()
+                        .filter(|parameter| !visible.contains(*parameter))
+                        .map(crate::types::TyParamName::new)
+                        .collect::<Vec<_>>(),
+                    Err(_) => Vec::new(),
+                };
+                self.record_scoped_call_constraints(
+                    scope,
+                    &[expected.get()],
+                    &[actual.get()],
+                    &unsolved,
+                );
+            }
             return Ok(actual);
         }
         let source_file = self
@@ -653,7 +687,11 @@ impl ProductionSignatureSemantics<'_> {
         scope: crate::fir::SignatureScope,
         spelling: &str,
     ) -> (Option<crate::types::TypeName>, Option<String>) {
-        let (selected, failed_segment) = self.qualified_scoped_classifier_binding(scope, spelling);
+        let (selected, failed_segment) = self.qualified_scoped_classifier_binding(
+            scope,
+            spelling,
+            crate::symbol_resolver::qualified_classifiers::ClassifierRootMode::Type,
+        );
         (selected.map(|selected| selected.classifier), failed_segment)
     }
 
@@ -691,6 +729,7 @@ impl ProductionSignatureSemantics<'_> {
         &self,
         scope: crate::fir::SignatureScope,
         spelling: &str,
+        mode: crate::symbol_resolver::qualified_classifiers::ClassifierRootMode,
     ) -> (
         Option<crate::symbol_resolver::ScopedClassifier>,
         Option<String>,
@@ -756,7 +795,7 @@ impl ProductionSignatureSemantics<'_> {
             }
             if current.is_none() {
                 let (selection, failed_segment) =
-                    resolver.qualified_scoped_classifier_binding_in_scope(spelling);
+                    resolver.qualified_scoped_classifier_binding_in_scope(spelling, mode);
                 match selection {
                     crate::symbol_resolver::CandidateSelection::Selected(classifier) => {
                         return Some((Some(classifier), None));
@@ -960,15 +999,45 @@ impl ProductionSignatureSemantics<'_> {
         self.qualified_type_scoped_classifier_binding(scope, spelling, true)
     }
 
+    /// The classifier an expression qualifier `qualifier.member` roots at. A root that several
+    /// star imports supply is still a qualifier when exactly one of them has a companion object.
+    pub(super) fn expression_qualifier_classifier(
+        &self,
+        scope: crate::fir::SignatureScope,
+        qualifier: &str,
+    ) -> Option<crate::types::TypeName> {
+        self.classifier_or_source_alias(
+            scope,
+            qualifier,
+            crate::symbol_resolver::qualified_classifiers::ClassifierRootMode::ExpressionQualifier,
+        )
+    }
+
     pub(super) fn qualified_classifier_or_source_alias(
         &self,
         scope: crate::fir::SignatureScope,
         spelling: &str,
     ) -> Option<crate::types::TypeName> {
-        self.qualified_classifier(scope, spelling).or_else(|| {
-            self.applied_source_alias_expansion(scope, spelling, &[])
-                .and_then(|alias| alias.expansion.non_null().obj_internal())
-        })
+        self.classifier_or_source_alias(
+            scope,
+            spelling,
+            crate::symbol_resolver::qualified_classifiers::ClassifierRootMode::Type,
+        )
+    }
+
+    fn classifier_or_source_alias(
+        &self,
+        scope: crate::fir::SignatureScope,
+        spelling: &str,
+        mode: crate::symbol_resolver::qualified_classifiers::ClassifierRootMode,
+    ) -> Option<crate::types::TypeName> {
+        self.qualified_scoped_classifier_binding(scope, spelling, mode)
+            .0
+            .map(|selected| selected.classifier)
+            .or_else(|| {
+                self.applied_source_alias_expansion(scope, spelling, &[])
+                    .and_then(|alias| alias.expansion.non_null().obj_internal())
+            })
     }
 
     pub(super) fn qualified_receiver_ty(
@@ -1404,6 +1473,7 @@ impl ProductionSignatureSemantics<'_> {
                 &slots,
                 &shape.argument_parameters,
                 &inlined,
+                crate::fir::IntegerLiteralBounds::empty(),
                 refresh_typed_postponed,
             ),
         )
@@ -1431,6 +1501,7 @@ impl ProductionSignatureSemantics<'_> {
                     &slots,
                     &parameters,
                     &inlined,
+                    crate::fir::IntegerLiteralBounds::empty(),
                     call.refresh_typed_postponed,
                 ),
             ));
@@ -1476,6 +1547,7 @@ impl ProductionSignatureSemantics<'_> {
                         &slots,
                         &parameters,
                         &inlined,
+                        crate::fir::IntegerLiteralBounds::empty(),
                         refresh_typed_postponed,
                     ),
                 );

@@ -1767,16 +1767,13 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             )
             && self
                 .with_resolver(scope, |resolver| {
-                    Some(
-                        resolver
-                            .accessible_top_level_candidates(spelling)
-                            .iter()
-                            .any(|candidate| {
-                                candidate.generic_sig.as_ref().is_some_and(
-                                    crate::symbol_resolver::has_bare_bounded_formal_parameter,
-                                )
-                            }),
-                    )
+                    let receivers = self
+                        .implicit_receivers(scope)
+                        .into_iter()
+                        .chain(self.enclosing_lexical_singleton_receivers(scope));
+                    Some(crate::symbol_resolver::call_has_bare_bounded_candidate(
+                        resolver, spelling, receivers,
+                    ))
                 })
                 .unwrap_or(false);
         if !crate::resolve::signature_call_expectations::call_expectation_lookup_required(
@@ -1859,6 +1856,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             Vec<Option<usize>>,
             crate::libraries::CallSig,
             Vec<bool>,
+            crate::fir::IntegerLiteralBounds,
         );
         let parameters_and_slots: Result<TopLevelCallExpectation, _> =
             self.with_resolver(scope, |resolver| {
@@ -1914,9 +1912,12 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     &kinds,
                     &resolved_type_arguments,
                     beside_reference,
+                    expected.map(crate::fir::ResolvedTy::get),
                 ) {
                     specialized_parameters = parameters;
                 }
+                let integer_literal_bounds = crate::symbol_resolver::integer_literal_lower_bounds_beside(
+&selected, &kinds, beside_reference);
                 crate::trace_compiler!(
                     "signature",
                     "call expectation specialization {spelling} type_arguments={resolved_type_arguments:?} arguments={kinds:?} parameters={specialized_parameters:?}",
@@ -1937,10 +1938,16 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                         &selected,
                         parameters.len(),
                     );
-                (parameters, slots, selected.call_sig.clone(), inlined)
+                (
+                    parameters,
+                    slots,
+                    selected.call_sig.clone(),
+                    inlined,
+                    integer_literal_bounds,
+                )
             })
         });
-        let (parameters, slots, call_sig, inlined) = match parameters_and_slots {
+        let (parameters, slots, call_sig, inlined, bounds) = match parameters_and_slots {
             Ok(selected) => selected,
             // A bare call can also name a MEMBER of an implicit receiver
             // (`fun call() = higherOrder(::method)` inside the class declaring `higherOrder`).
@@ -2097,6 +2104,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     &slots,
                     &parameters,
                     &inlined,
+                    &bounds,
                     refresh_typed_postponed,
                 ),
             );
@@ -2107,6 +2115,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             &call_sig,
             &inlined,
             trailing_lambda,
+            &bounds,
             refresh_typed_postponed,
         )
         .ok_or_else(Self::failure)
@@ -2117,9 +2126,11 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         scope: crate::fir::SignatureScope,
         spelling: &str,
         origin: crate::fir::OriginId,
-        expected: Option<crate::fir::ResolvedTy>,
+        expected: &crate::fir::SigCallArgumentExpectation,
         demand: &mut crate::fir::SignatureDemand<'_>,
     ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
+        let integer_literal_bounds = &expected.integer_literal_bounds;
+        let expected_ty = expected.ty;
         // Receiver-less `::x` binds at the first applicable implicit receiver rung, or names an
         // associated declaration of an open static scope.
         for rung in self.implicit_rungs(scope) {
@@ -2129,7 +2140,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     if let Some(selected) = self.select_static_scope_reference(
                         scope,
                         (classifier, spelling),
-                        expected,
+                        expected_ty,
                         demand,
                     )? {
                         return Ok(selected);
@@ -2145,7 +2156,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 return Ok(selected);
             }
         }
-        if let Some(expected_ty) = expected {
+        if let Some(expected_ty) = expected_ty {
             let expected_function = crate::symbol_resolver::classifier_callable_signature(
                 &*self.table.libraries,
                 expected_ty.get().non_null(),
@@ -2157,7 +2168,13 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             }
             let Some(TyKind::Fun(expected)) = expected_function.map(|ty| ty.kind()) else {
                 // A non-functional expectation cannot shape a reference; infer its natural type.
-                return self.select_callable_reference(scope, spelling, origin, None, demand);
+                return self.select_callable_reference(
+                    scope,
+                    spelling,
+                    origin,
+                    &crate::fir::SigCallArgumentExpectation::default(),
+                    demand,
+                );
             };
             if let Ok(property) = self.with_resolver(scope, |resolver| {
                 let crate::symbol_resolver::Symbol::Member(facets) = resolver.resolve_symbol(
@@ -2200,8 +2217,24 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             let candidates = self.with_resolver(scope, |resolver| {
                 Some(resolver.accessible_top_level_candidates(spelling))
             })?;
-            return self
-                .select_receiverless_function_reference(scope, candidates, expected, demand);
+            let selected = self.select_receiverless_function_reference(
+                scope,
+                candidates,
+                expected,
+                integer_literal_bounds,
+                demand,
+            )?;
+            // A reference expected as `KFunctionN<..>` is that reflective type, not a plain
+            // function value; only a function-typed expectation keeps the function shape.
+            if expected_ty.get().non_null().is_fun() {
+                return Ok(selected);
+            }
+            let published = self
+                .table
+                .libraries
+                .function_reference_type(selected.get())
+                .unwrap_or(selected.get());
+            return crate::fir::ResolvedTy::new(published).map_err(|_| Self::failure());
         }
         // A receiver-less property reference (`::x`) is selected from the same import-scope
         // property candidates as an ordinary value read. Its reflective result type depends on the
@@ -2336,9 +2369,11 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         origin: crate::fir::OriginId,
         receiver: crate::fir::ResolvedTy,
         unbound: bool,
-        expected: Option<crate::fir::ResolvedTy>,
+        expected: &crate::fir::SigCallArgumentExpectation,
         demand: &mut crate::fir::SignatureDemand<'_>,
     ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
+        let integer_literal_bounds = &expected.integer_literal_bounds;
+        let expected = expected.ty;
         // `Outer::Nested` and `Outer::Inner` select a nested classifier's constructor through the
         // same semantic nested-classifier lookup as ordinary resolution. An unbound inner
         // constructor carries the outer instance as its leading callable parameter; a reference on
@@ -2677,12 +2712,17 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 let source = self.source_over(&module);
                 let oracle = crate::symbol_resolver::SourceOracle(&source);
                 let context = crate::assignable::TyCtx::new();
+                let reference_expectation = reference_selection::InstanceReferenceExpectation {
+                    shape: expected_function,
+                    type_variable_inputs: reference_selection::TypeVariableInputs::NONE,
+                    integer_literal_bounds,
+                };
                 let selected = reference_selection::select_adapted_instance_candidate(
                     reference_selection::ReferenceSource::new(&source, self.table.reference()),
                     &members,
                     self.headers.scopes.binds_reference_contexts(scope.source),
                     unbound.then(|| receiver.get()),
-                    expected_function,
+                    reference_expectation,
                     |actual, target| {
                         crate::assignable::is_subtype(&context, &oracle, actual, target)
                     },
@@ -2710,7 +2750,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     candidates,
                     receiver,
                     unbound,
-                    expected_function,
+                    reference_expectation,
                     demand,
                 ) {
                     return Ok(resolved);
@@ -2725,6 +2765,15 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 .any(|candidate| candidate.kind == crate::libraries::FnKind::Member)
             {
                 candidates.retain(|candidate| candidate.kind == crate::libraries::FnKind::Member);
+            }
+            // Candidates of one rung that remain apart are ordered by specificity like any overload
+            // set: `String::reversed` selects the `String` extension over the `CharSequence` one.
+            if candidates.len() > 1 {
+                let module =
+                    crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
+                let source = self.source_over(&module);
+                candidates =
+                    crate::symbol_resolver::retain_most_specific_functions(&source, candidates);
             }
             let selected = match candidates.as_slice() {
                 [selected] => selected.clone(),
@@ -3823,6 +3872,26 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         expected: crate::fir::ResolvedTy,
     ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
         self.checked_contextual_function_result(declaration, actual, expected)
+    }
+
+    fn expects_scoped_solution(
+        &self,
+        declaration: crate::fir::DeclarationId,
+        expected: crate::fir::ResolvedTy,
+    ) -> bool {
+        self.scoped_frame_solution(declaration, expected.get())
+            .is_some()
+    }
+
+    fn solved_scoped_expectation(
+        &self,
+        declaration: crate::fir::DeclarationId,
+        expected: crate::fir::ResolvedTy,
+    ) -> Option<crate::fir::ResolvedTy> {
+        let solved = self.scoped_frame_solution(declaration, expected.get())?;
+        (!solved.mentions_ty_param())
+            .then(|| crate::fir::ResolvedTy::new(solved).ok())
+            .flatten()
     }
 
     fn make_contextual_function_type(

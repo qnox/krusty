@@ -286,6 +286,24 @@ fn list_iterator_symbol(
     declaration: classifier_shapes::CollectionDeclaration,
     signature: super::super::super::intrinsics::FunctionSignature<'_>,
 ) -> Option<(&'static str, Vec<Ty>, Ty)> {
+    // `MutableListIterator.set` replaces the element the last step answered, in the list the
+    // runtime's iterator walks. A source class that implements the interface answers it itself.
+    if declaration.mutates(&[CollectionKind::ListIterator]) {
+        match (signature.name, signature.params, signature.ret) {
+            ("set", [_], Ty::Unit) => {
+                return Some(("kt_list_iterator_set", vec![any(), any()], Ty::Unit));
+            }
+            ("add", [_], Ty::Unit) => {
+                return Some(("kt_list_iterator_add", vec![any(), any()], Ty::Unit));
+            }
+            _ => {}
+        }
+    }
+    if declaration.mutates(&[CollectionKind::Iterator, CollectionKind::ListIterator])
+        && (signature.name, signature.params, signature.ret) == ("remove", &[][..], Ty::Unit)
+    {
+        return Some(("kt_iterator_remove", vec![any()], Ty::Unit));
+    }
     if !declaration.reads(&[CollectionKind::ListIterator]) {
         return None;
     }
@@ -587,6 +605,16 @@ impl BodyLowering<'_, '_, '_> {
         Some(property.name.to_string())
     }
 
+    /// `Iterable<T>.toList()`: the runtime's read-only list of the receiver's elements, which is
+    /// the receiver itself when the runtime made it read-only.
+    pub(super) fn iterable_to_list(&mut self, iterable: u32) -> Result<Option<Value>, Unsupported> {
+        let iterable = self.reference(iterable)?;
+        if self.terminated {
+            return Ok(None);
+        }
+        self.runtime_call("kt_iterable_read_only_list", &[any()], any(), &[iterable])
+    }
+
     fn list_of(&mut self, elements: u32) -> Result<Option<Value>, Unsupported> {
         let array = self.reference(elements)?;
         if self.terminated {
@@ -596,12 +624,27 @@ impl BodyLowering<'_, '_, '_> {
     }
 
     /// `listOf(x)`: the one-element array the list needs, since this overload hands over no array.
+    ///
+    /// Kotlin/Native's standard library answers `arrayListOf(x)` here, a list the program can add
+    /// to. This runtime answers the read-only list every other `listOf` is, unless the program
+    /// asks for kotlinc-native's
+    /// ([`krusty::kotlin_version::Quirk::SingleElementListIsArrayList`]).
     fn list_single(&mut self, element: u32) -> Result<Option<Value>, Unsupported> {
         let value = self.reference(element)?;
         if self.terminated {
             return Ok(None);
         }
-        self.runtime_call("kt_list_single", &[any()], any(), &[value])
+        let symbol = if self
+            .file
+            .ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::SingleElementListIsArrayList)
+        {
+            "kt_mutable_list_single"
+        } else {
+            "kt_list_single"
+        };
+        self.runtime_call(symbol, &[any()], any(), &[value])
     }
 
     /// `values.size` — a checked read of a dependency property whose getter the runtime answers.
@@ -1080,6 +1123,7 @@ impl BodyLowering<'_, '_, '_> {
         receiver: u32,
         args: &[u32],
         ret: Ty,
+        stub: Option<(Vec<u8>, &[Ty])>,
     ) -> Option<Result<Option<Value>, Unsupported>> {
         let name = signature.name;
         // A member Kotlin gives a SPECIAL BRIDGE is not this dispatch's to make, except the `Map` reads
@@ -1146,7 +1190,49 @@ impl BodyLowering<'_, '_, '_> {
             carried: &carried,
             answer,
         };
+        // The member's interface stub reaches every implementation record, this file's classes
+        // included, so the call costs the same however many classes implement the interface: the
+        // runtime's own objects answer through its entry point and any other through the stub.
+        if let Some((identity, params)) = stub {
+            if args.is_empty()
+                && !super::super::super::intrinsics::is_comparable_compare_to(signature)
+            {
+                return Some(
+                    self.member_by_stub(identity, params, signature, runtime, receiver, ret),
+                );
+            }
+        }
         Some(self.member_by_implementor(&implementors, runtime, receiver, args, ret))
+    }
+
+    /// A member with no operands on an object any unit may have made: see
+    /// [`BodyLowering::collection_interface_call`].
+    fn member_by_stub(
+        &mut self,
+        identity: Vec<u8>,
+        params: &[Ty],
+        signature: super::super::super::intrinsics::FunctionSignature<'_>,
+        runtime: RuntimeEntry<'_>,
+        receiver: u32,
+        ret: Ty,
+    ) -> Result<Option<Value>, Unsupported> {
+        let (number, declared) = self.interface_stub_number(identity, &signature, params)?;
+        let object = self.reference(receiver)?;
+        if self.terminated {
+            return Ok(None);
+        }
+        self.collection_interface_call(
+            "kt_has_no_interface_table",
+            runtime,
+            super::implementor_dispatch::InterfaceStub {
+                number,
+                params: &declared,
+                ret: signature.ret,
+            },
+            object,
+            &[],
+            ret,
+        )
     }
 
     /// One of those, with the runtime entry point as the last arm.
@@ -1401,6 +1487,26 @@ mod tests {
         assert!(list_iterator_symbol(steps, next_index).is_some());
         assert!(list_iterator_symbol(steps, long_index).is_none());
         assert!(list_iterator_symbol(face(CollectionKind::Iterator, false), previous).is_none());
+
+        // `set` is the mutable face's: the read-only `ListIterator` declares none.
+        let set_params = [element];
+        let set = signature(
+            "kotlin/collections/MutableListIterator",
+            "set",
+            &set_params,
+            Ty::Unit,
+        );
+        assert!(list_iterator_symbol(face(CollectionKind::ListIterator, true), set).is_some());
+        assert!(list_iterator_symbol(steps, set).is_none());
+
+        let remove = signature(
+            "kotlin/collections/MutableIterator",
+            "remove",
+            &[],
+            Ty::Unit,
+        );
+        assert!(list_iterator_symbol(face(CollectionKind::Iterator, true), remove).is_some());
+        assert!(list_iterator_symbol(face(CollectionKind::Iterator, false), remove).is_none());
     }
 
     #[test]

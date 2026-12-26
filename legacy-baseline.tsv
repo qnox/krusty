@@ -20,13 +20,13 @@
 8	uses	merge_generic_upper_bindings
 8	uses	complete_bottom_constraint_bindings
 # Unifiers that run beside the call constraint system, and name-keyed substitution.
-47	uses	unify_ty
-30	uses	unify_ty_from_symbols
+46	uses	unify_ty
+29	uses	unify_ty_from_symbols
 42	uses	unify_inferred_ty
 7	uses	unify_inferred_ty_with_source
 6	uses	unify_ty_common
 4	uses	unify_member_extension_slot
-271	uses	ty_subst_keep_unbound
+269	uses	ty_subst_keep_unbound
 # Common-supertype joins that one join replaces.
 10	uses	semantic_common_supertype
 8	uses	semantic_common_supertype_inner

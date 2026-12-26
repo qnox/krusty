@@ -38,6 +38,7 @@ pub(super) fn binary_operation(intrinsic: CompilerIntrinsic) -> Option<FirBinary
         CompilerIntrinsic::PrimitiveUnsignedShiftRight => FirBinaryOperation::UnsignedShiftRight,
         CompilerIntrinsic::ArrayFactory(_)
         | CompilerIntrinsic::ListStorageConstruction(_)
+        | CompilerIntrinsic::IterableToList
         | CompilerIntrinsic::ThrowableConstructor { .. }
         | CompilerIntrinsic::ThrowableMessage
         | CompilerIntrinsic::ThrowableCause

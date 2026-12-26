@@ -191,14 +191,20 @@ pub(crate) fn capture(
 /// arguments stay on the selected declaration. An empty application takes its arguments from the
 /// expected type, including when that type is a direct supertype (`HashMap()` as `MutableMap<K, V>`).
 pub(crate) fn unlisted_constructor_type(
+    source: &dyn crate::symbol_source::SymbolSource,
     selected: &SelectedConstructorDeclaration,
     owner: TypeName,
     explicit_type_arguments: &[Ty],
     expected: Option<Ty>,
 ) -> Ty {
     if explicit_type_arguments.is_empty() {
-        if let Some(result) = result_from_expected(selected, owner, expected) {
+        if let Some(result) = result_from_expected(source, selected, owner, expected) {
             return result;
+        }
+        if expected.is_none() {
+            if let Some(open) = open_constructor_result(selected, owner) {
+                return open;
+            }
         }
     }
     let member = &selected.declaration;
@@ -209,7 +215,58 @@ pub(crate) fn unlisted_constructor_type(
     }
 }
 
+pub(crate) fn open_constructor_result(
+    selected: &SelectedConstructorDeclaration,
+    owner: TypeName,
+) -> Option<Ty> {
+    let formals = selected.type_parameters.type_params.as_slice();
+    if formals.is_empty() {
+        return None;
+    }
+    let formal_names = crate::types::TyParamName::all(formals);
+    let params = selected
+        .declaration
+        .generic_sig
+        .as_ref()
+        .map_or(selected.declaration.params.as_slice(), |sig| {
+            sig.params.as_slice()
+        });
+    if params
+        .iter()
+        .any(|param| crate::types::ty_mentions_param(*param, &formal_names))
+    {
+        return None;
+    }
+    if selected
+        .type_parameters
+        .type_param_bounds
+        .iter()
+        .flatten()
+        .any(|bound| crate::types::ty_mentions_param(*bound, &formal_names))
+    {
+        return None;
+    }
+    let any_nullable = Ty::nullable(Ty::obj("kotlin/Any"));
+    let arguments = formals
+        .iter()
+        .enumerate()
+        .map(|(index, formal)| {
+            let bound = selected
+                .type_parameters
+                .type_param_bounds
+                .get(index)
+                .and_then(|bounds| bounds.first())
+                .copied()
+                .filter(|bound| *bound != Ty::Error)
+                .unwrap_or(any_nullable);
+            Ty::ty_param(formal, bound)
+        })
+        .collect::<Vec<_>>();
+    Some(Ty::obj_args_name(owner, &arguments))
+}
+
 fn result_from_expected(
+    source: &dyn crate::symbol_source::SymbolSource,
     selected: &SelectedConstructorDeclaration,
     owner: TypeName,
     expected: Option<Ty>,
@@ -222,6 +279,16 @@ fn result_from_expected(
     constrain_constructor_result(owner, formals, expected, &mut bindings);
     if !complete(formals, &bindings) {
         bind_direct_supertype(selected, expected, &mut bindings);
+    }
+    if !complete(formals, &bindings) {
+        super::generic_inference::seed_unbound_constructor_result_from_symbols(
+            source,
+            owner,
+            formals,
+            &selected.type_parameters.type_param_bounds,
+            expected,
+            &mut bindings,
+        );
     }
     if !complete(formals, &bindings) {
         return None;
@@ -278,6 +345,58 @@ fn bind_direct_supertype(
     }
 }
 
+pub(crate) fn bind_alias_constructor_result(
+    source: &dyn crate::symbol_source::SymbolSource,
+    formals: &[String],
+    expansion: Ty,
+    underlying_result: Ty,
+    argument: Option<Ty>,
+    expected: Option<Ty>,
+) -> Option<(Ty, Option<Box<[Ty]>>)> {
+    /// The call site the typealias constructor binding's variables belong to. No source call owns
+    /// them, and alias expansion binding never publishes a solution; its compilation sentinel is
+    /// distinct from `COMPARISON_SITE` (`u64::MAX`).
+    const ALIAS_CONSTRUCTOR_SITE: crate::types::CallSiteIdentity = crate::types::CallSiteIdentity {
+        compilation: u64::MAX - 1,
+        file: u32::MAX,
+        call: u32::MAX,
+    };
+    let variables = super::CallSiteVariableMap::for_call(formals, ALIAS_CONSTRUCTOR_SITE);
+    let instantiated_expansion = variables.instantiate_type(expansion);
+    let mut raw_bindings = GSigBinds::default();
+    super::unify_ty(instantiated_expansion, underlying_result, &mut raw_bindings);
+    if let (Some(argument), Some(sam)) = (
+        argument,
+        super::semantic_sam_signature(source, instantiated_expansion),
+    ) {
+        let parameter = Ty::fun_with_shape(
+            sam.params,
+            sam.ret,
+            sam.context_count,
+            sam.has_receiver,
+            sam.suspend,
+        );
+        super::unify_ty(parameter, argument, &mut raw_bindings);
+    }
+    if let Some(expected) = expected.filter(|expected| !expected.is_ty_param()) {
+        super::unify_ty(instantiated_expansion, expected, &mut raw_bindings);
+    }
+    let bindings = variables.declared_bindings(raw_bindings);
+    let formal_names = crate::types::TyParamName::all(formals);
+    if formal_names.iter().enumerate().any(|(index, name)| {
+        crate::types::ty_mentions_param(expansion, std::slice::from_ref(name))
+            && !bindings.contains_key(formals[index].as_str())
+    }) {
+        return None;
+    }
+    let result = super::ty_subst_keep_unbound(expansion, &bindings);
+    let arguments = formals
+        .iter()
+        .map(|formal| bindings.get(formal.as_str()).copied())
+        .collect::<Option<Box<[Ty]>>>();
+    Some((result, arguments))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,12 +426,149 @@ mod tests {
         };
         assert_eq!(
             unlisted_constructor_type(
+                &crate::libraries::EmptySymbolSource,
                 &selected,
                 owner,
                 &[],
                 Some(Ty::obj_args_name(map, &[Ty::Int, Ty::String])),
             ),
             Ty::obj_args_name(owner, &[Ty::Int, Ty::String])
+        );
+    }
+
+    #[test]
+    fn unlisted_constructor_keeps_unconstrained_formals_open_without_expected_type() {
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let owner = type_name("java/util/HashMap");
+        let type_parameters = TypeParameters::invariant(
+            vec!["K".to_string(), "V".to_string()],
+            vec![vec![any], vec![any]],
+        );
+
+        let mut no_arg = LibraryMember::new("<init>".into(), Vec::new(), Ty::Unit, "()V".into());
+        no_arg.owner = Some(owner);
+        no_arg.ret = Ty::obj_args_name(owner, &[any, any]);
+        let no_arg_selected = SelectedConstructorDeclaration {
+            declaration: no_arg,
+            type_parameters: type_parameters.clone(),
+            supertype_templates: Vec::new(),
+        };
+        assert_eq!(
+            unlisted_constructor_type(
+                &crate::libraries::EmptySymbolSource,
+                &no_arg_selected,
+                owner,
+                &[],
+                None,
+            ),
+            Ty::obj_args_name(owner, &[Ty::ty_param("K", any), Ty::ty_param("V", any)]),
+        );
+
+        let map = type_name("kotlin/collections/Map");
+        let map_param = Ty::obj_args_name(map, &[Ty::ty_param("K", any), Ty::ty_param("V", any)]);
+        let mut from_map = LibraryMember::new(
+            "<init>".into(),
+            vec![map_param],
+            Ty::Unit,
+            "(Ljava/util/Map;)V".into(),
+        );
+        from_map.owner = Some(owner);
+        from_map.ret = Ty::obj_args_name(owner, &[any, any]);
+        let from_map_selected = SelectedConstructorDeclaration {
+            declaration: from_map,
+            type_parameters,
+            supertype_templates: Vec::new(),
+        };
+        assert_eq!(
+            unlisted_constructor_type(
+                &crate::libraries::EmptySymbolSource,
+                &from_map_selected,
+                owner,
+                &[],
+                None,
+            ),
+            Ty::obj_args_name(owner, &[any, any]),
+        );
+    }
+
+    #[test]
+    fn an_expected_in_projected_supertype_fills_an_unlisted_constructor() {
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let owner = type_name("java/util/HashMap");
+        let map = type_name("kotlin/collections/MutableMap");
+        let mut declaration =
+            LibraryMember::new("<init>".into(), Vec::new(), Ty::Unit, "()V".into());
+        declaration.owner = Some(owner);
+        declaration.ret = Ty::obj_args_name(owner, &[any, any]);
+        let selected = SelectedConstructorDeclaration {
+            declaration,
+            type_parameters: TypeParameters::invariant(
+                vec!["K".to_string(), "V".to_string()],
+                vec![vec![any], vec![any]],
+            ),
+            supertype_templates: vec![Ty::obj_args_name(
+                map,
+                &[Ty::ty_param("K", any), Ty::ty_param("V", any)],
+            )],
+        };
+        let mutable_list_of_string =
+            Ty::obj_args_name(type_name("kotlin/collections/MutableList"), &[Ty::String]);
+        let expected = Ty::obj_args_name(
+            map,
+            &[Ty::in_projection(Ty::String), mutable_list_of_string],
+        );
+        assert_eq!(
+            unlisted_constructor_type(
+                &crate::libraries::EmptySymbolSource,
+                &selected,
+                owner,
+                &[],
+                Some(expected),
+            ),
+            Ty::obj_args_name(owner, &[Ty::String, mutable_list_of_string]),
+        );
+    }
+
+    #[test]
+    fn unlisted_self_bounded_constructor_preserves_starred_result_without_expected_type() {
+        let owner = type_name("fixtures/Fluent");
+        let self_param = Ty::ty_param(
+            "S",
+            Ty::obj_args_name(owner, &[Ty::nullable(Ty::obj("kotlin/Any"))]),
+        );
+        let self_bound = Ty::obj_args_name(owner, &[self_param]);
+        let completed_ret = Ty::obj_args_name(
+            owner,
+            &[Ty::out_projection(Ty::obj_args_name(
+                owner,
+                &[Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any")))],
+            ))],
+        );
+        let mut declaration = LibraryMember::new(
+            "<init>".into(),
+            vec![Ty::String],
+            Ty::Unit,
+            "(Ljava/lang/String;)V".into(),
+        );
+        declaration.owner = Some(owner);
+        declaration.ret = completed_ret;
+        let selected = SelectedConstructorDeclaration {
+            declaration,
+            type_parameters: TypeParameters::invariant(
+                vec!["S".to_string()],
+                vec![vec![self_bound]],
+            ),
+            supertype_templates: Vec::new(),
+        };
+        assert_eq!(
+            unlisted_constructor_type(
+                &crate::libraries::EmptySymbolSource,
+                &selected,
+                owner,
+                &[],
+                None,
+            ),
+            completed_ret,
         );
     }
 }

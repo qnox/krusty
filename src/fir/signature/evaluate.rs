@@ -199,16 +199,16 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                     spread: argument.spread,
                 });
             }
-            if wrapped_contextual_call(argument.value, graph) {
+            let defer_to_expectation = |argument: &'a SigCallArgument| {
                 // The type is only an overload-probing placeholder. `contextual_call` makes the
                 // semantic adapter ignore it as evidence and return the selected parameter; final
-                // materialization then re-evaluates the wrapped call under that expectation.
+                // materialization then re-evaluates the call under that expectation.
                 let placeholder = ResolvedTy::new(Ty::ty_param(
                     "\0sig:wrapped-contextual-call-result",
                     Ty::nullable(Ty::obj("kotlin/Any")),
                 ))
                 .expect("a signature-only type variable is publishable inside graph evaluation");
-                return Ok(SigCallArgumentProbe::Typed(ResolvedSigCallArgument {
+                SigCallArgumentProbe::Typed(ResolvedSigCallArgument {
                     ty: placeholder,
                     origin: argument.origin,
                     name,
@@ -218,9 +218,12 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                     trailing_lambda: argument.trailing_lambda,
                     contextual_call: true,
                     wrapped_contextual_call: true,
-                }));
+                })
+            };
+            if wrapped_contextual_call(argument.value, graph) {
+                return Ok(defer_to_expectation(argument));
             }
-            let ty = evaluate_expression(
+            let ty = match evaluate_expression(
                 semantics,
                 owner,
                 argument.value,
@@ -228,7 +231,16 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                 demand,
                 memo,
                 computing,
-            )?;
+            ) {
+                Ok(ty) => ty,
+                // A call whose own postponed lambda needs a variable only the enclosing
+                // parameter fixes (`sortedWith(compareBy { it.id })`) cannot be typed before that
+                // parameter is selected; it is re-evaluated under it.
+                Err(_) if call_with_postponed_lambda(argument.value, graph) => {
+                    return Ok(defer_to_expectation(argument));
+                }
+                Err(error) => return Err(error),
+            };
             Ok(SigCallArgumentProbe::Typed(ResolvedSigCallArgument {
                 ty,
                 origin: argument.origin,
@@ -265,7 +277,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
         fn materialize_argument<'a, S: SignatureSemantics>(
             semantics: &S,
             argument: &'a SigCallArgument,
-            expectation: SigCallArgumentExpectation,
+            expectation: &SigCallArgumentExpectation,
             evaluation: &mut ExpressionEvaluation<'a, '_>,
         ) -> Result<ResolvedSigCallArgument<'a>, DiagnosticId> {
             let owner = evaluation.owner;
@@ -292,7 +304,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                 let ty = evaluate_callable_reference(
                     semantics,
                     argument.value,
-                    expectation.ty,
+                    expectation,
                     &mut sub_evaluation,
                 )?;
                 return Ok(ResolvedSigCallArgument {
@@ -527,6 +539,14 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             // type parameter is not yet a concrete expectation.
             let thread_expected =
                 expected_result.get() != Ty::Unit && !expected_result.get().mentions_ty_param();
+            // A tail typed against an expectation that still names this builder frame's variables
+            // is evaluated without it first; the frame then solves those variables from the whole
+            // body (`add(null)` and the tail together), and the tail is completed once more
+            // against that solution, as kotlinc completes it with the variables fixed.
+            let memo_before = (!thread_expected
+                && expected_result.get() != Ty::Unit
+                && semantics.expects_scoped_solution(contextual_declaration, expected_result))
+            .then(|| memo.clone());
             let evaluated_result = if thread_expected {
                 let mut sub_evaluation = ExpressionEvaluation {
                     owner,
@@ -548,6 +568,45 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                 }
             } else {
                 evaluate_expression(semantics, owner, result, graph, demand, memo, computing)
+            };
+            let evaluated_result = match (evaluated_result, memo_before) {
+                (Ok(first), Some(before)) => {
+                    let related = semantics.contextual_function_result(
+                        contextual_declaration,
+                        first,
+                        expected_result,
+                    );
+                    match (
+                        related,
+                        semantics
+                            .solved_scoped_expectation(contextual_declaration, expected_result),
+                    ) {
+                        (Ok(_), Some(solved)) if solved.get() != first.get() => {
+                            let after_first = std::mem::replace(memo, before);
+                            let mut sub_evaluation = ExpressionEvaluation {
+                                owner,
+                                graph,
+                                demand,
+                                memo,
+                                computing,
+                            };
+                            match evaluate_expression_with_expected(
+                                semantics,
+                                result,
+                                solved,
+                                &mut sub_evaluation,
+                            ) {
+                                Some(Ok(second)) => Ok(second),
+                                _ => {
+                                    *memo = after_first;
+                                    Ok(first)
+                                }
+                            }
+                        }
+                        _ => Ok(first),
+                    }
+                }
+                (evaluated, _) => evaluated,
             };
             // The result is related to the expected one while the lambda's constraint frame is
             // still active: a discarded tail typed by a postponed variable constrains it to `Unit`.
@@ -630,7 +689,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             let mut first_failure = None;
             for index in postponed_arguments::argument_order(probes, expectations, arguments, graph)
             {
-                let expectation = expectations.get(index).copied().unwrap_or_default();
+                let expectation = expectations.get(index).cloned().unwrap_or_default();
                 if !scheduler.has_cross_argument_refinement() {
                     let mut sub_evaluation = ExpressionEvaluation {
                         owner,
@@ -642,7 +701,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                     match materialize_argument(
                         semantics,
                         &arguments[index],
-                        expectation,
+                        &expectation,
                         &mut sub_evaluation,
                     ) {
                         Ok(resolved) => {
@@ -672,7 +731,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         materialize_argument(
                             semantics,
                             &arguments[index],
-                            expectation,
+                            &expectation,
                             &mut sub_evaluation,
                         )
                     },
@@ -716,7 +775,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             let Some(index) = scheduler.refresh_candidate(materialized, expectations) else {
                 return Ok(false);
             };
-            let expectation = expectations.get(index).copied().unwrap_or_default();
+            let expectation = expectations.get(index).cloned().unwrap_or_default();
             scheduler.invalidate(index, memo);
             let (resolved, memo_entries) = postponed_arguments::transactional(
                 semantics,
@@ -733,7 +792,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                     materialize_argument(
                         semantics,
                         &arguments[index],
-                        expectation,
+                        &expectation,
                         &mut sub_evaluation,
                     )
                 },
@@ -747,7 +806,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
         fn evaluate_callable_reference<S: SignatureSemantics>(
             semantics: &S,
             expression: SigExprId,
-            expected: Option<ResolvedTy>,
+            expected: &SigCallArgumentExpectation,
             evaluation: &mut ExpressionEvaluation<'_, '_>,
         ) -> Result<ResolvedTy, DiagnosticId> {
             let owner = evaluation.owner;
@@ -858,6 +917,22 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             demand: &'state mut dyn FnMut(DeclarationId) -> Result<ResolvedSignature, DiagnosticId>,
             memo: &'state mut HashMap<SigExprId, ResolvedTy>,
             computing: &'state mut crate::fx_hash::HashSet<SigExprId>,
+        }
+
+        /// Whether `expression` is a call that passes a lambda literal.
+        fn call_with_postponed_lambda(expression: SigExprId, graph: &SignatureGraph) -> bool {
+            let arguments = match graph.expr(expression) {
+                Some(SigExpr::Call { arguments, .. } | SigExpr::MemberCall { arguments, .. }) => {
+                    arguments
+                }
+                _ => return false,
+            };
+            graph.call_arguments(arguments).iter().any(|argument| {
+                matches!(
+                    graph.expr(argument.value),
+                    Some(SigExpr::ContextualFunction { .. })
+                )
+            })
         }
 
         /// Whether an outer parameter expectation can reach a call only through a result wrapper.
@@ -1058,7 +1133,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                             materialize_argument(
                                 semantics,
                                 argument,
-                                expectations.get(index).copied().unwrap_or_default(),
+                                &expectations.get(index).cloned().unwrap_or_default(),
                                 &mut sub_evaluation,
                             )?,
                         )?
@@ -1475,7 +1550,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                             materialize_argument(
                                 semantics,
                                 argument,
-                                expectations.get(index).copied().unwrap_or_default(),
+                                &expectations.get(index).cloned().unwrap_or_default(),
                                 &mut sub_evaluation,
                             )?,
                         )?
@@ -1707,7 +1782,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         evaluate_callable_reference(
                             semantics,
                             expression,
-                            expected,
+                            &SigCallArgumentExpectation::deferred(expected),
                             &mut sub_evaluation,
                         )
                     }
@@ -1733,7 +1808,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         evaluate_callable_reference(
                             semantics,
                             expression,
-                            expected,
+                            &SigCallArgumentExpectation::deferred(expected),
                             &mut sub_evaluation,
                         )
                     }
@@ -2003,7 +2078,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                             resolved_arguments.push(materialize_argument(
                                 semantics,
                                 argument,
-                                expectations.get(index).copied().unwrap_or_default(),
+                                &expectations.get(index).cloned().unwrap_or_default(),
                                 &mut sub_evaluation,
                             )?);
                         }

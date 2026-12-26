@@ -372,6 +372,46 @@ pub(crate) fn retain_most_specific_declarations<T>(
     });
 }
 
+/// Retain only the most specific callable declarations in `candidates` using declaration
+/// specificity and the non-genericity tiebreaker.
+pub(crate) fn retain_most_specific_functions(
+    src: &dyn SymbolSource,
+    candidates: Vec<FunctionInfo>,
+) -> Vec<FunctionInfo> {
+    if candidates.len() <= 1 {
+        return candidates;
+    }
+    let mut contenders = candidates
+        .into_iter()
+        .map(|candidate| {
+            let generic = candidate
+                .generic_sig
+                .as_ref()
+                .is_some_and(|signature| !signature.formals.is_empty());
+            let parameters = candidate.semantic_params().into_owned();
+            (candidate, parameters, generic)
+        })
+        .collect::<Vec<_>>();
+    retain_most_specific_declarations(
+        src,
+        None,
+        &mut contenders,
+        |(candidate, parameters, generic)| {
+            let receiver = candidate
+                .is_extension()
+                .then(|| candidate.semantic_receiver())
+                .flatten();
+            let member_owner = (candidate.kind == crate::libraries::FnKind::Member)
+                .then_some(candidate.callable.owner);
+            (receiver, parameters.as_slice(), *generic, member_owner)
+        },
+    );
+    contenders
+        .into_iter()
+        .map(|(candidate, _, _)| candidate)
+        .collect()
+}
+
 struct ApplicableExtension {
     candidate: usize,
     receiver: Option<Ty>,

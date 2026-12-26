@@ -3678,10 +3678,15 @@ fn unescape_into(inner: &str, out: &mut KtStringBuf) {
 
 /// Parse an integer literal: decimal, `0x`/`0X` hex, or `0b`/`0B` binary, with `_` separators.
 /// Parses into `u64` (so `0xFFFFFFFF`/`0xFFFFFFFFFFFFFFFF` fit) then reinterprets as `i64`.
+/// A numeric literal's text without its `_` digit separators, which Kotlin allows between digits.
+fn without_digit_separators(text: &str) -> String {
+    text.chars().filter(|c| *c != '_').collect()
+}
+
 fn parse_int_literal(text: &str) -> i64 {
     // Strip trailing type suffixes (L, u, U, uL, UL) before parsing.
     let text = text.trim_end_matches(['L', 'l', 'u', 'U']);
-    let t: String = text.chars().filter(|c| *c != '_').collect();
+    let t = without_digit_separators(text);
     let (radix, digits) = if let Some(h) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
         (16, h)
     } else if let Some(b) = t.strip_prefix("0b").or_else(|| t.strip_prefix("0B")) {
@@ -3700,7 +3705,7 @@ fn parse_int_literal(text: &str) -> i64 {
 
 fn parse_unsigned_literal_bits(text: &str) -> u64 {
     let text = text.trim_end_matches(['L', 'l', 'u', 'U']);
-    let t: String = text.chars().filter(|c| *c != '_').collect();
+    let t = without_digit_separators(text);
     let (radix, digits) = if let Some(h) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
         (16, h)
     } else if let Some(b) = t.strip_prefix("0b").or_else(|| t.strip_prefix("0B")) {

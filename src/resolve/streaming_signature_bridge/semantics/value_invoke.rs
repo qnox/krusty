@@ -237,6 +237,7 @@ impl ProductionSignatureSemantics<'_> {
                         &slots,
                         &parameters,
                         &inlined,
+                        crate::fir::IntegerLiteralBounds::empty(),
                         refresh_typed_postponed,
                     ),
                 );

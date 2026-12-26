@@ -392,7 +392,7 @@ kt_int kt_collection_size(KRef collection) {
 }
 
 kt_boolean kt_is_runtime_collection(KRef value) {
-    return kt_is_runtime_list(value) || kt_is_list_iterator(value) ||
+    return kt_is_runtime_list(value) || kt_is_list_iterator(value) || kt_is_map_iterator(value) ||
            kt_is_unsigned_array(value) || kt_map_collection_size(value) >= 0;
 }
 
@@ -645,6 +645,17 @@ KRef kt_mutable_list_of(KRef elements) {
     KRef list = kt_mutable_list_with_capacity(length);
     kt_array_copy_into(((KMutableList *)list)->elements, 0, elements);
     ((KMutableList *)list)->size = length;
+    return list;
+}
+
+/* `listOf(x)` as Kotlin/Native's standard library has it, `arrayListOf(x)`: a growable list of the
+   one element, which a program can cast to `MutableList` and add to. Emitted only where the
+   program asks for kotlinc-native's runtime; `kt_list_single` is this runtime's own answer. */
+KRef kt_mutable_list_single(KRef value) {
+    /* `value` stays live in this parameter across the allocations. */
+    KRef list = kt_mutable_list_with_capacity(1);
+    kt_elements_of(((KMutableList *)list)->elements)[0] = value;
+    ((KMutableList *)list)->size = 1;
     return list;
 }
 
@@ -1366,6 +1377,58 @@ void kt_list_iterator_set(KRef iterator, KRef element) {
         return;
     }
     (void)kt_mutable_list_set(self->list, self->last, element);
+}
+
+static void kt_list_iterator_remove(KRef iterator);
+
+/* `MutableIterator.remove` of one of the runtime's iterators: a map's, set's or view's, or a
+   list's. */
+void kt_iterator_remove(KRef iterator) {
+    if (kt_is_map_iterator(iterator)) {
+        kt_map_iterator_remove(iterator);
+        return;
+    }
+    kt_list_iterator_remove(iterator);
+}
+
+/* A list iterator's `remove`: removes the element the last `next()` or `previous()` answered and
+   leaves the iterator just before what followed it. As Kotlin/Native's does, it raises
+   `ConcurrentModificationException` when the list changed under the iterator and
+   `IllegalStateException` when there is no such element yet or it was already removed. */
+static void kt_list_iterator_remove(KRef iterator) {
+    KListIterator *self = kt_list_iterator_of(iterator);
+    if (kt_list_version(self->list) != self->modifications) {
+        kt_throw(kt_throwable_new(&kt_type_concurrent_modification_exception, NULL));
+        return;
+    }
+    if (self->last < 0) {
+        kt_illegal_state(kt_string_utf8("Call next() or previous() before removing element from the iterator.", 66));
+        return;
+    }
+    (void)kt_mutable_list_remove_at(self->list, self->last);
+    if (kt_pending_exception() != NULL) {
+        return;
+    }
+    self->at = self->last;
+    self->last = -1;
+    self->modifications = kt_list_version(self->list);
+}
+
+/* `MutableListIterator.add`: inserts the element before the one `next()` would answer, after the
+   one `previous()` would; the next `next()` is unaffected and the next `previous()` answers it. */
+void kt_list_iterator_add(KRef iterator, KRef element) {
+    KListIterator *self = kt_list_iterator_of(iterator);
+    if (kt_list_version(self->list) != self->modifications) {
+        kt_throw(kt_throwable_new(&kt_type_concurrent_modification_exception, NULL));
+        return;
+    }
+    kt_mutable_list_add_at(self->list, self->at, element);
+    if (kt_pending_exception() != NULL) {
+        return;
+    }
+    self->at++;
+    self->last = -1;
+    self->modifications = kt_list_version(self->list);
 }
 
 kt_int kt_list_iterator_next_index(KRef iterator) { return kt_list_iterator_of(iterator)->at; }
@@ -2616,6 +2679,80 @@ static KRef kt_iterable_snapshot(KRef iterable, kt_boolean reversed) {
 }
 
 KRef kt_iterable_to_list(KRef iterable) { return kt_iterable_snapshot(iterable, 0); }
+
+/* `Iterable<T>.toList()` where the program did not ask for the standard library's body. Kotlin
+   promises a list of the receiver's elements and nothing about its class. A list this runtime made
+   read-only has no writer left, so it is its own snapshot; a growable list is copied once, into
+   storage of its exact size; a set and a range of a list are read into storage of their size;
+   everything else is walked into a list that grows. */
+KRef kt_iterable_read_only_list(KRef iterable) {
+    if (iterable == NULL) {
+        kt_null_receiver();
+        return NULL;
+    }
+    if (iterable->header.type == &kt_type_list) {
+        return iterable;
+    }
+    if (iterable->header.type == &kt_type_mutable_list) {
+        kt_int size = ((const KMutableList *)iterable)->size;
+        KRef elements = kt_array_new(&kt_type_array, size);
+        /* Built before the copy so the array is a root through it. */
+        KRef result = kt_list_of(elements);
+        memcpy(kt_elements_of(elements), kt_elements_of(((const KMutableList *)iterable)->elements),
+               (size_t)size * sizeof(KRef));
+        return result;
+    }
+    /* A set or a view of a map knows its size, so its elements go straight into their storage. */
+    kt_int size = kt_is_map(iterable) ? -1 : kt_map_collection_size(iterable);
+    if (size >= 0) {
+        KRef elements = kt_array_new(&kt_type_array, size);
+        KRef result = kt_list_of(elements);
+        KRef iterator = kt_iterable_iterator(iterable);
+        for (kt_int at = 0; at < size && kt_more(iterator); at++) {
+            KRef element = kt_iterator_next(iterator);
+            if (kt_raised()) {
+                return NULL;
+            }
+            kt_elements_of(elements)[at] = element;
+        }
+        return kt_raised() ? NULL : result;
+    }
+    /* A range of a list is read by index, which also raises for a range its list outgrew. */
+    if (kt_is_sub_list(iterable)) {
+        kt_int length = kt_list_size(iterable);
+        if (kt_raised()) {
+            return NULL;
+        }
+        KRef elements = kt_array_new(&kt_type_array, length);
+        KRef result = kt_list_of(elements);
+        for (kt_int at = 0; at < length; at++) {
+            KRef element = kt_list_get(iterable, at);
+            if (kt_raised()) {
+                return NULL;
+            }
+            kt_elements_of(elements)[at] = element;
+        }
+        return result;
+    }
+    KRef growing = kt_mutable_list_new();
+    KRef iterator = kt_iterable_iterator(iterable);
+    while (kt_more(iterator)) {
+        KRef element = kt_iterator_next(iterator);
+        if (kt_raised()) {
+            return NULL;
+        }
+        kt_mutable_list_add(growing, element);
+    }
+    if (kt_raised()) {
+        return NULL;
+    }
+    /* Nothing else holds the list that grew, so storage it filled exactly becomes the answer's. */
+    const KMutableList *grown = (const KMutableList *)growing;
+    if (grown->size == kt_length_of(grown->elements)) {
+        return kt_list_of(grown->elements);
+    }
+    return kt_frozen(growing, 0);
+}
 
 KRef kt_iterable_reversed(KRef iterable) { return kt_iterable_snapshot(iterable, 1); }
 

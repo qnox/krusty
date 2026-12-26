@@ -168,7 +168,7 @@ mod tests {
     fn a_program_reproduces_kotlinc_natives_library_unless_it_fixes_its_defects() {
         use krusty::kotlin_version::{KotlinVersion, QuirkFixes, QuirkKind, ReferenceProfile};
         let reproduced = ReferenceProfile::of_release(KotlinVersion::V2_4_21);
-        assert_eq!(library_quirks(reproduced), 7);
+        assert_eq!(library_quirks(reproduced), 23);
         let jvm = reproduced.with_fixes(QuirkFixes::all(QuirkKind::PlatformBehavior));
         assert_eq!(library_quirks(jvm), 0);
         let fixes = QuirkFixes::from_argument(

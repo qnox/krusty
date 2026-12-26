@@ -25,11 +25,12 @@ pub(crate) use classifier_reference::ClassifierReferenceStep;
 mod classifier_scope;
 mod classifier_static_scope;
 pub(crate) mod contextual_call_parameters;
+pub(crate) use contextual_call_parameters::integer_literal_lower_bounds_beside;
 
 pub(crate) use classifier_scope::{
     classifier_candidates_at_import_level, classifier_precedence_levels,
     explicit_classifier_candidates, scoped_classifier_candidates_at_import_level,
-    ClassifierImportLevel, ScopedClassifier,
+    unique_companion_candidate, ClassifierImportLevel, ScopedClassifier,
 };
 mod declaration_specificity;
 mod default_call_shape;
@@ -61,7 +62,7 @@ use property_references::{
     build_property_reference_from_declaration, select_extension_property_ref,
 };
 mod argument_parameter_mapping;
-mod qualified_classifiers;
+pub(crate) mod qualified_classifiers;
 pub(crate) use argument_parameter_mapping::{argument_constraints, value_parameter_of_argument};
 mod raw_member_view;
 pub(crate) use qualified_classifiers::{ClassifierMiss, CompletedClassifierPath};
@@ -76,7 +77,7 @@ pub(crate) use scope_level_values::ScopedValue;
 mod selected_call_instantiation;
 mod separately_mapped_selection;
 pub(crate) use selected_call_instantiation::{
-    declaration_default_callable, has_bare_bounded_formal_parameter, selected_default_callable,
+    call_has_bare_bounded_candidate, declaration_default_callable, selected_default_callable,
 };
 pub(crate) mod selected_constructor;
 pub(crate) use selected_constructor::SelectedConstructorDeclaration;
@@ -101,6 +102,7 @@ pub(crate) use callable_shapes::{
 pub(crate) use declaration_specificity::{
     declaration_dominance_maxima, declarations_equally_specific, declarations_incomparable,
     fixed_arity_then_fewer_omitted_defaults, mapped_call_shape, retain_most_specific_declarations,
+    retain_most_specific_functions,
 };
 use extension_specialization::{
     bind_defaulted_ext_ret, bind_defaulted_ext_ret_slots, bind_ext_ret, bind_ext_ret_tracking,

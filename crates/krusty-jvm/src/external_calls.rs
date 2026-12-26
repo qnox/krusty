@@ -1279,6 +1279,7 @@ fn realize_expressions(
                 | krusty::libraries::CompilerIntrinsic::ArraySet
                 | krusty::libraries::CompilerIntrinsic::ArrayFactory(_)
                 | krusty::libraries::CompilerIntrinsic::ListStorageConstruction(_)
+                | krusty::libraries::CompilerIntrinsic::IterableToList
                 | krusty::libraries::CompilerIntrinsic::CharCode
                 | krusty::libraries::CompilerIntrinsic::StringLength
                 | krusty::libraries::CompilerIntrinsic::Assert { .. }

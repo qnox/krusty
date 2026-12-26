@@ -230,6 +230,14 @@ impl super::SymbolResolver<'_> {
     ) -> CandidateSelection<ScopedClassifier> {
         select(&self.src, self.fn_scope, name)
     }
+
+    /// [`Self::scoped_classifier_in_scope`] for the root of an expression qualifier.
+    pub(crate) fn scoped_expression_qualifier_in_scope(
+        &self,
+        name: &str,
+    ) -> CandidateSelection<ScopedClassifier> {
+        expression_qualifier(&self.src, self.fn_scope, name)
+    }
 }
 
 /// One rung of classifier import precedence.
@@ -336,6 +344,54 @@ pub(super) fn select(
     source: &dyn SymbolSource,
     scope: Option<FunctionScopeRef<'_>>,
     name: &str,
+) -> CandidateSelection<ScopedClassifier> {
+    scoped_selection_with(source, scope, name, choose)
+}
+
+/// If `candidates` has more than one entry and exactly one of them owns a companion object in
+/// `source`, return that lone companion owner's index; otherwise `None`.
+pub(crate) fn unique_companion_candidate<T>(
+    source: &dyn SymbolSource,
+    candidates: &[T],
+    classifier: impl Fn(&T) -> TypeName,
+) -> Option<usize> {
+    if candidates.len() <= 1 {
+        return None;
+    }
+    let mut with_companion = candidates.iter().enumerate().filter(|(_, candidate)| {
+        source
+            .classifier(classifier(candidate))
+            .is_some_and(|declaration| declaration.companion_object.is_some())
+    });
+    match (with_companion.next(), with_companion.next()) {
+        (Some((index, _)), None) => Some(index),
+        _ => None,
+    }
+}
+
+/// [`select`] for the root of an expression qualifier (`Some.foo`). Where one rung holds several
+/// classifiers, kotlinc keeps those that also denote a value, a class with a companion object, and
+/// only the remaining tie is an ambiguity: a lone companion owner is the qualifier.
+pub(super) fn expression_qualifier(
+    source: &dyn SymbolSource,
+    scope: Option<FunctionScopeRef<'_>>,
+    name: &str,
+) -> CandidateSelection<ScopedClassifier> {
+    scoped_selection_with(source, scope, name, |mut candidates| {
+        if let Some(index) =
+            unique_companion_candidate(source, &candidates, |candidate| candidate.classifier)
+        {
+            candidates = vec![candidates.swap_remove(index)];
+        }
+        choose(candidates)
+    })
+}
+
+fn scoped_selection_with(
+    source: &dyn SymbolSource,
+    scope: Option<FunctionScopeRef<'_>>,
+    name: &str,
+    choose: impl Fn(Vec<ScopedClassifier>) -> CandidateSelection<ScopedClassifier>,
 ) -> CandidateSelection<ScopedClassifier> {
     match scope {
         None => CandidateSelection::None,
