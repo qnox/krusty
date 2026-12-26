@@ -716,10 +716,12 @@ pub(super) fn declarations(
         }
         // A final member of a class the target lays out is emitted from its body as a function of
         // its receiver; the target realizes only what has no body of its own to emit.
-        let represented_final_member = member
-            && selected.class_contract().is_some_and(|class| {
-                crate::klib_lowering::emits_represented_final_member(selected, class, bodies)
-            });
+        let represented_final_member = facts
+            .left_member(&identity, capabilities.target_represents_classifier)
+            || (member
+                && selected.class_contract().is_some_and(|class| {
+                    crate::klib_lowering::emits_represented_final_member(selected, class, bodies)
+                }));
         let emits_body = !externals.contains_key(&identity)
             && (!member || represented_final_member)
             && (!external_member || object_default || represented_final_member)
@@ -1413,9 +1415,10 @@ pub(super) fn ordinary_roots<'a>(
         // one the target lays out itself (an array's `IntIterator`), which only a class the target
         // represents has; every instance of any other class is built by a constructor of the
         // program.
-        let represented_final = selected.class_contract().is_some_and(|class| {
-            crate::klib_lowering::emits_represented_final_member(selected, class, bodies)
-        });
+        let represented_final = callees.leaves_member(selected)
+            || selected.class_contract().is_some_and(|class| {
+                crate::klib_lowering::emits_represented_final_member(selected, class, bodies)
+            });
         if !callable.is_top_level()
             && !represented_final
             && selected.class_contract().is_some_and(|class| {

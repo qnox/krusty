@@ -210,10 +210,39 @@ impl KlibIrArena {
                     reflection_target: Some(target),
                     ..
                 } if include_references => calls.push(target),
+                // A read of a field the body's class declares is a read of the property when the
+                // target owns the class's layout, so its getter is a dependency of the body.
+                KlibIrExprKind::GetField {
+                    symbol,
+                    receiver: Some(_),
+                    ..
+                } => calls.extend(self.field_getter(symbol)),
                 _ => {}
             }
         }
         calls.into_iter()
+    }
+
+    /// The getter of the property of this arena whose backing field is `field`.
+    pub(crate) fn field_getter(&self, field: &KlibIrSymbol) -> Option<&KlibIrSymbol> {
+        self.classes.iter().find_map(|class| {
+            class.members.iter().find_map(|member| match member {
+                KlibIrMember::Property(property)
+                    if property
+                        .backing_field
+                        .as_ref()
+                        .is_some_and(|backing| backing.base.symbol == *field) =>
+                {
+                    // Only a getter the compiler supplied is the field read: a written one may do
+                    // more than return the field.
+                    let getter = &self.function(property.getter?).base;
+                    (getter.origin == crate::klib_libraries::DEFAULT_PROPERTY_ACCESSOR
+                        && matches!(getter.symbol.signature, KlibIrSignature::Accessor(_)))
+                    .then_some(&getter.symbol)
+                }
+                _ => None,
+            })
+        })
     }
 
     /// The loops of `function`'s body that a `break` names, including one in a lambda the body

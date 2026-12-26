@@ -1657,6 +1657,16 @@ impl<'s> CallLinker for Linker<'_, 's> {
         self.static_storage(ir, field)
     }
 
+    fn field_getter(
+        &mut self,
+        function: &KlibIrSymbol,
+        field: &KlibIrSymbol,
+    ) -> Option<KlibIrSymbol> {
+        self.sources
+            .bodies
+            .module_property_getter_of_field(&self.active_module, function, field)
+    }
+
     fn singleton(
         &mut self,
         ir: &mut IrFile,

@@ -318,6 +318,13 @@ impl Backend for CraneliftBackend {
         lower::realizes_dependency_getter(signature)
     }
 
+    fn leaves_represented_member_to_library(
+        &self,
+        declaration: krusty::backend::DependencyCallableSignature<'_>,
+    ) -> bool {
+        lower::leaves_represented_member_to_library(declaration)
+    }
+
     fn represents_dependency_classifier(
         &self,
         classifier: krusty::backend::DependencyClassifier,

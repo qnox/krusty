@@ -369,6 +369,16 @@ pub trait Backend: Sync {
         false
     }
 
+    /// Whether the target leaves this member of a classifier it represents to the library: the
+    /// target answers a member of such a classifier at its receiver only where it names the exact
+    /// declaration, so every other member runs its serialized body as a function of its receiver.
+    fn leaves_represented_member_to_library(
+        &self,
+        _declaration: DependencyCallableSignature<'_>,
+    ) -> bool {
+        false
+    }
+
     /// [`represents_dependency_classifier`](Self::represents_dependency_classifier) as a value
     /// common lowering keeps for the file, which is how it decides what the target lays out.
     fn dependency_classifier_representation(
