@@ -36,6 +36,8 @@ use crate::metadata::klib_ir::tree::{
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol};
 use crate::types::{Ty, TypeName};
 
+mod body_header;
+use body_header::{block_statements, body_header};
 mod class_construction;
 pub(super) use class_construction::OUTER_INSTANCE_FIELD;
 mod constructor_linking;
@@ -44,6 +46,7 @@ use default_forwarders::{parameter_defaults, parameter_vararg};
 mod enum_materialization;
 mod fake_overrides;
 mod file_private_functions;
+mod function_invocation;
 mod host_imports;
 mod inherited_defaults;
 mod js_externals;
@@ -1557,6 +1560,10 @@ impl<'s> CallLinker for Linker<'_, 's> {
             || super::callable_references::function_supertype(sub, sup)
     }
 
+    fn inherits_function_invocation(&self, callee: &KlibPublicIdSignature, arity: usize) -> bool {
+        self.inherits_function_supertype_invocation(callee, arity)
+    }
+
     fn is_subtype_over(
         &self,
         parameters: &super::klib_types::KlibTypeParameters,
@@ -1775,7 +1782,14 @@ impl<'s> CallLinker for Linker<'_, 's> {
         symbol: &KlibIrSymbol,
         member: super::function_type_invoke::InvokeImplementation<'_>,
     ) -> Result<(), KlibBodyDeclineReason> {
-        super::function_type_invoke::publish_override(self.sources.declarations, ir, symbol, member)
+        super::function_type_invoke::publish_overrides(
+            self.sources.declarations,
+            self.sources.bodies,
+            &self.active_module,
+            ir,
+            std::slice::from_ref(symbol),
+            member,
+        )
     }
 
     fn external_override(
@@ -2745,44 +2759,6 @@ impl<'s> Linker<'_, 's> {
             abstract_slot: false,
         });
         Ok(declared)
-    }
-}
-
-/// The statements of the body `function` serializes.
-fn block_statements(
-    function: &KlibIrFunction,
-) -> Result<&[KlibIrStatement], KlibBodyDeclineReason> {
-    match &function.body {
-        None => Err(KlibBodyDeclineReason::NoBody),
-        Some(KlibIrBody::Synthetic(_)) => Err(KlibBodyDeclineReason::SyntheticBody),
-        Some(KlibIrBody::Block(statements)) => Ok(statements),
-    }
-}
-
-/// The header of a body this unit emits. A member of a generic class names its class's type
-/// parameters, bound from the class's own header.
-fn body_header(
-    selected: Option<KlibBodyCallable<'_>>,
-    arena: &KlibIrArena,
-    function: &KlibIrFunction,
-    bodies: &KlibDeclarationBodies,
-) -> Result<super::function_lowering::FunctionHeader, KlibBodyDeclineReason> {
-    match selected.filter(|selected| {
-        selected
-            .class_contract()
-            .is_some_and(|class| !class.parameters.formals.is_empty())
-    }) {
-        Some(member) => {
-            let class = super::class_headers::authenticate(member, bodies)?;
-            super::function_lowering::raw_function_header_with_class(
-                Some(member),
-                HeaderPurpose::Body(None),
-                arena,
-                function,
-                class.types,
-            )
-        }
-        None => function_header(selected, arena, function),
     }
 }
 
