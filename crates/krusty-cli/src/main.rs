@@ -959,6 +959,7 @@ pub fn compile(opts: &cli::Options, stderr: Printed<'_>) -> Result<usize, Compil
     let libraries = JvmLibraries::new(cp.clone()).map(|libraries| {
         libraries
             .with_api_version(opts.language_settings.api_version)
+            .with_jsr305(opts.jsr305.clone())
             .with_concurrent_map_purely_implemented(
                 opts.language_settings
                     .features

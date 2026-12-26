@@ -74,6 +74,8 @@ mod krusty_case_workers;
 mod mock_runtime_support;
 #[path = "native_dependency_body_conversions.rs"]
 mod native_dependency_body_conversions;
+#[path = "native_dependency_delegated_property_setter.rs"]
+mod native_dependency_delegated_property_setter;
 #[path = "native_dependency_file_private_class_properties.rs"]
 mod native_dependency_file_private_class_properties;
 #[path = "plugin_box_corpus.rs"]
