@@ -251,10 +251,16 @@ static void kt_release(KThread *thread) {
    exactly as the registers `kt_native_enter` records do. The thread leaves the way it does for a
    foreign call and takes the lock back after the waiter has had a chance to get it: the lock is not
    fair, and without the pause the thread would often win it again before the waiter ran. */
+void kt_initializer_enter(void) { kt_running->initializer_depth++; }
+void kt_initializer_leave(void) { kt_running->initializer_depth--; }
+
 #if defined(__linux__)
 void kt_safepoint_yield(uintptr_t sp) {
     KThread *thread = kt_running;
     __atomic_store_n(&kt_safepoint_requested, 0, __ATOMIC_RELAXED);
+    if (thread->initializer_depth != 0) {
+        return;
+    }
     thread->saved_sp = sp;
     kt_release(thread);
     /* Sleeps only while the lock is still free, and for no longer than a waiter needs to wake. */
