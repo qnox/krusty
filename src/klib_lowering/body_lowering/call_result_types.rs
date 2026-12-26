@@ -32,6 +32,9 @@ pub(super) fn checked_call_result(
             .any(|identity| identity == formal.as_str()),
         _ => false,
     };
+    if written_at_the_top_type(declared, applied, serialized) {
+        return Ok(applied);
+    }
     if (erased_class_formal
         && matches!(serialized.kind(), TyKind::TyParam(_, bound) if bound == applied))
         || same_type(applied, serialized)
@@ -42,6 +45,31 @@ pub(super) fn checked_call_result(
         Ok(serialized)
     } else {
         Err(mismatch("a call is typed apart from its callee's result"))
+    }
+}
+
+/// Whether a result the callee declares as a type parameter (`CopyableThrowable<T>.createCopy():
+/// T?`) is serialized as the top type of its nullability. A call over a star-projected receiver
+/// (`CopyableThrowable<*>`) is typed by the capture of that star, which a self-bounded parameter
+/// (`T : CopyableThrowable<T>`) approximates to `Any?` in the producer's serialization although the
+/// applied type is the bound's own face. `Any?` admits every instantiation, so it admits the applied
+/// result, and the call keeps the applied type.
+fn written_at_the_top_type(declared: Ty, applied: Ty, serialized: Ty) -> bool {
+    matches!(declared.non_null().kind(), TyKind::TyParam(..))
+        && applied.is_nullable() == serialized.is_nullable()
+        && serialized.non_null() == Ty::obj("kotlin/Any")
+}
+
+/// The type of a call the KLIB serializes at `serialized` whose callee's checked result is
+/// `applied`: the applied one where the serialization is only the top type of the same
+/// nullability, which [`checked_call_result`] accepts for a type-parameter result.
+pub(super) fn narrowed_top_result(serialized: Ty, applied: Ty) -> Ty {
+    if applied.is_nullable() == serialized.is_nullable()
+        && serialized.non_null() == Ty::obj("kotlin/Any")
+    {
+        applied
+    } else {
+        serialized
     }
 }
 
@@ -494,6 +522,49 @@ mod tests {
             Err(KlibBodyDeclineReason::SignatureMismatch(
                 "a call is typed apart from its callee's result".to_owned(),
             )),
+        );
+    }
+    #[test]
+    fn a_type_parameter_result_may_be_serialized_at_the_top_type() {
+        let exact_type = |left, right| left == right;
+        let any = Ty::obj("kotlin/Any");
+        let throwable = Ty::obj("kotlin/Throwable");
+        let formal = Ty::ty_param("T", throwable);
+        let result = |declared: Ty, applied: Ty, serialized: Ty| {
+            checked_call_result(declared, &[], applied, serialized, exact_type, &invariant)
+        };
+        // `createCopy(): T?` over a `CopyableThrowable<*>` is serialized `Any?`.
+        assert_eq!(
+            result(
+                Ty::nullable(formal),
+                Ty::nullable(throwable),
+                Ty::nullable(any)
+            ),
+            Ok(Ty::nullable(throwable))
+        );
+        // Neither another supertype, nor a lost nullability, nor a result no parameter declares.
+        let disagreement = Err(KlibBodyDeclineReason::SignatureMismatch(
+            "a call is typed apart from its callee's result".to_owned(),
+        ));
+        assert_eq!(
+            result(
+                Ty::nullable(formal),
+                Ty::nullable(throwable),
+                Ty::nullable(Ty::obj("kotlin/CharSequence"))
+            ),
+            disagreement
+        );
+        assert_eq!(
+            result(Ty::nullable(formal), Ty::nullable(throwable), any),
+            disagreement
+        );
+        assert_eq!(
+            result(
+                Ty::nullable(throwable),
+                Ty::nullable(throwable),
+                Ty::nullable(any)
+            ),
+            disagreement
         );
     }
 }

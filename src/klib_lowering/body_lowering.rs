@@ -1035,7 +1035,18 @@ impl<'a> BodyLowering<'a> {
                 if let Some(qualifier) = super_qualifier {
                     (self.super_call(qualifier, access, ty)?, ty)
                 } else {
-                    (self.call(access, ty)?, ty)
+                    let call = self.call(access, ty)?;
+                    // A result the producer wrote at the top type keeps the type the call applied.
+                    let ty = match self.ir.expr(call) {
+                        IrExpr::Call { callee, .. } => match &**callee {
+                            Callee::External { ret, .. } => {
+                                call_result_types::narrowed_top_result(ty, *ret)
+                            }
+                            _ => ty,
+                        },
+                        _ => ty,
+                    };
+                    (call, ty)
                 }
             }
             KlibIrExprKind::Return { target, value } => {
