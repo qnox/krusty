@@ -30,6 +30,16 @@ fun box(): String {
         if (text.hashCode() != reference(text)) return "second hash of \"$text\""
         if (text.length > 0 && text[text.length - 1] == '\u0000') return "unexpected"
         if (text.hashCode() != reference(text)) return "hash after length of \"$text\""
+        // A piece cut from a text whose hash is already kept hashes by its own text, whether it is
+        // cut before or after its parent's hash was asked for.
+        for (from in listOf(0, text.length / 3, text.length / 2)) {
+            if (from < text.length && text[from].isLowSurrogate()) continue
+            val tail = text.substring(from)
+            if (tail.hashCode() != reference(tail)) return "hash of tail $from of \"$text\""
+            if (tail.hashCode() != reference(tail)) return "second hash of tail $from of \"$text\""
+            val head = text.substring(0, from)
+            if (head.hashCode() != reference(head)) return "hash of head $from of \"$text\""
+        }
     }
     val builder = StringBuilder("abc")
     val first = builder.toString()
