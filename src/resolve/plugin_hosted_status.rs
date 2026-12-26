@@ -12,8 +12,8 @@ use crate::fx_hash::{HashMap, HashSet};
 use crate::plugin_ir::types::{class_name, package_name};
 use crate::types::{TypeName, Visibility};
 use krusty_plugin_api::fir::{
-    ClassHeader, ClassKind, ClassStatus, MemberHeader, MemberKind, MemberStatus, Modality,
-    ModuleHeaders, ModuleStatuses, TopLevelHeader, Visibility as HeaderVisibility,
+    AnnotationHeader, ClassHeader, ClassKind, ClassStatus, MemberHeader, MemberKind, MemberStatus,
+    Modality, ModuleHeaders, ModuleStatuses, TopLevelHeader, Visibility as HeaderVisibility,
 };
 
 use super::plugin_status::OpenByDefault;
@@ -308,6 +308,14 @@ impl Declarations<'_> {
             .stated(self.table, self.headers, self.classifier_types, stub)
     }
 
+    /// `stub`'s annotations as a header states them. The resolved arguments are not sent yet.
+    fn bare_annotations(&self, stub: &DeclarationStub) -> Vec<AnnotationHeader> {
+        self.annotations(stub)
+            .into_iter()
+            .map(|class| AnnotationHeader::bare(class_name(class)))
+            .collect()
+    }
+
     fn is_primary(&self, owner: DeclarationId, constructor: DeclarationId) -> bool {
         self.classifier_types
             .get(&owner)
@@ -366,7 +374,7 @@ impl Declarations<'_> {
                 visibility(stub.visibility)
             },
             modality,
-            annotations: self.annotations(stub).into_iter().map(class_name).collect(),
+            annotations: self.bare_annotations(stub),
             type_parameters: types.type_parameters,
             captured_type_parameters: types.captured_type_parameters,
             supertypes: types.supertypes,
@@ -432,7 +440,7 @@ impl Declarations<'_> {
             annotations: if flags.has(F::LOCAL_CLASS) {
                 Vec::new()
             } else {
-                self.annotations(stub).into_iter().map(class_name).collect()
+                self.bare_annotations(stub)
             },
             type_parameters: Vec::new(),
             context_parameters: Vec::new(),
