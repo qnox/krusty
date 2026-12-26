@@ -227,6 +227,24 @@ void kt_runtime_init(void *stack_bottom);
    enough has been allocated since the last collection. Never returns NULL: exhaustion exits. */
 KT_NEVER_THROWS void *kt_gc_allocate(const KType *type, uint32_t size);
 
+/* The same for an object of a size the caller knows, one function per size class: the object is
+   `kt_gc_allocate(type, bytes)` with the class looked up when this is compiled. Each is declared
+   here by its class size in bytes, which is how generated code finds the function for an object. */
+KT_NEVER_THROWS void *kt_gc_allocate_16(const KType *type);
+KT_NEVER_THROWS void *kt_gc_allocate_32(const KType *type);
+KT_NEVER_THROWS void *kt_gc_allocate_48(const KType *type);
+KT_NEVER_THROWS void *kt_gc_allocate_64(const KType *type);
+KT_NEVER_THROWS void *kt_gc_allocate_96(const KType *type);
+KT_NEVER_THROWS void *kt_gc_allocate_128(const KType *type);
+KT_NEVER_THROWS void *kt_gc_allocate_192(const KType *type);
+KT_NEVER_THROWS void *kt_gc_allocate_256(const KType *type);
+KT_NEVER_THROWS void *kt_gc_allocate_384(const KType *type);
+KT_NEVER_THROWS void *kt_gc_allocate_512(const KType *type);
+KT_NEVER_THROWS void *kt_gc_allocate_768(const KType *type);
+KT_NEVER_THROWS void *kt_gc_allocate_1024(const KType *type);
+KT_NEVER_THROWS void *kt_gc_allocate_1536(const KType *type);
+KT_NEVER_THROWS void *kt_gc_allocate_2048(const KType *type);
+
 /* Run a collection now. Automatic collections happen inside kt_gc_allocate. */
 void kt_gc_collect(void);
 /* The standard library's `GC.collect`, by the symbol its `@GCUnsafeCall` names. */

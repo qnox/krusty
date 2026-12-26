@@ -2114,6 +2114,12 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// A fresh, zeroed instance of the class `descriptor` describes.
     pub(super) fn allocate(&mut self, descriptor: DataId, size: u32) -> Result<Value, Unsupported> {
         let descriptor = self.data_address(descriptor);
+        // An instance's size is known here, so the function of its size class takes it; one larger
+        // than every class takes the general function.
+        if let Some(symbol) = crate::runtime::allocation_function(size) {
+            let object = self.runtime_call(symbol, &[any()], any(), &[descriptor])?;
+            return Ok(object.expect("an allocation function returns the object"));
+        }
         let size = self.builder.ins().iconst(types::I32, i64::from(size));
         let object = self.runtime_call(
             "kt_gc_allocate",

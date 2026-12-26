@@ -94,6 +94,32 @@ pub(crate) fn never_throws(symbol: &str) -> bool {
         .contains(symbol)
 }
 
+/// The allocation function for an object of `size` bytes: the smallest size class that holds it,
+/// as `kt_gc_allocate_<bytes>`, or `None` for an object larger than every class, which
+/// `kt_gc_allocate` takes. The classes are the ones the header declares.
+pub(crate) fn allocation_function(size: u32) -> Option<&'static str> {
+    static CLASSES: std::sync::OnceLock<Vec<(u32, &'static str)>> = std::sync::OnceLock::new();
+    let classes = CLASSES.get_or_init(|| allocation_classes(HEADER));
+    // A request is at least the header, which the smallest class holds.
+    classes
+        .iter()
+        .find(|(bytes, _)| *bytes >= size)
+        .map(|&(_, symbol)| symbol)
+}
+
+/// The `kt_gc_allocate_<bytes>` functions a header declares, smallest first.
+fn allocation_classes(header: &str) -> Vec<(u32, &str)> {
+    let mut classes: Vec<(u32, &str)> = marked_helpers(header)
+        .into_iter()
+        .filter_map(|symbol| {
+            let bytes = symbol.strip_prefix("kt_gc_allocate_")?.parse().ok()?;
+            Some((bytes, symbol))
+        })
+        .collect();
+    classes.sort_unstable();
+    classes
+}
+
 /// The names declared on a line that starts with `KT_NEVER_THROWS`: the identifier before the
 /// parameter list.
 fn marked_helpers(header: &str) -> std::collections::HashSet<&str> {
@@ -128,7 +154,7 @@ mod tests {
             .map(|path| std::fs::read_to_string(path).expect("read a runtime source"))
             .collect();
         let marked = super::marked_helpers(super::HEADER);
-        assert_eq!(marked.len(), 15, "the marked helpers: {marked:?}");
+        assert_eq!(marked.len(), 29, "the marked helpers: {marked:?}");
         for name in marked {
             let definition = format!("{name}(");
             let body = sources
@@ -143,6 +169,22 @@ mod tests {
                 "`{name}` is marked KT_NEVER_THROWS but its body raises an exception"
             );
         }
+    }
+
+    /// An object takes the function of the smallest size class that holds it, and one larger than
+    /// every class the general function.
+    #[test]
+    fn an_object_takes_the_allocation_function_of_its_size_class() {
+        assert_eq!(super::allocation_function(1), Some("kt_gc_allocate_16"));
+        assert_eq!(super::allocation_function(16), Some("kt_gc_allocate_16"));
+        assert_eq!(super::allocation_function(17), Some("kt_gc_allocate_32"));
+        assert_eq!(super::allocation_function(64), Some("kt_gc_allocate_64"));
+        assert_eq!(super::allocation_function(65), Some("kt_gc_allocate_96"));
+        assert_eq!(
+            super::allocation_function(2048),
+            Some("kt_gc_allocate_2048")
+        );
+        assert_eq!(super::allocation_function(2049), None);
     }
 
     /// The line of a macro that defines `name` once per type, as `kt_compare_##suffix` does for

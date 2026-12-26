@@ -10,8 +10,15 @@
 /* The least allocation volume between collections; see kt_gc_collect for how it grows. */
 #define KT_MIN_COLLECT_BYTES (4u * 1024u * 1024u)
 
-static const uint32_t kt_size_classes[] = {16,  32,  48,  64,   96,   128,  192,
-                                           256, 384, 512, 768, 1024, 1536, 2048};
+/* The size classes, in bytes, with each one's index. `kt_gc_allocate_<bytes>` below is one per class,
+   which the generated code calls when it knows an object's size. */
+#define KT_SIZE_CLASSES(CLASS)                                                                    \
+    CLASS(0, 16) CLASS(1, 32) CLASS(2, 48) CLASS(3, 64) CLASS(4, 96) CLASS(5, 128) CLASS(6, 192) \
+    CLASS(7, 256) CLASS(8, 384) CLASS(9, 512) CLASS(10, 768) CLASS(11, 1024) CLASS(12, 1536)    \
+    CLASS(13, 2048)
+#define KT_SIZE_CLASS_BYTES(INDEX, BYTES) BYTES,
+static const uint32_t kt_size_classes[] = {KT_SIZE_CLASSES(KT_SIZE_CLASS_BYTES)};
+#undef KT_SIZE_CLASS_BYTES
 #define KT_CLASS_COUNT ((uint32_t)(sizeof kt_size_classes / sizeof kt_size_classes[0]))
 
 typedef struct KChunk {
@@ -704,6 +711,33 @@ void *kt_gc_allocate(const KType *type, uint32_t size) {
     }
     return kt_gc_allocate_slow(type, size);
 }
+
+/* An allocation whose size the caller knows, so the class, the bound and the clearing are settled
+   when this is compiled and the common case is the chunk's next slot and a few stores. The slow path
+   is shared with `kt_gc_allocate`, so a class's slots are handed out in the same order. */
+#define KT_ALLOCATE_OF_CLASS(INDEX, BYTES)                                                       \
+    void *kt_gc_allocate_##BYTES(const KType *type) {                                           \
+        if (kt_allocated_since_collect < kt_next_collect_at) {                                  \
+            KChunk *chunk = kt_class_cursor[INDEX];                                             \
+            if (chunk != NULL) {                                                                \
+                uint8_t *object = (uint8_t *)kt_take_from(chunk);                               \
+                if (object != NULL) {                                                           \
+                    kt_allocated_since_collect += BYTES;                                        \
+                    typedef long long KZeroGranule                                              \
+                        __attribute__((vector_size(16), aligned(16), may_alias));               \
+                    KZeroGranule *granules = (KZeroGranule *)object;                            \
+                    for (uint32_t i = 0; i < (BYTES) / 16u; i++) {                              \
+                        granules[i] = (KZeroGranule){0, 0};                                     \
+                    }                                                                           \
+                    ((KObjectHeader *)object)->type = type;                                     \
+                    return object;                                                              \
+                }                                                                               \
+            }                                                                                   \
+        }                                                                                       \
+        return kt_gc_allocate_slow(type, BYTES);                                                \
+    }
+KT_SIZE_CLASSES(KT_ALLOCATE_OF_CLASS)
+#undef KT_ALLOCATE_OF_CLASS
 
 /* ---- entries of the Kotlin/Native runtime ABI ------------------------------------------------- */
 
