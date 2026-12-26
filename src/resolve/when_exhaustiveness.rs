@@ -51,9 +51,7 @@ impl Checker<'_> {
         };
         let Wanted { expected, .. } = branch_wanted;
         let value_required = branch_wanted.value_required;
-        // The parser's syntactic fact, or the result position the expected type demands: a lambda's
-        // last `when` is not syntactically a value, yet a non-`Unit` result needs every case.
-        let used_as_expression = value_required || self.file.used_as_expression(e);
+        let used_as_expression = self.file.used_as_expression(e);
         let t = {
             let subj_ty = subject.map(|s| self.expr(scope, s));
             let platform_subject = self.nullable_platform_when_subject(scope, subject.zip(subj_ty));
