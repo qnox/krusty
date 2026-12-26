@@ -146,8 +146,11 @@ impl Emitter<'_> {
         // Receiver, then value, as Kotlin evaluates them. A value that cannot carry the operand
         // stack has both evaluated into temporaries in that order and reloaded; every other value,
         // branchy or not, runs with the receiver left on the stack, as kotlinc does.
-        self.emit_operands(&[receiver, value], code);
-        self.coerce_reference_on_stack(self.value_ty(value), field_ty, code);
+        let emitted_value = self
+            .reference_slot_operand(value, field_ty)
+            .unwrap_or(value);
+        self.emit_operands(&[receiver, emitted_value], code);
+        self.coerce_reference_on_stack(self.value_ty(emitted_value), field_ty, code);
         // kotlinc's `visitFieldAccess` marks the store's line again at the `putfield`, so a value
         // that ran on another line hands the line back to the statement.
         // A property initializer whose value was inlined forgot the line in effect
@@ -197,11 +200,14 @@ impl Emitter<'_> {
                 code.mark_line(line);
             }
         }
-        self.emit_value(value, code);
+        let emitted_value = self
+            .reference_slot_operand(value, field_ty)
+            .unwrap_or(value);
+        self.emit_value(emitted_value, code);
         if self.diverges(value) {
             return;
         }
-        self.coerce_reference_on_stack(self.value_ty(value), field_ty, code);
+        self.coerce_reference_on_stack(self.value_ty(emitted_value), field_ty, code);
         let field_ref = self.cw.fieldref(owner, name, &type_descriptor(field_ty));
         if self.ir.property_initializer_stores.contains(&statement) {
             super::debug_lines::restore_initializer_store_line(

@@ -95,6 +95,8 @@ impl Emitter<'_> {
             .filter(|_| ir_ty_to_jvm(&jt).is_reference())
         {
             self.emit_consumed_operand(boxed, code)
+        } else if let Some(uncast) = self.reference_slot_operand(value, jt) {
+            self.emit_consumed_operand(uncast, code)
         } else {
             self.emit_consumed_operand(value, code)
         };
@@ -197,13 +199,23 @@ impl Emitter<'_> {
             return;
         }
         let mut distributed = false;
+        let target = ir_ty_to_jvm(&expected);
         let source = if self.consumer_narrows_erased_result(expression, expected) {
             self.emit_consumed_operand(expression, code)
+        } else if let Some(uncast) = self.reference_slot_operand(expression, target) {
+            if self.emit_erased_suspension_result(uncast, target, code) {
+                return;
+            }
+            if self.conditional_distributing_to(uncast, target).is_some() {
+                distributed = self.emit_value_distributing(uncast, expected, code);
+                self.value_ty(uncast)
+            } else {
+                self.emit_consumed_operand(uncast, code)
+            }
         } else {
             distributed = self.emit_value_distributing(expression, expected, code);
             self.value_ty(expression)
         };
-        let target = ir_ty_to_jvm(&expected);
         if distributed {
             return;
         }
@@ -1132,7 +1144,7 @@ impl Emitter<'_> {
     /// Whether `ty` is a boxed value-class or nullable unsigned wrapper whose erased JVM type
     /// (`ir_ty_to_jvm`) directly names that box class (excluding primitive-array value classes
     /// such as `kotlin/UIntArray`, whose erased descriptor is the array carrier `[I`).
-    fn is_boxed_reference_target(&self, ty: Ty) -> bool {
+    pub(super) fn is_boxed_reference_target(&self, ty: Ty) -> bool {
         if ty.is_nullable() && ty.non_null().is_unsigned() {
             return true;
         }

@@ -716,12 +716,22 @@ impl Emitter<'_> {
                                     let saved = self.operand_lines.suppress_unsigned_local_line;
                                     self.operand_lines.suppress_unsigned_local_line |=
                                         value_class_receiver;
-                                    let adaptation = self.emit_initializer_operand(
-                                        initializer,
-                                        slot_ty,
-                                        defer_coercion,
-                                        code,
-                                    );
+                                    let adaptation = match self
+                                        .reference_slot_operand(initializer, slot_ty)
+                                        .filter(|&uncast| {
+                                            self.conditional_distributing_to(uncast, slot_ty)
+                                                .is_none()
+                                        }) {
+                                        Some(uncast) => PendingInitializerAdaptation::Slot(
+                                            self.emit_consumed_operand(uncast, code),
+                                        ),
+                                        None => self.emit_initializer_operand(
+                                            initializer,
+                                            slot_ty,
+                                            defer_coercion,
+                                            code,
+                                        ),
+                                    };
                                     self.operand_lines.suppress_unsigned_local_line = saved;
                                     if let Some((block, line)) =
                                         self.operand_lines.value_class_receiver_line.take()
