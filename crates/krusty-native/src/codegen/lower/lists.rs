@@ -846,7 +846,7 @@ impl BodyLowering<'_, '_, '_> {
     /// Whether the iterator the `iterator()` call at `site` makes never leaves its function, in a frame whose locals stay
     /// in the machine stack: a suspend function's locals live in its continuation across a
     /// suspension, and a pointer into the frame would not survive one.
-    fn keeps_loop_iterator_in_frame(&self, site: u32) -> bool {
+    pub(super) fn keeps_loop_iterator_in_frame(&self, site: u32) -> bool {
         self.frame_iterators.contains(&site)
             && matches!(self.scope, krusty::ir::IrEnclosure::Function(function)
                 if !self.file.ir.suspend_funs.contains(&function))
@@ -865,6 +865,17 @@ impl BodyLowering<'_, '_, '_> {
         if self.terminated {
             return Ok(None);
         }
+        self.frame_iterator_of(iterable, answer, ret)
+    }
+
+    /// The iterator over the evaluated `iterable`, built in 32 bytes of this frame; the shared end of
+    /// the direct path above and of the runtime arm of an interface call (`runtime_entry_call`).
+    pub(super) fn frame_iterator_of(
+        &mut self,
+        iterable: Value,
+        answer: Ty,
+        ret: Ty,
+    ) -> Result<Option<Value>, Unsupported> {
         let slot = self
             .builder
             .create_sized_stack_slot(super::StackSlotData::new(
