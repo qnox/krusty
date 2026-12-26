@@ -1,6 +1,6 @@
 //! Parser-owned property facts published by the stable header inventory.
 
-use crate::ast::{File, PropDecl};
+use crate::ast::{File, PropDecl, PropParam};
 
 use super::{DeclarationFlags, InferredSignatureKind};
 
@@ -61,4 +61,20 @@ pub(crate) fn from_property(
             DeclarationFlags::COMPANION_BLOCK_MEMBER,
             property.is_companion_block_member,
         )
+}
+
+/// Parser-owned flags for a primary-constructor parameter property published by the header
+/// inventory.
+pub(crate) fn from_constructor_property(property: &PropParam) -> DeclarationFlags {
+    DeclarationFlags::default()
+        .with(DeclarationFlags::PROPERTY_PARAMETER, true)
+        .with(DeclarationFlags::MUTABLE, property.is_var)
+        .with(DeclarationFlags::OPEN, property.is_open)
+        .with(DeclarationFlags::FINAL_MODIFIER, property.is_final)
+        .with(DeclarationFlags::OVERRIDE, property.is_override)
+        .with(
+            DeclarationFlags::HAS_VISIBILITY_MODIFIER,
+            property.has_visibility_modifier,
+        )
+        .with(DeclarationFlags::ACTUAL, property.is_actual)
 }
