@@ -205,12 +205,13 @@ pub(super) fn order_receivers_by_first_use(
 /// The same walk decides storage. kotlinc's constructor code (the primary constructor's defaults and
 /// super-constructor arguments, the property initializers and `init` blocks, and each secondary
 /// constructor's defaults, delegation arguments and body) reads a capture from its constructor
-/// parameter. A value capture whose every use is such a direct read needs no field. Every other use
-/// keeps one: a member, a lambda, a local function or classifier the class includes, a write, a
-/// captured delegated local, an implicit context argument, and an inner class (which reads the
+/// parameter. A value capture whose every use is such a direct read needs no field. Shared cells
+/// and captured delegated locals whose every use stays in constructor code (reads, writes, and
+/// constructor-included local functions/objects) also stay in their constructor parameters without
+/// backing fields. Every other use keeps a field: a member, a non-constructor lambda, an escaped
+/// local function or classifier, an implicit context argument, and an inner class (which reads the
 /// outer instance's storage). A data class's generated `copy` constructs the class again from its
-/// storage, so its captures all keep fields. A shared cell keeps its field as well; keeping one in
-/// its parameter alone is not modelled yet.
+/// storage, so its captures all keep fields.
 pub(super) struct AnonymousCaptureFinalization<'a> {
     pub(super) declaration: DeclId,
     pub(super) construction: ExprId,
@@ -870,8 +871,8 @@ enum StorageUse {
 }
 
 fn first_use_order(captures: &[AnonymousObjectCapture], uses: &[u32]) -> Option<Box<[u32]>> {
-    // Value captures and the implicit receivers this walk actually met share one order. An
-    // enclosing instance, and a receiver the walk did not meet, stays in its field.
+    // Value captures and the receivers this walk actually met, an enclosing instance among them,
+    // share one order. A receiver the walk did not meet stays in its field.
     let movable = captures
         .iter()
         .enumerate()
@@ -880,6 +881,7 @@ fn first_use_order(captures: &[AnonymousObjectCapture], uses: &[u32]) -> Option<
                 || (matches!(
                     capture.source,
                     AnonymousObjectCaptureSource::ImplicitReceiver { .. }
+                        | AnonymousObjectCaptureSource::EnclosingInstance { .. }
                 ) && uses.iter().any(|used| *used as usize == *field))
         })
         .map(|(field, _)| field)
@@ -919,10 +921,7 @@ fn stored_captures(
                             | crate::fir::FirCapturedReceiver::Lambda(_)
                     )
                 ) && used.contains(&field));
-            class.is_data
-                || !constructor_value
-                || capture.storage_ty.is_some()
-                || stored.contains(&field)
+            class.is_data || !constructor_value || stored.contains(&field)
         })
         .collect()
 }
@@ -1483,7 +1482,7 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             && fields.iter().all(|field| {
                 self.captures
                     .get(*field as usize)
-                    .is_some_and(|capture| capture.storage_ty.is_none() && !capture.shared_cell)
+                    .is_some_and(|capture| !capture.shared_cell)
             });
         if all_owned_and_unshared {
             if !fields.is_empty() {
@@ -1532,8 +1531,7 @@ impl<'w, 'c> FirstUses<'w, 'c> {
 
     /// An anonymous object constructed in this class's constructor code. Each value it carries
     /// from this class is passed from the constructor parameter at `construction`, so it is a
-    /// construction read rather than a use of storage. A shared cell keeps its field, as a direct
-    /// read of one does.
+    /// construction read rather than a use of storage.
     fn constructed_classifier(
         &mut self,
         declaration: DeclId,
@@ -1544,17 +1542,6 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             return;
         }
         let carried = self.carried_fields(declaration, uses);
-        let unshared = carried.iter().all(|field| {
-            self.captures
-                .get(*field as usize)
-                .is_some_and(|capture| capture.storage_ty.is_none())
-        });
-        if !unshared {
-            for field in carried {
-                self.stored_use(field, uses);
-            }
-            return;
-        }
         if !carried.is_empty() {
             self.construction_reads
                 .push(ConstructionRead::Expr(construction));
@@ -1765,13 +1752,7 @@ impl<'w, 'c> FirstUses<'w, 'c> {
         };
         if let Some(read) = read {
             match (self.storage_use(read), read) {
-                (Some(field), _)
-                    if self.use_site != CaptureUseSite::Body
-                        && self
-                            .captures
-                            .get(field as usize)
-                            .is_some_and(|capture| capture.storage_ty.is_none()) =>
-                {
+                (Some(field), _) if self.use_site != CaptureUseSite::Body => {
                     self.construction_reads
                         .push(ConstructionRead::Expr(expression));
                     uses.direct.push(field);
@@ -1879,7 +1860,7 @@ impl<'w, 'c> FirstUses<'w, 'c> {
                 && self
                     .captures
                     .get(field as usize)
-                    .is_some_and(|capture| capture.shared_cell && capture.storage_ty.is_none())
+                    .is_some_and(|capture| capture.shared_cell || capture.storage_ty.is_some())
             {
                 uses.direct.push(field);
             } else {
@@ -1918,6 +1899,30 @@ fn receiver_expression_uses(
     captures: &[AnonymousObjectCapture],
 ) -> HashMap<ExprId, Vec<u32>> {
     let mut uses: HashMap<ExprId, Vec<u32>> = HashMap::default();
+    // A class receiver has no scope-level declaration role: the enclosing instance a body reads is
+    // the capture whose role names the classifier the checker selected for that read.
+    for (&expression, selection) in &checker.implicit_receiver_selections {
+        let Some(classifier) = selection.classifier else {
+            continue;
+        };
+        let Some(field) = captures.iter().position(|capture| {
+            matches!(
+                capture.source,
+                AnonymousObjectCaptureSource::EnclosingInstance { .. }
+            ) && matches!(
+                capture.receiver_role,
+                Some(super::ReceiverDeclarationRole::EnclosingClass(owner))
+                    if checker.resolved_index.and_then(|index| index.classifier_declaration(owner))
+                        == Some(classifier)
+            )
+        }) else {
+            continue;
+        };
+        let Ok(field) = u32::try_from(field) else {
+            continue;
+        };
+        uses.entry(expression).or_default().push(field);
+    }
     for (&expression, &identity) in &checker.implicit_receiver_identities {
         let Some(role) = scope.implicit_receiver_role(identity) else {
             continue;

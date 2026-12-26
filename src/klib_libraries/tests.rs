@@ -1,5 +1,6 @@
 mod accessor_modifiers;
 mod declaration_names;
+mod declaration_order;
 mod signature_links;
 
 use super::*;
@@ -1573,6 +1574,7 @@ fn a_declaration_without_a_role_per_context_parameter_is_rejected() {
 mod analysis;
 mod builtin_operations;
 mod classes;
+mod compiled_entries;
 mod composable_parameters;
 mod file_private_intrinsics;
 mod implementation_coverage;

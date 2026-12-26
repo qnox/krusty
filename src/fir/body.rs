@@ -158,6 +158,10 @@ pub enum FirSamMethod {
 pub struct FirPlatformNarrowing {
     /// The checked producer's name; `None` for a value kotlinc cannot name, such as a block's.
     pub message: Option<Box<str>>,
+    /// The Kotlin-declared property whose read is the checked value. kotlinc describes such a read
+    /// by how it is realized (the field, or a synthetic accessor), which only the emitter chooses,
+    /// so the check carries the property instead of a description.
+    pub kotlin_property: Option<Box<str>>,
     /// The consumer the narrowed value reaches.
     pub site: FirPlatformNarrowingSite,
 }
@@ -768,6 +772,11 @@ pub struct FirCastPlan {
     /// The operand's type and `T` erase to one classifier, as for an `is` test: the cast changes
     /// only type arguments or nullability.
     pub same_erased_upper_bound: bool,
+    /// The operand's class is already a subtype of `T`'s, or the same class with other type
+    /// arguments, nullability aside (`x as Any`, `x as X` over an `X`): the cast checks no class
+    /// at run time. Whether a null operand is rejected is the representation's decision, as
+    /// kotlinc's boxed value-class casts show.
+    pub statically_satisfied: bool,
     /// The parameter names the target's function types were written with, interned in the body
     /// ([`FirBody::cast_parameter_names`]); `None` when the target spells none.
     pub parameter_names: Option<FirCastParameterNamesId>,
@@ -1273,6 +1282,7 @@ pub enum FirExprKind {
         /// Checker-applied value parameters, including context slots but excluding the extension
         /// receiver and lifted captures. Varargs retain their complete selected array type.
         parameter_types: Box<[ResolvedTy]>,
+        type_arguments: Box<[ResolvedTy]>,
     },
     /// Invocation of an already-typed function value. The callable expression, optional reflection
     /// interface owner (when invoked as e.g. `KProperty0`), and final parameter types are semantic
@@ -1348,6 +1358,7 @@ pub enum FirExprKind {
         /// parameters, bound into the reference exactly as for any other declaration.
         context_arguments: Box<[FirReceiver]>,
         adaptation: Option<Box<FirReferenceAdaptation>>,
+        type_arguments: Box<[ResolvedTy]>,
     },
     /// Reflection value supplied to a checked local delegated-property convention call: the
     /// property, and its `ordinal` among its lexical class's local delegated properties.
@@ -1697,6 +1708,10 @@ pub struct FirBody {
     equality_bound_guard: Option<FirEqualityBoundGuard>,
     default_values: Vec<FirDefaultValue>,
     captures: Vec<FirCapture>,
+    /// Where the body reads or writes a value of an enclosing body, with what it names (`<this>`
+    /// for an enclosing instance), in source order. A capture is one entry however often it is
+    /// used; kotlinc's `staticCFunction` diagnostic lists every use.
+    capture_uses: Vec<(crate::diag::Span, Box<str>)>,
     capture_declaration_ordinals: Box<[u32]>,
     implicit_receiver_captures: Vec<FirImplicitReceiverCapture>,
     /// The lifted capture parameters' physical order, when it is not the values then the receivers
@@ -1773,6 +1788,7 @@ impl FirBody {
             equality_bound_guard: None,
             default_values: Vec::new(),
             captures: Vec::new(),
+            capture_uses: Vec::new(),
             capture_declaration_ordinals: Box::default(),
             implicit_receiver_captures: Vec::new(),
             capture_parameters: Box::default(),
@@ -2078,6 +2094,15 @@ impl FirBody {
 
     pub fn captures(&self) -> &[FirCapture] {
         &self.captures
+    }
+
+    /// Record one use of a captured value at `span`.
+    pub fn add_capture_use(&mut self, span: crate::diag::Span, name: &str) {
+        self.capture_uses.push((span, name.into()));
+    }
+
+    pub fn capture_uses(&self) -> &[(crate::diag::Span, Box<str>)] {
+        &self.capture_uses
     }
 
     pub fn add_implicit_receiver_capture(&mut self, capture: FirImplicitReceiverCapture) {

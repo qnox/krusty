@@ -39,6 +39,27 @@ impl super::Emitter<'_> {
         })
     }
 
+    /// Whether `operand` reads a `Splice` inline parameter of enclosing inline function `fid`.
+    fn reads_enclosing_splice_parameter(&self, fid: u32, mut operand: krusty::ir::ExprId) -> bool {
+        while let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } = self.ir.expr(operand)
+        {
+            operand = *arg;
+        }
+        let IrExpr::GetValue(value) = self.ir.expr(operand) else {
+            return false;
+        };
+        let receiver = usize::from(!self.ir.functions[fid as usize].is_static);
+        self.ir.facts(fid).params.as_ref().and_then(|info| {
+            (*value as usize)
+                .checked_sub(receiver)
+                .and_then(|parameter| info.expansion_modes.get(parameter))
+        }) == Some(&krusty::types::InlineExpansionMode::Splice)
+    }
+
     pub(super) fn emit_physical_value_node(
         &mut self,
         e: u32,
@@ -97,11 +118,14 @@ impl super::Emitter<'_> {
             }
             // `break`/`continue` are `Nothing`-typed: in value position (e.g. `x ?: break`) they diverge
             // — emit the jump and push nothing; the consuming branch is dead past this point.
-            IrExpr::Break { label } => {
-                self.emit_loop_transfer(e, label, true, code);
+            IrExpr::Break {
+                label,
+                inline_return,
+            } => {
+                self.emit_loop_transfer(e, label, true, *inline_return, code);
             }
             IrExpr::Continue { label } => {
-                self.emit_loop_transfer(e, label, false, code);
+                self.emit_loop_transfer(e, label, false, false, code);
             }
             IrExpr::Const(constant) => constant_emission::emit(constant, code, self.cw),
             IrExpr::ForwardedSuperArgument { .. } => {
@@ -156,6 +180,7 @@ impl super::Emitter<'_> {
                 ty,
                 interface,
                 operation,
+                declaration,
             } => {
                 let (receiver, name, ty, interface, operation) = (
                     *receiver,
@@ -172,6 +197,7 @@ impl super::Emitter<'_> {
                         name: &name,
                         ty: &ty,
                         interface,
+                        declaration: *declaration,
                     },
                     code,
                 );
@@ -201,6 +227,7 @@ impl super::Emitter<'_> {
                         name: &name,
                         ty: &ty,
                         interface,
+                        declaration: None,
                     },
                     value,
                     code,
@@ -244,7 +271,7 @@ impl super::Emitter<'_> {
                 ctor_params,
                 declared_params: _,
                 ctor_desc,
-                external_target: _,
+                external_target,
                 defaults: default_parameters,
                 default_prefix_count,
             } => {
@@ -280,6 +307,16 @@ impl super::Emitter<'_> {
                 //    as `Ty`s — arg words come from each argument's own value type; OR
                 //  - the known parameter types: the node's `ctor_params`, else the named in-IR class's
                 //    primary-ctor field types.
+                let mask_shift = if default_parameters.is_empty() {
+                    0
+                } else {
+                    super::constructor_defaults::construction_default_mask_shift(
+                        self.ir,
+                        e,
+                        *internal,
+                        *external_target,
+                    )
+                };
                 let (desc, use_accessor, base_parameter_count, source_parameter_count) =
                     if let Some(d) = ctor_desc {
                         debug_assert!(default_parameters.is_empty());
@@ -327,7 +364,7 @@ impl super::Emitter<'_> {
                         if !default_parameters.is_empty() {
                             field_tys.extend(std::iter::repeat_n(
                                 Ty::Int,
-                                default_mask_count(source_parameter_count),
+                                default_mask_count(mask_shift + source_parameter_count),
                             ));
                             field_tys.push(Ty::obj("kotlin/jvm/internal/DefaultConstructorMarker"));
                         }
@@ -442,6 +479,7 @@ impl super::Emitter<'_> {
                     emit_constructor_default_arguments(
                         default_parameters,
                         source_parameter_count,
+                        mask_shift,
                         code,
                         self.cw,
                     );
@@ -507,6 +545,7 @@ impl super::Emitter<'_> {
                     emit_constructor_default_arguments(
                         default_parameters,
                         source_parameter_count,
+                        mask_shift,
                         code,
                         self.cw,
                     );
@@ -525,6 +564,7 @@ impl super::Emitter<'_> {
                 index,
                 receiver,
                 args,
+                ..
             } => {
                 let c = &self.ir.classes[*class as usize];
                 let fid = c.methods[*index as usize];
@@ -803,7 +843,7 @@ impl super::Emitter<'_> {
                 Callee::ValueClassAdapter { .. } => {
                     unreachable!("a value-class adapter must be realized before JVM emission")
                 }
-                Callee::Local(fid) => {
+                Callee::Local { function: fid, .. } => {
                     self.emit_static_function_call(e, *fid, None, args, code);
                 }
                 Callee::ClassStatic { owner, function } => {
@@ -1142,16 +1182,25 @@ impl super::Emitter<'_> {
                         // A lowering that owned the call, even one that failed, is final: only a
                         // call no inline lowering applied to is called for real.
                         if spliced.owns_call() {
+                            self.note_spliced_suspension_call(e);
                             return;
                         }
                         // The selected declaration already owns fallback legality. `MustInline`
                         // includes both inaccessible `@InlineOnly` bodies and metadata-declared
                         // reified functions; a substitution map is only a specialization operand.
-                        // An operand elided because the body never reads it needs the splice too.
+                        // An operand elided because the body never reads it needs the splice too,
+                        // and forwarding an enclosing `Splice` inline parameter into a real call
+                        // leaves kotlinc's bytecode inliner with a dangling parameter slot.
                         let elided = args
                             .iter()
                             .any(|&arg| self.ir.is_unread_inline_operand(arg));
-                        if inline.must_inline() || elided {
+                        let forwards_inline_param = self.function.is_some_and(|fid| {
+                            self.ir.inline_fns.contains(&fid)
+                                && args
+                                    .iter()
+                                    .any(|&arg| self.reads_enclosing_splice_parameter(fid, arg))
+                        });
+                        if inline.must_inline() || elided || forwards_inline_param {
                             krusty::trace_compiler!(
                                 "emit",
                                 "inline splice failed for {owner}.{name}{descriptor}"
@@ -1370,11 +1419,7 @@ impl super::Emitter<'_> {
                 self.emit_enum_values(Ty::obj_name(*classifier), code);
             }
             IrExpr::EnumEntries { classifier } => {
-                let fq = classifier.render();
-                let m = self
-                    .cw
-                    .methodref(&fq, "getEntries", "()Lkotlin/enums/EnumEntries;");
-                code.invokestatic(m, 0, 1);
+                self.emit_enum_entries_property(*classifier, code);
             }
             IrExpr::ReifiedClassMarker {
                 name,
@@ -1476,8 +1521,12 @@ impl super::Emitter<'_> {
                 // pass keeps it; separately record only the indy realization for target-version checks.
                 self.run.used_lambdas.borrow_mut().insert(*impl_fn);
                 let function_adapter = sam.as_ref().is_some_and(|target| target.function_adapter);
-                let mut lambda_mode =
-                    super::lambda_mode_for(self.lambda_modes, sam.as_deref(), *arity);
+                let mut lambda_mode = super::lambda_class_lookup::lambda_mode_for(
+                    self.lambda_modes,
+                    sam.as_deref(),
+                    *arity,
+                    self.ir.suspend_funs.contains(impl_fn),
+                );
                 // This implementation executes a runtime reified operation. The common IR records
                 // that semantic requirement; the JVM realizes it as a class independently of the
                 // file's ordinary lambda strategy.
@@ -1760,6 +1809,8 @@ impl super::Emitter<'_> {
                         Some(
                             super::operand_representation::ErasedResult::Suspension
                                 | super::operand_representation::ErasedResult::CopiedSuspension { .. }
+                                | super::operand_representation::ErasedResult::Coerced { .. }
+                                | super::operand_representation::ErasedResult::OverriddenCall { .. }
                         )
                     ) =>
                     {
@@ -1788,18 +1839,18 @@ impl super::Emitter<'_> {
                         None
                     }
                 };
-                // Flow typing can prove a stable nullable scalar non-null before a later, redundant
-                // `!!`. Its checked FIR assertion remains visible, but the selected smart-cast
-                // conversion means the operand is already a physical JVM scalar by this point. A
-                // scalar cannot be null, and passing its stack word to Intrinsics.checkNotNull(Object)
-                // is invalid bytecode. The ordinary nullable-scalar shape is different: the assert
-                // sees the boxed wrapper and an enclosing coercion unboxes only after this check.
+                // An inherently primitive operand (`p: Int`, `(p as Int)!!`) is already a physical
+                // JVM scalar here and cannot be null; passing its stack word to
+                // `Intrinsics.checkNotNull(Object)` would be invalid bytecode. (Nullable operands
+                // narrowed by smart casts are asserted before their smart-cast conversion.)
                 if self.value_ty(*operand).is_jvm_scalar() {
                     return;
                 }
-                self.emit_null_assertion_check(e, check, code);
+                self.emit_null_assertion_check(e, *operand, check, code);
                 if let Some(elem) = shared_cell {
-                    self.narrow_shared_cell_element(elem, code);
+                    if !self.erased_results.contains(&e) {
+                        self.narrow_shared_cell_element(elem, code);
+                    }
                 }
                 if let Some(slot) = erased {
                     self.coerce_reference_on_stack(slot, self.value_ty(*operand), code);

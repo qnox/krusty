@@ -5,9 +5,17 @@
 use crate::backend::{BackendClassifierSource, CheckedBackendCallables};
 use crate::diag::Span;
 use crate::fir::{ExternalCallableId, ExternalPropertyId, OriginStore, SourceFileId};
-use crate::ir::{ExprId, IrFile};
+use crate::fir_lower::{
+    captured_value_parameter_identity, declare_synthesized_lambda, expand_synthesized_invocation,
+    finish_synthesized_lambda, release_expanded_lambda_name, SynthesizedLambdaBody,
+    SynthesizedLambdaDeclaration,
+};
+use crate::ir::{
+    ExprId, IrCapturedDeclaration, IrCapturingCallable, IrExpr, IrFile, IrLocalClassOwner,
+    IrModuleSource,
+};
 use crate::plugins::runtime_declarations::{
-    BoundRuntimeFunction, PluginClassifier, PluginRuntime, RuntimeFunction,
+    BoundRuntimeFunction, PluginClassifier, PluginLambda, PluginRuntime, RuntimeFunction,
 };
 use crate::plugins::{CheckedSourceFacts, DependencyCallableShape, DependencyDeclaration};
 use crate::resolve::PluginRuntimeInventory;
@@ -83,24 +91,13 @@ impl CheckedSourceFacts for HandoffSourceFacts<'_> {
             context_parameters: fact.context_count > 0,
             defaults: fact.declares_parameter_defaults,
             default_parameters: fact.default_parameters,
-            synthetic_parameters: synthetic_parameters(&fact.descriptor, fact.params.len()),
+            synthetic_parameters: fact.synthetic_parameters.clone(),
             composable_parameters: fact.composable_parameters,
             target_scheme: fact.target_scheme.clone(),
             inline_modifiers: fact.inline_modifiers.clone(),
             declared_parameters: fact.declared_params.clone(),
         })
     }
-}
-
-/// The parameters a compiled entry with `descriptor` takes after the `source` parameters the
-/// declaration states, whose count the callable fact publishes whether it is a top-level function
-/// or a member. A count is enough: the entry is the one the provider aligned with that declaration,
-/// so its first `source` parameters are the declaration's own, and what follows is the tail a
-/// compiler plugin appended.
-fn synthetic_parameters(descriptor: &str, source: usize) -> Box<[Ty]> {
-    crate::jvm::jvm_libraries::parse_method_desc(descriptor)
-        .map(|(entry, _)| entry.into_iter().skip(source).collect())
-        .unwrap_or_default()
 }
 
 /// The runtime declarations one file's plugins selected, by the declarations the compilation sees.
@@ -110,14 +107,19 @@ pub(super) struct HandoffRuntime<'a> {
     classifiers: &'a dyn BackendClassifierSource,
     /// Each selected declaration, with the parameters the selecting plugin's transform appends.
     bound: Vec<(ExternalCallableId, Box<[Ty]>)>,
+    source: SourceFileId,
+    lambdas: usize,
 }
 
 impl<'a> HandoffRuntime<'a> {
     pub(super) fn new(
         runtime: &'a PluginRuntimeInventory,
         classifiers: &'a dyn BackendClassifierSource,
+        source: SourceFileId,
     ) -> Self {
         Self {
+            source,
+            lambdas: 0,
             runtime,
             classifiers,
             bound: Vec::new(),
@@ -142,6 +144,109 @@ impl PluginRuntime for HandoffRuntime<'_> {
         self.bound.push((target, appended.into_boxed_slice()));
     }
 
+    fn overloads(&self, package: TypeName, name: &str) -> Vec<BoundRuntimeFunction> {
+        self.runtime.overloads(package, name)
+    }
+
+    fn record_overload_call(&mut self, overload: &BoundRuntimeFunction) {
+        self.bound.push((overload.target, Box::default()));
+    }
+
+    fn lambda(
+        &mut self,
+        ir: &mut IrFile,
+        lambda: PluginLambda,
+    ) -> Result<(ExprId, u32), &'static str> {
+        let origin = ir
+            .fir_origins
+            .get(&lambda.at)
+            .ok_or("a call without a source position")?
+            .fir_origin();
+        let name = format!("{}$plugin_lambda_{}", lambda.enclosing, self.lambdas);
+        self.lambdas += 1;
+        let identities = lambda
+            .captures
+            .iter()
+            .enumerate()
+            .map(|(ordinal, (_, _, name))| {
+                captured_value_parameter_identity(
+                    Some(name.clone()),
+                    ordinal as u32,
+                    IrCapturedDeclaration::Variable,
+                    IrCapturingCallable::Lambda,
+                    None,
+                )
+            })
+            .collect();
+        if let Some(invocation) = lambda.expand {
+            release_expanded_lambda_name(ir, invocation);
+        }
+        let function = declare_synthesized_lambda(
+            ir,
+            SynthesizedLambdaDeclaration {
+                name,
+                params: lambda.captures.iter().map(|&(_, ty, _)| ty).collect(),
+                identities,
+                ret: lambda.result,
+                lexical_owner: lambda.owner.map(IrLocalClassOwner::Class),
+                enclosing_name: lambda.enclosing,
+                parent_lambdas: 0,
+                source: IrModuleSource {
+                    source: self.source,
+                    package: crate::types::type_name(
+                        &ir.package.as_deref().unwrap_or("").replace('.', "/"),
+                    ),
+                },
+            },
+        );
+        for &(capture, element) in &lambda.shared {
+            ir.shared_capture_parameters
+                .insert((function, capture), element);
+        }
+        let captures = lambda
+            .captures
+            .iter()
+            .map(|&(local, ty, _)| {
+                let value = ir.add_expr(IrExpr::GetValue(local));
+                ir.set_logical_type(value, ty);
+                value
+            })
+            .collect();
+        if let Some(invocation) = lambda.expand {
+            ir.copy_position(lambda.at, invocation);
+            let values = u32::try_from(lambda.captures.len()).map_err(|_| "this lambda")?;
+            expand_synthesized_invocation(ir, invocation, values, origin)
+                .map_err(|_| "this message lambda")?;
+        }
+        ir.set_logical_type(lambda.body, lambda.result);
+        ir.copy_position(lambda.at, lambda.body);
+        // The lambda is written nowhere, so it ends on the line it starts on.
+        let line = ir.source_line(lambda.at);
+        if let Some(line) = line {
+            ir.set_end_line(lambda.body, line);
+        }
+        let expression = finish_synthesized_lambda(
+            ir,
+            SynthesizedLambdaBody {
+                function,
+                roots: vec![lambda.body],
+                result: lambda.result,
+                implicit_return: true,
+                unit_as_value: false,
+                origin,
+                arity: 0,
+                captures,
+            },
+        )
+        .map_err(|_| "this lambda")?;
+        ir.set_logical_type(expression, Ty::fun(Vec::new(), lambda.result));
+        ir.copy_position(lambda.at, expression);
+        if let Some(line) = line {
+            ir.set_end_line(expression, line);
+        }
+        Ok((expression, function))
+    }
+
     fn classifier(&self, classifier: TypeName) -> Option<PluginClassifier> {
         let fact = self.classifiers.classifier(classifier)?;
         Some(PluginClassifier {
@@ -156,35 +261,5 @@ impl PluginRuntime for HandoffRuntime<'_> {
             annotations: fact.annotations.to_vec(),
             creator_field_type: fact.creator_field_type,
         })
-    }
-}
-
-#[cfg(test)]
-mod synthetic_parameter_tests {
-    use super::synthetic_parameters;
-    use crate::types::Ty;
-
-    #[test]
-    fn the_parameters_after_the_source_ones_are_synthetic() {
-        let tail = synthetic_parameters("(Ljava/lang/String;JII)V", 1);
-        assert_eq!(&*tail, &[Ty::Long, Ty::Int, Ty::Int]);
-    }
-
-    #[test]
-    fn a_member_without_source_parameters_takes_its_whole_entry_as_synthetic() {
-        let tail = synthetic_parameters("(Landroidx/compose/runtime/Composer;I)V", 0);
-        assert_eq!(tail.len(), 2);
-        assert_eq!(tail[1], Ty::Int);
-    }
-
-    #[test]
-    fn an_entry_with_fewer_parameters_than_the_source_ones_has_none() {
-        assert!(synthetic_parameters("(J)V", 2).is_empty());
-        assert!(synthetic_parameters("not a descriptor", 1).is_empty());
-    }
-
-    #[test]
-    fn an_entry_of_only_the_source_parameters_has_none() {
-        assert!(synthetic_parameters("(Ljava/lang/String;)V", 1).is_empty());
     }
 }

@@ -22,6 +22,7 @@ use crate::libraries::KlibDeclarationSignature;
 use crate::metadata::id_signature::{KlibAccessorIdSignature, KlibPublicIdSignature};
 use crate::metadata::klib_ir::tree::{
     KlibIrArguments, KlibIrExprId, KlibIrExprKind, KlibIrMemberAccess, KlibIrStatement,
+    KlibIrTypeOperator,
 };
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
 use crate::types::{EqualityMode, Ty, TyKind};
@@ -576,8 +577,16 @@ impl BodyLowering<'_> {
         negated: bool,
     ) -> Lowered<ExprId> {
         let (lhs, rhs) = binary_operands(access, ty)?;
-        let lhs = self.expression(lhs)?;
-        let rhs = self.expression(rhs)?;
+        let (lhs, rhs) = match operator {
+            // `ieee754equals` compares two values of its own floating-point operand type, so an
+            // operand the serialized body reads at the nullable type is the smart cast the
+            // checker proved non-null there, as it is for any other builtin's operand.
+            BuiltinOperator::Ieee754Equals { operand } => (
+                self.ieee754_operand(lhs, operand)?,
+                self.ieee754_operand(rhs, operand)?,
+            ),
+            _ => (self.expression(lhs)?, self.expression(rhs)?),
+        };
         let mode = EqualityMode::of_source_operands(self.lowered_type(lhs), self.lowered_type(rhs));
         let op = match (negated, operator) {
             (false, BuiltinOperator::Identical) => IrBinOp::RefEq,
@@ -627,6 +636,28 @@ impl BodyLowering<'_> {
             ) => {
                 unreachable!("only an equality operator is lowered as an equality")
             }
+        }
+    }
+
+    fn ieee754_operand(&mut self, id: KlibIrExprId, operand: Ty) -> Lowered<ExprId> {
+        let written = self.ty(self.arena.expr(id), "an IEEE 754 equality operand")?;
+        if written == Ty::nullable(operand) {
+            // A smart cast to the nullable type of a value a type test proved non-null: the
+            // operand is the value itself read at the floating-point type.
+            if let KlibIrExprKind::TypeOperator {
+                operator: KlibIrTypeOperator::ImplicitCast,
+                argument,
+                ..
+            } = self.arena.expr(id).kind
+            {
+                if self.is_null_proven_read(argument) {
+                    let value = self.expression(argument)?;
+                    return self.implicit_cast_of(value, operand, operand);
+                }
+            }
+            self.operand(id, operand)
+        } else {
+            self.expression(id)
         }
     }
 
@@ -837,7 +868,7 @@ impl BodyLowering<'_> {
         // declaration the target runs for the qualifier without dispatch; the target owns its
         // implementation, which the KLIB that names it already proved concrete.
         let function = match (&linked.callee, &member) {
-            (Callee::Local(_), _) => None,
+            (Callee::Local { .. }, _) => None,
             (Callee::External { .. }, KlibDeclarationSignature::Public(callee)) => {
                 callee.declaration().segments().last().cloned()
             }
@@ -977,19 +1008,24 @@ impl BodyLowering<'_> {
                     // A supplier the unit declares is a member of a class it materializes. Its
                     // entry fills the defaults and dispatches through its slot, which the
                     // override implements, as kotlinc's `$default` entry of that declaration does.
-                    (Callee::Local(_), &Callee::Local(provider)) => {
-                        linked.callee = Callee::Local(provider);
+                    (
+                        Callee::Local { .. },
+                        &Callee::Local {
+                            function: provider, ..
+                        },
+                    ) => {
+                        linked.callee = Callee::local(provider);
                         linked.parameter_defaults = supplied.parameter_defaults;
                     }
                     // A supplier of another library exports no entry of its own: the forwarder
                     // the unit declares for it fills the defaults and dispatches through its
                     // slot, which the local override implements.
-                    (Callee::Local(_), Callee::External { .. }) => {
+                    (Callee::Local { .. }, Callee::External { .. }) => {
                         if let Some(function) = self
                             .linker
                             .default_forwarder(self.ir, &supplier, &supplied)?
                         {
-                            linked.callee = Callee::Local(function);
+                            linked.callee = Callee::local(function);
                             linked.parameter_defaults = supplied.parameter_defaults;
                         }
                     }
@@ -1005,7 +1041,7 @@ impl BodyLowering<'_> {
             .any(Option::is_none)
         {
             if let Some(function) = self.linker.default_forwarder(self.ir, callee, &linked)? {
-                linked.callee = Callee::Local(function);
+                linked.callee = Callee::local(function);
             }
         }
         self.linked_call(linked, access, ty)
@@ -1032,7 +1068,7 @@ impl BodyLowering<'_> {
         let declared_parameters = linked.params.clone();
         let declared_formals = linked.type_parameters.clone();
         let declared_result = linked.ret;
-        let linked = self.substituted(linked, access)?;
+        let linked = self.substituted(linked, access, ty)?;
         let operands = self.call_operands(
             access,
             ty,
@@ -1067,7 +1103,13 @@ impl BodyLowering<'_> {
             ));
         };
         let bindings = self
-            .bind_type_arguments(formals, access, &crate::fx_hash::HashMap::default(), None)?
+            .bind_type_arguments(
+                formals,
+                access,
+                &crate::fx_hash::HashMap::default(),
+                &crate::fx_hash::HashMap::default(),
+                None,
+            )?
             .bindings;
         for (formal, bounds) in formals.iter().zip(bounds) {
             for bound in bounds {
@@ -1118,7 +1160,7 @@ impl BodyLowering<'_> {
             // A suspend function this unit declares keeps its call's source result too: the
             // declaration's own result is not the call's where it names a type parameter. An
             // inline one is expanded in place, so the call is no suspension point of its own.
-            Callee::Local(function) | Callee::LocalWithDefaults { function, .. }
+            Callee::Local { function, .. } | Callee::LocalWithDefaults { function, .. }
                 if self.ir.suspend_funs.contains(function)
                     && !self.ir.inline_only_fns.contains(function) =>
             {
@@ -1127,17 +1169,20 @@ impl BodyLowering<'_> {
             _ => None,
         };
         let declared_ret = match callee {
-            Callee::Local(function) => Some(self.ir.functions[function as usize].ret),
+            Callee::Local { function, .. } => Some(self.ir.functions[function as usize].ret),
             _ => None,
         };
         // A linked local function or a published dependency can fill omitted arguments at its
         // default entry. Preserve the omitted parameter indices for the target to realize.
         // A member of a class the target realizes, linked as the static forwarder that takes its
         // receiver first, passes the receiver as the leading argument, ahead of every ordinal.
-        let forwards_receiver = matches!(&callee, Callee::Local(function) if self.ir.facts(*function).forwards_receiver);
+        let forwards_receiver = matches!(&callee, Callee::Local { function, .. } if self.ir.facts(*function).forwards_receiver);
         if !operands.omitted.is_empty() {
             match &mut callee {
-                Callee::Local(function) => {
+                Callee::Local {
+                    function,
+                    type_arguments,
+                } => {
                     let shift = u32::from(forwards_receiver);
                     callee = Callee::LocalWithDefaults {
                         function: *function,
@@ -1146,6 +1191,7 @@ impl BodyLowering<'_> {
                             .iter()
                             .map(|ordinal| ordinal + shift)
                             .collect(),
+                        type_arguments: std::mem::take(type_arguments),
                     };
                 }
                 Callee::External { defaults, .. } => *defaults = operands.omitted,
@@ -1158,8 +1204,10 @@ impl BodyLowering<'_> {
                 args.insert(0, receiver);
             }
         }
-        if matches!(&callee, Callee::Local(function) if self.ir.js_externals.contains_key(function))
-        {
+        if matches!(
+            &callee,
+            Callee::Local { function, .. } if self.ir.js_externals.contains_key(function)
+        ) {
             if let Some(receiver) = dispatch_receiver.take() {
                 args.insert(0, receiver);
             }
@@ -1176,7 +1224,9 @@ impl BodyLowering<'_> {
                 // A method of the unit's own class that implements no dependency member, open or
                 // not, has no member to name: its `super` call is the direct call of the method
                 // that the unit's own call of it already is.
-                Callee::Local(function) if self.ir.overridable_method(*function).is_some() => {
+                Callee::Local { function, .. }
+                    if self.ir.overridable_method(*function).is_some() =>
+                {
                     if let Some(super_callee) =
                         self.super_callee(*function, direct.qualifier, receiver)?
                     {
@@ -1196,8 +1246,16 @@ impl BodyLowering<'_> {
         }
         let singleton_dispatch = linked.singleton_dispatch;
         let expanded = match &callee {
-            Callee::Local(function) if self.ir.inline_only_fns.contains(function) => {
-                Some(*function)
+            Callee::Local {
+                function,
+                type_arguments,
+            }
+            | Callee::LocalWithDefaults {
+                function,
+                type_arguments,
+                ..
+            } if self.ir.inline_only_fns.contains(function) => {
+                Some((*function, type_arguments.clone()))
             }
             _ => None,
         };
@@ -1205,13 +1263,17 @@ impl BodyLowering<'_> {
         // subclass may override, is called through the class's dispatch table.
         let overridable = match (&callee, dispatch_receiver) {
             _ if matches!(dispatch, CallDispatch::Direct(_)) => None,
-            (Callee::Local(function), Some(receiver)) => self
+            (Callee::Local { function, .. }, Some(receiver)) => self
                 .ir
                 .overridable_method(*function)
                 .map(|slot| (slot, receiver)),
             // A member call leaving arguments to their defaults is a method call whatever the
             // member's modality, as a source call of one is: its entry decides how it dispatches.
-            (Callee::LocalWithDefaults { function, .. }, Some(receiver)) => {
+            // An inline member has no entry: the call expands its body, defaults included, and
+            // dispatches through no slot, as `overridable_method` decides for a call without any.
+            (Callee::LocalWithDefaults { function, .. }, Some(receiver))
+                if !self.ir.inline_only_fns.contains(function) =>
+            {
                 self.ir.method_slot(*function).map(|slot| (slot, receiver))
             }
             _ => None,
@@ -1221,11 +1283,15 @@ impl BodyLowering<'_> {
             // shared default-argument lowering fills them in the declaration's entry, which then
             // dispatches through the slot, as kotlinc's `$default` entry does.
             Some(((class, index), receiver)) => {
-                let args = match &callee {
-                    Callee::LocalWithDefaults { defaults, .. } => {
+                let (args, type_arguments) = match callee {
+                    Callee::LocalWithDefaults {
+                        defaults,
+                        type_arguments,
+                        ..
+                    } => {
                         let mut supplied = args.into_iter();
                         let count = supplied.len() + defaults.len();
-                        (0..count)
+                        let args = (0..count)
                             .map(|ordinal| {
                                 if u32::try_from(ordinal)
                                     .is_ok_and(|ordinal| defaults.contains(&ordinal))
@@ -1235,15 +1301,20 @@ impl BodyLowering<'_> {
                                     supplied.next()
                                 }
                             })
-                            .collect()
+                            .collect();
+                        (args, type_arguments)
                     }
-                    _ => args.into_iter().map(Some).collect(),
+                    Callee::Local { type_arguments, .. } => {
+                        (args.into_iter().map(Some).collect(), type_arguments)
+                    }
+                    _ => unreachable!("overridable call must be a local call"),
                 };
                 self.ir.add_expr(IrExpr::MethodCall {
                     class,
                     index,
                     receiver,
                     args,
+                    type_arguments,
                 })
             }
             None => self.ir.add_expr(IrExpr::Call {
@@ -1252,8 +1323,8 @@ impl BodyLowering<'_> {
                 args,
             }),
         };
-        if let (Some(function), Some(access)) = (expanded, access) {
-            self.record_inline_type_arguments(call, function, access)?;
+        if let (Some((function, bound)), Some(access)) = (expanded, access) {
+            self.record_inline_type_arguments(call, function, access, &bound)?;
         }
         if let Some(result) = suspend_result {
             self.ir.suspend_calls.insert(call, result);
@@ -1303,7 +1374,7 @@ impl BodyLowering<'_> {
         let start = local.capture_start;
         operands.args.splice(start..start, captures);
         let call = self.ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(local.fun)),
+            callee: Box::new(Callee::local(local.fun)),
             dispatch_receiver: None,
             args: operands.args,
         });
@@ -1618,11 +1689,13 @@ impl BodyLowering<'_> {
         };
         // An accessor captures no projection: its arguments are bound as serialized.
         let TypeArgumentBindings {
+            values: _,
             bindings,
             substitutions,
         } = self.bind_type_arguments(
             &linked.type_parameters,
             access,
+            &crate::fx_hash::HashMap::default(),
             &crate::fx_hash::HashMap::default(),
             target,
         )?;
@@ -1854,6 +1927,7 @@ impl BodyLowering<'_> {
             ret,
             ty,
             |left, right| self.linker.same_type(left, right),
+            &|owner, index| self.linker.classifier_parameter_variance(owner, index),
         )?;
         let params = callee
             .params
@@ -1984,6 +2058,7 @@ impl BodyLowering<'_> {
         call: ExprId,
         function: crate::ir::FunId,
         access: &KlibIrMemberAccess,
+        bound_values: &[Ty],
     ) -> Lowered<()> {
         let Some(signature) = self.ir.signatures.get(&function) else {
             return Ok(());
@@ -2000,11 +2075,19 @@ impl BodyLowering<'_> {
             .collect::<Vec<_>>();
         let mut bound = Vec::with_capacity(formals.len());
         let mut reified = Vec::new();
-        for ((name, is_reified), argument) in formals.into_iter().zip(&access.type_arguments) {
-            let argument = argument.ok_or(KlibBodyDeclineReason::UnsupportedOperation(
-                "a call that leaves a type argument unset",
-            ))?;
-            let value = self.semantic(argument)?;
+        for (ordinal, ((name, is_reified), argument)) in
+            formals.into_iter().zip(&access.type_arguments).enumerate()
+        {
+            // An argument the call leaves unset is the one its serialized result type bound when
+            // the callee was linked.
+            let value = match argument {
+                Some(argument) => self.semantic(*argument)?,
+                None => *bound_values.get(ordinal).ok_or(
+                    KlibBodyDeclineReason::UnsupportedOperation(
+                        "a call that leaves a type argument unset",
+                    ),
+                )?,
+            };
             if is_reified {
                 reified.push((name.clone(), value));
             }
@@ -2024,6 +2107,7 @@ impl BodyLowering<'_> {
         &self,
         mut linked: LinkedCallee,
         access: &KlibIrMemberAccess,
+        result: Ty,
     ) -> Lowered<LinkedCallee> {
         if linked.type_parameters.is_empty() && !access.type_arguments.is_empty() {
             // A linker that does not model the callee's type parameters links no generic call.
@@ -2038,6 +2122,17 @@ impl BodyLowering<'_> {
             return Ok(linked);
         }
         let captured = self.captured_type_arguments(&linked, access)?;
+        let mut unset = crate::fx_hash::HashMap::default();
+        if access.type_arguments.iter().any(Option::is_none)
+            && !super::super::type_evidence::bind_formals_from_result(
+                linked.ret,
+                result,
+                &linked.type_parameters,
+                &mut unset,
+            )
+        {
+            return unsupported("an access that leaves a type argument unset");
+        }
         // A captured projection is serialized approximated to its bound; the call binds the
         // projection itself, as checked FIR lowering records a source call that captures it. A
         // serialized argument that is not that bound is another call than the one captured.
@@ -2052,14 +2147,15 @@ impl BodyLowering<'_> {
                 ));
             }
         }
-        if let Callee::Local(_) = linked.callee {
+        if let Callee::Local { type_arguments, .. } = &mut linked.callee {
             // A call of a function the unit declares binds its type parameters as checked FIR
             // lowers a source call of a module generic function: the arguments are read at the
             // substituted parameters and the declared result is coerced to the substituted one,
             // with no substitutions recorded on the call.
-            let bindings = self
-                .bind_type_arguments(&linked.type_parameters, access, &captured, None)?
-                .bindings;
+            let bound =
+                self.bind_type_arguments(&linked.type_parameters, access, &captured, &unset, None)?;
+            *type_arguments = bound.values;
+            let bindings = bound.bindings;
             // A member of a generic class keeps naming its class's type parameters, which
             // [`Self::call_operands`] binds from the dispatch receiver's type.
             let formals = linked.type_parameters.clone();
@@ -2081,25 +2177,32 @@ impl BodyLowering<'_> {
         else {
             return Err(mismatch("a generic callee is not a dependency function"));
         };
-        let bound =
-            self.bind_type_arguments(&linked.type_parameters, access, &captured, Some(*target))?;
+        let bound = self.bind_type_arguments(
+            &linked.type_parameters,
+            access,
+            &captured,
+            &unset,
+            Some(*target),
+        )?;
         let bindings = bound.bindings;
         substitutions.extend(bound.substitutions);
+        let formals = linked.type_parameters.clone();
+        let substitute = |ty: Ty| crate::types::ty_subst_formals(ty, &formals, &bindings);
         for param in params.iter_mut() {
-            *param = param.substitute_erased(&bindings);
+            *param = substitute(*param);
         }
-        *ret = ret.substitute_erased(&bindings);
+        *ret = substitute(*ret);
         linked.params = params.clone();
         linked.ret = *ret;
-        linked.receiver = linked
-            .receiver
-            .map(|receiver| receiver.substitute_erased(&bindings));
+        linked.receiver = linked.receiver.map(substitute);
         Ok(linked)
     }
 }
 
 /// What a call or property access binds its declaration's own type parameters to.
 struct TypeArgumentBindings {
+    /// Each type parameter's value, in the order of the declaration's own type parameters.
+    values: Box<[Ty]>,
     /// Each type parameter's value.
     bindings: crate::fx_hash::HashMap<crate::types::TyParamName, Ty>,
     /// The substitutions recorded on the external declaration the access targets, in ordinal
@@ -2118,18 +2221,28 @@ impl BodyLowering<'_> {
         formals: &[crate::types::TyParamName],
         access: &KlibIrMemberAccess,
         captured: &crate::fx_hash::HashMap<crate::types::TyParamName, Ty>,
+        unset: &crate::fx_hash::HashMap<crate::types::TyParamName, Ty>,
         target: Option<crate::fir::ExternalCallableId>,
     ) -> Lowered<TypeArgumentBindings> {
+        let mut values = Vec::with_capacity(formals.len());
         let mut bindings = crate::fx_hash::HashMap::default();
         let mut substitutions = Vec::new();
         for (ordinal, (parameter, argument)) in
             formals.iter().zip(&access.type_arguments).enumerate()
         {
-            let argument = argument.ok_or(KlibBodyDeclineReason::UnsupportedOperation(
-                "an access that leaves a type argument unset",
-            ))?;
-            let value = self.semantic(argument)?;
+            // An argument the access leaves unset is the one its serialized result type binds.
+            let value = match argument {
+                Some(argument) => self.semantic(*argument)?,
+                None => {
+                    *unset
+                        .get(parameter)
+                        .ok_or(KlibBodyDeclineReason::UnsupportedOperation(
+                            "an access that leaves a type argument unset",
+                        ))?
+                }
+            };
             let value = captured.get(parameter).copied().unwrap_or(value);
+            values.push(value);
             bindings.insert(*parameter, value);
             if let Some(callable) = target {
                 substitutions.push(IrCheckedSubstitution {
@@ -2148,6 +2261,7 @@ impl BodyLowering<'_> {
             }
         }
         Ok(TypeArgumentBindings {
+            values: values.into_boxed_slice(),
             bindings,
             substitutions,
         })

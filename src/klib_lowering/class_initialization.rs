@@ -134,6 +134,8 @@ pub(crate) struct ConstructorInitialization<'a, 'b, 'c, 'f> {
     bodies: &'b KlibDeclarationBodies,
     callees: &'c super::KlibCalleeFacts<'f>,
     plan: Result<Option<ClassInitialization<'a, 'b>>, KlibBodyDeclineReason>,
+    /// What the initializers reach, walked once for the callable edges and the objects.
+    reach: std::cell::OnceCell<crate::klib_libraries::EmittedRootsReach>,
 }
 
 impl<'a, 'b, 'c, 'f> ConstructorInitialization<'a, 'b, 'c, 'f> {
@@ -147,6 +149,7 @@ impl<'a, 'b, 'c, 'f> ConstructorInitialization<'a, 'b, 'c, 'f> {
             bodies,
             callees,
             plan: plan(selected, bodies, callees),
+            reach: std::cell::OnceCell::new(),
         }
     }
 
@@ -159,11 +162,17 @@ impl<'a, 'b, 'c, 'f> ConstructorInitialization<'a, 'b, 'c, 'f> {
         &self,
     ) -> Result<Option<Vec<KlibDependencyCallable>>, KlibBodyDeclineReason> {
         match self.admitted()? {
-            Some(plan) => Ok(Some(initialization_callees(
-                plan,
-                self.bodies,
-                self.callees,
-            ))),
+            Some(plan) => {
+                let reach = self
+                    .reach
+                    .get_or_init(|| initialization_reach(plan, self.bodies));
+                Ok(Some(initialization_callees(
+                    plan,
+                    self.bodies,
+                    self.callees,
+                    reach.callables.clone(),
+                )))
+            }
             None => own_delegation_callees(self.selected, self.bodies, self.callees),
         }
     }
@@ -171,7 +180,11 @@ impl<'a, 'b, 'c, 'f> ConstructorInitialization<'a, 'b, 'c, 'f> {
     /// The library objects the same admitted initialization reads as values.
     pub(crate) fn objects(&self) -> Result<Vec<KlibPublicIdSignature>, KlibBodyDeclineReason> {
         match self.admitted()? {
-            Some(plan) => Ok(initialization_objects(plan, self.bodies)),
+            Some(plan) => Ok(self
+                .reach
+                .get_or_init(|| initialization_reach(plan, self.bodies))
+                .objects
+                .clone()),
             None => own_delegation_objects(self.selected, self.bodies, self.callees),
         }
     }
@@ -232,9 +245,9 @@ impl<'a, 'b, 'c, 'f> ConstructorInitialization<'a, 'b, 'c, 'f> {
     }
 }
 
-/// The initialization of `class`, an object or an enum class, through its private primary
-/// constructor, which no provider records: the class's own declaration is the only creator of its
-/// instances, the object's one or the enum's entries.
+/// The initialization of `class`, an object or an enum class, through its exact primary
+/// constructor. The class's own declaration creates its instances, the object's one or the enum's
+/// entries.
 pub(super) fn declared_instances_plan<'a, 'b>(
     class: &'a crate::libraries::KlibBodyClassContract,
     bodies: &'b KlibDeclarationBodies,
@@ -313,8 +326,7 @@ fn admit<'a, 'b>(
                     }
                     if property.backing_field.is_some()
                         && accessor.body.is_some()
-                        && accessor.base.origin
-                            == super::function_lowering::DEFAULT_PROPERTY_ACCESSOR
+                        && accessor.base.origin == crate::klib_libraries::DEFAULT_PROPERTY_ACCESSOR
                         && accessor.overridden.is_empty()
                         && (!open
                             || crate::metadata::semantic::declaration_modality(accessor.base.flags)
@@ -893,7 +905,7 @@ pub(super) fn declared_instances_objects(
     callees: &super::KlibCalleeFacts<'_>,
 ) -> Result<Vec<KlibPublicIdSignature>, KlibBodyDeclineReason> {
     Ok(declared_instances_plan(class, bodies, callees)?
-        .map(|plan| initialization_objects(&plan, bodies))
+        .map(|plan| initialization_reach(&plan, bodies).objects)
         .unwrap_or_default())
 }
 
@@ -903,8 +915,12 @@ pub(super) fn declared_instances_callees(
     bodies: &KlibDeclarationBodies,
     callees: &super::KlibCalleeFacts<'_>,
 ) -> Result<Option<Vec<KlibDependencyCallable>>, KlibBodyDeclineReason> {
-    Ok(declared_instances_plan(class, bodies, callees)?
-        .map(|plan| initialization_callees(&plan, bodies, callees)))
+    Ok(
+        declared_instances_plan(class, bodies, callees)?.map(|plan| {
+            let reach = initialization_reach(&plan, bodies);
+            initialization_callees(&plan, bodies, callees, reach.callables)
+        }),
+    )
 }
 
 /// The expressions an initialization evaluates: the constructor's parameter defaults, which its
@@ -940,29 +956,20 @@ fn parameter_defaults(constructor: &KlibIrFunction) -> Vec<KlibIrExprId> {
         .collect()
 }
 
-/// The library classes whose declared instances an initialization reads as values: each object
-/// it reads, and the enum class of each entry it reads. A dispatched member's body is walked as
-/// the member is.
-fn initialization_objects(
+/// What the initializers of `plan` reach: the callable edges, and the library classes whose
+/// declared instances they read as values (each object, and the enum class of each entry), with
+/// each local class they construct or read walked as the body of a function is. A dispatched
+/// member's body is walked as the member is.
+fn initialization_reach(
     plan: &ClassInitialization<'_, '_>,
     bodies: &KlibDeclarationBodies,
-) -> Vec<KlibPublicIdSignature> {
-    let (arena, roots) = (plan.header.arena, initialization_roots(plan));
-    let mut objects: Vec<KlibPublicIdSignature> = Vec::new();
-    for symbol in arena.emitted_object_symbols_from(roots.clone(), super::EMITTED_CALL_FORMS) {
-        if let KlibIrSignature::Public(signature) = &symbol.signature {
-            if !objects.contains(signature) {
-                objects.push(signature.clone());
-            }
-        }
-    }
-    let entries = arena.emitted_enum_entry_symbols_from(roots, super::EMITTED_CALL_FORMS);
-    for class in bodies.enum_entry_classes(&plan.header.contract.module, entries) {
-        if !objects.contains(&class) {
-            objects.push(class);
-        }
-    }
-    objects
+) -> crate::klib_libraries::EmittedRootsReach {
+    bodies.emitted_roots_reach(
+        &plan.header.contract.module,
+        plan.header.arena,
+        initialization_roots(plan),
+        super::EMITTED_CALL_FORMS,
+    )
 }
 
 /// The checked declaration the synthetic `entries` body of the enum `plan` initializes calls:
@@ -983,21 +990,13 @@ fn initialization_callees(
     plan: &ClassInitialization<'_, '_>,
     bodies: &KlibDeclarationBodies,
     callees: &super::KlibCalleeFacts<'_>,
+    reached: Vec<KlibDependencyCallable>,
 ) -> Vec<KlibDependencyCallable> {
-    let roots = initialization_roots(plan);
     let superclass = plan
         .superclass
         .as_ref()
         .filter(|superclass| superclass.materialized)
         .map(|superclass| superclass.constructor.clone());
-    // What the initializers reach, with each local class they construct or read, as the body of
-    // a function is walked.
-    let reached = bodies.emitted_roots_callables(
-        &plan.header.contract.module,
-        plan.header.arena,
-        roots,
-        super::EMITTED_CALL_FORMS,
-    );
     // The class's dispatched members are always emitted with it, as dispatch reaches them, and
     // so are the accessors of the storage it owns.
     let owned = plan
@@ -1088,12 +1087,14 @@ fn own_delegation_callees(
     };
     let arena = delegation.header.arena;
     let roots = own_delegation_roots(&delegation);
-    let mut reached = bodies.emitted_roots_callables(
-        &delegation.header.contract.module,
-        arena,
-        roots,
-        super::EMITTED_CALL_FORMS,
-    );
+    let mut reached = bodies
+        .emitted_roots_reach(
+            &delegation.header.contract.module,
+            arena,
+            roots,
+            super::EMITTED_CALL_FORMS,
+        )
+        .callables;
     reached.extend(delegation.target_selected.map(|_| delegation.target));
     Ok(Some(reached))
 }

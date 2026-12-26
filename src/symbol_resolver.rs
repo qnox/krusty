@@ -31,7 +31,7 @@ pub(crate) use classifier_scope::{
     explicit_classifier_candidates, scoped_classifier_candidates_at_import_level,
     ClassifierImportLevel, ScopedClassifier,
 };
-mod declaration_specificity;
+pub(crate) mod declaration_specificity;
 mod default_call_shape;
 use default_call_shape::{default_literal_ty, record_default_vararg_slot};
 mod extension_specialization;
@@ -61,7 +61,7 @@ use property_references::{
     build_property_reference_from_declaration, select_extension_property_ref,
 };
 mod argument_parameter_mapping;
-mod qualified_classifiers;
+pub(crate) mod qualified_classifiers;
 pub(crate) use argument_parameter_mapping::{argument_constraints, value_parameter_of_argument};
 mod raw_member_view;
 pub(crate) use qualified_classifiers::{ClassifierMiss, CompletedClassifierPath};

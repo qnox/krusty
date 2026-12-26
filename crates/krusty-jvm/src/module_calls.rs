@@ -576,7 +576,10 @@ pub(super) fn realize_default_calls(
                 callee: ref call_callee,
                 dispatch_receiver,
                 args,
-            } if let Callee::LocalWithDefaults { function, defaults } = &**call_callee => {
+            } if let Callee::LocalWithDefaults {
+                function, defaults, ..
+            } = &**call_callee =>
+            {
                 let (_, args, plan) =
                     realize_local_default_arguments(ir, *function, defaults, args)?;
                 // A top-level call that inlines the function's compiled body passes the masks of
@@ -610,6 +613,7 @@ pub(super) fn realize_default_calls(
                 index,
                 receiver,
                 args,
+                ..
             } if ir.compiled_inline_call(raw as ExprId).is_some()
                 && args.iter().any(Option::is_none) =>
             {
@@ -1295,6 +1299,7 @@ pub(super) fn realize(
                         ty: property.ty,
                         interface: owner_is_jvm_interface(&property),
                         operation: Some(raw as ExprId),
+                        declaration: None,
                     })
                 } else {
                     let RealizedAccessor {
@@ -1409,7 +1414,7 @@ pub(super) fn realize(
                             params: params.clone(),
                             interface: *interface,
                             module_target: Some(*target),
-                            target: *virtual_target,
+                            target: virtual_target.clone(),
                         }),
                         dispatch_receiver,
                         args,

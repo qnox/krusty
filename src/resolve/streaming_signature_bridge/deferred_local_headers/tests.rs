@@ -520,14 +520,17 @@ annotation class Retention(val value: AnnotationRetention)
     assert_checked_tree(idle_parameter);
 
     crate::resolve::publish_checked_inline_local_signatures(
-        &analysis.files[0],
-        source_id,
+        crate::resolve::SourceFileUnit {
+            file: &analysis.files[0],
+            file_index: source_id.raw(),
+        },
         &analysis.symbols,
         analysis.types[0]
             .as_ref()
             .expect("Pass-2 checked local declarations"),
         &mut index,
         &[method],
+        &[],
         Some(&active),
     )
     .expect("inline deferred-spelling publication");

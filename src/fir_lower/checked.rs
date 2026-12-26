@@ -1408,7 +1408,12 @@ impl BodyLowering<'_> {
         delegated_forwarder: Option<crate::fir::ResolvedDelegatedMemberId>,
     ) -> Result<ExprId, FirLoweringFailure> {
         if let Some(forwarder_id) = delegated_forwarder {
-            return self.checked_delegated_property_access(forwarder_id, receivers, None);
+            return self.checked_delegated_property_access(
+                forwarder_id,
+                receivers,
+                None,
+                substitutions,
+            );
         }
         let CheckedPropertyReceivers {
             dispatch_receiver,
@@ -1501,6 +1506,7 @@ impl BodyLowering<'_> {
                 forwarder_id,
                 receivers,
                 Some((value, conversion)),
+                substitutions,
             );
         }
         let CheckedPropertyReceivers {
@@ -1652,7 +1658,7 @@ impl BodyLowering<'_> {
         arguments: &[FirCallArgument],
         parameter_type: impl Fn(u32) -> Result<crate::types::Ty, FirLoweringFailure>,
     ) -> Result<Vec<IrCheckedArgument>, FirLoweringFailure> {
-        arguments
+        let lowered = arguments
             .iter()
             .map(|argument| match argument {
                 FirCallArgument::Expression {
@@ -1698,7 +1704,33 @@ impl BodyLowering<'_> {
                     }),
                 }),
             })
-            .collect()
+            .collect::<Result<Vec<_>, FirLoweringFailure>>()?;
+        // A lambda converted to a fun interface is numbered where it is written, as its adapter is.
+        let mut lambdas = arguments
+            .iter()
+            .zip(&lowered)
+            .filter_map(|(source, argument)| match (source, argument) {
+                (
+                    FirCallArgument::Expression {
+                        conversion: None, ..
+                    },
+                    IrCheckedArgument::Expression {
+                        parameter, value, ..
+                    },
+                ) => match self.ir.expr(*value) {
+                    IrExpr::Lambda { impl_fn, .. } => Some((*parameter, *impl_fn)),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        lambdas.sort_by_key(|(parameter, _)| *parameter);
+        let lambdas = lambdas
+            .into_iter()
+            .map(|(_, lambda)| lambda)
+            .collect::<Vec<_>>();
+        self.ir.number_lambdas_in_parameter_order(&lambdas);
+        Ok(lowered)
     }
 }
 

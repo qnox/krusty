@@ -91,7 +91,13 @@ fn normalized_function(
     placement: CallablePlacement,
     enclosing: &crate::libraries::EnclosingBounds,
 ) -> FunctionInfo {
-    let mut function = published_function(&libraries.identities, loaded, placement, enclosing);
+    let mut function = published_function(
+        &libraries.inventory,
+        &libraries.per.identities,
+        loaded,
+        placement,
+        enclosing,
+    );
     let realization = libraries
         .external_callable(
             function
@@ -116,7 +122,7 @@ fn normalized_property(
     placement: CallablePlacement,
     enclosing: &crate::libraries::EnclosingBounds,
 ) -> PropertyInfo {
-    published_property(&libraries.identities, loaded, placement, enclosing)
+    published_property(&libraries.per.identities, loaded, placement, enclosing)
 }
 
 fn record_callable(
@@ -247,7 +253,8 @@ pub(super) fn implementation_inventory(
         }
         for constructor in &loaded.constructors {
             let normalized = super::super::classifier_records::published_constructor(
-                &libraries.identities,
+                &libraries.inventory,
+                &libraries.per.identities,
                 classifier,
                 loaded,
                 constructor,
@@ -269,7 +276,7 @@ pub(super) fn implementation_inventory(
             record_property(&mut facts, libraries, property, associated, enclosing);
         }
         for (_, normalized) in super::super::classifier_records::enum_class_members(
-            &libraries.identities,
+            &libraries.per.identities,
             classifier,
             loaded,
         ) {
@@ -1057,6 +1064,7 @@ fn an_interop_direct_c_declaration_is_an_exact_bodyless_operation() {
         module: Some(module.to_owned()),
         intrinsic_platform: None,
         native_interop_library: true,
+        compiled: Default::default(),
     }])
     .expect("the exact interop declaration is signable");
     let libraries = libraries(inventory, Vec::new());

@@ -81,7 +81,7 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         receiver: ExprId,
     ) -> Option<Ty> {
-        let path = self.expr_access_path(receiver)?;
+        let path = self.flow_read_path(receiver)?;
         match (&path.root, path.segments.is_empty()) {
             (PathRoot::Receiver(identity), true) => self
                 .implicit_receivers(scope)
@@ -174,6 +174,21 @@ impl Checker<'_> {
             let declared = self.unnarrowed_read_type(scope, argument, (actual, expected), false);
             self.record_unnarrowed_read(argument, declared);
         }
+    }
+
+    /// The type the value a `return` hands to its function has at that boundary. A smart-cast
+    /// stable value is read at its declared type when the function's result type already accepts
+    /// it, as a call argument is: kotlinc narrows it only where its consumer needs the narrower
+    /// type.
+    pub(super) fn returned_value_type(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        value: ExprId,
+        checked: Ty,
+        expected: Ty,
+    ) -> Ty {
+        self.record_unnarrowed_argument(scope, value, checked, expected);
+        self.recorded_expression_type_for_expected(scope, value, checked, expected)
     }
 
     /// The type of the operand of a cast. A cast takes its operand as `Any?`, so kotlinc casts a

@@ -127,7 +127,7 @@ impl BodyLowering<'_, '_, '_> {
             }
             // A declaration's result, at the type the declaration gives it.
             IrExpr::Call { callee, .. } => match &**callee {
-                Callee::Local(function)
+                Callee::Local { function, .. }
                 | Callee::ClassStatic { function, .. }
                 | Callee::LocalWithDefaults { function, .. }
                 | Callee::ClassStaticWithDefaults { function, .. } => {
@@ -216,10 +216,14 @@ impl BodyLowering<'_, '_, '_> {
             IrExpr::Block { value: None, .. }
             | IrExpr::When { .. }
             | IrExpr::PrimitiveBinOp { .. } => self.checked_type(id)?,
+            // The result the selected property declares at this use: every realization of the
+            // read converts the declared answer to it, so a generic property whose checked type
+            // is still its type parameter is carried at the substituted type, which a value
+            // class a type argument names is already unboxed.
             IrExpr::Checked(checked_op)
-                if matches!(&**checked_op, IrCheckedOperation::ExternalPropertyRead { .. }) =>
+                if let IrCheckedOperation::ExternalPropertyRead { result, .. } = &**checked_op =>
             {
-                self.checked_type(id)?
+                *result
             }
             _ => return None,
         })

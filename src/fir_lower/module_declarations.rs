@@ -196,24 +196,31 @@ pub(crate) fn module_callable_record(
         )),
         owner_type_parameters,
         result: signature.result.get(),
-        annotations: index
-            .declaration_annotations(callable.declaration)
-            .iter()
-            .enumerate()
-            .map(|(ordinal, identity)| IrHeaderAnnotation {
-                identity: *identity,
-                string_arguments: index
-                    .declaration_annotation_string_arguments(callable.declaration, ordinal as u32)
-                    .to_vec()
-                    .into_boxed_slice(),
-            })
-            .collect::<Vec<_>>()
-            .into_boxed_slice(),
+        annotations: header_annotations(index, callable.declaration),
         placement,
         overridden_results,
         overridden_declarations: overridden_declarations(index, target),
     };
     Ok((record, publish_singleton_owner))
+}
+
+/// The checked annotation identities and constant string operands retained for realization.
+pub(super) fn header_annotations(
+    index: &ResolvedModuleIndex,
+    declaration: DeclarationId,
+) -> Box<[IrHeaderAnnotation]> {
+    index
+        .declaration_annotations(declaration)
+        .iter()
+        .enumerate()
+        .map(|(ordinal, identity)| IrHeaderAnnotation {
+            identity: *identity,
+            string_arguments: index
+                .declaration_annotation_string_arguments(declaration, ordinal as u32)
+                .to_vec()
+                .into_boxed_slice(),
+        })
+        .collect()
 }
 
 pub(super) fn publish_callable(
@@ -806,6 +813,23 @@ pub(super) fn publish_referenced(
                 },
             ),
     );
+    let dispatch_classifiers: Vec<TypeName> = ir.dispatch_classes.values().copied().collect();
+    for classifier in dispatch_classifiers {
+        if ir.function_slot_families.contains_key(&classifier) {
+            continue;
+        }
+        let Some(declaration) = index.classifier_declaration(classifier) else {
+            continue;
+        };
+        let Some(families) = index
+            .function_slot_families(declaration)
+            .filter(|families| !families.is_empty())
+        else {
+            continue;
+        };
+        ir.function_slot_families
+            .insert(classifier, families.to_vec());
+    }
     // A member of a slot a target compares by the header its declaring file realizes.
     callables.extend(
         ir.function_slot_families

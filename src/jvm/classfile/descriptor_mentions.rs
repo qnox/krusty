@@ -228,6 +228,20 @@ impl ClassWriter {
         descriptors
     }
 
+    /// The place each class holds among the classes this class's instructions name in a callee's
+    /// or field's descriptor, in the order the code reaches them: kotlinc maps those signatures
+    /// as it generates each body, so a nested class seen only there is visited in that order.
+    pub(super) fn code_descriptor_class_order(&self) -> crate::fx_hash::HashMap<String, usize> {
+        let mut order = crate::fx_hash::HashMap::default();
+        for descriptor in self.referenced_member_descriptors() {
+            record_signature_classes(descriptor, &mut |class| {
+                let next = order.len();
+                order.entry(class.to_string()).or_insert(next);
+            });
+        }
+        order
+    }
+
     fn mention_sizes(&self) -> MentionSizes {
         (
             self.fields.len(),

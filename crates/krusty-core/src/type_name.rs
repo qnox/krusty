@@ -48,8 +48,9 @@ pub const KOTLIN_STRING: TypeName = TypeName(NameId(14));
 pub const KOTLIN_UNIT: TypeName = TypeName(NameId(15));
 pub const KOTLIN_NOTHING: TypeName = TypeName(NameId(16));
 pub const KOTLIN_ARRAY: TypeName = TypeName(NameId(17));
+pub const KOTLIN_FUNCTION: TypeName = TypeName(NameId(18));
 
-const BUILTIN_TYPE_NAMES: [(&str, TypeName); 16] = [
+const BUILTIN_TYPE_NAMES: [(&str, TypeName); 17] = [
     ("kotlin/Boolean", KOTLIN_BOOLEAN),
     ("kotlin/Byte", KOTLIN_BYTE),
     ("kotlin/Short", KOTLIN_SHORT),
@@ -66,6 +67,7 @@ const BUILTIN_TYPE_NAMES: [(&str, TypeName); 16] = [
     ("kotlin/Unit", KOTLIN_UNIT),
     ("kotlin/Nothing", KOTLIN_NOTHING),
     ("kotlin/Array", KOTLIN_ARRAY),
+    ("kotlin/Function", KOTLIN_FUNCTION),
 ];
 
 /// `parent/segment` as a `TypeName` without rendering `parent` — one child step in the name tree.

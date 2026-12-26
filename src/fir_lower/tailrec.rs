@@ -82,6 +82,7 @@ pub(super) fn finish_tailrec_body(
         ir,
         IrExpr::Break {
             label: Some(LOOP_LABEL.to_owned()),
+            inline_return: false,
         },
         origin,
     );
@@ -985,6 +986,7 @@ fn is_self_call(ir: &IrFile, call: ExprId, frame: &Frame) -> bool {
         } if let Callee::LocalWithDefaults {
             function: target,
             defaults,
+            ..
         }
         | Callee::ClassStaticWithDefaults {
             function: target,
@@ -1010,7 +1012,9 @@ fn is_self_call(ir: &IrFile, call: ExprId, frame: &Frame) -> bool {
             callee: call_callee,
             dispatch_receiver: None,
             args,
-        } if let Callee::Local(target)
+        } if let Callee::Local {
+            function: target, ..
+        }
         | Callee::ClassStatic {
             function: target, ..
         } = &**call_callee =>
@@ -1025,6 +1029,7 @@ fn is_self_call(ir: &IrFile, call: ExprId, frame: &Frame) -> bool {
             index,
             receiver,
             args,
+            ..
         } => {
             if !frame.member {
                 return false;

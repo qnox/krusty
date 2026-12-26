@@ -160,20 +160,68 @@ impl Emitter<'_> {
     /// Only that plain cast is skipped. An annotation getter's `java.lang.Class` is rebuilt as a
     /// `KClass` here, and a `Unit` call's erased reference is replaced by `Unit.INSTANCE`. Neither
     /// is a cast the use site repeats.
-    pub(super) fn object_cell_stored_reference(&self, value: ExprId) -> ExprId {
-        let IrExpr::TypeOp {
+    pub(super) fn object_cell_stored_reference(&self, mut value: ExprId) -> ExprId {
+        // A generic result narrowed to the variable's class can sit under several coercions
+        // (`T` to `Int`, then `Int` to `Int?`): each is the same narrowing the use site repeats.
+        while let IrExpr::TypeOp {
             op: IrTypeOp::ImplicitCoercion,
             arg,
             type_operand,
             ..
         } = *self.ir.expr(value)
-        else {
-            return value;
-        };
-        if !self.implicit_coercion_is_plain_reference_cast(arg, type_operand) {
-            return value;
+        {
+            if let Some(reference) = self.unbox_then_box_again(arg, type_operand) {
+                value = reference;
+            } else if self.unboxes_reference(arg, type_operand) {
+                // The holder's `element` is a reference, so the cell boxes the unboxed value again.
+                value = arg;
+            } else if self.implicit_coercion_is_plain_reference_cast(arg, type_operand) {
+                value = arg;
+            } else {
+                break;
+            }
         }
-        arg
+        value
+    }
+
+    /// Whether this coercion only unboxes the reference `arg` to a scalar `type_operand`.
+    fn unboxes_reference(&self, arg: ExprId, type_operand: Ty) -> bool {
+        type_operand.is_jvm_scalar()
+            && !type_operand.is_nullable()
+            && ir_ty_to_jvm(
+                &self
+                    .ir
+                    .physical_type(arg)
+                    .unwrap_or_else(|| self.value_ty(arg)),
+            )
+            .is_reference()
+    }
+
+    /// The reference `arg` unboxes when `type_operand` boxes it again as the same wrapper: an
+    /// `Int` coercion of a reference under `Int?`. The pair is the identity on a reference that
+    /// is not null, and kotlinc stores the reference itself.
+    fn unbox_then_box_again(&self, arg: ExprId, type_operand: Ty) -> Option<ExprId> {
+        let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg: reference,
+            type_operand: unboxed,
+            ..
+        } = *self.ir.expr(arg)
+        else {
+            return None;
+        };
+        let same_wrapper = type_operand.is_nullable()
+            && !unboxed.is_nullable()
+            && unboxed.is_jvm_scalar()
+            && type_operand.non_null() == unboxed;
+        let reference_source = ir_ty_to_jvm(
+            &self
+                .ir
+                .physical_type(reference)
+                .unwrap_or_else(|| self.value_ty(reference)),
+        )
+        .is_reference();
+        (same_wrapper && reference_source).then_some(reference)
     }
 
     /// Whether this implicit coercion only `checkcast`s one reference to another.
@@ -273,7 +321,14 @@ impl Emitter<'_> {
             None => nothing_declaration_debug_type(self.ir, declaration).unwrap_or(ty),
         };
         let descriptor = local_variable_desc(debug_ty);
-        self.cw.declare_local_type(&descriptor);
+        if matches!(
+            provenance,
+            Some(krusty::ir::IrDebugLocalProvenance::InlineLambdaParameter { .. })
+        ) {
+            self.cw.declare_inline_lambda_parameter_type(&descriptor);
+        } else {
+            self.cw.declare_local_type(&descriptor);
+        }
         let local = super::block_scope::OpenLocal {
             depth: self.block_depth,
             slot,

@@ -95,6 +95,9 @@ pub(super) fn materialize_top_level_delegate(
     let delegate_line = ir
         .initializer_store_line(initializer)
         .unwrap_or(property.decl_line);
+    // kotlinc maps a delegated accessor's convention call to where the delegate expression
+    // starts, not to the line its last call is on.
+    let accessor_line = ir.start_line(initializer).unwrap_or(delegate_line);
     let reference =
         move |ir: &mut IrFile| delegated_property_reference(ir, property_id, flags, metadata);
     let storage_initializer = if let Some(provide) = &plan.provide_delegate {
@@ -155,7 +158,8 @@ pub(super) fn materialize_top_level_delegate(
             (property_reference, property_reference_ty),
         ],
     )?;
-    at_property_line(ir, getter_body, read, delegate_line);
+    let read = checked_platform_result(ir, read, plan.get_value_is_platform);
+    at_property_line(ir, getter_body, read, accessor_line);
     let getter = add_accessor_function(
         ir,
         AccessorFunctionInput::getter(
@@ -196,7 +200,7 @@ pub(super) fn materialize_top_level_delegate(
                     (value, property.ty),
                 ],
             )?;
-            at_property_line(ir, setter_body, write, delegate_line);
+            at_property_line(ir, setter_body, write, accessor_line);
             Ok(add_accessor_function(
                 ir,
                 AccessorFunctionInput::delegated_setter(
@@ -309,6 +313,9 @@ pub(super) fn materialize_member_delegate(
     let delegate_line = ir
         .initializer_store_line(initializer)
         .unwrap_or(property.decl_line);
+    // kotlinc maps a delegated accessor's convention call to where the delegate expression
+    // starts, not to the line its last call is on.
+    let accessor_line = ir.start_line(initializer).unwrap_or(delegate_line);
     let mut storage = IrField::new(
         format!("{}$delegate", property.name),
         plan.storage_type.get(),
@@ -397,7 +404,8 @@ pub(super) fn materialize_member_delegate(
         receiver,
         vec![this_ref, (property_reference, property_reference_ty)],
     )?;
-    at_property_line(ir, getter_body, read, delegate_line);
+    let read = checked_platform_result(ir, read, plan.get_value_is_platform);
+    at_property_line(ir, getter_body, read, accessor_line);
     let getter = add_accessor_function(
         ir,
         AccessorFunctionInput::getter(
@@ -440,7 +448,7 @@ pub(super) fn materialize_member_delegate(
                     (value, property.ty),
                 ],
             )?;
-            at_property_line(ir, setter_body, write, delegate_line);
+            at_property_line(ir, setter_body, write, accessor_line);
             Ok(add_accessor_function(
                 ir,
                 AccessorFunctionInput::delegated_setter(
@@ -603,6 +611,9 @@ pub(super) fn materialize_member_extension_delegate(
     let delegate_line = ir
         .initializer_store_line(initializer)
         .unwrap_or(property.decl_line);
+    // kotlinc maps a delegated accessor's convention call to where the delegate expression
+    // starts, not to the line its last call is on.
+    let accessor_line = ir.start_line(initializer).unwrap_or(delegate_line);
     let mut storage = IrField::new(
         format!("{}$delegate", property.name),
         plan.storage_type.get(),
@@ -687,7 +698,8 @@ pub(super) fn materialize_member_extension_delegate(
             (property_reference, property_reference_ty),
         ],
     )?;
-    at_property_line(ir, getter_body, read, delegate_line);
+    let read = checked_platform_result(ir, read, plan.get_value_is_platform);
+    at_property_line(ir, getter_body, read, accessor_line);
     let getter = add_accessor_function(
         ir,
         AccessorFunctionInput::getter(
@@ -730,7 +742,7 @@ pub(super) fn materialize_member_extension_delegate(
                     (value, property.ty),
                 ],
             )?;
-            at_property_line(ir, setter_body, write, delegate_line);
+            at_property_line(ir, setter_body, write, accessor_line);
             Ok(add_accessor_function(
                 ir,
                 AccessorFunctionInput::delegated_setter(
@@ -1087,11 +1099,19 @@ pub(super) fn delegated_call_with_dispatch(
                     ))? as u32;
                 let mut arguments = arguments;
                 arguments.insert(callable.shape.context_parameter_count as usize, receiver);
+                let type_arguments = super::source_calls::checked_local_call_type_arguments(
+                    ir,
+                    index,
+                    function,
+                    &call.substitutions,
+                )
+                .map_err(FirFileLoweringFailure::Body)?;
                 let expression = ir.add_expr(IrExpr::MethodCall {
                     class,
                     index: method,
                     receiver: dispatch,
                     args: arguments.into_iter().map(Some).collect(),
+                    type_arguments,
                 });
                 let mut selected_parameters = call
                     .parameters
@@ -1125,11 +1145,20 @@ pub(super) fn delegated_call_with_dispatch(
                             .ok_or(FirFileLoweringFailure::MissingCallable(
                                 callable.declaration,
                             ))? as u32;
+                        let type_arguments =
+                            super::source_calls::checked_local_call_type_arguments(
+                                ir,
+                                index,
+                                function,
+                                &call.substitutions,
+                            )
+                            .map_err(FirFileLoweringFailure::Body)?;
                         let expression = ir.add_expr(IrExpr::MethodCall {
                             class,
                             index: method,
                             receiver,
                             args: arguments.into_iter().map(Some).collect(),
+                            type_arguments,
                         });
                         record_delegated_member_access(
                             ir,
@@ -1238,7 +1267,16 @@ pub(super) fn delegated_call_with_dispatch(
             let function = ir.checked_callable_functions.get(target).copied();
             let declared_parameters = parameters.clone().into_boxed_slice();
             let callee = match function {
-                Some(function) => Callee::Local(function),
+                Some(function) => Callee::Local {
+                    function,
+                    type_arguments: super::source_calls::checked_local_call_type_arguments(
+                        ir,
+                        index,
+                        function,
+                        &call.substitutions,
+                    )
+                    .map_err(FirFileLoweringFailure::Body)?,
+                },
                 None => Callee::Module {
                     target: *target,
                     name: index
@@ -1462,6 +1500,22 @@ fn materialize_delegated_result(
         expression,
         result,
     ))
+}
+
+/// kotlinc's getter checks a platform `getValue` result where it returns it, naming the operator
+/// call (`getValue(...)`), before the cast to the property's type.
+fn checked_platform_result(ir: &mut IrFile, read: ExprId, platform: bool) -> ExprId {
+    if !platform {
+        return read;
+    }
+    ir.add_expr(IrExpr::NotNullAssert {
+        operand: read,
+        check: crate::ir::NullCheck::Named {
+            message: "getValue(...)".to_owned(),
+            kotlin_property: None,
+            site: crate::ir::NullCheckSite::Value,
+        },
+    })
 }
 
 #[cfg(test)]

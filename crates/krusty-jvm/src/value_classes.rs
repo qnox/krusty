@@ -58,6 +58,7 @@ mod suspend_results;
 mod synth_members;
 pub(crate) use declaration_inventory::ModuleValueClasses;
 mod tail_boxing;
+mod type_operation_boundaries;
 mod type_operation_roles;
 mod unboxing_rewrites;
 mod underlying_getter;
@@ -76,7 +77,7 @@ pub(crate) use declaration_inventory::record_referenced as record_referenced_val
 use descriptor_parameters::erase_descriptor;
 pub(crate) use inherited_default_calls::InheritedDefaultStatics;
 use krusty::fx_hash::{HashMap, HashSet};
-use krusty::ir::{Callee, ExprId, IrBinOp, IrExpr, IrFile, IrTypeOp, ValueClassAdapter};
+use krusty::ir::{Callee, ExprId, IrBinOp, IrExpr, IrFile, ValueClassAdapter};
 use krusty::jvm::method_descriptors::jvm_tys;
 use krusty::jvm::names::{method_descriptor, property_getter_name, type_descriptor};
 use krusty::jvm::physical_type::ir_ty_to_jvm;
@@ -619,7 +620,7 @@ pub(crate) fn lower_value_classes(
         })
         .collect();
 
-    let inline_own_parameters = inline_body_slots::own_parameters(ir);
+    let inline_declared_slots = inline_body_slots::declared_slots(ir, &under);
     let mut slot_types = slot_types;
     // The source parameters, before an override of a generic member takes some of them boxed.
     let declared_params = orig_params.clone();
@@ -1053,6 +1054,7 @@ pub(crate) fn lower_value_classes(
                     let id = id as ExprId;
                     let is_suspend = ir.suspend_calls.contains_key(&id);
                     if let Some(boxed) = target
+                        .clone()
                         .and_then(|t| {
                             facts
                                 .override_results
@@ -1067,7 +1069,7 @@ pub(crate) fn lower_value_classes(
                     if dispatch_receiver.is_some()
                         && module_value_classes.contains_key(owner)
                         && !cls_by_name.contains_key(owner)
-                        && !vc_getters.reads(owner, name, *target)
+                        && !vc_getters.reads(owner, name, target.clone())
                     {
                         let impl_name =
                             vc_member_impl_name(name, params, ret, &callable_under, is_suspend);
@@ -1493,7 +1495,7 @@ pub(crate) fn lower_value_classes(
             s4_bodies.push((init, slots.clone()));
         }
     }
-    append_inline_body_scopes(ir, &mut s4_bodies, &slot_types, &inline_own_parameters);
+    append_inline_body_scopes(ir, &mut s4_bodies, &slot_types, &inline_declared_slots);
     // Map each reachable target expr to its body's slot map. A real lambda body belongs only to its
     // lifted function; traversing it from the enclosing `Lambda` expression would interpret the same
     // slot indices in the wrong function scope.
@@ -1888,7 +1890,7 @@ pub(crate) fn lower_value_classes(
                 target,
                 ..
             } = &**call_callee
-                && vc_getters.reads(owner, name, *target) =>
+                && vc_getters.reads(owner, name, target.clone()) =>
             {
                 value_class_name(*owner, &under).map(|owner| Rw::Prop {
                     receiver: *receiver,
@@ -2119,6 +2121,7 @@ pub(crate) fn lower_value_classes(
                 index,
                 receiver,
                 args,
+                ..
             } if is_vc[*class as usize]
                 && let Some(fid) = any_member_calls::realized_static(ir, *class, *index) =>
             {
@@ -2127,12 +2130,12 @@ pub(crate) fn lower_value_classes(
                     fq[*class as usize],
                     fid,
                     args.clone(),
-                    Some(match source_function_params.get(fid as usize) {
-                        Some(declared) => declared.clone().into_boxed_slice(),
-                        None => declared_params[fid as usize][1..]
-                            .to_vec()
-                            .into_boxed_slice(),
-                    }),
+                    Some(
+                        source_function_params
+                            .get(fid as usize)
+                            .map_or_else(|| &declared_params[fid as usize][1..], Vec::as_slice)
+                            .into(),
+                    ),
                 ))
             }
             // `x.getV()` getter: identity on an unboxed value, `unbox-impl()` on a boxed one.
@@ -2478,7 +2481,7 @@ pub(crate) fn lower_value_classes(
             bodies.push((init, slots.clone()));
         }
     }
-    append_inline_body_scopes(ir, &mut bodies, &slot_types, &inline_own_parameters);
+    append_inline_body_scopes(ir, &mut bodies, &slot_types, &inline_declared_slots);
     sole_property_concat::keep_erased_parts(ir, callables, &sole_property_coercions, &under);
     for (root, slots) in &bodies {
         let root = *root;
@@ -2525,66 +2528,20 @@ pub(crate) fn lower_value_classes(
                     }
                 }
             }
-            // A type op (`as`/`is`) on an unboxed value class is a REFERENCE-position boundary:
-            //   * to the value class ITSELF (`as X`) — identity; strip the `checkcast X` (the value is
-            //     the underlying, not a box; the cast would `ClassCastException`).
-            //   * to a SUPERTYPE (`as Any`, `is Comparable`) — box the value first (the box carries
-            //     that type); `instanceof` and a downcast run on the box; an upcast needs no cast.
-            if let IrExpr::TypeOp {
-                op:
-                    op @ (krusty::ir::IrTypeOp::Cast
-                    | krusty::ir::IrTypeOp::CastNonNull
-                    | krusty::ir::IrTypeOp::SafeCast
-                    | krusty::ir::IrTypeOp::InstanceOf
-                    | krusty::ir::IrTypeOp::NotInstanceOf),
-                arg,
-                type_operand,
-                ..
-            } = &ir.exprs[id as usize]
-            {
-                let to_self = type_operand
-                    .non_null()
-                    .obj_internal()
-                    .is_some_and(|fq_name| under.contains_key(&fq_name));
-                if let Repr::Unboxed(x) = repr_ctx.repr(*arg) {
-                    if to_self
-                        && matches!(
-                            op,
-                            krusty::ir::IrTypeOp::Cast | krusty::ir::IrTypeOp::CastNonNull
-                        )
-                        // A cast feeding `unbox-impl` must NOT be stripped — its operand is statically
-                        // typed unboxed (`Result` lambda param) but actually a BOX, so the `checkcast` is
-                        // required for the `unbox-impl` receiver to verify.
-                        && !unbox_receiver_casts.contains(&id)
-                    {
-                        strip.push((id, *arg));
-                    } else if (!to_self && is_ref(type_operand))
-                        // `is T` on an unboxed value class always tests the box, never its carrier.
-                        || matches!(
-                            op,
-                            krusty::ir::IrTypeOp::InstanceOf | krusty::ir::IrTypeOp::NotInstanceOf
-                        )
-                    {
-                        ops.push((*arg, repr_ctx.box_op(*arg, x)));
-                        if ir.written_casts.contains(&id)
-                            && reference_returns::is_upcast(classifiers, *op, type_operand, x)
-                        {
-                            strip.push((id, *arg));
-                        }
-                    }
-                }
-                if to_self
-                    && matches!(op, IrTypeOp::Cast | IrTypeOp::CastNonNull)
-                    && type_operand.is_nullable()
-                {
-                    let fq = type_operand.non_null().obj_internal().unwrap();
-                    if !nullable_is_boxed(fq, &under)
-                        && !matches!(repr_ctx.repr(id), Repr::Boxed(boxed) if boxed == fq)
-                    {
-                        retarget.push((id, erase(&under[&fq], &under)));
-                    }
-                }
-            }
+            type_operation_boundaries::record(
+                &type_operation_boundaries::Context {
+                    ir,
+                    repr: &repr_ctx,
+                    under: &under,
+                    unbox_receiver_casts: &unbox_receiver_casts,
+                },
+                id,
+                &mut type_operation_boundaries::Outcomes {
+                    ops: &mut ops,
+                    strip: &mut strip,
+                    retarget: &mut retarget,
+                },
+            );
             // A semantic `ImplicitCoercion(Object -> X)` already is the complete representation
             // boundary; the backend realizes its selected target adapter. This pass only handles the
             // distinct sole-field case below, where the coercion's TARGET is the underlying and the
@@ -2768,6 +2725,7 @@ pub(crate) fn lower_value_classes(
                 index,
                 receiver,
                 args,
+                ..
             } = &ir.exprs[id as usize]
             {
                 if is_vc[*class as usize] || !is_value_class_internal(fq[*class as usize], &under) {
@@ -2788,16 +2746,13 @@ pub(crate) fn lower_value_classes(
                 // unlike a free function where `Z` erases). So an UNBOXED `Z` arg at such a param must box.
                 if let Some(&fid) = ir.classes[*class as usize].methods.get(*index as usize) {
                     let params = ir.functions[fid as usize].params.clone();
-                    for (k, a) in args.clone().into_iter().enumerate() {
-                        let Some(a) = a else { continue };
-                        if let Some(fq_name) =
-                            params.get(k).and_then(|p| p.non_null().obj_internal())
+                    for (a, fq_name) in args.iter().enumerate().filter_map(|(k, a)| {
+                        Some(((*a)?, params.get(k)?.non_null().obj_internal()?))
+                    }) {
+                        if under.contains_key(&fq_name)
+                            && matches!(repr_ctx.repr(a), Repr::Unboxed(ref x) if x == &fq_name)
                         {
-                            if under.contains_key(&fq_name)
-                                && matches!(repr_ctx.repr(a), Repr::Unboxed(ref x) if x == &fq_name)
-                            {
-                                ops.push((a, repr_ctx.box_op(a, fq_name)));
-                            }
+                            ops.push((a, repr_ctx.box_op(a, fq_name)));
                         }
                     }
                 }
@@ -3251,6 +3206,7 @@ pub(crate) fn lower_value_classes(
             value: Some(operand),
         };
         ir.take_physical_type(id);
+        type_operation_roles::retire_unbox_type_operation_receiver(ir, id);
     }
     // A cast that was STRIPPED (its operand is already the underlying) is now a `Block` — the
     // retarget's `TypeOp` match simply skips it, so a node in both lists is harmless.
@@ -3472,25 +3428,7 @@ pub(crate) fn lower_value_classes(
                             // suspend declaration's selected CPS boundary is its raw reference carrier.
                             // Convert that exact boxed tail once; ordinary carrier-producing tails are
                             // already unboxed and remain unchanged.
-                            let non_local_returns =
-                                return_unboxing::non_local_inline_return_values(ir, body);
-                            for returned in non_local_returns {
-                                return_unboxing::unbox_tail(
-                                    ir,
-                                    returned,
-                                    x,
-                                    ReprInputs {
-                                        rets: &orig_rets,
-                                        fields: &orig_fields,
-                                        slots: &slot_types[fid],
-                                        under: &under,
-                                        field_getters: &field_getters,
-                                        carrier_unboxes: &carrier_unboxes,
-                                    },
-                                    null_slot,
-                                );
-                            }
-                            return_unboxing::unbox_tail(
+                            return_unboxing::unbox_returns(
                                 ir,
                                 body,
                                 x,
@@ -3509,7 +3447,7 @@ pub(crate) fn lower_value_classes(
                 }
             } else if under.contains_key(&x) {
                 if let Some(body) = ir.functions[fid].body {
-                    return_unboxing::unbox_tail(
+                    return_unboxing::unbox_returns(
                         ir,
                         body,
                         x,

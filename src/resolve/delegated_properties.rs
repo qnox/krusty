@@ -549,6 +549,7 @@ pub enum DelegateGetValueTarget {
         callable_declared_ret: Option<Ty>,
         overridden_declarations: Box<[crate::types::OverriddenDeclaration]>,
         overridden_results: Box<[Ty]>,
+        platform_result_checked: bool,
     },
     Extension {
         callable: Box<crate::libraries::LibraryCallable>,
@@ -562,6 +563,7 @@ pub enum DelegateGetValueTarget {
         /// declared receiver (`KMutableProperty1<A, B>` for `KProperty1<T, V>`) binds them
         /// through its supertype, which structural unification of the two shapes cannot see.
         bindings: crate::symbol_resolver::GSigBinds,
+        platform_result_checked: bool,
     },
     MemberExtension {
         stable_declaration: Option<crate::fir::DeclarationId>,
@@ -591,10 +593,44 @@ pub enum DelegateGetValueTarget {
         declared_params: Vec<Ty>,
         declared_ret: Option<Ty>,
         interface: bool,
+        platform_result_checked: bool,
     },
 }
 
 impl DelegateGetValueTarget {
+    pub fn platform_result_checked(&self) -> bool {
+        match self {
+            Self::Member {
+                platform_result_checked,
+                ..
+            }
+            | Self::Extension {
+                platform_result_checked,
+                ..
+            }
+            | Self::MemberExtension {
+                platform_result_checked,
+                ..
+            } => *platform_result_checked,
+        }
+    }
+
+    fn mark_platform_result_checked(&mut self) {
+        match self {
+            Self::Member {
+                platform_result_checked,
+                ..
+            }
+            | Self::Extension {
+                platform_result_checked,
+                ..
+            }
+            | Self::MemberExtension {
+                platform_result_checked,
+                ..
+            } => *platform_result_checked = true,
+        }
+    }
     pub fn ret(&self) -> Ty {
         match self {
             Self::Member { ret, .. } => *ret,
@@ -1800,6 +1836,12 @@ impl Checker<'_> {
             self.delegate_provide_targets
                 .insert(delegate, *provide_target);
         }
+        if ret.is_platform_nullable()
+            && expected_property
+                .is_some_and(super::platform_value_narrowing::expected_type_rejects_null)
+        {
+            target.mark_platform_result_checked();
+        }
         self.mark_delegate_dispatch_used(scope, delegate, &target);
         self.delegate_getvalue_targets.insert(delegate, *target);
         DelegateGetValueAttempt::Complete(Some(ret))
@@ -2051,13 +2093,14 @@ impl Checker<'_> {
                                 if !call_sig.parameter_admits(parameter, expected, actual) {
                                     return None;
                                 }
-                                score += self.member_argument_score(expected, actual)?;
+                                score += self.member_argument_score(None, expected, actual)?;
                             }
                             Some(CallCandidateScore {
                                 rank: (score, std::cmp::Reverse(0), !call_sig.vararg),
                                 sam_signatures: vec![None; slots.args.len()],
                                 lambda_result_fits: true,
                                 unreachable_result: false,
+                                context_name_unresolved: false,
                                 discards_reference_result: false,
                             })
                         },
@@ -2153,6 +2196,7 @@ impl Checker<'_> {
                             declared_params,
                             declared_ret: selected.declared_ret,
                             interface,
+                            platform_result_checked: false,
                         },
                     ));
                 }
@@ -2234,6 +2278,7 @@ impl Checker<'_> {
                         stable_declaration,
                         applied_receiver,
                         bindings: *bindings,
+                        platform_result_checked: false,
                     }
                 }) {
                 Some(target) => DelegateOperatorSelection::Selected(Box::new(target)),
@@ -2299,6 +2344,7 @@ impl Checker<'_> {
             callable_declared_ret,
             overridden_declarations,
             overridden_results,
+            platform_result_checked: false,
         }))
     }
 

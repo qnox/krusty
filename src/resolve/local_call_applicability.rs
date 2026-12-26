@@ -1,9 +1,13 @@
 //! Lexical callable admission through the shared syntax-aware applicability contract.
 
+use super::candidate_applicability::ApplicabilityLevel;
 use super::*;
 
+/// How well a lexical callable fits a call; the larger rank is the more specific fit.
+pub(super) type LocalCallRank = (usize, std::cmp::Reverse<usize>, bool);
+
 pub(super) struct ScoredLocalCall {
-    pub(super) rank: (usize, std::cmp::Reverse<usize>, bool),
+    pub(super) rank: LocalCallRank,
     pub(super) signature: Signature,
     pub(super) bindings: crate::symbol_resolver::GSigBinds,
 }
@@ -16,7 +20,7 @@ pub(super) fn score(
     arg_tys: &[Ty],
     arg_names: Option<&[Option<String>]>,
     trailing_lambda: bool,
-) -> Option<ScoredLocalCall> {
+) -> Result<ScoredLocalCall, ApplicabilityLevel> {
     let context_count = signature.context_count.min(signature.params.len());
     let value_parameters = (context_count..signature.params.len()).collect::<Vec<_>>();
     let mut call_sig = signature.call_sig().select_parameters(&value_parameters);
@@ -27,7 +31,8 @@ pub(super) fn score(
         arg_names,
         trailing_lambda,
         &call_sig,
-    )?;
+    )
+    .ok_or(ApplicabilityLevel::ArgumentsMappingError)?;
     let (selected, bindings) = if let Some(generic) = signature.generic_sig.as_ref() {
         let source = checker.fed_source();
         let whole_arrays = named_whole_array_varargs(&mapping, arg_names, &call_sig);
@@ -67,7 +72,7 @@ pub(super) fn score(
             &bindings,
             |actual, bound| checker.generic_bound_admits(actual, bound),
         ) {
-            return None;
+            return Err(ApplicabilityLevel::Inapplicable);
         }
         let selected = local_extension_applicability::specialize_local_signature(
             &source, signature, generic, &bindings,
@@ -78,7 +83,7 @@ pub(super) fn score(
     };
     if let (Some(actual), Some(expected)) = (signature.source_receiver, selected.source_receiver) {
         if !checker.receiver_is_assignable(actual, expected) {
-            return None;
+            return Err(ApplicabilityLevel::Inapplicable);
         }
     }
     let partial_arg_tys = arg_tys.iter().copied().map(Some).collect::<Vec<_>>();
@@ -93,12 +98,29 @@ pub(super) fn score(
             arg_names,
             trailing_lambda,
         },
-    )?;
-    Some(ScoredLocalCall {
+    )
+    .ok_or(ApplicabilityLevel::Inapplicable)?;
+    Ok(ScoredLocalCall {
         rank: score.rank,
         signature: selected,
         bindings,
     })
+}
+
+/// Bound type arguments for a local function call in declaration-formal order.
+pub(super) fn bound_local_type_arguments(
+    signature: &Signature,
+    bindings: &crate::symbol_resolver::GSigBinds,
+) -> Box<[Ty]> {
+    let Some(generic) = signature.generic_sig.as_ref() else {
+        return Box::default();
+    };
+    generic
+        .formals
+        .iter()
+        .filter_map(|formal| bindings.get(formal.as_str()).copied())
+        .collect::<Vec<_>>()
+        .into_boxed_slice()
 }
 
 /// The syntactic call a lexical callable is being specialized for.
@@ -284,6 +306,45 @@ enum class Mode {
                 .get(&call)
                 .map(|selected| selected.arguments()),
             Some([Some(Ty::String)].as_slice())
+        );
+    }
+
+    #[test]
+    fn local_context_parameter_call_binds_open_formal() {
+        let source = "\
+// LANGUAGE: +ContextParameters
+class Slot<V>(val value: V)
+fun Slot<String>.run(): String {
+    context(s: Slot<T>)
+    fun <T> pick(): Slot<T> = s
+    return pick().value
+}
+";
+        let mut diagnostics = DiagSink::new();
+        let (file, _, info) = crate::frontend::analyze_source_standalone(source, &mut diagnostics);
+        let info = info.expect("checked TypeInfo");
+        assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+        let call = file
+            .expr_arena
+            .iter()
+            .enumerate()
+            .find_map(|(index, expr)| {
+                matches!(
+                    expr,
+                    Expr::Call { callee, .. }
+                        if matches!(file.expr(*callee), Expr::Name(name) if name == "pick")
+                )
+                .then_some(ExprId(index as u32))
+            })
+            .expect("pick call");
+        assert_eq!(
+            match info.resolved_calls.get(&call) {
+                Some(super::ResolvedCall::LocalFunction(local)) => {
+                    Some(local.type_arguments.as_ref())
+                }
+                _ => None,
+            },
+            Some([Ty::String].as_slice())
         );
     }
 

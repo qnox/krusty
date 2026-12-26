@@ -53,8 +53,10 @@ pub(crate) use fake_overrides::emitted_body;
 mod initializer_capability_tests;
 pub(super) mod inline_functions;
 mod local_class;
+mod local_secondaries;
 mod member_accessors;
 mod metadata_functions;
+mod outside_members;
 mod pending_bodies;
 use pending_bodies::{lower_pending_body, PendingBody, PendingInitialization};
 mod private_members;
@@ -1383,6 +1385,12 @@ impl<'s> CallLinker for Linker<'_, 's> {
             || self.unpublished_internal_function(callee).is_some())
     }
 
+    fn reads_stable_property(&self, callee: &KlibIrSignature) -> bool {
+        self.sources
+            .bodies
+            .module_stable_property_getter(&self.active_module, callee)
+    }
+
     fn link_local_object(
         &mut self,
         ir: &mut IrFile,
@@ -1410,6 +1418,14 @@ impl<'s> CallLinker for Linker<'_, 's> {
         owner: TypeName,
     ) -> Result<(), KlibBodyDeclineReason> {
         self.declare_inherited_members(ir, signature, owner)
+    }
+
+    fn link_js_external_constructor(
+        &mut self,
+        ir: &mut IrFile,
+        callee: &KlibIrSignature,
+    ) -> Result<Option<LinkedCallee>, KlibBodyDeclineReason> {
+        Ok(self.file_local_js_external(ir, callee))
     }
 
     fn link_local_constructor(
@@ -1446,6 +1462,9 @@ impl<'s> CallLinker for Linker<'_, 's> {
             return self.link_local_member(ir, callee);
         };
         let signature = KlibDeclarationSignature::FileLocal { file, slot };
+        if let Some(linked) = self.file_local_js_external(ir, callee) {
+            return Ok(linked);
+        }
         // A top-level function private to its file is the declaration of its own tree; every
         // other file-local function the library serializes is a member of a file-local class.
         match self.file_local_origin(file, slot) {
@@ -1584,6 +1603,21 @@ impl<'s> CallLinker for Linker<'_, 's> {
         )
     }
 
+    fn classifier_parameter_variance(
+        &self,
+        owner: TypeName,
+        index: usize,
+    ) -> crate::types::TypeVariance {
+        crate::assignable::TypeOracle::type_param_variance(
+            &super::same_library_class::MaterializedClassModel {
+                classes: self.local_classes,
+                public: self.sources.callees.class_type_oracle(),
+            },
+            owner,
+            index,
+        )
+    }
+
     fn link_constructor(
         &mut self,
         ir: &mut IrFile,
@@ -1684,43 +1718,49 @@ impl<'s> CallLinker for Linker<'_, 's> {
         self.active_sam_placement()
     }
 
-    fn dependency_override(
+    fn dependency_overrides(
         &self,
         symbol: &KlibIrSymbol,
         supertypes: &[Ty],
+        declared_supertypes: &[crate::metadata::id_signature::KlibPublicIdSignature],
         property: bool,
-    ) -> Result<Option<super::same_library_class::MemberOverride>, KlibBodyDeclineReason> {
+    ) -> Result<Vec<super::same_library_class::MemberOverride>, KlibBodyDeclineReason> {
         let signature = match &symbol.signature {
             KlibIrSignature::Public(public) => KlibDeclarationSignature::Public(public.clone()),
             KlibIrSignature::Accessor(accessor) => {
                 KlibDeclarationSignature::Accessor(accessor.clone())
             }
             KlibIrSignature::FileLocal { .. } | KlibIrSignature::TypeParameter { .. } => {
-                return Ok(None)
+                return Ok(Vec::new())
             }
         };
-        // The overridden symbol is the declaration itself, which this body's producer graph
-        // resolves exactly as it resolves a call of it.
-        let identity = match self
+        // The overridden symbol is a declaration this body's producer graph serializes, or a
+        // fake override no module serializes. A fake override stands for the declaration each
+        // direct supertype of its class contributes, as kotlinc's fake-override builder
+        // rebuilds it, so an override of it overrides every one of them.
+        let identities = self
             .sources
             .bodies
-            .linked_origin(&self.active_module, &signature)
-        {
-            KlibCalleeOrigin::Exact(identity) => identity,
-            KlibCalleeOrigin::Missing => return Ok(None),
-            KlibCalleeOrigin::Ambiguous => {
-                return Err(KlibBodyDeclineReason::SignatureMismatch(
+            .inherited_declarations(&self.active_module, &signature, declared_supertypes)
+            .map_err(|()| {
+                KlibBodyDeclineReason::SignatureMismatch(
                     "two libraries serialize one overridden declaration".to_owned(),
-                ))
+                )
+            })?;
+        let mut overrides = Vec::new();
+        for identity in identities {
+            if let Some(record) = super::same_library_class::declared_override(
+                identity,
+                self.sources.declarations,
+                self.sources.bodies,
+                supertypes,
+                property,
+                &|sub, owner| self.applied_supertype(sub, owner),
+            )? {
+                overrides.push(record);
             }
-        };
-        super::same_library_class::declared_override(
-            identity,
-            self.sources.declarations,
-            supertypes,
-            property,
-            &|sub, owner| self.applied_supertype(sub, owner),
-        )
+        }
+        Ok(overrides)
     }
 
     fn external_override(
@@ -1747,6 +1787,10 @@ impl<'s> CallLinker for Linker<'_, 's> {
         )
     }
 
+    fn held_as_reference(&self, ty: Ty) -> bool {
+        super::type_evidence::held_as_reference(self.sources.declarations, ty)
+    }
+
     fn link_accessor(
         &mut self,
         ir: &mut IrFile,
@@ -1759,17 +1803,29 @@ impl<'s> CallLinker for Linker<'_, 's> {
         &mut self,
         ir: &mut IrFile,
         callee: &KlibAccessorIdSignature,
+        types: &super::klib_types::KlibTypeParameters,
     ) -> Result<Option<EmittedProperty>, KlibBodyDeclineReason> {
         let identity = self.accessor_identity(callee)?;
         let Some(linked) = self.private_class_member(ir, &identity)? else {
             return Ok(None);
         };
-        let (Callee::Local(getter), Some(owner)) = (linked.callee, linked.receiver) else {
+        let (
+            Callee::Local {
+                function: getter, ..
+            },
+            Some(owner),
+        ) = (linked.callee, linked.receiver)
+        else {
             return Ok(None);
         };
         let Some(name) = callee.property().declaration().segments().last() else {
             return Ok(None);
         };
+        // A reference reflects the property's type, which may name the class's type parameters:
+        // the class declares them as an installed class does.
+        if let Some(class) = owner.kotlin_class_internal() {
+            self.publish_continuation_owner(ir, &identity.module, class, types)?;
+        }
         Ok(Some(EmittedProperty {
             name: name.as_str().into(),
             getter,
@@ -1813,7 +1869,10 @@ impl<'s> CallLinker for Linker<'_, 's> {
         };
         let name = Box::<str>::from(name);
         let linked = self.link_local_function(ir, getter)?;
-        let Callee::Local(getter) = linked.callee else {
+        let Callee::Local {
+            function: getter, ..
+        } = linked.callee
+        else {
             return Err(KlibBodyDeclineReason::UnsupportedOperation(
                 "a property private to its file whose getter is not a function of this unit",
             ));
@@ -2029,6 +2088,12 @@ impl<'s> CallLinker for Linker<'_, 's> {
             {
                 return Ok(linked);
             }
+            if let Some(linked) = self
+                .private_interface_member(ir, &identity)
+                .map_err(callee_declined)?
+            {
+                return Ok(linked);
+            }
         }
         if let Some(linked) = self
             .installed_member(ir, &identity)
@@ -2121,7 +2186,7 @@ impl<'s> Linker<'_, 's> {
         let vararg = parameter_vararg(declaration);
         let declaration = &ir.functions[function as usize];
         Ok(LinkedCallee {
-            callee: Callee::Local(function),
+            callee: Callee::local(function),
             receiver: None,
             params: declaration.params.clone(),
             ret: declaration.ret,
@@ -2258,70 +2323,6 @@ impl<'s> Linker<'_, 's> {
         })
     }
 
-    /// The header of `declaration`, a callable realized outside this unit (by the target, by its
-    /// provider, or by an earlier unit), with the formals of its class. A member of a generic
-    /// class is read at its class's type arguments, which the call binds from its dispatch
-    /// receiver.
-    fn outside_member_header(
-        &self,
-        selected: Option<KlibBodyCallable<'s>>,
-        purpose: HeaderPurpose,
-        arena: &'s KlibIrArena,
-        declaration: &'s KlibIrFunction,
-    ) -> Result<(FunctionHeader, Vec<String>), KlibBodyDeclineReason> {
-        let class = match selected {
-            Some(selected)
-                if selected
-                    .class_contract()
-                    .is_some_and(|class| !class.parameters.formals.is_empty()) =>
-            {
-                Some(super::class_headers::authenticate(
-                    selected,
-                    self.sources.bodies,
-                )?)
-            }
-            _ => None,
-        };
-        match class {
-            Some(class) => {
-                super::class_headers::authenticate_receiver(
-                    class.contract,
-                    class.arena,
-                    class.function,
-                )?;
-                let header = super::function_lowering::raw_function_header_with_class(
-                    selected,
-                    purpose,
-                    class.arena,
-                    class.function,
-                    class.types,
-                )?;
-                Ok((header, class.formals))
-            }
-            None => Ok((
-                raw_function_header(selected, purpose, arena, declaration)?,
-                Vec::new(),
-            )),
-        }
-    }
-
-    /// The facts a call of the member `identity`, which a target realizes, carries, as the
-    /// unit's closure froze them from the member hierarchy.
-    fn external_member_edge(
-        &self,
-        identity: &KlibDependencyCallable,
-    ) -> Result<super::CallEdge, KlibBodyDeclineReason> {
-        self.sources
-            .callees
-            .member_edge(identity)
-            .cloned()
-            .ok_or_else(|| {
-                KlibBodyDeclineReason::SignatureMismatch(
-                    "a member realized outside the unit has no frozen call edge".to_owned(),
-                )
-            })
-    }
-
     /// The exact declaration of the `indices` getter a loop calls, which dependency preparation
     /// reached as the loop's edge.
     fn indices_getter_identity(
@@ -2381,7 +2382,7 @@ impl<'s> Linker<'_, 's> {
             ));
         };
         Ok(LinkedCallee {
-            callee: Callee::Local(function),
+            callee: Callee::local(function),
             receiver: Some(receiver),
             params: params.to_vec(),
             ret: declared.ret,
@@ -2641,22 +2642,42 @@ impl<'s> Linker<'_, 's> {
     ) -> Result<FunId, KlibBodyDeclineReason> {
         // A host function has no body to queue; the target imports it.
         if let Some(declared) = host_imports::declare(ir, arena, function, &header) {
+            if !function.type_parameters.is_empty() {
+                super::function_lowering::sign_type_parameters(
+                    ir,
+                    declared,
+                    function,
+                    &header,
+                    selected,
+                    &mut |name| {
+                        self.bound_is_interface(&identity.module, header.type_parameters(), name)
+                    },
+                )?;
+            }
             self.functions.insert(identity.clone(), declared);
             return Ok(declared);
         }
-        let statements = block_statements(function)?;
-        // A suspend member of a generic materialized class builds a continuation frame that declares
-        // the class's formals, so the class publishes its signature as an installed class does.
-        if header.suspends() {
-            if let Some(member) = &value_member {
-                self.publish_continuation_owner(
-                    ir,
-                    &identity.module,
-                    ir.classes[member.class as usize].fq_name_id(),
-                    header.type_parameters(),
-                )?;
+        // A function the runtime defines (`@GCUnsafeCall`) has no body to queue: the target
+        // calls the entry its binding names.
+        if let Some(symbol) = crate::klib_libraries::runtime_entry_symbol(arena, function) {
+            let declared = declare_function(ir, &header);
+            ir.runtime_bindings.insert(
+                declared,
+                crate::ir::RuntimeBinding::Entry(symbol.to_owned()),
+            );
+            self.functions.insert(identity.clone(), declared);
+            if let Some(formals) = self.private_members.get_mut(identity) {
+                *formals = header.own_formals(function);
             }
+            return Ok(declared);
         }
+        let statements = block_statements(function)?;
+        self.publish_suspend_member_owner(
+            ir,
+            &identity.module,
+            &header,
+            (value_member.as_ref(), selected),
+        )?;
         let declared = declare_function(ir, &header);
         // The runtime calls a function the library exports to it back through that symbol.
         if let Some(symbol) = crate::klib_libraries::runtime_export_symbol(arena, function) {
@@ -2667,6 +2688,18 @@ impl<'s> Linker<'_, 's> {
         }
         let callee = inline_functions::Candidate::new(declared, function, &header, selected);
         callee.declare(ir, self.root, identity, &mut |name| self.is_interface(name))?;
+        if !function.type_parameters.is_empty() {
+            super::function_lowering::sign_type_parameters(
+                ir,
+                declared,
+                function,
+                &header,
+                selected,
+                &mut |name| {
+                    self.bound_is_interface(&identity.module, header.type_parameters(), name)
+                },
+            )?;
+        }
         self.functions.insert(identity.clone(), declared);
         if let Some(formals) = self.private_members.get_mut(identity) {
             *formals = header.own_formals(function);

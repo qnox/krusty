@@ -290,8 +290,6 @@ impl GroundSubtypeMemo {
 pub struct ProviderMemos {
     pub(crate) builtin_implementations: BuiltinImplementationMemo,
     pub(crate) hierarchy_members: HierarchyMemberMemo,
-    /// The checked KLIB body graph this compilation's consumers extend.
-    pub(crate) body_graph: SharedCompilationState,
 }
 
 /// A provider of declarations — a module's AST or a compiled library. The arg-independent metadata
@@ -482,6 +480,13 @@ pub trait SymbolSource {
         _classifier: TypeName,
     ) -> Option<crate::libraries::KlibBodyClassContract> {
         None
+    }
+
+    /// Whether this provider's library metadata declares the class `classifier`. A class only a
+    /// library's serialized IR declares (one a compiler plugin added) is not published by any
+    /// provider, so its serialized declaration is its one contract.
+    fn publishes_klib_class(&self, _classifier: TypeName) -> bool {
+        false
     }
 
     /// Normalize the declaration named by one exact module-qualified KLIB identity.
@@ -771,6 +776,12 @@ impl SymbolSource for CompositeSource<'_> {
         self.children
             .iter()
             .find_map(|child| child.klib_body_class_contract(classifier))
+    }
+
+    fn publishes_klib_class(&self, classifier: TypeName) -> bool {
+        self.children
+            .iter()
+            .any(|child| child.publishes_klib_class(classifier))
     }
 
     fn external_callable_by_dependency(
@@ -1092,6 +1103,10 @@ impl SymbolSource for CachedCompositeSource<'_> {
         classifier: TypeName,
     ) -> Option<crate::libraries::KlibBodyClassContract> {
         self.source.klib_body_class_contract(classifier)
+    }
+
+    fn publishes_klib_class(&self, classifier: TypeName) -> bool {
+        self.source.publishes_klib_class(classifier)
     }
 
     fn external_property(

@@ -119,7 +119,7 @@ fn property_getter_candidates(
                     ir.property_overrides
                         .values()
                         .flatten()
-                        .filter(|edge| edge.implementation == current)
+                        .filter(|edge| edge.implementation.checked() == Some(current))
                         .map(|edge| edge.overridden),
                 );
             }
@@ -433,6 +433,32 @@ fn fake_override_function_realization(
     let mut best: Option<(usize, TypeName, (String, String))> = None;
     let mut pending = vec![target];
     let mut seen = krusty::fx_hash::HashSet::default();
+    if let Some(families) = ir.function_slot_families.get(&owner) {
+        for slot in families
+            .iter()
+            .flat_map(|family| family.slots.iter())
+            .filter(|slot| {
+                !slot
+                    .first()
+                    .is_some_and(|member| member.declared_by_classifier)
+                    && slot.iter().any(|member| member.target == target)
+            })
+        {
+            for member in slot.iter() {
+                if member.target == target {
+                    continue;
+                }
+                pending.push(member.target);
+                consider_candidate(
+                    preorder_rank(&preorder, member.owner),
+                    member.owner,
+                    function_jvm_signature(ir, callables, override_results, member.target),
+                    &mut best,
+                    target_rank,
+                );
+            }
+        }
+    }
     while let Some(current) = pending.pop() {
         if !seen.insert(current) {
             continue;
@@ -753,7 +779,7 @@ fn fake_override_property_realization(
                     .property_overrides
                     .values()
                     .flatten()
-                    .filter(|edge| edge.implementation == current)
+                    .filter(|edge| edge.implementation == current.into())
                 {
                     if setter && edge.overridden_setter_value.is_none() {
                         continue;

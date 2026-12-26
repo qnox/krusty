@@ -34,7 +34,9 @@ pub(crate) use sites::{
     SiteMark,
 };
 
-pub(crate) use intrinsic_calls::{inversion_mask_line, states_line_before_operands};
+pub(crate) use intrinsic_calls::{
+    inversion_mask_line, is_elvis_operand, states_line_before_operands,
+};
 
 use crate::default_call_operands::DefaultCallOperands;
 use krusty::fir::SyntheticOriginKind;
@@ -101,6 +103,7 @@ pub(crate) fn marks_line_at_start(ir: &IrFile, expression: ExprId) -> bool {
         // `visitClassReference` marks no line: a class literal leaves its line to the next operand
         // that marks one.
         | IrExpr::KClassLiteral { value: None, .. }
+        | IrExpr::ReifiedClassMarker { kclass: true, .. }
         // An `invokedynamic` concatenation has no constructor to mark. The `StringBuilder` form
         // marks its own `new`; the first operand marks an indy concatenation.
         | IrExpr::StringConcat(..) => false,

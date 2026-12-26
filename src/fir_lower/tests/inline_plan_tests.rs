@@ -27,7 +27,10 @@ fn selected_call_ledger(ir: &IrFile, root: crate::ir::ExprId) -> Vec<SelectedCal
             IrExpr::Call {
                 callee: call_callee,
                 ..
-            } if let Callee::Local(target) = &**call_callee => {
+            } if let Callee::Local {
+                function: target, ..
+            } = &**call_callee =>
+            {
                 ledger.push(SelectedCall::Local(*target))
             }
             IrExpr::Call {

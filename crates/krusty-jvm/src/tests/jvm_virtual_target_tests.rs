@@ -27,7 +27,7 @@ fn virtual_calls(ir: &IrFile) -> Vec<(TypeName, String, Option<IrVirtualTarget>)
                 ..
             } = &**call_callee =>
             {
-                Some((*owner, name.clone(), *target))
+                Some((*owner, name.clone(), target.clone()))
             }
             _ => None,
         })
@@ -138,7 +138,7 @@ fn a_dependency_member_dispatch_keeps_the_selected_declaration() {
             _ => None,
         })
         .collect::<Vec<_>>();
-    selected.sort();
+    selected.sort_by_key(|identity| identity.raw());
     let realization_symbols = krusty::jvm::jvm_libraries::JvmLibraries::new(classpath.clone())
         .expect("JVM provider initialization");
     realize_calls(&mut ir, &["Dependency"], &classpath, &realization_symbols);
@@ -162,7 +162,7 @@ fn a_dependency_member_dispatch_keeps_the_selected_declaration() {
             *target
         })
         .collect::<Vec<_>>();
-    realized.sort();
+    realized.sort_by_key(|identity| identity.raw());
     assert_eq!(calls.len(), 2, "{calls:?}");
     assert_eq!(realized, selected);
     // `append(String)` and `append(Int)` are two declarations.

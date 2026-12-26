@@ -3,7 +3,7 @@
 //! walk is exhaustive on purpose, so a new node that carries an identity fails to compile here
 //! instead of leaving its declaration without a frozen fact.
 
-use std::collections::BTreeSet;
+use super::first_seen_set::FirstSeenSet;
 
 use crate::fir::{
     ExternalCallableId, ExternalPropertyId, FirCallTarget, FirPropertyReferenceTarget,
@@ -17,10 +17,10 @@ use crate::ir::{
 /// The dependency callables and properties one checked file names, each once.
 #[derive(Debug, Default, Eq, PartialEq)]
 pub struct ReferencedDependencies {
-    pub callables: BTreeSet<ExternalCallableId>,
-    pub properties: BTreeSet<ExternalPropertyId>,
+    pub callables: FirstSeenSet<ExternalCallableId>,
+    pub properties: FirstSeenSet<ExternalPropertyId>,
     /// Implemented/inherited SAM declarations are header evidence, not calls of their bodies.
-    pub sam_declarations: BTreeSet<ExternalCallableId>,
+    pub sam_declarations: FirstSeenSet<ExternalCallableId>,
 }
 
 pub fn referenced_dependencies(ir: &IrFile) -> ReferencedDependencies {
@@ -65,7 +65,9 @@ pub fn referenced_dependencies(ir: &IrFile) -> ReferencedDependencies {
         }
     }
     for edge in ir.property_overrides.values().flatten() {
-        referenced.property_override(edge.implementation);
+        if let Some(implementation) = edge.implementation.checked() {
+            referenced.property_override(implementation);
+        }
         referenced.property_override(edge.overridden);
     }
     for default in ir.inherited_defaults.values().flatten() {
@@ -118,7 +120,7 @@ pub fn referenced_dependencies(ir: &IrFile) -> ReferencedDependencies {
 /// Exact dependency declarations selected by semantic `super` calls. Target plugins may append
 /// these calls after the ordinary handoff inventory was frozen, so the JVM boundary re-reads this
 /// narrow carrier once plugin output is final.
-pub(super) fn external_super_callables(ir: &IrFile) -> BTreeSet<ExternalCallableId> {
+pub(super) fn external_super_callables(ir: &IrFile) -> FirstSeenSet<ExternalCallableId> {
     ir.exprs
         .iter()
         .filter_map(|expression| match expression {
@@ -274,7 +276,7 @@ impl ReferencedDependencies {
             } => {
                 self.callables.insert(*declaration);
             }
-            Callee::Local(_)
+            Callee::Local { .. }
             | Callee::ClassStatic { .. }
             | Callee::ClassStaticWithDefaults { .. }
             | Callee::ClassStaticDefault { .. }

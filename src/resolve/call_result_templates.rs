@@ -90,6 +90,28 @@ impl Checker<'_> {
             return self.call_result_can_bind_expected(*lhs, Ty::nullable(expected))
                 || self.call_result_can_bind_expected(*rhs, expected);
         }
+        if matches!(
+            self.file.expr(expression),
+            Expr::If {
+                else_branch: Some(_),
+                ..
+            } | Expr::When { .. }
+        ) {
+            // A conditional completes as one call whose branches are its lower bounds, so the
+            // expectation reaches every terminal value (`s.ret(if (c) KL() else KL())` against
+            // `KL<String>`). A conditional that is no value of its own, like a `when` without an
+            // `else`, is its own terminal and binds nothing here.
+            let mut values = Vec::new();
+            super::conditional_branch::terminal_value_expressions(
+                self.file,
+                expression,
+                &|_| false,
+                &mut values,
+            );
+            return values.into_iter().any(|value| {
+                value != expression && self.call_result_can_bind_expected(value, expected)
+            });
+        }
         if let Expr::SafeCall { receiver, .. } = self.file.expr(expression) {
             let receiver = self.expr_types[receiver.0 as usize];
             if receiver.is_reference() && !expected.admits_null() {
@@ -482,7 +504,18 @@ impl Checker<'_> {
         &self,
         expression: ExprId,
     ) -> Option<&GenericSig> {
-        match self.resolved_calls.get(&expression)? {
+        // A `value(args)` call keeps its selected operator on the invoke handoff.
+        let target = match self.resolved_calls.get(&expression) {
+            Some(target) => target,
+            None => match self.expr_lowers.get(&expression)? {
+                ExprLowering::Invoke {
+                    kind: InvokeKind::Operator { target, .. },
+                    ..
+                } => target,
+                _ => return None,
+            },
+        };
+        match target {
             ResolvedCall::Member(member) => member.member.generic_sig.as_ref(),
             ResolvedCall::TopLevel(call) => call.callable.generic_sig.as_deref(),
             ResolvedCall::Companion(member) => member.generic_sig.as_ref(),
@@ -568,7 +601,7 @@ impl Checker<'_> {
     /// The generic result signature of the callable selected at `expression`. A constructor is an
     /// ordinary callable whose result is its classifier applied to the classifier's formals; the
     /// template is rebuilt from the normalized class model, never from the callee spelling.
-    fn selected_result_signature(
+    pub(super) fn selected_result_signature(
         &self,
         expression: ExprId,
     ) -> Option<std::borrow::Cow<'_, GenericSig>> {
@@ -601,6 +634,40 @@ impl Checker<'_> {
             ret: Ty::obj_args_name(owner, &arguments),
             return_policy: GenericReturnPolicy::Exact,
         }))
+    }
+
+    /// Whether `argument` is a conditional with a call among its terminal values. kotlinc
+    /// completes a conditional as one call, so an expectation-free pre-check of the argument would
+    /// complete those branches too early and report them (`s.put(if (c) Box() else Box())` against
+    /// `Box<String>`). The selection of a call is not recorded before it is checked, so the shape
+    /// is read from the syntax.
+    pub(super) fn conditional_has_call_value(&self, argument: ExprId) -> bool {
+        if !matches!(
+            self.file.expr(argument),
+            Expr::If {
+                else_branch: Some(_),
+                ..
+            } | Expr::When { .. }
+        ) {
+            return false;
+        }
+        let mut values = Vec::new();
+        super::conditional_branch::terminal_value_expressions(
+            self.file,
+            argument,
+            &|_| false,
+            &mut values,
+        );
+        values
+            .into_iter()
+            .any(|value| value != argument && matches!(self.file.expr(value), Expr::Call { .. }))
+    }
+
+    /// Whether `argument` leaves a call result open until its parameter is selected: a generic
+    /// call with an unbound result formal, or a conditional with a call among its values.
+    pub(super) fn argument_result_is_open(&self, argument: ExprId) -> bool {
+        self.unbound_call_result_signature(argument).is_some()
+            || self.conditional_has_call_value(argument)
     }
 
     /// A selected call whose generic result still contains declaration-owned variables. Expected-type

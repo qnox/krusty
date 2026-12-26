@@ -513,6 +513,9 @@ fn realize_adapter_reference(
         }
     );
     let inherited_owner = reference.reflection_owner;
+    // The name a module callable is signed under when `@JvmName` renames it; `fn_name` stays the
+    // Kotlin name `getName` reports.
+    let mut physical_name = None;
     let (owner_class, name, top_level, reflection_signature) = match reference.target {
         krusty::ir::IrCallableReferenceTarget::Module(target) => {
             let declaration = ir
@@ -541,6 +544,9 @@ fn realize_adapter_reference(
                 ),
             };
             module_reflection = Some(module_declaration_reflection(declaration)?);
+            physical_name = super::module_calls::header_jvm_name(&declaration.annotations)
+                .map_err(|()| FunctionReferenceRealizationTarget::Module(target))?
+                .map(str::to_owned);
             (owner, declaration.name.to_string(), top_level, None)
         }
         krusty::ir::IrCallableReferenceTarget::Constructor { classifier, .. } => {
@@ -684,7 +690,7 @@ fn realize_adapter_reference(
             },
             call_owner: adapter_owner,
             call_name: function.name,
-            reflection_name: None,
+            reflection_name: physical_name,
             reflection_receiver_parameter: false,
             reflection_target_ret_ty: Some(reflection_result),
             reflection_target_param_tys: Some(reflection_parameters),
@@ -1006,7 +1012,10 @@ fn realize_own_invoke(
     let bound_contexts = carrier.map_or(0, |reference| reference.bound_contexts as usize);
     // A dispatch receiver precedes the context arguments in the JVM call descriptor. Keep the
     // context array reads ahead of that receiver, as the reference adapter's declaration order
-    // specifies, by saving them before the call evaluates its operands.
+    // specifies, by saving them before the call evaluates its operands. kotlinc's
+    // `FunctionReferenceLowering` also spills bound context arguments whenever more than one
+    // context is bound or a bound extension receiver accompanies them, spilling that bound
+    // extension receiver right after them as well.
     let reads_bound_context = |argument| {
         krusty::ir::value_namespace_expressions(ir, argument)
             .into_iter()
@@ -1014,7 +1023,7 @@ fn realize_own_invoke(
                 matches!(ir.expr(value), IrExpr::GetValue(slot) if (*slot as usize) < bound_contexts)
             })
     };
-    let spill_contexts = bound_contexts != 0
+    let has_dispatch_receiver = bound_contexts != 0
         && expressions
             .iter()
             .any(|&expression| match ir.expr(expression) {
@@ -1028,7 +1037,12 @@ fn realize_own_invoke(
                 } => args.iter().copied().any(reads_bound_context),
                 _ => false,
             });
+    let spill_contexts = bound_contexts != 0
+        && (has_dispatch_receiver || bound_contexts > 1 || (bound && !spill_outer_receiver));
+    let spill_bound_extension_receiver =
+        bound_contexts != 0 && bound && !has_dispatch_receiver && !spill_outer_receiver;
     let mut context_reads = vec![Vec::new(); bound_contexts];
+    let mut bound_receiver_reads = Vec::new();
     let stored = bound_contexts + capture_fields.len() + usize::from(bound);
     for &current in &expressions {
         let IrExpr::TypeOp {
@@ -1130,8 +1144,8 @@ fn realize_own_invoke(
             flags: krusty::ir::IrfFlags::default(),
         });
     }
-    if bound {
-        let receiver_ty = ir.functions[adapter as usize].params[stored - 1];
+    let bound_receiver_ty = bound.then(|| ir.functions[adapter as usize].params[stored - 1]);
+    if let Some(receiver_ty) = bound_receiver_ty {
         fields.push((ir.classes[class as usize].fields.len(), Some(receiver_ty)));
         ir.classes[class as usize].fields.push(krusty::ir::IrField {
             name: "receiver".to_string(),
@@ -1199,12 +1213,22 @@ fn realize_own_invoke(
             ),
             None => read,
         };
+        if spill_bound_extension_receiver && value == stored - 1 {
+            bound_receiver_reads.push(current);
+        }
     }
     if let Some((receiver, ty)) = outer_receiver {
         spill_constructor_outer_receiver(ir, body, receiver, ty);
     }
     if spill_contexts {
-        spill_reference_context_arguments(ir, body, context_reads, context_types);
+        let mut bound_reads: Vec<(Vec<ExprId>, Ty)> =
+            context_reads.into_iter().zip(context_types).collect();
+        if spill_bound_extension_receiver {
+            if let Some(receiver_ty) = bound_receiver_ty {
+                bound_reads.push((bound_receiver_reads, receiver_ty));
+            }
+        }
+        spill_reference_bound_arguments(ir, body, bound_reads);
     }
     // kotlinc attributes the whole body to the reference's line, entered where the call's own
     // operands begin: at each parameter, temporary or captured value read, or at a constructed
@@ -1370,21 +1394,26 @@ fn realize_own_invoke(
 }
 
 /// Evaluate captured context operands once, ahead of the member dispatch receiver.
-fn spill_reference_context_arguments(
+fn spill_reference_bound_arguments(
     ir: &mut IrFile,
     body: ExprId,
-    context_reads: Vec<Vec<ExprId>>,
-    context_types: Vec<Ty>,
+    bound_reads: Vec<(Vec<ExprId>, Ty)>,
 ) {
     let mut declarations = Vec::new();
-    for (reads, ty) in context_reads.into_iter().zip(context_types) {
+    for (reads, ty) in bound_reads {
         let Some(&read) = reads.first() else {
             continue;
         };
         let slot = ir.next_value_slot();
         let init = ir.add_expr(ir.expr(read).clone());
         ir.set_logical_type(init, ty);
-        ir.jvm_storage_coercions.insert(init);
+        let mut had_storage_coercion = false;
+        for &target in &reads {
+            had_storage_coercion |= ir.jvm_storage_coercions.remove(&target);
+        }
+        if had_storage_coercion {
+            ir.jvm_storage_coercions.insert(init);
+        }
         declarations.push(ir.add_expr(IrExpr::Variable {
             index: slot,
             ty,
@@ -1392,7 +1421,6 @@ fn spill_reference_context_arguments(
             named: false,
         }));
         for read in reads {
-            ir.jvm_storage_coercions.remove(&read);
             ir.exprs[read as usize] = IrExpr::GetValue(slot);
         }
     }
@@ -1704,6 +1732,7 @@ fn fusable_conversions(ir: &IrFile) -> krusty::fx_hash::HashMap<usize, usize> {
         let function_target = matches!(
             candidate.target,
             krusty::ir::IrCallableReferenceTarget::Module(_)
+                | krusty::ir::IrCallableReferenceTarget::Local { .. }
                 | krusty::ir::IrCallableReferenceTarget::External { .. }
                 | krusty::ir::IrCallableReferenceTarget::Classifier {
                     operation: krusty::ir::IrClassifierCallable::EnumValueOf,
@@ -1711,10 +1740,13 @@ fn fusable_conversions(ir: &IrFile) -> krusty::fx_hash::HashMap<usize, usize> {
                 }
         );
         if target.function_adapter
-            && !target
-                .contravariant_parameters
-                .iter()
-                .any(|parameter| *parameter)
+            && !(ir
+                .reference
+                .has(krusty::kotlin_version::Quirk::ProjectedFunInterfaceReferenceNotFused)
+                && target
+                    .contravariant_parameters
+                    .iter()
+                    .any(|parameter| *parameter))
             && !target.suspend
             && !target.source_suspend
             && !target.nullable

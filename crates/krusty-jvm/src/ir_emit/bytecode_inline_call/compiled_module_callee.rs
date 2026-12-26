@@ -192,7 +192,9 @@ fn names_compiled_callee(ir: &IrFile, call: u32, function: u32) -> bool {
             callee: call_callee,
             dispatch_receiver: None,
             ..
-        } if let Callee::Local(callee)
+        } if let Callee::Local {
+            function: callee, ..
+        }
         | Callee::LocalDefault(callee)
         | Callee::ClassStatic {
             function: callee, ..
@@ -266,7 +268,11 @@ fn compile_callee(
         .or_else(|| {
             ir.foreign_inline_templates
                 .contains(&function)
-                .then(|| ir.functions[function as usize].dispatch_receiver)
+                .then(|| {
+                    ir.functions[function as usize]
+                        .dispatch_receiver
+                        .or_else(|| ir.companion_blocks.foreign_declaring_class(function))
+                })
                 .flatten()
         });
     let foreign = ir.foreign_inline_templates.contains(&function);
@@ -504,7 +510,6 @@ impl Emitter<'_> {
             body: &callee.body,
             reified: &reified,
             defaults: defaults.as_ref(),
-            same_module: true,
         };
         let call_frame = self.frame.mark();
         let base = self.frame.size().max(code.max_locals);

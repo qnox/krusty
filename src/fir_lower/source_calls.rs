@@ -24,6 +24,7 @@ use super::checked_arguments::{
 use super::dependency_templates::DependencyInlineDecision;
 use super::inline_body::{ExternalCollectionTransformPlan, ExternalInlineCallRequest};
 use super::{BodyLowering, FirLoweringFailure};
+use reordered_operands::{OperandPlacement, OperandSpill};
 
 #[derive(Clone, Copy)]
 enum CheckedArgumentPolicy<'a> {
@@ -42,6 +43,7 @@ struct NormalizedCheckedArguments {
     slots: Vec<Option<ExprId>>,
     inline_lambdas: Vec<Option<ExprId>>,
     defaults: Vec<u32>,
+    boundary_coercions: Vec<ExprId>,
 }
 
 #[derive(Clone, Copy)]
@@ -206,7 +208,7 @@ impl BodyLowering<'_> {
         }
         match self.ir.expr(expression) {
             IrExpr::Call { callee, .. }
-                if let Callee::Local(function) | Callee::ClassStatic { function, .. } =
+                if let Callee::Local { function, .. } | Callee::ClassStatic { function, .. } =
                     &**callee =>
             {
                 if self.ir.suspend_funs.contains(function) {
@@ -284,7 +286,7 @@ impl BodyLowering<'_> {
         self.splice_inline_lambda(
             invocation,
             super::inlining::LambdaParameterBinding::Declared {
-                callee: Some(callee),
+                callee: Some((None, callee)),
                 default_entry: false,
                 default_lambda: None,
                 specialization: None,
@@ -480,26 +482,11 @@ impl BodyLowering<'_> {
             .iter()
             .map(|parameter| parameter.get())
             .collect::<Vec<_>>();
-        // The JVM inlines a suspending literal into the current method before transforming its
-        // coroutine. Keep the structural expansion when the body itself is an inline template
-        // (its caller still owns the source map), or when the literal exits its caller's frame.
-        let compiled_suspend_lambda = self.ir.same_module_inlining()
-            == crate::ir::SameModuleInlining::CompiledBodies
-            && self.inline_declaration.is_none()
-            && inline.can_inline()
-            && matches!(inline_plan, Some(crate::fir::FirInlineBodyPlan::InvokeLambda { lambda_parameter, .. })
-            if arguments.iter().any(|argument| {
-                let IrCheckedArgument::Expression { parameter, value, .. } = *argument else {
-                    return false;
-                };
-                if parameter != *lambda_parameter {
-                    return false;
-                }
-                let IrExpr::Lambda { inline_body: Some(body), .. } = *self.ir.expr(value) else {
-                    return false;
-                };
-                self.operand_suspends(body) && !self.ir.record_lambda_exit(body)
-            }));
+        let compiled_suspend_lambda = self.keeps_suspend_literal_for_compiled_body(
+            inline.can_inline(),
+            inline_plan,
+            arguments,
+        );
         if let Some(plan) = inline_plan.filter(|_| !compiled_suspend_lambda) {
             // A checked plan is an obligation, not an optimization hint. If its already-validated
             // operands cannot be materialized, propagate failure to `checked_call` as an unsupported
@@ -620,7 +607,7 @@ impl BodyLowering<'_> {
                 .external_singleton_dispatches
                 .insert(call, singleton);
         }
-        argument_boundaries::record(self.ir, call, &boundary_parameters, &boundary_defaults);
+        argument_boundaries::record(self.ir, call, &boundary_parameters, &boundary_defaults, &[]);
         if let Some(role) = semantic_role {
             self.ir.semantic_call_roles.insert(call, role);
         }
@@ -1132,7 +1119,7 @@ impl BodyLowering<'_> {
             dispatch_receiver: receiver,
             args,
         });
-        argument_boundaries::record(self.ir, call, &parameter_types, &defaults);
+        argument_boundaries::record(self.ir, call, &parameter_types, &defaults, &[]);
         Some(self.wrap_call_statements(statements, call))
     }
 
@@ -1171,13 +1158,18 @@ impl BodyLowering<'_> {
         } else {
             dispatch_receiver.or(extension_receiver)
         };
+        let placement = OperandPlacement {
+            direct,
+            passable,
+            fallback: OperandSpill::Call,
+        };
         let receiver = match (receiver, receiver_ty) {
-            (Some(receiver), Some(receiver_ty)) if direct => {
-                Some(self.direct_call_operand(receiver, receiver_ty.get()))
-            }
-            (Some(receiver), Some(receiver_ty)) => {
-                Some(self.spill_call_operand(receiver, receiver_ty.get(), &mut statements))
-            }
+            (Some(receiver), Some(receiver_ty)) => Some(self.place_call_operand(
+                receiver,
+                receiver_ty.get(),
+                placement,
+                &mut statements,
+            )),
             (None, None) => None,
             (Some(_), None) | (None, Some(_)) => return None,
         };
@@ -1187,11 +1179,12 @@ impl BodyLowering<'_> {
             let extension_receiver = extension_receiver?;
             Some((
                 parameter,
-                if direct {
-                    self.direct_call_operand(extension_receiver, parameter_ty)
-                } else {
-                    self.spill_call_operand(extension_receiver, parameter_ty, &mut statements)
-                },
+                self.place_call_operand(
+                    extension_receiver,
+                    parameter_ty,
+                    placement,
+                    &mut statements,
+                ),
             ))
         } else {
             None
@@ -1834,9 +1827,10 @@ impl BodyLowering<'_> {
         Some(self.wrap_call_statements(statements, construction))
     }
 
-    /// A receiver operand (dispatch or extension) of an inline call whose declaration takes it as
-    /// `declared`, selected as `specialized`: passed in place or held in a temporary, and coerced
-    /// to a reference where the declaration takes a scalar receiver as one.
+    /// A receiver operand (dispatch or extension) of a same-file or inline call whose declaration
+    /// takes it as `declared`, selected as `specialized`: passed in place when ordered or
+    /// non-effectful, or held in a temporary at its evaluated representation when reordered with
+    /// effects, and coerced to a reference where the call takes a scalar receiver as one.
     pub(super) fn inline_receiver_operand(
         &mut self,
         receiver: ExprId,
@@ -1844,15 +1838,13 @@ impl BodyLowering<'_> {
         specialized: Ty,
         direct: bool,
         statements: &mut Vec<ExprId>,
+        boundary_coercions: Option<&mut Vec<ExprId>>,
     ) -> ExprId {
-        let receiver = if direct {
+        let receiver = if direct || self.passes_reordered_operand_in_place(receiver) {
             // Passed in place, a scalar receiver the declaration takes as a reference
-            // (`Int?.inc()` on an `Int` value) is boxed here, where a materialized one
-            // was boxed by its reference-typed temporary.
-            let operand = self
-                .ir
-                .physical_type(receiver)
-                .or_else(|| self.ir.logical_type(receiver));
+            // (`Int?.inc()` on an `Int` value) is boxed here; when spilled as a reordered
+            // operand, `spill_reordered_operand` keeps the unboxed temporary and boxes at replay.
+            let operand = self.ir.carried_type(receiver);
             let receiver = self.direct_call_operand(receiver, specialized);
             if operand.is_some_and(|operand| !operand.is_reference()) && specialized.is_reference()
             {
@@ -1865,14 +1857,18 @@ impl BodyLowering<'_> {
                 receiver
             }
         } else {
-            self.spill_call_operand(receiver, specialized, statements)
+            self.spill_reordered_operand(receiver, specialized, statements)
         };
         if !specialized.is_reference() && declared.is_reference() {
-            self.ir.add_expr(IrExpr::type_op(
+            let coercion = self.ir.add_expr(IrExpr::type_op(
                 IrTypeOp::ImplicitCoercion,
                 receiver,
                 declared,
-            ))
+            ));
+            if let Some(boundary_coercions) = boundary_coercions {
+                boundary_coercions.push(coercion);
+            }
+            coercion
         } else {
             receiver
         }
@@ -1954,7 +1950,7 @@ impl BodyLowering<'_> {
             .collect::<crate::fx_hash::HashMap<_, _>>();
 
         let dispatch_receiver = match dispatch_receiver {
-            Some(receiver) if direct => {
+            Some(receiver) if direct || self.passes_reordered_operand_in_place(receiver) => {
                 let classifier = self.index.enclosing_classifier(callable.declaration)?;
                 Some(self.direct_call_operand(receiver, Ty::obj_name(classifier.classifier)))
             }
@@ -1964,10 +1960,11 @@ impl BodyLowering<'_> {
                 let semantic_receiver =
                     Ty::obj_name(dispatch_class.unwrap_or(classifier.classifier));
                 let storage_receiver = self.ir.physical_type(receiver).unwrap_or(semantic_receiver);
-                Some(self.spill_call_operand(receiver, storage_receiver, &mut statements))
+                Some(self.spill_reordered_operand(receiver, storage_receiver, &mut statements))
             }
             None => None,
         };
+        let mut boundary_coercions = Vec::new();
         let extension_receiver = match extension_receiver {
             Some(receiver) => {
                 let ty = declared_extension_receiver?.get();
@@ -1978,6 +1975,7 @@ impl BodyLowering<'_> {
                     specialized,
                     direct,
                     &mut statements,
+                    Some(&mut boundary_coercions),
                 ))
             }
             None => None,
@@ -1999,6 +1997,7 @@ impl BodyLowering<'_> {
             true,
         )?;
         statements.extend(normalized.statements);
+        boundary_coercions.extend(normalized.boundary_coercions);
         let mut slots = normalized.slots;
         let mut inline_lambdas = normalized.inline_lambdas;
 
@@ -2167,11 +2166,16 @@ impl BodyLowering<'_> {
                 } else {
                     receiver
                 };
+                let type_arguments = match self.local_call_type_arguments(function, substitutions) {
+                    Ok(type_arguments) => type_arguments,
+                    Err(error) => return Some(Err(error)),
+                };
                 self.ir.add_expr(IrExpr::MethodCall {
                     class,
                     index: method,
                     receiver,
                     args: slots,
+                    type_arguments,
                 })
             }
             Some(receiver) if !has_defaults => {
@@ -2218,10 +2222,16 @@ impl BodyLowering<'_> {
             Some(_) => return None,
             None if has_defaults => {
                 if let Some(function) = physical_function {
+                    let type_arguments =
+                        match self.local_call_type_arguments(function, substitutions) {
+                            Ok(type_arguments) => type_arguments,
+                            Err(error) => return Some(Err(error)),
+                        };
                     self.ir.add_expr(IrExpr::Call {
                         callee: Box::new(Callee::LocalWithDefaults {
                             function,
                             defaults: default_argument_positions.clone().into_boxed_slice(),
+                            type_arguments,
                         }),
                         dispatch_receiver: None,
                         args: slots.into_iter().flatten().collect(),
@@ -2247,10 +2257,16 @@ impl BodyLowering<'_> {
                 }
             }
             None if !has_defaults && physical_function.is_some() => {
+                let function = physical_function.expect("same-file callable realization");
+                let type_arguments = match self.local_call_type_arguments(function, substitutions) {
+                    Ok(type_arguments) => type_arguments,
+                    Err(error) => return Some(Err(error)),
+                };
                 self.ir.add_expr(IrExpr::Call {
-                    callee: Box::new(Callee::Local(
-                        physical_function.expect("same-file callable realization"),
-                    )),
+                    callee: Box::new(Callee::Local {
+                        function,
+                        type_arguments,
+                    }),
                     dispatch_receiver: None,
                     args: slots.into_iter().collect::<Option<Vec<_>>>()?,
                 })
@@ -2277,6 +2293,7 @@ impl BodyLowering<'_> {
             call,
             &selected_declaration_parameter_types,
             &default_argument_positions,
+            &boundary_coercions,
         );
         // Preserve the declaration's unspecialized result on the concrete call node. Value-class
         // realization needs this checked distinction: a member declared to return `X` yields X's raw
@@ -2311,6 +2328,17 @@ impl BodyLowering<'_> {
         Some(Ok(self.wrap_call_statements(statements, call)))
     }
 
+    /// Checked type arguments passed to a same-file generic `function`, in the order of its
+    /// declared type parameters. Fails unless every own parameter of `function` has a single
+    /// checked substitution.
+    fn local_call_type_arguments(
+        &self,
+        function: crate::ir::FunId,
+        substitutions: &[crate::fir::FirTypeSubstitution],
+    ) -> Result<Box<[Ty]>, super::FirLoweringFailure> {
+        checked_local_call_type_arguments(self.ir, self.index, function, substitutions)
+    }
+
     /// Consume the checker's parameter mapping once for all ordinary source calls. This is the
     /// only lowering operation that groups repeated vararg fragments, preserves source evaluation
     /// order, and distinguishes an omitted default from an expression. Call kinds may choose how a
@@ -2328,6 +2356,7 @@ impl BodyLowering<'_> {
         let mut statements = Vec::new();
         let mut inline_lambdas = vec![None; parameter_types.len()];
         let mut defaults = Vec::new();
+        let mut boundary_coercions = Vec::new();
         let implicit_context_values = arguments
             .iter()
             .filter_map(|argument| match argument {
@@ -2368,14 +2397,14 @@ impl BodyLowering<'_> {
                         }
                         let value = if preserve || self.ir.is_delegated_property_operand(value) {
                             value
-                        } else if direct
-                            || (passable
-                                && (implicit_context_values.contains(&value)
-                                    || self.passes_reordered_operand_in_place(value)))
-                        {
-                            self.direct_call_operand(value, parameter_ty)
                         } else {
-                            self.spill_reordered_operand(value, parameter_ty, &mut statements)
+                            let placement = OperandPlacement {
+                                direct: direct
+                                    || (passable && implicit_context_values.contains(&value)),
+                                passable,
+                                fallback: OperandSpill::Materialized,
+                            };
+                            self.place_call_operand(value, parameter_ty, placement, &mut statements)
                         };
                         Some(match policy {
                             CheckedArgumentPolicy::SameFileInline {
@@ -2384,11 +2413,13 @@ impl BodyLowering<'_> {
                             } => {
                                 let declared = *declared_parameters.get(parameter)?;
                                 if !parameter_ty.is_reference() && declared.is_reference() {
-                                    self.ir.add_expr(IrExpr::type_op(
+                                    let coercion = self.ir.add_expr(IrExpr::type_op(
                                         IrTypeOp::ImplicitCoercion,
                                         value,
                                         declared,
-                                    ))
+                                    ));
+                                    boundary_coercions.push(coercion);
+                                    coercion
                                 } else {
                                     value
                                 }
@@ -2465,35 +2496,131 @@ impl BodyLowering<'_> {
             slots,
             inline_lambdas,
             defaults,
+            boundary_coercions,
         })
     }
+}
 
-    pub(super) fn spill_call_operand(
-        &mut self,
-        value: ExprId,
-        ty: Ty,
-        statements: &mut Vec<ExprId>,
-    ) -> ExprId {
-        let (declaration, temporary) = self.value_temporary(value, ty);
-        self.ir.call_operand_bindings.insert(declaration);
-        statements.push(declaration);
-        let read = self.ir.add_expr(IrExpr::GetValue(temporary));
-        // This read is generated while normalizing checked argument evaluation order, so it has no
-        // source FIR node of its own. Preserve the already-specialized semantic operand type anyway:
-        // a backend may need to distinguish `UInt` from its `int` carrier when the selected
-        // declaration stores the value in an erased reference slot.
-        self.ir.set_logical_type(read, ty);
-        read
-    }
+/// Checked type arguments passed to a same-file generic `function`, in the order of its own
+/// declared type parameters (excluding captured enclosing parameters). Fails cleanly if a generic
+/// call lacks an unambiguous checked substitution for every own parameter.
+pub(super) fn checked_local_call_type_arguments(
+    ir: &crate::ir::IrFile,
+    index: &crate::fir::ResolvedModuleIndex,
+    function: crate::ir::FunId,
+    substitutions: &[crate::fir::FirTypeSubstitution],
+) -> Result<Box<[Ty]>, super::FirLoweringFailure> {
+    checked_call_type_arguments(
+        ir,
+        index,
+        function,
+        substitutions.iter().map(|substitution| {
+            (
+                substitution.parameter,
+                substitution.value.get(),
+                substitution
+                    .additional_bounds
+                    .iter()
+                    .map(|bound| bound.get()),
+            )
+        }),
+    )
+}
 
-    /// Preserve the checker-selected logical operand type on the allocation-free ordered path.
-    /// Any representation-changing conversion is already explicit on the checked FIR receiver or
-    /// argument and was lowered before this point. The consumer's selected parameter is already on
-    /// the call node; writing it onto `value` would mutate the producer's semantic type (`Char - Int`
-    /// consumed by `compareTo(Int)` must remain `Char`).
-    fn direct_call_operand(&mut self, value: ExprId, _target: Ty) -> ExprId {
-        value
+pub(super) fn checked_ir_call_type_arguments(
+    ir: &crate::ir::IrFile,
+    index: &crate::fir::ResolvedModuleIndex,
+    function: crate::ir::FunId,
+    substitutions: &[crate::ir::IrCheckedSubstitution],
+) -> Result<Box<[Ty]>, super::FirLoweringFailure> {
+    checked_call_type_arguments(
+        ir,
+        index,
+        function,
+        substitutions.iter().map(|substitution| {
+            (
+                substitution.parameter,
+                substitution.value,
+                substitution.additional_bounds.iter().copied(),
+            )
+        }),
+    )
+}
+
+fn checked_call_type_arguments<B>(
+    ir: &crate::ir::IrFile,
+    index: &crate::fir::ResolvedModuleIndex,
+    function: crate::ir::FunId,
+    substitutions: impl IntoIterator<Item = (crate::fir::FirTypeParameterRef, Ty, B)>,
+) -> Result<Box<[Ty]>, super::FirLoweringFailure>
+where
+    B: IntoIterator<Item = Ty>,
+{
+    let Some(signature) = ir.signatures.get(&function) else {
+        return Ok(Box::default());
+    };
+    let declared = signature
+        .declared_type_parameters()
+        .map(|formal| formal.semantic_name.as_str())
+        .collect::<Vec<_>>();
+    if declared.is_empty() {
+        return Ok(Box::default());
     }
+    let arguments =
+        bind_declared_type_arguments(index, &declared, substitutions).map_err(|parameter| {
+            super::FirLoweringFailure::DuplicateLocalTypeArgument {
+                function,
+                parameter,
+            }
+        })?;
+    let actual = arguments.iter().flatten().count();
+    arguments
+        .into_iter()
+        .collect::<Option<Vec<_>>>()
+        .map(Vec::into_boxed_slice)
+        .ok_or(super::FirLoweringFailure::MissingLocalTypeArguments {
+            function,
+            expected: declared.len(),
+            actual,
+        })
+}
+
+/// Binds each declared type parameter, named by its semantic name, to its single checked
+/// substitution. A slot stays `None` when the call has no substitution for it; the error is the
+/// semantic name of a parameter substituted twice.
+pub(super) fn bind_declared_type_arguments<B>(
+    index: &crate::fir::ResolvedModuleIndex,
+    declared: &[&str],
+    substitutions: impl IntoIterator<Item = (crate::fir::FirTypeParameterRef, Ty, B)>,
+) -> Result<Vec<Option<Ty>>, String>
+where
+    B: IntoIterator<Item = Ty>,
+{
+    let mut arguments = vec![None; declared.len()];
+    for (parameter, primary, additional_bounds) in substitutions {
+        let crate::fir::FirTypeParameterRef::Module(parameter) = parameter else {
+            continue;
+        };
+        let Some(semantic) = index.type_parameter_semantic_name(parameter) else {
+            continue;
+        };
+        let Some(slot) = declared.iter().position(|formal| *formal == semantic) else {
+            continue;
+        };
+        if arguments[slot].is_some() {
+            return Err(semantic.to_owned());
+        }
+        let mut additional = additional_bounds.into_iter().peekable();
+        let value = if additional.peek().is_none() {
+            primary
+        } else {
+            let mut parts = vec![primary];
+            parts.extend(additional);
+            Ty::intersection(&parts)
+        };
+        arguments[slot] = Some(value);
+    }
+    Ok(arguments)
 }
 
 /// A lambda literal, or a callable reference whose adapter is that literal, stays in the argument
