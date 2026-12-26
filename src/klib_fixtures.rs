@@ -96,3 +96,120 @@ fn js(release: &str, name: &str, sources: &[(&str, &str)]) -> PathBuf {
             panic!("build the {name} fixture with Kotlin/JS {release}: {error}")
         })
 }
+
+/// The Compose runtime's KLIBs for `target`, from Google's Maven repository: the runtime and its
+/// annotations at Compose `version` and the collection library they depend on.
+fn compose_runtime(
+    target: krusty_test_support::fixture_klib::ComposeTarget,
+    version: &str,
+) -> Vec<PathBuf> {
+    use krusty_test_support::fixture_klib::ComposeTarget;
+    let suffix = match target {
+        ComposeTarget::Js => "js",
+        ComposeTarget::WasmJs => "wasm-js",
+    };
+    let fetch = |group: &str, artifact: &str, version: &str| {
+        crate::toolchain::fetch_google_maven_artifact_or_reason(
+            group,
+            &format!("{artifact}-{suffix}"),
+            version,
+            "klib",
+        )
+        .unwrap_or_else(|error| panic!("fetch the Compose {artifact} KLIB: {error}"))
+    };
+    vec![
+        fetch("androidx.compose.runtime", "runtime", version),
+        fetch("androidx.compose.runtime", "runtime-annotation", version),
+        fetch("androidx.collection", "collection", "1.5.0"),
+    ]
+}
+
+fn compose(
+    release: &str,
+    target: krusty_test_support::fixture_klib::ComposeTarget,
+    runtime: &str,
+    name: &str,
+    arguments: &[&str],
+    sources: &[(&str, &str)],
+) -> PathBuf {
+    krusty_test_support::fixture_klib::cached_compose_library_file(
+        release,
+        target,
+        name,
+        arguments,
+        &compose_runtime(target, runtime),
+        sources,
+    )
+    .unwrap_or_else(|error| panic!("build the {name} fixture with Kotlin {release}: {error}"))
+}
+
+const COMPOSABLE: &str = include_str!("../tests/fixtures/klib_compose/Composable.kt");
+
+/// `tests/fixtures/klib_compose/composable.klib`: Kotlin/JS 2.4.21 with its Compose plugin against
+/// Compose runtime 1.12.1, from `Composable.kt` compiled as `Lib.kt`.
+pub(crate) fn composable() -> PathBuf {
+    use krusty_test_support::fixture_klib::ComposeTarget;
+    compose(
+        "2.4.21",
+        ComposeTarget::Js,
+        "1.12.1",
+        "composable",
+        &[],
+        &[("Lib.kt", COMPOSABLE)],
+    )
+}
+
+/// `tests/fixtures/klib_compose/composable_pre24.klib`: the same source compiled by Kotlin 2.3.20
+/// and its Compose plugin against Compose runtime 1.9.0, which serialize annotation arguments in
+/// the split layout where 2.4 writes one flat list.
+pub(crate) fn composable_pre_2_4() -> PathBuf {
+    use krusty_test_support::fixture_klib::ComposeTarget;
+    compose(
+        "2.3.20",
+        ComposeTarget::Js,
+        "1.9.0",
+        "composable",
+        &["-Xcontext-parameters"],
+        &[("Lib.kt", COMPOSABLE)],
+    )
+}
+
+/// `tests/fixtures/klib_compose_split_entries/split.klib`: Kotlin/Wasm 2.4.20 with its Compose
+/// plugin for the two files beside it.
+pub(crate) fn split_entries() -> PathBuf {
+    use krusty_test_support::fixture_klib::ComposeTarget;
+    compose(
+        "2.4.20",
+        ComposeTarget::WasmJs,
+        "1.12.1",
+        "split",
+        &[],
+        &[
+            (
+                "First.kt",
+                include_str!("../tests/fixtures/klib_compose_split_entries/First.kt"),
+            ),
+            (
+                "Second.kt",
+                include_str!("../tests/fixtures/klib_compose_split_entries/Second.kt"),
+            ),
+        ],
+    )
+}
+
+/// `tests/fixtures/klib_composable_parameter_flags/host.klib`: Kotlin/Wasm 2.5.0 with its Compose
+/// plugin for `Host.kt`.
+pub(crate) fn composable_parameter_flags() -> PathBuf {
+    use krusty_test_support::fixture_klib::ComposeTarget;
+    compose(
+        "2.5.0",
+        ComposeTarget::WasmJs,
+        "1.12.1",
+        "host",
+        &[],
+        &[(
+            "Host.kt",
+            include_str!("../tests/fixtures/klib_composable_parameter_flags/Host.kt"),
+        )],
+    )
+}

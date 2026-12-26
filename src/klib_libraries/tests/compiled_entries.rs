@@ -13,7 +13,7 @@ use crate::metadata::semantic::{parse_package_fragment_checked, KotlinPackage};
 use crate::types::Ty;
 
 fn fixture() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/klib_compose/composable.klib")
+    crate::klib_fixtures::composable()
 }
 
 struct Published {
@@ -24,7 +24,7 @@ struct Published {
 }
 
 fn pre_2_4_fixture() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/klib_compose/composable_pre24.klib")
+    crate::klib_fixtures::composable_pre_2_4()
 }
 
 fn published_in(name: &str) -> Published {
@@ -264,8 +264,7 @@ fn same_path_entries_are_claimed_across_package_fragments() {
 
 #[test]
 fn split_kotlin_fragments_authenticate_each_compiled_overload() {
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/klib_compose_split_entries/split.klib");
+    let fixture = crate::klib_fixtures::split_entries();
     let archive = KlibArchive::open(&fixture).expect("open the kotlinc fixture");
     let declarations = archive
         .package_fragments()
