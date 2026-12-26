@@ -62,7 +62,6 @@ delegatedProperty/local/localDelegatedPropertyCall.kt
 delegatedProperty/valByMapDelegatedProperty.kt
 delegation/kt30102_comparable.kt
 enum/defaultCtor/noPrimaryConstructor.kt
-extensionProperties/genericContextOverride.kt
 fakeOverride/intersectionInLocal.kt
 fir/multipleDefaultsFalsePositiveDelegation.kt
 fullValueClasses/construction.kt
@@ -104,7 +103,6 @@ multiplatform/k2/hmpp/propertyAlias3-3.kt
 multiplatform/k2/hmpp/propertyAliasTwoLibs.kt
 multiplatform/k2/internalOverride2.kt
 nothingValue/nothingValueException.kt
-operatorConventions/kt44647.kt
 primitiveTypes/kt46864_double.kt
 primitiveTypes/kt6590_identityEquals.kt
 primitiveTypes/smartCastOnNullableDoubleIdentityEquals.kt

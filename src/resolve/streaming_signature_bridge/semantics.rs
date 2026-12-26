@@ -3478,7 +3478,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             scope,
             origin,
             &type_arguments,
-            expected,
+            declared_expected,
             selected,
             demand,
         )

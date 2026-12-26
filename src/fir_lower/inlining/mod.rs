@@ -666,7 +666,11 @@ impl BodyLowering<'_> {
                             }
                             self.ir.set_debug_local_provenance(
                                 declaration,
-                                IrDebugLocalProvenance::inline_value(parameter.local_role, 1),
+                                IrDebugLocalProvenance::inline_value_for(
+                                    parameter.local_role,
+                                    1,
+                                    function,
+                                ),
                             );
                         }
                         operand_declarations.push(declaration);
@@ -782,7 +786,11 @@ impl BodyLowering<'_> {
             }
             self.ir.set_debug_local_provenance(
                 declaration,
-                IrDebugLocalProvenance::inline_value(IrInlineLocalRole::DefaultedValue, 1),
+                IrDebugLocalProvenance::inline_value_for(
+                    IrInlineLocalRole::DefaultedValue,
+                    1,
+                    function,
+                ),
             );
             operand_declarations.push(declaration);
         }
@@ -924,9 +932,20 @@ impl BodyLowering<'_> {
                     .debug_local_provenance(source)
                     .map(IrDebugLocalProvenance::nested_inline)
                     .unwrap_or_else(|| {
-                        IrDebugLocalProvenance::inline_value(IrInlineLocalRole::Value, 1)
+                        IrDebugLocalProvenance::inline_value_for(
+                            IrInlineLocalRole::Value,
+                            1,
+                            function,
+                        )
                     });
                 self.ir.set_debug_local_provenance(copy, provenance);
+            } else if !protected.contains(&source) {
+                if let Some(provenance @ IrDebugLocalProvenance::InlineValue { .. }) =
+                    self.ir.debug_local_provenance(source)
+                {
+                    self.ir
+                        .set_debug_local_provenance(copy, provenance.nested_inline());
+                }
             }
             // A `catch` binding is declared by its `IrCatch` rather than by a `Variable` node, so
             // it carries the same two facts in the record that declares it and gains its frame

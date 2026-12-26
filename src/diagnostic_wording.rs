@@ -506,6 +506,15 @@ pub(crate) fn underscore_is_reserved() -> NamedMessage {
     }
 }
 
+/// `UNDERSCORE_USAGE_WITHOUT_BACKTICKS`: a use of an underscore-only name written without back-ticks.
+pub(crate) fn underscore_usage_without_backticks() -> NamedMessage {
+    NamedMessage {
+        name: names::UNDERSCORE_USAGE_WITHOUT_BACKTICKS,
+        message: "Names _, __, ___, ... can only be used in back-ticks (`_`, `__`, `___`, ...)."
+            .to_string(),
+    }
+}
+
 /// `CANNOT_CHECK_FOR_ERASED`: a runtime type test whose target's arguments the operand's type does
 /// not prove.
 pub(crate) fn cannot_check_for_erased(rendered: &str) -> NamedMessage {

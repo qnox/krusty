@@ -221,6 +221,17 @@ typedef struct KSubList {
 
 static const uint32_t kt_sub_list_offsets[] = {offsetof(KSubList, parent)};
 
+/* `kt_list_get` for a call site whose element type is `Int`: the number itself, so the site has
+   no box to unbox. The answer is the unboxed element of whichever list this is, and an exception
+   the read raised is the one that propagates. */
+kt_int kt_list_get_int(KRef list, kt_int index) {
+    KRef element = kt_list_get(list, index);
+    if (kt_pending_exception() != NULL) {
+        return 0;
+    }
+    return kt_unbox_int(element);
+}
+
 static kt_int kt_sub_list_collection_size(KRef self);
 
 const KType kt_type_sub_list = {KT_NAMED("kotlin.collections.", "SubList"),
@@ -782,6 +793,21 @@ void kt_mutable_list_ensure_capacity(KRef self, kt_int minimum) {
     KRef replacement = kt_array_new(&kt_type_array, minimum);
     kt_array_copy_into(replacement, 0, list->elements);
     list->elements = replacement;
+    list->modifications++;
+}
+
+/* `ArrayList.trimToSize()`: storage for exactly the elements held. As in the standard library it
+   is always a modification, even when the storage already fits, so an iterator taken before it
+   fails afterwards. */
+void kt_mutable_list_trim_to_size(KRef self) {
+    KMutableList *list = (KMutableList *)self;
+    if (list->size < kt_length_of(list->elements)) {
+        /* The allocation can collect, and `self` is a root in the caller's frame, so the old array
+           stays reachable through it until the new one is stored. */
+        KRef replacement = kt_array_new(&kt_type_array, list->size);
+        kt_array_copy_range(list->elements, 0, replacement, 0, list->size);
+        list->elements = replacement;
+    }
     list->modifications++;
 }
 
