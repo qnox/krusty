@@ -40,6 +40,10 @@ const COMMON_FLAGS: &[&str] = &[
     // One section per function, so the linker can tell which runtime functions a program reaches
     // (the runtime is linked whole, and a definition being present is not a use).
     "-ffunction-sections",
+    // The same for data, so that a reference to a variable names that variable and not the section
+    // that happens to hold it (`runtime_entries` reads the objects to see which functions reach which
+    // globals).
+    "-fdata-sections",
     "-O2",
     "-c",
 ];
