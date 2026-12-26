@@ -8,15 +8,19 @@ use krusty_plugin_api::ir::{
     ClassName, Classifier, TypeArgument, TypeIdentity, TypeParameterOwner,
 };
 use krusty_plugin_host::{
-    provision_artifact, ArtifactPin, ClassHeader, ClassKind, ClassStatus, Curl, Environment, Host,
-    HostError, HostRuntime, LoadedPlugin, MemberHeader, MemberKind, MemberStatus, Modality,
-    ModuleHeaders, ParameterHeader, TopLevelHeader, TypeParameterHeader, Variance, Visibility,
+    provision_artifact, AnnotationHeader, ArtifactPin, ClassHeader, ClassKind, ClassStatus, Curl,
+    Environment, Host, HostError, HostRuntime, LoadedPlugin, MemberHeader, MemberKind,
+    MemberStatus, Modality, ModuleHeaders, ParameterHeader, TopLevelHeader, TypeParameterHeader,
+    Variance, Visibility,
 };
 use sha2::{Digest, Sha256};
 
+#[path = "support/metro.rs"]
+mod metro;
 #[path = "support/power_assert.rs"]
 mod power_assert_support;
 mod support;
+use metro::{metro, METRO_JAVA};
 use support::{kotlinc, runtime, runtime_running_java, start};
 
 fn pinned_plugin(artifact: &str, pins: &[(&str, &str, u64)]) -> ArtifactPin {
@@ -533,41 +537,6 @@ fn stopping_the_host_disposes_what_is_loaded() {
     assert_eq!(disposed(&marker), "second disposed\nfirst disposed\n");
 }
 
-/// Metro 1.4.5, the third-party plugin the host is built to run: release, SHA-256 and size.
-const METRO: (&str, &str, u64) = (
-    "1.4.5",
-    "e94246f0f3af1f7e8b34d4238f5c95187abf69cb940bf96d239d4a731ebb824e",
-    5_966_028,
-);
-
-/// The Java Metro's class files need: it is compiled for Java 21.
-const METRO_JAVA: u32 = 21;
-
-fn metro() -> String {
-    static JAR: OnceLock<String> = OnceLock::new();
-    JAR.get_or_init(|| {
-        let (_, env) = runtime_running_java(METRO_JAVA);
-        let pin = ArtifactPin {
-            group: "dev.zacsweers.metro".into(),
-            artifact: "compiler".into(),
-            version: METRO.0.into(),
-            sha256: METRO.1.into(),
-            size: METRO.2,
-        };
-        provision_artifact(
-            &pin,
-            "the plugin host test",
-            &env,
-            &Curl,
-            &mut std::io::stderr(),
-        )
-        .unwrap_or_else(|error| panic!("{error}"))
-        .to_string_lossy()
-        .into_owned()
-    })
-    .clone()
-}
-
 #[test]
 #[ignore = "downloads kotlin-compiler-embeddable and Metro"]
 fn metro_reports_the_fir_extensions_its_registrar_configures() {
@@ -701,7 +670,10 @@ fn header(
         kind,
         visibility: Visibility::Public,
         modality: None,
-        annotations: annotations.iter().map(|name| demo(name)).collect(),
+        annotations: annotations
+            .iter()
+            .map(|name| AnnotationHeader::bare(demo(name)))
+            .collect(),
         type_parameters: vec![],
         captured_type_parameters: vec![],
         supertypes: supertypes
@@ -777,7 +749,7 @@ fn all_open_follows_a_nested_meta_annotation_by_its_resolved_identity() {
     let mut nested = header("Mark", ClassKind::Annotation, &["Open"], &[], &[]);
     nested.name = mark.clone();
     let mut service = header("Service", ClassKind::Class, &[], &[], &[]);
-    service.annotations = vec![mark];
+    service.annotations = vec![AnnotationHeader::bare(mark)];
     let headers = [
         header("Open", ClassKind::Annotation, &[], &[], &[]),
         header("Outer", ClassKind::Class, &[], &[], &[]),
@@ -990,7 +962,7 @@ fn overriding_host(name: &str) -> (Host, ScratchCache) {
 }
 
 fn annotated(mut member: MemberHeader, annotation: &str) -> MemberHeader {
-    member.annotations = vec![demo(annotation)];
+    member.annotations = vec![AnnotationHeader::bare(demo(annotation))];
     member
 }
 
@@ -1153,7 +1125,7 @@ fn a_status_transformer_reads_the_declared_types_of_a_header() {
         },
     );
     block.has_default = true;
-    block.annotations = vec![demo("Mark")];
+    block.annotations = vec![AnnotationHeader::bare(demo("Mark"))];
     probe.parameters = vec![parameter("value", own()), rest, block];
     probe.ty = Some(nullable(typed(
         "kotlin.collections.Map",

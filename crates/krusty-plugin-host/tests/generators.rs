@@ -2,6 +2,8 @@
 
 #[path = "support/compilation.rs"]
 mod compilation;
+#[path = "support/metro.rs"]
+mod metro;
 mod support;
 
 use compilation::{session, stdlib};
@@ -9,11 +11,13 @@ use krusty_plugin_api::ir::{
     ClassName, Classifier, TypeArgument, TypeIdentity, TypeParameterOwner,
 };
 use krusty_plugin_host::{
-    ClassHeader, ClassKind, GeneratedCallable, GeneratedClass, GeneratedDeclarations,
-    GeneratedMember, GeneratedTopLevel, Host, HostError, MemberHeader, MemberKind, Modality,
-    Modifiers, ModuleHeaders, ParameterHeader, TypeParameterHeader, Variance, Visibility,
+    provision_artifact, AnnotationHeader, AnnotationValue, ArtifactPin, ClassHeader, ClassKind,
+    Curl, GeneratedCallable, GeneratedClass, GeneratedDeclarations, GeneratedMember,
+    GeneratedTopLevel, Host, HostError, MemberHeader, MemberKind, Modality, Modifiers,
+    ModuleHeaders, ParameterHeader, TypeParameterHeader, Variance, Visibility,
 };
-use support::{kotlinc, runtime, start};
+use metro::{metro, METRO, METRO_JAVA};
+use support::{kotlinc, runtime, runtime_running_java, start};
 
 fn name(package: &str, classes: &[&str]) -> ClassName {
     ClassName {
@@ -41,7 +45,10 @@ fn sent(simple: &str, kind: ClassKind, annotations: Vec<ClassName>) -> ClassHead
         kind,
         visibility: Visibility::Public,
         modality: None,
-        annotations,
+        annotations: annotations
+            .into_iter()
+            .map(AnnotationHeader::bare)
+            .collect(),
         type_parameters: vec![],
         captured_type_parameters: vec![],
         supertypes: vec![kotlin("Any")],
@@ -72,6 +79,60 @@ fn generated(header: MemberHeader) -> GeneratedCallable {
         header,
         modifiers: Modifiers::default(),
         generated_by: KEY.into(),
+    }
+}
+
+/// An annotation with an argument of every kind.
+fn every_argument() -> AnnotationHeader {
+    use AnnotationValue as V;
+    let units = |text: &str| text.encode_utf16().collect::<Vec<_>>();
+    let values = [
+        ("boolean", V::Boolean(true)),
+        ("byte", V::Byte(-2)),
+        ("short", V::Short(-300)),
+        ("int", V::Int(-70_000)),
+        ("long", V::Long(-5_000_000_000)),
+        ("ubyte", V::UByte(200)),
+        ("ushort", V::UShort(60_000)),
+        ("uint", V::UInt(4_000_000_000)),
+        ("ulong", V::ULong(u64::MAX)),
+        ("float", V::Float(f32::NAN.to_bits() | 1)),
+        ("double", V::Double((-0.0f64).to_bits())),
+        ("char", V::Char(0xD800)),
+        (
+            "string",
+            V::String([units("a"), vec![0xD800], units("é")].concat()),
+        ),
+        (
+            "entry",
+            V::Enum {
+                class: name("kotlin", &["DeprecationLevel"]),
+                entry: "HIDDEN".into(),
+            },
+        ),
+        (
+            "literal",
+            V::Class {
+                class: name("kotlin", &["String"]),
+                array_dimensions: 2,
+            },
+        ),
+        (
+            "nested",
+            V::Annotation(AnnotationHeader {
+                class: name("kotlin", &["ReplaceWith"]),
+                arguments: vec![("expression".into(), V::String(units("x")))],
+            }),
+        ),
+        ("array", V::Array(vec![V::Int(1), V::Int(2)])),
+        ("empty", V::Array(vec![])),
+    ];
+    AnnotationHeader {
+        class: name("demo", &["Every"]),
+        arguments: values
+            .into_iter()
+            .map(|(parameter, value)| (parameter.to_string(), value))
+            .collect(),
     }
 }
 
@@ -123,11 +184,17 @@ fn generators_add_classes_members_and_top_level_callables() {
     let module = ModuleHeaders {
         classes: vec![
             sent("Marker", ClassKind::Annotation, vec![]),
-            sent("Thing", ClassKind::Class, vec![name("demo", &["Marker"])]),
+            sent("Thing", ClassKind::Class, vec![]),
             sent("Plain", ClassKind::Class, vec![]),
         ],
         callables: vec![],
     };
+
+    let mut module = module;
+    module.classes[1].annotations = vec![
+        AnnotationHeader::bare(name("demo", &["Marker"])),
+        every_argument(),
+    ];
 
     let declarations = host.fir_generate(&module).unwrap();
 
@@ -192,6 +259,7 @@ fn generators_add_classes_members_and_top_level_callables() {
             members: vec![GeneratedMember {
                 owner: name("demo", &["Thing"]),
                 callable: generated(MemberHeader {
+                    annotations: module.classes[1].annotations.clone(),
                     parameters: vec![ParameterHeader {
                         name: "prefix".into(),
                         ty: kotlin("String"),
@@ -233,4 +301,117 @@ fn a_generated_parameter_modifier_krusty_cannot_take_is_refused_by_name() {
                 .into()
         }
     );
+}
+
+/// The runtime library the sources of a Metro module compile against.
+const METRO_RUNTIME: (&str, u64) = (
+    "9ab8bf5adc89936ef8e7061231cfa2b03b796b22cf6e2eb0bf2cc7486c42fbcd",
+    155_776,
+);
+
+pub fn metro_runtime() -> std::path::PathBuf {
+    let (_, env) = runtime_running_java(METRO_JAVA);
+    let pin = ArtifactPin {
+        group: "dev.zacsweers.metro".into(),
+        artifact: "runtime-jvm".into(),
+        version: METRO.0.into(),
+        sha256: METRO_RUNTIME.0.into(),
+        size: METRO_RUNTIME.1,
+    };
+    provision_artifact(
+        &pin,
+        "the plugin host test",
+        &env,
+        &Curl,
+        &mut std::io::stderr(),
+    )
+    .unwrap_or_else(|error| panic!("{error}"))
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable and Metro"]
+fn metro_generates_a_factory_for_an_injected_class_and_a_graph_implementation() {
+    let (runtime, env) = runtime_running_java(METRO_JAVA);
+    let mut host = start(&runtime, &env);
+    host.load(&[metro()], &[]).unwrap();
+    host.open_session(&session(&runtime, vec![stdlib(&runtime), metro_runtime()]))
+        .unwrap();
+    let metro_annotation = |simple: &str| name("dev.zacsweers.metro", &[simple]);
+    let module = ModuleHeaders {
+        classes: vec![
+            sent("Thing", ClassKind::Class, vec![metro_annotation("Inject")]),
+            sent(
+                "AppGraph",
+                ClassKind::Interface,
+                vec![metro_annotation("DependencyGraph")],
+            ),
+        ],
+        callables: vec![],
+    };
+
+    let declarations = host.fir_generate(&module).unwrap();
+
+    let classes: Vec<_> = declarations
+        .classes
+        .iter()
+        .map(|class| {
+            let key = class
+                .generated_by
+                .strip_prefix("dev.zacsweers.metro.compiler.fir.Keys$")
+                .unwrap_or(&class.generated_by);
+            (
+                class.name.clone(),
+                class.kind,
+                class.modifiers.companion,
+                key,
+            )
+        })
+        .collect();
+    assert_eq!(
+        classes,
+        [
+            (
+                name("demo", &["Thing", "MetroFactory"]),
+                ClassKind::Object,
+                false,
+                "InjectConstructorFactoryClassDeclaration"
+            ),
+            (
+                name("demo", &["AppGraph", "Companion"]),
+                ClassKind::Object,
+                true,
+                "MetroGraphCreatorsObjectDeclaration"
+            ),
+            (
+                name("demo", &["AppGraph", "Impl"]),
+                ClassKind::Class,
+                false,
+                "GraphImplClassDeclaration"
+            ),
+        ]
+    );
+    assert_eq!(declarations.classes[0].annotations, [hidden_from_sources()]);
+    assert_eq!(declarations.members, []);
+    assert_eq!(declarations.callables, []);
+}
+
+/// The annotation Metro hides its synthesized declarations with.
+fn hidden_from_sources() -> AnnotationHeader {
+    let message = "This synthesized declaration should not be used directly";
+    AnnotationHeader {
+        class: name("kotlin", &["Deprecated"]),
+        arguments: vec![
+            (
+                "message".into(),
+                AnnotationValue::String(message.encode_utf16().collect()),
+            ),
+            (
+                "level".into(),
+                AnnotationValue::Enum {
+                    class: name("kotlin", &["DeprecationLevel"]),
+                    entry: "HIDDEN".into(),
+                },
+            ),
+        ],
+    }
 }

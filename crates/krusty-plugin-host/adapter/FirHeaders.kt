@@ -49,8 +49,6 @@ import org.jetbrains.kotlin.fir.declarations.builder.buildConstructor
 import org.jetbrains.kotlin.fir.declarations.builder.buildProperty
 import org.jetbrains.kotlin.fir.declarations.builder.buildRegularClass
 import org.jetbrains.kotlin.fir.declarations.impl.FirDeclarationStatusImpl
-import org.jetbrains.kotlin.fir.expressions.builder.buildAnnotation
-import org.jetbrains.kotlin.fir.expressions.builder.buildAnnotationArgumentMapping
 import org.jetbrains.kotlin.fir.extensions.FirExtensionRegistrar
 import org.jetbrains.kotlin.fir.extensions.FirExtensionRegistrarAdapter
 import org.jetbrains.kotlin.fir.extensions.FirExtensionSessionComponent
@@ -120,7 +118,7 @@ internal class ClassHeader(
     val kind: ClassKind?,
     val visibility: Visibility,
     val modality: Modality?,
-    val annotations: List<ClassId>,
+    val annotations: List<AnnotationHeader>,
     val typeParameters: List<TypeParameterHeader>,
     /** Those of enclosing declarations, listed after the class's own. */
     val capturedTypeParameters: List<CapturedTypeParameter>,
@@ -147,7 +145,7 @@ internal class MemberHeader(
     val visibility: Visibility,
     val modality: Modality?,
     val isOverride: Boolean,
-    val annotations: List<ClassId>,
+    val annotations: List<AnnotationHeader>,
     val typeParameters: List<TypeParameterHeader>,
     val contextParameters: List<ParameterHeader>,
     val receiver: TypeIdentity?,
@@ -168,7 +166,7 @@ internal class ParameterHeader(
     val type: TypeIdentity,
     val vararg: Boolean,
     val hasDefault: Boolean,
-    val annotations: List<ClassId>,
+    val annotations: List<AnnotationHeader>,
 )
 
 internal class TopLevelHeader(val packageName: FqName, val callable: MemberHeader)
@@ -184,7 +182,7 @@ private fun DataInputStream.readVisibility(): Visibility = when (val tag = readB
     else -> throw Refused("unknown visibility $tag")
 }
 
-private fun DataInputStream.readClassId(): ClassId {
+internal fun DataInputStream.readClassId(): ClassId {
     val packageName = readString()
     val classes = readList { readString() }
     return ClassId(FqName(packageName), FqName(classes.joinToString(".")), false)
@@ -231,7 +229,7 @@ private fun DataInputStream.readClassHeaders(): List<ClassHeader> = readList {
         },
         visibility = readVisibility(),
         modality = readModality(),
-        annotations = readList { readClassId() },
+        annotations = readList { readAnnotation() },
         typeParameters = readList { readTypeParameter() },
         capturedTypeParameters = readList { readCapturedTypeParameter() },
         supertypes = readList { readType() },
@@ -252,7 +250,7 @@ private fun DataInputStream.readMemberHeader() = MemberHeader(
     visibility = readVisibility(),
     modality = readModality(),
     isOverride = readBoolean(),
-    annotations = readList { readClassId() },
+    annotations = readList { readAnnotation() },
     typeParameters = readList { readTypeParameter() },
     contextParameters = readList { readParameter() },
     receiver = if (readBoolean()) readType() else null,
@@ -284,7 +282,7 @@ private fun DataInputStream.readParameter() = ParameterHeader(
     type = readType(),
     vararg = readBoolean(),
     hasDefault = readBoolean(),
-    annotations = readList { readClassId() },
+    annotations = readList { readAnnotation() },
 )
 
 /** A krusty session: a FirSession whose services answer from the headers krusty sent. */
@@ -355,7 +353,7 @@ private class KrustyPredicateProvider(
 
     override fun matches(predicate: AbstractPredicate<*>, declaration: FirDeclaration): Boolean {
         val own = when (declaration) {
-            is FirRegularClass -> sent[declaration.symbol]?.annotations ?: return false
+            is FirRegularClass -> sent[declaration.symbol]?.annotations?.map { it.classId } ?: return false
             is FirNamedFunction, is FirProperty, is FirConstructor -> declaration.annotations.map {
                 it.annotationTypeRef.coneType.classId ?: throw Refused("an annotation with no class")
             }
@@ -371,7 +369,7 @@ private class KrustyPredicateProvider(
         is AbstractPredicate.AnnotatedWith<*> -> annotations.any { it.asSingleFqName() in predicate.annotations }
         is AbstractPredicate.MetaAnnotatedWith<*> -> annotations.any { annotation ->
             (predicate.includeItself && annotation.asSingleFqName() in predicate.metaAnnotations) ||
-                headers[annotation]?.annotations?.any { it.asSingleFqName() in predicate.metaAnnotations } == true
+                headers[annotation]?.annotations?.any { it.classId.asSingleFqName() in predicate.metaAnnotations } == true
         }
         else -> throw Refused("the host does not evaluate the ${predicate::class.simpleName} predicate yet")
     }
@@ -610,11 +608,6 @@ internal class Classes(headers: List<ClassHeader>, private val module: FirModule
             annotations += header.annotations.map(::firAnnotation)
         }
     }
-}
-
-private fun firAnnotation(annotation: ClassId) = buildAnnotation {
-    annotationTypeRef = buildResolvedTypeRef { coneType = coneType(annotation) }
-    argumentMapping = buildAnnotationArgumentMapping()
 }
 
 /** The class a member is declared in, as its callable id and receiver type name it. */
