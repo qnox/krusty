@@ -693,6 +693,16 @@ pub(super) fn plan(
     // Where each lifted function's continuation use falls among the others at the end of the
     // container: kotlinc lifts local functions in postfix order, deepest first.
     let mut lifted_rank: HashMap<usize, usize> = HashMap::default();
+    // kotlinc appends each lambda it lifts to its class after the members the source wrote, and
+    // reaches an accessor only when its synthetic-accessor lowering visits that method, so a use
+    // inside a lifted lambda follows every use of the class's other members, whatever line the
+    // lambda stands on.
+    let lifted_bodies = ir
+        .lifted_functions
+        .keys()
+        .filter_map(|&function| ir.functions[function as usize].body)
+        .collect::<HashSet<_>>();
+    let mut lifted_uses: HashSet<usize> = HashSet::default();
     let lifted_order = {
         let mut lifted: Vec<u32> = ir.lifted_functions.keys().copied().collect();
         lifted.sort_unstable();
@@ -764,6 +774,8 @@ pub(super) fn plan(
                     );
                     if facade_context {
                         facade_functions.extend(first_use..uses.len());
+                    } else if lifted_bodies.contains(&root) {
+                        lifted_uses.extend(first_use..uses.len());
                     }
                     // A synthesized accessor's uses stand at its line as a whole, whatever line
                     // its code marks.
@@ -832,6 +844,7 @@ pub(super) fn plan(
     uses.sort_by_key(|(index, found)| {
         (
             facade_functions.contains(index),
+            lifted_uses.contains(index) || lifted_rank.contains_key(index),
             found.line,
             !leading.contains(index),
             lifted_rank.get(index).copied(),
