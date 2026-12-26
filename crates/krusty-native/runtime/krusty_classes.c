@@ -187,7 +187,7 @@ kt_int kt_builtin_hash_code(KRef self) {
         /* ASCII is one unit per byte, so the leading run needs no decoding. Eight bytes at a time
            the hash is `h * 31^8 + sum(b[k] * 31^(7 - k))`, whose eight products do not wait for
            one another the way a byte-by-byte `31 * h + b` chain does. */
-        while (at + 8 <= length) {
+        while (length - at >= 8) {
             uint64_t word;
             memcpy(&word, bytes + at, sizeof word);
             if ((word & 0x8080808080808080ULL) != 0) {
