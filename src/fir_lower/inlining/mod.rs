@@ -19,6 +19,7 @@ mod converted_inline_lambda;
 mod default_lambda_frame;
 mod escaping_anonymous;
 mod escaping_lambda;
+pub(crate) use escaping_lambda::specialize_dependency_lambdas;
 mod immediate_lambda;
 mod inline_callee;
 mod lambda_splice_contract;

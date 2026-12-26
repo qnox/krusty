@@ -61,6 +61,7 @@ mod inline_body;
 mod inline_catch_tests;
 mod inline_returns;
 mod inlining;
+pub(crate) use inlining::specialize_dependency_lambdas;
 mod interface_delegation;
 mod local_callables;
 pub(crate) use local_callables::{
