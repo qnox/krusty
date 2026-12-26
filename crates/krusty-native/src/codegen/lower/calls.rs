@@ -659,6 +659,11 @@ impl BodyLowering<'_, '_, '_> {
                         frame.applied_result,
                     );
                 }
+                if let Some(compared) =
+                    self.compare_values_of_scalars(realization, dispatch_receiver, args, *ret)
+                {
+                    return compared;
+                }
                 let export = if virtual_interface_member || runtime_protocol_member {
                     None
                 } else {
