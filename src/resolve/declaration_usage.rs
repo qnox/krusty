@@ -44,6 +44,7 @@ impl Checker<'_> {
     pub(super) fn check_type_reference_usage(&mut self, reference: &TypeRef, resolved: Ty) {
         self.check_type_reference_opt_in(reference, resolved);
         self.check_type_reference_deprecation(reference, resolved);
+        self.check_platform_class_reference(reference, resolved);
     }
 
     /// Check a declaration type finalized in Pass 1 and each type argument written in it.
@@ -54,6 +55,39 @@ impl Checker<'_> {
     ) {
         self.check_finalized_type_reference_opt_in(reference, resolved);
         self.check_finalized_type_reference_deprecation(reference, resolved);
+        self.check_finalized_platform_class_reference(reference, resolved);
+    }
+
+    /// `PLATFORM_CLASS_MAPPED_TO_KOTLIN`: a written reference to a platform class that Kotlin maps
+    /// to its own class (`java.lang.String`).
+    fn check_platform_class_reference(&mut self, reference: &TypeRef, resolved: Ty) {
+        if self.discover_anonymous_captures || reference.is_import() || reference.is_annotation() {
+            return;
+        }
+        let Some(classifier) = resolved.non_null().kotlin_class_internal() else {
+            return;
+        };
+        let Some(mapped) = self.libraries.mapped_kotlin_class(classifier) else {
+            return;
+        };
+        let message = crate::diagnostic_wording::platform_class_mapped_to_kotlin(&mapped.render());
+        self.diags
+            .warning_named(reference.span, message.name, message.message);
+    }
+
+    /// [`Self::check_platform_class_reference`] for a declaration type finalized in Pass 1 and
+    /// each type argument written in it.
+    fn check_finalized_platform_class_reference(&mut self, reference: &TypeRef, resolved: Ty) {
+        self.check_platform_class_reference(reference, resolved);
+        let arguments = resolved.non_null().type_args();
+        for (argument, resolved) in reference.targs.iter().zip(arguments) {
+            if !argument.is_star_projection() {
+                self.check_finalized_platform_class_reference(
+                    argument,
+                    resolved.projection_read_ty(),
+                );
+            }
+        }
     }
 
     /// Check the supertypes class `class` lists, as their types were published with the class

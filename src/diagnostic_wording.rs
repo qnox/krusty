@@ -367,6 +367,17 @@ pub fn upper_bound_violated(
     }
 }
 
+/// `PLATFORM_CLASS_MAPPED_TO_KOTLIN`: a reference to a platform class that Kotlin maps to its own.
+pub fn platform_class_mapped_to_kotlin(kotlin_class: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::PLATFORM_CLASS_MAPPED_TO_KOTLIN,
+        message: format!(
+            "This class is not recommended for use in Kotlin. Use '{}' instead.",
+            kotlin_class.replace('/', ".")
+        ),
+    }
+}
+
 /// `THROWABLE_TYPE_MISMATCH`: a caught type that is not a subtype of `kotlin.Throwable`.
 pub fn throwable_type_mismatch(actual: &str) -> NamedMessage {
     NamedMessage {
