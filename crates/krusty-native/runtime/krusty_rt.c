@@ -1795,7 +1795,9 @@ kt_boolean kt_is_string_builder(KRef value) {
    Kotlin/Native also caches — every `Byte`, `Short`/`Int`/`Long` in -128..127, `Char` in 0..127,
    and both `Boolean`s; outside it a box is fresh. The cache is static storage, which outlives every
    collection and which the collector ignores for free, since a candidate address in no heap chunk
-   is dropped. An entry is filled on first use, a NULL type marking it empty. */
+   is dropped. An entry is filled on first use, a NULL type marking it empty. Two threads that fill
+   the same entry write the same bytes, and the type is published last, with release ordering, so a
+   thread that sees it also sees the value. */
 #define KT_BOX(suffix, type_descriptor, field, carrier, low, high)                                 \
     static KObject kt_cache_##suffix[(high) - (low) + 1];                                          \
     KRef kt_box_##suffix(carrier value) {                                                          \
@@ -1804,9 +1806,9 @@ kt_boolean kt_is_string_builder(KRef value) {
         kt_long slot = (kt_long)value;                                                             \
         if (slot >= (low) && slot <= (high)) {                                                     \
             KObject *cached = &kt_cache_##suffix[(int)(slot - (low))];                             \
-            if (cached->header.type == NULL) {                                                     \
-                cached->header.type = &type_descriptor;                                            \
+            if (__atomic_load_n(&cached->header.type, __ATOMIC_ACQUIRE) == NULL) {                 \
                 cached->as.field = value;                                                          \
+                __atomic_store_n(&cached->header.type, &type_descriptor, __ATOMIC_RELEASE);        \
             }                                                                                      \
             return cached;                                                                         \
         }                                                                                          \
