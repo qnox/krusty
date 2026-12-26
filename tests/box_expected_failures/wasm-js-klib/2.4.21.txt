@@ -30,7 +30,6 @@ bridges/test23.kt
 bridges/test24.kt
 bridges/test3.kt
 bridges/test5.kt
-callableReference/callableReferenceOfCompanionConst.kt
 callableReference/function/booleanNotIntrinsic.kt
 callableReference/function/local/enumExtendsTrait.kt
 casts/asForConstants.kt
@@ -54,7 +53,6 @@ coroutines/longRangeInSuspendCall.kt
 coroutines/tailCallOptimizations/crossinline.kt
 coroutines/tryFinallyWithHandleResult.kt
 coroutines/varSpilling/fakeInlinerVariables.kt
-delegatedProperty/delegateToConstVal.kt
 delegatedProperty/delegatedOverride.kt
 delegatedProperty/genericDelegateUncheckedCast1.kt
 delegatedProperty/genericDelegateUncheckedCast2.kt
