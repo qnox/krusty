@@ -65,7 +65,6 @@ enum/defaultCtor/noPrimaryConstructor.kt
 enum/enumEntriesNameClashes.kt
 extensionProperties/genericContextOverride.kt
 fakeOverride/intersectionInLocal.kt
-fir/multipleDefaultsFalsePositiveDelegation.kt
 fullValueClasses/construction.kt
 fullValueClasses/inapplicableTypes.kt
 function/eqeq.kt

@@ -390,6 +390,18 @@ pub struct ClassTable {
     pub function_invokes: Vec<FunctionInvoke>,
 }
 
+impl ClassTable {
+    /// The method this class runs for the member `key` names, when a method fills that slot. It
+    /// is what a `super` access naming this class enters for a member it inherits from an
+    /// interface without declaring it, such as an interface delegation's forwarder.
+    pub fn method(&self, key: &SlotKey) -> Option<FunId> {
+        match self.vtable.get(*self.slots.get(key)? as usize)? {
+            Slot::Function(function) => Some(*function),
+            _ => None,
+        }
+    }
+}
+
 /// One function type a class implements: the slot of the bridge that answers a call through it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FunctionInvoke {

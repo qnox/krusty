@@ -1074,7 +1074,10 @@ impl Body<'_> {
                 ret,
                 ..
             } => match self.ir.checked_callable_functions.get(callable) {
-                Some(&function) => self.direct_member_call(function, receiver, args),
+                Some(&function) => {
+                    let function = self.super_target(callee, function)?;
+                    self.direct_member_call(function, receiver, args)
+                }
                 None => self.laid_out_super_call(*callable, (params, *ret), receiver, args),
             },
             Callee::Super {
@@ -1174,6 +1177,23 @@ impl Body<'_> {
         args: &[u32],
     ) -> Result<(), Unsupported> {
         let (class, index) = self.member_property(None, target)?;
+        // An interface's property the named class implements by delegation: the access enters
+        // the accessor that class runs for it.
+        if self.ir.classes[class as usize].is_interface {
+            let role = if setter {
+                AccessorRole::Setter
+            } else {
+                AccessorRole::Getter
+            };
+            let key = role.key(ResolvedPropertyOverrideTarget::Module(target));
+            let inherited = match self.ir.class_id_by_name(owner) {
+                Some(owner) => self.file_classes()?.tables.table(owner).method(&key),
+                None => None,
+            };
+            if let Some(method) = inherited {
+                return self.direct_member_call(method, receiver, args);
+            }
+        }
         if self.ir.class_id_by_name(owner) != Some(class) {
             return Err("a `super` property target owned by another class".to_string());
         }
@@ -1215,6 +1235,29 @@ impl Body<'_> {
                 args.len()
             )),
         }
+    }
+
+    /// The method a `super` call that selected `function` enters. A class the call names may
+    /// implement the selected interface member by delegation: the call enters the method that
+    /// class runs for it, not the interface's own body.
+    fn super_target(&self, callee: &Callee, function: FunId) -> Result<FunId, Unsupported> {
+        let declaration = &self.ir.functions[function as usize];
+        let Callee::Super { owner, .. } = callee else {
+            return Ok(function);
+        };
+        let inherited = declaration
+            .dispatch_receiver
+            .and_then(|receiver| self.ir.class_id_by_name(receiver))
+            .zip(self.ir.class_id_by_name(*owner));
+        let Some((declaring, class)) = inherited else {
+            return Ok(function);
+        };
+        if class == declaring || !self.ir.classes[declaring as usize].is_interface {
+            return Ok(function);
+        }
+        let key = function_key(self.ir, declaring, function);
+        let method = self.file_classes()?.tables.table(class).method(&key);
+        Ok(method.unwrap_or(function))
     }
 
     /// A getter or setter of a class member property that declares context parameters: `args` are

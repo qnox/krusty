@@ -65,7 +65,6 @@ enum/defaultCtor/noPrimaryConstructor.kt
 enum/enumEntryMembers.kt
 evaluate/intrinsicConst/equals_after.kt
 fakeOverride/intersectionInLocal.kt
-fir/multipleDefaultsFalsePositiveDelegation.kt
 fir/sourceBinarySource.kt
 fullValueClasses/construction.kt
 functions/bigArity/instanceOfCallableReference.kt
