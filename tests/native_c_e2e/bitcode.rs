@@ -246,6 +246,44 @@ fn a_helper_with_more_than_calls_and_returns_is_an_error_that_names_it() {
     );
 }
 
+#[test]
+fn a_helper_whose_values_travel_by_an_attribute_is_refused_by_name() {
+    // The attributes below are what the x86-64 C convention asks of these signatures.
+    if !cfg!(target_arch = "x86_64") {
+        return;
+    }
+    let Some(compiler) = c_compiler() else {
+        return;
+    };
+    let Some(target) = NativeTarget::host() else {
+        return;
+    };
+    let scratch = Scratch::new();
+    let Some(module) = bitcode_of(
+        &compiler,
+        &scratch,
+        "struct S { long a, b, c, d; };\n\
+         extern long g(struct S);\n\
+         extern struct S make(void);\n\
+         extern int add(int, int);\n\
+         long by_value(struct S s) { return g(s); }\n\
+         struct S returned(void) { return make(); }\n\
+         int plain(int a, int b) { return add(a, b); }\n",
+    ) else {
+        return;
+    };
+    for (helper, attribute) in [("by_value", "byval"), ("returned", "sret")] {
+        let error = translate(&module, &[helper], target).expect_err("a convention attribute");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "cannot translate the C helper `{helper}`: it passes or returns a value with the `{attribute}` attribute, which changes the calling convention"
+            )
+        );
+    }
+    translate(&module, &["plain"], target).expect("integers pass plainly");
+}
+
 /// Bitcode of `source` for the host, or `None` when the C compiler cannot write it.
 fn bitcode_of(compiler: &str, scratch: &Scratch, source: &str) -> Option<Module> {
     let path = scratch.0.join("module.c");
