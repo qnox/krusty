@@ -808,6 +808,9 @@ static void kt_list_append_counted(KRef self, KRef elements, kt_int count) {
     }
     list->modifications++;
     KRef iterator = kt_iterable_iterator(elements);
+    if (kt_raised()) {
+        return;
+    }
     for (kt_int read = 0; read < count; read++) {
         KRef element = kt_iterator_next(iterator);
         if (kt_raised()) {

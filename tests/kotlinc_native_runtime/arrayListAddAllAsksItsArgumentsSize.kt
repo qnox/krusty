@@ -11,6 +11,11 @@ class Counting(private val items: List<Int>) : AbstractCollection<Int>() {
     }
 }
 
+class Failing : AbstractCollection<Int>() {
+    override val size: Int get() = 2
+    override fun iterator(): Iterator<Int> = throw IllegalStateException("no iterator")
+}
+
 fun box(): String {
     val constructed = Counting(listOf(5, 6))
     val copy = ArrayList(constructed)
@@ -21,6 +26,14 @@ fun box(): String {
     target.addAll(appended)
     val inserted = Counting(listOf(5, 6))
     target.addAll(0, inserted)
+    val refused = mutableListOf(1)
+    val failure = try {
+        refused.addAll(Failing())
+        "no failure"
+    } catch (e: IllegalStateException) {
+        e.message
+    }
     return "ArrayList(c) ${constructed.asked}$copy; toMutableList ${converted.asked}$mutable; " +
-        "addAll ${appended.asked}; addAll at ${inserted.asked}$target"
+        "addAll ${appended.asked}; addAll at ${inserted.asked}$target; " +
+        "failing iterator: $failure, size ${refused.size}"
 }
