@@ -5,6 +5,7 @@
 //! source publishes — the field's own type, a type parameter's erasure, a generic return, a suspend
 //! function's pre-CPS result, and a class's parameters with their bounds.
 
+use super::collection_canonicalization::canonicalize_jvm_collections;
 use super::java_nullability::{java_qualified_type, java_type_nullability, qualify_formal_bound};
 use super::java_nullness_scope::JavaNullnessScope;
 use super::signature_parser::{
@@ -998,4 +999,19 @@ mod constructor_inference_signature_tests {
             assert_eq!(crate::types::type_parameter_source_name(formal), "T");
         }
     }
+}
+
+pub(super) fn gsig_unbox_wrapper(g: Ty) -> Ty {
+    let TyKind::Obj(internal, args) = g.kind() else {
+        return g;
+    };
+    crate::jvm::jvm_class_map::wrapper_to_kotlin_prim_name(internal)
+        .map(crate::jvm::classpath::kotlin_name_to_ty)
+        .unwrap_or_else(|| {
+            if args.is_empty() {
+                crate::jvm::classpath::kotlin_type_name_to_ty(internal)
+            } else {
+                g
+            }
+        })
 }

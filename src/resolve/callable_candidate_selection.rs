@@ -334,7 +334,7 @@ impl Checker<'_> {
                                 declared.non_null().kind()
                             {
                                 let intersection = self
-                                    .expr_access_path(args[argument])
+                                    .flow_read_path(args[argument])
                                     .map(|path| self.lookup_intersection_narrowing(scope, &path))
                                     .unwrap_or_default();
                                 if intersection.len() > 1 {
@@ -1934,5 +1934,16 @@ impl Checker<'_> {
         } else {
             CallableCandidateSelection::Selected(Box::new(selected))
         })
+    }
+
+    pub(super) fn report_inferred_empty_intersection_warnings(&mut self) {
+        for (call, warnings) in self.inferred_empty_intersection_warnings.take() {
+            if self.resolved_calls.contains_key(&call) {
+                let span = self.call_callee_name_span(call);
+                for (name, message) in warnings {
+                    self.diags.warning_named(span, name, message);
+                }
+            }
+        }
     }
 }
