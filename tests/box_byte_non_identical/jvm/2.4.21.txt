@@ -223,7 +223,6 @@ coroutines/recursiveSuspend.kt
 coroutines/simpleSuspendCallableReference.kt
 coroutines/stackUnwinding/inlineSuspendFunction.kt
 coroutines/stackUnwinding/rethrowInFinallyWithSuspension.kt
-coroutines/stackUnwinding/suspendInCycle.kt
 coroutines/suspendConversion/onInlineArgument.kt
 coroutines/suspendConversion/suspendConversionBetweenFunInterfaces.kt
 coroutines/suspendCoroutineFromStateMachine.kt
