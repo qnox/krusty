@@ -338,10 +338,17 @@ pub(super) fn prepare_common_ir(
     .map_err(crate::backend::CommonIrPreparationError::Invariant)?;
     if let Some(calls) = preparation.target_calls {
         let type_of_targets = crate::backend::target_calls::type_of_targets(&file.ir, provider);
+        let foreign_struct_targets =
+            crate::backend::target_calls::foreign_struct_targets(&file.ir, provider);
+        let struct_bridge = (!foreign_struct_targets.is_empty())
+            .then(|| crate::backend::target_calls::struct_bridge(provider))
+            .flatten();
         (calls.realize)(
             &mut file.ir,
             &crate::backend::target_calls::TargetCallFacts {
                 type_of_targets: &type_of_targets,
+                foreign_struct_targets: &foreign_struct_targets,
+                struct_bridge: struct_bridge.as_ref(),
                 classifiers: &file.classifiers,
             },
         )

@@ -36,6 +36,9 @@ impl super::IrFile {
                         IrCheckedOperation::RangeLoop {
                             variable: index, ..
                         } => Some(*index),
+                        IrCheckedOperation::ForeignStructCall {
+                            slot, result_slot, ..
+                        } => Some(result_slot.map_or(*slot, |result| result.max(*slot))),
                         _ => None,
                     },
                     IrExpr::Try { catches, .. } => catches.iter().map(|catch| catch.var).max(),

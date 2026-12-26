@@ -106,6 +106,7 @@ impl LoadedClassifier {
             compiled_constructors: self.compiled_constructors.clone(),
             hidden: self.hidden,
             struct_type: None,
+            struct_layout: None,
         }
     }
 

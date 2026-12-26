@@ -54,6 +54,29 @@ pub enum IrCheckedOperation {
         value: ExprId,
         substitutions: Vec<IrCheckedSubstitution>,
     },
+    /// A direct C call that passes or returns a struct by value (`CValue<S>`), selected by checked
+    /// FIR together with the stdlib functions that move a `CValue` to and from memory. The target
+    /// backend decides how the C ABI carries the struct; the checker has chosen the declarations
+    /// that convert it.
+    ForeignStructCall {
+        target: crate::fir::ExternalCallableId,
+        arguments: Vec<ExprId>,
+        parameters: Vec<Ty>,
+        result: Ty,
+        /// The local that holds the address of the call's scratch memory, which the target
+        /// allocates for the struct bytes: an argument is written there before the call and a
+        /// result is read from there after it.
+        slot: u32,
+        /// The same address, held in a local typed as the struct class the result reads it as,
+        /// when the C function returns a `CValue`.
+        result_slot: Option<u32>,
+        /// Per argument, the call that writes a `CValue` argument to the scratch memory
+        /// (`CValue.write(location)`), or `None` for an argument that crosses as it is.
+        argument_writes: Vec<Option<ExprId>>,
+        /// The call that builds a `CValue` result from the scratch memory
+        /// (`CPointed.readValue(size, align)`), when the C function returns one.
+        result_read: Option<ExprId>,
+    },
     /// Read a dependency property selected by checked FIR. `target` is an opaque provider-owned
     /// declaration identity; common lowering deliberately does not interpret it as a method or a
     /// field. The target backend realizes that choice after common IR has been produced.

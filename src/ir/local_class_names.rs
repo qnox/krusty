@@ -521,6 +521,13 @@ fn checked_operation(operation: &mut IrCheckedOperation, names: &IdentityRemap<'
             checked_arguments(arguments, names);
             substitutions
         }
+        IrCheckedOperation::ForeignStructCall {
+            parameters, result, ..
+        } => {
+            tys(parameters, names);
+            *result = ty(*result, names);
+            return;
+        }
         IrCheckedOperation::ExternalPropertyRead {
             dispatch,
             parameters,

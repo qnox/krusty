@@ -35,8 +35,22 @@ pub enum UndeterminedType {
 /// may retain those opaque identities, but exposes no way to reopen their declarations. The
 /// returned classifier is guaranteed not to contain `Ty::Pending`, `Ty::Error`, source type
 /// references, or ordinary source-body payloads.
+/// What a C call needs of an interop struct class to pass it by value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CStructValueLayout {
+    pub size: u32,
+    pub align: u32,
+    pub scalars: Box<[crate::libraries::CStructScalar]>,
+}
+
 pub trait BackendClassifierSource {
     fn classifier(&self, classifier: TypeName) -> Option<Arc<BackendClassifierFact>>;
+
+    /// The size, alignment and scalar leaves of an interop struct class, which a C call passes it
+    /// by value by. Absent for any class that is not a plain interop struct.
+    fn c_struct_layout(&self, _classifier: TypeName) -> Option<CStructValueLayout> {
+        None
+    }
 
     /// Own name evidence for an already-bound classifier or alias declaration. An outer `Some`
     /// preserves selected unknown evidence, rather than consulting another declaration.
@@ -1176,6 +1190,23 @@ impl<'a> CheckedBackendClassifiers<'a> {
 }
 
 impl BackendClassifierSource for CheckedBackendClassifiers<'_> {
+    fn c_struct_layout(&self, classifier: TypeName) -> Option<CStructValueLayout> {
+        let layout = self
+            .dependencies
+            .klib_body_class_contract(classifier)?
+            .struct_layout?;
+        let companion = self.classifier(classifier)?.companion.as_ref()?.1;
+        let var_type = self
+            .dependencies
+            .klib_body_class_contract(companion)?
+            .struct_type?;
+        Some(CStructValueLayout {
+            size: u32::try_from(var_type.size).ok()?,
+            align: u32::try_from(var_type.align).ok()?,
+            scalars: layout.scalars,
+        })
+    }
+
     fn redeclared_dependency_module(&self, classifier: TypeName) -> Option<String> {
         if !self
             .module

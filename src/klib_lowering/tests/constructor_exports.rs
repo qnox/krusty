@@ -103,6 +103,7 @@ fn fixture_with_members(
     constructor.dependency_callable = Some(identity.clone());
     constructor.klib_body_class_contract = Some(KlibBodyClassContract {
         struct_type: None,
+        struct_layout: None,
         module: "demo".into(),
         signature: KlibPublicIdSignature::classifier(owner),
         classifier: owner,
