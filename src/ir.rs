@@ -536,8 +536,8 @@ pub enum IrExpr {
         /// A cast whose operand type and target erase to one classifier, as the checker planned:
         /// it changes only type arguments or nullability. `false` for every other operation.
         same_erased_upper_bound: bool,
-        /// A coercion whose operand type is already a subtype of the target, as the checker
-        /// proved: it reads the operand's value as it is.
+        /// A coercion whose operand type is already a subtype of the target, or a written cast
+        /// whose operand class already is (nullability aside), as the checker proved.
         upcast: bool,
         /// A declaration-result coercion whose value the checker consumes as another conversion
         /// (a widening to the nullable type) or as a suspension point's result, so that no
