@@ -504,7 +504,18 @@ impl Checker<'_> {
         &self,
         expression: ExprId,
     ) -> Option<&GenericSig> {
-        match self.resolved_calls.get(&expression)? {
+        // A `value(args)` call keeps its selected operator on the invoke handoff.
+        let target = match self.resolved_calls.get(&expression) {
+            Some(target) => target,
+            None => match self.expr_lowers.get(&expression)? {
+                ExprLowering::Invoke {
+                    kind: InvokeKind::Operator { target, .. },
+                    ..
+                } => target,
+                _ => return None,
+            },
+        };
+        match target {
             ResolvedCall::Member(member) => member.member.generic_sig.as_ref(),
             ResolvedCall::TopLevel(call) => call.callable.generic_sig.as_deref(),
             ResolvedCall::Companion(member) => member.generic_sig.as_ref(),
@@ -590,7 +601,7 @@ impl Checker<'_> {
     /// The generic result signature of the callable selected at `expression`. A constructor is an
     /// ordinary callable whose result is its classifier applied to the classifier's formals; the
     /// template is rebuilt from the normalized class model, never from the callee spelling.
-    fn selected_result_signature(
+    pub(super) fn selected_result_signature(
         &self,
         expression: ExprId,
     ) -> Option<std::borrow::Cow<'_, GenericSig>> {

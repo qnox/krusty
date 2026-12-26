@@ -428,6 +428,18 @@ pub(super) fn publish_call(
             })
             .collect();
     }
+    member.call_sig.java_warning_nonnull_params = (0..member.params.len())
+        .map(|index| {
+            physical_params
+                .get(index + enclosing_prefix)
+                .is_some_and(|physical| physical.is_reference())
+                && method
+                    .parameter_warns_on_null_after(enclosing_prefix)
+                    .get(index)
+                    == Some(&true)
+        })
+        .collect::<Vec<_>>()
+        .into();
     let enhanced = (0..platform_nullable_params.len())
         .map(|index| {
             crate::jvm::mapped_builtin_declarations::classpath_jdk_parameter_rejects_null(

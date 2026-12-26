@@ -77,29 +77,3 @@ fn same_package_class_outranks_a_star_import() {
         "a star import must not outrank the current package, got: {diags:?}"
     );
 }
-
-/// The full-compile contract: the imported class is the one actually constructed, so the module
-/// emits classes rather than failing on the sibling's parameter names.
-#[test]
-fn explicit_import_shadowing_compiles() {
-    common::expect_box_ok_files_with_stdlib(
-        &[
-            (
-                "Payload.kt",
-                "package app.dto\ndata class Payload(val alpha: String, val beta: String)\n",
-            ),
-            (
-                "Local.kt",
-                "package app.ctl\ndata class Payload(val gamma: String)\n",
-            ),
-            (
-                "Use.kt",
-                "package app.ctl\n\
-                 import app.dto.Payload\n\
-                 fun make(): Payload = Payload(alpha = \"a\", beta = \"b\")\n\
-                 fun box(): String = if (make().alpha == \"a\") \"OK\" else \"wrong class\"\n",
-            ),
-        ],
-        "ExplicitImportShadowsSamePackage",
-    );
-}

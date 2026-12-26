@@ -686,7 +686,30 @@ impl Checker<'_> {
         self.lambda_arguments_have_open_result(args, argument)
     }
 
-    fn lambda_arguments_have_open_result(&self, arguments: &[ExprId], solution: Ty) -> bool {
+    /// Whether `solution`, recorded for a call taking `arguments`, is only the completion of an
+    /// unconstrained producer returned from one of its lambdas (`run { m() }` records `R :=
+    /// Nothing` for `fun <T> m(): T`). The producer's variable is still open, so the result is a
+    /// dependency a discarded tail's `Unit` can still solve, not evidence.
+    pub(super) fn lambda_result_completes_unconstrained_producer(
+        &self,
+        arguments: &[ExprId],
+        solution: Ty,
+    ) -> bool {
+        self.lambda_terminal_values(arguments)
+            .into_iter()
+            .any(|call| {
+                self.unbound_call_result_signature(call)
+                    .is_some_and(|signature| {
+                        solution
+                            == crate::symbol_resolver::instantiate_unconstrained_result(
+                                &signature,
+                                self.expr_types[call.0 as usize],
+                            )
+                    })
+            })
+    }
+
+    fn lambda_terminal_values(&self, arguments: &[ExprId]) -> Vec<ExprId> {
         let mut values = Vec::new();
         for argument in arguments {
             if let Expr::Lambda { body, .. } = self.file.expr(*argument) {
@@ -698,6 +721,11 @@ impl Checker<'_> {
                 );
             }
         }
+        values
+    }
+
+    fn lambda_arguments_have_open_result(&self, arguments: &[ExprId], solution: Ty) -> bool {
+        let values = self.lambda_terminal_values(arguments);
         values.into_iter().any(|call| {
             self.unbound_call_result_signature(call)
                 .is_some_and(|signature| {
