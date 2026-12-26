@@ -789,7 +789,7 @@ fn same_precedence_extension_properties_are_ambiguous() {
     assert_eq!(diagnostics.len(), 1);
     assert_eq!(
         diagnostics,
-        ["overload resolution ambiguity for extension property 'code'"]
+        ["overload resolution ambiguity between candidates:\nval String.code: String\nval String.code: Int"]
     );
 }
 

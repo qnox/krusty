@@ -1726,6 +1726,7 @@ fn fusable_conversions(ir: &IrFile) -> krusty::fx_hash::HashMap<usize, usize> {
         let function_target = matches!(
             candidate.target,
             krusty::ir::IrCallableReferenceTarget::Module(_)
+                | krusty::ir::IrCallableReferenceTarget::Local { .. }
                 | krusty::ir::IrCallableReferenceTarget::External { .. }
                 | krusty::ir::IrCallableReferenceTarget::Classifier {
                     operation: krusty::ir::IrClassifierCallable::EnumValueOf,
@@ -1733,10 +1734,13 @@ fn fusable_conversions(ir: &IrFile) -> krusty::fx_hash::HashMap<usize, usize> {
                 }
         );
         if target.function_adapter
-            && !target
-                .contravariant_parameters
-                .iter()
-                .any(|parameter| *parameter)
+            && !(ir
+                .reference
+                .has(krusty::kotlin_version::Quirk::ProjectedFunInterfaceReferenceNotFused)
+                && target
+                    .contravariant_parameters
+                    .iter()
+                    .any(|parameter| *parameter))
             && !target.suspend
             && !target.source_suspend
             && !target.nullable

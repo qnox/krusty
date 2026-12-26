@@ -38,7 +38,8 @@ pub(super) struct PropertyReadMemberSelection {
 
 pub(super) enum PropertyReadAmbiguity {
     MemberExtension,
-    Extension,
+    /// Equally specific extension properties.
+    Extension(Vec<crate::libraries::PropertyInfo>),
     MissingContext,
     /// A checked body-local property whose declaration the module provider does not publish: an
     /// overlay and provider disagreement, never a missing context value.
@@ -547,7 +548,9 @@ impl Checker<'_> {
         let resolver = self.resolver().with_type_variables(&type_variables);
         let extension = match resolver.extension_property_for_invoke(receiver, name, equal) {
             Ok(property) => property,
-            Err(_) => return Err(PropertyReadAmbiguity::Extension),
+            Err(crate::symbol_resolver::AmbiguousExtensionProperty(candidates)) => {
+                return Err(PropertyReadAmbiguity::Extension(candidates));
+            }
         };
         if let Some(property) = extension {
             let context_args = if property.context_count == 0 {
@@ -711,10 +714,9 @@ impl Checker<'_> {
                 span,
                 format!("overload resolution ambiguity for member '{name}'"),
             ),
-            PropertyReadAmbiguity::Extension => self.diags.error(
-                span,
-                format!("overload resolution ambiguity for extension property '{name}'"),
-            ),
+            PropertyReadAmbiguity::Extension(candidates) => self
+                .diags
+                .report_error(span, Self::ambiguous_properties_message(&candidates)),
             PropertyReadAmbiguity::MissingContext => self.no_context_argument(span, name),
             PropertyReadAmbiguity::UnpublishedLocalProperty => self.diags.error(
                 span,

@@ -135,6 +135,7 @@ fn splicing_a_middle_capture_keeps_parameter_checks_parallel() {
                 lambda: actual,
             }],
             "inlineCall",
+            None,
         ),
         Some(())
     );

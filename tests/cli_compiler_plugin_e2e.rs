@@ -2231,6 +2231,16 @@ fn assert_compose_rejects_all(
     assert_eq!(compiled.classes, Vec::<String>::new());
 }
 
+/// An `else if` cascade is one `when` with a branch per condition, as kotlinc builds it, so its
+/// groups are the ones the pass places for each branch and the added empty `else`.
+#[test]
+fn an_else_if_chain_of_composable_calls_matches_kotlinc() {
+    assert_compose_classes_match_kotlinc(
+        "compose-else-if-chain",
+        "package probe\nimport androidx.compose.runtime.Composable\n@Composable fun Leaf() {}\n@Composable fun Screen(a: Boolean, b: Boolean) {\nif (a) {\nLeaf()\n} else if (b) {\nLeaf()\n}\n}\n",
+    );
+}
+
 /// An `if` inside a branch's block, unlike an `else if`, needs groups of its own, which the pass
 /// does not place yet, so every composable call in the statement is declined and none is left
 /// untransformed.

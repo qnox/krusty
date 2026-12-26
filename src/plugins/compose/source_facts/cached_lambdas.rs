@@ -9,7 +9,6 @@ use super::*;
 pub(in crate::plugins::compose) struct CachedLambda {
     pub(in crate::plugins::compose) call: ExprId,
     pub(in crate::plugins::compose) lambda: ExprId,
-    pub(in crate::plugins::compose) implementation: FunId,
     /// The tracked parameters of its function it captures, in the order it captures them, which
     /// are the keys its cache compares.
     pub(in crate::plugins::compose) captures: Vec<u32>,
@@ -54,7 +53,6 @@ impl BodyScope<'_> {
             };
             for (parameter, argument) in supplied_arguments(callee, args) {
                 let IrExpr::Lambda {
-                    impl_fn,
                     captures,
                     sam: None,
                     ..
@@ -111,7 +109,6 @@ impl BodyScope<'_> {
                 cached.push(CachedLambda {
                     call,
                     lambda: argument,
-                    implementation: *impl_fn,
                     captures: keys,
                     offsets: (offset(span.lo), offset(span.hi)),
                     information: format!(
