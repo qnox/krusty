@@ -32,6 +32,7 @@ use super::abi;
 use super::dynamic::{self, Imports, Tables};
 use super::interface_stubs::{InterfaceStubs, Target};
 use super::libraries::ImportLibrary;
+use super::reachability;
 use super::relocate::{relocate, Reloc};
 use super::{ProgramLinkError, RelocationTable};
 use crate::{Arch, NativeTarget};
@@ -593,6 +594,17 @@ impl Symbols {
     }
 }
 
+/// The sections the program entry reaches, computed on first use.
+fn reachable_from_entry<'a>(
+    files: &[Elf],
+    reached: &'a mut Option<HashSet<(usize, SectionIndex)>>,
+) -> Result<&'a HashSet<(usize, SectionIndex)>, ProgramLinkError> {
+    if reached.is_none() {
+        *reached = Some(reachability::reachable_sections(files, "_start")?);
+    }
+    Ok(reached.as_ref().expect("computed above"))
+}
+
 fn thread_local(name: &str) -> ProgramLinkError {
     ProgramLinkError::Unsupported(format!(
         "`{name}` is thread-local, and krusty's linker does not support thread-local storage"
@@ -752,6 +764,7 @@ fn link_with(
     )?;
 
     // ---- apply relocations -------------------------------------------------------------------
+    let mut reached = None;
     // Gathered first, then applied per architecture: RISC-V's `PCREL_LO12` needs the result of the
     // `PCREL_HI20` it is paired with, which may sit anywhere in the same object.
     for (file_index, file) in files.iter().enumerate() {
@@ -775,7 +788,21 @@ fn link_with(
                     )));
                 }
                 let s = match relocation.target() {
-                    RelocationTarget::Symbol(index) => symbols.resolve(file_index, file, index)?,
+                    RelocationTarget::Symbol(index) => {
+                        match symbols.resolve(file_index, file, index) {
+                            Ok(address) => address,
+                            // A section the entry cannot reach may name a symbol nothing defines
+                            // (an archive member that needs a C library function the program never
+                            // calls); it never runs, so the reference is left null.
+                            Err(ProgramLinkError::UndefinedSymbol(_))
+                                if !reachable_from_entry(&files, &mut reached)?
+                                    .contains(&(file_index, section.index())) =>
+                            {
+                                0
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    }
                     RelocationTarget::Section(index) => layout
                         .placed
                         .get(&(file_index, index))

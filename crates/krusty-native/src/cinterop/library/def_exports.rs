@@ -91,9 +91,18 @@ fn run(section: &Section<'_>, source: &str, scratch: &Path) -> Result<Vec<u8>, C
     std::fs::write(&input, source).map_err(|error| failed(&input, error))?;
     let mut command = Command::new(section.compiler);
     // Position-independent code that needs only the relocations krusty's linker applies: a
-    // variable the code defines is reached pc-relative, not through the GOT.
+    // variable the code defines is reached pc-relative, not through the GOT. One section per
+    // function lets the linker leave out what a program never reaches.
     command
-        .args(["-c", "-O1", "-fPIE", "-w", "-o"])
+        .args([
+            "-c",
+            "-O1",
+            "-fPIE",
+            "-ffunction-sections",
+            "-fdata-sections",
+            "-w",
+            "-o",
+        ])
         .arg(&output);
     if section
         .compiler
