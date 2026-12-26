@@ -385,8 +385,11 @@ impl<'a> FileLowering<'a> {
             // A lambda the checked lowering spliced into an `inline` caller leaves its expression
             // node behind in the arena, orphaned, with the implementation it named already
             // cleared. Declaring a thunk for it would emit a call to a function nobody defines.
-            // Nothing reaches the node, so nothing needs it.
-            if body.body.is_none() {
+            // Nothing reaches the node, so nothing needs it. The same holds for a lambda an inline
+            // function's body creates: the body is kept as the template every expansion splices,
+            // and the implementation is inline-only, so no target creates the value. A node that
+            // is evaluated anyway reaches `wrap_closure`, which says why it has no thunk.
+            if body.body.is_none() || self.ir.inline_only_fns.contains(&impl_fn) {
                 continue;
             }
             // What the body takes beyond the captures is the physical invoke frame. A suspend
@@ -1060,7 +1063,7 @@ impl<'a> FileLowering<'a> {
     /// have reached, while a body kept out because it returns NON-LOCALLY is live and deliberately
     /// unreachable by name. Naming which one it is turns a single unfollowable decline into a
     /// report that says what to look at.
-    fn missing_body_reason(&self, impl_fn: u32) -> String {
+    pub(super) fn missing_body_reason(&self, impl_fn: u32) -> String {
         if self.ir.functions[impl_fn as usize].body.is_none() {
             return "a lambda whose body was cleared after splicing".to_string();
         }
@@ -1297,13 +1300,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
 
     /// Build the object a closure site makes: its captures, then the allocation that holds them.
     fn wrap_closure(&mut self, site: u32) -> Result<Option<Value>, Unsupported> {
-        let Site { captures, .. } = closure_site(self.file, self.file.ir.expr(site))
+        let Site {
+            captures, impl_fn, ..
+        } = closure_site(self.file, self.file.ir.expr(site))
             .expect("only a closure site reaches here")?;
-        let items = self
-            .file
-            .lambdas
-            .get(&site)
-            .ok_or_else(|| "an undeclared lambda".to_string())?;
+        let Some(items) = self.file.lambdas.get(&site) else {
+            return Err(self.file.missing_body_reason(impl_fn).into());
+        };
         if let Some(instance) = items.singleton {
             return Ok(Some(self.data_address(instance)));
         }
