@@ -88,6 +88,12 @@ pub fn for_each_child(exprs: &[IrExpr], e: ExprId, f: &mut impl FnMut(ExprId)) {
                 argument_writes.iter().flatten().for_each(|&write| f(write));
                 result_read.iter().for_each(|&read| f(read));
             }
+            IrCheckedOperation::IndirectCCall {
+                pointer, arguments, ..
+            } => {
+                f(*pointer);
+                arguments.iter().for_each(|&argument| f(argument));
+            }
             IrCheckedOperation::ExternalPropertyRead {
                 receiver,
                 arguments,

@@ -77,6 +77,16 @@ pub enum IrCheckedOperation {
         /// (`CPointed.readValue(size, align)`), when the C function returns one.
         result_read: Option<ExprId>,
     },
+    /// An indirect C call: `kotlinx.cinterop.invoke` of a `CPointer<CFunction<…>>`, whose C
+    /// signature is the type arguments checked FIR bound the function type's parameters and result
+    /// to. The target backend calls through the address `pointer` holds.
+    IndirectCCall {
+        target: crate::fir::ExternalCallableId,
+        pointer: ExprId,
+        arguments: Vec<ExprId>,
+        parameters: Vec<Ty>,
+        result: Ty,
+    },
     /// Read a dependency property selected by checked FIR. `target` is an opaque provider-owned
     /// declaration identity; common lowering deliberately does not interpret it as a method or a
     /// field. The target backend realizes that choice after common IR has been produced.

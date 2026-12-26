@@ -18,6 +18,9 @@ pub struct TargetCallFacts<'a> {
     /// The external callees of the file that are direct C functions passing or returning a
     /// `CValue`, which the target realizes as a call of the C ABI's struct convention.
     pub foreign_struct_targets: &'a [ExternalCallableId],
+    /// The external callees of the file that are exactly `kotlinx.cinterop.invoke` of a
+    /// `CPointer<CFunction<…>>`, an indirect C call.
+    pub c_function_invoke_targets: &'a [ExternalCallableId],
     /// The stdlib functions that move a `CValue` to and from memory, selected by their exact
     /// declarations; absent when the stdlib declares neither.
     pub struct_bridge: Option<&'a StructBridge>,
@@ -46,6 +49,47 @@ pub type TargetBoundObjects = fn(&dyn BackendClassifierSource, &[TypeName]) -> V
 pub struct TargetCalls {
     pub realize: TargetCallRealization,
     pub bound_objects: TargetBoundObjects,
+}
+
+/// Whether `realization` is exactly `kotlinx.cinterop.invoke` of a `CPointer<CFunction<…>>`.
+pub fn is_c_function_invoke(realization: &crate::libraries::ExternalCallableRealization) -> bool {
+    realization.declaration_owner.is_some_and(|owner| {
+        DependencyCallableSignature {
+            owner,
+            name: &realization.callable.name,
+            kind: realization.kind,
+            parameters: &realization.callable.params,
+            result: realization.callable.ret,
+            declaration: realization.declaration_signature.as_ref(),
+        }
+        .is_c_function_invoke()
+    })
+}
+
+/// The external callees `ir` calls that are exactly `kotlinx.cinterop.invoke` of a C function
+/// pointer.
+pub fn c_function_invoke_targets(
+    ir: &IrFile,
+    provider: &dyn SemanticPlatform,
+) -> Vec<ExternalCallableId> {
+    let mut seen = HashSet::default();
+    let mut targets = Vec::new();
+    for expression in &ir.exprs {
+        let IrExpr::Call { callee, .. } = expression else {
+            continue;
+        };
+        let Callee::External { target, .. } = &**callee else {
+            continue;
+        };
+        if seen.insert(*target)
+            && provider
+                .external_callable(*target)
+                .is_some_and(|realization| is_c_function_invoke(&realization))
+        {
+            targets.push(*target);
+        }
+    }
+    targets
 }
 
 /// Whether `realization` is exactly `kotlinx.cinterop.typeOf`.

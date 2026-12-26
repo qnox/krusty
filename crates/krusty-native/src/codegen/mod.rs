@@ -22,6 +22,7 @@ mod dependency_intrinsics;
 #[cfg(feature = "test-support")]
 mod driver_entries;
 mod foreign_struct_calls;
+mod indirect_c_calls;
 mod interop_type_of;
 #[cfg(feature = "test-support")]
 pub use driver_entries::DriverEntry;

@@ -669,6 +669,9 @@ fn specialize_checked_operation(
         }
         IrCheckedOperation::ForeignStructCall {
             parameters, result, ..
+        }
+        | IrCheckedOperation::IndirectCCall {
+            parameters, result, ..
         } => {
             specialize_tys(parameters, bindings);
             specialize_ty(result, bindings);

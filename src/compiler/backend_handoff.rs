@@ -340,6 +340,8 @@ pub(super) fn prepare_common_ir(
         let type_of_targets = crate::backend::target_calls::type_of_targets(&file.ir, provider);
         let foreign_struct_targets =
             crate::backend::target_calls::foreign_struct_targets(&file.ir, provider);
+        let c_function_invoke_targets =
+            crate::backend::target_calls::c_function_invoke_targets(&file.ir, provider);
         let struct_bridge = (!foreign_struct_targets.is_empty())
             .then(|| crate::backend::target_calls::struct_bridge(provider))
             .flatten();
@@ -348,6 +350,7 @@ pub(super) fn prepare_common_ir(
             &crate::backend::target_calls::TargetCallFacts {
                 type_of_targets: &type_of_targets,
                 foreign_struct_targets: &foreign_struct_targets,
+                c_function_invoke_targets: &c_function_invoke_targets,
                 struct_bridge: struct_bridge.as_ref(),
                 classifiers: &file.classifiers,
             },
