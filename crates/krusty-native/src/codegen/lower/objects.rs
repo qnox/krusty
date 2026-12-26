@@ -2124,6 +2124,29 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         Ok(object.expect("`kt_gc_allocate` returns the object"))
     }
 
+    /// An object of `size` bytes in a stack slot of this frame: zeroed, and stamped with its type
+    /// as `kt_gc_allocate` stamps a heap object. The slot is the object's alone, so each pass over
+    /// a loop body reuses it only once the previous object is dead.
+    fn allocate_in_frame(&mut self, descriptor: DataId, size: u32) -> Value {
+        let size = size.max(8).next_multiple_of(16);
+        let slot = self
+            .builder
+            .create_sized_stack_slot(super::StackSlotData::new(
+                super::StackSlotKind::ExplicitSlot,
+                size,
+                4,
+            ));
+        let zero = self.builder.ins().iconst(types::I64, 0);
+        for offset in (8..size).step_by(8) {
+            self.builder
+                .ins()
+                .stack_store(types::I64, zero, slot, offset as i32);
+        }
+        let header = self.data_address(descriptor);
+        self.builder.ins().stack_store(types::I64, header, slot, 0);
+        self.builder.ins().stack_addr(types::I64, slot, 0)
+    }
+
     pub(super) fn field_read(
         &mut self,
         receiver: u32,
@@ -2485,6 +2508,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 _,
             ) => self.published_enum_constant(*slot)?,
             (_, super::frame_objects::Placement::Heap) => self.allocate(descriptor, size)?,
+            (_, super::frame_objects::Placement::Stack) => self.allocate_in_frame(descriptor, size),
             (_, super::frame_objects::Placement::Frame { local }) => {
                 return self.frame_object(class, local, &arguments, &params);
             }
