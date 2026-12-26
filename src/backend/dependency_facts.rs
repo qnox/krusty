@@ -1186,11 +1186,12 @@ impl CheckedBackendCallables {
             .klib_body_callable_with_singleton(dispatch, class_contract)
     }
 
-    /// Selected KLIB callables in provider-identity order. Dependency-body lowering consumes this
-    /// frozen semantic view; deterministic ordering keeps generated support-unit symbols stable.
+    /// Selected KLIB callables in declaration order. Dependency-body lowering consumes this frozen
+    /// semantic view; an order that depends on the declarations alone keeps generated support-unit
+    /// symbols stable.
     pub(crate) fn klib_body_callables(&self) -> Vec<crate::libraries::KlibBodyCallable<'_>> {
         let mut callables = self.callables.iter().collect::<Vec<_>>();
-        callables.sort_unstable_by_key(|(identity, _)| identity.raw());
+        callables.sort_by_cached_key(|&(&identity, callable)| callable.declaration_order(identity));
         let mut selected = Vec::new();
         for (identity, callable) in callables {
             match self.singleton_selections.get(identity) {
@@ -1429,8 +1430,8 @@ impl CheckedBackendCallables {
                 self.record_sibling_inherited_default_holder(default, provider);
             }
         }
-        identities.sort_unstable();
-        identities.dedup();
+        let mut seen = std::collections::HashSet::new();
+        identities.retain(|&identity| seen.insert(identity));
         let mut callable = |identity| provider.external_callable(identity);
         identities.sort_by_cached_key(|&identity| {
             callable(identity).map_or(
