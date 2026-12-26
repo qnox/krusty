@@ -26,6 +26,7 @@ mod classifier_shapes;
 mod compiler_intrinsics;
 mod declared_capabilities;
 mod unsupported;
+mod value_construction;
 pub use unsupported::Unsupported;
 mod dispatch;
 mod entry;

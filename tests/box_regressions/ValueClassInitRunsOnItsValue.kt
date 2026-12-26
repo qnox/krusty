@@ -24,6 +24,17 @@ value class Named(val raw: Int) {
     }
 }
 
+OPTIONAL_JVM_INLINE_ANNOTATION
+value class Tagged(val raw: Int) {
+    constructor(text: String) : this(text.length)
+
+    companion object {
+        init {
+            log += "companion;"
+        }
+    }
+}
+
 fun <T> identity(value: T): T = value
 
 fun box(): String {
@@ -51,5 +62,8 @@ fun box(): String {
 
     log = ""
     if (Named("four").raw != 4 || Named(5).raw != 5 || log != "n4;n5;") return "secondary: $log"
+
+    log = ""
+    if (Tagged(6).raw != 6 || Tagged(7).raw != 7 || log != "companion;") return "companion: $log"
     return "OK"
 }
