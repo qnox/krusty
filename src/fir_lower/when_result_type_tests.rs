@@ -22,7 +22,7 @@ fn when_types(function: &str) -> Vec<Option<Ty>> {
 fn an_exhaustive_else_if_chain_keeps_its_checked_type() {
     assert_eq!(
         when_types("fun f(x: Int) { if (x > 2) next(x) else if (x > 1) next(x) else x }"),
-        [None, None]
+        [None]
     );
 }
 
@@ -30,7 +30,44 @@ fn an_exhaustive_else_if_chain_keeps_its_checked_type() {
 fn an_else_if_chain_without_a_final_else_is_unit() {
     assert_eq!(
         when_types("fun f(x: Int) { if (x > 2) next(x) else if (x > 1) next(x) }"),
-        [Some(Ty::Unit), Some(Ty::Unit)]
+        [Some(Ty::Unit)]
+    );
+}
+
+#[test]
+fn an_else_if_chain_flattens_into_one_if_when_while_braced_else_stays_nested() {
+    let flat = lower_single_source(
+        "fun f(x: Int): Int = if (x == 1) 10 else if (x == 2) 20 else 30\n",
+        "FlatElseIf",
+    );
+    let flat_whens: Vec<_> = flat
+        .exprs
+        .iter()
+        .filter_map(|expr| match expr {
+            IrExpr::When { branches, origin } => Some((branches.len(), *origin)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(flat_whens, [(3, crate::ir::IrWhenOrigin::If)]);
+
+    let braced = lower_single_source(
+        "fun f(x: Int): Int = if (x == 1) 10 else { if (x == 2) 20 else 30 }\n",
+        "BracedElseIf",
+    );
+    let braced_whens: Vec<_> = braced
+        .exprs
+        .iter()
+        .filter_map(|expr| match expr {
+            IrExpr::When { branches, origin } => Some((branches.len(), *origin)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        braced_whens,
+        [
+            (2, crate::ir::IrWhenOrigin::If),
+            (2, crate::ir::IrWhenOrigin::If),
+        ]
     );
 }
 
