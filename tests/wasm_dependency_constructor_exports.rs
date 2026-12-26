@@ -1545,3 +1545,38 @@ fn wasm_official_dependency_js_property_initializer() {
         "officialJsPropertyInitializer",
     );
 }
+
+/// A library file with a top-level initializer that has an effect, and a `js(…)` function of it
+/// returning an object: kotlinc runs the file's initialization before any top-level function of
+/// the file, a JavaScript-backed one included.
+const JS_INIT_ORDER: &str = r#"// TARGET_BACKEND: WASM_JS
+// MODULE: lib
+// FILE: Lib.kt
+package fixture.jsorder
+
+external interface Counter : JsAny {
+    fun twice(value: Int): Int
+}
+
+var events = ""
+
+val marker: Int = run { events += "init"; 1 }
+
+fun makeCounter(): Counter? = js("({ twice: (value) => value * 2 })")
+
+fun seen(): String = events
+
+// MODULE: main(lib)
+// FILE: Main.kt
+package fixture.jsorder
+
+fun box(): String {
+    makeCounter()
+    return if (seen() == "init") "OK" else "fail: " + seen()
+}
+"#;
+
+#[test]
+fn wasm_official_dependency_js_function_runs_the_file_initializer() {
+    run_js_program_against_official_producer(JS_INIT_ORDER, "officialJsInitOrder");
+}
