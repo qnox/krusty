@@ -596,12 +596,27 @@ impl BodyLowering<'_, '_, '_> {
     }
 
     /// `listOf(x)`: the one-element array the list needs, since this overload hands over no array.
+    ///
+    /// Kotlin/Native's standard library answers `arrayListOf(x)` here, a list the program can add
+    /// to. This runtime answers the read-only list every other `listOf` is, unless the program
+    /// asks for kotlinc-native's
+    /// ([`krusty::kotlin_version::Quirk::SingleElementListIsArrayList`]).
     fn list_single(&mut self, element: u32) -> Result<Option<Value>, Unsupported> {
         let value = self.reference(element)?;
         if self.terminated {
             return Ok(None);
         }
-        self.runtime_call("kt_list_single", &[any()], any(), &[value])
+        let symbol = if self
+            .file
+            .ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::SingleElementListIsArrayList)
+        {
+            "kt_mutable_list_single"
+        } else {
+            "kt_list_single"
+        };
+        self.runtime_call(symbol, &[any()], any(), &[value])
     }
 
     /// `values.size` — a checked read of a dependency property whose getter the runtime answers.
