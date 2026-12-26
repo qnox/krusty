@@ -853,8 +853,7 @@ mod tests {
 
     #[test]
     fn a_selected_declarations_ir_is_read_when_its_defaults_are_asked_for() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/klib_signatures/signatures.klib");
+        let path = crate::klib_fixtures::signatures();
         let archive = crate::klib::KlibArchive::open(&path).expect("the fixture opens");
         let trees = Arc::new(
             crate::metadata::klib_ir::open_declaration_trees(&archive)

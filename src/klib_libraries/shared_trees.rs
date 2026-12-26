@@ -168,7 +168,7 @@ mod tests {
     #[test]
     fn opens_of_one_generation_share_its_decoded_trees() {
         let shared = SharedTrees::new(cache_budget());
-        let path = fixture("klib_signatures/signatures.klib");
+        let path = crate::klib_fixtures::signatures();
         let first = shared
             .main_declaration_trees(&KlibArchive::open(&path).expect("open"))
             .expect("decode");
@@ -190,7 +190,7 @@ mod tests {
     #[test]
     fn the_same_bytes_at_another_path_share_their_decoded_trees() {
         let shared = SharedTrees::new(cache_budget());
-        let path = fixture("klib_signatures/signatures.klib");
+        let path = crate::klib_fixtures::signatures();
         let copy = copy_to_scratch(&path, "copy");
         let original = shared
             .main_declaration_trees(&KlibArchive::open(&path).expect("open"))
@@ -205,7 +205,7 @@ mod tests {
     #[test]
     fn concurrent_opens_of_a_cold_archive_share_one_decode() {
         let shared = SharedTrees::new(cache_budget());
-        let path = fixture("klib_signatures/signatures.klib");
+        let path = crate::klib_fixtures::signatures();
         let start = std::sync::Barrier::new(8);
         let trees: Vec<_> = std::thread::scope(|scope| {
             let workers: Vec<_> = (0..8)
@@ -228,7 +228,7 @@ mod tests {
     /// Unpack the fixture so a test can rewrite one of its entries in place.
     fn unpacked_fixture(label: &str) -> PathBuf {
         let directory = scratch_path(label);
-        let file = std::fs::File::open(fixture("klib_signatures/signatures.klib")).expect("open");
+        let file = std::fs::File::open(crate::klib_fixtures::signatures()).expect("open");
         zip::ZipArchive::new(file)
             .expect("read the fixture zip")
             .extract(&directory)

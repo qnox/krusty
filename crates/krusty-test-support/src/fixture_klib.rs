@@ -591,3 +591,83 @@ pub fn cached_wasm_js_library_file(
         .then_some(cached)
         .ok_or_else(|| "the fixture KLIB was not published".to_owned())
 }
+
+/// The packed library `kotlinc-native` of the distribution at `root` produces from `sources`
+/// (file name, text), with `arguments` before the source files. Source paths inside the archive
+/// are the file names.
+pub fn native_library(
+    root: &Path,
+    name: &str,
+    arguments: &[&str],
+    sources: &[(&str, &str)],
+) -> Result<Vec<u8>, String> {
+    let _permit = live_reference::acquire_live_reference("fixture-native-library");
+    let _one_at_a_time = PRODUCERS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let work = scratch("native-library");
+    for (file, text) in sources {
+        std::fs::write(work.join(file), text).map_err(|error| error.to_string())?;
+    }
+    let mut command = Command::new(root.join("bin/kotlinc-native"));
+    command
+        .current_dir(&work)
+        .args(["-p", "library", "-module-name", name])
+        .arg(format!("-Xklib-relative-path-base={}", work.display()))
+        .args(arguments)
+        .arg("-o")
+        .arg(work.join(name))
+        // Relative to `current_dir`: the fragment arguments name the files the same way.
+        .args(sources.iter().map(|(file, _)| file));
+    let output = live_reference::run_reference(
+        &mut command,
+        "fixture-kotlinc-native",
+        live_reference::Weight::Heavy,
+    )
+    .map_err(|error| format!("run kotlinc-native: {error}"))?;
+    let result = if output.status.success() {
+        std::fs::read(work.join(format!("{name}.klib"))).map_err(|error| error.to_string())
+    } else {
+        Err(format!(
+            "kotlinc-native could not build {name}:\n{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ))
+    };
+    let _ = std::fs::remove_dir_all(&work);
+    result
+}
+
+/// [`native_library`] kept in the fixture cache, named by a hash of the release, the library name,
+/// the arguments and the sources, for a caller with no recording of its own (the library's unit
+/// tests). The distribution is provisioned on first use and the compiler starts once per distinct
+/// input.
+pub fn cached_native_library_file(
+    release: &str,
+    name: &str,
+    arguments: &[&str],
+    sources: &[(&str, &str)],
+) -> Result<PathBuf, String> {
+    let mut identity = format!("native-library;release={release};name={name};args={arguments:?}");
+    for (file, text) in sources {
+        identity.push_str(&format!("|{file}={text}"));
+    }
+    let directory = fixture_cache();
+    let cached = directory.join(format!("{:016x}.klib", fnv1a(identity.as_bytes())));
+    if cached.is_file() {
+        return Ok(cached);
+    }
+    let root = kotlin_native_root(release)
+        .ok_or_else(|| format!("the Kotlin/Native {release} distribution is not provisioned"))?;
+    let bytes = native_library(&root, name, arguments, sources)?;
+    std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    let staging = scratch("publish").join("library.klib");
+    std::fs::write(&staging, &bytes).map_err(|error| error.to_string())?;
+    if std::fs::rename(&staging, &cached).is_err() {
+        let _ = std::fs::remove_file(&staging);
+    }
+    cached
+        .is_file()
+        .then_some(cached)
+        .ok_or_else(|| "the fixture KLIB was not published".to_owned())
+}
