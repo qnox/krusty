@@ -114,7 +114,6 @@ compiler/testData/diagnostics/tests/callableReference/kt34314.kt
 compiler/testData/diagnostics/tests/callableReference/kt52503.kt
 compiler/testData/diagnostics/tests/callableReference/resolve/chooseCallableReferenceDependingOnInferredReceiver.kt
 compiler/testData/diagnostics/tests/cast/IsErasedAllowForTypeWithIrrelevantMixin.kt
-compiler/testData/diagnostics/tests/cast/bare/UnrelatedIs.kt
 compiler/testData/diagnostics/tests/cast/classVsClassIsCheck.kt
 compiler/testData/diagnostics/tests/cast/classVsClassIsCheckAndIntersectionType.kt
 compiler/testData/diagnostics/tests/cast/classVsClassIsCheckJava.kt
@@ -199,7 +198,6 @@ compiler/testData/diagnostics/tests/contextParameters/dslMarker/dslMarkerOnFunct
 compiler/testData/diagnostics/tests/contextParameters/explicit/anonymousFunctions.kt
 compiler/testData/diagnostics/tests/contextParameters/inferringContextOfType.kt
 compiler/testData/diagnostics/tests/contextParameters/inline.kt
-compiler/testData/diagnostics/tests/contextParameters/multiplatform/contextInPropertyAsAType.kt
 compiler/testData/diagnostics/tests/contextParameters/receiverShadowed2.kt
 compiler/testData/diagnostics/tests/contextSensitiveResolutionUsingExpectedType/alignmentWithCollectionLiterals/representativeClassFlexibleAndLiteral.kt
 compiler/testData/diagnostics/tests/contextSensitiveResolutionUsingExpectedType/callArgumentPosition/memberAndTopLevelExtensions.kt
@@ -207,7 +205,6 @@ compiler/testData/diagnostics/tests/contextSensitiveResolutionUsingExpectedType/
 compiler/testData/diagnostics/tests/contextSensitiveResolutionUsingExpectedType/nestedInheritors/guard.kt
 compiler/testData/diagnostics/tests/contextSensitiveResolutionUsingExpectedType/typePosition/nonTrivialTypes.kt
 compiler/testData/diagnostics/tests/contextSensitiveResolutionUsingExpectedType/typePosition/regularlyResolved.kt
-compiler/testData/diagnostics/tests/contextSensitiveResolutionUsingExpectedType/typePosition/regularlyResolvedNoGenericArgument.kt
 compiler/testData/diagnostics/tests/contextSensitiveResolutionUsingExpectedType/typePosition/typeParameter.kt
 compiler/testData/diagnostics/tests/contracts/suppressContractWarning.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/UninitializedEnumCompanionVals.kt
@@ -396,7 +393,6 @@ compiler/testData/diagnostics/tests/inference/pcla/fixationOnDemand/scopeNavigat
 compiler/testData/diagnostics/tests/inference/pcla/fixationOnDemand/scopeNavigation/genericScopeOwner/AnyReceiverFunctionCall.kt
 compiler/testData/diagnostics/tests/inference/pcla/fixationOnDemand/scopeNavigation/genericScopeOwner/GenericPropertyAccess.kt
 compiler/testData/diagnostics/tests/inference/pcla/fixationOnDemand/scopeNavigation/genericScopeOwner/GenericPropertyAssignment.kt
-compiler/testData/diagnostics/tests/inference/pcla/fixationOnDemand/syntaxForms/TypeCastExpression.kt
 compiler/testData/diagnostics/tests/inference/pcla/fixingTVForLambadaWithShallowDependencyToOuter2.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt43710b.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt49263.kt
@@ -693,7 +689,6 @@ compiler/testData/diagnostics/tests/multiplatform/scopes/manyInterfacesMemberNot
 compiler/testData/diagnostics/tests/multiplatform/scopes/multipleDefaultsInhereted.kt
 compiler/testData/diagnostics/tests/multiplatform/topLevelFun/inlineFun.kt
 compiler/testData/diagnostics/tests/multiplatform/valueClassWithExtraProperty.kt
-compiler/testData/diagnostics/tests/multiplatform/varSetterVisibility.kt
 compiler/testData/diagnostics/tests/multiplatform/widerVisibilityInActualClassifier.kt
 compiler/testData/diagnostics/tests/multipleDefaultsAnonymousObject.kt
 compiler/testData/diagnostics/tests/multipleDefaultsIncorrectlyAllowed1.kt
@@ -945,7 +940,6 @@ compiler/testData/diagnostics/tests/typealias/typeAliasInvisibleObject.kt
 compiler/testData/diagnostics/tests/typealias/typealiasRhsRepeatedAnnotationInArguments.kt
 compiler/testData/diagnostics/tests/typealias/typealiasRhsRepeatedAnnotations.kt
 compiler/testData/diagnostics/tests/types/bareWithSubjectTypeAlias.kt
-compiler/testData/diagnostics/tests/unnamedParameterOnOverride.kt
 compiler/testData/diagnostics/tests/unqualifiedEnum/unqualifiedEnum.kt
 compiler/testData/diagnostics/tests/unsignedTypes/allowedVarargsOfUnsignedTypes.kt
 compiler/testData/diagnostics/tests/unsignedTypes/lateinitUnsignedType.kt

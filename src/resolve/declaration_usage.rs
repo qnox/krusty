@@ -31,11 +31,15 @@ impl Checker<'_> {
             ),
             _ => return,
         };
-        if resolved && self.file.unescaped_underscore_names.contains(&name.0) {
-            self.diags.error_named(
+        if resolved
+            && self
+                .file
+                .unescaped_underscore_names
+                .contains_reference(name)
+        {
+            self.diags.report_error(
                 self.span(name),
-                crate::diag::names::UNDERSCORE_USAGE_WITHOUT_BACKTICKS,
-                "names _, __, ___, ... can only be used in back-ticks (`_`, `__`, `___`, ...).",
+                crate::diagnostic_wording::underscore_usage_without_backticks(),
             );
         }
     }
