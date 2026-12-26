@@ -409,6 +409,17 @@ pub(super) struct RuntimeEntry<'c> {
     pub(super) answer: Ty,
 }
 
+/// The runtime entry that answers `symbol` as a bare scalar when the call site asks for one: an
+/// element read at an `Int` site hands over the number rather than a box the site would unbox. The
+/// two entries answer identically; only what travels between them differs, so any list the
+/// generic entry reads, this one reads.
+pub(super) fn scalar_answer_entry(symbol: &str, ret: Ty) -> Option<&'static str> {
+    Some(match (symbol, ret) {
+        ("kt_list_get", Ty::Int) => "kt_list_get_int",
+        _ => return None,
+    })
+}
+
 impl BodyLowering<'_, '_, '_> {
     /// Realize the selected provider's storage plan, never a callable spelling or substituted
     /// physical parameter. Packed mutable storage copies the array; readonly storage wraps it.
@@ -1207,6 +1218,10 @@ impl BodyLowering<'_, '_, '_> {
         if self.terminated {
             return Ok(None);
         }
+        let (symbol, answer) = match scalar_answer_entry(symbol, ret) {
+            Some(scalar) => (scalar, ret),
+            None => (symbol, answer),
+        };
         let Some(value) = self.runtime_call(symbol, carried, answer, &operands)? else {
             return Ok(None);
         };
