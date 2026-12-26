@@ -54,16 +54,20 @@ pub(super) struct CheckedModule {
 
 impl CheckedModule {
     /// Let `transform` rewrite the IR of every file of this module, once, before any is lowered.
-    pub(super) fn transform(
+    pub(super) fn transform<B: crate::backend::Backend>(
         &mut self,
         transform: &mut dyn super::CheckedModuleTransform,
         index: &crate::fir::ResolvedModuleIndex,
-        dispatched_classes: &[crate::types::TypeName],
-        same_module_inlining: crate::ir::SameModuleInlining,
-        expands_dependency_inline_calls: bool,
-        added_constructors: Option<crate::backend::target_calls::TargetAddedConstructors>,
+        backend: &B,
         diags: &mut DiagSink,
     ) {
+        let dispatched_classes = &backend.dispatched_dependency_classes();
+        let same_module_inlining = backend.same_module_inlining();
+        let expands_dependency_inline_calls = backend.expands_dependency_inline_calls();
+        let added_constructors = backend
+            .common_ir_preparation()
+            .and_then(|preparation| preparation.target_calls)
+            .and_then(|calls| calls.added_constructors);
         let dependency_templates: Option<
             std::rc::Rc<dyn crate::fir_lower::DependencyInlineTemplates>,
         > = if same_module_inlining == crate::ir::SameModuleInlining::ExpandInIr {
