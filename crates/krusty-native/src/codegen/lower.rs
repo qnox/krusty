@@ -1705,16 +1705,42 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             self.builder.ins().jump(body_block, &[]);
             return Ok(());
         }
-        let condition = self.coerce(cond, Ty::Boolean)?;
+        self.branch_on(cond, body_block, exit)
+    }
+
+    /// Branch to `on_true` or `on_false` by `condition`. A source `&&`/`||` is tested operand by
+    /// operand, each jumping straight to the targets, instead of computing the Boolean the generic
+    /// `when` it was lowered to produces and branching on that.
+    fn branch_on(
+        &mut self,
+        condition: u32,
+        on_true: Block,
+        on_false: Block,
+    ) -> Result<(), Unsupported> {
+        if let Some((first, second, kind)) = self.file.ir.short_circuit_operands(condition) {
+            let second_operand = self.builder.create_block();
+            match kind {
+                krusty::ir::IrShortCircuitKind::And => {
+                    self.branch_on(first, second_operand, on_false)?;
+                }
+                krusty::ir::IrShortCircuitKind::Or => {
+                    self.branch_on(first, on_true, second_operand)?;
+                }
+            }
+            if self.terminated {
+                return Ok(());
+            }
+            self.continue_in(second_operand);
+            return self.branch_on(second, on_true, on_false);
+        }
+        let value = self.coerce(condition, Ty::Boolean)?;
         if self.terminated {
             return Ok(());
         }
-        let Some(condition) = condition else {
-            return Err("a loop condition of no value".into());
+        let Some(value) = value else {
+            return Err("a condition of no value".into());
         };
-        self.builder
-            .ins()
-            .brif(condition, body_block, &[], exit, &[]);
+        self.builder.ins().brif(value, on_true, &[], on_false, &[]);
         Ok(())
     }
 
@@ -1817,18 +1843,12 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         for (condition, body) in branches {
             match condition {
                 Some(condition) => {
-                    let condition = self.coerce(*condition, Ty::Boolean)?;
+                    let then_block = self.builder.create_block();
+                    let else_block = self.builder.create_block();
+                    self.branch_on(*condition, then_block, else_block)?;
                     if self.terminated {
                         break;
                     }
-                    let Some(condition) = condition else {
-                        return Err("a condition of no value".into());
-                    };
-                    let then_block = self.builder.create_block();
-                    let else_block = self.builder.create_block();
-                    self.builder
-                        .ins()
-                        .brif(condition, then_block, &[], else_block, &[]);
                     self.continue_in(then_block);
                     self.arm(*body, result, merge, &mut reaches_merge)?;
                     self.continue_in(else_block);
