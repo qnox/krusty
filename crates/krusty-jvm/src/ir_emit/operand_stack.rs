@@ -133,13 +133,39 @@ impl Emitter<'_> {
         self.must_spill_across_with(e, &mut visited_finalizers, &mut Vec::new())
     }
 
+    /// A suspend lambda spliced into a regenerated copy stands where kotlinc's `$$forInline` body
+    /// invoked it: the operands below it are held in locals across it as across any suspension.
+    pub(super) fn is_spliced_suspend_lambda_in_copy(&self, mut e: u32) -> bool {
+        if self.regenerated_inline_template().is_none() {
+            return false;
+        }
+        loop {
+            match self.ir.expr(e) {
+                IrExpr::Block {
+                    stmts,
+                    value: Some(value),
+                } if stmts.is_empty() => e = *value,
+                IrExpr::TypeOp {
+                    op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } => e = *arg,
+                IrExpr::Block { stmts, .. } => return self.binds_inlined_suspend_lambda(stmts),
+                _ => return false,
+            }
+        }
+    }
+
     fn must_spill_across_with<'a>(
         &'a self,
         e: u32,
         visited_finalizers: &mut HashSet<u32>,
         inner_loops: &mut Vec<Option<&'a str>>,
     ) -> bool {
-        if self.machine_suspensions.contains_key(&e) {
+        if self.machine_suspensions.contains_key(&e)
+            || self.is_inlined_invoke(e)
+            || self.is_spliced_suspend_lambda_in_copy(e)
+        {
             return true;
         }
         match self.ir.expr(e) {
@@ -261,6 +287,13 @@ impl Emitter<'_> {
         }
     }
 
+    /// Whether `e` is itself a suspension point of the method's machine or an inlined invoke.
+    pub(super) fn is_suspension_point(&self, e: u32) -> bool {
+        self.machine_suspensions.contains_key(&e)
+            || self.is_inlined_invoke(e)
+            || self.is_spliced_suspend_lambda_in_copy(e)
+    }
+
     /// Whether operands already on the stack must be moved to temporaries before `e` is emitted.
     ///
     /// kotlinc keeps an operand prefix on the stack across ordinary branches in a later operand
@@ -375,8 +408,19 @@ impl Emitter<'_> {
         F: FnMut(&mut Self, Ty, &mut CodeBuilder),
     {
         let mut inside_run = false;
-        if ops.iter().skip(1).any(|&o| self.spills_operand_prefix(o)) {
-            let temps = self.spill_sequenced_operands(ops, operand_use, false, code);
+        // Only the operands up to the last one that cannot carry its prefix are held in locals;
+        // the ones after it are evaluated onto the stack once the prefix is reloaded, as the
+        // reference compiler's stack fixing saves just what is live at the suspension.
+        let spilled = ops
+            .iter()
+            .enumerate()
+            .skip(1)
+            .filter(|&(_, &o)| self.spills_operand_prefix(o))
+            .map(|(index, _)| index + 1)
+            .next_back()
+            .unwrap_or(0);
+        if spilled > 0 {
+            let temps = self.spill_sequenced_operands(&ops[..spilled], operand_use, false, code);
             for (operand_index, (&(slot, t, _), _)) in temps.iter().zip(ops).enumerate() {
                 self.mark_synthesized_operand_run(
                     default_plan,
@@ -388,17 +432,11 @@ impl Emitter<'_> {
                 adapt(self, t, code);
             }
             self.release_operand_spills(&temps);
-        } else {
-            for (operand_index, &o) in ops.iter().enumerate() {
-                self.mark_synthesized_operand_run(
-                    default_plan,
-                    operand_index,
-                    &mut inside_run,
-                    code,
-                );
-                let source = self.emit_sequenced_operand(o, operand_index, operand_use, code);
-                adapt(self, source, code);
-            }
+        }
+        for (operand_index, &o) in ops.iter().enumerate().skip(spilled) {
+            self.mark_synthesized_operand_run(default_plan, operand_index, &mut inside_run, code);
+            let source = self.emit_sequenced_operand(o, operand_index, operand_use, code);
+            adapt(self, source, code);
         }
     }
 

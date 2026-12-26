@@ -888,7 +888,10 @@ pub(super) fn realize(
                     // class its original gets, so realizing it here would declare it twice.
                     || (inline_scoped
                         && !fused_in_inline
-                        && (ir.specialized_functions.contains_key(&fid)
+                        && (ir
+                            .specialized_functions
+                            .get(&fid)
+                            .is_some_and(|specialization| !specialization.consumed_inline_capture)
                             // A callee a call site inlines from its compiled body keeps its own
                             // class for such a lambda, which the call site regenerates; only an
                             // expanded function's copy reuses the class its original gets.
@@ -922,12 +925,17 @@ pub(super) fn realize(
             } else {
                 None
             };
+            // A call-site copy is a class of its own, named by its expansion.
+            let copy_name = ir
+                .specialized_functions
+                .contains_key(&fid)
+                .then(|| specialized_lambda_placeholder(facade, fid));
             match class_shape(
                 ir,
                 fid,
                 every_emitted_root,
                 inline_scope.map(|scope| scope.node),
-                None,
+                copy_name,
             ) {
                 Ok((site, body, captures)) => {
                     realized_lambda_sites.push((site.class, site.node));
@@ -1388,11 +1396,14 @@ fn captures(ir: &IrFile, fid: FunId, body: ExprId, site: &Site) -> Option<Vec<Ca
                 krusty::ir::IrLambdaCapture::ConstructorReceiver { owner, parameter }
             } else {
                 match identity.role {
-                    IrParameterRole::CapturedValue { .. } => krusty::ir::IrLambdaCapture::Value {
-                        source_name: identity.source_name.as_deref()?.into(),
-                        inlined: identity.provenance
-                            == krusty::ir::IrParameterProvenance::InlinedCapture,
-                    },
+                    IrParameterRole::CapturedValue { capture, .. } => {
+                        krusty::ir::IrLambdaCapture::Value {
+                            source_name: identity.source_name.as_deref()?.into(),
+                            inlined: identity.provenance
+                                == krusty::ir::IrParameterProvenance::InlinedCapture,
+                            crossinline: capture.crossinline_parameter.is_some(),
+                        }
+                    }
                     IrParameterRole::CapturedReceiver { ordinal } => {
                         parameter_info.captured_receivers.get(ordinal as usize)?;
                         krusty::ir::IrLambdaCapture::Receiver(ordinal)
@@ -1402,6 +1413,7 @@ fn captures(ir: &IrFile, fid: FunId, body: ExprId, site: &Site) -> Option<Vec<Ca
                     ) => krusty::ir::IrLambdaCapture::Value {
                         source_name: format!("tmp{ordinal}").into(),
                         inlined: false,
+                        crossinline: false,
                     },
                     _ => return None,
                 }
@@ -1693,6 +1705,7 @@ fn construct(
             Some(interface) => {
                 let value = ir.add_expr(instance);
                 ir.copy_position(node, value);
+                ir.copy_inline_copy_mark(node, value);
                 ir.set_logical_type(value, Ty::obj_name(internal));
                 ir.exprs[node as usize] = IrExpr::type_op(IrTypeOp::Cast, value, interface);
                 ir.set_logical_type(node, interface);
