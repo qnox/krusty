@@ -1832,7 +1832,6 @@ compiler/testData/diagnostics/tests/enum/classObjectInEnumPrivate.kt
 compiler/testData/diagnostics/tests/enum/compareTwoDifferentEnums.kt
 compiler/testData/diagnostics/tests/enum/constructorWithDefaultParametersOnly.kt
 compiler/testData/diagnostics/tests/enum/dontCreatePackageTypeForEnumEntry.kt
-compiler/testData/diagnostics/tests/enum/entries/entriesPropertyImportPrioritized.kt
 compiler/testData/diagnostics/tests/enum/entries/enumEntriesAmbiguityForbidden.kt
 compiler/testData/diagnostics/tests/enum/entries/enumEntriesAmbiguityPrioritized.kt
 compiler/testData/diagnostics/tests/enum/entries/javaEnumAdditionalCases.kt
