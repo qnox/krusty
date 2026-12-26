@@ -130,6 +130,8 @@ struct LiteralLambda {
     parameter_coercions: Vec<InvokeCoercion>,
     /// The checked type of the body's value.
     result_semantic: Ty,
+    /// The result type of the literal's function type, which the lambda method returns.
+    declared_semantic: Ty,
     /// A suspend lambda returns its value as the `Object` of `invoke`, boxed within its own body.
     suspend: bool,
 }
@@ -232,7 +234,7 @@ impl Emitter<'_> {
         let split = captures.len().min(physical.len());
         let (capture_types, physical_parameters) = physical.split_at(split);
         let arity = usize::from(arity);
-        let (semantic, suspend) = match self
+        let (semantic, declared_semantic, suspend) = match self
             .ir
             .logical_type(argument)
             .map(|ty| ty.non_null())
@@ -252,6 +254,7 @@ impl Emitter<'_> {
                     ),
                 )
                 .ok_or("a placed lambda has no checked function type with each argument's type")?,
+                signature.ret,
                 signature.suspend,
             ),
             _ => {
@@ -278,6 +281,7 @@ impl Emitter<'_> {
                 parameter_types,
                 parameter_coercions,
                 result_semantic,
+                declared_semantic,
                 suspend,
             },
             arity,
@@ -332,6 +336,7 @@ impl Emitter<'_> {
                 parameter_types,
                 parameter_coercions,
                 result_semantic,
+                declared_semantic: signature.ret,
                 suspend: signature.suspend,
             },
             arity,
@@ -740,6 +745,7 @@ impl Emitter<'_> {
             .map(InvokeCoercion::value_class)
             .collect();
         let result_semantic = lambda.result_semantic;
+        let declared_semantic = lambda.declared_semantic;
         let LiteralLambda {
             impl_fn,
             captures,
@@ -901,6 +907,28 @@ impl Emitter<'_> {
                 self.mark_expression_line(inline_body, line, &mut scratch);
             }
         }
+        // A value class leaving as a supertype is boxed by the lambda method itself, whose
+        // return type it is; only a result declared as that value class crosses `invoke`
+        // unboxed.
+        let upcast = match self.invoke_coercion(result_semantic, result).value_class() {
+            Some(coercion)
+                if !scratch.is_dead()
+                    && !declared_semantic
+                        .non_null()
+                        .kotlin_class_internal()
+                        .is_some_and(|class| class.matches(&coercion.class)) =>
+            {
+                Some(coercion.class)
+            }
+            _ => None,
+        };
+        let (result, result_semantic) = match upcast {
+            Some(class) => {
+                self.coerce_invoke_result(result_semantic, result, &mut scratch);
+                (Ty::obj(&class), declared_semantic)
+            }
+            None => (result, result_semantic),
+        };
         // A suspend lambda's `invoke` returns `Object`: its body boxes a primitive value and returns
         // `Unit.INSTANCE` for a `Unit` one, before its frame ends.
         let result = if suspend && !scratch.is_dead() {
@@ -1130,6 +1158,12 @@ impl Emitter<'_> {
             .ok_or("an inline lambda's code cannot be read back as a method node")?;
         mark_non_local_returns(&mut node, &scratch.bytes, own_return, &jumps)?;
         let return_type = return_unit_as_void(&mut node, return_type);
+        // A suspend lambda returns its `Unit` as the `Object` its continuation signature declares,
+        // so a join that early returns branch to is that return, not the `void` one a `Unit`
+        // lambda's adapter writes.
+        if unit_return_landing && suspend && return_type == "Ljava/lang/Object;" {
+            load_unit_landing(&mut node);
+        }
         // A branch to the join is a real instruction, and the method must not fall off it.
         // The return this writes is the generated landing: the lambda inliner removes that
         // instruction and leaves the join on its own end label.
@@ -1252,8 +1286,12 @@ impl Emitter<'_> {
                         Some(format!("${}", identity.source_name.as_ref()?))
                     }
                     krusty::ir::IrParameterRole::CapturedReceiver { ordinal } => {
-                        crate::capture_names::lifted_receiver(self.ir, impl_fn, ordinal as usize)
-                            .map(|(name, _)| name)
+                        crate::capture_names::lifted_receiver_field(
+                            self.ir,
+                            impl_fn,
+                            ordinal as usize,
+                        )
+                        .map(|(name, _)| name)
                     }
                     _ => None,
                 }
@@ -1393,6 +1431,32 @@ fn mark_non_local_returns(
         at += 1;
     }
     Ok(())
+}
+
+/// Turn the after-return join's landing `nop` of a suspend lambda into a return of `Unit`: the
+/// join is that `nop`, which falls off the end of the method.
+fn load_unit_landing(node: &mut MethodNode) {
+    let Some(at) = node
+        .nodes
+        .iter()
+        .rposition(|entry| matches!(entry, Node::Insn(_)))
+    else {
+        return;
+    };
+    if matches!(node.nodes[at], Node::Insn(Insn::Op(0x00))) {
+        node.nodes.splice(
+            at..=at,
+            [
+                Node::Insn(Insn::Field {
+                    op: GETSTATIC,
+                    owner: "kotlin/Unit".to_string(),
+                    name: "INSTANCE".to_string(),
+                    desc: "Lkotlin/Unit;".to_string(),
+                }),
+                Node::Insn(Insn::Op(ARETURN)),
+            ],
+        );
+    }
 }
 
 /// Turn the after-return join's landing `nop` into a `void` return.

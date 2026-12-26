@@ -255,6 +255,16 @@ import androidx.compose.runtime.Composable
 fun Greet(name: String = \"x\", count: Int = 1) {}
 ";
 
+const RETURNED_LAMBDA: &str = "package lib
+
+import androidx.compose.runtime.Composable
+
+@Composable
+fun Mark(text: String) {}
+
+fun makeContent(text: String): @Composable () -> Unit = { Mark(text) }
+";
+
 const MEMBER_DEFAULTS: &str = "package lib
 
 import androidx.compose.runtime.Composable
@@ -310,6 +320,11 @@ fn a_composable_member_of_a_class_named_with_a_dollar_keeps_the_class_name() {
 #[test]
 fn a_composable_interface_member_and_its_override_are_declared_as_kotlinc_declares_it() {
     assert_kotlinc_declarations(GENERIC_MEMBER, "compose-klib-generic-member");
+}
+
+#[test]
+fn a_function_returning_a_composable_lambda_is_declared_as_kotlinc_declares_it() {
+    assert_kotlinc_declarations(RETURNED_LAMBDA, "compose-klib-returned-lambda");
 }
 
 #[test]

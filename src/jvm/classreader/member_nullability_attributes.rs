@@ -6,8 +6,8 @@
 //! wildcard bound, and a type argument do not qualify the outer member type. A Java reference array
 //! is `kotlin.Array<E>`, so an array step is that array's type argument.
 
-use super::{read_element_value, ElementValueExtract, ReadError, Reader, C};
-use crate::jvm::java_nullability_qualifiers::descriptor_nullability;
+use super::{read_element_value_body, ElementValueExtract, ReadError, Reader, C};
+use crate::jvm::java_nullability_qualifiers::{descriptor_nullability, NullabilityQualifier};
 use crate::jvm::JavaNullability;
 use crate::types::TypeName;
 
@@ -92,6 +92,32 @@ pub(super) struct TypeUseNullability {
     pub(super) inner_parameter_identities: Vec<Vec<TypeName>>,
 }
 
+/// Consume one annotation's element-value pairs and answer the nullability it states. The reader
+/// stands after the annotation's type index.
+pub(super) fn read_nullability_pairs(
+    r: &mut Reader,
+    cp: &[C],
+    descriptor: &str,
+) -> Result<Option<(TypeName, NullabilityQualifier)>, ReadError> {
+    let utf8 = |index: u16| match cp.get(index as usize) {
+        Some(C::Utf8(value)) => Some(value.as_str()),
+        _ => None,
+    };
+    let mut when = None;
+    let pair_count = r.u2()?;
+    for _ in 0..pair_count {
+        let name = utf8(r.u2()?);
+        let tag = r.u1()? as char;
+        if tag == 'e' && name == Some("when") {
+            r.u2()?;
+            when = utf8(r.u2()?);
+        } else {
+            read_element_value_body(r, cp, tag, ElementValueExtract::Skip)?;
+        }
+    }
+    Ok(descriptor_nullability(descriptor, when))
+}
+
 pub(super) fn read_type_use_nullability(
     body: &[u8],
     cp: &[C],
@@ -141,12 +167,7 @@ pub(super) fn read_type_use_nullability(
             Some(C::Utf8(value)) => value.as_str(),
             _ => "",
         };
-        let pair_count = r.u2()?;
-        for _ in 0..pair_count {
-            r.u2()?;
-            read_element_value(&mut r, cp, ElementValueExtract::Skip)?;
-        }
-        let Some((identity, qualifier)) = descriptor_nullability(descriptor) else {
+        let Some((identity, qualifier)) = read_nullability_pairs(&mut r, cp, descriptor)? else {
             continue;
         };
         let nullability = qualifier.nullability;
@@ -258,12 +279,7 @@ pub(super) fn read_parameter_nullability(
         let annotation_count = r.u2()?;
         for _ in 0..annotation_count {
             let descriptor = utf8(r.u2()?);
-            let recognized = descriptor_nullability(descriptor);
-            let pair_count = r.u2()?;
-            for _ in 0..pair_count {
-                r.u2()?;
-                read_element_value(&mut r, cp, ElementValueExtract::Skip)?;
-            }
+            let recognized = read_nullability_pairs(&mut r, cp, descriptor)?;
             if let Some((identity, qualifier)) = recognized {
                 *slot = Some(qualifier.nullability);
                 if identities.len() <= slot_index {

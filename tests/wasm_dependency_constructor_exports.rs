@@ -9,6 +9,9 @@ use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantic
 #[path = "wasm_dependency_value_construction.rs"]
 mod value_construction;
 
+#[path = "wasm_dependency_projected_class.rs"]
+mod projected_class;
+
 #[test]
 fn wasm_official_dependency_constructor_roots_allocate_and_rebind() {
     let source =
@@ -95,6 +98,22 @@ fn wasm_official_dependency_secondary_constructors_delegate_through_each_other()
     run_against_official_producer(
         include_str!("box_regressions/multimodule/dependencyChainedSecondaryConstructors.kt"),
         "DependencyChainedSecondaryConstructors",
+    );
+}
+
+#[test]
+fn wasm_official_file_private_secondary_constructors_use_their_own_delegations() {
+    run_against_official_producer(
+        include_str!("box_regressions/multimodule/dependencyPrivateSecondaryConstructors.kt"),
+        "DependencyPrivateSecondaryConstructors",
+    );
+}
+
+#[test]
+fn wasm_official_file_private_class_of_secondary_constructors_only_is_initialized_by_one() {
+    run_against_official_producer(
+        include_str!("box_regressions/multimodule/dependencyPrivateSecondaryOnlyConstructors.kt"),
+        "DependencyPrivateSecondaryOnlyConstructors",
     );
 }
 
@@ -659,6 +678,9 @@ fn run_against_official_producer(source: &str, name: &str) {
 /// beyond the module graph's own reference arguments.
 fn run_against_official_producer_with(source: &str, name: &str, producer_arguments: &[&str]) {
     for target in WasmTarget::ALL {
+        let prepared =
+            krusty::conformance::prepare_test_source(source, WasmLane { target }.test_target());
+        let source = prepared.as_str();
         let consumer =
             compile_against_official_producer_with(source, name, target, producer_arguments);
         assert!(
@@ -1235,6 +1257,30 @@ fn wasm_library_adapts_a_function_value_invoke() {
     }
 }
 
+/// A library body leaves out arguments of an interface member with a body: the call dispatches, so an
+/// override in the library or in the program wins over the interface's own body.
+#[test]
+fn wasm_library_body_omitting_defaults_of_a_bodied_interface_member_dispatches() {
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyBodyCallsInterfaceMemberLeavingDefaults.kt"
+    );
+    let stem = "DependencyBodyCallsInterfaceMemberLeavingDefaults";
+    super::super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library body omitting the defaults of an interface member on {}",
+            target.name()
+        );
+    }
+}
+
 /// Kotlin/Wasm 2.3.20 retains safe-call wrappers around receivers already smart-cast to non-null.
 /// The shared program's consumer runs against the archive that release wrote from its producer.
 #[test]
@@ -1303,6 +1349,29 @@ fn wasm_library_references_a_suspend_function_runs() {
             lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
             Outcome::Pass,
             "a library reference to a suspend function on {}",
+            target.name()
+        );
+    }
+}
+
+/// A library body reads a delegated property of a class private to its file.
+#[test]
+fn wasm_library_reads_a_file_private_class_delegated_property() {
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyBodyReadsAFilePrivateClassDelegatedProperty.kt"
+    );
+    let stem = "DependencyBodyReadsAFilePrivateClassDelegatedProperty";
+    super::super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library body reading a delegated property of a file-private class on {}",
             target.name()
         );
     }

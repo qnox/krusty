@@ -213,6 +213,17 @@ impl IrFile {
             .map(Vec::as_slice)
     }
 
+    /// Forget what was recorded for a lambda whose function id is `first` or later, so that a
+    /// lowering rolled back to a checkpoint leaves no entry for the ids a later lowering reuses.
+    pub(crate) fn truncate_lambda_type_parameters(&mut self, first: u32) {
+        self.type_reflection
+            .lambda_type_parameters
+            .retain(|lambda, _| *lambda < first);
+        self.type_reflection
+            .lambda_closure_type_parameters
+            .retain(|lambda, _| *lambda < first);
+    }
+
     pub(crate) fn record_lambda_type_parameters(
         &mut self,
         lambda: u32,
@@ -241,6 +252,49 @@ impl IrFile {
             previous.is_none(),
             "a lambda's closure type parameters are recorded once"
         );
+    }
+
+    /// The type parameters of the callables the class `owner` is lexically declared in: the
+    /// callable it is declared in, that callable's own dispatch class's, and so on outward.
+    pub(crate) fn enclosing_callable_type_parameters(
+        &self,
+        owner: crate::types::TypeName,
+    ) -> Vec<&IrTypeParameter> {
+        let mut declared = Vec::new();
+        let mut seen = crate::fx_hash::HashSet::default();
+        let mut owner = Some(owner);
+        while let Some(current) = owner.take() {
+            if !seen.insert(current) {
+                break;
+            }
+            let Some(class) = self
+                .classes
+                .iter()
+                .find(|class| class.fq_name_id() == current)
+            else {
+                break;
+            };
+            let enclosing = match class.enclosure {
+                Some(
+                    super::IrEnclosure::Function(enclosing)
+                    | super::IrEnclosure::DefaultFunction(enclosing)
+                    | super::IrEnclosure::Lambda(enclosing)
+                    | super::IrEnclosure::VersionWrapper {
+                        function: enclosing,
+                        ..
+                    },
+                ) => enclosing,
+                _ => break,
+            };
+            if let Some(signature) = self.signatures.get(&enclosing) {
+                declared.extend(signature.type_params.iter());
+            }
+            owner = self
+                .functions
+                .get(enclosing as usize)
+                .and_then(|function| function.dispatch_receiver);
+        }
+        declared
     }
 
     /// The type parameters `lambda`'s closure mentions, when lowering published them.

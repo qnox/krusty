@@ -187,6 +187,26 @@ impl BodyGraph {
                     crate::klib_lowering::emitted_body(bodies, &identity).map_err(|reason| {
                         CheckedKlibBodyError::Body(Box::new((identity.clone(), reason)))
                     })?;
+                // A member that overrides the `invoke` of a function type draws an edge to the
+                // language's declaration, whose builtin implementations the unit carries: the
+                // walked function's own, and those of the local classes the body materializes.
+                let overridden = bodies
+                    .function(&identity)
+                    .into_iter()
+                    .flat_map(|(_, function)| function.overridden.iter())
+                    .chain(&emitted.local_class_overridden);
+                let invokes = crate::klib_lowering::function_type_invoke_targets(
+                    source,
+                    bodies,
+                    &identity.module,
+                    overridden,
+                )
+                .map_err(|reason| {
+                    CheckedKlibBodyError::Body(Box::new((identity.clone(), reason)))
+                })?;
+                for invoke in invokes {
+                    note_member(source, members, implementations, invoke)?;
+                }
                 classifier_roots.extend(bodies.type_classifiers_in_body(&identity).iter().copied());
                 classifier_roots.extend(emitted.hierarchy_roots.iter().copied());
                 for (signature, name) in emitted.sam_classifiers.iter().cloned() {
@@ -239,7 +259,15 @@ impl BodyGraph {
                     // A constructor of a class private to its library has no provider declaration:
                     // its delegation to a public superclass constructor is the one edge to that
                     // declaration, which the class's initialization walks read from.
-                    pending.extend(crate::klib_lowering::delegated_superclass_constructor(
+                    pending.extend(crate::klib_lowering::delegated_constructor_chain(
+                        bodies, &identity,
+                    ));
+                    // A member of such a class is lowered with the class's constructors.
+                    pending.extend(crate::klib_lowering::declaring_class_constructors(
+                        bodies, &identity,
+                    ));
+                    // And the class's members are emitted whole with it.
+                    pending.extend(crate::klib_lowering::declaring_class_members(
                         bodies, &identity,
                     ));
                     continue;
@@ -374,8 +402,19 @@ impl BodyGraph {
                     &identity.declaration,
                     crate::libraries::KlibDeclarationSignature::Accessor(_)
                 ) {
-                    let edge =
-                        klib_dependency_member_call_edge(source, owner, selected.name(), external)?;
+                    // A member of a hidden class (private to its class, or nested in a private one),
+                    // and a member private to its class, is published to no hierarchy, so no lookup
+                    // through its owner finds it; its realization is the declaration.
+                    let edge = if selected.class_contract().is_some_and(|class| class.hidden)
+                        || realization.callable.visibility == crate::types::Visibility::Private
+                    {
+                        CheckedMemberCallEdge {
+                            semantic_role: realization.callable.semantic_role,
+                            overridden: realization.callable.overridden_declarations.clone(),
+                        }
+                    } else {
+                        klib_dependency_member_call_edge(source, owner, selected.name(), external)?
+                    };
                     member_edges.insert(identity, edge);
                 }
             }
@@ -406,7 +445,8 @@ impl BodyGraph {
                 let facts = with_chain(
                     crate::klib_lowering::KlibCalleeFacts::new([selected])
                         .with_enum_entries_factory(entries_factory.clone())
-                        .with_type_oracle(&hierarchy),
+                        .with_type_oracle(&hierarchy)
+                        .with_unadmitted_superclass_as_target_boundary(),
                     &chain,
                 );
                 // A plan that does not admit the class contributes nothing. Emission declines that
