@@ -2032,6 +2032,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 erased,
                 same_erased_upper_bound,
                 klib,
+                flow_proven,
                 ..
             } => {
                 if matches!(
@@ -2056,6 +2057,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                         CastFacts {
                             erased,
                             same_erased_upper_bound,
+                            flow_proven,
                         },
                         self.file.ir.declaration_result_coercions.contains(&id),
                         klib.native.function_interface,
