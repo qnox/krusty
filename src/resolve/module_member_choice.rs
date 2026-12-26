@@ -119,7 +119,11 @@ impl<'a> Checker<'a> {
                     .params
                     .get(parameter)
                     .map(|&declared| {
-                        crate::symbol_resolver::ty_subst_keep_unbound(declared, &bindings)
+                        crate::symbol_resolver::specialize_signature_input_type(
+                            &self.fed_source(),
+                            declared,
+                            &bindings,
+                        )
                     })
                     .filter(|specialized| !specialized.mentions_ty_param())
                     .unwrap_or(erased)
