@@ -942,7 +942,7 @@ fn intrinsic_remember(
                             )
                         })
                         .expect("remember applies a type argument to each type parameter of cache");
-                    (formal.clone(), argument.value)
+                    (*formal, argument.value)
                 })
                 .collect::<crate::fx_hash::HashMap<_, _>>();
             for parameter in params.iter_mut() {
