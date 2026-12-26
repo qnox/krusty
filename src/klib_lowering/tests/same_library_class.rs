@@ -2212,6 +2212,7 @@ fn official_klib_private_interface_extending_one_that_inherits_members_is_declin
 }
 
 mod hierarchy_publication;
+mod reordered_delegations;
 mod secondary_only_constructors;
 
 const PRIVATE_COMPANION: &str = "\
