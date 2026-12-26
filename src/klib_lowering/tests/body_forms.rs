@@ -1129,13 +1129,7 @@ fn local_variables_lower_as_the_source_declarations_do() {
 
 #[test]
 fn unmodelled_local_variables_decline_by_form() {
-    let cases: [(u64, &str, bool, &str); 4] = [
-        (
-            0b1000 | 0b10,
-            "DEFINED",
-            true,
-            "it uses a `lateinit` variable",
-        ),
+    let cases: [(u64, &str, bool, &str); 3] = [
         (0b100, "DEFINED", true, "it uses a `const` variable"),
         (
             0,

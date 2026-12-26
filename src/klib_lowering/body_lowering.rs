@@ -853,6 +853,8 @@ pub(super) struct BodyLowering<'a> {
     /// Reads proven non-null where they are lowered: safe-call receiver temporaries inside the
     /// selector their `null` test guards, and fields a compiler-generated `when` tests.
     null_proven: HashSet<NullProvenRead>,
+    /// The `lateinit` local variables this body, or the body enclosing it, declared.
+    lateinit_locals: HashSet<KlibIrSymbol>,
     /// All enclosing return-target declarations, including tail-only blocks without a frame.
     returnable_targets: Vec<KlibIrSymbol>,
     /// Enclosing serialized returnable blocks, whose exact symbols own their local exits.
@@ -919,6 +921,7 @@ impl<'a> BodyLowering<'a> {
             locals: LocalValues::after(header.parameter_count()),
             compiler_aliases: HashMap::default(),
             null_proven: HashSet::default(),
+            lateinit_locals: HashSet::default(),
             returnable_targets: Vec::new(),
             returnable_frames: Vec::new(),
             loops: Vec::new(),
@@ -1747,6 +1750,9 @@ impl<'a> BodyLowering<'a> {
             return self.unnamed_variable(id);
         }
         let ty = self.semantic(variable.ty)?;
+        if variable.base.flags & super::local_values::IS_LATEINIT != 0 {
+            self.lateinit_locals.insert(variable.base.symbol.clone());
+        }
         let Some(initializer) = variable.initializer else {
             return self.deferred_variable(id, ty);
         };
@@ -1783,15 +1789,22 @@ impl<'a> BodyLowering<'a> {
         self.locals.declare(&variable.base.symbol, local)?;
         self.locals
             .record_name(&variable.base.symbol, &variable.name);
+        let lateinit = variable.base.flags & super::local_values::IS_LATEINIT != 0;
         let initializer = if local.shared {
             self.empty_cell(local)
+        } else if lateinit {
+            // A `lateinit` local holds `null` until its first assignment; kotlinc writes its reads as
+            // explicit checks.
+            self.ir.add_expr(IrExpr::Const(IrConst::Null))
         } else {
             let zero = self.ir.add_expr(IrExpr::Const(deferred_zero(ty)));
             self.ir.set_logical_type(zero, ty);
             zero
         };
         let declaration = self.named_local(local.index, ty, initializer, &variable.name);
-        self.ir.deferred_local_types.insert(declaration, ty);
+        if !lateinit {
+            self.ir.deferred_local_types.insert(declaration, ty);
+        }
         Ok(declaration)
     }
 

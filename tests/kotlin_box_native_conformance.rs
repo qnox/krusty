@@ -3752,6 +3752,16 @@ fn native_official_dependency_constructor_literal_reads_a_library_object_runs() 
     );
 }
 
+/// A library body declares `lateinit` locals, read after an assignment on a path, assigned and read
+/// by nested lambdas, and read while unassigned.
+#[test]
+fn native_official_dependency_body_declares_a_lateinit_local_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyDeclaresALateinitLocal.kt"),
+        "DependencyBodyDeclaresALateinitLocal",
+    );
+}
+
 /// A library body declares a local suspend function that captures a variable and suspends.
 #[test]
 fn native_official_dependency_declares_a_local_suspend_function() {
