@@ -390,3 +390,57 @@ fn a_possibly_null_result_passed_where_null_is_rejected_is_reported() {
     assert_warns_like_kotlinc(kotlin, &classpath, &[], &expected);
     assert_warns_like_kotlinc(kotlin, &classpath, &["-Xjsr305=ignore"], &[]);
 }
+
+/// An operator convention, a loop or a property write that selects an extension declared on a
+/// nullable receiver is safe on a possibly-null result; `in` reports its container.
+#[test]
+fn a_possibly_null_result_reaching_a_nullable_receiver_convention_is_not_reported() {
+    let classpath = compile_java(&[
+        (
+            "lib/MaybeResults.java",
+            "package lib;\n\
+             import java.lang.annotation.*;\n\
+             @javax.annotation.Nonnull(when = javax.annotation.meta.When.MAYBE)\n\
+             @javax.annotation.meta.TypeQualifierDefault(ElementType.METHOD)\n\
+             @Retention(RetentionPolicy.RUNTIME)\n\
+             public @interface MaybeResults {}\n",
+        ),
+        (
+            "lib/Api.java",
+            "package lib;\n\
+             import java.util.List;\n\
+             public class Api {\n\
+             \x20   @MaybeResults public Api self() { return null; }\n\
+             \x20   @MaybeResults public List<String> all() { return null; }\n\
+             }\n",
+        ),
+    ]);
+    let kotlin = "import lib.Api\n\
+        \n\
+        fun keep(value: Any?) {}\n\
+        operator fun Api?.plus(n: Int) = n\n\
+        operator fun Api?.unaryMinus() = 1\n\
+        operator fun Api?.get(n: Int) = n\n\
+        operator fun Api?.set(n: Int, value: Int) {}\n\
+        operator fun Api?.iterator() = listOf(1).iterator()\n\
+        operator fun Api?.compareTo(n: Int) = n\n\
+        operator fun Api?.contains(n: Int) = true\n\
+        var Api?.mark: Int\n\
+        \x20   get() = 0\n\
+        \x20   set(value) {}\n\
+        \n\
+        fun use(api: Api) {\n\
+        \x20   keep(api.self() + 1)\n\
+        \x20   keep(-api.self())\n\
+        \x20   keep(api.self()[0])\n\
+        \x20   api.self()[0] = 1\n\
+        \x20   for (item in api.self()) keep(item)\n\
+        \x20   keep(api.self() < 1)\n\
+        \x20   keep(1 in api.self())\n\
+        \x20   api.self().mark = 1\n\
+        \x20   keep(api.self().mark)\n\
+        \x20   keep(\"a\" in api.all())\n\
+        }\n";
+    let expected = unsafe_receiver("25:17", "(Mutable)List<String!>?");
+    assert_warns_like_kotlinc(kotlin, &classpath, &[], &[&expected]);
+}

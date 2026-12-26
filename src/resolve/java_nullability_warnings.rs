@@ -12,8 +12,8 @@ use super::conditional_branch::terminal_value_expressions;
 use super::selected_argument_commitment::{
     indexed_operator_argument_parameters, CalleeDeclaration,
 };
-use super::{Checker, ExprLowering};
-use crate::ast::{BinOp, Expr, ExprId, Stmt};
+use super::{Checker, ExprLowering, ResolvedCall, StmtLowering, SyntheticOperatorCall};
+use crate::ast::{BinOp, Expr, ExprId, Stmt, StmtId};
 use crate::diag::Span;
 use crate::fx_hash::HashMap;
 use crate::libraries::FunctionInfo;
@@ -21,6 +21,31 @@ use crate::types::{Ty, TyKind};
 
 /// The noted arguments by argument expression; a later commitment of one replaces the earlier.
 pub(super) type JavaNullableArguments = BTreeMap<u32, JavaNullableArgument>;
+
+/// The node whose selection consumes a receiver.
+#[derive(Clone, Copy)]
+enum ReceiverUse {
+    Expression(ExprId),
+    Statement(StmtId),
+    /// A `for` loop, by its iterable.
+    Loop(ExprId),
+}
+
+/// The conventions an operator expression selects on its receiver.
+const EXPRESSION_OPERATORS: [SyntheticOperatorCall; 12] = [
+    SyntheticOperatorCall::Plus,
+    SyntheticOperatorCall::Minus,
+    SyntheticOperatorCall::Times,
+    SyntheticOperatorCall::Div,
+    SyntheticOperatorCall::Rem,
+    SyntheticOperatorCall::CompareTo,
+    SyntheticOperatorCall::UnaryMinus,
+    SyntheticOperatorCall::UnaryPlus,
+    SyntheticOperatorCall::Not,
+    SyntheticOperatorCall::Inc,
+    SyntheticOperatorCall::Dec,
+    SyntheticOperatorCall::Contains,
+];
 
 pub(super) struct JavaNullableArgument {
     call: ExprId,
@@ -230,7 +255,7 @@ impl Checker<'_> {
     }
 
     fn report_java_nullable_receivers(&mut self) {
-        let mut uses: BTreeMap<u32, Option<ExprId>> = BTreeMap::new();
+        let mut uses: BTreeMap<u32, ReceiverUse> = BTreeMap::new();
         let mut callees = crate::fx_hash::HashSet::default();
         for (index, expression) in self.file.expr_arena.iter().enumerate() {
             let used = ExprId(index as u32);
@@ -238,14 +263,14 @@ impl Checker<'_> {
                 Expr::Call { callee, .. } => {
                     if let Expr::Member { receiver, .. } = self.file.expr(*callee) {
                         callees.insert(*callee);
-                        uses.insert(receiver.0, Some(used));
+                        uses.insert(receiver.0, ReceiverUse::Expression(used));
                     }
                 }
                 Expr::Index { array, .. } => {
-                    uses.insert(array.0, Some(used));
+                    uses.insert(array.0, ReceiverUse::Expression(used));
                 }
                 Expr::Unary { operand, .. } => {
-                    uses.insert(operand.0, Some(used));
+                    uses.insert(operand.0, ReceiverUse::Expression(used));
                 }
                 Expr::Binary { op, lhs, .. }
                     if !matches!(
@@ -258,7 +283,7 @@ impl Checker<'_> {
                             | BinOp::Or
                     ) =>
                 {
-                    uses.insert(lhs.0, Some(used));
+                    uses.insert(lhs.0, ReceiverUse::Expression(used));
                 }
                 _ => {}
             }
@@ -267,24 +292,25 @@ impl Checker<'_> {
             let used = ExprId(index as u32);
             if let Expr::Member { receiver, .. } = expression {
                 if !callees.contains(&used) {
-                    uses.insert(receiver.0, Some(used));
+                    uses.insert(receiver.0, ReceiverUse::Expression(used));
                 }
             }
         }
-        for statement in &self.file.stmt_arena {
+        for (index, statement) in self.file.stmt_arena.iter().enumerate() {
+            let used = ReceiverUse::Statement(StmtId(index as u32));
             match statement {
                 Stmt::AssignMember {
                     receiver,
                     safe: false,
                     ..
                 } => {
-                    uses.insert(receiver.0, None);
+                    uses.insert(receiver.0, used);
                 }
                 Stmt::AssignIndex { array, .. } => {
-                    uses.insert(array.0, None);
+                    uses.insert(array.0, used);
                 }
                 Stmt::ForEach { iterable, .. } => {
-                    uses.insert(iterable.0, None);
+                    uses.insert(iterable.0, ReceiverUse::Loop(*iterable));
                 }
                 _ => {}
             }
@@ -294,11 +320,11 @@ impl Checker<'_> {
         }
     }
 
-    fn report_java_nullable_receiver(&mut self, receiver: ExprId, used: Option<ExprId>) {
+    fn report_java_nullable_receiver(&mut self, receiver: ExprId, used: ReceiverUse) {
         let ty = self.expr_types[receiver.0 as usize];
         if !ty.is_platform_nullable()
             || !self.value_enhancement(receiver).warns_on_use()
-            || used.is_some_and(|used| self.receiver_use_admits_null(used))
+            || self.receiver_use_admits_null(used)
         {
             return;
         }
@@ -316,16 +342,39 @@ impl Checker<'_> {
 
     /// Whether the selection `used` makes on its receiver is an extension declared on a receiver
     /// that accepts `null`.
-    fn receiver_use_admits_null(&self, used: ExprId) -> bool {
-        let declared = if let Some(call) = self.resolved_calls.get(&used) {
+    fn receiver_use_admits_null(&self, used: ReceiverUse) -> bool {
+        let call_receiver = |call: &ResolvedCall| {
             call.extension_receiver_types()
                 .map(|(declared, applied)| declared.unwrap_or(applied))
-        } else {
-            match self.expr_lowers.get(&used) {
-                Some(ExprLowering::ExtensionPropertyGet { access }) => access.property.receiver,
-                Some(ExprLowering::MemberExtensionPropertyRead { receiver, .. }) => Some(*receiver),
-                _ => None,
-            }
+        };
+        let declared = match used {
+            ReceiverUse::Expression(used) => match self.resolved_calls.get(&used) {
+                Some(call) => call_receiver(call),
+                None => match self.expr_lowers.get(&used) {
+                    Some(ExprLowering::ExtensionPropertyGet { access }) => access.property.receiver,
+                    Some(ExprLowering::MemberExtensionPropertyRead { receiver, .. }) => {
+                        Some(*receiver)
+                    }
+                    _ => EXPRESSION_OPERATORS
+                        .iter()
+                        .find_map(|&operator| self.resolved_operator_calls.get(&(used, operator)))
+                        .and_then(|selected| call_receiver(selected)),
+                },
+            },
+            ReceiverUse::Statement(used) => match self.stmt_lowers.get(&used) {
+                Some(StmtLowering::ExtensionPropertyWrite { access }) => access.property.receiver,
+                Some(StmtLowering::MemberExtensionPropertyWrite { receiver, .. }) => {
+                    Some(*receiver)
+                }
+                _ => [SyntheticOperatorCall::Set, SyntheticOperatorCall::Put]
+                    .iter()
+                    .find_map(|&operator| self.resolved_stmt_operator_calls.get(&(used, operator)))
+                    .and_then(|selected| call_receiver(selected)),
+            },
+            ReceiverUse::Loop(iterable) => self
+                .iterator_protocols
+                .get(&iterable)
+                .and_then(|protocol| call_receiver(&protocol.iterator)),
         };
         declared.is_some_and(Ty::upper_bound_admits_null)
     }
