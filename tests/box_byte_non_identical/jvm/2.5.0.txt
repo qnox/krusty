@@ -344,7 +344,6 @@ funInterface/contravariantIntersectionTypeWithNonTrivialCommonSupertype.kt
 funInterface/funInterfaceTypealias.kt
 funInterface/funInterfaceWithSuspendMethod.kt
 funInterface/inlinedSamWrapper.kt
-funInterface/kt46908_functionSupertype.kt
 funInterface/kt79092-sam.kt
 funInterface/nonAbstractMethod.kt
 funInterface/suspendFunInterfaceConversionCodegen.kt
@@ -608,11 +607,9 @@ regressions/invisibleJavaFieldYieldsToExtensionProperty.kt
 regressions/klibIndicesBounds.kt
 regressions/knownPrimaryConstructorRoles.kt
 regressions/kt47279.kt
-regressions/libraryClassInheritedDefaults.kt
 regressions/librarySamLambdaComparator.kt
 regressions/localInnerSuperclassProjection.kt
 regressions/memberLocalFunctions.kt
-regressions/multimodule/dependencyArrayView.kt
 regressions/multimodule/dependencyInnerClasses.kt
 regressions/multimodule/dependencyMapErasedKeyBarrier.kt
 regressions/multimodule/distinctScalarBackingFieldExport.kt
@@ -623,8 +620,6 @@ regressions/multimodule/librarySuspendExpressionBody.kt
 regressions/multimodule/multimoduleFloatingBitReferences.kt
 regressions/multimodule/multimoduleOverriddenAnyMemberOnAliasActualizedBase.kt
 regressions/multimodule/multimoduleReifiedCallableOrigins.kt
-regressions/multimodule/sourceLibraryClassIdentity.kt
-regressions/multimodule/sourceLibraryClassLayout.kt
 regressions/multimodule/valueClassBoxedInAnotherModule.kt
 regressions/nestedGenericCallTakesOutermostParameter.kt
 regressions/nestedSpreadArrayFactories.kt

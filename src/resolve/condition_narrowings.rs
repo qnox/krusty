@@ -281,4 +281,88 @@ impl Checker<'_> {
             out.push(narrowing);
         }
     }
+
+    /// What an equality or identity comparison proves in the branch where it holds (`for_else` =
+    /// the FALSE branch).
+    pub(super) fn comparison_narrowings(
+        &self,
+        scope: &CheckerScope<'_>,
+        op: BinOp,
+        (lhs, rhs): (ExprId, ExprId),
+        for_else: bool,
+        out: &mut Vec<(NarrowPath, Ty)>,
+        declined: &mut Vec<DeclinedFlowNarrowing>,
+    ) {
+        if !matches!(op, BinOp::Ne | BinOp::Eq | BinOp::RefNe | BinOp::RefEq) {
+            return;
+        }
+        // `x != null` (then-branch) / `x == null` (else-branch) narrows `T?` to `T`; the opposite
+        // branch proves the operand null and narrows it to `Nothing?`.
+        let operand = match (self.file.expr(lhs), self.file.expr(rhs)) {
+            (_, Expr::NullLit) => Some(lhs),
+            (Expr::NullLit, _) => Some(rhs),
+            _ => None,
+        };
+        let negated = matches!(op, BinOp::Ne | BinOp::RefNe);
+        if let Some(operand) = operand {
+            if negated != for_else {
+                self.null_check_narrowings(scope, operand, out, declined);
+            } else {
+                self.null_branch_narrowings(scope, operand, out, declined);
+            }
+        } else if negated == for_else {
+            self.equality_holds_narrowings(scope, lhs, rhs, out, declined);
+            if matches!(op, BinOp::RefEq | BinOp::RefNe) {
+                self.identity_narrowings(scope, lhs, rhs, out, declined);
+            }
+        }
+    }
+
+    /// `lhs === rhs` also makes both operands one value, so an operand has the other operand's
+    /// type too. Two operands that may both be null prove nothing this way. An operand that can't
+    /// smart-cast records the proof, so the use that needed it reports why.
+    fn identity_narrowings(
+        &self,
+        scope: &CheckerScope<'_>,
+        lhs: ExprId,
+        rhs: ExprId,
+        out: &mut Vec<(NarrowPath, Ty)>,
+        declined: &mut Vec<DeclinedFlowNarrowing>,
+    ) {
+        let read = |expression: ExprId| {
+            self.expr_types
+                .get(expression.0 as usize)
+                .copied()
+                .filter(|ty| !ty.mentions_error())
+        };
+        let (Some(lhs_ty), Some(rhs_ty)) = (read(lhs), read(rhs)) else {
+            return;
+        };
+        let may_be_null = |ty: Ty| ty.admits_null() || ty.upper_bound_admits_null();
+        if may_be_null(lhs_ty) && may_be_null(rhs_ty) {
+            return;
+        }
+        for (operand, own_ty, other_ty) in [(lhs, lhs_ty, rhs_ty), (rhs, rhs_ty, lhs_ty)] {
+            if matches!(other_ty.non_null(), Ty::Nothing | Ty::Null) {
+                continue;
+            }
+            let Some(path) = self.expr_access_path(operand) else {
+                continue;
+            };
+            // A supertype of what the operand already reads as adds nothing to it.
+            let proven = other_ty.non_null();
+            if self.receiver_is_assignable(own_ty, proven) {
+                continue;
+            }
+            let site = self.span(operand);
+            if self.is_proof_stable_or_decline(scope, &path, proven, declined, site) {
+                out.push((path, proven));
+            } else if self.unstable_property_read_ty(scope, &path, site).is_some() {
+                declined.push(DeclinedFlowNarrowing::Property {
+                    path,
+                    target: proven,
+                });
+            }
+        }
+    }
 }
