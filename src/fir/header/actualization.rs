@@ -11,6 +11,10 @@ mod classifier_type_parameters;
 mod declaration_pairs;
 mod dependency_members;
 mod expect_classifier_header;
+mod type_shapes;
+
+pub(crate) use type_shapes::PlainAlias;
+use type_shapes::{type_shape_matches, ActualizedAlias, MatchScope, TypeParameterScope};
 
 pub use dependency_members::{
     AnnotationConstructorDefaults, IncompatibilityReason, IncompatibleCandidate,
@@ -241,6 +245,7 @@ pub struct OwedMember {
 /// ambiguous and therefore cannot participate in a declaration match.
 #[derive(Default)]
 pub struct ActualizationTypeBindings {
+    plain_aliases: crate::fx_hash::HashMap<crate::types::TypeName, PlainAlias>,
     by_type: crate::fx_hash::HashMap<(SourceFileId, HeaderTypeId), crate::types::TypeName>,
     by_declaration: crate::fx_hash::HashMap<DeclarationId, crate::types::TypeName>,
     flexible_upper_classifiers:
@@ -276,6 +281,18 @@ impl ActualizationTypeBindings {
         classifier: crate::types::TypeName,
     ) {
         self.by_type.insert((source, syntax), classifier);
+    }
+
+    pub(crate) fn bind_plain_alias(
+        &mut self,
+        alias: crate::types::TypeName,
+        stands_for: PlainAlias,
+    ) {
+        self.plain_aliases.insert(alias, stands_for);
+    }
+
+    fn plain_alias(&self, alias: crate::types::TypeName) -> Option<&PlainAlias> {
+        self.plain_aliases.get(&alias)
     }
 
     pub(crate) fn bind_declaration(
@@ -527,214 +544,6 @@ pub fn actualization(
     bindings: &ActualizationTypeBindings,
 ) -> Actualization {
     type Key = (String, u8, String, bool, usize);
-    /// One `expect` classifier actualized by a `typealias`: the classifier's QUALIFIED identity,
-    /// the alias's target type, and the file the target is written in — which is the scope that
-    /// target's own spelling resolves in.
-    type ActualizedAlias = (crate::types::TypeName, HeaderTypeId, SourceFileId);
-
-    /// The two files one comparison reads its spellings in, and the module scope both resolve
-    /// against.
-    #[derive(Clone, Copy)]
-    struct MatchScope<'a> {
-        bindings: &'a ActualizationTypeBindings,
-        expect: SourceFileId,
-        candidate: SourceFileId,
-        /// How a single-segment path naming a type parameter is resolved against the positional
-        /// map. See [`TypeParameterScope`].
-        type_parameters: TypeParameterScope,
-    }
-
-    impl MatchScope<'_> {
-        fn swapped(self, expect: SourceFileId) -> Self {
-            Self { expect, ..self }
-        }
-    }
-
-    fn type_flags_match(left: HeaderTypeFlags, right: HeaderTypeFlags) -> bool {
-        left.nullable() == right.nullable()
-            && left.definitely_non_null() == right.definitely_non_null()
-            && left.function_receiver() == right.function_receiver()
-            && left.suspend_function() == right.suspend_function()
-            && left.in_projection() == right.in_projection()
-            && left.out_projection() == right.out_projection()
-            && left.star_projection() == right.star_projection()
-    }
-
-    fn type_shape_matches(
-        headers: &StreamedHeaderModule,
-        expect: HeaderTypeId,
-        candidate: HeaderTypeId,
-        type_parameters: &[(LookupNameId, LookupNameId)],
-        actualized_aliases: &[ActualizedAlias],
-        scope: MatchScope<'_>,
-    ) -> bool {
-        let expect_id = expect;
-        let candidate_id = candidate;
-        let (Some(expect), Some(candidate)) =
-            (headers.syntax.ty(expect), headers.syntax.ty(candidate_id))
-        else {
-            return false;
-        };
-        let direct = type_flags_match(expect.flags, candidate.flags)
-            && match (expect.kind, candidate.kind) {
-                (
-                    HeaderTypeKind::Classifier {
-                        detail: expect_detail,
-                        abbreviated_argument: expect_abbreviated,
-                    },
-                    HeaderTypeKind::Classifier {
-                        detail: candidate_detail,
-                        abbreviated_argument: candidate_abbreviated,
-                    },
-                ) => {
-                    let (Some(expect_detail), Some(candidate_detail)) = (
-                        headers.syntax.classifier_type(expect_detail),
-                        headers.syntax.classifier_type(candidate_detail),
-                    ) else {
-                        return false;
-                    };
-                    let expect_path = headers.syntax.type_path(expect_detail.path);
-                    let candidate_path = headers.syntax.type_path(candidate_detail.path);
-                    // A TYPE PARAMETER is matched positionally — the two declarations may name
-                    // theirs differently — and everything else by the classifier it identifies,
-                    // which is what each file's package and imports say and not what it spelled.
-                    let path_matches = match (expect_path, candidate_path) {
-                        ([expect], [candidate])
-                            if type_parameters
-                                .iter()
-                                .any(|(parameter, _)| parameter == expect) =>
-                        {
-                            let mut entries = type_parameters.iter();
-                            let found = match scope.type_parameters {
-                                TypeParameterScope::Declared => {
-                                    entries.find(|(parameter, _)| parameter == expect)
-                                }
-                                TypeParameterScope::Positional => {
-                                    entries.rfind(|(parameter, _)| parameter == expect)
-                                }
-                            };
-                            found.is_some_and(|(_, parameter)| parameter == candidate)
-                        }
-                        _ => {
-                            // Resolution bound each syntax node once through the ordinary scope
-                            // tower. An unresolved or ambiguous node has no identity and cannot
-                            // match, even when the other side has the same spelling.
-                            match (
-                                scope.bindings.type_classifier(scope.expect, expect_id),
-                                scope
-                                    .bindings
-                                    .type_classifier(scope.candidate, candidate_id),
-                            ) {
-                                (Some(expect), Some(candidate)) => expect == candidate,
-                                _ => false,
-                            }
-                        }
-                    };
-                    path_matches
-                        && headers
-                            .syntax
-                            .type_operands(expect_detail.arguments)
-                            .iter()
-                            .zip(headers.syntax.type_operands(candidate_detail.arguments))
-                            .all(|(&expect, &candidate)| {
-                                type_shape_matches(
-                                    headers,
-                                    expect,
-                                    candidate,
-                                    type_parameters,
-                                    actualized_aliases,
-                                    scope,
-                                )
-                            })
-                        && headers.syntax.type_operands(expect_detail.arguments).len()
-                            == headers
-                                .syntax
-                                .type_operands(candidate_detail.arguments)
-                                .len()
-                        && match (expect_abbreviated, candidate_abbreviated) {
-                            (Some(expect), Some(candidate)) => type_shape_matches(
-                                headers,
-                                expect,
-                                candidate,
-                                type_parameters,
-                                actualized_aliases,
-                                scope,
-                            ),
-                            (None, None) => true,
-                            (Some(_), None) | (None, Some(_)) => false,
-                        }
-                }
-                (
-                    HeaderTypeKind::Function {
-                        parameters: expect_parameters,
-                        result: expect_result,
-                        context_count: expect_context_count,
-                    },
-                    HeaderTypeKind::Function {
-                        parameters: candidate_parameters,
-                        result: candidate_result,
-                        context_count: candidate_context_count,
-                    },
-                ) => {
-                    let expect_parameters = headers.syntax.type_operands(expect_parameters);
-                    let candidate_parameters = headers.syntax.type_operands(candidate_parameters);
-                    expect_context_count == candidate_context_count
-                        && expect_parameters.len() == candidate_parameters.len()
-                        && expect_parameters.iter().zip(candidate_parameters).all(
-                            |(&expect, &candidate)| {
-                                type_shape_matches(
-                                    headers,
-                                    expect,
-                                    candidate,
-                                    type_parameters,
-                                    actualized_aliases,
-                                    scope,
-                                )
-                            },
-                        )
-                        && match (expect_result, candidate_result) {
-                            (Some(expect), Some(candidate)) => type_shape_matches(
-                                headers,
-                                expect,
-                                candidate,
-                                type_parameters,
-                                actualized_aliases,
-                                scope,
-                            ),
-                            (None, None) => true,
-                            (Some(_), None) | (None, Some(_)) => false,
-                        }
-                }
-                (HeaderTypeKind::Classifier { .. }, HeaderTypeKind::Function { .. })
-                | (HeaderTypeKind::Function { .. }, HeaderTypeKind::Classifier { .. }) => false,
-            };
-        if direct {
-            return true;
-        }
-        // An `expect class` actualized by a `typealias` is the alias's TARGET on the platform
-        // side. Which classifier the expect side named is its resolved identity, not its simple
-        // name: two `Carried`s in different packages are two classifiers, and only one of them
-        // may have been actualized.
-        if matches!(expect.kind, HeaderTypeKind::Classifier { .. }) {
-            if let Some(identity) = scope.bindings.type_classifier(scope.expect, expect_id) {
-                let mut aliases = actualized_aliases
-                    .iter()
-                    .filter(|(name, _, _)| *name == identity);
-                if let (Some((_, target, source)), None) = (aliases.next(), aliases.next()) {
-                    return type_shape_matches(
-                        headers,
-                        *target,
-                        candidate_id,
-                        type_parameters,
-                        actualized_aliases,
-                        scope.swapped(*source),
-                    );
-                }
-            }
-        }
-        false
-    }
-
     /// Records, for each same-keyed implementation that `expect` was compared with and rejected, the
     /// measured reason. The reference compiler lists these beneath the implementation's own error.
     fn record_incompatible_actuals(
@@ -1192,26 +1001,6 @@ pub fn actualization(
                     .collect::<Vec<_>>()
             })
             .collect()
-    }
-
-    /// The positional type-parameter map for one pair: the owners' parameters, then the
-    /// declaration's own.
-    /// Which of two same-named type parameters a single-segment path resolves to.
-    ///
-    /// Lookup names are interned by spelling, so a declaration's own `<S>` and its owner's `S` are
-    /// one key and only the map's order tells them apart. Kotlin's own scoping resolves the inner
-    /// one, but an `expect`/`actual` pair is NOT matched that way: the reference compiler requires
-    /// the two declarations to spell their type parameters identically and reports a rename as an
-    /// incompatibility rather than as a different declaration. Reading the map from the front
-    /// therefore answers "are these the same declaration", and reading it from the back answers
-    /// "would they be, if the names did not have to agree" — which is what tells a rename from a
-    /// declaration that simply does not match.
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum TypeParameterScope {
-        /// The names must agree, as the reference compiler requires of a pair.
-        Declared,
-        /// Positional only: an own parameter answers for an enclosing one of the same spelling.
-        Positional,
     }
 
     fn positional_type_parameters(
