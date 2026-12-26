@@ -109,15 +109,20 @@ impl KeyPath<'_> {
         java_string_hash(&self.lambda_path(lambda, callee, sibling, argument))
     }
 
-    /// The key of a composable lambda a function returns: kotlinc enters no scope between the
-    /// function and the lambda, so its path is the lambda's signature under the function's.
-    pub(super) fn returned_lambda_key(&self, lambda: &str) -> i32 {
-        java_string_hash(&self.returned_lambda_path(lambda))
+    /// The key of a composable lambda a function returns: its path is the lambda's signature under
+    /// the function's, with the scopes (an `if` and its branch) kotlinc enters between them.
+    pub(super) fn returned_lambda_key(&self, lambda: &str, scopes: &[&str]) -> i32 {
+        java_string_hash(&self.returned_lambda_path(lambda, scopes))
     }
 
     /// The path `returned_lambda_key` hashes, which the declarations in the lambda extend.
-    pub(super) fn returned_lambda_path(&self, lambda: &str) -> String {
-        format!("fun-{lambda}/{}", self.path())
+    pub(super) fn returned_lambda_path(&self, lambda: &str, scopes: &[&str]) -> String {
+        let entered = scopes
+            .iter()
+            .rev()
+            .map(|scope| format!("{scope}/"))
+            .collect::<String>();
+        format!("fun-{lambda}/{entered}{}", self.path())
     }
 
     /// The path `lambda_key` hashes, which the declarations in the lambda extend.
@@ -191,7 +196,7 @@ mod tests {
             class: None,
         };
         assert_eq!(
-            make_content.returned_lambda_key("$anonymous$()Unit"),
+            make_content.returned_lambda_key("$anonymous$()Unit", &[]),
             2051144105
         );
     }

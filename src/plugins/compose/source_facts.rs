@@ -6,7 +6,7 @@
 
 use crate::diag::kotlinc_offsets::Utf16Offsets;
 use crate::fx_hash::HashMap;
-use crate::ir::{Callee, ExprId, FunId, IrExpr, IrFile};
+use crate::ir::{Callee, ExprId, FunId, IrExpr, IrFile, IrTypeOp};
 use crate::plugins::runtime_declarations::PluginRuntime;
 use crate::plugins::{PluginRejection, PluginSourceView};
 use crate::types::{Ty, TyKind, TypeName};
@@ -45,7 +45,7 @@ use declarations::{
 use inline_library_calls::{
     file_reference, has_result, unexpanded_marker_refusals, InlineCallMarker, LambdaPlacement,
 };
-use returned_lambdas::returned_lambda;
+use returned_lambdas::returned_lambdas;
 pub(super) use returned_lambdas::LambdaSite;
 use static_values::StaticValues;
 
@@ -221,6 +221,64 @@ impl ComposableLambda {
                 debug_assert_eq!(*result, self.lambda);
                 *result = replacement;
             }
+            LambdaSite::Chosen(container) => {
+                self.replace_chosen(ir, container, replacement);
+            }
+        }
+    }
+
+    /// The container now yields the replacement, whose type is the function the lambda became.
+    fn replace_chosen(&self, ir: &mut IrFile, container: ExprId, replacement: ExprId) {
+        match &mut ir.exprs[container as usize] {
+            IrExpr::Block {
+                value: Some(value), ..
+            } if *value == self.lambda => *value = replacement,
+            IrExpr::When { branches, .. } => {
+                let (_, result) = branches
+                    .iter_mut()
+                    .find(|(_, result)| *result == self.lambda)
+                    .expect("the `when` chooses the lambda");
+                *result = replacement;
+            }
+            _ => unreachable!("a chosen composable lambda is a result of its container"),
+        }
+        if let Some(ty) = ir.checked_type(replacement) {
+            retype_result(ir, container, ty);
+        }
+    }
+}
+
+/// `result` yields the function type the lambda became: so does every `if` and block that yields
+/// it, and every coercion of one to the type it was written at.
+fn retype_result(ir: &mut IrFile, result: ExprId, ty: Ty) {
+    ir.set_logical_type(result, ty);
+    if ir.physical_type(result).is_some() {
+        ir.set_physical_type(result, ty);
+    }
+    if let Some(recorded) = ir.whens.exhaustive.get_mut(&result) {
+        *recorded = ty;
+    }
+    for expression in 0..ir.exprs.len() {
+        let parent = ExprId::try_from(expression).expect("too many expressions");
+        match &mut ir.exprs[expression] {
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                type_operand,
+                ..
+            } if *arg == result => {
+                *type_operand = ty;
+                ir.set_logical_type(parent, ty);
+            }
+            IrExpr::Block {
+                value: Some(value), ..
+            } if *value == result => retype_result(ir, parent, ty),
+            IrExpr::When { branches, .. }
+                if branches.iter().any(|(_, branch)| *branch == result) =>
+            {
+                retype_result(ir, parent, ty);
+            }
+            _ => {}
         }
     }
 }
@@ -919,7 +977,7 @@ refusal: true,
             .filter(|&statement| matches!(ir.exprs[statement as usize], IrExpr::Call { .. }))
             .collect::<Vec<_>>();
         let mut lambda_arguments = lambda_arguments(ir, source, &direct, composable);
-        lambda_arguments.extend(returned_lambda(ir, declaration.function, composable));
+        lambda_arguments.extend(returned_lambdas(ir, declaration.function, composable));
         answered_lambdas.extend(lambda_arguments.iter().map(|argument| argument.lambda));
         // The transform retypes the function's composable parameters, so it covers only the uses
         // that see the composer-taking function: passing one to a composable lambda parameter.
@@ -1594,6 +1652,9 @@ pub(super) struct LambdaArgument {
     signature: String,
     /// Whether its first parameter is the receiver of its function type.
     receiver: bool,
+    /// The scopes kotlinc's durable key enters between the function and a returned lambda, from
+    /// the outermost: the `if` a result is chosen by and its branch.
+    scopes: Vec<&'static str>,
 }
 
 /// The lambdas `direct`'s calls pass to composable lambda parameters of a function of the file or of
@@ -1623,6 +1684,7 @@ fn lambda_arguments(
                         parameter,
                         signature: anonymous_signature(ir, callee, parameter),
                         receiver: has_receiver(ir, callee, parameter),
+                        scopes: Vec::new(),
                     });
                 }
             }
@@ -1974,7 +2036,9 @@ impl BodyScope<'_> {
                     sibling,
                     argument.parameter,
                 ),
-                LambdaSite::Returned(_) => owner.path.returned_lambda_key(&argument.signature),
+                LambdaSite::Returned(_) | LambdaSite::Chosen(_) => owner
+                    .path
+                    .returned_lambda_key(&argument.signature, &argument.scopes),
             };
             let memoization = match (
                 argument
@@ -2385,7 +2449,9 @@ impl BodyScope<'_> {
                 identity.sibling,
                 argument.parameter,
             ),
-            LambdaSite::Returned(_) => identity.path.returned_lambda_path(&argument.signature),
+            LambdaSite::Returned(_) | LambdaSite::Chosen(_) => identity
+                .path
+                .returned_lambda_path(&argument.signature, &argument.scopes),
         };
         let inner_owner = match memoization {
             Memoization::Singleton => format!("{}.lambda${key}", self.singletons),
