@@ -192,36 +192,14 @@ fn emit_analyzed_module<B: Backend, O: CheckedBodyObserver, T: CheckedModuleTran
         match mode {
             ModuleTransformMode::None => {}
             ModuleTransformMode::Transform(transform) => {
-                module.transform(
-                    transform,
-                    &index,
-                    &backend.dispatched_dependency_classes(),
-                    backend.same_module_inlining(),
-                    backend.expands_dependency_inline_calls(),
-                    backend
-                        .common_ir_preparation()
-                        .and_then(|preparation| preparation.target_calls)
-                        .and_then(|calls| calls.added_constructors),
-                    diags,
-                );
+                module.transform(transform, &index, backend, diags);
             }
             ModuleTransformMode::Observing {
                 observer,
                 into_transform,
             } => {
                 let mut transform = into_transform(observer);
-                module.transform(
-                    &mut transform,
-                    &index,
-                    &backend.dispatched_dependency_classes(),
-                    backend.same_module_inlining(),
-                    backend.expands_dependency_inline_calls(),
-                    backend
-                        .common_ir_preparation()
-                        .and_then(|preparation| preparation.target_calls)
-                        .and_then(|calls| calls.added_constructors),
-                    diags,
-                );
+                module.transform(&mut transform, &index, backend, diags);
             }
         }
         if !diags.has_errors() {

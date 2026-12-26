@@ -161,19 +161,7 @@ impl<'a, B: Backend> EmissionSession<'a, B> {
             Some(observer),
             |backend, diags, module, index, observer, metadata, metadata_state| {
                 let mut transform = into_transform(observer);
-                let dispatched = backend.dispatched_dependency_classes();
-                module.transform(
-                    &mut transform,
-                    index,
-                    &dispatched,
-                    backend.same_module_inlining(),
-                    backend.expands_dependency_inline_calls(),
-                    backend
-                        .common_ir_preparation()
-                        .and_then(|preparation| preparation.target_calls)
-                        .and_then(|calls| calls.added_constructors),
-                    diags,
-                );
+                module.transform(&mut transform, index, backend, diags);
                 if !diags.has_errors() {
                     module.observe_metadata(metadata, metadata_state, diags);
                 }
