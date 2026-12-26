@@ -1204,11 +1204,13 @@ impl<'a> BodyLowering<'a> {
             }
             // A composite is a block that opens no scope: the variables it declares stay visible
             // after it. A body's locals are declared by their symbols, so the block lowers as a
-            // block does.
-            KlibIrExprKind::Composite {
-                statements,
-                origin: None,
-            } => {
+            // block does. A destructuring declaration is one: its temporary and the variables it
+            // binds are plain declarations in order.
+            KlibIrExprKind::Composite { statements, origin }
+                if origin
+                    .as_deref()
+                    .is_none_or(|origin| origin == "DESTRUCTURING_DECLARATION") =>
+            {
                 self.ty(expression, "composite block")?;
                 return self.block(statements);
             }
