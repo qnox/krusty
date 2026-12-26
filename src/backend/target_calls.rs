@@ -37,13 +37,17 @@ pub type TargetCallRealization =
 /// what the dependency closure roots for them.
 pub type TargetBoundObjects = fn(&dyn BackendClassifierSource, &[TypeName]) -> Vec<TypeName>;
 
-/// The constructors a target's rewrite of a call of `callee` builds, by exact declaration: what
-/// the dependency closure roots, with the hierarchy of each, for a library body that makes the
-/// call. A body's serialized inventory cannot name them because only the rewrite introduces them.
-pub type TargetAddedConstructors = fn(
-    &crate::libraries::ExternalCallableRealization,
-    Option<&crate::ir::IrRuntimeConstruction>,
-) -> Vec<ExternalCallableId>;
+/// The constructors a target's rewrites build for the calls it realizes itself, by exact
+/// declaration: what the dependency closure roots, with the hierarchy of each, for a library body
+/// that makes one of those calls. A body's serialized inventory cannot name them because only the
+/// rewrite introduces them.
+#[derive(Clone, Copy)]
+pub struct TargetAddedConstructors {
+    /// Whether `callee` is a call the target rewrites into a construction of these constructors.
+    pub rewrites: fn(&crate::libraries::ExternalCallableRealization) -> bool,
+    /// The constructors those rewrites build.
+    pub constructors: fn(Option<&crate::ir::IrRuntimeConstruction>) -> Vec<ExternalCallableId>,
+}
 
 /// What a target does with the calls it realizes itself: the rewrite of an emitted file's IR, the
 /// objects its rewritten calls read, and the constructors its rewrites build.

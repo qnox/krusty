@@ -529,34 +529,21 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             }
         }
     }
-    // The constructors the target's rewrites build for the calls the library bodies make are rooted
-    // like the array classes' above, so a unit is cut once with each one's superclasses.
-    let added_constructors = backend
+    // The constructors the target's rewrites build for the calls the library bodies make. A unit
+    // roots them once a body it reaches makes such a call, so each is cut with its superclasses.
+    let target_added_constructors = backend
         .common_ir_preparation()
         .and_then(|preparation| preparation.target_calls)
-        .and_then(|calls| calls.added_constructors)
+        .and_then(|calls| calls.added_constructors);
+    let added_constructors: Vec<_> = target_added_constructors
         .map(|added| {
             let projection_list = super::backend_handoff::projection_list(platform);
-            let reachable: Vec<_> = runtime
-                .iter()
-                .filter_map(|root| root.klib_body_callable())
-                .chain(ordinary.iter().cloned())
-                .collect();
-            emitted_roots::rewrite_added_constructors(platform, bodies, &reachable, &|callee| {
-                added(callee, projection_list.as_ref())
-            })
+            (added.constructors)(projection_list.as_ref())
+                .into_iter()
+                .filter_map(|constructor| platform.external_callable(constructor))
+                .collect()
         })
         .unwrap_or_default();
-    for realization in &added_constructors {
-        if let Some(root) = realization.klib_body_callable() {
-            if !ordinary
-                .iter()
-                .any(|known| known.identity() == root.identity())
-            {
-                ordinary.push(root);
-            }
-        }
-    }
     let mut dispatched_calls = HashSet::default();
     for use_ in uses {
         match emitted_roots::dispatched_source_calls(use_.file) {
@@ -741,6 +728,15 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             if requires_intrinsic_link {
                 break closure;
             }
+            let missing: Vec<_> = added_constructors
+                .iter()
+                .filter_map(|realization| realization.klib_body_callable())
+                .filter(|root| {
+                    !roots
+                        .iter()
+                        .any(|known| known.identity() == root.identity())
+                })
+                .collect();
             let reached: Vec<_> = roots
                 .iter()
                 .copied()
@@ -751,6 +747,15 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                         .filter_map(|(_, declaration)| declaration.klib_body_callable()),
                 )
                 .collect();
+            let adds_constructors = !missing.is_empty()
+                && target_added_constructors.is_some_and(|added| {
+                    emitted_roots::reads_rewritten_call(
+                        platform,
+                        bodies,
+                        &reached,
+                        &added.rewrites,
+                    )
+                });
             let more = emitted_roots::bound_companions(
                 platform,
                 bodies,
@@ -766,10 +771,13 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                             .any(|known| known.classifier == companion)
                 },
             );
-            if more.is_empty() {
+            if !adds_constructors && more.is_empty() {
                 break closure;
             }
             drop(reached);
+            if adds_constructors {
+                roots.extend(missing);
+            }
             root_objects.extend(more);
         };
         let emitted_roots::FrozenClosure {
