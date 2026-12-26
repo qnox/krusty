@@ -25,6 +25,7 @@ use krusty::types::{wk, TypeName};
 
 use super::encode::{BlockType, Code, CompositeType, Function, HeapType, Module, SubType, ValType};
 use super::objects::{immutable, ObjectRoot};
+use super::runtime::AND32;
 
 /// The `$TypeInfo` field holding `simpleName`.
 pub(super) const SIMPLE_NAME_FIELD: u32 = 0;
@@ -156,6 +157,20 @@ pub(super) struct ClassTokens {
     is_instance: Option<u32>,
     /// `$String`, whose values carry no dispatch table.
     string: u32,
+    /// The objects classes associate with themselves, in the order modules declared them.
+    associated: Vec<AssociatedObject>,
+    /// The function `(token, token) -> eq?` answering `findAssociatedObject`, declared by the
+    /// first lookup and written when the module is finished.
+    associated_lookup: Option<u32>,
+}
+
+/// One association an `@AssociatedObjectKey` annotation makes: the object `getter` answers when
+/// the class whose record is `owner` is asked for the key whose record is `key`.
+#[derive(Clone, Copy)]
+pub(super) struct AssociatedObject {
+    pub(super) owner: u32,
+    pub(super) key: u32,
+    pub(super) getter: u32,
 }
 
 /// The runtime functions a class token's table calls.
@@ -236,7 +251,67 @@ impl ClassTokens {
             tests: Vec::new(),
             is_instance: None,
             string: runtime.string,
+            associated: Vec::new(),
+            associated_lookup: None,
         }
+    }
+
+    /// Record that `association.owner`'s class answers `association.getter` under the key class.
+    pub(super) fn register_associated_object(&mut self, association: AssociatedObject) {
+        self.associated.push(association);
+    }
+
+    /// The function `(token, token) -> eq?` answering the object the first token's class
+    /// associates under the second token's class, or null. [`Self::finalize`] writes it once
+    /// every file of the module has registered its associations.
+    pub(super) fn associated_lookup(&mut self, module: &mut Module) -> u32 {
+        *self
+            .associated_lookup
+            .get_or_insert_with(|| module.declare())
+    }
+
+    /// Write the function [`Self::associated_lookup`] declared: the first association whose
+    /// owner and key are the records of the two tokens answers its object, and no association
+    /// answers null.
+    fn finalize_associated_lookup(&self, module: &mut Module, objects: &ObjectRoot) {
+        let Some(function) = self.associated_lookup else {
+            return;
+        };
+        let record = ValType::reference(objects.type_infos.ty);
+        let token = HeapType::Concrete(self.structure);
+        let mut code = Code::default();
+        for (slot, argument) in [(2, 0), (3, 1)] {
+            code.local_get(argument)
+                .ref_cast(false, token)
+                .struct_get(self.structure, INFO_FIELD)
+                .local_set(slot);
+        }
+        for association in &self.associated {
+            code.local_get(2)
+                .global_get(association.owner)
+                .ref_eq()
+                .local_get(3)
+                .global_get(association.key)
+                .ref_eq()
+                .op(AND32)
+                .if_(BlockType::Empty)
+                .call(association.getter)
+                .return_()
+                .end();
+        }
+        code.ref_null(HeapType::None);
+        let ty = module.func_type(
+            vec![super::objects::REFERENCE; 2],
+            vec![super::objects::REFERENCE],
+        );
+        module.define(
+            function,
+            Function {
+                ty,
+                locals: vec![record, record],
+                code,
+            },
+        );
     }
 
     /// Whether the test of the class whose record is `info` was registered.
@@ -288,6 +363,7 @@ impl ClassTokens {
     /// no class literal of the module named, so its instances are the values whose own record is
     /// that record.
     pub(super) fn finalize(&self, module: &mut Module, objects: &mut ObjectRoot) {
+        self.finalize_associated_lookup(module, objects);
         let Some(function) = self.is_instance else {
             return;
         };

@@ -6,10 +6,6 @@
 annotations/instances/AnnotationInstantiationWithArray.kt
 annotations/instances/annotationInstancesEmptyDefaultLowered.kt
 arrays/kt47483.kt
-associatedObjects/associatedObjectNested.kt
-associatedObjects/findAssociatedObject.kt
-associatedObjects/findAssociatedObjectAndDCE.kt
-associatedObjects/findAssociatedObjectLazyness.kt
 basics/kt7972.kt
 basics/superGetterCall.kt
 basics/superSetterCall.kt

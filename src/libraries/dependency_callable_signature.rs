@@ -140,6 +140,30 @@ impl DependencyCallableSignature<'_> {
                 .is_some_and(|class| class.matches("kotlinx/cinterop/CPointer"))
     }
 
+    /// `kotlin.wasm.internal.findAssociatedObject`, which `KClass.findAssociatedObject` of the
+    /// Wasm stdlib calls: `internal fun findAssociatedObject(klass: KClass<*>, key: KClass<*>):
+    /// Any?`. The stdlib body reads a class's type id through its own `KClass` implementation and
+    /// asks a getter function a module descriptor registers, so a target that builds its classes
+    /// and its module differently answers the lookup itself.
+    pub fn is_wasm_associated_object_lookup(self) -> bool {
+        let Some(KlibDeclarationSignature::Public(signature)) = self.declaration else {
+            return false;
+        };
+        let is_class = |ty: &Ty| {
+            !ty.is_nullable()
+                && ty
+                    .nominal_classifier()
+                    .is_some_and(|class| class.matches("kotlin/reflect/KClass"))
+        };
+        self.owner == SemanticCallableOwner::Package(type_name("kotlin/wasm/internal"))
+            && self.name == "findAssociatedObject"
+            && self.kind == ExternalCallableKind::TopLevel
+            && matches!(self.parameters, [klass, key] if is_class(klass) && is_class(key))
+            && self.result == Ty::nullable(Ty::obj_name(crate::types::wk::any()))
+            && signature.package().segments() == ["kotlin", "wasm", "internal"]
+            && signature.declaration().segments() == ["findAssociatedObject"]
+    }
+
     /// `kotlinx.cinterop.typeOf<T>(): CVariable.Type`, which a Kotlin/Native build answers with
     /// the companion object of `T`.
     pub fn is_cvariable_type_of(self) -> bool {

@@ -4,6 +4,7 @@
 
 pub mod address_carriers;
 pub mod annotation_members;
+pub mod associated_objects;
 pub mod class_names;
 pub mod class_statics;
 pub mod class_tables;
