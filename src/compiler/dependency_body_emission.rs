@@ -903,13 +903,16 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             .filter(|(_, function)| {
                 crate::backend::has_standalone_dependency_code(unit.ir(), *function)
             })
-            // A function the host realizes as JavaScript is the import a source call of it
-            // targets, published as the callable it is.
-            .chain(unit.js_external_functions())
             // A synthetic accessor the library generated for an inline function is no provider
             // declaration: only the bodies of this unit call it, so nothing is published for it.
             .filter(|(identity, _)| {
                 !(bodies.is_synthetic_accessor(identity)
+                    && platform.external_callable_by_dependency(identity).is_none())
+            })
+            // The function standing for a library's `js(…)` function that no provider declares
+            // (an internal or file-private one) is called by this unit's bodies only.
+            .filter(|(identity, function)| {
+                !(unit.is_js_code_wrapper(*function)
                     && platform.external_callable_by_dependency(identity).is_none())
             })
             .map(|(identity, function)| (identity.clone(), function))

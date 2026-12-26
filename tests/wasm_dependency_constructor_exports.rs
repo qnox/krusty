@@ -1503,3 +1503,60 @@ fn wasm_official_dependency_js_function_returns_an_external_object() {
     assert_eq!(outcome, Outcome::Pass);
     std::fs::remove_dir_all(consumer.work).unwrap();
 }
+
+/// A library file with a top-level initializer that has an effect, and a `js(…)` function of it
+/// returning an object: kotlinc runs the file's initialization before any top-level function of
+/// the file, a JavaScript-backed one included.
+const JS_INIT_ORDER: &str = r#"// TARGET_BACKEND: WASM_JS
+// MODULE: lib
+// FILE: Lib.kt
+package fixture.jsorder
+
+external interface Counter : JsAny {
+    fun twice(value: Int): Int
+}
+
+var events = ""
+
+val marker: Int = run { events += "init"; 1 }
+
+fun makeCounter(): Counter? = js("({ twice: (value) => value * 2 })")
+
+fun seen(): String = events
+
+// MODULE: main(lib)
+// FILE: Main.kt
+package fixture.jsorder
+
+fun box(): String {
+    makeCounter()
+    return if (seen() == "init") "OK" else "fail: " + seen()
+}
+"#;
+
+#[test]
+fn wasm_official_dependency_js_function_runs_the_file_initializer() {
+    let target = WasmTarget::Js;
+    let prepared =
+        krusty::conformance::prepare_test_source(JS_INIT_ORDER, WasmLane { target }.test_target());
+    let source = prepared.as_str();
+    let work = crate::common::scratch_dir().expect("official dependency producer directory");
+    let consumer = compile_consumer_against_official_producer(source, target, &[], work);
+    assert!(
+        consumer.diags.diags.is_empty(),
+        "{:#?}",
+        consumer.diags.diags
+    );
+    let outcome = consumer.lane.run_artifacts(
+        &consumer.work,
+        "officialJsInitOrder",
+        "import",
+        source,
+        box_lane::CompiledProgram {
+            artifacts: consumer.artifacts,
+            native_imports: Vec::new(),
+        },
+    );
+    assert_eq!(outcome, Outcome::Pass);
+    std::fs::remove_dir_all(consumer.work).unwrap();
+}
