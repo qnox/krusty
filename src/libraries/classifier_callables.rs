@@ -224,6 +224,7 @@ impl FunctionInfo {
         callable.external_default_provider = member.external_default_provider;
         callable.nonvirtual_realization = member.nonvirtual_realization.clone();
         callable.declared_ret = member.declared_ret;
+        callable.enhanced_result = member.enhanced_result.clone();
         callable.result_alias = member.result_alias;
         callable.overridden_results = member.overridden_results.clone();
         callable.context_count = member.context_count;

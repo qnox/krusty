@@ -31,6 +31,7 @@ struct Names {
     nonnull: TypeName,
     check_for_null: TypeName,
     recently_nonnull: TypeName,
+    recently_nullable: TypeName,
     parameters_nonnull: TypeName,
     parameters_nullable: TypeName,
 }
@@ -44,6 +45,7 @@ fn names() -> &'static Names {
         nonnull: type_name("javax/annotation/Nonnull"),
         check_for_null: type_name("javax/annotation/CheckForNull"),
         recently_nonnull: type_name("androidx/annotation/RecentlyNonNull"),
+        recently_nullable: type_name("androidx/annotation/RecentlyNullable"),
         parameters_nonnull: type_name("javax/annotation/ParametersAreNonnullByDefault"),
         parameters_nullable: type_name("javax/annotation/ParametersAreNullableByDefault"),
     })
@@ -87,6 +89,18 @@ impl Qualifier {
     fn warns_on_null(self) -> bool {
         self.warns && self.nullability == JavaNullability::NotNull
     }
+
+    fn warns_nullable(self) -> bool {
+        self.warns && self.nullability == JavaNullability::Nullable
+    }
+}
+
+/// What [`JvmLibraries::method_qualifiers`] states for one method.
+struct MethodQualifiers {
+    result: Option<JavaNullability>,
+    result_warns: bool,
+    parameters: Vec<Option<JavaNullability>>,
+    parameter_warns: Vec<bool>,
 }
 
 /// The nullability an unannotated declaration takes from its containers.
@@ -138,19 +152,17 @@ impl JvmLibraries {
             .iter()
             .map(|method| self.method_qualifiers(method, containers))
             .collect();
-        let unchanged =
-            class
-                .fields
-                .iter()
-                .zip(&fields)
-                .all(|(field, stated)| field.nullability == *stated)
-                && class.methods.iter().zip(&methods).all(
-                    |(method, (result, parameters, warns))| {
-                        method.return_nullability == *result
-                            && method.parameter_nullability == *parameters
-                            && method.parameter_warns_on_null == *warns
-                    },
-                );
+        let unchanged = class
+            .fields
+            .iter()
+            .zip(&fields)
+            .all(|(field, stated)| field.nullability == *stated)
+            && class.methods.iter().zip(&methods).all(|(method, stated)| {
+                method.return_nullability == stated.result
+                    && method.return_warns_nullable == stated.result_warns
+                    && method.parameter_nullability == stated.parameters
+                    && method.parameter_warns_on_null == stated.parameter_warns
+            });
         if unchanged {
             return None;
         }
@@ -158,10 +170,11 @@ impl JvmLibraries {
         for (field, stated) in qualified.fields.iter_mut().zip(fields) {
             field.nullability = stated;
         }
-        for (method, (result, parameters, warns)) in qualified.methods.iter_mut().zip(methods) {
-            method.return_nullability = result;
-            method.parameter_nullability = parameters;
-            method.parameter_warns_on_null = warns;
+        for (method, stated) in qualified.methods.iter_mut().zip(methods) {
+            method.return_nullability = stated.result;
+            method.return_warns_nullable = stated.result_warns;
+            method.parameter_nullability = stated.parameters;
+            method.parameter_warns_on_null = stated.parameter_warns;
         }
         Some(qualified)
     }
@@ -174,22 +187,19 @@ impl JvmLibraries {
         })
     }
 
-    /// The result and parameter qualifiers of `method`, and the parameters that only warn.
-    fn method_qualifiers(
-        &self,
-        method: &MethodSig,
-        containers: Defaults,
-    ) -> (
-        Option<JavaNullability>,
-        Vec<Option<JavaNullability>>,
-        Vec<bool>,
-    ) {
+    /// The result and parameter qualifiers of `method`, and where they only warn.
+    fn method_qualifiers(&self, method: &MethodSig, containers: Defaults) -> MethodQualifiers {
         let defaults = self.merged_defaults(containers, method.annotations.iter().copied());
-        let result = method.return_nullability.or_else(|| {
-            self.declared_nickname(&method.annotations)
-                .or(defaults.result)
-                .and_then(Qualifier::enhances)
-        });
+        let result_qualifier = method
+            .return_nullability
+            .map(Qualifier::strict)
+            .or_else(|| {
+                self.recently_nullable(&method.annotations)
+                    .or_else(|| self.declared_nickname(&method.annotations))
+                    .or(defaults.result)
+            });
+        let result = result_qualifier.and_then(Qualifier::enhances);
+        let result_warns = result_qualifier.is_some_and(Qualifier::warns_nullable);
         let arity = crate::jvm::names::parse_method_descriptor(&method.descriptor)
             .map_or(0, |(parameters, _)| parameters.len());
         let qualifiers = (0..arity.max(method.parameter_nullability.len()))
@@ -225,7 +235,22 @@ impl JvmLibraries {
         if !warns.contains(&true) {
             warns.clear();
         }
-        (result, parameters, warns)
+        MethodQualifiers {
+            result,
+            result_warns,
+            parameters,
+            parameter_warns: warns,
+        }
+    }
+
+    /// androidx's `@RecentlyNullable`, which kotlinc reports only.
+    fn recently_nullable(&self, annotations: &[TypeName]) -> Option<Qualifier> {
+        annotations
+            .contains(&names().recently_nullable)
+            .then_some(Qualifier {
+                nullability: JavaNullability::Nullable,
+                warns: true,
+            })
     }
 
     /// androidx's `@RecentlyNonNull`, which kotlinc reports only.
