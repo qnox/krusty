@@ -204,6 +204,58 @@ fn the_built_in_version_draws_logic_in_members_and_lambdas() {
     assert_box_ok(LOGIC_AND_MEMBERS);
 }
 
+const CAPTURING_MESSAGES: &str = r#"
+fun first(error: IllegalArgumentException) = "${error.message}".substringBefore('\n')
+
+class Outer(val name: String) {
+    fun own(n: Int): String {
+        try {
+            require(n > 0) { name }
+        } catch (e: IllegalArgumentException) {
+            return first(e)
+        }
+        return "no failure"
+    }
+
+    inner class Inner {
+        fun outer(n: Int): String {
+            try {
+                require(n > 0) { name }
+            } catch (e: IllegalArgumentException) {
+                return first(e)
+            }
+            return "no failure"
+        }
+    }
+}
+
+fun local(n: Int): String {
+    val word = "local"
+    class Holder {
+        fun held(m: Int): String {
+            try {
+                require(m > 0) { word }
+            } catch (e: IllegalArgumentException) {
+                return first(e)
+            }
+            return "no failure"
+        }
+    }
+    return Holder().held(n)
+}
+
+fun box(): String {
+    val outer = Outer("outer")
+    val actual = listOf(outer.own(0), outer.Inner().outer(0), local(0))
+    return if (actual == listOf("outer", "outer", "local")) "OK" else "FAIL: $actual"
+}
+"#;
+
+#[test]
+fn a_message_reads_what_its_class_captures() {
+    assert_box_ok(CAPTURING_MESSAGES);
+}
+
 /// kotlinc's plugin drops these messages without evaluating them, so they are not compiled.
 #[test]
 fn a_message_that_is_not_a_lambda_or_a_variable_is_rejected() {
@@ -226,5 +278,60 @@ fun referenced(a: Int) {
     assert_eq!(
         errors,
         Some(vec![rejected.to_string(), rejected.to_string()])
+    );
+}
+
+/// Calls compared class for class with kotlinc's plugin, with and without a message literal.
+const DIAGRAMS_ONLY: &str = r#"
+fun total(count: Int) {
+    require(count == 3)
+}
+
+fun both(a: Int, b: Int) {
+    require(a == 2 && b == 1)
+}
+
+fun either(a: Int, b: Int) {
+    require(a == 2 || b == 1)
+}
+
+fun worded(count: Int) {
+    require(count == 3) { "count was $count" }
+}
+
+fun wordedEither(a: Int, b: Int) {
+    val name = "b"
+    require(a == 2 || b == 1) { "a was $a, $name was $b" }
+}
+"#;
+
+#[test]
+fn the_built_in_version_writes_the_bytes_the_plugin_writes() {
+    let classpath = vec![common::stdlib_jar()];
+    let plugin =
+        super::compiler_plugin_fixture::kotlinc_plugin_jar("power-assert-compiler-plugin.jar");
+    let kotlinc_options = [
+        format!("-Xplugin={}", plugin.display()),
+        "-P".to_string(),
+        format!("plugin:{POWER_ASSERT_PLUGIN_ID}:function=kotlin.require"),
+    ];
+    let reference = common::compare_with_kotlinc_plugin(
+        "Main",
+        DIAGRAMS_ONLY,
+        "MainKt",
+        &classpath,
+        "1.8",
+        &kotlinc_options,
+    )
+    .expect("the reference compiler");
+    let classes = compile_with_rewrite(DIAGRAMS_ONLY, classpath).expect("krusty compiles");
+    let written = classes
+        .iter()
+        .find(|(name, _)| name == "MainKt")
+        .map(|(_, bytes)| bytes);
+    assert!(
+        written == Some(&reference.reference_bytes),
+        "MainKt must be byte-identical to kotlinc's:\n{}",
+        reference.reference
     );
 }

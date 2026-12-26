@@ -747,6 +747,9 @@ impl Checker<'_> {
             has_receiver,
             implicit_lambda_label,
         );
+        if !vararg_element && call_sig.java_warning_nonnull_params.get(parameter) == Some(&true) {
+            self.note_java_nullable_argument(call, argument, callee, actual, expected);
+        }
         self.finalized_selected_argument_binding(
             scope,
             argument,

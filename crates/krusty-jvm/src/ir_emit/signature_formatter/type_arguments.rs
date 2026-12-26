@@ -19,8 +19,10 @@ impl JvmSignatureFormatter<'_> {
     ) -> Option<String> {
         // In a return-like position a projection that only restates the parameter's declared
         // variance is declaration-site variance too, and is not written.
-        let restated =
-            |projection: TypeVariance| wildcards.is_suppressed() && declaration == projection;
+        let restated = |projection: TypeVariance| {
+            (wildcards.is_suppressed() || wildcards == Wildcards::Omitted)
+                && declaration == projection
+        };
         match argument.kind() {
             TyKind::StarProjection(_) => Some("*".to_string()),
             _ if is_star(declaration, argument) => Some("*".to_string()),

@@ -1,0 +1,156 @@
+//! JSR-305 qualifiers at kotlinc's default `warn` level: the Java types stay flexible, and a
+//! nullable argument for a non-null parameter is reported.
+
+use std::path::PathBuf;
+
+use super::common;
+use super::java_jsr305_strict_e2e::compile_java;
+
+/// Both compilers accept `kotlin` under `flags` and report the same warnings.
+fn assert_warns_like_kotlinc(
+    kotlin: &str,
+    classpath: &[PathBuf],
+    flags: &[&str],
+    expected: &[&str],
+) {
+    let flags: Vec<String> = flags.iter().map(|flag| flag.to_string()).collect();
+    let result =
+        common::compiler_diagnostics_with_shared_args(&[("Use.kt", kotlin)], classpath, &flags);
+    assert_eq!(result.krusty_code, 0, "{}", result.krusty_stderr);
+    assert_eq!(result.reference_code, 0, "{}", result.reference_stderr);
+    let render = |output: &str| {
+        common::compiler_warnings(output)
+            .iter()
+            .map(|warning| {
+                format!(
+                    "{}:{}:{}: {}",
+                    warning.file, warning.line, warning.column, warning.message
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(render(&result.reference_stderr), expected);
+    let krusty_output = format!("{}{}", result.krusty_stderr, result.krusty_stdout);
+    assert_eq!(render(&krusty_output), expected, "{krusty_output}");
+}
+
+fn mismatch(position: &str, actual: &str, expected: &str) -> String {
+    format!(
+        "Use.kt:{position}: Java type mismatch: inferred type is '{actual}', but '{expected}' was expected."
+    )
+}
+
+const DEFAULTED: &[(&str, &str)] = &[
+    (
+        "lib/package-info.java",
+        "@javax.annotation.ParametersAreNonnullByDefault\npackage lib;\n",
+    ),
+    (
+        "lib/Api.java",
+        "package lib;\n\
+         import java.util.List;\n\
+         public class Api<T> {\n\
+         \x20   public Api() {}\n\
+         \x20   public Api(String s) {}\n\
+         \x20   public void save(String s) {}\n\
+         \x20   public void keep(T t) {}\n\
+         \x20   public <U> void take(U u) {}\n\
+         \x20   public void all(List<String> items) {}\n\
+         \x20   public void each(String... items) {}\n\
+         \x20   public static void count(Integer n) {}\n\
+         }\n",
+    ),
+];
+
+#[test]
+fn a_nullable_argument_for_a_defaulted_parameter_is_reported() {
+    let classpath = compile_java(DEFAULTED);
+    let kotlin = "import lib.Api\n\
+        \n\
+        fun use(api: Api<String>, nullable: Api<String?>, s: String?, i: Int?) {\n\
+        \x20   api.save(null)\n\
+        \x20   api.save(s)\n\
+        \x20   api.keep(s)\n\
+        \x20   api.take(s)\n\
+        \x20   api.take<String?>(s)\n\
+        \x20   api.all(null)\n\
+        \x20   api.each(s, null)\n\
+        \x20   Api<Int>(s)\n\
+        \x20   Api.count(i)\n\
+        \x20   nullable.keep(s)\n\
+        \x20   if (s != null) api.save(s)\n\
+        }\n";
+    let expected = [
+        mismatch("4:14", "Nothing?", "String"),
+        mismatch("5:14", "String?", "String"),
+        mismatch("6:14", "String?", "String"),
+        mismatch("7:14", "String?", "String"),
+        mismatch("8:23", "String?", "String"),
+        mismatch("9:13", "Nothing?", "(Mutable)List<String!>"),
+        mismatch("11:14", "String?", "String"),
+        mismatch("12:15", "Int?", "Int"),
+        mismatch("13:19", "String?", "String"),
+    ];
+    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+    assert_warns_like_kotlinc(kotlin, &classpath, &[], &expected);
+    assert_warns_like_kotlinc(kotlin, &classpath, &["-Xjsr305=ignore"], &[]);
+}
+
+/// androidx's `@RecentlyNonNull` is only reported, whatever `-Xjsr305` says.
+#[test]
+fn a_recently_non_null_parameter_is_reported() {
+    let classpath = compile_java(&[
+        (
+            "androidx/annotation/RecentlyNonNull.java",
+            "package androidx.annotation;\n\
+             public @interface RecentlyNonNull {}\n",
+        ),
+        (
+            "lib/Recent.java",
+            "package lib;\n\
+             public class Recent {\n\
+             \x20   public static void save(@androidx.annotation.RecentlyNonNull String s) {}\n\
+             }\n",
+        ),
+    ]);
+    let kotlin = "import lib.Recent\n\
+        \n\
+        fun use(s: String?) = Recent.save(s)\n";
+    let expected = mismatch("3:35", "String?", "String");
+    assert_warns_like_kotlinc(kotlin, &classpath, &[], &[&expected]);
+    assert_warns_like_kotlinc(kotlin, &classpath, &["-Xjsr305=ignore"], &[&expected]);
+}
+
+/// The innermost default decides: a `warn` one on a class replaces the `strict` one of its package.
+#[test]
+fn a_warn_default_replaces_an_outer_strict_one() {
+    let classpath = compile_java(&[
+        (
+            "lib/package-info.java",
+            "@javax.annotation.ParametersAreNonnullByDefault\npackage lib;\n",
+        ),
+        (
+            "lib/Lenient.java",
+            "package lib;\n\
+             import java.lang.annotation.*;\n\
+             @javax.annotation.Nonnull\n\
+             @javax.annotation.meta.TypeQualifierDefault(ElementType.PARAMETER)\n\
+             @Retention(RetentionPolicy.RUNTIME)\n\
+             public @interface Lenient {}\n",
+        ),
+        (
+            "lib/Api.java",
+            "package lib;\n\
+             @Lenient\n\
+             public class Api {\n\
+             \x20   public static void save(String s) {}\n\
+             }\n",
+        ),
+    ]);
+    let kotlin = "import lib.Api\n\
+        \n\
+        fun use(s: String?) = Api.save(s)\n";
+    let expected = mismatch("3:32", "String?", "String");
+    let flags = ["-Xjsr305=strict", "-Xjsr305=@lib.Lenient:warn"];
+    assert_warns_like_kotlinc(kotlin, &classpath, &flags, &[&expected]);
+}

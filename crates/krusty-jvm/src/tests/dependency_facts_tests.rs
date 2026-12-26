@@ -656,7 +656,7 @@ fn every_nonordinary_carrier_of_a_dependency_callable_is_frozen() {
     let frozen = callables
         .iter()
         .map(|(identity, _)| *identity)
-        .collect::<std::collections::BTreeSet<_>>();
+        .collect::<std::collections::HashSet<_>>();
     let mut sources = carriers
         .iter()
         .map(|(source, _)| *source)
