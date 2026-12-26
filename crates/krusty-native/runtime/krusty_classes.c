@@ -184,6 +184,11 @@ kt_int kt_builtin_hash_code(KRef self) {
         const unsigned char *bytes = (const unsigned char *)self->as.string.bytes;
         kt_int length = self->as.string.byte_length;
         kt_int at = 0;
+        /* ASCII is one unit per byte, so the leading run needs no decoding. */
+        while (at < length && bytes[at] < 0x80) {
+            hash = 31u * hash + bytes[at];
+            at++;
+        }
         while (at < length) {
             uint32_t lead = bytes[at];
             uint32_t code_point;
@@ -302,19 +307,19 @@ static void kt_fail_cast(KRef object, const KType *type) {
     kt_throw(kt_throwable_new(&kt_type_class_cast_exception, message));
 }
 
-/* The runtime's boxes and text use this exact descriptor as a representation marker. Emitted
-   classes record their KLIB interface descriptor, which has the same nominal identity. */
+/* The types whose order the runtime defines, which `kt_compare_any` below implements: text, the
+   boxed primitives and the unsigned four. A class of the program that implements `Comparable` lists
+   the same descriptor as these do, so membership in it says nothing about who supplies the order. */
 kt_boolean kt_has_builtin_order(KRef object) {
     if (object == NULL) {
         return false;
     }
     const KType *type = object->header.type;
-    for (uint32_t i = 0; i < type->interface_count; i++) {
-        if (type->interfaces[i] == &kt_type_comparable) {
-            return true;
-        }
-    }
-    return false;
+    return type == &kt_type_string || type == &kt_type_byte || type == &kt_type_short ||
+           type == &kt_type_int || type == &kt_type_long || type == &kt_type_char ||
+           type == &kt_type_boolean || type == &kt_type_float || type == &kt_type_double ||
+           type == &kt_type_ubyte || type == &kt_type_ushort || type == &kt_type_uint ||
+           type == &kt_type_ulong;
 }
 
 /* `a.compareTo(b)` where the static type says only `Comparable`.

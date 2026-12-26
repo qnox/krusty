@@ -140,7 +140,8 @@ pub(super) fn checked_ir_file<'a>(
         .unwrap_or_default();
     let mut parameters = completed.checked_parameters.into_iter().collect::<Vec<_>>();
     parameters.sort_unstable_by_key(|(span, _)| (span.lo, span.hi));
-    let mut runtime = plugin_handoff::HandoffRuntime::new(symbols.plugin_runtime(), &classifiers);
+    let mut runtime =
+        plugin_handoff::HandoffRuntime::new(symbols.plugin_runtime(), &classifiers, source);
     let rejections = crate::plugins::record_enabled_source_facts(
         &mut ir,
         symbols.native_plugins(),
@@ -208,6 +209,7 @@ pub(super) fn checked_ir_file<'a>(
         program_module_name: module.module_name,
         stems: module.stems,
         origins: module.origins,
+        plugins_realized: false,
     })
 }
 
@@ -284,6 +286,7 @@ pub(super) fn prepare_common_ir(
     coroutine_runtime: Option<crate::ir::IrCoroutineRuntime>,
     enum_entries_factory: Option<crate::fir::EnumEntriesFactory>,
     represented: &[crate::types::TypeName],
+    numbers: &crate::ir::number_runtime::IrNumberRuntime,
 ) -> Result<(), crate::backend::CommonIrPreparationError> {
     // Resolution selected the coroutine runtime declarations once; a unit whose preparation
     // lowers a suspend function records that saved selection.
@@ -292,13 +295,7 @@ pub(super) fn prepare_common_ir(
     }
     // The plugins realize what they declared at the handoff before any other preparation reads
     // it. A KLIB target names no JVM type descriptor for them.
-    crate::plugins::complete_enabled(
-        &mut file.ir,
-        file.native_plugins,
-        file.module_name,
-        |_| None,
-        &file.classifiers,
-    );
+    file.realize_plugins();
     crate::backend::source_atomic_fields::realize_source_atomic_fields(&mut file.ir, provider)
         .map_err(crate::backend::CommonIrPreparationError::Invariant)?;
     if preparation.property_reference_values {
@@ -310,6 +307,17 @@ pub(super) fn prepare_common_ir(
         &file.classifiers,
         preparation.counted_loops,
     );
+    let exact_wrapper = file
+        .ir
+        .reference
+        .has(crate::kotlin_version::Quirk::GenericNumberAssertionChecksExactWrapper);
+    crate::backend::number_reads::realize(
+        &mut file.ir,
+        preparation.number_reads,
+        exact_wrapper,
+        numbers,
+    )
+    .map_err(crate::backend::CommonIrPreparationError::Invariant)?;
     crate::backend::enums::publish_constants(&mut file.ir, &mut file.dependency_exports);
     let entries_factory = enum_entries_factory.map(|factory| {
         let identity = provider

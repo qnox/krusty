@@ -27,6 +27,8 @@ pub(super) struct FunctionFact {
     pub(super) signature: KlibIrSignature,
     /// The tree's own declaration, or an accessor of the property it declares.
     pub(super) top_level: bool,
+    /// The declaration flags the function is serialized with.
+    pub(super) flags: u64,
     /// The signature of each annotation constructor the function is annotated with.
     pub(super) annotations: Vec<KlibIrSignature>,
 }
@@ -131,6 +133,7 @@ impl Scanner<'_, '_> {
         let function = declaration.required(1, "function base")?;
         let base = function.required(1, "declaration base")?;
         let signature = self.symbol(&base)?.signature;
+        let flags = base.varint(4, "declaration flags")?.unwrap_or(0);
         let annotations = base
             .messages(5, "annotation")?
             .iter()
@@ -142,6 +145,7 @@ impl Scanner<'_, '_> {
         self.facts.functions.push(FunctionFact {
             signature: signature.clone(),
             top_level,
+            flags,
             annotations,
         });
         Ok(signature)
@@ -277,6 +281,7 @@ pub(super) fn of_tree(tree: &KlibIrDeclarationTree) -> TreeFacts {
         facts.functions.push(FunctionFact {
             signature: function.base.symbol.signature.clone(),
             top_level,
+            flags: function.base.flags,
             annotations: function
                 .base
                 .annotations
@@ -358,6 +363,7 @@ fn class_facts(
                 facts.functions.push(FunctionFact {
                     signature: function.base.symbol.signature.clone(),
                     top_level: false,
+                    flags: function.base.flags,
                     annotations: function
                         .base
                         .annotations

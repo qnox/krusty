@@ -602,3 +602,18 @@ fn a_dependency_expands_a_suspend_inline_twice() {
 fn an_uninlined_dependency_expands_a_suspend_inline_twice() {
     atomicfu_consumer_runs(SUSPEND_INLINE_TWICE, &["-Xklib-ir-inliner=disabled"]);
 }
+
+const LOCAL_SUSPEND_FUNCTION: &str =
+    include_str!("box_regressions/multimodule/DependencyBodyDeclaresALocalSuspendFunction.kt");
+
+/// A library body declares a local suspend function that captures a variable and suspends.
+#[test]
+fn a_dependency_body_declares_a_local_suspend_function() {
+    atomicfu_consumer_runs(LOCAL_SUSPEND_FUNCTION, &[]);
+}
+
+/// The same, from a producer whose inline functions are kept uninlined.
+#[test]
+fn an_uninlined_dependency_body_declares_a_local_suspend_function() {
+    atomicfu_consumer_runs(LOCAL_SUSPEND_FUNCTION, &["-Xklib-ir-inliner=disabled"]);
+}

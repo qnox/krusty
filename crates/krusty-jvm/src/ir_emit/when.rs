@@ -327,7 +327,16 @@ impl Emitter<'_> {
             // boundary so folding the null test puts its pop before the fallback line mark.
             code.nop();
         }
-        let _ = emit_arm(self, null_result, selector_diverges, code);
+        // A folded chain's shared null exit is the innermost guard's `null`.
+        let chain_null = self.safe_call_chains.take_null_result(null_path);
+        // Only a plain `null` outcome is replaced; an elvis fused into the guard keeps its fallback.
+        let null_arm = chain_null
+            .filter(|_| {
+                !emission.is_stmt
+                    && matches!(self.ir.expr(null_result), IrExpr::Const(IrConst::Null))
+            })
+            .unwrap_or(null_result);
+        let _ = emit_arm(self, null_arm, selector_diverges, code);
         self.bind(emission.end, code);
         land_joined_value(
             emission.is_stmt,
@@ -601,6 +610,32 @@ impl Emitter<'_> {
             self.discarding_diverges(body)
         } else if discarded_join && self.emit_local_update_as_arm_value(body, result_ty, code) {
             self.diverges(body)
+        } else if let Some(target) = branch_cast.filter(|target| {
+            matches!(
+                self.erased_reference_result(body),
+                Some(
+                    super::operand_representation::ErasedResult::Coerced { .. }
+                        | super::operand_representation::ErasedResult::BlockValue { .. }
+                )
+            ) && self.value_ty(body).unboxed_primitive().is_none()
+                && !crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(target))
+                && self.consumer_narrows_erased_result(body, *target)
+        }) {
+            // The consumer's conversion is applied here, from the slot the call leaves: kotlinc
+            // casts a bridged call's result once, to what the consumer needs.
+            let source = self.emit_consumed_operand(body, code);
+            let diverges = self.diverges(body);
+            if !diverges {
+                implicit_reference_coercion::emit(
+                    self.ir.expr(body),
+                    source,
+                    target,
+                    None,
+                    self.cw,
+                    code,
+                );
+            }
+            diverges
         } else {
             let source =
                 if crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(&result_ty))

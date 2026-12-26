@@ -148,6 +148,24 @@ impl Emitter<'_> {
         }
     }
 
+    /// Advance the line in effect through the `Unit` returns that follow a statement which cannot
+    /// complete. kotlinc generates them before its dead-code pass removes them, and each marks its
+    /// line once its value is evaluated, so the live code after them restates its own line rather
+    /// than finding it already in effect: `leaf(d); return` at the end of a suspend function's
+    /// branch is one returning call, then the explicit `return` on its own line, dead.
+    pub(super) fn mark_dead_returns(&mut self, dead: &[ExprId], code: &mut CodeBuilder) {
+        for &statement in dead {
+            let returns_unit = match self.ir.expr(statement) {
+                IrExpr::Return(None) => true,
+                IrExpr::Return(Some(value)) => matches!(self.ir.expr(*value), IrExpr::UnitInstance),
+                _ => false,
+            };
+            if returns_unit {
+                self.mark_return(statement, code);
+            }
+        }
+    }
+
     /// Mark the actual return instruction after any active `finally` blocks have run.
     ///
     /// An implicit expression-body return uses the body's closing line. An explicit return uses
@@ -191,7 +209,12 @@ impl Emitter<'_> {
     /// its kind marks there, then a suspend callee's call line (see
     /// [`Self::mark_suspend_call_line`]).
     pub(super) fn mark_value_entry_lines(&mut self, expression: ExprId, code: &mut CodeBuilder) {
-        self.mark_value_expression_start(expression, code);
+        self.mark_safe_call_chain_start(expression, code);
+        // The innermost selector of a folded chain marks after its receiver is evaluated (its
+        // guard), not before it.
+        if !self.is_innermost_safe_call_chain_member(expression) {
+            self.mark_value_expression_start(expression, code);
+        }
         self.mark_suspend_call_line(expression, code);
     }
 
@@ -226,7 +249,7 @@ impl Emitter<'_> {
     }
 
     /// The suspend call `expression` is, or evaluates under casts of its result.
-    fn suspend_call_under_result_casts(&self, expression: ExprId) -> Option<ExprId> {
+    pub(super) fn suspend_call_under_result_casts(&self, expression: ExprId) -> Option<ExprId> {
         let mut current = expression;
         while let IrExpr::TypeOp {
             op: IrTypeOp::Cast | IrTypeOp::CastNonNull | IrTypeOp::ImplicitCoercion,
@@ -314,7 +337,16 @@ impl Emitter<'_> {
             return;
         }
         if let Some(line) = self.expression_start_line(expression, code) {
-            code.mark_line(line);
+            if self
+                .ir
+                .external_frame_lines
+                .get(&expression)
+                .is_some_and(|frame| frame.restate)
+            {
+                code.inlined_line(u16::try_from(line).unwrap_or(u16::MAX));
+            } else {
+                code.mark_line(line);
+            }
         }
     }
 
@@ -371,8 +403,17 @@ impl Emitter<'_> {
             return 0;
         }
         self.note_inlined_expression(expression, code);
+        let restate = self
+            .ir
+            .external_frame_lines
+            .get(&expression)
+            .is_some_and(|frame| frame.restate);
         let line = self.mapped_expression_line(expression, line);
-        code.mark_line(line);
+        if restate {
+            code.inlined_line(u16::try_from(line).unwrap_or(u16::MAX));
+        } else {
+            code.mark_line(line);
+        }
         line
     }
 
@@ -879,6 +920,7 @@ mod tests {
         ir.set_debug_local_provenance(
             marker,
             IrDebugLocalProvenance::LambdaFrameMarker {
+                callee: None,
                 implementation: 1,
                 depth: 0,
                 default_entry: false,

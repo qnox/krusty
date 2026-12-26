@@ -1,5 +1,6 @@
 //! Materialized dependency storage and its private initialization frame in this closed unit.
 
+use super::super::member_override_abi::MemberSignature;
 use super::*;
 use crate::fx_hash::HashSet;
 use crate::ir::{IrClass, IrCtorArg, IrCtorParameterProvenance, IrExpr, IrField};
@@ -55,6 +56,9 @@ impl<'u, 's> Linker<'u, 's> {
         if self.classes.contains_key(identity) {
             return Ok(());
         }
+        if let Some(struct_type) = &class.struct_type {
+            return self.materialize_struct_companion(ir, identity, class, struct_type);
+        }
         let Some(plan) = super::super::class_initialization::declared_instances_plan(
             class,
             self.sources.bodies,
@@ -64,6 +68,54 @@ impl<'u, 's> Linker<'u, 's> {
             return Ok(());
         };
         self.materialize_plan(ir, identity, plan)
+    }
+
+    /// The generated companion of a Native interop struct, which its library declares without a
+    /// body: Kotlin/Native builds it at link time as `object Companion : CStructVar.Type(size,
+    /// align)`, one instance for the whole program. The unit that materializes it owns that
+    /// instance; every other unit reads it through the unit's export.
+    fn materialize_struct_companion(
+        &mut self,
+        ir: &mut IrFile,
+        identity: &KlibDependencyCallable,
+        class: &'s crate::libraries::KlibBodyClassContract,
+        struct_type: &crate::libraries::CStructVarType,
+    ) -> Result<(), KlibBodyDeclineReason> {
+        let selected = match self.sources.callees.get(&struct_type.super_constructor) {
+            Some(KlibCalleeFact::Selected(callables)) => callables[0],
+            _ => {
+                return Err(KlibBodyDeclineReason::SignatureMismatch(
+                    "an interop struct's type has no unique `CStructVar.Type` constructor"
+                        .to_owned(),
+                ))
+            }
+        };
+        self.materialize_class(ir, &struct_type.super_constructor, selected)?;
+        let constructor = self
+            .constructors
+            .get(&struct_type.super_constructor)
+            .ok_or(KlibBodyDeclineReason::UnsupportedDeclaration(
+                "a `CStructVar.Type` without ordinary initialization",
+            ))?;
+        let supertype = crate::types::type_name(crate::libraries::STRUCT_TYPE);
+        let mut declared = IrClass::synthetic(class.classifier);
+        declared.is_source_declared = true;
+        declared.is_object = true;
+        declared.superclass = supertype;
+        declared.supertypes = vec![Ty::obj_name(supertype)];
+        declared.super_ctor_params = vec![Ty::Long, Ty::Int];
+        declared.super_ctor.ordinal = recorded_constructor_ordinal(constructor);
+        let size = ir.add_expr(IrExpr::Const(crate::ir::IrConst::Long(struct_type.size)));
+        ir.set_logical_type(size, Ty::Long);
+        let align = ir.add_expr(IrExpr::Const(crate::ir::IrConst::Int(struct_type.align)));
+        ir.set_logical_type(align, Ty::Int);
+        declared.super_args = vec![size, align];
+        declared.has_primary_ctor = true;
+        set_materialized_modality(&mut declared, class.modality);
+        let declared = ir.add_class(declared);
+        ir.record_declared_class_self_type(class.classifier, Ty::obj_name(class.classifier));
+        self.classes.insert(identity.clone(), declared);
+        Ok(())
     }
 
     fn materialize_plan(
@@ -185,8 +237,8 @@ impl<'u, 's> Linker<'u, 's> {
             let delegate = secondary_delegation(&plan, superclass, self.constructors)?;
             let secondaries = &mut ir.classes[class as usize].secondary_ctors;
             secondaries.push(materialized_secondary(
-                plan.header.outer.is_some(),
                 plan.header.function,
+                plan.header.outer.is_some(),
                 &header,
                 delegate,
                 initialize,
@@ -372,41 +424,12 @@ impl<'u, 's> Linker<'u, 's> {
         }
         let classifier = delegation.header.contract.classifier;
         let header = super::super::function_lowering::initializer_header(&delegation.header)?;
-        let function = declare_function(ir, &header);
-        ir.functions[function as usize].is_static = false;
-        ir.functions[function as usize].dispatch_receiver = Some(classifier);
-        ir.set_method_visibility(function, crate::types::Visibility::Private);
-        let method = u32::try_from(ir.classes[class as usize].methods.len())
-            .expect("a method index fits u32");
-        ir.classes[class as usize].methods.push(function);
-        ir.note_class_method(class, function);
         let self_type = ir.declared_class_self_type(classifier).ok_or_else(|| {
             KlibBodyDeclineReason::SignatureMismatch(
                 "a materialized class has no declared self type".to_owned(),
             )
         })?;
-        let receiver = ir.add_expr(IrExpr::GetValue(0));
-        ir.set_logical_type(receiver, self_type);
-        let args = header
-            .params()
-            .iter()
-            .enumerate()
-            .map(|(index, ty)| {
-                let value = ir.add_expr(IrExpr::GetValue(
-                    u32::try_from(index + 1).expect("a value index fits u32"),
-                ));
-                ir.set_logical_type(value, *ty);
-                Some(value)
-            })
-            .collect();
-        let run = ir.add_expr(IrExpr::MethodCall {
-            class,
-            index: method,
-            receiver,
-            args,
-            type_arguments: Box::default(),
-        });
-        ir.set_logical_type(run, Ty::Unit);
+        let (function, run) = secondary_initializer(ir, class, self_type, &header);
         // The target is the primary constructor, or the materialized secondary one at its place.
         let delegate = match self
             .constructors
@@ -438,8 +461,8 @@ impl<'u, 's> Linker<'u, 's> {
         };
         let secondaries = &mut ir.classes[class as usize].secondary_ctors;
         secondaries.push(materialized_secondary(
-            delegation.header.outer.is_some(),
             delegation.header.function,
+            delegation.header.outer.is_some(),
             &header,
             delegate,
             run,
@@ -1283,25 +1306,38 @@ impl<'u, 's> Linker<'u, 's> {
     ) -> Result<(), KlibBodyDeclineReason> {
         // The implementation's own method when this unit declared it, and otherwise the
         // declaration the earlier unit exported (`realized`), which the edge names by callable.
-        let (method, name, params, result) = match realized {
+        let (method, name, params, result, parameter_identities) = match realized {
             None => {
                 let Some(method) = self.declared_member(body) else {
                     return Ok(());
                 };
                 let function = &ir.functions[method as usize];
+                let identities = match self.sources.callees.get(body) {
+                    Some(KlibCalleeFact::Selected(callables))
+                        if callables[0].compiled_parameters().is_some() =>
+                    {
+                        MemberSignature::selected(callables[0], self.sources.bodies)?.identities
+                    }
+                    _ => Vec::new(),
+                };
                 (
                     Some(method),
                     function.name.clone(),
                     function.params.clone(),
                     function.ret,
+                    identities,
                 )
             }
-            Some(selected) => (
-                None,
-                selected.name().to_owned(),
-                selected.params().to_vec(),
-                selected.ret(),
-            ),
+            Some(selected) => {
+                let signature = MemberSignature::selected(selected, self.sources.bodies)?;
+                (
+                    None,
+                    selected.name().to_owned(),
+                    signature.params,
+                    signature.ret,
+                    signature.identities,
+                )
+            }
         };
         for declared in implemented {
             let Some(KlibCalleeFact::Selected(callables)) = self.sources.callees.get(declared)
@@ -1341,6 +1377,12 @@ impl<'u, 's> Linker<'u, 's> {
                 .reference_target(body)
                 .unwrap_or(target);
             let overridden = crate::fir::ResolvedFunctionOverrideTarget::External(target);
+            let signature = MemberSignature::selected(overridden_declaration, self.sources.bodies)?;
+            let (applied_parameters, applied_result) = self.applied_override_signature(
+                ir.declared_class_self_type(owner),
+                overridden_declaration,
+                &signature,
+            )?;
             let records = ir.function_overrides.entry(owner).or_default();
             if records.iter().any(|edge| edge.overridden == overridden) {
                 continue;
@@ -1357,15 +1399,13 @@ impl<'u, 's> Linker<'u, 's> {
                 collection_barrier: None,
                 overridden_is_interface: true,
                 name: name.clone(),
-                declared_parameters: overridden_declaration.params().to_vec(),
-                declared_result: overridden_declaration.ret(),
-                applied_parameters: overridden_declaration.params().to_vec(),
-                applied_result: overridden_declaration.ret(),
+                declared_parameters: signature.params,
+                declared_result: signature.ret,
+                applied_parameters,
+                applied_result,
                 implementation_parameters: params.clone(),
-                implementation_parameter_identities: Vec::new(),
-                overridden_parameter_identities: overridden_declaration
-                    .parameter_identities()
-                    .to_vec(),
+                implementation_parameter_identities: parameter_identities.clone(),
+                overridden_parameter_identities: signature.identities,
                 implementation_result: result,
                 suspend: false,
                 has_kotlin_superclass_override: false,
@@ -1373,6 +1413,32 @@ impl<'u, 's> Linker<'u, 's> {
             });
         }
         Ok(())
+    }
+
+    fn applied_override_signature(
+        &self,
+        receiver: Option<Ty>,
+        declaration: KlibBodyCallable<'_>,
+        signature: &MemberSignature,
+    ) -> Result<(Vec<Ty>, Ty), KlibBodyDeclineReason> {
+        let Some(class) = declaration.class_contract().filter(|class| {
+            declaration.compiled_parameters().is_some() && !class.parameters.formals.is_empty()
+        }) else {
+            return Ok((signature.params.clone(), signature.ret));
+        };
+        let applied = receiver
+            .and_then(|receiver| self.applied_supertype(receiver, class.classifier))
+            .ok_or_else(|| {
+                KlibBodyDeclineReason::SignatureMismatch(
+                    "the compiled override has no applied declaring supertype".to_owned(),
+                )
+            })?;
+        super::super::same_library_class::substitute_applied_signature(
+            &signature.params,
+            signature.ret,
+            &class.parameters.formals,
+            applied.type_args(),
+        )
     }
 
     /// Declare `function`, a member dispatch on an instance of the materialized class `member`
@@ -1455,6 +1521,7 @@ impl<'u, 's> Linker<'u, 's> {
             ));
         }
         let class = member.class;
+        let receiver = member.contract.self_type();
         let realized_earlier = self.realized_classes.contains(&member.contract.classifier);
         let declared = if function.body.is_some() {
             self.queue(
@@ -1514,35 +1581,44 @@ impl<'u, 's> Linker<'u, 's> {
             ir.functions[declared as usize].params.clone(),
             ir.functions[declared as usize].ret,
         );
-        let records = ir
-            .function_overrides
-            .entry(implementation_owner)
-            .or_default();
+        let implementation_signature = MemberSignature::selected(selected, self.sources.bodies)?;
         for (declaration, target, owner, interface) in edges {
-            records.push(crate::ir::IrFunctionOverride {
-                implementation: crate::fir::ResolvedFunctionOverrideTarget::External(
-                    implementation,
-                ),
-                implementation_function: Some(declared),
-                implementation_owner,
-                overridden: crate::fir::ResolvedFunctionOverrideTarget::External(target),
-                overridden_owner: owner,
-                overridden_semantic_role: declaration.semantic_role(),
-                collection_barrier: None,
-                overridden_is_interface: interface,
-                name: function.name.clone(),
-                declared_parameters: declaration.params().to_vec(),
-                declared_result: declaration.ret(),
-                applied_parameters: declaration.params().to_vec(),
-                applied_result: declaration.ret(),
-                implementation_parameters: params.clone(),
-                implementation_parameter_identities: selected.parameter_identities().to_vec(),
-                overridden_parameter_identities: declaration.parameter_identities().to_vec(),
-                implementation_result: result,
-                suspend: false,
-                has_kotlin_superclass_override: false,
-                depth: 0,
-            });
+            let declaration_signature =
+                MemberSignature::selected(declaration, self.sources.bodies)?;
+            let (applied_parameters, applied_result) = self.applied_override_signature(
+                Some(receiver),
+                declaration,
+                &declaration_signature,
+            )?;
+            ir.function_overrides
+                .entry(implementation_owner)
+                .or_default()
+                .push(crate::ir::IrFunctionOverride {
+                    implementation: crate::fir::ResolvedFunctionOverrideTarget::External(
+                        implementation,
+                    ),
+                    implementation_function: Some(declared),
+                    implementation_owner,
+                    overridden: crate::fir::ResolvedFunctionOverrideTarget::External(target),
+                    overridden_owner: owner,
+                    overridden_semantic_role: declaration.semantic_role(),
+                    collection_barrier: None,
+                    overridden_is_interface: interface,
+                    name: function.name.clone(),
+                    declared_parameters: declaration_signature.params,
+                    declared_result: declaration_signature.ret,
+                    applied_parameters,
+                    applied_result,
+                    implementation_parameters: params.clone(),
+                    implementation_parameter_identities: implementation_signature
+                        .identities
+                        .clone(),
+                    overridden_parameter_identities: declaration_signature.identities,
+                    implementation_result: result,
+                    suspend: false,
+                    has_kotlin_superclass_override: false,
+                    depth: 0,
+                });
         }
         if realized_earlier {
             // An earlier unit published this member; this unit's copy only completes the class's
@@ -1621,13 +1697,52 @@ fn secondary_delegation(
     })
 }
 
-/// The secondary constructor `plan` initializes its class through: it delegates to `delegate`,
-/// whose arguments its initialization lowers, then runs `initialize`, the class's own field and
-/// initializer effects. It is a realization of a library declaration, which publishes its own
-/// Kotlin metadata, so it records none here.
+/// Declare the private method that runs the constructor's statements after its delegation.
+pub(super) fn secondary_initializer(
+    ir: &mut IrFile,
+    class: crate::ir::ClassId,
+    self_type: Ty,
+    header: &super::super::function_lowering::FunctionHeader,
+) -> (crate::ir::FunId, crate::ir::ExprId) {
+    let classifier = ir.classes[class as usize].fq_name_id();
+    let function = declare_function(ir, header);
+    ir.functions[function as usize].is_static = false;
+    ir.functions[function as usize].dispatch_receiver = Some(classifier);
+    ir.set_method_visibility(function, crate::types::Visibility::Private);
+    let method =
+        u32::try_from(ir.classes[class as usize].methods.len()).expect("a method index fits u32");
+    ir.classes[class as usize].methods.push(function);
+    ir.note_class_method(class, function);
+    let receiver = ir.add_expr(IrExpr::GetValue(0));
+    ir.set_logical_type(receiver, self_type);
+    let args = header
+        .params()
+        .iter()
+        .enumerate()
+        .map(|(index, ty)| {
+            let value = ir.add_expr(IrExpr::GetValue(
+                u32::try_from(index + 1).expect("a value index fits u32"),
+            ));
+            ir.set_logical_type(value, *ty);
+            Some(value)
+        })
+        .collect();
+    let run = ir.add_expr(IrExpr::MethodCall {
+        class,
+        index: method,
+        receiver,
+        args,
+        type_arguments: Box::default(),
+    });
+    ir.set_logical_type(run, Ty::Unit);
+    (function, run)
+}
+
+/// The class's secondary constructor delegates to `delegate` before running `initialize`.
+/// The producer owns its Kotlin metadata.
 pub(super) fn materialized_secondary(
-    inner: bool,
     function: &crate::metadata::klib_ir::tree::KlibIrFunction,
+    inner: bool,
     header: &super::super::function_lowering::FunctionHeader,
     delegate: crate::ir::CtorDelegateTarget,
     initialize: crate::ir::ExprId,
