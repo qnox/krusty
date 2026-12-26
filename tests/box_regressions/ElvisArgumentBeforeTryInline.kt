@@ -3,31 +3,33 @@ object Ids {
     fun newId(): String = "new"
 }
 
-class S(val id: String, val org: String, val plan: String)
+enum class P { A, B }
 
 private fun idOf(d: String?): String? = d
 
-private inline fun <reified T> castOrNull(value: Any?): T? {
+private inline fun <reified T : Enum<T>> safeEnum(value: String?): T? {
     if (value == null) return null
     return try {
-        value as T
-    } catch (_: ClassCastException) {
+        enumValueOf<T>(value)
+    } catch (_: IllegalArgumentException) {
         null
     }
 }
 
-fun f(d: String?, o: String, p: Any?): S = S(
+class S(val id: String, val org: String, val plan: P)
+
+fun f(d: String?, o: String, p: String?): S = S(
     id = idOf(d) ?: Ids.newId(),
     org = o,
-    plan = castOrNull<String>(p) ?: "A",
+    plan = safeEnum<P>(p) ?: P.A,
 )
 
 fun box(): String {
     val a = f("x", "o", "B")
-    if (a.id != "x" || a.org != "o" || a.plan != "B") return "Fail a: ${a.id} ${a.org} ${a.plan}"
-    val b = f(null, "o", 42)
-    if (b.id != "new" || b.plan != "A") return "Fail b: ${b.id} ${b.plan}"
+    if (a.id != "x" || a.org != "o" || a.plan != P.B) return "Fail a: ${a.id} ${a.org} ${a.plan}"
+    val b = f(null, "o", "zzz")
+    if (b.id != "new" || b.plan != P.A) return "Fail b: ${b.id} ${b.plan}"
     val c = f("y", "q", null)
-    if (c.id != "y" || c.plan != "A") return "Fail c: ${c.id} ${c.plan}"
+    if (c.id != "y" || c.plan != P.A) return "Fail c: ${c.id} ${c.plan}"
     return "OK"
 }
