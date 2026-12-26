@@ -223,6 +223,10 @@ const NULL_ARRAY_ELEMENT_UNBOX: &str = include_str!("kotlinc_defects/nullArrayEl
 const READ_ONLY_LIST_IS_MUTABLE_LIST: &str =
     include_str!("kotlinc_defects/readOnlyListIsMutableList.kt");
 
+/// Every write a `MutableList` has, tried on read-only lists that pass `is MutableList`.
+const READ_ONLY_LIST_REFUSES_WRITES: &str =
+    include_str!("kotlinc_defects/readOnlyListRefusesWrites.kt");
+
 /// `FunctionReferenceEqualityAsksItsReceiver`: a bound reference compared with itself, over a
 /// receiver that is equal to nothing.
 const REFERENCE_SELF_EQUALITY: &str =
@@ -1233,6 +1237,47 @@ fn a_null_array_element_unbox_throws_a_catchable_npe_on_the_jvm() {
             Some(fixed.clone()),
             "{flag}"
         );
+    }
+}
+
+/// Where a program asks for the JVM's `is MutableList` answer, a read-only list of the Native
+/// runtime passes the check, and every write it then receives throws
+/// `UnsupportedOperationException` and leaves the list as it was, as the JVM's read-only lists do.
+/// Without the flag the list is no `MutableList` and no write reaches it.
+#[test]
+fn a_read_only_list_that_passes_the_jvms_check_refuses_every_write() {
+    let writes = Defect {
+        fixed_on: &[KotlincPlatform::Jvm],
+        source: READ_ONLY_LIST_REFUSES_WRITES,
+        separate_fragments: false,
+        java: &[],
+        with_defect: Outcome::Answer("read-only".to_string()),
+        fixed: Outcome::Answer("refused".to_string()),
+        wasm: None,
+        otherwise: &[],
+    };
+    if let Some(outcome) = kotlinc_outcome(KotlincPlatform::Jvm, &writes) {
+        assert_eq!(outcome, writes.fixed, "kotlinc on the JVM");
+    }
+    assert_eq!(
+        krusty_outcome(KotlincPlatform::Jvm, &writes, &[]),
+        Some(writes.fixed.clone())
+    );
+    let behavior = QuirkKind::PlatformBehavior
+        .fix_argument()
+        .expect("the kind has a flag");
+    let named = format!(
+        "{behavior}={}",
+        Quirk::ReadOnlyCollectionIsNoMutableCollection.name()
+    );
+    for (arguments, expected) in [
+        (&[][..], &writes.with_defect),
+        (&[behavior][..], &writes.fixed),
+        (&[named.as_str()][..], &writes.fixed),
+    ] {
+        if let Some(outcome) = krusty_outcome(KotlincPlatform::Native, &writes, arguments) {
+            assert_eq!(&outcome, expected, "{arguments:?}");
+        }
     }
 }
 
