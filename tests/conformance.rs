@@ -70,6 +70,8 @@ mod kotlin_native_multimodule_support;
 mod kotlinc_argument_conformance;
 #[path = "krusty_case_workers.rs"]
 mod krusty_case_workers;
+#[path = "native_dependency_initializer_captures.rs"]
+mod native_dependency_initializer_captures;
 #[path = "common/mock_runtime.rs"]
 mod mock_runtime_support;
 #[path = "native_dependency_body_conversions.rs"]

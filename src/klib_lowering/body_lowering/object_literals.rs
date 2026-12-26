@@ -1360,7 +1360,7 @@ impl<'a> BodyLowering<'a> {
     /// property with storage's initializer is stored into its field.
     fn initialize_object(
         &mut self,
-        class: &KlibIrClass,
+        class: &'a KlibIrClass,
         class_id: ClassId,
         owner: TypeName,
         captures: &HashMap<KlibIrSymbol, CaptureField>,
@@ -1388,7 +1388,7 @@ impl<'a> BodyLowering<'a> {
 
     fn object_initializers(
         &mut self,
-        class: &KlibIrClass,
+        class: &'a KlibIrClass,
         class_id: ClassId,
         owner: TypeName,
         stored: &[(&KlibIrField, Ty, u32, bool)],
