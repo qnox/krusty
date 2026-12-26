@@ -13,9 +13,6 @@ annotations/instances/multimoduleTypeParams.kt
 annotations/instances/repeatableInstantiation.kt
 annotations/instances/varargInAnnotationParameterInstantiation.kt
 annotations/selfReferentialAnnotation.kt
-argumentOrder/capturedInExtension.kt
-argumentOrder/extension.kt
-argumentOrder/extensionInClass.kt
 arrays/arrayConstructorWithNonInlineLambda.kt
 arrays/arraysOfInlineClass/arrayOfInlineClassOfArrayOfInlineClass.kt
 arrays/forInReversed/reversedOriginalUpdatedInLoopBody.kt
@@ -36,8 +33,6 @@ boxingOptimization/kt5844.kt
 boxingOptimization/safeCallWithElvis.kt
 boxingOptimization/safeCallWithElvisMultipleFiles.kt
 boxingOptimization/unsignedArrayForEach.kt
-bridges/fakeOverride/abstractFakeOverride.kt
-bridges/fakeOverrideWithSeveralSuperDeclarations.kt
 bridges/internalMethodOverrideInOtherModule.kt
 bridges/kt46389.kt
 bridges/kt74377.kt
@@ -291,7 +286,6 @@ delegation/delegationToIntersectionType3.kt
 delegation/genericFunctionInGenericInterface.kt
 delegation/genericProperty.kt
 delegation/hiddenSuperOverrideIn1.0.kt
-delegation/ifWithCallableReferenceInLazy.kt
 delegation/kt30102_comparable.kt
 delegation/smartCastedDelegation.kt
 devirtualization/anonymousObject.kt
@@ -528,7 +522,6 @@ multiplatform/k2/annotations/expectAnnotationCallInLibrary.kt
 multiplatform/k2/annotations/optionalExpectation.kt
 multiplatform/k2/annotations/optionalExpectationAnnotation.kt
 multiplatform/k2/basic/contextInFakeOverride.kt
-multiplatform/k2/basic/expectActualCallableReference.kt
 multiplatform/k2/basic/expectActualTypealiasCoercion.kt
 multiplatform/k2/basic/removeExpectDeclarationsFromMetadata.kt
 multiplatform/k2/complexMatchings/expectCtorlessFinalToActualUnit.kt
@@ -625,7 +618,6 @@ regressions/librarySamLambdaComparator.kt
 regressions/localInnerSuperclassProjection.kt
 regressions/memberLocalFunctions.kt
 regressions/multimodule/dependencyArrayView.kt
-regressions/multimodule/dependencyInheritedAbstractMembers.kt
 regressions/multimodule/dependencyInnerClasses.kt
 regressions/multimodule/dependencyMapErasedKeyBarrier.kt
 regressions/multimodule/distinctScalarBackingFieldExport.kt
@@ -700,9 +692,6 @@ statics/incInClassObject.kt
 strictEquals/delegated.kt
 strictEquals/generic.kt
 strictEquals/typealiasInBound.kt
-strings/charSequenceGet.kt
-strings/charSequenceSubSequence.kt
-strings/kt3571.kt
 strings/rawStringsWithManyQuotes.kt
 strings/trimOptimization.kt
 super/enclosedVar.kt
