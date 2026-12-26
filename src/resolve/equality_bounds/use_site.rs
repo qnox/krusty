@@ -37,7 +37,8 @@ impl Checker<'_> {
         original: [Ty; 2],
         narrowed: [Ty; 2],
     ) -> Ty {
-        use crate::resolve::{binary_result_with, equality_types_compatible, BinaryRefusal};
+        use crate::resolve::equality_bounds::equality_types_compatible;
+        use crate::resolve::{binary_result_with, BinaryRefusal};
 
         let [left, right] = actual.map(|ty| self.builtin_operator_operand(scope, ty));
         let result = binary_result_with(
