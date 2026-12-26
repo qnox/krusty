@@ -1663,6 +1663,11 @@ pub struct FnFlags {
     /// The declaration remains available to override matching but is absent from ordinary call
     /// resolution because it is `@Deprecated(level = HIDDEN)`.
     pub deprecated_hidden: bool,
+    /// A Java method a builtin's rename covers (`remove(int)` for `removeAt`, `charAt` for `get`),
+    /// kept only as a hidden declaration because its class also declares the builtin's Kotlin name.
+    /// The declaration still overrides the builtin and occupies its own JVM signature, so a Kotlin
+    /// override of the Kotlin name collides with it.
+    pub hidden_renamed: bool,
     /// See [`LibraryMember::inherited_by_delegation`].
     pub inherited_by_delegation: bool,
     /// See [`LibraryMember::is_signature_polymorphic`].

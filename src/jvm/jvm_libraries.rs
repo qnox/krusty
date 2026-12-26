@@ -525,6 +525,7 @@ impl JvmLibraries {
                     inherited_by_delegation: false,
                     signature_polymorphic: false,
                     return_value_status: meta.return_value_status,
+                    hidden_renamed: false,
                     realizes_kotlin_property: false,
                 },
                 associated_classifier: meta.associated_classifier,
@@ -720,6 +721,7 @@ impl JvmLibraries {
                     inherited_by_delegation: false,
                     signature_polymorphic: false,
                     return_value_status: Some(function.return_value_status),
+                    hidden_renamed: false,
                     realizes_kotlin_property: false,
                 },
                 ..FunctionInfo::plain(
