@@ -1963,6 +1963,16 @@ impl Parser<'_> {
                     | TokenKind::KwPackage
                     | TokenKind::Eq,
                 ) if depth == 0 => return false,
+                // A cast or type test names a function type in a statement (`{ f as () -> Unit }`).
+                // `as` and `is` are hard keywords: unescaped, never part of a lambda's parameter list.
+                Some(TokenKind::Ident)
+                    if depth == 0
+                        && ["as", "is"]
+                            .iter()
+                            .any(|keyword| self.token_keyword_text(self.t[j], keyword)) =>
+                {
+                    return false;
+                }
                 // An `object` expression (`{ object : () -> Unit { … } }`): `object` is a hard keyword,
                 // never a lambda parameter name, so a `->` reached inside its supertype/body belongs to a
                 // function-type supertype — the brace is a BLOCK, not a lambda.
