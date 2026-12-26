@@ -151,7 +151,8 @@ pub(super) fn check(file: &File, features: &LangFeatures, diagnostics: &mut Diag
                 findings.declaration(property.span, FILE, |written| Target::TopLevelProperty {
                     storage: storage(property, written),
                     mutable: property.is_var,
-                })
+                });
+                findings.accessors(property, FILE);
             }
             _ => {}
         }
@@ -324,6 +325,17 @@ impl Findings<'_> {
             storage: storage(property, written),
             mutable: property.is_var,
         });
+        self.accessors(property, container);
+    }
+
+    /// The modifier lists of a property's getter and setter, keyed by their `get`/`set` keyword.
+    fn accessors(&mut self, property: &PropDecl, container: Container) {
+        if let Some(getter) = property.getter_span {
+            self.declaration(getter, container, |_| Target::PropertyGetter);
+        }
+        if let Some(setter) = &property.setter {
+            self.declaration(setter.span, container, |_| Target::PropertySetter);
+        }
     }
 
     fn members(&mut self, class: &ClassDecl, container: Container) {

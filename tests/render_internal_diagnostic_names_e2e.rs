@@ -924,6 +924,25 @@ fun nullable(e: E?): Int = when (e) { E.A -> 1; E.B -> 2; E.C -> 3 }
                 "Exhaustive.kt:9:28: error: [NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add the 'null' branch or an 'else' branch.",
             ],
         },
+        // The grammar takes any modifier list before `get`/`set`; a getter or setter may carry
+        // only a visibility, `inline` and `external`.
+        Case {
+            file: "AccessorModifiers.kt",
+            source: "\
+class C {
+    var p: Int = 0
+        final get
+        open set
+    var q: Int = 0
+        private set
+}
+",
+            arguments: &[],
+            diagnostics: &[
+                "AccessorModifiers.kt:3:9: error: [WRONG_MODIFIER_TARGET] Modifier 'final' is not applicable to 'getter'.",
+                "AccessorModifiers.kt:4:9: error: [WRONG_MODIFIER_TARGET] Modifier 'open' is not applicable to 'setter'.",
+            ],
+        },
         // A runtime type test whose target's arguments the operand does not prove.
         Case {
             file: "Erased.kt",

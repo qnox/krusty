@@ -122,8 +122,8 @@ impl Parser<'_> {
             let mut visibility = None;
             let mut visibility_span = None;
             let mut is_inline = false;
-            let mut inline_span = None;
             let mut is_external = false;
+            let mut written: Vec<(crate::ast::ModifierKeyword, Span)> = Vec::new();
             loop {
                 self.skip_semicolons();
                 if self.at(TokenKind::At) {
@@ -134,16 +134,12 @@ impl Parser<'_> {
                     self.i = end;
                     continue;
                 }
-                if self.at(TokenKind::Ident)
-                    && self.keyword_text_any(&[
-                        "private",
-                        "protected",
-                        "internal",
-                        "public",
-                        "inline",
-                        "external",
-                    ])
-                {
+                // kotlinc parses any modifier list before `get`/`set`; which of them an accessor
+                // may carry is the modifier-target check's concern, not the grammar's.
+                if self.at_modifier() {
+                    if let Some(modifier) = crate::ast::ModifierKeyword::from_keyword(self.text()) {
+                        written.push((modifier, self.tok().span));
+                    }
                     for (keyword, declared) in [
                         ("private", Visibility::Private),
                         ("protected", Visibility::Protected),
@@ -157,7 +153,6 @@ impl Parser<'_> {
                     }
                     if self.keyword_text("inline") {
                         is_inline = true;
-                        inline_span = Some(self.tok().span);
                     }
                     is_external |= self.keyword_text("external");
                     self.bump();
@@ -216,13 +211,15 @@ impl Parser<'_> {
             let is_get = self.keyword_text("get");
             let accessor_keyword = self.tok().span;
             self.bump(); // 'get' / 'set'
-            if let Some(span) = inline_span {
+            if let Some(&(_, first)) = written.first() {
                 let mut modifiers = crate::ast::WrittenModifiers::default();
-                modifiers.insert(crate::ast::ModifierKeyword::Inline);
+                for &(modifier, _) in &written {
+                    modifiers.insert(modifier);
+                }
                 self.file.declaration_prefixes.record(
                     &[accessor_keyword.lo],
                     crate::ast::DeclarationPrefix {
-                        start: span,
+                        start: first,
                         keyword: accessor_keyword,
                         visibility,
                         declaration_start: accessor_declaration_start,
@@ -230,7 +227,7 @@ impl Parser<'_> {
                         modifiers,
                         keywords: (0, 0),
                     },
-                    &[(crate::ast::ModifierKeyword::Inline, span)],
+                    &written,
                 );
             }
             accessor_external |= is_external;
