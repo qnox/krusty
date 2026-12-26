@@ -263,11 +263,13 @@ impl BodyGraph {
                     added_constructors.filter(|added| (added.rewrites)(&realization))
                 {
                     pending.extend(
-                        added
-                            .selected_constructors(source)
-                            .into_iter()
-                            .filter_map(|constructor| source.external_callable(constructor))
-                            .filter_map(|constructor| constructor.dependency_callable),
+                        (added.constructors)(
+                            crate::resolve::ktype_selection::selected_projection_list(source)
+                                .as_ref(),
+                        )
+                        .into_iter()
+                        .filter_map(|constructor| source.external_callable(constructor))
+                        .filter_map(|constructor| constructor.dependency_callable),
                     );
                 }
                 let Some(selected) = realization.klib_body_callable() else {

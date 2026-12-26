@@ -535,8 +535,8 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         .and_then(|calls| calls.added_constructors);
     let added_constructors: Vec<_> = target_added_constructors
         .map(|added| {
-            added
-                .selected_constructors(platform)
+            let projection_list = super::backend_handoff::projection_list(platform);
+            (added.constructors)(projection_list.as_ref())
                 .into_iter()
                 .filter_map(|constructor| platform.external_callable(constructor))
                 .collect()
