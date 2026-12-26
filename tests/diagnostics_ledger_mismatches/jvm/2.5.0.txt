@@ -2880,7 +2880,6 @@ compiler/testData/diagnostics/tests/inline/returnedAnonymousObjects_2.kt
 compiler/testData/diagnostics/tests/inline/returns.kt
 compiler/testData/diagnostics/tests/inline/sam.kt
 compiler/testData/diagnostics/tests/inline/superCall.kt
-compiler/testData/diagnostics/tests/inline/superCallDepecation.kt
 compiler/testData/diagnostics/tests/inline/superCallFromMultipleSubclasses.kt
 compiler/testData/diagnostics/tests/inline/superProperty.kt
 compiler/testData/diagnostics/tests/inline/unaryExpressions/mathOperation.kt
@@ -3020,7 +3019,6 @@ compiler/testData/diagnostics/tests/j+k/collectionsInKJKcall.kt
 compiler/testData/diagnostics/tests/j+k/collectorInference.kt
 compiler/testData/diagnostics/tests/j+k/computeIfAbsentConcurrent.kt
 compiler/testData/diagnostics/tests/j+k/contravariantIterable.kt
-compiler/testData/diagnostics/tests/j+k/defaultMethods.kt
 compiler/testData/diagnostics/tests/j+k/deprecations/forFakeOverrides.kt
 compiler/testData/diagnostics/tests/j+k/deprecations/forMixedOverride.kt
 compiler/testData/diagnostics/tests/j+k/deprecations/forOverrides.kt
@@ -5379,7 +5377,6 @@ compiler/testData/diagnostics/testsWithStdLib/annotations/jvmDefault/jvmDefaultW
 compiler/testData/diagnostics/testsWithStdLib/annotations/jvmDefault/jvmDefaultWithCompatibility/enable.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/jvmDefault/jvmDefaultWithoutCompatibility/disable.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/jvmDefault/jvmDefaultWithoutCompatibility/noCompatibility.kt
-compiler/testData/diagnostics/testsWithStdLib/annotations/jvmDefault/jvmDefaultsWithJava.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/jvmField/interface13.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/jvmField/jvmFieldApplicability_1_6.kt
 compiler/testData/diagnostics/testsWithStdLib/annotations/jvmOverloads/JvmOverloadWithNoDefaults.kt

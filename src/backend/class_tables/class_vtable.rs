@@ -19,6 +19,10 @@ use super::{
     Slot, SlotKey, TabledClass, ThrowableMember, Unsupported,
 };
 
+/// A property accessor whose slot needs a bridge: the slot, the declared and implemented
+/// property types, the leading operands (declared, implemented) and whether it is the setter.
+type BridgedAccessor = (u32, Ty, Ty, Vec<(Ty, Ty)>, bool);
+
 /// Build the table of `tabled`, whose superclass in this file (already tabled) is its `parent`.
 ///
 /// A local class extending a superclass another file laid out starts from that file's table, each
@@ -236,7 +240,7 @@ pub(super) fn class_table(
         // The same, for a property accessor whose base declares a different representation. It is
         // kept apart because neither end need be a source accessor, so the entry carries the two
         // property TYPES rather than two declaration ids.
-        let mut accessor_bridged: Vec<(u32, Ty, Ty, bool)> = Vec::new();
+        let mut accessor_bridged: Vec<BridgedAccessor> = Vec::new();
         for &overridden in overridden_functions.get(&fid).into_iter().flatten() {
             let matches =
                 same_representation(representation, function, &ir.functions[overridden as usize]);
@@ -292,13 +296,22 @@ pub(super) fn class_table(
                             // The base declares the property with a different REPRESENTATION, so
                             // its slot cannot hold this accessor. This one takes a slot of its own
                             // and the base's gets a bridge, exactly as a method's does.
-                            Some((slot, declared))
-                                if !representation.same(declared, implemented) =>
+                            Some((slot, declared, operands))
+                                if !representation.same(declared, implemented)
+                                    || operands.iter().any(|&(declared, implemented)| {
+                                        !representation.same(declared, implemented)
+                                    }) =>
                             {
-                                accessor_bridged.push((slot, declared, implemented, setter));
+                                accessor_bridged.push((
+                                    slot,
+                                    declared,
+                                    implemented,
+                                    operands,
+                                    setter,
+                                ));
                                 None
                             }
-                            Some((slot, _)) => Some(slot),
+                            Some((slot, _, _)) => Some(slot),
                             None => None,
                         }
                     }
@@ -369,11 +382,11 @@ pub(super) fn class_table(
                 target: fid,
             };
         }
-        for (base_slot, declared, implemented, setter) in accessor_bridged {
+        for (base_slot, declared, implemented, operands, setter) in accessor_bridged {
             vtable[base_slot as usize] = Slot::AccessorBridge {
                 declared,
                 implemented,
-                operands: Vec::new(),
+                operands,
                 setter,
                 target_slot: slot,
             };
@@ -434,14 +447,20 @@ pub(super) fn class_table(
             // A base declaring a different REPRESENTATION keeps its slot and takes a bridge, as
             // above: a synthesized field access is exactly as unusable through the base's carrier
             // as a source accessor would be.
-            let bridged = match replaces {
-                Some((slot, declared)) if !representation.same(declared, property.ty) => {
-                    Some((slot, declared))
+            let (replaced, bridged) = match replaces {
+                Some((slot, declared, operands))
+                    if !representation.same(declared, property.ty)
+                        || operands.iter().any(|&(declared, implemented)| {
+                            !representation.same(declared, implemented)
+                        }) =>
+                {
+                    (None, Some((slot, declared, operands)))
                 }
-                _ => None,
+                Some((slot, _, _)) => (Some(slot), None),
+                None => (None, None),
             };
-            let slot = match replaces.filter(|_| bridged.is_none()) {
-                Some((slot, _)) => {
+            let slot = match replaced {
+                Some(slot) => {
                     vtable[slot as usize] = entry;
                     slot
                 }
@@ -450,11 +469,11 @@ pub(super) fn class_table(
                     (vtable.len() - 1) as u32
                 }
             };
-            if let Some((base_slot, declared)) = bridged {
+            if let Some((base_slot, declared, operands)) = bridged {
                 vtable[base_slot as usize] = Slot::AccessorBridge {
                     declared,
                     implemented: property.ty,
-                    operands: Vec::new(),
+                    operands,
                     setter,
                     target_slot: slot,
                 };
