@@ -33714,7 +33714,7 @@ impl<'a> Checker<'a> {
         let actual = self.recorded_argument_type_for_expected(scope, argument, nominal, expected);
         let selected_intersection_projection = actual != nominal
             && self
-                .expr_access_path(argument)
+                .flow_read_path(argument)
                 .map(|path| self.lookup_intersection_narrowing(scope, &path))
                 .is_some_and(|constituents| constituents.contains(&actual));
         // A narrowing shadow carries the same runtime slot as its declaration. Record the chosen
