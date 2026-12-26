@@ -42,6 +42,7 @@ mod cast_targets;
 mod catches;
 mod checked_types;
 mod class_activation;
+mod class_extension;
 mod companion_blocks;
 mod compiled_inline_calls;
 mod unit_only_scaffolding;
@@ -1391,13 +1392,6 @@ pub enum FrDispatch {
 impl IrClass {
     pub fn fq_name_id(&self) -> TypeName {
         self.fq_name
-    }
-
-    /// A sealed classifier's direct subclasses in kotlinc's order: lexicographical by Kotlin FQ name.
-    pub fn sorted_sealed_subclasses(&self) -> Vec<TypeName> {
-        let mut subclasses: Vec<TypeName> = self.sealed_subclasses.iter_ids().collect();
-        subclasses.sort_by(|a, b| a.fq_name_cmp(*b));
-        subclasses
     }
 
     /// Whether the property named `name` carries `@JvmField`. Production common lowering retains the

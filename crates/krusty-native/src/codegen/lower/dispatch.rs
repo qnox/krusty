@@ -350,7 +350,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         if self.terminated {
             return Ok(None);
         }
-        self.dispatch_through(object, through, &params, ret, &arguments)
+        self.dispatch_in_class(class, object, through, &params, ret, &arguments)
     }
 
     /// A call through the receiver's vtable: `receiver.type.vtable[slot](receiver, args…)`.
@@ -581,7 +581,56 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         if self.terminated {
             return Ok(None);
         }
-        self.dispatch_through(object, slot, &carried, ret, &arguments)
+        self.dispatch_in_class(class, object, slot, &carried, ret, &arguments)
+    }
+
+    /// [`Self::dispatch_through`] for a receiver whose static class is `class`: a class that cannot
+    /// be extended holds in its own table the function every such receiver reaches, so that is
+    /// called without reading the table.
+    pub(super) fn dispatch_in_class(
+        &mut self,
+        class: ClassId,
+        receiver: Value,
+        through: model::Dispatch,
+        params: &[Ty],
+        ret: Ty,
+        arguments: &[Value],
+    ) -> Result<Option<Value>, Unsupported> {
+        if let Some(direct) = self.exact_class_member(class, through) {
+            return self.call_exact_member(receiver, direct, arguments);
+        }
+        self.dispatch_through(receiver, through, params, ret, arguments)
+    }
+
+    /// The function a class-table slot holds when the receiver's class is exactly `class`: the
+    /// class has no subclasses, so the slot of its own table is the one every receiver reads.
+    fn exact_class_member(&self, class: ClassId, through: model::Dispatch) -> Option<FuncId> {
+        let model::Dispatch::Class(slot) = through else {
+            return None;
+        };
+        if !self.file.ir.classes[class as usize].has_no_subclasses() {
+            return None;
+        }
+        self.file
+            .class_vtables
+            .get(&class)?
+            .get(slot as usize)
+            .copied()
+    }
+
+    /// A call of `function`, which the receiver's class table holds, made without reading the table.
+    fn call_exact_member(
+        &mut self,
+        receiver: Value,
+        function: FuncId,
+        arguments: &[Value],
+    ) -> Result<Option<Value>, Unsupported> {
+        self.null_check(receiver)?;
+        let func_ref = self.func_ref(function);
+        let mut all_arguments = vec![receiver];
+        all_arguments.extend_from_slice(arguments);
+        let call = self.emit_call(func_ref, &all_arguments)?;
+        Ok(self.builder.inst_results(call).first().copied())
     }
 
     /// A virtual call of a member property's default accessor, which has no function of its own: it
@@ -626,7 +675,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         if self.terminated {
             return Ok(None);
         }
-        self.dispatch_through(object, slot, &carried, ret, &arguments)
+        self.dispatch_in_class(class, object, slot, &carried, ret, &arguments)
     }
 
     /// `super.p` and `super.p = v` — the named class's own realization of a PROPERTY.

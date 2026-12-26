@@ -966,11 +966,11 @@ impl<'a> FileLowering<'a> {
         let base = self.class_base(class).to_string();
 
         let vtable = self.table_functions(&layout.vtable, layout.laid_out_superclass)?;
+        self.class_vtables.insert(class, vtable.clone());
         let declared = &self.ir.classes[class as usize];
         let instantiable = !(declared.is_interface || declared.is_abstract || declared.is_sealed);
         let itable = if self.ir.classes[class as usize].is_interface {
-            // An interface has no instances; its own table is the template a lambda converted to
-            // it starts from, and is read there rather than through this descriptor.
+            // An interface has no instances; a lambda converted to it starts from its own table.
             Vec::new()
         } else {
             self.table_functions(&layout.itable, layout.laid_out_superclass)?
@@ -2776,7 +2776,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let access = self.member_access(class, index, model::AccessorRole::Getter);
         if let Some(model::MemberPropertyAccess::Dispatch(slot)) = access {
             return Ok(self
-                .dispatch_through(object, slot, &[], property.ty, &[])?
+                .dispatch_in_class(class, object, slot, &[], property.ty, &[])?
                 .map(|value| (value, property.ty)));
         }
         if let Some(model::MemberPropertyAccess::Accessor(getter)) = access {
@@ -2848,7 +2848,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let property = self.file.ir.classes[class as usize].properties[index].clone();
         let field = match self.member_access(class, index, model::AccessorRole::Setter) {
             Some(model::MemberPropertyAccess::Dispatch(slot)) => {
-                self.dispatch_through(object, slot, &[property.ty], Ty::Unit, &[value])?;
+                self.dispatch_in_class(class, object, slot, &[property.ty], Ty::Unit, &[value])?;
                 return Ok(());
             }
             Some(model::MemberPropertyAccess::Accessor(setter)) => {

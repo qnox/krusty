@@ -232,7 +232,10 @@ impl BodyLowering<'_, '_, '_> {
         if self.terminated {
             return Ok(None);
         }
-        self.dispatch_through(object, through, params, ret, &arguments)
+        match self.file.ir.class_id_by_name(owner) {
+            Some(class) => self.dispatch_in_class(class, object, through, params, ret, &arguments),
+            None => self.dispatch_through(object, through, params, ret, &arguments),
+        }
     }
 
     /// The slot the module plan gives `target` in the table of `owner`, a class of another file.
