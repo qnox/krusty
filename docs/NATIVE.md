@@ -109,6 +109,18 @@ Rules for new runtime code:
    thread has recorded its registers and stack.
 8. Do not rely on "only one thread runs" except through a global tagged `lock`.
 
+### Runtime entries that touch shared state
+
+`crates/krusty-native/runtime/entries.tsv` lists, for every function the runtime exports, whether it
+reaches state tagged `lock` or `world-stopped`, directly or through the functions it calls:
+`yields` when it can hand the mutator lock to another thread, `locked` when it reads or writes shared
+state and never hands the lock over. A program that runs its threads in parallel
+(`-Xnative-parallel`) takes a runtime lock around a `locked` entry. The list is derived from the
+compiled objects and `state.tsv`, and a test fails for a function that is missing from it or listed
+with the wrong kind, so a new runtime function cannot be forgotten. The derivation follows
+relocations, so it does not see a call through a function pointer: an entry that calls back into
+compiled code is a `yields` entry whatever the table says.
+
 ## The linker
 
 The linker reads 64-bit little-endian ELF relocatables (`SHT_RELA` only) and writes an `ET_EXEC`
