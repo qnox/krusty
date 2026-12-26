@@ -34,16 +34,10 @@ tests/fixtures/klib_signatures/signatures.klib  # test KLIB input
 tests/fixtures/klib_wasm_js_external/host.klib  # test KLIB input
 tests/fixtures/klib_wasm_js_external_class/host.klib  # test KLIB input
 tests/fixtures/klib_wasm_js_external_function/host.klib  # test KLIB input
-tests/fixtures/klib_whole_program_inheritance/alternate.klib  # test KLIB input
-tests/fixtures/klib_whole_program_inheritance/caller.klib  # test KLIB input
-tests/fixtures/klib_whole_program_inheritance/caller_with_manifest.klib  # test KLIB input
 tests/fixtures/klib_whole_program_inheritance/native/caller.klib  # test KLIB input
 tests/fixtures/klib_whole_program_inheritance/native/owner.klib  # test KLIB input
-tests/fixtures/klib_whole_program_inheritance/owner.klib  # test KLIB input
-tests/fixtures/klib_whole_program_link/caller.klib  # test KLIB input
 tests/fixtures/klib_whole_program_link/native/caller.klib  # test KLIB input
 tests/fixtures/klib_whole_program_link/native/owner.klib  # test KLIB input
-tests/fixtures/klib_whole_program_link/owner.klib  # test KLIB input
 tests/fixtures/native_cinterop/direct_call.klib  # test KLIB input
 tests/fixtures/native_cinterop/struct_fields.klib  # test KLIB input
 crates/krusty-native/platform/2.4.21/linux_x64/org.jetbrains.kotlin.native.platform.iconv.klib  # platform KLIB built by scripts/platform-libraries.sh
