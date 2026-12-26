@@ -383,6 +383,13 @@ impl Checker<'_> {
         }
     }
 
+    /// A `throw`: its operand is checked against `Throwable`, as kotlinc does, so a generic call in
+    /// it (`throw a()`) infers its type argument from that expectation. The expression is `Nothing`.
+    pub(super) fn check_throw_operand(&mut self, scope: &CheckerScope<'_>, operand: ExprId) -> Ty {
+        self.expr_expected(scope, operand, Ty::obj("kotlin/Throwable"));
+        Ty::Nothing
+    }
+
     pub(super) fn check_return_target(
         &mut self,
         target: Option<ReturnTarget>,

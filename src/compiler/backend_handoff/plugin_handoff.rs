@@ -5,9 +5,15 @@
 use crate::backend::{BackendClassifierSource, CheckedBackendCallables};
 use crate::diag::Span;
 use crate::fir::{ExternalCallableId, ExternalPropertyId, OriginStore, SourceFileId};
-use crate::ir::{ExprId, IrFile};
+use crate::fir_lower::{
+    captured_value_parameter_identity, declare_synthesized_lambda, finish_synthesized_lambda,
+    SynthesizedLambdaBody, SynthesizedLambdaDeclaration,
+};
+use crate::ir::{
+    ExprId, IrCapturedDeclaration, IrCapturingCallable, IrExpr, IrFile, IrModuleSource,
+};
 use crate::plugins::runtime_declarations::{
-    BoundRuntimeFunction, PluginClassifier, PluginRuntime, RuntimeFunction,
+    BoundRuntimeFunction, PluginClassifier, PluginLambda, PluginRuntime, RuntimeFunction,
 };
 use crate::plugins::{CheckedSourceFacts, DependencyCallableShape, DependencyDeclaration};
 use crate::resolve::PluginRuntimeInventory;
@@ -99,14 +105,19 @@ pub(super) struct HandoffRuntime<'a> {
     classifiers: &'a dyn BackendClassifierSource,
     /// Each selected declaration, with the parameters the selecting plugin's transform appends.
     bound: Vec<(ExternalCallableId, Box<[Ty]>)>,
+    source: SourceFileId,
+    lambdas: usize,
 }
 
 impl<'a> HandoffRuntime<'a> {
     pub(super) fn new(
         runtime: &'a PluginRuntimeInventory,
         classifiers: &'a dyn BackendClassifierSource,
+        source: SourceFileId,
     ) -> Self {
         Self {
+            source,
+            lambdas: 0,
             runtime,
             classifiers,
             bound: Vec::new(),
@@ -129,6 +140,95 @@ impl PluginRuntime for HandoffRuntime<'_> {
 
     fn appended_parameters(&mut self, target: ExternalCallableId, appended: Vec<Ty>) {
         self.bound.push((target, appended.into_boxed_slice()));
+    }
+
+    fn overloads(&self, package: TypeName, name: &str) -> Vec<BoundRuntimeFunction> {
+        self.runtime.overloads(package, name)
+    }
+
+    fn record_overload_call(&mut self, overload: &BoundRuntimeFunction) {
+        self.bound.push((overload.target, Box::default()));
+    }
+
+    fn lambda(
+        &mut self,
+        ir: &mut IrFile,
+        lambda: PluginLambda,
+    ) -> Result<(ExprId, u32), &'static str> {
+        let origin = ir
+            .fir_origins
+            .get(&lambda.at)
+            .ok_or("a call without a source position")?
+            .fir_origin();
+        let name = format!("{}$plugin_lambda_{}", lambda.enclosing, self.lambdas);
+        self.lambdas += 1;
+        let identities = lambda
+            .captures
+            .iter()
+            .enumerate()
+            .map(|(ordinal, (_, _, name))| {
+                captured_value_parameter_identity(
+                    Some(name.clone()),
+                    ordinal as u32,
+                    IrCapturedDeclaration::Variable,
+                    IrCapturingCallable::Lambda,
+                    None,
+                )
+            })
+            .collect();
+        let function = declare_synthesized_lambda(
+            ir,
+            SynthesizedLambdaDeclaration {
+                name,
+                params: lambda.captures.iter().map(|&(_, ty, _)| ty).collect(),
+                identities,
+                ret: lambda.result,
+                enclosing_name: lambda.enclosing,
+                parent_lambdas: 0,
+                source: IrModuleSource {
+                    source: self.source,
+                    package: crate::types::type_name(
+                        &ir.package.as_deref().unwrap_or("").replace('.', "/"),
+                    ),
+                },
+            },
+        );
+        let captures = lambda
+            .captures
+            .iter()
+            .map(|&(local, ty, _)| {
+                let value = ir.add_expr(IrExpr::GetValue(local));
+                ir.set_logical_type(value, ty);
+                value
+            })
+            .collect();
+        ir.set_logical_type(lambda.body, lambda.result);
+        ir.copy_position(lambda.at, lambda.body);
+        // The lambda is written nowhere, so it ends on the line it starts on.
+        let line = ir.source_line(lambda.at);
+        if let Some(line) = line {
+            ir.set_end_line(lambda.body, line);
+        }
+        let expression = finish_synthesized_lambda(
+            ir,
+            SynthesizedLambdaBody {
+                function,
+                roots: vec![lambda.body],
+                result: lambda.result,
+                implicit_return: true,
+                unit_as_value: false,
+                origin,
+                arity: 0,
+                captures,
+            },
+        )
+        .map_err(|_| "this lambda")?;
+        ir.set_logical_type(expression, Ty::fun(Vec::new(), lambda.result));
+        ir.copy_position(lambda.at, expression);
+        if let Some(line) = line {
+            ir.set_end_line(expression, line);
+        }
+        Ok((expression, function))
     }
 
     fn classifier(&self, classifier: TypeName) -> Option<PluginClassifier> {
