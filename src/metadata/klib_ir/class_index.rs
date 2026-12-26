@@ -21,7 +21,7 @@ use super::symbols::KlibIrSignature;
 /// One class: the tree that holds it, and the member index taken at each class on the way from
 /// that tree's declaration to it.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct ClassAt {
+pub(crate) struct ClassAt {
     pub(super) tree: u32,
     pub(super) path: Box<[u32]>,
 }
