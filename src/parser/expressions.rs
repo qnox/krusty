@@ -3,6 +3,16 @@
 use super::*;
 
 impl Parser<'_> {
+    /// The source range of a `super` reference through its `<Type>` and `@label` qualifiers, as
+    /// kotlinc's `KtSuperExpression` covers them. Every other name keeps its own token.
+    fn super_reference_span(&self, name: &str, token: Span) -> Span {
+        if !name.starts_with("super") {
+            return token;
+        }
+        let last = self.t[self.i.saturating_sub(1)].span;
+        Span::new(token.lo, last.hi.max(token.hi))
+    }
+
     fn parse_call_type_args(&mut self) -> Option<(Vec<TypeRef>, Span)> {
         (self.at(TokenKind::Lt) && self.lookahead_is_type_args_call())
             .then(|| self.parse_type_argument_list())
@@ -1320,8 +1330,10 @@ impl Parser<'_> {
                     self.bump(); // '@'
                     let label = self.text().to_string();
                     self.bump(); // label
+                    let span = self.super_reference_span(&n, span);
                     return self.file.add_expr(Expr::Name(format!("{n}@{label}")), span);
                 }
+                let span = self.super_reference_span(&n, span);
                 let name = self.file.add_expr(Expr::Name(n), span);
                 if reserved_underscores {
                     self.file.unescaped_underscore_names.record_reference(name);
