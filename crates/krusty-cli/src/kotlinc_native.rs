@@ -59,6 +59,8 @@ Options:
         differs from it, or only in the quirks named (krusty's own)
     -Xkotlinc-native-runtime[=<quirk>,...] -> reproduce the details of kotlinc-native's runtime
         that krusty's faster runtime leaves out, or only the ones named (krusty's own)
+    -Xnative-parallel -> let the program's threads run on several cores (krusty's own; off by
+        default while it is built; today a program's threads still take turns)
     -help, -h -> usage info
 The language settings, -opt-in, -Xmulti-platform, the -Xfragments structure and the compiler
 plugin options are read as kotlinc reads them.
@@ -84,6 +86,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
     let mut target = None;
     let mut library = false;
     let mut nopack = false;
+    let mut parallel = false;
     let mut module_name = None;
     let mut fixes = QuirkFixes::NONE;
     let mut arguments = arguments.iter();
@@ -119,6 +122,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
                 }
             },
             "-nopack" => nopack = true,
+            "-Xnative-parallel" => parallel = true,
             "-output" | "-o" => output = Some(PathBuf::from(value()?)),
             "-target" => target = Some(value()?),
             "-module-name" => module_name = Some(value()?),
@@ -208,6 +212,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
     options.libraries = libraries;
     options.plugins = read.plugins;
     options.worker_threads = read.worker_threads;
+    options.parallel = parallel;
     options.output = output;
     options.module_name = module_name;
     options.separate_fragment_libraries = read.separate_fragment_libraries.clone();
@@ -224,6 +229,22 @@ mod tests {
 
     fn arguments(text: &str) -> Vec<String> {
         text.split(' ').map(str::to_string).collect()
+    }
+
+    #[test]
+    fn native_parallel_is_off_unless_asked_for() {
+        let Invocation::Compile(plain) =
+            parse(&arguments("-target linux_x64 a.kt")).expect("parses")
+        else {
+            panic!("a compilation")
+        };
+        assert!(!plain.parallel);
+        let Invocation::Compile(parallel) =
+            parse(&arguments("-target linux_x64 -Xnative-parallel a.kt")).expect("parses")
+        else {
+            panic!("a compilation")
+        };
+        assert!(parallel.parallel);
     }
 
     #[test]
