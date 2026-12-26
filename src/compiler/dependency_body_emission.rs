@@ -903,6 +903,9 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             .filter(|(_, function)| {
                 crate::backend::has_standalone_dependency_code(unit.ir(), *function)
             })
+            // A function the host realizes as JavaScript is the import a source call of it
+            // targets, published as the callable it is.
+            .chain(unit.js_external_functions())
             // A synthetic accessor the library generated for an inline function is no provider
             // declaration: only the bodies of this unit call it, so nothing is published for it.
             .filter(|(identity, _)| {
@@ -1526,6 +1529,11 @@ fn prepare_bodyless_externals(
     let mut visited = HashSet::default();
     while let Some(identity) = prep.pending.pop_front() {
         if !visited.insert(identity.clone()) {
+            continue;
+        }
+        // A function the host realizes as JavaScript has no emitted body whose callees need
+        // preparing, whatever its serialized body calls.
+        if capabilities.callees.js_external(&identity).is_some() {
             continue;
         }
         if let Some(target) = prep

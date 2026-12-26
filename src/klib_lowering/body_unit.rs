@@ -767,6 +767,24 @@ impl DependencyBodyUnit {
     /// Every exact dependency identity realized by this closed unit that a caller outside it can
     /// name, including functions reached transitively from its selected root. A private member
     /// of a value class is called only by its class's members in this unit.
+    /// The functions of this unit the host realizes as JavaScript, with the declaration each is:
+    /// the imports a source call of such a declaration targets.
+    pub fn js_external_functions(
+        &self,
+    ) -> impl Iterator<Item = (&KlibDependencyCallable, FunId)> + '_ {
+        let mut imports = self
+            .functions
+            .iter()
+            .filter(|(identity, function)| {
+                matches!(identity.declaration, KlibDeclarationSignature::Public(_))
+                    && self.ir.js_externals.contains_key(*function)
+            })
+            .map(|(identity, &function)| (identity, function))
+            .collect::<Vec<_>>();
+        imports.sort_unstable_by_key(|&(_, function)| function);
+        imports.into_iter()
+    }
+
     pub fn callable_functions(
         &self,
     ) -> impl Iterator<Item = (&KlibDependencyCallable, FunId)> + '_ {
@@ -880,6 +898,11 @@ impl DependencyBodyUnit {
             callable.identity(),
             sources,
             |linker, ir| {
+                // A root the host realizes as JavaScript is declared as that import and has no
+                // body to lower.
+                if linker.js_external(ir, callable.identity()).is_some() {
+                    return Ok(linker.functions[callable.identity()]);
+                }
                 let (arena, function) = linker
                     .sources
                     .bodies
