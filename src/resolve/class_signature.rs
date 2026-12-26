@@ -647,6 +647,7 @@ pub(super) struct GenericMemberPlan {
 }
 
 pub(super) struct GenericMemberQuery<'a> {
+    pub(super) args: &'a [ExprId],
     pub(super) partial_args: Option<&'a [Option<Ty>]>,
     pub(super) partial_arg_names: Option<&'a [Option<String>]>,
     pub(super) explicit_type_args: &'a [Ty],
