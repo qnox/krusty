@@ -152,6 +152,7 @@ const RUNTIME_PROVIDED: &[(&str, &str)] = &[
         "kt_type_double_iterator",
     ),
     ("kotlin/CharSequence", "kt_type_char_sequence"),
+    ("kotlin/text/Appendable", "kt_type_appendable"),
     ("kotlin/text/StringBuilder", "kt_type_string_builder"),
     ("kotlin/collections/ArrayList", "kt_type_mutable_list"),
     ("kotlin/collections/HashMap", "kt_type_hash_map"),
