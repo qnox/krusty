@@ -337,25 +337,7 @@ kt_boolean kt_has_no_interface_table(KRef object) {
    boxed primitives and the unsigned four. A class of the program that implements `Comparable` lists
    the same descriptor as these do, so membership in it says nothing about who supplies the order. */
 kt_boolean kt_has_builtin_order(KRef object) {
-    if (object == NULL) {
-        return false;
-    }
-    /* One compare per type, most common first, ending at the first match. Written as a chain of
-       `||` the compiler turned this into a vector compare of all thirteen addresses, which costs
-       about three times as many instructions as the two or three compares a hit needs. */
-    static const KType *const types[] = {&kt_type_int,   &kt_type_string, &kt_type_long,
-                                         &kt_type_double, &kt_type_char,   &kt_type_byte,
-                                         &kt_type_short,  &kt_type_boolean, &kt_type_float,
-                                         &kt_type_ubyte,  &kt_type_ushort, &kt_type_uint,
-                                         &kt_type_ulong};
-    const KType *type = object->header.type;
-#pragma clang loop unroll(disable) vectorize(disable) interleave(disable)
-    for (uint32_t i = 0; i < sizeof types / sizeof types[0]; i++) {
-        if (type == types[i]) {
-            return true;
-        }
-    }
-    return false;
+    return object != NULL && object->header.type->order_kind != KT_ORDER_NONE;
 }
 
 /* `a.compareTo(b)` where the static type says only `Comparable`.
@@ -384,42 +366,53 @@ kt_int kt_compare_any(KRef a, KRef b) {
     }
     /* `type` is the box's own descriptor, and both boxes carry it, so neither can be null and each
        payload is read straight from the box: an unbox call per side would repeat a null check that
-       just passed. `Int` and `String` are asked first, being what a sort compares. */
-#define KT_ORDER(kind, field)                                                                      \
-    if (type == &kt_type_##kind) {                                                                 \
-        return a->as.field < b->as.field ? -1 : (a->as.field > b->as.field ? 1 : 0);               \
-    }
-    KT_ORDER(int, int_value)
-    if (type == &kt_type_string) {
+       just passed. */
+#define KT_ORDER(field)                                                                            \
+    return a->as.field < b->as.field ? -1 : (a->as.field > b->as.field ? 1 : 0)
+    switch (type->order_kind) {
+    case KT_ORDER_INT:
+        KT_ORDER(int_value);
+    case KT_ORDER_STRING:
         return kt_string_compare_to(a, b);
-    }
-    KT_ORDER(long, long_value)
-    KT_ORDER(byte, byte_value)
-    KT_ORDER(short, short_value)
-    KT_ORDER(char, char_value)
-    KT_ORDER(boolean, boolean_value)
+    case KT_ORDER_LONG:
+        KT_ORDER(long_value);
+    case KT_ORDER_BYTE:
+        KT_ORDER(byte_value);
+    case KT_ORDER_SHORT:
+        KT_ORDER(short_value);
+    case KT_ORDER_CHAR:
+        KT_ORDER(char_value);
+    case KT_ORDER_BOOLEAN:
+        KT_ORDER(boolean_value);
 #undef KT_ORDER
-    if (type == &kt_type_float) {
+    case KT_ORDER_FLOAT:
         return kt_compare_float(a->as.float_value, b->as.float_value);
-    }
-    if (type == &kt_type_double) {
+    case KT_ORDER_DOUBLE:
         return kt_compare_double(a->as.double_value, b->as.double_value);
-    }
     /* The unsigned four. Each box holds the signed type's bits, so the comparison is the one the
        widths share once both sides are read as unsigned. */
-    if (type == &kt_type_ubyte || type == &kt_type_ushort || type == &kt_type_uint) {
-        uint32_t left = type == &kt_type_ubyte    ? (uint8_t)a->as.byte_value
-                        : type == &kt_type_ushort ? (uint16_t)a->as.short_value
-                                                  : (uint32_t)a->as.int_value;
-        uint32_t right = type == &kt_type_ubyte    ? (uint8_t)b->as.byte_value
-                         : type == &kt_type_ushort ? (uint16_t)b->as.short_value
-                                                   : (uint32_t)b->as.int_value;
+    case KT_ORDER_UBYTE: {
+        uint32_t left = (uint8_t)a->as.byte_value;
+        uint32_t right = (uint8_t)b->as.byte_value;
         return left < right ? -1 : (left > right ? 1 : 0);
     }
-    if (type == &kt_type_ulong) {
+    case KT_ORDER_USHORT: {
+        uint32_t left = (uint16_t)a->as.short_value;
+        uint32_t right = (uint16_t)b->as.short_value;
+        return left < right ? -1 : (left > right ? 1 : 0);
+    }
+    case KT_ORDER_UINT: {
+        uint32_t left = (uint32_t)a->as.int_value;
+        uint32_t right = (uint32_t)b->as.int_value;
+        return left < right ? -1 : (left > right ? 1 : 0);
+    }
+    case KT_ORDER_ULONG: {
         uint64_t left = (uint64_t)a->as.long_value;
         uint64_t right = (uint64_t)b->as.long_value;
         return left < right ? -1 : (left > right ? 1 : 0);
+    }
+    default:
+        break;
     }
     KT_FAIL("krusty: a comparison of a type the runtime has no order for\n");
     return 0;

@@ -63,6 +63,8 @@ pub(super) mod ktype {
     /// the note on `KType`. Absent when it binds none.
     pub const REFERENCE_CONTEXT_OFFSETS: u32 = 176;
     pub const REFERENCE_CONTEXT_COUNT: u32 = 184;
+    /// The `order_kind` word at 188 is the runtime's own to set and stays zero in every descriptor
+    /// emitted here, which is why it has no named offset.
     pub const SIZE: usize = 192;
 }
 
