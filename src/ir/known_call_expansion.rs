@@ -36,6 +36,12 @@ impl IrFile {
                 continue;
             }
             for site in self.call_sites_in(body) {
+                if matches!(self.expr(site), IrExpr::New { .. }) {
+                    if self.expand_construction(site, &mut next_temporary) {
+                        expanded += 1;
+                    }
+                    continue;
+                }
                 let IrExpr::Call {
                     callee,
                     dispatch_receiver: None,
@@ -95,6 +101,156 @@ impl IrFile {
         expanded
     }
 
+    /// Expand the construction at `site` into an allocation without its constructor followed by the
+    /// constructor's body, when the class is a plain one: the primary constructor selected, no
+    /// superclass state, no captures, no initialization of its own, and arguments in the class's
+    /// own order. The allocation is bound first and the arguments after it, in order, and the
+    /// result is the bound object.
+    fn expand_construction(&mut self, site: ExprId, next_temporary: &mut u32) -> bool {
+        let IrExpr::New {
+            internal,
+            args,
+            ctor_params,
+            ctor_desc,
+            external_target,
+            defaults,
+            ..
+        } = self.expr(site).clone()
+        else {
+            return false;
+        };
+        if ctor_desc.is_some() || external_target.is_some() || !defaults.is_empty() {
+            return false;
+        }
+        let Some(class_id) = self.class_id_by_name(internal) else {
+            return false;
+        };
+        if crate::backend::selected_constructor(self, site, class_id, ctor_params.as_deref())
+            != Some(0)
+        {
+            return false;
+        }
+        let class = &self.classes[class_id as usize];
+        let Some(init_body) = class.init_body else {
+            return false;
+        };
+        let plain = class.has_primary_ctor
+            && class.pre_super_param_fields.is_empty()
+            && class.super_args.is_empty()
+            && class.super_arg_prelude.is_empty()
+            && !class.has_non_top_superclass()
+            && class.activation.is_empty()
+            && class.constructor_prefix_count == 0
+            && class.ctor_args.len() == args.len()
+            && !(class.is_object
+                || class.is_companion
+                || class.is_abstract
+                || class.is_sealed
+                || class.is_interface
+                || class.is_enum
+                || class.is_value
+                || class.is_inner_class
+                || class.is_local_class
+                || class.is_anonymous_object
+                || class.is_script
+                || class.is_annotation
+                || class.is_data
+                || !class.captured_type_params.is_empty());
+        if !plain {
+            return false;
+        }
+        // A class that leaves its constructor-parameter stores implicit has them run first, in
+        // parameter order, each into the field the parameter names (or the next field), exactly
+        // as the backends' constructor frames do.
+        let body = if class.explicit_param_stores {
+            init_body
+        } else {
+            let mut next_field = 0;
+            let mut stores = Vec::new();
+            let fields: Vec<(usize, u32)> = class
+                .ctor_args
+                .iter()
+                .enumerate()
+                .filter(|(_, argument)| argument.is_field)
+                .map(|(index, argument)| {
+                    let field = argument.field_index.unwrap_or(next_field);
+                    next_field = field + 1;
+                    (index, field)
+                })
+                .collect();
+            for (index, field) in fields {
+                let receiver = self.add_expr(IrExpr::GetValue(0));
+                let value = self.add_expr(IrExpr::GetValue(index as u32 + 1));
+                stores.push(self.add_expr(IrExpr::SetField {
+                    receiver,
+                    class: class_id,
+                    index: field,
+                    value,
+                }));
+            }
+            stores.push(init_body);
+            self.add_expr(IrExpr::Block {
+                stmts: stores,
+                value: None,
+            })
+        };
+        let class = &self.classes[class_id as usize];
+        let function = crate::ir::IrFunction {
+            name: "<init>".to_owned(),
+            params: class.ctor_args.iter().map(|argument| argument.ty).collect(),
+            ret: crate::types::Ty::Unit,
+            body: Some(body),
+            is_static: false,
+            dispatch_receiver: Some(class.fq_name),
+            param_checks: Vec::new(),
+        };
+        let function_id = self.functions.len() as u32;
+        self.functions.push(function);
+        let allocation = self.add_expr(IrExpr::Allocation { class: class_id });
+        let no_bindings = HashMap::default();
+        let operands = std::iter::once(allocation)
+            .chain(args)
+            .map(InlineOperand::Value)
+            .collect();
+        let spliced = splice_inline_body(
+            self,
+            InlineBodySplice {
+                function: function_id,
+                body,
+                operands,
+                bindings: &no_bindings,
+                reified_bindings: &no_bindings,
+                statement: true,
+                label_prefix: "$known_new$",
+            },
+            next_temporary,
+        );
+        self.functions.pop();
+        let Ok(spliced) = spliced else {
+            return false;
+        };
+        let Some(&declaration) = spliced.statements.first() else {
+            return false;
+        };
+        let IrExpr::Variable { index, .. } = *self.expr(declaration) else {
+            return false;
+        };
+        let mut statements = spliced.statements;
+        match spliced.produced {
+            SplicedResult::Statement(statement) | SplicedResult::Value(statement) => {
+                statements.push(statement)
+            }
+        }
+        let value = self.add_expr(IrExpr::GetValue(index));
+        self.exprs[site as usize] = IrExpr::Block {
+            stmts: statements,
+            value: Some(value),
+        };
+        self.inline_regions.insert(site);
+        self.mark_inline_result_boundary(site);
+        true
+    }
+
     /// The functions a call may expand, with the body expression each is copied from: a body of at
     /// most [`EXPANDED_BODY_NODES`] expressions that calls no function of this file by
     /// `Callee::Local` (so one round of expansion is the whole expansion), is not suspend, and is
@@ -140,7 +296,7 @@ impl IrFile {
         crate::inline_expansion::mark_subtree(self, body, &mut nodes);
         let mut sites: Vec<ExprId> = nodes
             .into_iter()
-            .filter(|&node| matches!(self.expr(node), IrExpr::Call { .. }))
+            .filter(|&node| matches!(self.expr(node), IrExpr::Call { .. } | IrExpr::New { .. }))
             .collect();
         sites.sort_unstable();
         sites
