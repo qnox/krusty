@@ -119,6 +119,28 @@ impl JvmLibraries {
             })
     }
 
+    /// A mapped builtin property and its JVM getter are one property declaration, not a second
+    /// source function. Its exact realization stays, but the accessor is not published again in the
+    /// function namespace (or interface delegation would forward both), unless it also overrides a
+    /// superclass function.
+    pub(super) fn drop_mapped_property_accessor(
+        &self,
+        internal: TypeName,
+        mapping: &MappedBuiltinMember,
+        functions: &mut crate::libraries::FunctionSet,
+    ) {
+        let overrides = self.overrides_superclass_function(
+            internal,
+            &mapping.physical_name,
+            &mapping.descriptor,
+        );
+        functions.overloads.retain(|function| {
+            function.callable.physical_name() != mapping.physical_name
+                || function.callable.descriptor != mapping.descriptor
+                || (overrides && function.flags.realizes_kotlin_property)
+        });
+    }
+
     /// Record that a member function realizes the Kotlin property of `source_name`. The link is
     /// this provider's mapped member: the same physical method, including on a Java face that
     /// keeps the method instead of publishing the property. Common candidate selection reads
