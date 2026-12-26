@@ -38,6 +38,14 @@ pub(crate) enum ClassifierMiss {
 pub(crate) enum ClassifierRootMode {
     Type,
     ExpressionQualifier,
+    CallTarget,
+}
+
+impl ClassifierRootMode {
+    /// Whether an ambiguous classifier rung yields to lower rungs instead of stopping lookup.
+    pub(crate) fn skips_ambiguous_rung(self) -> bool {
+        matches!(self, Self::CallTarget | Self::ExpressionQualifier)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -254,6 +262,7 @@ impl SymbolResolver<'_> {
             ClassifierRootMode::ExpressionQualifier => {
                 self.scoped_expression_qualifier_in_scope(first)
             }
+            ClassifierRootMode::CallTarget => self.scoped_call_classifier_in_scope(first),
         };
         match root_selection {
             CandidateSelection::Selected(root) if segments.len() == 1 => {
@@ -434,4 +443,83 @@ fn record_completed_path(
         return;
     }
     completed.push(path);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{type_name, type_name_nested_child};
+
+    #[test]
+    fn call_target_root_skips_ambiguous_star_import_level_for_qualified_nested_path() {
+        struct QualifiedRootScope;
+
+        impl SymbolSource for QualifiedRootScope {
+            fn symbols(
+                &self,
+                namespace: SymbolNamespace,
+                name: &str,
+            ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
+                let internal = match namespace {
+                    SymbolNamespace::Package(package)
+                        if name == "Outer"
+                            && ["s1", "s2", "kotlin"]
+                                .iter()
+                                .any(|known| package.matches(known)) =>
+                    {
+                        Some(crate::types::type_name_child(package, name))
+                    }
+                    SymbolNamespace::Classifier(owner)
+                        if owner == type_name("kotlin/Outer") && name == "Nested" =>
+                    {
+                        Some(type_name_nested_child(owner, name))
+                    }
+                    _ => None,
+                };
+                std::sync::Arc::new(crate::libraries::ResolvedSymbols {
+                    builtin_classifier: false,
+                    classifier_name: internal,
+                    classifier_declaration: internal
+                        .map(crate::libraries::ClassifierDeclaration::Ordinary),
+                    classifier: internal.map(|_| {
+                        std::sync::Arc::new(crate::libraries::LibraryType::declaration_header())
+                    }),
+                    callables: crate::libraries::Callables::None,
+                    companion_extensions: crate::libraries::Callables::None,
+                    importable_declaration: false,
+                })
+            }
+        }
+
+        let imports = FunctionImportScope::new(
+            std::iter::empty(),
+            [
+                vec![type_name("use")],
+                vec![type_name("s1"), type_name("s2")],
+                vec![type_name("kotlin")],
+                Vec::new(),
+            ],
+        );
+        let resolver = SymbolResolver::new_import_scoped_with_module(
+            &crate::libraries::EmptySymbolSource,
+            &QualifiedRootScope,
+            &imports,
+        );
+        let (type_selection, type_failed) = resolver
+            .qualified_scoped_classifier_binding_in_scope("Outer.Nested", ClassifierRootMode::Type);
+        assert!(matches!(type_selection, CandidateSelection::Ambiguous));
+        assert_eq!(type_failed.as_deref(), Some("Outer"));
+
+        let (call_selection, call_failed) = resolver.qualified_scoped_classifier_binding_in_scope(
+            "Outer.Nested",
+            ClassifierRootMode::CallTarget,
+        );
+        match call_selection {
+            CandidateSelection::Selected(selected) => {
+                assert_eq!(selected.classifier, type_name("kotlin/Outer$Nested"));
+            }
+            _ => panic!("expected qualified CallTarget path to reach kotlin/Outer$Nested"),
+        }
+        assert_eq!(call_failed, None);
+    }
 }

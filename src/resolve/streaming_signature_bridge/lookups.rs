@@ -5,6 +5,7 @@ use super::super::source_type_resolution::bound_function_type_annotations;
 use super::*;
 use crate::fir::SignatureScope;
 use crate::symbol_resolver::qualified_classifiers::{ClassifierRootMode, UnresolvedSegment};
+use crate::symbol_resolver::{CandidateSelection, ScopedClassifier};
 
 impl ProductionSignatureSemantics<'_> {
     pub(super) fn resolved(ty: Ty) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
@@ -15,32 +16,37 @@ impl ProductionSignatureSemantics<'_> {
     /// file/import tower's own selection. Either carries the alias declaration that named it.
     pub(super) fn constructed_classifier(
         resolver: &crate::symbol_resolver::SymbolResolver<'_>,
-        lexical: Option<crate::symbol_resolver::ScopedClassifier>,
+        lexical: Option<ScopedClassifier>,
         spelling: &str,
-    ) -> Option<crate::symbol_resolver::ScopedClassifier> {
-        lexical.or_else(|| match resolver.scoped_classifier_in_scope(spelling) {
-            crate::symbol_resolver::CandidateSelection::Selected(selected) => Some(selected),
-            crate::symbol_resolver::CandidateSelection::Ambiguous
-            | crate::symbol_resolver::CandidateSelection::None => None,
-        })
+    ) -> Option<ScopedClassifier> {
+        lexical.or_else(
+            || match resolver.scoped_call_classifier_in_scope(spelling) {
+                CandidateSelection::Selected(selected) => Some(selected),
+                CandidateSelection::Ambiguous | CandidateSelection::None => None,
+            },
+        )
     }
 
     /// The classifier a call spelling constructs, with the alias declaration that named it on the
     /// winning scope-tower rung. A classifier already bound to its declaration names no alias.
     pub(super) fn bound_or_scoped_classifier(
         &self,
-        scope: crate::fir::SignatureScope,
+        scope: SignatureScope,
         spelling: &str,
         bound: Option<crate::fir::DeclarationId>,
-    ) -> Option<crate::symbol_resolver::ScopedClassifier> {
+    ) -> Option<ScopedClassifier> {
         match bound {
-            Some(declaration) => Some(crate::symbol_resolver::ScopedClassifier::new(
+            Some(declaration) => Some(ScopedClassifier::new(
                 self.bound_classifier_identity(declaration),
                 None,
             )),
             None => {
-                self.qualified_scoped_classifier_binding(scope, spelling, ClassifierRootMode::Type)
-                    .0
+                self.qualified_scoped_classifier_binding(
+                    scope,
+                    spelling,
+                    ClassifierRootMode::CallTarget,
+                )
+                .0
             }
         }
     }
@@ -683,7 +689,7 @@ impl ProductionSignatureSemantics<'_> {
     /// signature cannot be rendered through the legacy module-wide `ClassNames` projection.
     pub(super) fn qualified_classifier_binding(
         &self,
-        scope: crate::fir::SignatureScope,
+        scope: SignatureScope,
         spelling: &str,
     ) -> (Option<crate::types::TypeName>, Option<UnresolvedSegment>) {
         let (selected, failed_segment) =
@@ -723,13 +729,10 @@ impl ProductionSignatureSemantics<'_> {
     /// Only the file/import rung can select through an alias; a lexical classifier names none.
     fn qualified_scoped_classifier_binding(
         &self,
-        scope: crate::fir::SignatureScope,
+        scope: SignatureScope,
         spelling: &str,
         mode: ClassifierRootMode,
-    ) -> (
-        Option<crate::symbol_resolver::ScopedClassifier>,
-        Option<UnresolvedSegment>,
-    ) {
+    ) -> (Option<ScopedClassifier>, Option<UnresolvedSegment>) {
         let segments = spelling.split('.').collect::<Vec<_>>();
         let Some(&first) = segments.first() else {
             return (None, Some(UnresolvedSegment::new(spelling, 0)));
@@ -764,45 +767,39 @@ impl ProductionSignatureSemantics<'_> {
             // of them rank before the file and imports, as in a body.
             let inherited = || {
                 for &owner in &lexical_owners {
-                    match resolver.nested_classifier(Ty::obj_name(owner), first) {
-                        crate::symbol_resolver::CandidateSelection::Selected(classifier) => {
-                            return crate::symbol_resolver::CandidateSelection::Selected(
-                                classifier,
-                            );
-                        }
-                        crate::symbol_resolver::CandidateSelection::Ambiguous => {
-                            return crate::symbol_resolver::CandidateSelection::Ambiguous;
-                        }
-                        crate::symbol_resolver::CandidateSelection::None => {}
+                    let hit = resolver.nested_classifier(Ty::obj_name(owner), first);
+                    if !matches!(hit, CandidateSelection::None) {
+                        return hit;
                     }
                 }
-                crate::symbol_resolver::CandidateSelection::None
+                CandidateSelection::None
             };
+            let mut inherited_ambiguous = false;
             if current.is_none() {
                 match inherited() {
-                    crate::symbol_resolver::CandidateSelection::Selected(classifier) => {
-                        current = Some(classifier);
+                    CandidateSelection::Selected(classifier) => current = Some(classifier),
+                    CandidateSelection::Ambiguous => {
+                        if !mode.skips_ambiguous_rung() {
+                            return Some((None, Some(UnresolvedSegment::new(first, 0))));
+                        }
+                        inherited_ambiguous = true;
                     }
-                    crate::symbol_resolver::CandidateSelection::Ambiguous => {
-                        return Some((None, Some(UnresolvedSegment::new(first, 0))));
-                    }
-                    crate::symbol_resolver::CandidateSelection::None => {}
+                    CandidateSelection::None => {}
                 }
             }
             if current.is_none() {
                 let (selection, failed_segment) =
                     resolver.qualified_scoped_classifier_binding_in_scope(spelling, mode);
-                match selection {
-                    crate::symbol_resolver::CandidateSelection::Selected(classifier) => {
-                        return Some((Some(classifier), None));
-                    }
-                    crate::symbol_resolver::CandidateSelection::Ambiguous => {
-                        return Some((None, failed_segment));
-                    }
-                    crate::symbol_resolver::CandidateSelection::None => {
-                        return Some((None, failed_segment));
-                    }
-                }
+                return match selection {
+                    CandidateSelection::Selected(classifier) => Some((Some(classifier), None)),
+                    CandidateSelection::Ambiguous => Some((None, failed_segment)),
+                    CandidateSelection::None => Some((
+                        None,
+                        inherited_ambiguous
+                            .then(|| UnresolvedSegment::new(first, 0))
+                            .or(failed_segment),
+                    )),
+                };
             }
             let mut current = match current {
                 Some(classifier) => classifier,
@@ -1000,7 +997,7 @@ impl ProductionSignatureSemantics<'_> {
     /// imports supply it, provided exactly one of them has a companion object.
     pub(super) fn qualified_classifier_or_source_alias(
         &self,
-        scope: crate::fir::SignatureScope,
+        scope: SignatureScope,
         spelling: &str,
         mode: ClassifierRootMode,
     ) -> Option<crate::types::TypeName> {
