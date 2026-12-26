@@ -852,6 +852,7 @@ impl<'a> BodyLowering<'a> {
             .and_then(|count| count.checked_add(u32::from(has_dispatch_receiver)))
             .and_then(|count| count.checked_add(unbound_context_count))
             .and_then(|count| count.checked_add(u32::from(has_extension_receiver)))
+            .and_then(|count| count.checked_add(body.forwarded_super_argument_count()))
             .expect("too many FIR value slots");
         Self {
             constants: constant_evaluation::ConstantEvaluation::for_body(ir),
