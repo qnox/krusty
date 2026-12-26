@@ -917,9 +917,19 @@ pub(super) struct BodyLowering<'a> {
     constructed_return: Option<blocks::ConstructedReturn>,
     /// The values the closures and local declarations nested in this body mention.
     nested_reads: HashSet<&'a KlibIrSymbol>,
+    /// The values the closures and local declarations nested in this body assign.
+    nested_writes: HashSet<&'a KlibIrSymbol>,
+    /// The assignments of this frame, by the value they assign, and the ones lowered so far.
+    frame_stores: HashMap<&'a KlibIrSymbol, Vec<KlibIrExprId>>,
+    lowered_stores: HashSet<KlibIrExprId>,
     /// `nested_reads` was computed for this body's statements, so a local absent from it is known
     /// to be captured by no nested declaration.
     frame_values_recorded: bool,
+    /// The values this body and the declarations nested in it assign.
+    assigned: HashSet<&'a KlibIrSymbol>,
+    /// The closure parameters its function type proves non-null, which hold that proof while
+    /// the body assigns none of them.
+    proven_parameters: Vec<KlibIrSymbol>,
 }
 
 impl<'a> BodyLowering<'a> {
@@ -959,7 +969,12 @@ impl<'a> BodyLowering<'a> {
             local_classes: HashMap::default(),
             local_functions: HashMap::default(),
             nested_reads: HashSet::default(),
+            nested_writes: HashSet::default(),
+            frame_stores: HashMap::default(),
+            lowered_stores: HashSet::default(),
             frame_values_recorded: false,
+            assigned: HashSet::default(),
+            proven_parameters: Vec::new(),
         })
     }
 
@@ -1074,6 +1089,7 @@ impl<'a> BodyLowering<'a> {
                 origin: _,
             } => {
                 let ty = self.ty(expression, "assignment")?;
+                self.lowered_stores.insert(id);
                 (self.assignment(symbol, *value, ty)?, ty)
             }
             KlibIrExprKind::ConstructorCall {
@@ -1170,8 +1186,8 @@ impl<'a> BodyLowering<'a> {
                 origin: None,
             } => {
                 // A block's type is its source block's, which checked FIR lowering records itself.
-                self.ty(expression, "block")?;
-                return self.block(statements);
+                let ty = self.ty(expression, "block")?;
+                return self.block_of_type(statements, ty);
             }
             KlibIrExprKind::Block {
                 statements,
@@ -1772,6 +1788,16 @@ impl<'a> BodyLowering<'a> {
             return self.deferred_variable(id, ty);
         };
         let init = self.operand(initializer, ty)?;
+        // A `var` that copies a read the body proves non-null, and no code assigns, keeps that
+        // proof: nothing can make it `null`.
+        let copies_proven_read = ty.is_nullable()
+            && !self.assigned.contains(&variable.base.symbol)
+            && NullProvenRead::from_read(self.arena, initializer)
+                .is_some_and(|proof| self.null_proven.contains(&proof));
+        if copies_proven_read {
+            self.null_proven
+                .insert(NullProvenRead::Value(variable.base.symbol.clone()));
+        }
         // Initializers can declare locals of their own. Allocate the enclosing declaration only
         // after those locals, as checked FIR does, and keep its symbol invisible until then.
         let local = self.shared_if_captured(variable, self.locals.slot(variable, ty)?);
