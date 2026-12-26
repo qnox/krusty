@@ -175,76 +175,9 @@ impl Emitter<'_> {
         lhs: u32,
         rhs: u32,
     ) -> Option<(u32, u32, IrBinOp)> {
-        direct_primitive_compare_operands(self.ir, |expr| self.value_ty(expr), op, lhs, rhs)
+        krusty::ir::direct_primitive_compare(self.ir, |expr| self.value_ty(expr), op, lhs, rhs)
+            .map(|direct| (direct.receiver, direct.argument, direct.op))
     }
-}
-
-/// Unwrap `compare(a, b) <op> 0` to `(a, b, direct_op)` for the signed numeric types (`Byte`,
-/// `Short`, `Int`, `Long`, `Float`, `Double`).
-///
-/// `None` unless one side is the primitive three-way comparison and the other is the integer literal
-/// `0` — the only shape in which that result is meaningful. With the zero on the LEFT the
-/// comparison reverses (`0 < compare(a, b)` is `a > b`), so the operator is flipped rather than the
-/// operands, which keeps evaluation order.
-///
-/// kotlinc's direct comparison intrinsics (`lessFunByOperandType`) cover only the signed numeric
-/// types. `Boolean` and `Char` orderings stay `compareTo` calls (`Boolean.compare` /
-/// `Intrinsics.compare(II)I`) tested against zero so `ConstantConditionElimination` does not fold
-/// local `Char` constants before `StackPeepholeOptimizationsTransformer` simplifies the jump to
-/// `if_icmp<cond>`.
-fn direct_primitive_compare_operands(
-    ir: &IrFile,
-    mut value_ty: impl FnMut(u32) -> Ty,
-    op: IrBinOp,
-    lhs: u32,
-    rhs: u32,
-) -> Option<(u32, u32, IrBinOp)> {
-    use IrBinOp::*;
-    if !matches!(op, Lt | Le | Gt | Ge | Eq | Ne) {
-        return None;
-    }
-    let zero = |e: u32| matches!(ir.expr(e), IrExpr::Const(IrConst::Int(0)));
-    let (compared, direct) = if zero(rhs) {
-        (lhs, op)
-    } else if zero(lhs) {
-        let flipped = match op {
-            Lt => Gt,
-            Le => Ge,
-            Gt => Lt,
-            Ge => Le,
-            same => same,
-        };
-        (rhs, flipped)
-    } else {
-        return None;
-    };
-    let IrExpr::Call {
-        callee: call_callee,
-        dispatch_receiver: Some(receiver),
-        args,
-        ..
-    } = ir.expr(compared)
-    else {
-        return None;
-    };
-    let Callee::Intrinsic {
-        operation:
-            krusty::ir::IrIntrinsic::PrimitiveCompare {
-                relational_operator: true,
-                operand,
-            },
-        ..
-    } = &**call_callee
-    else {
-        return None;
-    };
-    let [argument] = args.as_slice() else {
-        return None;
-    };
-    if !operand.is_numeric() || value_ty(*receiver) == Ty::Char || value_ty(*argument) == Ty::Char {
-        return None;
-    }
-    Some((*receiver, *argument, direct))
 }
 
 fn drops_zero_operand(constant: &IrConst, op: IrBinOp, is_lhs: bool) -> bool {
@@ -261,64 +194,6 @@ fn drops_zero_operand(constant: &IrConst, op: IrBinOp, is_lhs: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use krusty::ir::IrIntrinsic;
-
-    fn add_compare(ir: &mut IrFile, operand: Ty, receiver: u32, argument: u32) -> u32 {
-        ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Intrinsic {
-                operation: IrIntrinsic::PrimitiveCompare {
-                    operand,
-                    relational_operator: true,
-                },
-                ret: Ty::Int,
-            }),
-            dispatch_receiver: Some(receiver),
-            args: vec![argument],
-        })
-    }
-
-    #[test]
-    fn char_and_boolean_orderings_stay_three_way_compare_calls() {
-        let mut ir = IrFile::default();
-        let a = ir.add_expr(IrExpr::Const(IrConst::Char(u16::MAX)));
-        let b = ir.add_expr(IrExpr::Const(IrConst::Char(0)));
-        let zero = ir.add_expr(IrExpr::Const(IrConst::Int(0)));
-        let char_cmp = add_compare(&mut ir, Ty::Int, a, b);
-        assert_eq!(
-            direct_primitive_compare_operands(
-                &ir,
-                |expr| if expr == a || expr == b {
-                    Ty::Char
-                } else {
-                    Ty::Int
-                },
-                IrBinOp::Lt,
-                char_cmp,
-                zero,
-            ),
-            None
-        );
-
-        let x = ir.add_expr(IrExpr::Const(IrConst::Int(1)));
-        let y = ir.add_expr(IrExpr::Const(IrConst::Int(2)));
-        let int_cmp = add_compare(&mut ir, Ty::Int, x, y);
-        assert_eq!(
-            direct_primitive_compare_operands(&ir, |_| Ty::Int, IrBinOp::Lt, int_cmp, zero),
-            Some((x, y, IrBinOp::Lt))
-        );
-        assert_eq!(
-            direct_primitive_compare_operands(&ir, |_| Ty::Int, IrBinOp::Lt, zero, int_cmp),
-            Some((x, y, IrBinOp::Gt))
-        );
-
-        let p = ir.add_expr(IrExpr::Const(IrConst::Boolean(false)));
-        let q = ir.add_expr(IrExpr::Const(IrConst::Boolean(true)));
-        let bool_cmp = add_compare(&mut ir, Ty::Boolean, p, q);
-        assert_eq!(
-            direct_primitive_compare_operands(&ir, |_| Ty::Boolean, IrBinOp::Lt, bool_cmp, zero),
-            None
-        );
-    }
 
     #[test]
     fn unsigned_zero_only_drops_on_rhs_of_equality() {
