@@ -46,7 +46,6 @@ coroutines/featureIntersection/breakWithNonEmptyStack.kt
 coroutines/featureIntersection/suspendInlineSuspendFinally.kt
 coroutines/inlineGenericFunCalledFromSubclass.kt
 coroutines/longRangeInSuspendCall.kt
-coroutines/tailCallOptimizations/crossinline.kt
 coroutines/varSpilling/fakeInlinerVariables.kt
 delegatedProperty/delegatedOverride.kt
 delegatedProperty/genericDelegateUncheckedCast1.kt
