@@ -603,8 +603,22 @@ impl BodyLowering<'_, '_, '_> {
         let init = self.file.file_init.ok_or_else(|| {
             "a top-level access before its file's initializer is declared".to_string()
         })?;
+        let flag = self.file.file_init_flag.ok_or_else(|| {
+            "a top-level access before its file's initializer flag is declared".to_string()
+        })?;
+        // Once the initializer has started (state 1) the call does nothing, so the test is
+        // made here and only the first access, or a failed one that rethrows, pays for the call.
+        let address = self.data_address(flag);
+        let state = self.builder.ins().load(types::I8, trusted(), address, 0);
+        let started = self.builder.ins().icmp_imm_u(IntCC::Equal, state, 1);
+        let call = self.builder.create_block();
+        let done = self.builder.create_block();
+        self.builder.ins().brif(started, done, &[], call, &[]);
+        self.continue_in(call);
         let init = self.func_ref(init);
         self.emit_call(init, &[])?;
+        self.builder.ins().jump(done, &[]);
+        self.continue_in(done);
         Ok(())
     }
 

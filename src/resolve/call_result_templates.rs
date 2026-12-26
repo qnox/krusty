@@ -504,7 +504,18 @@ impl Checker<'_> {
         &self,
         expression: ExprId,
     ) -> Option<&GenericSig> {
-        match self.resolved_calls.get(&expression)? {
+        // A `value(args)` call keeps its selected operator on the invoke handoff.
+        let target = match self.resolved_calls.get(&expression) {
+            Some(target) => target,
+            None => match self.expr_lowers.get(&expression)? {
+                ExprLowering::Invoke {
+                    kind: InvokeKind::Operator { target, .. },
+                    ..
+                } => target,
+                _ => return None,
+            },
+        };
+        match target {
             ResolvedCall::Member(member) => member.member.generic_sig.as_ref(),
             ResolvedCall::TopLevel(call) => call.callable.generic_sig.as_deref(),
             ResolvedCall::Companion(member) => member.generic_sig.as_ref(),
