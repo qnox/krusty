@@ -866,6 +866,47 @@ pub(super) struct LambdaCall<'a> {
     pub(super) arg_tys: &'a [Ty],
 }
 
+impl MemberExtensionFunctionCandidate {
+    fn parts(&self) -> MemberExtensionParts<'_> {
+        MemberExtensionParts {
+            ranked: &self.ranked,
+            diagnostic_candidate: &self.diagnostic_candidate,
+            visible_params: &self.visible_params,
+        }
+    }
+}
+
+/// The selection among the applicable candidates of the highest priority: the most specific one,
+/// or every survivor when none is.
+pub(super) fn finish_selection(
+    source: &dyn SymbolSource,
+    lambda_syntax: Option<&crate::ast::File>,
+    (args, arg_tys): (&[ExprId], &[Ty]),
+    candidates: Vec<MemberExtensionFunctionCandidate>,
+    maximal: Vec<usize>,
+) -> MemberExtensionFunctionSelection {
+    let maximal = most_specific_member_extensions(
+        source,
+        lambda_syntax.map(|file| LambdaCall {
+            file,
+            args,
+            arg_tys,
+        }),
+        &candidates,
+        maximal,
+        MemberExtensionFunctionCandidate::parts,
+    );
+    match maximal.as_slice() {
+        [index] => MemberExtensionFunctionSelection::Selected(Box::new(candidates[*index].clone())),
+        _ => MemberExtensionFunctionSelection::Ambiguous(
+            maximal
+                .into_iter()
+                .map(|index| candidates[index].clone())
+                .collect(),
+        ),
+    }
+}
+
 /// The most specific of `maximal`, as for an ordinary call: eager lambda fits, then declaration
 /// specificity, then the lambda-result refinement of a tie. `lambda` is absent when the call
 /// writes no lambda syntax to refine by.

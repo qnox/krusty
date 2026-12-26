@@ -22593,32 +22593,13 @@ fn member_extension_function_with(
             },
         ));
     }
-    let maximal = member_extension_selection::most_specific_member_extensions(
+    member_extension_selection::finish_selection(
         source,
-        probes
-            .lambda_syntax
-            .map(|file| member_extension_selection::LambdaCall {
-                file,
-                args,
-                arg_tys,
-            }),
-        &candidates,
+        probes.lambda_syntax,
+        (args, arg_tys),
+        candidates,
         maximal,
-        |candidate| member_extension_selection::MemberExtensionParts {
-            ranked: &candidate.ranked,
-            diagnostic_candidate: &candidate.diagnostic_candidate,
-            visible_params: &candidate.visible_params,
-        },
-    );
-    match maximal.as_slice() {
-        [index] => MemberExtensionFunctionSelection::Selected(Box::new(candidates[*index].clone())),
-        _ => MemberExtensionFunctionSelection::Ambiguous(
-            maximal
-                .into_iter()
-                .map(|index| candidates[index].clone())
-                .collect(),
-        ),
-    }
+    )
 }
 
 pub(crate) fn function_import_scope(
