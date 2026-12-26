@@ -1238,6 +1238,24 @@ impl Checker<'_> {
             // inference can make `<T> f(T)` and `<T> f(() -> T)` both specialize to the same lambda
             // type, but Kotlin still chooses the structurally functional declaration. Named/vararg
             // calls need this exact mapping; positional reconstruction would depend on spelling.
+            // An argument adapted through SAM conversion is compared as the function type its
+            // parameter converts to: kotlinc ranks `Fn<Any, Any>` over `Fn<String, Any>` there
+            // because `(Any) -> Any` is the more specific function type.
+            let converted_function = |argument: usize| {
+                score
+                    .sam_signatures
+                    .get(argument)
+                    .and_then(Option::as_ref)
+                    .map(|sam| {
+                        Ty::fun_with_shape(
+                            sam.params.clone(),
+                            sam.ret,
+                            sam.context_count,
+                            sam.has_receiver,
+                            sam.suspend,
+                        )
+                    })
+            };
             let declaration_specificity_params = argument_parameters
                 .iter()
                 .copied()
@@ -1245,6 +1263,9 @@ impl Checker<'_> {
                 .enumerate()
                 .map(|(argument, (visible_parameter, whole_array))| {
                     let parameter = *shape.parameter_indices.get(visible_parameter)?;
+                    if let Some(function) = converted_function(argument) {
+                        return Some(function);
+                    }
                     let mut declared = *signature.params.get(parameter)?;
                     if shape.call_sig.vararg_index == Some(visible_parameter)
                         && !whole_array
@@ -1268,6 +1289,9 @@ impl Checker<'_> {
                 .enumerate()
                 .map(|(argument, (visible_parameter, whole_array))| {
                     let parameter = *shape.parameter_indices.get(visible_parameter)?;
+                    if let Some(function) = converted_function(argument) {
+                        return Some(function);
+                    }
                     let declared = *declared_signature.params.get(parameter)?;
                     Some(
                         if shape.call_sig.vararg_index == Some(visible_parameter)
