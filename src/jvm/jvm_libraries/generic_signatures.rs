@@ -515,6 +515,12 @@ impl<'a> JavaGenericMethod<'a> {
             scope,
         }
     }
+
+    /// The method read against the enhancement row of `owner`, the declaration it overrides.
+    pub(super) fn enhanced_by(mut self, owner: TypeName) -> Self {
+        self.owner = owner;
+        self
+    }
 }
 
 impl JvmLibraries {
@@ -999,6 +1005,28 @@ mod constructor_inference_signature_tests {
             assert_eq!(crate::types::type_parameter_source_name(formal), "T");
         }
     }
+}
+
+/// The function type a Java class realizes through its single `invoke` member.
+pub(super) fn function_interface_signature(
+    supertypes: &TypeNameList,
+    members: &[LibraryMember],
+) -> Option<Ty> {
+    if !supertypes.contains_name(type_name("kotlin/Function")) {
+        return None;
+    }
+    let mut invokes = members.iter().filter(|member| member.name == "invoke");
+    let invoke = invokes.next()?;
+    if invokes.next().is_some() {
+        return None;
+    }
+    let (params, ret) = invoke
+        .generic_sig
+        .as_ref()
+        .map_or((&*invoke.params, invoke.ret), |signature| {
+            (&*signature.params, signature.ret)
+        });
+    Some(Ty::fun(params.to_vec(), ret))
 }
 
 pub(super) fn gsig_unbox_wrapper(g: Ty) -> Ty {

@@ -394,17 +394,60 @@ pub(super) fn java_platform_nullable_parameters(
 /// (`java.lang.Throwable` for `kotlin.Throwable`) is not a Java declaration in Kotlin's scope:
 /// kotlinc's `JvmMappedScope` shows the builtin declaration it overrides instead, so an override
 /// gives it that declaration's result without marking it enhanced.
+/// The classes a Java call's nullability is read from.
+#[derive(Clone, Copy)]
+pub(super) struct CallOwners {
+    /// The class that declares the method.
+    pub(super) declaring: TypeName,
+    /// The class whose predefined enhancement row applies: the declaring class, or the JDK
+    /// declaration it overrides.
+    pub(super) enhancement: TypeName,
+}
+
+impl CallOwners {
+    /// kotlinc enhances a Java override with the predefined row of the declaration it overrides
+    /// (`ConcurrentHashMap.computeIfAbsent` reads `Map.computeIfAbsent`). `classes` is the class
+    /// whose member table is read and the class that declares the call.
+    pub(super) fn resolve(
+        classpath: &super::super::classpath::Classpath,
+        (class, declaring): (TypeName, TypeName),
+        method: &super::super::classreader::MethodSig,
+        java_semantics: bool,
+    ) -> Self {
+        let enhancement = if java_semantics && !method.is_static() {
+            super::super::mapped_builtin_declarations::enhancement_owner(
+                class,
+                &method.name,
+                &method.descriptor,
+                |class, owner| {
+                    super::classifier_facts::class_implements_name(classpath, class, owner)
+                },
+            )
+        } else {
+            class
+        };
+        Self {
+            declaring,
+            enhancement,
+        }
+    }
+}
+
 /// Publish the nullability of a Java call's parameters and result. Keep declared parameter
 /// qualifiers separate from the predefined enhancements used to shape Kotlin forwarders.
 pub(super) fn publish_call(
     member: &mut crate::libraries::LibraryMember,
     platform_nullable_params: Vec<bool>,
-    owner: TypeName,
+    owners: CallOwners,
     method: &super::super::classreader::MethodSig,
     scope: JavaNullnessScope,
     enclosing_prefix: usize,
     physical_params: &[Ty],
 ) {
+    let CallOwners {
+        declaring: owner,
+        enhancement: enhancement_owner,
+    } = owners;
     let annotations = method.parameter_nullability_after(enclosing_prefix);
     if scope == JavaNullnessScope::Marked || annotations.contains(&Some(JavaNullability::NotNull)) {
         let declared_params = member
@@ -443,7 +486,7 @@ pub(super) fn publish_call(
     let enhanced = (0..platform_nullable_params.len())
         .map(|index| {
             crate::jvm::mapped_builtin_declarations::classpath_jdk_parameter_rejects_null(
-                owner,
+                enhancement_owner,
                 &method.name,
                 &method.descriptor,
                 index,
@@ -457,7 +500,7 @@ pub(super) fn publish_call(
         .as_ref()
         .map_or(member.ret, |sig| sig.ret);
     member.call_sig.result_enhancement =
-        java_result_enhancement(owner, method, scope, declared_result);
+        java_result_enhancement(owner, enhancement_owner, method, scope, declared_result);
     if scope == JavaNullnessScope::Marked {
         if let Some(signature) = &member.generic_sig {
             member.enhanced_result.marks = marked_result(signature.ret).declared();
@@ -496,6 +539,7 @@ fn marked_result(ty: Ty) -> crate::libraries::TypeEnhancement {
 
 fn java_result_enhancement(
     owner: TypeName,
+    enhancement_owner: TypeName,
     method: &super::super::classreader::MethodSig,
     scope: JavaNullnessScope,
     declared_result: Ty,
@@ -506,7 +550,7 @@ fn java_result_enhancement(
             && !declared_result.non_null().is_ty_param()
             && super::super::physical_type::method_return_slot(&method.descriptor).reference)
         || crate::jvm::mapped_builtin_declarations::classpath_jdk_result_is_not_null(
-            owner,
+            enhancement_owner,
             &method.name,
             &method.descriptor,
         )
