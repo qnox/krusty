@@ -24,10 +24,6 @@ impl Checker<'_> {
                 Some(ty) => self.expr_expected(scope, lhs, Ty::nullable(ty)),
                 None => self.expr(scope, lhs),
             };
-            // The non-null LHS constrains an otherwise underdetermined generic fallback:
-            // `map[key] ?: emptyList()` must infer the element type from `map[key]`, just as the
-            // same generic call is retyped from an enclosing callable parameter elsewhere.
-            let mut lt = lt0.not_null_operator_result(self.file.language.reference);
             // The right operand runs only when the left is null, so a cast or assignment it proves
             // must not become a fact of the value that took the left operand.
             let rhs_scope = scope.child(ScopeKind::Block);
@@ -40,20 +36,12 @@ impl Checker<'_> {
             }
             let rt = match conditional_expected {
                 Some(ty) => self.expr_expected(&rhs_scope, rhs, ty),
-                // The bottom type contributes no constraint to the other branch. In particular,
-                // `null ?: run { statement }` must infer `run` from its lambda as `Unit`; forcing
-                // the non-null form of `Null` (`Nothing`) into the RHS instead asks the lambda to
-                // return `Nothing` and rejects every normally-completing statement.
-                None if lt == Ty::Nothing || self.branch_result_is_open(lhs) => {
-                    self.expr(&rhs_scope, rhs)
-                }
-                // The fallback is the elvis call's second argument: typed open, then fitted to the
-                // left's type variable, so integer constants and lambda results take the left's
-                // type whatever syntax the fallback has.
-                None => {
-                    let open = self.expr(&rhs_scope, rhs);
-                    self.fit_fallback_to_left(&rhs_scope, rhs, lt, open)
-                }
+                // The fallback is the elvis call's second argument. Like an `if` branch it is typed
+                // open and then joined with the left operand: an integer constant takes the left's
+                // type, and a call result is rebound against the left operand's evidence below.
+                // The bottom type contributes no constraint, so `null ?: run { statement }` still
+                // infers `run` from its lambda as `Unit`.
+                None => self.expr(&rhs_scope, rhs),
             };
             let fixed = self.expectation_fixes_branches(scope, e, conditional_expected);
             let rhs_evidence = self.branch_sibling_type(rhs, rt);
@@ -63,7 +51,10 @@ impl Checker<'_> {
             // Each branch is an argument of the elvis operator's own generic call, so a projected
             // value it yields is captured where that branch is evaluated.
             let lt0 = self.capture_value(scope, lhs, lt0);
-            lt = lt0.not_null_operator_result(self.file.language.reference);
+            // The non-null left operand constrains an otherwise underdetermined generic fallback:
+            // `map[key] ?: emptyList()` infers the element type from `map[key]` through the rebind
+            // below.
+            let lt = lt0.not_null_operator_result(self.file.language.reference);
             let lhs_evidence = self.branch_sibling_type(lhs, lt);
             let rt = self.rebind_conditional_branch(rhs, lhs_evidence, rt, fixed, |c, exp| {
                 c.expr_expected(&rhs_scope, rhs, exp)
@@ -141,29 +132,6 @@ impl Checker<'_> {
             result
         };
         self.set(e, t)
-    }
-
-    /// Re-solve an open fallback against the left operand's type when its own result cannot be
-    /// the elvis result, as the elvis call's one type variable takes both operands' bounds. A
-    /// fallback that cannot take the left's type (`n ?: i` with an `Int` beside a `Long?`) keeps
-    /// its own type and joins with the left's.
-    fn fit_fallback_to_left(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        rhs: ExprId,
-        left: Ty,
-        open: Ty,
-    ) -> Ty {
-        if open == Ty::Error || self.receiver_is_assignable(open, Ty::nullable(left)) {
-            return open;
-        }
-        let diagnostics = self.diags.diags.len();
-        let fitted = self.expr_expected(scope, rhs, left);
-        if fitted != Ty::Error && self.diags.diags.len() == diagnostics {
-            return fitted;
-        }
-        self.diags.diags.truncate(diagnostics);
-        self.expr(scope, rhs)
     }
 
     /// What a non-null value of the left operand proves, recorded on `target`: a stable `x` is

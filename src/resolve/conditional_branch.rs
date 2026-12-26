@@ -402,8 +402,53 @@ impl Checker<'_> {
             return None;
         }
         let signature = self.selected_generic_call_signature(expression)?;
-        crate::symbol_resolver::has_result_only_formal(signature)
-            .then_some(std::borrow::Cow::Borrowed(signature))
+        (crate::symbol_resolver::has_result_only_formal(signature)
+            || self.result_formals_fixed_only_by_integer_literals(expression, signature))
+        .then_some(std::borrow::Cow::Borrowed(signature))
+    }
+
+    /// Whether every formal the result mentions is constrained only by integer-literal arguments
+    /// (`same(0)`). Such a literal has no type of its own until its use fixes one, so the call is
+    /// still open to a sibling branch exactly like a result-only formal: `if (c) n else same(0)`
+    /// with `n: Long?` completes `same` against `Long?`.
+    fn result_formals_fixed_only_by_integer_literals(
+        &self,
+        expression: ExprId,
+        signature: &GenericSig,
+    ) -> bool {
+        let Expr::Call { args, .. } = self.file.expr(expression) else {
+            return false;
+        };
+        let positional = self
+            .file
+            .call_arg_names
+            .get(&expression.0)
+            .is_none_or(|names| names.iter().all(Option::is_none));
+        if !positional || args.len() != signature.params.len() || signature.receiver.is_some() {
+            return false;
+        }
+        let mut result_formals = signature
+            .formals
+            .iter()
+            .filter(|formal| {
+                crate::types::ty_mentions_param(signature.ret, std::slice::from_ref(*formal))
+            })
+            .peekable();
+        result_formals.peek().is_some()
+            && result_formals.all(|formal| {
+                let formal = std::slice::from_ref(formal);
+                let mut mentions = signature
+                    .params
+                    .iter()
+                    .zip(args)
+                    .filter(|(parameter, _)| crate::types::ty_mentions_param(**parameter, formal))
+                    .peekable();
+                mentions.peek().is_some()
+                    && mentions.all(|(_, argument)| {
+                        super::integer_constants::folded_integer_literal(self.file, *argument)
+                            .is_some()
+                    })
+            })
     }
 
     /// Whether the call selected at `call` recorded no solution for its `formal` at `index`. A

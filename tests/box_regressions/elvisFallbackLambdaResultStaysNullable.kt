@@ -39,8 +39,9 @@ fun fallbackForms(n: Long?, m: Long?, i: Int, c: Boolean): Long {
     val viaParens = n ?: (0)
     val viaChain = n ?: m ?: 0
     val joined = n ?: i
+    val branchGeneric: Long = (if (c) n else same(0)) ?: 0
     val widened: Long = viaGeneric
-    val sum: Long = viaRun + widened + viaIf + viaParens + viaChain
+    val sum: Long = viaRun + widened + viaIf + viaParens + viaChain + branchGeneric
     return if (joined is Long) sum + joined else sum + (joined as Int)
 }
 
