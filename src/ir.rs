@@ -539,6 +539,11 @@ pub enum IrExpr {
         /// A coercion whose operand type is already a subtype of the target, or a written cast
         /// whose operand class already is (nullability aside), as the checker proved.
         upcast: bool,
+        /// A cast the type flow itself proved: the checker narrowed the operand to `type_operand`
+        /// because a test or assignment that dominates this use already established it, so the
+        /// value cannot fail the check. A backend that must keep the check for JVM verification may
+        /// ignore the fact; one with no verifier (Native) skips the run-time test.
+        flow_proven: bool,
         /// A declaration-result coercion whose value the checker consumes as another conversion
         /// (a widening to the nullable type) or as a suspension point's result, so that no
         /// `kotlin.Number` read applies to it: the checker selected none for the type the value

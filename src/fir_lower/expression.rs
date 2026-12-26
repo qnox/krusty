@@ -1821,7 +1821,8 @@ impl BodyLowering<'_> {
                     to.get(),
                 )
                 .with_same_erased_upper_bound(same_erased_upper_bound)
-                .with_upcast(upcast),
+                .with_upcast(upcast)
+                .with_flow_proven(true),
             ),
             FirConversionKind::PlatformNarrowing { narrowing, to } => {
                 let check = self
