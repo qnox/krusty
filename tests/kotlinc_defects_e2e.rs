@@ -1098,7 +1098,8 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::KlibReferenceAdapterParametersHaveAdapterOrigin
         | Quirk::NanOperandFoldedToConstant
         // A Native runtime detail has its program in `runtime_detail`.
-        | Quirk::SingleElementListIsArrayList => None,
+        | Quirk::SingleElementListIsArrayList
+        | Quirk::NativeUnboxedScalarIsReboxed => None,
     }
 }
 
@@ -1118,6 +1119,11 @@ fn runtime_detail(quirk: Quirk) -> Option<RuntimeDetail> {
             source: include_str!("kotlinc_native_runtime/singleElementListIsArrayList.kt"),
             kotlinc_native: "grew to 2; grew to 2",
             krusty: "read-only; read-only",
+        }),
+        Quirk::NativeUnboxedScalarIsReboxed => Some(RuntimeDetail {
+            source: include_str!("kotlinc_native_runtime/unboxedScalarIsReboxed.kt"),
+            kotlinc_native: "new box; new box",
+            krusty: "same box; same box",
         }),
         _ => None,
     }

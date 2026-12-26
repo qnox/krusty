@@ -844,6 +844,16 @@ quirks! {
         kind: NativeRuntime,
         platforms: [Native],
     }
+    /// Kotlin/Native boxes a scalar again each time one is stored into a generic position, even
+    /// when the scalar was just read out of a box: an element read from a list and written back
+    /// into another is a new object. Kotlin promises no identity for a boxed scalar, so krusty's
+    /// Native runtime hands the box it read back instead of allocating a second one.
+    NativeUnboxedScalarIsReboxed {
+        since: None,
+        fixed_in: None,
+        kind: NativeRuntime,
+        platforms: [Native],
+    }
     /// Kotlin/Native and Kotlin/Wasm check no receiver for `null`: a member call, property access
     /// or array access on a `null` that an unchecked cast or kotlinc's own code let through as a
     /// non-null type reads through it, so a Native program dies of a segmentation fault and a Wasm
