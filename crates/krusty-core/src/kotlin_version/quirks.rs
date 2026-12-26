@@ -1154,6 +1154,16 @@ quirks! {
         kind: Defect,
         platforms: [WasmJs, WasmWasi],
     }
+    /// kotlinc on the JVM keeps no null check on a cast of a nullable boxed value class to a
+    /// non-null supertype (`ic as Any` with `ic: ICInt?`): a `null` passes as the `Any` result,
+    /// where Kotlin/Native throws `NullPointerException`, as the language rule for a cast to a
+    /// non-null type says. Fixed, the cast keeps its null check.
+    NullableBoxedValueClassCastToSupertypeKeepsNull {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Jvm],
+    }
     /// A copy of an inline function's anonymous object that renames its own outer instance
     /// (`this$0$inline_fun`) numbers the new field after how many fields share the base name, so
     /// beside a declared field of the numbered name it declares one name twice and the JVM refuses
