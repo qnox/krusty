@@ -539,7 +539,7 @@ fn protected_property_parameter_names(
 /// Plan the private and protected member bridges and hand them to the emit run.
 ///
 /// Both emission passes read the same IR and the bridges depend on neither dead nor rescued
-/// lambdas, so only the discovery pass computes them. The static accessors do depend on which
+/// lambdas, so they are planned once before the first pass. The static accessors do depend on which
 /// lambda implementations are emitted, so [`static_accessors::replan`] runs on every pass.
 pub(super) fn plan_member_bridges(
     ir: &IrFile,
