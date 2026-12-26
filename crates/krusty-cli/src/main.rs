@@ -253,6 +253,19 @@ impl From<String> for CompileError {
     }
 }
 
+/// A plugin host failure as a compile's: a refusal of what krusty cannot run, or kotlinc's error.
+fn hosted_failure(failure: krusty_cli::plugin_host::HostedPluginFailure) -> CompileError {
+    use krusty_cli::plugin_host::HostedPluginFailure as Failure;
+    let (message, plugin_refusal) = match failure {
+        Failure::Refusal(message) => (message, true),
+        Failure::CompilationError(message) => (message, false),
+    };
+    CompileError {
+        report: format!("error: {message}\n"),
+        plugin_refusal,
+    }
+}
+
 impl std::fmt::Display for CompileError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(&self.report)
@@ -923,20 +936,18 @@ pub fn compile(opts: &cli::Options, stderr: Printed<'_>) -> Result<usize, Compil
             &hosted_options,
             &mut writer,
         )
-        .map_err(|failure| match failure {
-            krusty_cli::plugin_host::HostedPluginFailure::Refusal(message) => CompileError {
-                report: format!("error: {message}\n"),
-                plugin_refusal: true,
-            },
-            krusty_cli::plugin_host::HostedPluginFailure::CompilationError(message) => {
-                CompileError {
-                    report: format!("error: {message}\n"),
-                    plugin_refusal: false,
-                }
-            }
-        })?;
+        .map_err(hosted_failure)?;
         Some(started)
     };
+    // Status transformers run during analysis, over the compilation's session.
+    if let Some(started) = started_host
+        .as_mut()
+        .filter(|started| started.status_plugin().is_some())
+    {
+        started
+            .open_session(opts, &inputs)
+            .map_err(hosted_failure)?;
+    }
     let source_friend_paths = opts
         .sources
         .iter()
@@ -1025,20 +1036,7 @@ pub fn compile(opts: &cli::Options, stderr: Printed<'_>) -> Result<usize, Compil
         if !diags.has_errors() {
             started
                 .open_session(opts, &inputs)
-                .map_err(|failure| match failure {
-                    krusty_cli::plugin_host::HostedPluginFailure::Refusal(message) => {
-                        CompileError {
-                            report: format!("error: {message}\n"),
-                            plugin_refusal: true,
-                        }
-                    }
-                    krusty_cli::plugin_host::HostedPluginFailure::CompilationError(message) => {
-                        CompileError {
-                            report: format!("error: {message}\n"),
-                            plugin_refusal: false,
-                        }
-                    }
-                })?;
+                .map_err(hosted_failure)?;
             krusty::plugin_ir_apply::emit_analyzed_with_module_ir_plugin(
                 analysis,
                 &stems,
