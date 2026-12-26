@@ -277,6 +277,23 @@ fn hexadecimal_floating_point_text_parses_on_wasm_from_2_5() {
 }
 
 #[test]
+fn a_value_class_construction_runs_its_companion_from_2_5() {
+    use krusty::kotlin_version::{environment_release, Quirk, ReferenceProfile};
+
+    let has = ReferenceProfile::of_release(environment_release())
+        .has(Quirk::WasmValueClassConstructionSkipsItsCompanion);
+    let defect = WasmDefect {
+        stem: "wasmValueClassConstructionCompanion",
+        source: include_str!("kotlinc_defects/wasmValueClassConstructionCompanion.kt"),
+        observed: Observed::Answer(if has { "order ab" } else { "OK" }),
+        targets: BOTH,
+    };
+    for &target in defect.targets {
+        reproduces(&defect, target);
+    }
+}
+
+#[test]
 fn legacy_contextual_extension_receiver_runs_on_wasm() {
     use krusty::kotlin_version::{environment_release, Quirk, ReferenceProfile};
 

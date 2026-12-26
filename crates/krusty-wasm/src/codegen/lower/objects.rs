@@ -2937,7 +2937,12 @@ impl Body<'_> {
     fn initialize_own_companion(&mut self, class: ClassId) -> Result<(), Unsupported> {
         let declaration = &self.ir.classes[class as usize];
         let step = krusty::ir::IrClassActivationStep::Companion(declaration.fq_name);
-        if declaration.activation.steps.contains(&step) {
+        let wasm = &declaration.activation.wasm;
+        // A class whose construction initializes nothing (a value class of a release that never
+        // initializes its companion by construction) has no companion to reach here.
+        if declaration.activation.steps.contains(&step)
+            && (wasm.before_arguments.contains(&step) || wasm.on_constructor_entry.contains(&step))
+        {
             self.initialize_companion(class)?;
         }
         Ok(())
