@@ -1261,32 +1261,32 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 return crate::fir::ResolvedTy::new(result).map_err(|_| Self::failure());
             }
         }
-        for classifier in self.lexical_class_names(scope) {
-            // The enclosing classifier itself is in lexical type scope. Inside its companion,
-            // `Owner(args)` is therefore the owner's ordinary constructor call; treating `Owner`
-            // only as a companion value would incorrectly search `Owner.Companion.invoke`.
-            if self.classifier_source_spelling(classifier) == spelling {
-                if let Ok((declaration, selected_argument_types)) =
-                    self.with_resolver(scope, |resolver| {
-                        Self::selected_constructor_arguments(
-                            resolver,
-                            classifier,
-                            arguments,
-                            trailing_lambda,
-                            &resolved_type_arguments,
-                        )
-                        .map(|(declaration, arguments)| (declaration, arguments.types))
-                    })
-                {
-                    return self.constructor_result(
-                        scope,
-                        &declaration,
-                        &selected_argument_types,
-                        None,
+        let scoped_classifier = self.bound_or_scoped_classifier(scope, spelling, classifier);
+        // The enclosing classifier is in lexical type scope: inside its companion `Owner(args)` is
+        // its constructor, not `Owner.Companion.invoke`. An import that binds the name outranks it.
+        let enclosing = self.lexical_class_names(scope);
+        let bound = scoped_classifier.as_ref().map(|it| it.classifier);
+        if let Some(owner) = bound.filter(|it| enclosing.contains(it)) {
+            if let Ok((declaration, selected_argument_types)) =
+                self.with_resolver(scope, |resolver| {
+                    Self::selected_constructor_arguments(
+                        resolver,
+                        owner,
+                        arguments,
+                        trailing_lambda,
                         &resolved_type_arguments,
-                        expected.map(crate::fir::ResolvedTy::get),
-                    );
-                }
+                    )
+                    .map(|(declaration, arguments)| (declaration, arguments.types))
+                })
+            {
+                return self.constructor_result(
+                    scope,
+                    &declaration,
+                    &selected_argument_types,
+                    None,
+                    &resolved_type_arguments,
+                    expected.map(crate::fir::ResolvedTy::get),
+                );
             }
         }
         for callable_owner in self.lexical_classifier_callable_owners(scope) {
@@ -1313,7 +1313,6 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 return Ok(result);
             }
         }
-        let scoped_classifier = self.bound_or_scoped_classifier(scope, spelling, classifier);
         let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
         let source = projected::any_projected(arguments).then(|| self.source_over(&module));
         let captures = projected::CallCaptures::over(source.as_ref());
