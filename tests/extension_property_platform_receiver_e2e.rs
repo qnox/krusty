@@ -30,3 +30,17 @@ fn a_java_value_read_through_an_extension_property_receiver_is_checked() {
         "ExtensionPropertyPlatformReceiverKt",
     );
 }
+
+const GENERIC_RECEIVER: &str = r#"val <T : Any> T.tag: String get() = "OK"
+
+fun generic(key: String): String = System.getProperty(key).tag
+"#;
+
+#[test]
+fn a_generic_extension_property_receiver_is_not_checked() {
+    common::assert_class_code_matches_kotlinc(
+        "GenericExtensionPropertyPlatformReceiver",
+        GENERIC_RECEIVER,
+        "GenericExtensionPropertyPlatformReceiverKt",
+    );
+}
