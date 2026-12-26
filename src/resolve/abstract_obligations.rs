@@ -964,23 +964,9 @@ fn implements_abstract_function(
             declaration,
             implementation,
         ) || flexible_function_keys_match(implementation, declaration));
-    (ordinary_implementation
-        && crate::symbol_resolver::checked_function_result_refines(
-            source,
-            (
-                implementation,
-                implementation.ret.apply(implementation.callable.ret),
-            ),
-            (
-                declaration,
-                // The result an override is checked against keeps a Java type argument naming a
-                // type variable flexible (`Inv<T!>`), as the override result check reads it.
-                super::selected_result_publication::inherited_result(
-                    &declaration.callable,
-                    declaration.ret.apply(declaration.callable.ret),
-                ),
-            ),
-        ))
+    // A member that takes the same inputs is the implementation whatever its result: a result that
+    // does not refine the declaration's is the override's own error, not a missing implementation.
+    ordinary_implementation
         || provider_slot_implements(
             source,
             platform,
