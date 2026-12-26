@@ -295,6 +295,10 @@ static void kt_trace(void) {
             break;
         }
         uint8_t *object = queue[head];
+        /* A volatile store, so the slot is really cleared: the array dies with this call, and a stale
+           pointer left in that stack memory would be read by the next collection's conservative scan
+           as a root. */
+        ((uint8_t *volatile *)queue)[head] = NULL;
         head = (head + 1) % KT_PREFETCH_SLOTS;
         queued--;
         const KType *type = ((KObjectHeader *)object)->type;
