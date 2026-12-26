@@ -402,12 +402,11 @@ impl BodyGraph {
                     &identity.declaration,
                     crate::libraries::KlibDeclarationSignature::Accessor(_)
                 ) {
-                    // A member of a hidden class (private to its class, or nested in a private one)
-                    // or a private member the provider publishes for its library's own bodies is
-                    // published to no hierarchy, so no lookup through its owner finds it; its
-                    // realization is the declaration.
+                    // A member of a hidden class (private to its class, or nested in a private one),
+                    // and a member private to its class, is published to no hierarchy, so no lookup
+                    // through its owner finds it; its realization is the declaration.
                     let edge = if selected.class_contract().is_some_and(|class| class.hidden)
-                        || bodies.is_library_private(&identity)
+                        || realization.callable.visibility == crate::types::Visibility::Private
                     {
                         CheckedMemberCallEdge {
                             semantic_role: realization.callable.semantic_role,
