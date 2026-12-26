@@ -41734,13 +41734,6 @@ impl<'a> Checker<'a> {
         Some(ret)
     }
 
-    fn inferred_member_ret(&self, receiver: Ty, name: &str, params: &[Ty]) -> Option<Ty> {
-        let internal = receiver.obj_internal()?;
-        self.inferred_method_rets
-            .get(&(internal, name.to_string(), params.to_vec()))
-            .copied()
-    }
-
     fn record_library_extension_call_with_arg_kinds(
         &mut self,
         call: Option<ExprId>,
