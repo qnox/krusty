@@ -112,6 +112,56 @@ impl Checker<'_> {
         }
     }
 
+    /// Whether the class has a direct supertype whose obligations are checked here: an abstract
+    /// superclass, or an interface of a class whose members are published before its body is
+    /// checked, emitted in another unit than this file. A body-local class publishes its member
+    /// extensions only when its enclosing body finishes, so its interface obligations wait for
+    /// that publication.
+    fn has_checked_supertype_emitted_elsewhere(
+        &self,
+        declaration: DeclId,
+        class: &ClassDecl,
+        current_owner: Option<TypeName>,
+    ) -> bool {
+        // A supertype this module declares is checked with its own declaration; the interface
+        // obligations checked here are those of an interface whose whole hierarchy a dependency or
+        // the platform declares.
+        let declared_by_a_dependency = |supertype: TypeName| {
+            let source = self.fed_source();
+            crate::symbol_resolver::applied_hierarchy(&source, Ty::obj_name(supertype))
+                .iter()
+                .all(|(owner, _, _)| {
+                    self.resolved_type_name(*owner)
+                        .is_none_or(|shape| shape.source_file.is_none())
+                })
+        };
+        let written_supertype_has_diagnostic = class.supertypes.iter().any(|reference| {
+            self.diags.diags.iter().any(|diagnostic| {
+                diagnostic.file == self.file_index
+                    && reference.span.lo <= diagnostic.span.lo
+                    && diagnostic.span.hi <= reference.span.hi
+            })
+        });
+        self.selected_superclass(class, current_owner).is_some_and(
+            |(_, superclass, separate_emission)| {
+                separate_emission
+                    && self
+                        .resolver()
+                        .classifier(superclass)
+                        .is_some_and(|shape| shape.inheritance.is_abstract)
+            },
+        ) || !(self.file.is_local_declaration(declaration)
+            || self.file.is_anonymous_object_class(declaration)
+            || written_supertype_has_diagnostic)
+            && class.supertypes.iter().any(|reference| {
+                self.resolved_type_tys
+                    .get(&(reference.span.lo, reference.span.hi))
+                    .filter(|ty| !ty.mentions_error())
+                    .and_then(|ty| ty.non_null().kotlin_class_internal())
+                    .is_some_and(declared_by_a_dependency)
+            })
+    }
+
     /// The class's own identity, its selected superclass, and whether that superclass is emitted
     /// in another unit than this file.
     fn selected_superclass(
@@ -155,6 +205,9 @@ impl Checker<'_> {
         let Some((_, superclass, separate_emission)) =
             self.selected_superclass(class, current_owner)
         else {
+            if !abstract_members_later {
+                self.check_class_abstract_members(declaration, class, current_owner);
+            }
             return;
         };
 
@@ -449,18 +502,13 @@ impl Checker<'_> {
         class: &ClassDecl,
         current_owner: Option<TypeName>,
     ) {
-        let Some((owner, superclass, separate_emission)) =
-            self.selected_superclass(class, current_owner)
-        else {
+        let Some(owner) = current_owner else {
             return;
         };
-        let inheritance = self
-            .resolver()
-            .classifier(superclass)
-            .map(|shape| shape.inheritance);
         let checks_abstract_members = !class.is_enum()
-            && separate_emission
-            && inheritance.is_some_and(|shape| shape.is_abstract)
+            && !class.is_interface()
+            && !class.is_annotation()
+            && self.has_checked_supertype_emitted_elsewhere(declaration, class, current_owner)
             // `sealed` is abstract: its own subclasses discharge members the sealed class leaves
             // open, including members inherited from a superclass emitted in another unit.
             && !class.modality.is_abstract();
@@ -526,10 +574,11 @@ impl Checker<'_> {
             );
         }
         for (kind, members) in rendered {
-            self.diags.error(
+            self.diags.error_named(
                 span,
+                crate::diag::names::ABSTRACT_MEMBER_NOT_IMPLEMENTED,
                 format!(
-                    "class '{label}' is not abstract and does not implement {kind}{}:\n{}",
+                    "Class '{label}' is not abstract and does not implement {kind}{}:\n{}",
                     if members.len() == 1 {
                         "member"
                     } else {
