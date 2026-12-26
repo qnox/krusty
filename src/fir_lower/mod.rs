@@ -1286,7 +1286,11 @@ fn finish_callable_body(
             stmts: roots,
             value: None,
         })
-    } else if result == crate::types::Ty::Unit {
+    } else if result == crate::types::Ty::Unit
+        && !roots
+            .last()
+            .is_some_and(|&t| returns_erased_generic_unit(ir, t))
+    {
         let expression_end = roots
             .last()
             .and_then(|&trailing| unit_expression_end(ir, trailing));
@@ -1357,6 +1361,23 @@ fn finish_callable_body(
         );
     }
     Ok(body)
+}
+
+/// Whether `expression` is a call that fills an omitted parameter and declares a type parameter as
+/// its result, which this call substituted with `Unit`. kotlinc routes such a call through the
+/// declaration's default-argument bridge, whose result stays the erased value the callee produced
+/// (`= lock.withLock { save() }` returns the inlined result); a call that declares `Unit`, or
+/// omits no parameter, runs for effect and returns the singleton.
+pub(super) fn returns_erased_generic_unit(ir: &IrFile, expression: ExprId) -> bool {
+    let IrExpr::Call { callee, .. } = ir.expr(expression) else {
+        return false;
+    };
+    matches!(&**callee, crate::ir::Callee::External { defaults, .. } if !defaults.is_empty())
+        && ir
+            .call_declared_ret
+            .get(&expression)
+            .is_some_and(|declared| declared.non_null().is_ty_param())
+        && ir.logical_type(expression) == Some(crate::types::Ty::Unit)
 }
 
 /// Whether `expression` is a plain local read, possibly in blocks that hold nothing else.

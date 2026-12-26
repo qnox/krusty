@@ -987,6 +987,19 @@ impl Emitter<'_> {
         })
     }
 
+    /// A call through a default-argument bridge whose declared result is a type parameter that it
+    /// substituted with `Unit` leaves the erased value its callee produced: kotlinc reads that
+    /// value where it needs the `Unit`, and only a call without a bridge, or one declaring `Unit`,
+    /// is replaced by the singleton.
+    pub(super) fn returns_erased_generic_unit(&self, call: ExprId) -> bool {
+        self.default_call_operands.contains(call)
+            && self
+                .ir
+                .call_declared_ret
+                .get(&call)
+                .is_some_and(|declared| declared.non_null().is_ty_param())
+    }
+
     pub(super) fn emit_implicit_coercion(
         &mut self,
         arg: ExprId,
@@ -1004,12 +1017,16 @@ impl Emitter<'_> {
             "value_classes",
             "coerce at={physical_arg:?} target={target:?} type_operand={type_operand:?}"
         );
-        if physical_arg == Ty::Unit && target.is_reference() {
+        if physical_arg == Ty::Unit
+            && target.is_reference()
+            && !self.returns_erased_generic_unit(arg)
+        {
             let unit = self.cw.fieldref("kotlin/Unit", "INSTANCE", "Lkotlin/Unit;");
             code.getstatic(unit, 1);
         } else if type_operand == Ty::Unit
             && physical_arg.is_reference()
             && matches!(self.ir.expr(arg), IrExpr::Call { .. })
+            && !self.returns_erased_generic_unit(arg)
         {
             // A `Unit` call's value is `V` to kotlinc whatever its callee returns: the erased
             // result is popped and `Unit.INSTANCE` read in its place (`StackValue.coerce` to

@@ -1835,7 +1835,8 @@ impl BodyLowering<'_> {
                             | IrExpr::GetStatic(_)
                             | IrExpr::PropertyRead { .. }
                             | IrExpr::UnitInstance
-                    ) =>
+                    )
+                    && !super::returns_erased_generic_unit(&self.ir, expression) =>
             {
                 // A Unit computation may have no result carrier. Storage reads and the singleton
                 // already produce a value, which widens like any other reference.
