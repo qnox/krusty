@@ -4,11 +4,11 @@
 //! the same first-visit sorter as a compiled lambda. An exit that transfers a live local to the
 //! caller, or a debug local that straddles the boundary, keeps the shared slot layout.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ops::Range;
 
 use super::analysis::{analyze_liveness_with_graph, ControlFlowGraph, VariableLiveness};
-use super::insn_list::EditableMethod;
+use super::insn_list::{EditableMethod, NodeId};
 use super::optimization_limits::fits_optimization;
 use crate::jvm::inliner::local_sorter::{instruction_slot, local_width, Sorter};
 
@@ -403,16 +403,40 @@ fn preprocess_spliced_bodies(method: &mut MethodNode) -> bool {
 }
 
 /// FixStack has materialized its reservations. Preserve the editable node identities, including
-/// the anchors already owned by the coroutine transformer.
-pub(super) fn sort_after_fix_stack(body: &mut EditableMethod) {
+/// the anchors already owned by the coroutine transformer. `saved` holds the nodes FixStack
+/// inserted to save a live operand stack.
+pub(super) fn sort_after_fix_stack(body: &mut EditableMethod, saved: &HashSet<NodeId>) {
     if body.method.inline_local_ranges.is_empty() {
         return;
     }
     let mut method = body.snapshot();
     let (changed, boundaries) = sort_ranges(&mut method, false);
     if !changed {
-        // No splice moved its locals here. Its temporaries are not folded yet, so the sorter saw
-        // accesses kotlinc's preprocessed body no longer has; the optimizer sorts it once they are.
+        // No splice moved its locals here. A splice whose temporaries are not folded yet kept the
+        // accesses kotlinc's preprocessed body no longer has, so the layout sorts it once they
+        // are. A splice around a saved operand stack is laid out as FixStack left it: the saved
+        // slots stay above the folded temporaries' gap, which only compaction closes.
+        let ids = body.insns.ids();
+        let positions = Positions::new(&method);
+        let (laid_out, pending): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut body.method.inline_local_ranges)
+                .into_iter()
+                .partition(|range| {
+                    ids[positions.nodes(range.start, range.end)]
+                        .iter()
+                        .any(|id| saved.contains(id))
+                });
+        let closed: BTreeSet<LabelId> = laid_out
+            .iter()
+            .flat_map(|range| [range.start, range.end])
+            .filter(|label| boundaries.contains(label))
+            .collect();
+        body.method.inline_local_ranges = pending;
+        for (id, node) in ids.into_iter().zip(method.nodes) {
+            if matches!(&node, Node::Label(label) if closed.contains(label)) {
+                body.insns.remove(id);
+            }
+        }
         return;
     }
     body.method.inline_local_ranges.clear();
