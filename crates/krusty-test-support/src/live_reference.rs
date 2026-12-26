@@ -95,14 +95,33 @@ fn held(mutex: &Mutex<Vec<String>>) -> MutexGuard<'_, Vec<String>> {
 }
 
 /// Take a permit from the process-wide gate for the live reference `label`, waiting as long as
-/// `KRUSTY_LIVE_REFERENCE_WAIT_MS` allows (20 minutes by default). `pool_cap` is the width of the
-/// compiler pool; the host's memory may lower it.
-pub fn acquire_live_reference(label: &str, pool_cap: usize) -> Permit {
+/// `KRUSTY_LIVE_REFERENCE_WAIT_MS` allows (20 minutes by default). The gate is as wide as the
+/// compiler pool, or narrower where the host's memory cannot hold that many.
+pub fn acquire_live_reference(label: &str) -> Permit {
     LIVE_REFERENCES.acquire(
-        live_reference_cap(pool_cap, memory_total_kib()),
+        live_reference_cap(server_pool_cap(), memory_total_kib()),
         label,
         permit_wait_deadline(),
     )
+}
+
+/// How many persistent JVMs a pool that is not counted against the resident-server budget may
+/// hold: half the CPUs, clamped to [1, 6]. `KRUSTY_SERVER_POOL` overrides in either direction.
+pub fn server_pool_cap() -> usize {
+    pool_cap_override().unwrap_or_else(|| (cpus() / 2).clamp(1, 6))
+}
+
+/// `KRUSTY_SERVER_POOL`, when it holds a positive integer.
+pub fn pool_cap_override() -> Option<usize> {
+    std::env::var("KRUSTY_SERVER_POOL")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|&n| n >= 1)
+}
+
+/// The CPUs this process may use.
+pub fn cpus() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get())
 }
 
 /// How long a test waits for a permit before it fails naming the holders.

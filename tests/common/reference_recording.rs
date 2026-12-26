@@ -30,12 +30,8 @@ pub(crate) fn recorded(
         // outnumber the cores they may use, so without a bound a cold cache starts one per thread
         // and the runner runs out of memory. Only Native is charged: the JVM, JS and Wasm
         // references are far lighter and must not queue behind native compiles.
-        let _permit = (target == CompilationTarget::Native).then(|| {
-            krusty_test_support::live_reference::acquire_live_reference(
-                &slot,
-                super::common::server_pool::server_pool_cap(),
-            )
-        });
+        let _permit = (target == CompilationTarget::Native)
+            .then(|| krusty_test_support::live_reference::acquire_live_reference(&slot));
         live(&work)
     };
     let _ = std::fs::remove_dir_all(&work);
