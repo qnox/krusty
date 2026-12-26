@@ -797,6 +797,7 @@ impl BodyLowering<'_, '_, '_> {
     /// [`FileLowering::implements_unwalkable_collection_of`].
     pub(super) fn iteration_member(
         &mut self,
+        site: u32,
         signature: super::super::super::intrinsics::FunctionSignature<'_>,
         receiver: u32,
         args: &[u32],
@@ -833,7 +834,59 @@ impl BodyLowering<'_, '_, '_> {
         if carried.len() != args.len() + 1 {
             return None;
         }
+        if symbol == "kt_iterable_iterator"
+            && args.is_empty()
+            && self.keeps_loop_iterator_in_frame(site)
+        {
+            return Some(self.frame_loop_iterator(receiver, answer, ret));
+        }
         Some(self.list_call(symbol, &carried, answer, receiver, args, ret))
+    }
+
+    /// Whether the iterator the `iterator()` call at `site` makes never leaves its function, in a frame whose locals stay
+    /// in the machine stack: a suspend function's locals live in its continuation across a
+    /// suspension, and a pointer into the frame would not survive one.
+    fn keeps_loop_iterator_in_frame(&self, site: u32) -> bool {
+        self.frame_iterators.contains(&site)
+            && matches!(self.scope, krusty::ir::IrEnclosure::Function(function)
+                if !self.file.ir.suspend_funs.contains(&function))
+    }
+
+    /// The iterator of a `for` loop over `receiver`, built in 32 bytes of this frame when the
+    /// runtime's own list answers (see `kt_iterable_iterator_in_frame`). The loop's `hasNext()` and
+    /// `next()` are the only readers of the local that holds it, so it never outlives the frame.
+    fn frame_loop_iterator(
+        &mut self,
+        receiver: u32,
+        answer: Ty,
+        ret: Ty,
+    ) -> Result<Option<Value>, Unsupported> {
+        let iterable = self.reference(receiver)?;
+        if self.terminated {
+            return Ok(None);
+        }
+        let slot = self
+            .builder
+            .create_sized_stack_slot(super::StackSlotData::new(
+                super::StackSlotKind::ExplicitSlot,
+                32,
+                3,
+            ));
+        let frame = self.builder.ins().stack_addr(super::types::I64, slot, 0);
+        let any = || Ty::obj("kotlin/Any");
+        let Some(value) = self.runtime_call(
+            "kt_iterable_iterator_in_frame",
+            &[any(), any()],
+            any(),
+            &[frame, iterable],
+        )?
+        else {
+            return Ok(None);
+        };
+        if self.terminated {
+            return Ok(Some(value));
+        }
+        self.convert(value, Some(answer), ret)
     }
 
     /// A complete stdlib collection declaration whose body the active provider cannot publish.
