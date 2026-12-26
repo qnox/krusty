@@ -14,8 +14,9 @@ use krusty::jvm::bytecode_passes::redundant_boxing::ValueClassDescriptors;
 use krusty::jvm::class_node::ClassNode;
 use krusty::jvm::inline::RegeneratedClass;
 use krusty::jvm::inliner::{
-    copy_sam_wrapper, regenerate, AnonymousObjects, CallSite, CallSiteSource, ClassNameGenerators,
-    InlineError, ObjectLambda, RegeneratedObject, Regeneration, RegenerationError,
+    copy_sam_wrapper, copy_when_mapping, regenerate, AnonymousObjects, CallSite, CallSiteSource,
+    ClassNameGenerators, InlineError, ObjectLambda, RegeneratedObject, Regeneration,
+    RegenerationError,
 };
 use krusty::jvm::reified_arguments::ReifiedArguments;
 use krusty::jvm::source_map::SourceMap;
@@ -343,24 +344,41 @@ impl<'a> RegenerationSite<'a> {
     }
 }
 
-/// The per-class name generators of one emit run, by class.
+/// What one emit run has handed out for regenerated objects: the per-class name generators, and
+/// the object each inline call already regenerated, which the `$$forInline` copy of the same
+/// method reuses instead of regenerating again under another name.
+#[derive(Clone, Default)]
+pub(in crate::ir_emit) struct RegeneratedNames {
+    generators: HashMap<String, ClassNameGenerators>,
+    calls: HashMap<RegeneratedCall, RegeneratedObject>,
+}
+
+/// One object of one inline call, in the function the calling class numbers it under.
+#[derive(Clone, Eq, Hash, PartialEq)]
+struct RegeneratedCall {
+    owner: String,
+    function: Option<String>,
+    call_expression: u32,
+    class: String,
+    constructor_desc: String,
+}
+
+/// The names of one emit run's regenerated objects.
 #[derive(Default)]
-pub(in crate::ir_emit) struct RegeneratedObjectNames(
-    std::cell::RefCell<HashMap<String, ClassNameGenerators>>,
-);
+pub(in crate::ir_emit) struct RegeneratedObjectNames(std::cell::RefCell<RegeneratedNames>);
 
 impl RegeneratedObjectNames {
     /// Forget every name handed out: a discarded emit pass must not number the next one's copies.
     pub(in crate::ir_emit) fn clear(&self) {
-        self.0.borrow_mut().clear();
+        *self.0.borrow_mut() = RegeneratedNames::default();
     }
 
     /// The names handed out so far, to hand out again after a compilation that is not written.
-    pub(super) fn snapshot(&self) -> HashMap<String, ClassNameGenerators> {
+    pub(super) fn snapshot(&self) -> RegeneratedNames {
         self.0.borrow().clone()
     }
 
-    pub(super) fn restore(&self, names: HashMap<String, ClassNameGenerators>) {
+    pub(super) fn restore(&self, names: RegeneratedNames) {
         *self.0.borrow_mut() = names;
     }
 }
@@ -487,8 +505,9 @@ impl AnonymousObjects for CallObjects<'_> {
         ))?;
         let original = ClassNode::read(&bytes)
             .map_err(|_| unsupported("an object class that does not read"))?;
-        let mut names = self.run.regenerated_object_names.0.borrow_mut();
-        let generators = names.entry(owner.clone()).or_default();
+        let mut state = self.run.regenerated_object_names.0.borrow_mut();
+        let state = &mut *state;
+        let generators = state.generators.entry(owner.clone()).or_default();
         // A SAM wrapper is copied, not regenerated: kotlinc replays it under the calling class's
         // name once and shares the copy among that class's inline calls.
         let wrapper = sam_wrapper_copy_name(self.bodies, generators, &owner, class)
@@ -514,6 +533,16 @@ impl AnonymousObjects for CallObjects<'_> {
                 .get(&self.call_expression)
                 .map_or(site.function.as_str(), String::as_str)
         });
+        let call = RegeneratedCall {
+            owner: owner.clone(),
+            function: kotlin_name.map(str::to_owned),
+            call_expression: self.call_expression,
+            class: class.to_owned(),
+            constructor_desc: constructor_desc.to_owned(),
+        };
+        if let Some(regenerated) = state.calls.get(&call) {
+            return Ok(regenerated.clone());
+        }
         let object_names = generators
             .for_function(&owner, kotlin_name)
             .for_inlined_method(&self.callee)
@@ -569,12 +598,57 @@ impl AnonymousObjects for CallObjects<'_> {
         classes.push((new_class.clone(), regenerated.bytes));
         classes.extend(regenerated.nested);
         classes.extend(shared_wrappers);
-        Ok(RegeneratedObject {
+        let object = RegeneratedObject {
             name: new_class,
             constructor_desc: regenerated.constructor_desc,
             lambda_order: regenerated.lambda_order,
             reified_parameters_remain: regenerated.reified_parameters_remain,
-        })
+        };
+        state.calls.insert(call, object.clone());
+        Ok(object)
+    }
+
+    fn regenerate_when_mapping(
+        &mut self,
+        class: &str,
+        field: &str,
+    ) -> Result<Option<String>, InlineError> {
+        let unsupported =
+            |reason| InlineError::Regeneration(RegenerationError::Unsupported(reason));
+        let site = self
+            .site
+            .as_ref()
+            .ok_or(unsupported("a table read inlined outside a named function"))?;
+        let owner = site.owner.clone().unwrap_or_else(|| self.owner.clone());
+        let bytes = self.bodies.class_file(class).ok_or(unsupported(
+            "a `$WhenMappings` class whose class file is not on the classpath",
+        ))?;
+        let original = ClassNode::read(&bytes)
+            .map_err(|_| unsupported("a `$WhenMappings` class that does not read"))?;
+        let kotlin_name = (!site.special).then(|| {
+            site.spliced_lambdas
+                .get(&self.call_expression)
+                .map_or(site.function.as_str(), String::as_str)
+        });
+        let mut names = self.run.regenerated_object_names.0.borrow_mut();
+        let object = names
+            .generators
+            .entry(owner.clone())
+            .or_default()
+            .for_function(&owner, kotlin_name)
+            .for_inlined_method(&self.callee)
+            .next_object()
+            .class()
+            .to_string();
+        let simple = class.rsplit('/').next().unwrap_or(class);
+        let new_class = format!("{object}$wm${simple}");
+        let copy = copy_when_mapping(&original, field, &new_class, self.version)
+            .map_err(InlineError::Regeneration)?;
+        self.run
+            .machine_classes
+            .borrow_mut()
+            .push((new_class.clone(), copy));
+        Ok(Some(new_class))
     }
 
     fn regenerate_singleton(

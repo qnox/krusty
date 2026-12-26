@@ -1,5 +1,6 @@
 mod accessor_modifiers;
 mod declaration_names;
+mod declaration_order;
 mod signature_links;
 
 use super::*;
