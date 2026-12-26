@@ -328,3 +328,12 @@ pub(super) fn private_member_reference(
         call,
     })
 }
+
+/// Record `function` as a method of the materialized `class`, once. A member no class table
+/// numbers (a final or private one) still belongs to its class, so a call of it runs it directly.
+pub(super) fn register_class_method(ir: &mut IrFile, class: crate::ir::ClassId, function: FunId) {
+    if !ir.classes[class as usize].methods.contains(&function) {
+        ir.classes[class as usize].methods.push(function);
+        ir.note_class_method(class, function);
+    }
+}
