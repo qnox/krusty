@@ -2524,7 +2524,6 @@ compiler/testData/diagnostics/tests/inference/incorporation/insideOtherConstrain
 compiler/testData/diagnostics/tests/inference/incorporation/insideOtherConstraintsWithFlexibleTypesOriginal.kt
 compiler/testData/diagnostics/tests/inference/inferInFunctionLiterals.kt
 compiler/testData/diagnostics/tests/inference/inferInFunctionLiteralsWithReturn.kt
-compiler/testData/diagnostics/tests/inference/intersectionTypesInConstraints.kt
 compiler/testData/diagnostics/tests/inference/invokeLambdaAsFunction.kt
 compiler/testData/diagnostics/tests/inference/kt11963.kt
 compiler/testData/diagnostics/tests/inference/kt12399.kt
@@ -3074,7 +3073,6 @@ compiler/testData/diagnostics/tests/j+k/kt2606.kt
 compiler/testData/diagnostics/tests/j+k/kt2619.kt
 compiler/testData/diagnostics/tests/j+k/kt2641.kt
 compiler/testData/diagnostics/tests/j+k/kt2890.kt
-compiler/testData/diagnostics/tests/j+k/kt6720_abstractProperty.kt
 compiler/testData/diagnostics/tests/j+k/kt79138_javaClassAnnotatedWithMetadata/differentModulesWithKind.kt
 compiler/testData/diagnostics/tests/j+k/kt79138_javaClassAnnotatedWithMetadata/sameModuleWithKind.kt
 compiler/testData/diagnostics/tests/j+k/ktij24272.kt
@@ -3932,7 +3930,6 @@ compiler/testData/diagnostics/tests/override/ConflictingFunctionSignatureFromSup
 compiler/testData/diagnostics/tests/override/ConflictingPropertySignatureFromSuperclass.kt
 compiler/testData/diagnostics/tests/override/Delegation.kt
 compiler/testData/diagnostics/tests/override/DuplicateMethod.kt
-compiler/testData/diagnostics/tests/override/ExtendFunctionClass.kt
 compiler/testData/diagnostics/tests/override/FakeOverrideDifferentDeclarationSignatures.kt
 compiler/testData/diagnostics/tests/override/FakeOverrideModality1.kt
 compiler/testData/diagnostics/tests/override/FakeOverrideModality2.kt
@@ -3962,7 +3959,6 @@ compiler/testData/diagnostics/tests/override/clashesOnInheritance/kt88102.kt
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/kt9550.kt
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/packagePrivateAndPublic.kt
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/returnTypeMismatch.kt
-compiler/testData/diagnostics/tests/override/clashesOnInheritance/supertypeOrder.kt
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/unrelatedInherited.kt
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/valTypeMismatch.kt
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/varTypeMismatch.kt
@@ -3986,7 +3982,6 @@ compiler/testData/diagnostics/tests/override/overrideWithFlexibleBaseBox.kt
 compiler/testData/diagnostics/tests/override/overrideWithFlexibleBaseBox2.kt
 compiler/testData/diagnostics/tests/override/overrideWithFlexibleBaseReceiver.kt
 compiler/testData/diagnostics/tests/override/overrideWithFlexibleBaseReceiver2.kt
-compiler/testData/diagnostics/tests/override/overridesWithFlexibleBase4.kt
 compiler/testData/diagnostics/tests/override/overridesWithFlexibleBaseOff.kt
 compiler/testData/diagnostics/tests/override/overridesWithFlexibleBaseOff2.kt
 compiler/testData/diagnostics/tests/override/overridesWithFlexibleBaseOff3.kt
