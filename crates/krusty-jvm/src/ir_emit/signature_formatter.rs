@@ -37,9 +37,16 @@ pub(crate) use type_arguments::makes_raw;
 pub(super) enum Wildcards {
     /// A parameter position: realize declaration-site variance as `+`/`-`.
     Declared,
+    /// A parameter or `var` field of a generic value class that stays boxed: invariant
+    /// arguments unbox inner value classes as in kotlinc's `getOptimalModeForSignaturePart`.
+    DeclaredBoxedValueClass,
     /// A return or field position, or below an invariant argument of a parameter: declaration-site
     /// variance is not written.
     Suppressed,
+    /// Below an invariant argument of a boxed generic value class parameter or `var` field:
+    /// declaration-site variance is skipped and value-class arguments expand unboxed until a
+    /// contravariant argument reopens wrapping or a value class is expanded.
+    SuppressedUnboxed,
     /// Below a contravariant argument of a return-like position: declaration-site variance is
     /// written, however the arguments below nest, unless it is redundant.
     Reopened,
@@ -54,7 +61,28 @@ pub(super) enum Wildcards {
 impl Wildcards {
     /// Whether declaration-site variance is written as a wildcard at this position.
     pub(super) fn writes_declaration_site(self) -> bool {
-        matches!(self, Self::Declared | Self::Reopened | Self::Generic)
+        matches!(
+            self,
+            Self::Declared | Self::DeclaredBoxedValueClass | Self::Reopened | Self::Generic
+        )
+    }
+
+    /// Whether declaration-site variance is suppressed at this return-like position.
+    pub(super) fn is_suppressed(self) -> bool {
+        matches!(self, Self::Suppressed | Self::SuppressedUnboxed)
+    }
+
+    /// Whether a value-class argument at this position expands to its unboxed representation.
+    pub(super) fn unboxes_value_classes(self) -> bool {
+        self == Self::SuppressedUnboxed
+    }
+
+    /// Re-enable value-class wrapping for the expansion of a value-class argument.
+    pub(super) fn wrap_value_class(self) -> Self {
+        match self {
+            Self::SuppressedUnboxed => Self::Suppressed,
+            other => other,
+        }
     }
 
     /// Whether a wildcard that cannot change what the type admits (`out` over a final class, `in`
@@ -68,7 +96,8 @@ impl Wildcards {
     pub(super) fn for_argument(self, variance: TypeVariance) -> Self {
         match (self, variance) {
             (Self::Declared, TypeVariance::Invariant) => Self::Suppressed,
-            (Self::Suppressed, TypeVariance::In) => Self::Reopened,
+            (Self::DeclaredBoxedValueClass, TypeVariance::Invariant) => Self::SuppressedUnboxed,
+            (Self::Suppressed | Self::SuppressedUnboxed, TypeVariance::In) => Self::Reopened,
             (Self::Supertype | Self::Generic, _) => Self::Generic,
             (mode, _) => mode,
         }
@@ -625,6 +654,7 @@ impl<'a> JvmSignatureFormatter<'a> {
         if let Some((expanded, wildcards)) = self.value_class_position(*ty, wildcards) {
             return self.method_ty(&expanded, wildcards);
         }
+        let wildcards = self.boxed_generic_value_class_mode(*ty, wildcards);
         let semantic = ty.non_null();
         match semantic.kind() {
             TyKind::TyParam(..) | TyKind::Fun(_) | TyKind::DefinitelyNotNull(_) => {
@@ -664,6 +694,11 @@ impl<'a> JvmSignatureFormatter<'a> {
     /// use-site argument. Explicit Kotlin `in`/`out` projections already carry their own direction
     /// and take precedence.
     pub(super) fn ty_at(&self, ty: &Ty, wildcards: Wildcards) -> Option<String> {
+        if wildcards.unboxes_value_classes() {
+            if let Some(expanded) = self.unboxed_value_class_argument(*ty) {
+                return self.ty_at(&expanded, wildcards.wrap_value_class());
+            }
+        }
         if let TyKind::Nullable(inner)
         | TyKind::PlatformNullable(inner)
         | TyKind::MutabilityFlexible(inner)

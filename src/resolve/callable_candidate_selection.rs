@@ -130,6 +130,7 @@ impl Checker<'_> {
         let mut mapped_declarations = HashMap::<usize, crate::libraries::GenericSig>::default();
         let mut unreachable_results = crate::fx_hash::HashSet::default();
         let mut discarded_reference_results = crate::fx_hash::HashSet::default();
+        let mut unresolved_context_names = crate::fx_hash::HashSet::default();
         let mut empty_intersection_diagnostics = HashMap::default();
         for (index, mut candidate) in overloads.iter().cloned().enumerate() {
             // Inference inputs belong to this call, not to the declaration selection publishes.
@@ -333,7 +334,7 @@ impl Checker<'_> {
                                 declared.non_null().kind()
                             {
                                 let intersection = self
-                                    .expr_access_path(args[argument])
+                                    .flow_read_path(args[argument])
                                     .map(|path| self.lookup_intersection_narrowing(scope, &path))
                                     .unwrap_or_default();
                                 if intersection.len() > 1 {
@@ -1433,6 +1434,9 @@ impl Checker<'_> {
             if score.unreachable_result {
                 unreachable_results.insert(index);
             }
+            if score.context_name_unresolved {
+                unresolved_context_names.insert(index);
+            }
             if score.discards_reference_result {
                 discarded_reference_results.insert(index);
             }
@@ -1480,6 +1484,11 @@ impl Checker<'_> {
             |candidate| unreachable_results.contains(&candidate.2),
             |candidate| discarded_reference_results.contains(&candidate.2),
         );
+        // A postponed context-sensitive name no candidate resolves still reports its own
+        // unresolved reference; where one candidate's parameter supplies it, the others drop.
+        call_applicability::retain_preferred(&mut applicable, |candidate| {
+            !unresolved_context_names.contains(&candidate.2)
+        });
         // kotlinc ranks a visibility error below every resolved candidate, on any tower rung: an
         // invisible candidate leaves the call to a visible one and is reported, or silenced by a
         // `@Suppress`, only when nothing visible applies. The invisible candidates then compete as
@@ -1606,7 +1615,7 @@ impl Checker<'_> {
                     && tower_receiver_rank(candidate) == nearest_receiver
             })
             .collect::<Vec<_>>();
-        let retained = crate::symbol_resolver::retain_not_outranked(
+        let retained = crate::symbol_resolver::declaration_specificity::retain_not_outranked(
             &source,
             &in_scope,
             |(rank, ..)| rank.0,
@@ -1925,5 +1934,16 @@ impl Checker<'_> {
         } else {
             CallableCandidateSelection::Selected(Box::new(selected))
         })
+    }
+
+    pub(super) fn report_inferred_empty_intersection_warnings(&mut self) {
+        for (call, warnings) in self.inferred_empty_intersection_warnings.take() {
+            if self.resolved_calls.contains_key(&call) {
+                let span = self.call_callee_name_span(call);
+                for (name, message) in warnings {
+                    self.diags.warning_named(span, name, message);
+                }
+            }
+        }
     }
 }
