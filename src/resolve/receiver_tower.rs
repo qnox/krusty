@@ -525,6 +525,10 @@ pub struct ImplicitReceiverSelection {
     pub(crate) context_receiver_role: Option<ReceiverDeclarationRole>,
     /// Role-authenticated frame changes, consumed only for construction-site forwards.
     pub(crate) construction_sites: Vec<constructor_receiver_frames::ConstructorReceiverProjection>,
+    /// The classifier a smart cast narrowed the receiver to, where the access that selected it has
+    /// no expression of its own to key the cast (a write through a bare name). The receiver is
+    /// loaded as `ty` and cast to this.
+    pub narrowed_to: Option<TypeName>,
 }
 
 impl ImplicitReceiverSelection {
@@ -540,6 +544,7 @@ impl ImplicitReceiverSelection {
             object_receiver: None,
             context_parameter: false,
             context_receiver_role: None,
+            narrowed_to: None,
             construction_sites: Vec::new(),
         }
     }
@@ -607,6 +612,22 @@ impl Checker<'_> {
             .classifier_declaration(receiver.declared_ty.non_null().kotlin_class_internal()?)
     }
 
+    /// [`Self::implicit_receiver_selection`] for a write through a bare name: a narrowed receiver
+    /// is selected at its declared type with the cast recorded on the selection itself.
+    pub(super) fn implicit_write_receiver_selection(
+        &self,
+        receiver: ImplicitReceiver,
+    ) -> ImplicitReceiverSelection {
+        let mut selection = self.implicit_receiver_selection(receiver);
+        if receiver.ty != receiver.declared_ty {
+            if let Some(owner) = receiver.ty.non_null().obj_internal() {
+                selection.ty = receiver.declared_ty;
+                selection.narrowed_to = Some(owner);
+            }
+        }
+        selection
+    }
+
     pub(super) fn implicit_receiver_selection(
         &self,
         receiver: ImplicitReceiver,
@@ -633,6 +654,7 @@ impl Checker<'_> {
             context_receiver_role: receiver
                 .receiver_role
                 .filter(|role| role.is_context_parameter()),
+            narrowed_to: None,
             construction_sites: self
                 .constructor_receiver_frames
                 .iter()

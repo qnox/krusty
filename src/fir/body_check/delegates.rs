@@ -637,6 +637,7 @@ impl BodyFirChecker<'_> {
                     object_receiver: None,
                     context_parameter: false,
                     context_receiver_role: None,
+                    narrowed_to: None,
                     construction_sites: Vec::new(),
                 }
             }
@@ -655,6 +656,7 @@ impl BodyFirChecker<'_> {
                     object_receiver: None,
                     context_parameter: true,
                     context_receiver_role: None,
+                    narrowed_to: None,
                     construction_sites: Vec::new(),
                 }
             }
@@ -672,6 +674,7 @@ impl BodyFirChecker<'_> {
                     object_receiver: None,
                     context_parameter: false,
                     context_receiver_role: None,
+                    narrowed_to: None,
                     construction_sites: Vec::new(),
                 }
             }
@@ -1453,6 +1456,7 @@ mod tests {
             object_receiver: None,
             context_parameter: true,
             context_receiver_role: None,
+            narrowed_to: None,
             construction_sites: Vec::new(),
         };
         let resolved = |ty| {

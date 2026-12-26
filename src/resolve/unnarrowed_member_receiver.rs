@@ -358,7 +358,9 @@ impl Checker<'_> {
                     && left.getter.descriptor == right.getter.descriptor
             }
         };
-        let visibility = if write {
+        // A `val` initialized through `this` has no setter: its write is judged as its read is.
+        let setter = left.setter.as_deref().filter(|_| write);
+        let visibility = if setter.is_some() {
             left.setter_visibility
         } else {
             left.visibility
@@ -369,11 +371,7 @@ impl Checker<'_> {
             declared,
             left.getter.external_identity,
         );
-        let accessor = if write {
-            left.setter.as_deref()?
-        } else {
-            &left.getter
-        };
+        let accessor = setter.unwrap_or(&left.getter);
         (same_declaration
             && accessible
             && !self.java_accessor_override(declared, narrowed, accessor)

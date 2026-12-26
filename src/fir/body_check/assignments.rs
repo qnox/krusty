@@ -239,24 +239,19 @@ impl BodyFirChecker<'_> {
         {
             return Ok(None);
         }
-        let initializer = self.expression(receiver)?;
+        let bound = self.explicit_receiver(receiver)?;
         // A receiver the get and set both dispatch on unnarrowed is read without its smart cast.
-        let initializer = self
-            .unnarrowed_receiver(
-                receiver,
-                FirReceiver {
-                    value: initializer,
-                    conversion: None,
-                },
-            )?
-            .value;
-        if self.is_immutable_binding_read(initializer)
-            || matches!(
-                self.body
-                    .expr(initializer)
-                    .map(|expression| &expression.kind),
-                Some(FirExprKind::SingletonValue { .. })
-            )
+        let bound = self.unnarrowed_receiver(receiver, bound)?;
+        let initializer = bound.value;
+        // A smart-cast receiver is a cast value rather than the binding itself, so it is saved.
+        if bound.conversion.is_none()
+            && (self.is_immutable_binding_read(initializer)
+                || matches!(
+                    self.body
+                        .expr(initializer)
+                        .map(|expression| &expression.kind),
+                    Some(FirExprKind::SingletonValue { .. })
+                ))
         {
             self.expression_substitutions.insert(receiver, initializer);
             return Ok(Some(CompoundMemberReceiver::StableRead));
@@ -281,7 +276,7 @@ impl BodyFirChecker<'_> {
                 lateinit: false,
                 deferred: false,
                 initializer: Some(initializer),
-                conversion: None,
+                conversion: bound.conversion,
             },
         });
         let replacement = self.body.add_expr(FirExpr {
