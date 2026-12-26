@@ -218,6 +218,30 @@ fn each_suspension_takes_the_next_label_and_plain_runs_go_forward_only() {
         IrExpr::TypeOp { op: IrTypeOp::Cast, arg, .. } if matches!(ir.exprs[arg as usize], IrExpr::GetValue(11))));
 }
 
+/// A statement is evaluated for effect, so the coercion of its discarded value does not hide the
+/// suspension it holds: `leaf()` coerced to `Unit?` takes a label like the bare call.
+#[test]
+fn a_coerced_discarded_suspension_takes_a_label_like_the_bare_call() {
+    let (mut ir, leaf) = file();
+    let suspended = call(&mut ir, leaf);
+    let coerced = ir.add_expr(IrExpr::type_op(
+        IrTypeOp::ImplicitCoercion,
+        suspended,
+        Ty::nullable(Ty::Unit),
+    ));
+
+    let (body, labels) = split(&mut ir, vec![coerced]);
+
+    assert_eq!(labels, Ok(1));
+    let [statement] = stmts(&ir, body)[..] else {
+        panic!("one rewritten statement");
+    };
+    let [_declared, step, _complete] = stmts(&ir, statement)[..] else {
+        panic!("the suspension: declare, step, complete");
+    };
+    assert!(matches!(ir.exprs[step as usize], IrExpr::When { .. }));
+}
+
 /// A value-bearing block used as a statement still evaluates its terminal expression, after its
 /// statements, and discards the block value only at the enclosing statement boundary.
 #[test]
