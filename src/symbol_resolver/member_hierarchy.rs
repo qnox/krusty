@@ -510,6 +510,12 @@ pub(crate) fn specialize_member_function(
         .generic_sig
         .as_ref()
         .map_or(function.callable.ret, |signature| signature.ret);
+    // A declaration that returns a bare type parameter hands the call an erased reference the call
+    // site reads at the receiver's argument. Metadata members already publish that declaration;
+    // one read from a class file alone does not, and the receiver's binding is about to replace it.
+    if function.callable.declared_ret.is_none() && declared_result.is_ty_param() {
+        function.callable.declared_ret = Some(declared_result);
+    }
     function
         .callable
         .enhanced_result

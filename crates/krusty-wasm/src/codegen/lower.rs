@@ -1464,6 +1464,15 @@ impl<'a> Body<'a> {
             // needs nothing, and one read back from an `Any` (a smart cast, a type parameter's
             // value) is cast to the runtime's string.
             if target != REFERENCE {
+                // An erased reference read as `String` is asked first, as kotlinc-wasm asks it: a
+                // value of another class is a `ClassCastException`, not an engine trap.
+                if source == REFERENCE && target_ty.non_null() == Ty::String {
+                    let value = self.local(REFERENCE);
+                    self.code.local_tee(value);
+                    self.reference_type_test(Ty::String, true)?;
+                    self.throw_class_cast_unless()?;
+                    self.code.local_get(value);
+                }
                 self.code.ref_cast(true, heap);
             }
             return Ok(());
@@ -2221,7 +2230,7 @@ impl<'a> Body<'a> {
                         .type_of(id)?
                         .ok_or("a not-null assertion without a result type")?;
                     self.assert_nonnull_reference(operand, reference)?;
-                    self.unbox(result_ty.non_null())?;
+                    self.unbox_tested(result_ty.non_null())?;
                 } else if let Some(reference @ ValType::Ref { .. }) = operand_carrier {
                     self.assert_nonnull_reference(operand, reference)?;
                 } else {
