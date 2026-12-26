@@ -12,14 +12,14 @@ use krusty_plugin_api::ir::{
     TypeParameterOwner,
 };
 
-use crate::fir::{ModuleHeaders, ModuleStatuses};
+use crate::fir::{GeneratedDeclarations, ModuleHeaders, ModuleStatuses};
 use crate::script_template::{ScriptTemplateDefinition, ScriptType};
 use crate::session::SessionRequest;
 
 mod fir;
 mod module_ir;
 
-pub(crate) const PROTOCOL: u32 = 11;
+pub(crate) const PROTOCOL: u32 = 12;
 
 const HELLO: u8 = 0;
 const LOAD: u8 = 1;
@@ -40,6 +40,8 @@ const SCRIPT_DEFINITION: u8 = 15;
 const SCRIPT_DEFINED: u8 = 16;
 const FIR_STATUS: u8 = 17;
 const FIR_STATUSES: u8 = 18;
+const FIR_GENERATE: u8 = 19;
+const FIR_GENERATED: u8 = 20;
 
 /// A frame larger than this is a broken stream, not a message.
 const MAX_FRAME: u32 = 1 << 30;
@@ -73,6 +75,9 @@ pub(crate) enum Request<'a> {
     Generate(&'a ModuleIr),
     /// Run the loaded plugins' FIR status transformers over classes krusty resolved.
     FirStatus(&'a ModuleHeaders),
+    /// Run the loaded plugins' FIR declaration generators over the declarations krusty resolved,
+    /// against the open session's classpath.
+    FirGenerate(&'a ModuleHeaders),
     /// Read a script template's definition from its compilation configuration.
     ScriptDefinition {
         classpath: &'a [String],
@@ -92,6 +97,8 @@ pub(crate) enum Reply {
     Generated(ModuleIr),
     /// What the headers sent ended with.
     FirStatuses(ModuleStatuses),
+    /// Every declaration the plugins' FIR generators made.
+    FirGenerated(GeneratedDeclarations),
     ScriptDefined(ScriptTemplateDefinition),
     /// The request failed in the host; the message says why, as kotlinc would.
     Failed(String),
@@ -163,6 +170,10 @@ pub(crate) fn write_request(out: &mut impl Write, request: &Request) -> io::Resu
             payload.push(FIR_STATUS);
             fir::put_headers(&mut payload, headers);
         }
+        Request::FirGenerate(headers) => {
+            payload.push(FIR_GENERATE);
+            fir::put_headers(&mut payload, headers);
+        }
         Request::ScriptDefinition {
             classpath,
             template,
@@ -214,6 +225,7 @@ pub(crate) fn read_reply(input: &mut impl Read) -> io::Result<Reply> {
         RESOLVED => Ok(Reply::Resolved(payload.list(|payload| payload.string())?)),
         GENERATED => Ok(Reply::Generated(module_ir::read_module(&mut payload)?)),
         FIR_STATUSES => Ok(Reply::FirStatuses(fir::read_statuses(&mut payload)?)),
+        FIR_GENERATED => Ok(Reply::FirGenerated(fir::read_generated(&mut payload)?)),
         SCRIPT_DEFINED => Ok(Reply::ScriptDefined(ScriptTemplateDefinition {
             file_extension: payload.string()?,
             base_class: if payload.byte()? != 0 {

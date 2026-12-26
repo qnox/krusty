@@ -13,28 +13,11 @@ use krusty_plugin_host::{
     provision, Curl, Environment, Host, HostError, HostRuntime, Pins, Request, SessionRequest,
 };
 
+#[path = "support/compilation.rs"]
+mod compilation;
 mod support;
+use compilation::{session, stdlib};
 use support::{kotlinc, runtime, start};
-
-fn stdlib(runtime: &HostRuntime) -> PathBuf {
-    runtime
-        .compiler_classpath
-        .iter()
-        .find(|jar| jar.ends_with(format!("kotlin-stdlib-{}.jar", support::kotlin_version())))
-        .unwrap()
-        .clone()
-}
-
-fn session(runtime: &HostRuntime, classpath: Vec<PathBuf>) -> SessionRequest {
-    SessionRequest {
-        classpath,
-        jdk_home: runtime.java_home.clone(),
-        module_name: "main".into(),
-        language_version: "2.4".into(),
-        api_version: "2.4".into(),
-        jvm_target: "1.8".into(),
-    }
-}
 
 fn opened(runtime: &HostRuntime, classpath: Vec<PathBuf>) -> Host {
     let (_, env) = support::runtime();
