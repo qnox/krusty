@@ -52,6 +52,9 @@ impl super::Linker<'_, '_> {
                 } else {
                     function
                 };
+                if let Some(receiver) = declaration.receiver {
+                    self.member_receivers.insert(identity.clone(), receiver);
+                }
                 self.functions.insert(identity.clone(), function);
                 function
             }
@@ -169,5 +172,28 @@ impl super::DependencyBodyUnit {
     /// is that call.
     pub fn is_js_code_wrapper(&self, function: FunId) -> bool {
         self.js_code_wrappers.contains(&function)
+    }
+
+    /// The imports of this unit that realize a public member of a library's `external` class: what
+    /// a source call of such a member targets, as it targets the body of any other member.
+    pub fn js_external_members(
+        &self,
+    ) -> impl Iterator<Item = (&KlibDependencyCallable, FunId)> + '_ {
+        let mut imports = self
+            .functions
+            .iter()
+            .filter(|(identity, function)| {
+                matches!(identity.declaration, KlibDeclarationSignature::Public(_))
+                    && self.ir.js_externals.get(*function).is_some_and(|external| {
+                        matches!(
+                            external.operation,
+                            crate::ir::IrJsExternalOperation::Method { .. }
+                        )
+                    })
+            })
+            .map(|(identity, &function)| (identity, function))
+            .collect::<Vec<_>>();
+        imports.sort_unstable_by_key(|&(_, function)| function);
+        imports.into_iter()
     }
 }
