@@ -222,6 +222,31 @@ fn delegated_function_key(
     }
 }
 
+/// Whether two properties occupy one override slot. A member-extension receiver compares as an
+/// override input does, so a common declaration's `expect` class and its `actual` typealias are
+/// one slot, as they are for a function's inputs.
+fn property_slots_match(
+    source: &dyn SymbolSource,
+    left: &PropertyKey,
+    right: &PropertyKey,
+) -> bool {
+    left.name == right.name
+        && left.formal_count == right.formal_count
+        && left.formal_bounds == right.formal_bounds
+        && left.context_parameters == right.context_parameters
+        && match (left.receiver, right.receiver) {
+            (None, None) => true,
+            (Some(left), Some(right)) => crate::symbol_resolver::override_parameter_types_match(
+                source,
+                &[left],
+                &[],
+                &[right],
+                &[],
+            ),
+            (None, Some(_)) | (Some(_), None) => false,
+        }
+}
+
 fn property_key(property: &PropertyInfo) -> PropertyKey {
     let normalize = |ty| normalized_property_slot_type(property, ty);
     PropertyKey {
@@ -605,7 +630,7 @@ fn unimplemented_abstract_members_in_source(
             let key = property_key(property);
             if let Some((_, declarations)) = property_slots
                 .iter_mut()
-                .find(|(candidate, _)| *candidate == key)
+                .find(|(candidate, _)| property_slots_match(source, candidate, &key))
             {
                 declarations.push(property);
             } else {
@@ -940,7 +965,22 @@ fn implements_abstract_function(
             implementation,
         ) || flexible_function_keys_match(implementation, declaration));
     (ordinary_implementation
-        && crate::symbol_resolver::function_result_refines(source, implementation, declaration))
+        && crate::symbol_resolver::checked_function_result_refines(
+            source,
+            (
+                implementation,
+                implementation.ret.apply(implementation.callable.ret),
+            ),
+            (
+                declaration,
+                // The result an override is checked against keeps a Java type argument naming a
+                // type variable flexible (`Inv<T!>`), as the override result check reads it.
+                super::selected_result_publication::inherited_result(
+                    &declaration.callable,
+                    declaration.ret.apply(declaration.callable.ret),
+                ),
+            ),
+        ))
         || provider_slot_implements(
             source,
             platform,
