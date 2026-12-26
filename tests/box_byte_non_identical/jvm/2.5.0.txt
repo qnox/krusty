@@ -317,19 +317,13 @@ elvis/withNothingConstraintAndExpectedType.kt
 enum/kt20651_inlineLambda.kt
 enum/kt7257.kt
 enum/kt7257_anonObjectInit.kt
-evaluate/intrinsicConst/bitwiseOperations.kt
 evaluate/intrinsicConst/companions.kt
-evaluate/intrinsicConst/equals_after.kt
 evaluate/intrinsicConst/kCallableNameWithSideEffect.kt
 evaluate/serialization/annotationOnFakeOverride.kt
 evaluate/serialization/annotationSerialization.kt
 evaluate/serialization/intrinsicConst.kt
 evaluate/serialization/typeAnnotation.kt
-evaluate/ubyteOperations.kt
-evaluate/uintOperations.kt
-evaluate/ulongOperations.kt
 evaluate/useCorrectToString.kt
-evaluate/ushortOperations.kt
 extensionFunctions/extensionFunctionAsAnExpression.kt
 extensionFunctions/extensionFunctionAsAnExpressionWithNestedType.kt
 extensionFunctions/extensionReceiverIsNotInlined.kt
@@ -370,7 +364,6 @@ inference/capturedSelfInsideIntersection.kt
 inference/capturedTypesSubstitutionIntoAbbreviation.kt
 inference/coercionToUnitWithLastLambdaExpression.kt
 inference/coerctionToUnitForLastExpressionWithStarProjection.kt
-inference/earlierReifiedFix.kt
 inference/earlierReifiedFixFlexible.kt
 inference/kt38664.kt
 inference/kt49838.kt
@@ -462,7 +455,6 @@ inlineClasses/interfaceMethodCalls/genericDefaultInterfaceExtensionFunCallGeneri
 inlineClasses/iterateOverArrayOfInlineClassValues.kt
 inlineClasses/iterateOverArrayOfInlineClassValuesGeneric.kt
 inlineClasses/jvmInline.kt
-inlineClasses/kt25246.kt
 inlineClasses/kt27096Generic.kt
 inlineClasses/kt27096_enum.kt
 inlineClasses/kt27096_enumGeneric.kt

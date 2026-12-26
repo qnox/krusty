@@ -482,10 +482,10 @@ fn build_compose(
 fn build_serialization(
     act: &Activation,
     _options: &[PluginOption],
-    _target: Option<CompilationTarget>,
+    target: Option<CompilationTarget>,
 ) -> Box<dyn IrPlugin> {
     let abi = SerializationAbi::from_classpath(act.classpath).unwrap_or_default();
-    Box::new(SerializationPlugin::new(abi, act.module_name.to_string()))
+    Box::new(SerializationPlugin::new(abi, act.module_name.to_string()).for_target(target))
 }
 
 /// Build the native all-open plugin from the compilation's options for it.
