@@ -1199,6 +1199,9 @@ impl Checker<'_> {
         expression: ExprId,
         name: &str,
     ) -> Option<Ty> {
+        if let Some(ty) = self.imported_classifier_property(expression, name) {
+            return Some(ty);
+        }
         let mut values = self.resolver().nearest_scope_level_values(name);
         let mut seen = Vec::new();
         values.retain(|value| match value {
@@ -1262,6 +1265,51 @@ impl Checker<'_> {
                     })
             }
         }
+    }
+
+    /// `import pkg.SomeEnum.entries` (or an alias of it): the explicit import names the enum's
+    /// synthetic classifier property, which has no declaration of its own for the import scope
+    /// to bind. The import scope has already resolved the owner path and alias to stable
+    /// identities; [`crate::libraries::ImplicitClassifierProperty`] decides what the name is.
+    pub(super) fn imported_classifier_property(
+        &mut self,
+        expression: ExprId,
+        name: &str,
+    ) -> Option<Ty> {
+        let mut targets = self
+            .function_import_scope
+            .explicit_targets(name)
+            .into_iter()
+            .filter_map(|(namespace, declared_name)| {
+                let crate::symbol_source::SymbolNamespace::Classifier(owner) = namespace else {
+                    return None;
+                };
+                // A property the owner declares itself (a Java static field named `entries`)
+                // is the import's value; the synthetic classifier property only fills a gap.
+                if self
+                    .resolver()
+                    .associated_property(owner, &declared_name)
+                    .is_some()
+                {
+                    return None;
+                }
+                self.classifier_property_for_owner(owner, &declared_name)
+            })
+            .collect::<Vec<_>>();
+        if targets.len() != 1 {
+            return None;
+        }
+        let (owner, property) = targets.pop()?;
+        let crate::libraries::ImplicitClassifierProperty::EnumEntries = property.operation;
+        let ty = property.ty;
+        self.expr_lowers.insert(
+            expression,
+            ExprLowering::ClassifierPropertyRead {
+                owner,
+                property: Box::new(property),
+            },
+        );
+        Some(self.set(expression, ty))
     }
 
     /// The synthetic classifier property on the owner the scope tower already selected.
