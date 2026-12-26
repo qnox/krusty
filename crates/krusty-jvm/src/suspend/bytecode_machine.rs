@@ -133,9 +133,12 @@ pub(super) fn route(
     let tail_return_line = match ir.function_position(fid).close_line {
         Some(close) => Some(close),
         None => match ir.expr(body) {
-            IrExpr::Block { stmts, .. } => stmts
-                .last()
-                .and_then(|&last| ir.implicit_return_end_line(last)),
+            // A lambda's closing brace is not recorded on its function: its lowering marked
+            // the `return` that ends the body with it.
+            IrExpr::Block { stmts, .. } => stmts.last().and_then(|&last| {
+                ir.implicit_return_end_line(last)
+                    .or_else(|| ir.fallthrough_return_line(last))
+            }),
             _ => None,
         },
     };
