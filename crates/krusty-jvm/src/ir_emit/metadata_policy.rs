@@ -89,7 +89,7 @@ pub(super) fn continuation_class_xi(ir: &krusty::ir::IrFile, class: &krusty::ir:
         .class_id_by_name(class.fq_name_id())
         .expect("a written continuation class is in the file");
     let function = ir.jvm_continuation_functions.get(&class_id).copied();
-    let visibility = if crate::suspend_inline_functions::constructed_by_method_copy(ir, class_id) {
+    let visibility = if crate::suspend_inline_functions::is_public_continuation(ir, class_id) {
         SYNTHETIC_PUBLIC
     } else if function.is_some_and(|function| is_local_continuation(ir, class, function)) {
         SYNTHETIC_LOCAL

@@ -57,7 +57,9 @@ pub(super) fn continuation_is_unwritten(
 /// The access of a synthesized continuation class: package-private, as kotlinc's, unless a
 /// method's copy constructs it from an inlining caller's class.
 pub(super) fn continuation_access(ir: &IrFile, class_id: ClassId) -> u16 {
-    u16::from(constructed_by_method_copy(ir, class_id)) | 0x0020 // [PUBLIC |] SUPER
+    u16::from(crate::suspend_inline_functions::is_public_continuation(
+        ir, class_id,
+    )) | 0x0020 // [PUBLIC |] SUPER
 }
 
 /// Whether a continuation's `@DebugMetadata` describes its machine's states: a machine-less one,

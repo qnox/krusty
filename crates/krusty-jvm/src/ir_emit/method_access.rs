@@ -211,7 +211,7 @@ pub(super) fn primary_constructor_access(
     } else if is_continuation
         && ir
             .class_id_by_name(class.fq_name_id())
-            .is_some_and(|id| crate::suspend_inline_functions::constructed_by_method_copy(ir, id))
+            .is_some_and(|id| crate::suspend_inline_functions::is_public_continuation(ir, id))
     {
         // A method's `$$forInline` copy constructs it, from wherever it is inlined.
         ACC_PUBLIC
