@@ -35,6 +35,9 @@ pub(super) struct ModuleEmission<'a> {
     /// The dependency classes whose supertype members the backend dispatches itself
     /// ([`crate::backend::Backend::dispatched_dependency_classes`]).
     pub dispatched_classes: &'a [crate::types::TypeName],
+    /// The constructors the target's rewrites build for calls a library body makes
+    /// ([`crate::backend::target_calls::TargetCalls::added_constructors`]).
+    pub added_constructors: Option<crate::backend::target_calls::TargetAddedConstructors>,
     /// The backend appends a `CharSequence` to a `StringBuilder` through its `length` and `get`
     /// ([`crate::backend::Backend::appends_char_sequences_by_index`]).
     pub appends_char_sequences_by_index: bool,
@@ -113,6 +116,7 @@ pub(super) fn checked_ir_file<'a>(
         symbols.semantic_platform(),
         module.dispatched_classes,
         &source_read_objects(&ir),
+        module.added_constructors,
     ) {
         diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
         return None;
@@ -256,6 +260,7 @@ pub(super) fn record_checked_klib_dependency_facts(
     platform: &dyn crate::libraries::SemanticPlatform,
     represented: &[crate::types::TypeName],
     read_objects: &[crate::types::TypeName],
+    added_constructors: Option<crate::backend::target_calls::TargetAddedConstructors>,
 ) -> Result<(), String> {
     let Some(dependency_bodies) = platform.klib_dependency_body_facts() else {
         return Ok(());
@@ -266,6 +271,7 @@ pub(super) fn record_checked_klib_dependency_facts(
         callables.klib_body_callables(),
         represented,
         read_objects,
+        added_constructors,
     )
     .map_err(|error| error.to_string())?;
     callables
@@ -338,14 +344,23 @@ pub(super) fn prepare_common_ir(
     .map_err(crate::backend::CommonIrPreparationError::Invariant)?;
     if let Some(calls) = preparation.target_calls {
         let type_of_targets = crate::backend::target_calls::type_of_targets(&file.ir, provider);
+        let ktype_arguments_targets =
+            crate::backend::target_calls::ktype_arguments_targets(&file.ir, provider);
+        let projection_list = projection_list(provider);
+        let reflect_type_of_targets =
+            crate::backend::target_calls::reflect_type_of_targets(&file.ir, &file.callables);
+        let ktype_construction = crate::resolve::ktype_selection::selected_construction(provider);
         (calls.realize)(
             &mut file.ir,
             &crate::backend::target_calls::TargetCallFacts {
                 type_of_targets: &type_of_targets,
+                reflect_type_of_targets: &reflect_type_of_targets,
+                ktype_construction: ktype_construction.as_ref(),
+                ktype_arguments_targets: &ktype_arguments_targets,
+                projection_list: projection_list.as_ref(),
                 classifiers: &file.classifiers,
             },
-        )
-        .map_err(crate::backend::CommonIrPreparationError::Invariant)?;
+        )?;
     }
     let classifiers = file.classifiers.module();
     let module_name = file.module_name;
@@ -416,6 +431,9 @@ pub(super) fn prepare_common_ir(
         provider,
         represented,
         &source_read_objects(&file.ir),
+        preparation
+            .target_calls
+            .and_then(|calls| calls.added_constructors),
     )
     .map_err(crate::backend::CommonIrPreparationError::Invariant)?;
     super::builtin_implementations::record_checked(
@@ -439,4 +457,12 @@ pub(super) fn prepare_common_ir(
         })?;
     file.callables = callables;
     Ok(())
+}
+
+/// The stdlib constructor that builds a `KType`'s `arguments`, as a file-level runtime
+/// construction, when the platform declares it.
+pub(super) fn projection_list(
+    provider: &dyn crate::libraries::SemanticPlatform,
+) -> Option<crate::ir::IrRuntimeConstruction> {
+    crate::resolve::ktype_selection::selected_projection_list(provider)
 }

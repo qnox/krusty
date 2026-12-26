@@ -2247,6 +2247,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 if let IrCheckedOperation::ExternalPropertyRead {
                     target,
                     receiver: Some(receiver),
+                    result,
                     ..
                 } = &**checked_op
                     && self.type_of_member_of(*target).is_some() =>
@@ -2254,7 +2255,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 let member = self
                     .type_of_member_of(*target)
                     .expect("checked by the guard");
-                self.type_of_member(member, *target, *receiver)
+                self.type_of_member(member, *target, *receiver, *result)
             }
             // `e.message`: the one field a runtime `Throwable` carries.
             IrExpr::Checked(ref checked_op)
