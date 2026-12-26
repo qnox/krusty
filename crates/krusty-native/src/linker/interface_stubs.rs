@@ -203,6 +203,9 @@ impl InterfaceStubs {
                 .zip(&reads_a_table)
                 .filter(|(_, reads)| **reads)
                 .map(|(stub, _)| stub.records.as_slice()),
+            stubs
+                .iter()
+                .flat_map(|stub| stub.records.iter().map(|(ty, _)| ty)),
         )?;
         for (stub, index) in stubs
             .iter_mut()
