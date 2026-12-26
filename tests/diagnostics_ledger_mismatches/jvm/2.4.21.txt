@@ -2340,7 +2340,6 @@ compiler/testData/diagnostics/tests/inference/coerceFunctionLiteralToSuspend.kt
 compiler/testData/diagnostics/tests/inference/coercionToUnit/afterBareReturn.kt
 compiler/testData/diagnostics/tests/inference/coercionToUnit/coercionToUnitWithNothingType.kt
 compiler/testData/diagnostics/tests/inference/coercionToUnit/coercionWithExpectedType.kt
-compiler/testData/diagnostics/tests/inference/coercionToUnit/coercionWithExpectedTypeAndBound.kt
 compiler/testData/diagnostics/tests/inference/coercionToUnit/coercionWithoutExpectedType.kt
 compiler/testData/diagnostics/tests/inference/coercionToUnit/coersionWithAnonymousFunctionsAndUnresolved.kt
 compiler/testData/diagnostics/tests/inference/coercionToUnit/kt30242.kt
@@ -2827,7 +2826,6 @@ compiler/testData/diagnostics/tests/inline/nonPublicMember/inPackage.kt
 compiler/testData/diagnostics/tests/inline/nonPublicMember/inPublicClass.kt
 compiler/testData/diagnostics/tests/inline/nonPublicMember/kt14887.kt
 compiler/testData/diagnostics/tests/inline/nonPublicMember/kt55179.kt
-compiler/testData/diagnostics/tests/inline/nonPublicMember/localClass.kt
 compiler/testData/diagnostics/tests/inline/nonPublicMember/localClass2.kt
 compiler/testData/diagnostics/tests/inline/nonPublicMember/localFun.kt
 compiler/testData/diagnostics/tests/inline/nonPublicMember/publishedApi.kt
@@ -3393,7 +3391,6 @@ compiler/testData/diagnostics/tests/modifiers/const/wrongTypeInStringConcatenati
 compiler/testData/diagnostics/tests/modifiers/defaultModifier.kt
 compiler/testData/diagnostics/tests/modifiers/incompatibleVarianceModifiers.kt
 compiler/testData/diagnostics/tests/modifiers/inlineParameters.kt
-compiler/testData/diagnostics/tests/modifiers/inlineValueClass.kt
 compiler/testData/diagnostics/tests/modifiers/modifierOnParameterInFunctionType.kt
 compiler/testData/diagnostics/tests/modifiers/multipleSuspendFunctionType.kt
 compiler/testData/diagnostics/tests/modifiers/openInExpectInterface.kt
@@ -3718,7 +3715,6 @@ compiler/testData/diagnostics/tests/multiplatform/topLevelProperty/expectActualE
 compiler/testData/diagnostics/tests/multiplatform/topLevelProperty/redeclarationBasicCases.kt
 compiler/testData/diagnostics/tests/multiplatform/topLevelProperty/redeclarationBasicCasesHMPP.kt
 compiler/testData/diagnostics/tests/multiplatform/typealias/actualTypealiasClassifierRedeclaration.kt
-compiler/testData/diagnostics/tests/multiplatform/typealias/actualTypealiasToAnyFromInterface.kt
 compiler/testData/diagnostics/tests/multiplatform/typealias/actualTypealiasToAnyFromInterfaceMultiModule.kt
 compiler/testData/diagnostics/tests/multiplatform/typealias/actualTypealiasToNothing.kt
 compiler/testData/diagnostics/tests/multiplatform/typealias/actualTypealiasToNullableType.kt
@@ -4637,7 +4633,6 @@ compiler/testData/diagnostics/tests/smartCasts/kt2865.kt
 compiler/testData/diagnostics/tests/smartCasts/kt30826.kt
 compiler/testData/diagnostics/tests/smartCasts/kt3224.kt
 compiler/testData/diagnostics/tests/smartCasts/kt32358_2.kt
-compiler/testData/diagnostics/tests/smartCasts/kt32358_3.kt
 compiler/testData/diagnostics/tests/smartCasts/kt39000.kt
 compiler/testData/diagnostics/tests/smartCasts/kt45814.kt
 compiler/testData/diagnostics/tests/smartCasts/kt50875.kt
