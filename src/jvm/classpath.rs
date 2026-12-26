@@ -40,6 +40,7 @@ pub(crate) mod module_descriptor;
 use builtin_signatures::{
     builtin_bounds, builtin_declared_return, builtin_descriptor, builtin_erased, builtin_ty,
 };
+mod ext_candidate_record;
 pub mod mapped_builtin_realizations;
 mod metadata_alignment;
 mod metadata_indexes;
@@ -52,6 +53,7 @@ mod process_caches;
 mod property_access;
 mod property_identity;
 mod stub_overlay;
+use ext_candidate_record::ExtCandidateRecord;
 pub(super) use stub_overlay::StubOverlayGuard;
 #[cfg(test)]
 mod alias_declaration_names_tests;
@@ -599,48 +601,6 @@ impl ExtByName {
                     .collect()
             })
             .unwrap_or_default()
-    }
-}
-
-#[derive(Clone, Debug)]
-struct ExtCandidateRecord {
-    owner: NameId,
-    name: String,
-    descriptor: String,
-    ret_desc: String,
-    signature: Option<String>,
-    public: bool,
-    paired_common: bool,
-    facade: Option<NameId>,
-}
-
-impl ExtCandidateRecord {
-    fn from_candidate(owner: NameId, facade: Option<NameId>, cand: &ExtCandidate) -> Self {
-        ExtCandidateRecord {
-            owner,
-            facade,
-            name: cand.name.clone(),
-            descriptor: cand.descriptor.clone(),
-            ret_desc: cand.ret_desc.clone(),
-            signature: cand.signature.clone(),
-            public: cand.public,
-            paired_common: cand.paired_common,
-        }
-    }
-
-    fn render(&self, owner_names: &NameTree) -> ExtCandidate {
-        ExtCandidate {
-            owner: type_name_from(owner_names, self.owner),
-            name: self.name.clone(),
-            descriptor: self.descriptor.clone(),
-            ret_desc: self.ret_desc.clone(),
-            signature: self.signature.clone(),
-            public: self.public,
-            paired_common: self.paired_common,
-            facade: self
-                .facade
-                .map(|facade| type_name_from(owner_names, facade)),
-        }
     }
 }
 
