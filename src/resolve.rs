@@ -2641,9 +2641,8 @@ pub enum ExprLowering {
     BuiltinUnaryCall {
         operation: BuiltinUnaryOperation,
     },
-    /// Runtime type-test plan selected from declaration facts. `target` carries any normalized
-    /// callable shape, and the erased-bound equality is final; lowering never reopens a provider or
-    /// reinterprets the source type reference.
+    /// Runtime type-test plan selected from declaration facts: `target` carries any normalized
+    /// callable shape and the erased-bound equality is final; lowering never reopens a provider.
     RuntimeTypeTest {
         target: Ty,
         same_erased_upper_bound: bool,
@@ -2653,6 +2652,7 @@ pub enum ExprLowering {
         erased: Option<Ty>,
         trusts_smart_cast: bool,
         same_erased_upper_bound: bool,
+        statically_satisfied: bool,
         parameter_names: Option<Box<crate::ir::CastParameterNames>>,
     },
     /// `receiver.(callable)` after the callable has been proven to have an extension-function type.
@@ -6934,27 +6934,27 @@ impl<'a> Checker<'a> {
                     return Ty::Error;
                 }
                 None => {
-                    self.diags.error(
+                    self.diags.report_error(
                         span,
-                        format!(
+                        crate::diagnostic_wording::unresolved_collection_literal(format!(
                             "no applicable standard collection factory '{}'",
                             factory.callable
-                        ),
+                        )),
                     );
                     return Ty::Error;
                 }
             }
         }
 
-        self.diags.error(
+        self.diags.report_error(
             span,
-            match expected {
+            crate::diagnostic_wording::unresolved_collection_literal(match expected {
                 Some(expected) => format!(
                     "no applicable 'operator fun of' for collection literal type '{}'",
                     expected.source_name()
                 ),
                 None => "not enough information to infer collection literal type".to_string(),
-            },
+            }),
         );
         Ty::Error
     }
@@ -8644,7 +8644,7 @@ impl<'a> Checker<'a> {
                                                 scope,
                                                 a,
                                                 (signature, &pts[i]),
-                                                (argument_lambda_shape, i),
+                                                (argument_lambda_shape, i, call),
                                                 call_fn_name.as_deref(),
                                             );
                                         }
@@ -10944,6 +10944,10 @@ impl<'a> Checker<'a> {
                                 label: call_fn_name.as_deref(),
                                 formals: &selected_lambda_formals,
                                 declared: declared_lambda_slot,
+                                expected_only: &lambda_returns::expected_only_formals_of(
+                                    &expected_only_formals,
+                                    selected_lambda_shape,
+                                ),
                                 types: PostponedLambdaTypes {
                                     parameters: selected_params,
                                     expected: expected_type,
@@ -23015,6 +23019,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         allow_lambda_mutation: false,
         inline_access: inline_access::InlineAccessState::default(),
         argument_lambda_inlining: HashMap::default(),
+        delegate_receiver_expectation: None,
         symbolic_signature_inference: false,
         postponed_call_constraints: Vec::new(),
         postponed_argument_depth: 0,
@@ -24980,6 +24985,8 @@ struct Checker<'a> {
     /// here was taken by no selected parameter, so its body runs in a frame of its own. Recorded where an argument
     /// is checked against its parameter, and read when the lambda's return scope opens.
     argument_lambda_inlining: HashMap<ExprId, bool>,
+    /// The delegate being re-checked under its `getValue` receiver type, which fixes its lambda's result.
+    delegate_receiver_expectation: Option<ExprId>,
     /// Enables symbolic generic substitution while inferring declaration signatures. Ordinary checking
     /// stays erased until the backend can emit every corresponding bridge and value-class shape.
     symbolic_signature_inference: bool,
@@ -25406,16 +25413,6 @@ impl crate::assignable::TypeOracle for Checker<'_> {
 /// Nullability is reapplied from the ORIGINAL inputs. That last detail matters for mixed spellings:
 /// unequal `Ty` values do not imply that one was nullable, so two non-null String spellings must not
 /// accidentally become `String?`.
-fn common_result_nullability(a: Ty, b: Ty, base: Ty) -> Ty {
-    if matches!(a.kind(), TyKind::Nullable(_)) || matches!(b.kind(), TyKind::Nullable(_)) {
-        Ty::nullable(base)
-    } else if a.is_platform_nullable() || b.is_platform_nullable() {
-        Ty::platform_nullable(base.non_null())
-    } else {
-        base
-    }
-}
-
 fn same_type_class_join(a: Ty, b: Ty) -> Option<Ty> {
     let (an, bn) = (a.non_null(), b.non_null());
     let erased = |ty: Ty| {
@@ -25461,7 +25458,9 @@ fn same_type_class_join(a: Ty, b: Ty) -> Option<Ty> {
         (true, false) if same_kotlin_class(an, bn) => bn,
         _ => return None,
     };
-    Some(common_result_nullability(a, b, base))
+    Some(common_classifier_views::common_result_nullability(
+        a, b, base,
+    ))
 }
 
 impl<'a> Checker<'a> {
@@ -33714,7 +33713,7 @@ impl<'a> Checker<'a> {
         let actual = self.recorded_argument_type_for_expected(scope, argument, nominal, expected);
         let selected_intersection_projection = actual != nominal
             && self
-                .expr_access_path(argument)
+                .flow_read_path(argument)
                 .map(|path| self.lookup_intersection_narrowing(scope, &path))
                 .is_some_and(|constituents| constituents.contains(&actual));
         // A narrowing shadow carries the same runtime slot as its declaration. Record the chosen
@@ -35989,10 +35988,7 @@ impl<'a> Checker<'a> {
                 self.record_flexible_alias(e, operand, true);
                 narrowed
             }
-            Expr::Throw { operand } => {
-                self.expr(scope, operand); // any reference (a Throwable) — krusty doesn't model the hierarchy
-                Ty::Nothing
-            }
+            Expr::Throw { operand } => self.check_throw_operand(scope, operand),
             Expr::Return { value, label } => {
                 let target = self.lambda_returns.target(label.as_deref());
                 self.check_return_target(
@@ -36017,7 +36013,7 @@ impl<'a> Checker<'a> {
                 self.record_labelled_lambda_exit(target, label.is_some(), value.is_none());
                 if let Some(v) = value {
                     let returned = if label.is_none() || matches!(target, ReturnTarget::Function) {
-                        self.expr_expected(scope, v, self.ret_ty)
+                        self.returned_function_value(scope, v)
                     } else {
                         match target {
                             ReturnTarget::Lambda(lambda) => {
@@ -36046,7 +36042,7 @@ impl<'a> Checker<'a> {
                 return self.expr_inner_lambda(scope, e, expected, params, body, None)
             }
             Expr::Index { array, indices } => {
-                return self.expr_inner_index(scope, e, array, indices, None)
+                return self.expr_inner_index(scope, e, array, indices, None, expected)
             }
             Expr::SafeIndex {
                 receiver,
@@ -36567,6 +36563,7 @@ impl<'a> Checker<'a> {
         array: ExprId,
         indices: Vec<ExprId>,
         selected_receiver: Option<Ty>,
+        expected: Option<Ty>,
     ) -> Ty {
         let t = {
             // `a[i]` / `recv[i, j, …]` — a subscript. A SINGLE index over an array is element access
@@ -36602,10 +36599,10 @@ impl<'a> Checker<'a> {
                 .resolver()
                 .select_receiver_indexed_get_function_with_params(
                     at,
-                    "get",
                     &index_kinds,
                     &[],
                     &members,
+                    expected,
                 ) {
                 crate::symbol_resolver::CandidateSelection::Selected(selected) => Some(selected),
                 crate::symbol_resolver::CandidateSelection::Ambiguous => {
@@ -36686,10 +36683,9 @@ impl<'a> Checker<'a> {
                         kinds: MemberExtensionSelection::Operators,
                         receivers: None,
                         rejections: RejectedMemberExtensions::Report,
-                        // A subscript's expectation describes the ELEMENT the `get` yields, which
-                        // is this selection's result; it is threadable, but `get` seeding is its
-                        // own change with its own fixtures.
-                        result: CallResultConstraint::direct(None),
+                        // A subscript's expectation describes the element the `get` yields, which
+                        // is this selection's result.
+                        result: CallResultConstraint::direct(expected),
                         inference_bindings: None,
                     },
                 ) {
@@ -36701,10 +36697,10 @@ impl<'a> Checker<'a> {
                     .resolver()
                     .select_receiver_indexed_get_function_with_params(
                         at,
-                        "get",
                         &index_kinds,
                         &[],
                         &callables,
+                        expected,
                     ) {
                     crate::symbol_resolver::CandidateSelection::Selected(selected) => {
                         Some(selected)
@@ -37978,10 +37974,8 @@ impl<'a> Checker<'a> {
                 && !reported_inapplicable
                 && !self.member_name_exists_on(scope, safe_rt, &name)
             {
-                let message =
-                    self.unresolved_member_diagnostic(scope, Some(receiver), &name, safe_rt);
-                self.diags
-                    .report_error(self.member_name_span(e, &name), message);
+                let args = args.as_deref().unwrap_or_default();
+                self.report_missing_safe_call_member(scope, (e, args), (receiver, safe_rt), &name);
             }
             // Named arguments must have a checker-owned parameter-slot mapping before lowering.
             if result != Ty::Error
@@ -41281,10 +41275,12 @@ impl<'a> Checker<'a> {
         name: &str,
         request: LocalExtensionSelectionRequest<'_>,
     ) -> LocalExtensionSelection {
+        let mut tower = candidate_applicability::Tower::new();
         for rung in self.lookup_lexical_callable_overload_rungs(scope, name) {
-            match self.select_local_extension_candidate_in_rung(scope, &rung, request) {
-                LocalExtensionSelection::None => {}
-                selected => return selected,
+            if let Some(applicable) =
+                tower.level(self.rank_local_extensions_in_rung(scope, &rung, request))
+            {
+                return bare_local_selection::choose_local_extension(applicable);
             }
         }
         LocalExtensionSelection::None
@@ -41296,79 +41292,9 @@ impl<'a> Checker<'a> {
         rung: &[LexicalCallable],
         request: LocalExtensionSelectionRequest<'_>,
     ) -> LocalExtensionSelection {
-        let LocalExtensionSelectionRequest {
-            receiver,
-            args,
-            arg_tys,
-            argument_names,
-            trailing_lambda,
-            supplied_type_arguments,
-        } = request;
-        let mut applicable = Vec::new();
-        for callable in rung {
-            let LexicalCallableOrigin::Local(statement) = callable.origin else {
-                continue;
-            };
-            let Stmt::LocalFun(function) = self.file.stmt(statement) else {
-                continue;
-            };
-            if supplied_type_arguments
-                .is_some_and(|supplied| supplied != function.type_params.len())
-            {
-                continue;
-            }
-            let Some(signature) =
-                local_extension_applicability::applicable_local_extension_signature(
-                    &self.fed_source(),
-                    &callable.signature,
-                    receiver,
-                    |actual, bound| self.generic_bound_admits(actual, bound),
-                    |actual, expected| self.receiver_is_assignable(actual, expected),
-                )
-            else {
-                continue;
-            };
-            let Ok(scored) = local_call_applicability::score(
-                self,
-                scope,
-                &signature,
-                args,
-                arg_tys,
-                argument_names,
-                trailing_lambda,
-            ) else {
-                continue;
-            };
-            let signature = scored.signature;
-            let context_count = signature.context_count.min(signature.params.len());
-            let Some(context_args) =
-                self.select_context_arguments(scope, &signature.params[..context_count])
-            else {
-                continue;
-            };
-            applicable.push((
-                scored.rank,
-                statement,
-                signature,
-                context_args,
-                scored.bindings,
-            ));
-        }
-        let Some(best) = applicable.iter().map(|(score, ..)| *score).max() else {
-            return LocalExtensionSelection::None;
-        };
-        let mut selected = applicable.into_iter().filter(|(score, ..)| *score == best);
-        let (_, statement, signature, context_args, bindings) =
-            selected.next().expect("non-empty best set");
-        if selected.next().is_some() {
-            return LocalExtensionSelection::Ambiguous;
-        }
-        LocalExtensionSelection::Selected(Box::new(SelectedLocalExtension {
-            statement,
-            signature,
-            context_args,
-            bindings,
-        }))
+        let applicable = candidate_applicability::Tower::new()
+            .level(self.rank_local_extensions_in_rung(scope, rung, request));
+        bare_local_selection::choose_local_extension(applicable.unwrap_or_default())
     }
 
     fn bin_err(&mut self, lt: Ty, rt: Ty, span: Span) -> Ty {
@@ -41788,7 +41714,7 @@ impl<'a> Checker<'a> {
         let explicit_type_args = self.resolved_explicit_type_args(scope, call);
         ret = self.commit_resolved_member_generic_call(
             call,
-            &selected,
+            &mut selected,
             &shape.parameter_indices,
             &shape.call_sig,
             &explicit_type_args,

@@ -383,6 +383,13 @@ impl Checker<'_> {
         }
     }
 
+    /// A `throw`: its operand is checked against `Throwable`, as kotlinc does, so a generic call in
+    /// it (`throw a()`) infers its type argument from that expectation. The expression is `Nothing`.
+    pub(super) fn check_throw_operand(&mut self, scope: &CheckerScope<'_>, operand: ExprId) -> Ty {
+        self.expr_expected(scope, operand, Ty::obj("kotlin/Throwable"));
+        Ty::Nothing
+    }
+
     pub(super) fn check_return_target(
         &mut self,
         target: Option<ReturnTarget>,
@@ -1103,12 +1110,19 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         lambda: ExprId,
         (signature, specialized_params): (&'static crate::types::FnSig, &[Ty]),
-        (shape, argument): (Option<&crate::symbol_resolver::LambdaCallShape>, usize),
+        (shape, argument, call): (
+            Option<&crate::symbol_resolver::LambdaCallShape>,
+            usize,
+            ExprId,
+        ),
         label: Option<&str>,
     ) -> Ty {
-        let bounded = shape
-            .and_then(|shape| shape.bounded_results.as_ref())
-            .is_some_and(|bounded| bounded.get(argument) == Some(&true));
+        // A delegate re-checked under its `getValue` receiver type has that type fix its lambda's
+        // result, so no result stays a bound there.
+        let bounded = self.delegate_receiver_expectation != Some(call)
+            && shape
+                .and_then(|shape| shape.bounded_results.as_ref())
+                .is_some_and(|bounded| bounded.get(argument) == Some(&true));
         if !bounded {
             return self.check_lambda_with_fixed_function_type_and_params_labeled(
                 scope,
@@ -1173,6 +1187,21 @@ impl Checker<'_> {
             _ => false,
         }
     }
+}
+
+/// The formals only the call's expected type solved: its own and the selected lambda shape's.
+pub(super) fn expected_only_formals_of(
+    own: &[crate::types::TyParamName],
+    shape: Option<&crate::symbol_resolver::LambdaCallShape>,
+) -> Vec<crate::types::TyParamName> {
+    own.iter()
+        .copied()
+        .chain(
+            shape
+                .into_iter()
+                .flat_map(|shape| shape.expected_only_formals.iter().copied()),
+        )
+        .collect()
 }
 
 #[cfg(test)]
