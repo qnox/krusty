@@ -61,6 +61,7 @@ impl CheckedModule {
         dispatched_classes: &[crate::types::TypeName],
         same_module_inlining: crate::ir::SameModuleInlining,
         expands_dependency_inline_calls: bool,
+        added_constructors: Option<crate::backend::target_calls::TargetAddedConstructors>,
         diags: &mut DiagSink,
     ) {
         let dependency_templates: Option<
@@ -108,6 +109,7 @@ impl CheckedModule {
                 platform,
                 dispatched_classes,
                 &super::backend_handoff::source_read_objects(&file.ir),
+                added_constructors,
             ) {
                 diags.set_file(file.raw_source as u32);
                 diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
