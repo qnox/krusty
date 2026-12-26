@@ -173,7 +173,7 @@ fn emit_analyzed_module<B: Backend, O: CheckedBodyObserver, T: CheckedModuleTran
         }
         ModuleTransformMode::None | ModuleTransformMode::Transform(_) => None,
     };
-    let phase_clock = std::time::Instant::now();
+    let phase_clock = crate::trace::Stopwatch::start();
     let checked = emit_analyzed_into(
         analysis,
         stems,
@@ -192,7 +192,7 @@ fn emit_analyzed_module<B: Backend, O: CheckedBodyObserver, T: CheckedModuleTran
         "check and lower every source file {:?}",
         phase_clock.elapsed()
     );
-    let phase_clock = std::time::Instant::now();
+    let phase_clock = crate::trace::Stopwatch::start();
     let mut failures = DependencyDecodeFailures::default();
     failures.report(&*platform, diags);
     if let Some((mut module, index)) = checked.filter(|_| !diags.has_errors()) {
@@ -224,7 +224,7 @@ fn emit_analyzed_module<B: Backend, O: CheckedBodyObserver, T: CheckedModuleTran
             }
         }
         crate::trace_compiler!("phase", "transform the module {:?}", phase_clock.elapsed());
-        let phase_clock = std::time::Instant::now();
+        let phase_clock = crate::trace::Stopwatch::start();
         if !diags.has_errors() {
             target_emission::emit_program(vec![module], &mut target, diags, sink);
         }
@@ -234,7 +234,7 @@ fn emit_analyzed_module<B: Backend, O: CheckedBodyObserver, T: CheckedModuleTran
             phase_clock.elapsed()
         );
     }
-    let phase_clock = std::time::Instant::now();
+    let phase_clock = crate::trace::Stopwatch::start();
     failures.report(&*platform, diags);
     if !diags.has_errors() {
         backend.check_module(&state, diags);

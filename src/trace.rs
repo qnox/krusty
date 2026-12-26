@@ -62,6 +62,34 @@ pub const CATEGORIES: &[&str] = &[
     "phase",
 ];
 
+/// A wall-clock reading for the `phase` category. Without the `trace` feature it holds nothing and
+/// never reads the clock, so a timer costs nothing in a build that cannot print it.
+#[derive(Clone, Copy)]
+pub struct Stopwatch {
+    #[cfg(feature = "trace")]
+    started: std::time::Instant,
+}
+
+impl Stopwatch {
+    pub fn start() -> Self {
+        Self {
+            #[cfg(feature = "trace")]
+            started: std::time::Instant::now(),
+        }
+    }
+
+    pub fn elapsed(&self) -> std::time::Duration {
+        #[cfg(feature = "trace")]
+        {
+            self.started.elapsed()
+        }
+        #[cfg(not(feature = "trace"))]
+        {
+            std::time::Duration::ZERO
+        }
+    }
+}
+
 #[cfg(feature = "trace")]
 mod imp {
     use std::sync::OnceLock;

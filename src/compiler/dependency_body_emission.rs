@@ -192,7 +192,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         );
         return Vec::new();
     }
-    let preparation_clock = std::time::Instant::now();
+    let preparation_clock = crate::trace::Stopwatch::start();
     let bodies = facts.bodies();
     let intrinsics = facts.intrinsics();
     let selected = uses
@@ -646,7 +646,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             target_represents_classifier: &target_represents_classifier,
             target_boxes_arrays_by_overrides: backend.boxes_array_value_classes_by_overrides(),
         };
-        let phase_clock = std::time::Instant::now();
+        let phase_clock = crate::trace::Stopwatch::start();
         let closure = match emitted_roots::declarations(
             platform,
             bodies,
@@ -741,7 +741,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         ) {
             return Vec::new();
         }
-        let phase_clock = std::time::Instant::now();
+        let phase_clock = crate::trace::Stopwatch::start();
         for callable in roots {
             if let Err(decline) = unit.lower_root_with_declarations(
                 callable, bodies, &callees, intrinsics, &externals, platform,
@@ -1339,7 +1339,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 return Vec::new();
             }
         };
-        let phase_clock = std::time::Instant::now();
+        let phase_clock = crate::trace::Stopwatch::start();
         let outputs = super::target_emission::lower_checked_file(backend, support, state, diags);
         crate::trace_compiler!(
             "phase",
