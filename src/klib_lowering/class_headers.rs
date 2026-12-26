@@ -290,10 +290,9 @@ pub(super) fn authenticate_private_member<'a, 'b>(
     })
 }
 
-/// The raw header of the private primary constructor of `class`, an object or an enum class,
-/// which no provider records: the class's own declaration creates every instance of it. The
-/// constructor must be a direct member of that exact class header; an enum class's is private and
-/// an object's takes no value.
+/// The raw header of the primary constructor of an object or an enum class. Its class's own
+/// declaration creates every instance. The constructor must match the class contract; an object's
+/// takes no value and an enum's is private.
 pub(super) fn authenticate_declared_instances_constructor<'a, 'b>(
     class: &'a KlibBodyClassContract,
     bodies: &'b KlibDeclarationBodies,
@@ -322,20 +321,7 @@ pub(super) fn authenticate_declared_instances_constructor<'a, 'b>(
     else {
         return Ok(None);
     };
-    let object = class.kind == crate::libraries::TypeKind::Object;
-    // The constructor of an object a plugin generates, such as Compose's `ComposableSingletons`,
-    // is public: only an enum class's is private by definition.
-    let private = crate::metadata::semantic::declaration_visibility(member.function.base.flags)
-        == crate::types::Visibility::Private;
-    if member.class.base.symbol.kind != KlibIrSymbolKind::Class
-        || !member.function.constructor
-        || !(private || object)
-        || (object && !member.function.regular_parameters.is_empty())
-    {
-        return Err(mismatch(
-            "a primary constructor is not its class's constructor, private for an enum class and taking no value for an object",
-        ));
-    }
+    validate_declared_instances_constructor_shape(class, member.class, member.function)?;
     let (types, formals, outer) = bind_class_parameters(class, bodies, member.arena, member.class)?;
     Ok(Some(ClassMemberHeader {
         bodies,
@@ -348,6 +334,36 @@ pub(super) fn authenticate_declared_instances_constructor<'a, 'b>(
         outer,
     }))
 }
+
+fn validate_declared_instances_constructor_shape(
+    class: &KlibBodyClassContract,
+    raw_class: &KlibIrClass,
+    constructor: &KlibIrFunction,
+) -> Result<(), KlibBodyDeclineReason> {
+    let object = class.kind == crate::libraries::TypeKind::Object;
+    let visibility = crate::metadata::semantic::declaration_visibility(constructor.base.flags);
+    if raw_class.base.symbol.kind != KlibIrSymbolKind::Class
+        || crate::metadata::semantic::class_kind(raw_class.base.flags) != class.kind
+        || constructor.base.symbol.kind != KlibIrSymbolKind::Constructor
+        || !constructor.constructor
+        || class.primary_constructor_visibility != Some(visibility)
+        || (!object && visibility != crate::types::Visibility::Private)
+        || (object
+            && (constructor.dispatch_receiver.is_some()
+                || constructor.extension_receiver.is_some()
+                || !constructor.context_parameters.is_empty()
+                || !constructor.regular_parameters.is_empty()
+                || !constructor.type_parameters.is_empty()))
+    {
+        return Err(mismatch(
+            "a primary constructor disagrees with its declared singleton or enum shape",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;
 
 type BoundClass<'b> = (KlibTypeParameters, Vec<String>, Option<OuterClass<'b>>);
 
