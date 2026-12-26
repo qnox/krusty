@@ -78,6 +78,8 @@ const EXTENSION_REFERENCE: &str = include_str!(
 );
 const BOUND_ADAPTER: &str =
     include_str!("box_regressions/multimodule/DependencyBoundAdapterOverExtensionReceiver.kt");
+const INLINE_HELPER: &str =
+    include_str!("box_regressions/multimodule/atomicfuDependencyInlineHelperMovesForward.kt");
 const ARRAY_ELEMENTS: &str =
     include_str!("box_regressions/multimodule/atomicfuDependencyArrayElementsAsTypeParameter.kt");
 
@@ -255,6 +257,28 @@ fn a_dependency_lambda_nested_in_a_loop_lambda_updates_its_atomic() {
 #[test]
 fn a_dependency_lambda_nested_in_a_loop_lambda_call_updates_its_atomic() {
     atomicfu_consumer_runs(NESTED, &["-Xklib-ir-inliner=disabled"]);
+}
+
+/// An inline extension of an atomic passes the atomic to a second extension that loops over it.
+#[test]
+fn a_dependency_inline_helper_passes_its_atomic_to_a_looping_helper() {
+    atomicfu_consumer_runs(INLINE_HELPER, &[]);
+}
+
+#[test]
+fn a_dependency_inline_helper_call_passes_its_atomic_to_a_looping_helper() {
+    atomicfu_consumer_runs(INLINE_HELPER, &["-Xklib-ir-inliner=disabled"]);
+}
+
+#[test]
+fn a_dependency_inline_helper_of_plain_property_references_passes_its_atomic() {
+    atomicfu_consumer_runs(
+        INLINE_HELPER,
+        &[
+            "-Xklib-ir-inliner=disabled",
+            "-XXLanguage:-IrRichCallableReferencesInKlibs",
+        ],
+    );
 }
 
 /// An inner class designates a field of the class holding its instance.
