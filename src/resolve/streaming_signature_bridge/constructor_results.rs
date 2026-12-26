@@ -84,13 +84,29 @@ impl ProductionSignatureSemantics<'_> {
                         .collect(),
                 )
             });
-        let mut inferred = crate::symbol_resolver::GSigBinds::default();
-        for (parameter, argument) in declared_parameters.iter().zip(arguments) {
-            if super::call_argument_kinds::nested_result_template(*argument).is_some() {
-                continue;
-            }
-            crate::symbol_resolver::unify_inferred_ty(*parameter, *argument, &mut inferred);
-        }
+        let formal_bounds = class
+            .type_param_bounds
+            .iter()
+            .map(|bound| {
+                (*bound != Ty::Error)
+                    .then_some(*bound)
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        let inferred = crate::symbol_resolver::selected_constructor::infer_class_formals(
+            &source,
+            (&class.type_params, &formal_bounds),
+            &declared_parameters,
+            arguments
+                .iter()
+                .map(|argument| {
+                    super::call_argument_kinds::nested_result_template(*argument)
+                        .is_none()
+                        .then_some(*argument)
+                })
+                .collect(),
+        );
         let mut completed_bindings = bindings.clone();
         for (index, formal) in class.type_params.iter().enumerate() {
             let explicitly_fixed = explicit_type_arguments
@@ -126,16 +142,6 @@ impl ProductionSignatureSemantics<'_> {
         if completed_is_valid {
             bindings = completed_bindings;
         }
-        let formal_bounds = class
-            .type_param_bounds
-            .iter()
-            .map(|bound| {
-                (*bound != Ty::Error)
-                    .then_some(*bound)
-                    .into_iter()
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>();
         crate::symbol_resolver::seed_unbound_constructor_result_from_symbols(
             &source,
             owner,
