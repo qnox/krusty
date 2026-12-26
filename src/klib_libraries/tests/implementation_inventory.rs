@@ -1083,6 +1083,37 @@ fn an_interop_direct_c_declaration_is_an_exact_bodyless_operation() {
     );
 }
 
+#[test]
+fn an_interop_constant_property_declares_its_getter_for_bodies() {
+    let module = "constants";
+    let package = ["fixture", "constants"];
+    let mut constant = fixture_property("MARK", false);
+    constant.is_const = true;
+    constant.constant = Some(crate::libraries::LibConst::Int(2));
+    let plain = fixture_property("plain", false);
+    let inventory = PackageInventory::from_target_package_inputs(vec![ArchivePackageInput {
+        segments: segments(&package),
+        package: crate::metadata::semantic::KotlinPackage {
+            properties: vec![constant, plain],
+            ..Default::default()
+        },
+        compiler_builtin_owner: false,
+        internal_friend: false,
+        module: Some(module.to_owned()),
+        intrinsic_platform: None,
+        native_interop_library: true,
+        compiled: Default::default(),
+    }])
+    .expect("the interop properties are signable");
+
+    let getters = inventory
+        .constant_getter_signatures(module)
+        .map(|getter| getter.name().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(getters, vec!["<get-MARK>".to_owned()]);
+    assert_eq!(inventory.constant_getter_signatures("other").count(), 0);
+}
+
 pub(super) fn fixture_class(functions: Vec<KotlinFunction>) -> KotlinClass {
     KotlinClass {
         supertypes: vec!["kotlin/Any".to_owned()],

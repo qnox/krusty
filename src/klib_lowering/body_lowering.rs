@@ -816,6 +816,9 @@ pub(super) enum LinkedAccessorCall {
     /// The accessor function this unit emits, called as any function of the unit is: a member of
     /// a class the unit materializes, or a top-level accessor, generic ones among them.
     Function(Box<LinkedCallee>),
+    /// A property whose provider declares its value a compile-time constant: the call reads that
+    /// value, as a read in source does, since no body of the library holds it.
+    Constant(crate::libraries::LibraryConst),
     /// The property `property` of `owner`, a class the module being compiled redeclares, which
     /// the program links the library's accessor to: read or written, as `write` says, as another
     /// file of the module accesses it. `ty` is the property's type.
