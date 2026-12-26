@@ -71,6 +71,11 @@ pub(super) struct LoadedClassifier {
     /// only an exact dependency-identity join finds one.
     pub(super) private_externals: Vec<LoadedFunction>,
     pub(super) properties: Vec<LoadedProperty>,
+    /// The instance properties private to the class, whose storage a target may realize itself
+    /// (the stack a `Throwable` carries). Like a private constructor they name nothing in source:
+    /// only an exact dependency-identity join finds one, which is how its library's own bodies
+    /// reach the storage. Which of them a target realizes is that target's exact match.
+    pub(super) private_properties: Vec<LoadedProperty>,
     /// Type aliases declared in this classifier's namespace.
     pub(super) type_aliases: Vec<AliasExpansion>,
     /// `companion { … }` block members, which metadata marks static.
@@ -123,6 +128,10 @@ pub(super) struct ClassOrigin<'a> {
     pub(super) module: Option<&'a str>,
     /// The KLIB is a C-interop library.
     pub(super) native_interop_library: bool,
+    /// The target lays out classes of this library itself, so it may realize the private storage
+    /// their own bodies read. The library then keeps its private instance properties for exact
+    /// dependency joins, and the target selects the ones it realizes.
+    pub(super) target_realizes_private_storage: bool,
     /// The library's serialized functions, which pair a member with its compiled entry.
     pub(super) compiled: &'a CompiledEntries,
 }
@@ -145,6 +154,7 @@ pub(super) fn load_package_classes(
     let ClassOrigin {
         module,
         native_interop_library,
+        target_realizes_private_storage,
         compiled,
     } = origin;
     let prefix = if package.is_empty() {
@@ -353,8 +363,10 @@ pub(super) fn load_package_classes(
         }
         let mut properties = Vec::new();
         let mut associated_properties = Vec::new();
+        let mut private_properties = Vec::new();
         for declaration in std::mem::take(&mut class.properties) {
-            if declaration.visibility == Visibility::Private {
+            let private = declaration.visibility == Visibility::Private;
+            if private && !(target_realizes_private_storage && !declaration.is_static) {
                 continue;
             }
             let path = format!("{local}.{}", declaration.name);
@@ -371,7 +383,9 @@ pub(super) fn load_package_classes(
             if !declared.insert((module.map(str::to_owned), loaded.signature.clone())) {
                 continue;
             }
-            if loaded.declaration.is_static {
+            if private {
+                private_properties.push(loaded);
+            } else if loaded.declaration.is_static {
                 associated_properties.push(loaded);
             } else {
                 properties.push(loaded);
@@ -408,6 +422,7 @@ pub(super) fn load_package_classes(
                 functions,
                 private_externals,
                 properties,
+                private_properties,
                 type_aliases,
                 associated_functions,
                 associated_properties,
