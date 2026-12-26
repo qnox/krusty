@@ -292,7 +292,9 @@ impl Emitter<'_> {
             );
             return InlineCallOutcome::NotApplicable;
         }
-        if !allow_owner_bridge && owner != methodref_owner(&body, name, descriptor).unwrap_or(owner)
+        let body_owner = body.defining_class.as_str();
+        if !allow_owner_bridge
+            && body_owner != methodref_owner(&body, name, descriptor).unwrap_or(body_owner)
         {
             krusty::trace_compiler!(
                 "splice",
@@ -1853,6 +1855,7 @@ impl Emitter<'_> {
             .map(|_| code.new_label())
             .collect();
         let mut bound_at = vec![None; labels.len()];
+        let mut bound_dead = vec![false; labels.len()];
         for block in &inlined.try_catch_blocks {
             let catch_type = block
                 .catch_type
@@ -1909,6 +1912,7 @@ impl Emitter<'_> {
                         }
                         None => code.bind(caller),
                     }
+                    bound_dead[label.index()] = shapes[at].is_none();
                     bound_at[label.index()] = Some(code.bytes.len());
                     code.mark_unnamed_label();
                 }
@@ -2022,7 +2026,11 @@ impl Emitter<'_> {
             } else {
                 format!("{}{}", local.name, "$iv".repeat(enclosing_frames))
             };
-            code.add_local_entry(start, Some(length), local.slot, &name, &local.desc);
+            if bound_dead[local.start.index()] && length == 0 {
+                code.add_dead_local_entry(local.slot, &name, &local.desc);
+            } else {
+                code.add_local_entry(start, Some(length), local.slot, &name, &local.desc);
+            }
         }
     }
 
