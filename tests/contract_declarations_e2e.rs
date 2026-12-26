@@ -110,6 +110,28 @@ fun inPlaceTwice(block: () -> Unit) {
 }
 
 #[test]
+fn a_member_description_names_its_dispatch_receiver_only_by_qualified_this() {
+    assert_matches_kotlinc(
+        "interface B
+open class A {
+    fun qualified(): Boolean {
+        contract { returns(true) implies (this@A is B) }
+        return this is B
+    }
+    fun bare(): Boolean {
+        contract { returns(true) implies (this is B) }
+        return this is B
+    }
+    fun otherClass(): Boolean {
+        contract { returns(true) implies (this@B is B) }
+        return this is B
+    }
+}
+",
+    );
+}
+
+#[test]
 fn a_description_call_is_an_effect_only_when_it_selects_the_dsl() {
     assert_matches_kotlinc(
         "fun ContractBuilder.callsInPlace(block: () -> Unit, times: Int): CallsInPlace =
