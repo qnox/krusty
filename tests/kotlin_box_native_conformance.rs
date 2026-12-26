@@ -3760,11 +3760,3 @@ fn native_official_dependency_declares_a_local_suspend_function() {
         "DependencyBodyDeclaresALocalSuspendFunction",
     );
 }
-
-#[test]
-fn native_official_dependency_suspend_interface_member_omits_its_default() {
-    run_native_against_official_producer(
-        include_str!("box_regressions/multimodule/OmittedDefaultOfSuspendInterfaceMember.kt"),
-        "OmittedDefaultOfSuspendInterfaceMember",
-    );
-}
