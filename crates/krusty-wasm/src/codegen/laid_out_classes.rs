@@ -112,6 +112,9 @@ pub(super) struct LaidOutClass {
     pub(super) constructor_entries: Vec<Option<(u32, u32)>>,
     /// Exact KLIB identities published for each constructor ordinal, when one is visible.
     pub(super) constructor_identities: Vec<Option<KlibDependencyCallable>>,
+    /// For each constructor ordinal, the ordinal of the constructor that is its default-argument
+    /// entry: the initializer taking its whole frame and the omission masks.
+    pub(super) constructor_default_ordinals: Vec<Option<usize>>,
     /// Every method of it and its superclasses that has a body, by identity: its function and that
     /// function's type, which a `super` call of a subclass calls directly.
     pub(super) methods: HashMap<CallableId, (u32, u32)>,
@@ -233,7 +236,8 @@ impl LaidOutClasses {
             let Some(published) = self.published_source.get(class_identity) else {
                 continue;
             };
-            let Ok(Some((_, _, signature))) = self.published_initializer(identity, module) else {
+            let Ok(Some((_, _, signature))) = self.published_initializer(identity, false, module)
+            else {
                 continue;
             };
             let current = self.active_source.entry(parent).or_insert_with(|| {
@@ -370,10 +374,12 @@ impl LaidOutClasses {
         }
     }
 
-    /// Resolve the selected canonical initializer to its already-defined producer function.
+    /// Resolve the selected canonical initializer to its already-defined producer function, or,
+    /// for `default_entry`, the initializer that fills the constructor's omitted defaults.
     pub(super) fn published_initializer(
         &self,
         identity: &KlibDependencyCallable,
+        default_entry: bool,
         module: &Module,
     ) -> Result<Option<(&KlibClassIdentity, u32, u32)>, String> {
         let Some((owner, ordinal)) = self.published_constructor(identity)? else {
@@ -382,6 +388,15 @@ impl LaidOutClasses {
         let layout = self
             .published_layout(owner)?
             .ok_or("a selected superclass initializer without its producer layout")?;
+        let ordinal = match default_entry {
+            true => layout
+                .constructor_default_ordinals
+                .get(ordinal)
+                .copied()
+                .flatten()
+                .ok_or("a selected superclass initializer without its default-argument entry")?,
+            false => ordinal,
+        };
         let (function, signature) = layout
             .constructor_entries
             .get(ordinal)
@@ -560,6 +575,7 @@ mod tests {
                 Some(identities[0].clone()),
                 Some(identities[1].clone()),
             ],
+            constructor_default_ordinals: vec![None; 3],
             methods: HashMap::default(),
             activation: Vec::new(),
             table: LaidOutSuperclass::default(),
@@ -611,7 +627,7 @@ mod tests {
                     .active_source
                     .insert(krusty::types::type_name("sample/Parent"), consumer.clone());
                 let resolved = layouts
-                    .published_initializer(&identities[index], &module)
+                    .published_initializer(&identities[index], false, &module)
                     .unwrap();
                 assert_eq!(
                     resolved,
@@ -621,7 +637,7 @@ mod tests {
             for index in 0..2 {
                 assert_eq!(
                     layouts
-                        .published_initializer(&identities[index], &module)
+                        .published_initializer(&identities[index], false, &module)
                         .unwrap(),
                     Some((&owner, functions[index], signatures[index]))
                 );
@@ -633,7 +649,7 @@ mod tests {
                 .unwrap()
                 .constructor_entries[1] = Some((reserved, signatures[0]));
             assert_eq!(
-                layouts.published_initializer(&identities[0], &module),
+                layouts.published_initializer(&identities[0], false, &module),
                 Err("a selected superclass initializer without its defined producer frame".into())
             );
         }
