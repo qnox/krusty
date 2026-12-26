@@ -624,7 +624,7 @@ struct FileLowering<'a> {
     /// The lowered bodies of this unit's leaf functions, which their callers paste.
     leaves: leaf_inlining::LeafBodies,
     /// The functions no exception leaves: a call to one needs no check of the pending slot. A runtime
-    /// helper is listed by [`exceptions::runtime_cannot_throw`], a function of this unit joins once
+    /// helper is listed by [`crate::runtime::never_throws`], a function of this unit joins once
     /// its body is lowered and no path of it propagates an exception.
     cannot_throw: krusty::fx_hash::HashSet<FuncId>,
     /// The byte `kt_fileinit_<source>` keeps its state in: 0 before it ran, 1 once it started (running
@@ -867,7 +867,7 @@ impl<'a> FileLowering<'a> {
             .declare_function(symbol, Linkage::Import, &signature)
             .map_err(|error| format!("importing `{symbol}` ({error})"))?;
         self.imports.insert(symbol, id, signature);
-        if exceptions::runtime_cannot_throw(symbol) {
+        if crate::runtime::never_throws(symbol) {
             self.cannot_throw.insert(id);
         }
         Ok(id)
