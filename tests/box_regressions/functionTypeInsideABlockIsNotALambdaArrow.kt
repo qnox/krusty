@@ -3,6 +3,9 @@
 // the braces a lambda with parameters. A lambda's own parameter list, whatever types it declares,
 // still does.
 
+@Target(AnnotationTarget.TYPE)
+annotation class Flag(val on: Boolean)
+
 fun <T> supply(make: () -> T): T = make()
 
 fun box(): String {
@@ -22,6 +25,8 @@ fun box(): String {
     }
     val applied = parameters({ n: Int -> "e$n" }, mapOf("k" to { 7 }), 1 to 2)
 
-    val result = cast() + typed() + listed[0].first + listed[0].second() + applied
-    return if (result == "abcde37") "OK" else result
+    val annotated = { x: @Flag(1 < 2) Int -> x }
+
+    val result = cast() + typed() + listed[0].first + listed[0].second() + applied + annotated(9)
+    return if (result == "abcde379") "OK" else result
 }

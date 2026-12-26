@@ -111,16 +111,26 @@ impl Parser<'_> {
     pub(super) fn lambda_arrow_before_close(&self, from: usize) -> bool {
         use ParameterList::{AfterParameter, Parameter, Type};
         let mut at = Parameter;
-        let mut depth = 0usize;
+        // Open `(`/`[`/`{` groups, and the `<` of a type outside them. Inside a group `<` and
+        // `>` are not tracked: an annotation argument writes them as comparisons.
+        let (mut groups, mut angles) = (0usize, 0usize);
         for (index, token) in self.t.iter().enumerate().skip(from) {
             let kind = token.kind;
-            if depth > 0 {
+            if groups > 0 {
                 match kind {
-                    TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
-                    TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => depth -= 1,
-                    TokenKind::Lt if matches!(at, Type) => depth += 1,
-                    TokenKind::Gt if matches!(at, Type) => depth -= 1,
+                    TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => groups += 1,
+                    TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => groups -= 1,
                     TokenKind::Eof => return false,
+                    _ => {}
+                }
+                continue;
+            }
+            if angles > 0 {
+                match kind {
+                    TokenKind::Lt => angles += 1,
+                    TokenKind::Gt => angles -= 1,
+                    TokenKind::LParen | TokenKind::LBracket => groups += 1,
+                    TokenKind::RBrace | TokenKind::Eof => return false,
                     _ => {}
                 }
                 continue;
@@ -133,13 +143,17 @@ impl Parser<'_> {
                     AfterParameter
                 }
                 (Parameter, TokenKind::LParen | TokenKind::LBracket) => {
-                    depth = 1;
+                    groups = 1;
                     AfterParameter
                 }
                 (AfterParameter | Type, TokenKind::Comma) => Parameter,
                 (AfterParameter, TokenKind::Colon) => Type,
-                (Type, TokenKind::LParen | TokenKind::Lt) => {
-                    depth = 1;
+                (Type, TokenKind::LParen) => {
+                    groups = 1;
+                    Type
+                }
+                (Type, TokenKind::Lt) => {
+                    angles = 1;
                     Type
                 }
                 (
