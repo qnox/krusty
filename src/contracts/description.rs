@@ -125,8 +125,8 @@ pub struct DescriptionOwner<'a> {
     pub params: &'a [String],
     pub name: &'a str,
     pub has_receiver: bool,
-    /// The simple name of the class a member function is declared in: `this` and `this@Class`
-    /// name its dispatch receiver, as `this@name` names an extension receiver.
+    /// The simple name of the class a member function is declared in: `this@Class`
+    /// names its dispatch receiver, as `this@name` names an extension receiver.
     pub dispatch_class: Option<&'a str>,
 }
 
@@ -457,7 +457,8 @@ impl<'a> Decoder<'a, '_> {
         }
         if !self.owner.has_receiver {
             if let Some(class) = self.owner.dispatch_class {
-                if name == "this" || name.strip_prefix("this@") == Some(class) {
+                // Bare `this` is the contract lambda's `ContractBuilder`, not the instance.
+                if name.strip_prefix("this@") == Some(class) {
                     return Some(ParamRef::Receiver);
                 }
             }
