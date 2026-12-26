@@ -411,8 +411,12 @@ fn unify_ty_impl(source: Option<&dyn SymbolSource>, sig: Ty, actual: Ty, binds: 
             }
             // A variable bound to a type that holds a capture (`T` of `b.checkType {}` for a
             // `MutableList<Cap>` receiver) is that type read through its projections: only a
-            // capture that is the whole argument is a type of its own for the call to relate.
-            let actual = if actual.mentions_capture() && !is_whole_capture(actual) {
+            // capture that is the whole argument is a type of its own for the call to relate. A
+            // capture nested below an argument stays: projecting it would not admit the value.
+            let actual = if actual.mentions_capture()
+                && !is_whole_capture(actual)
+                && !actual.mentions_nested_capture()
+            {
                 actual.approximate_captures()
             } else {
                 actual
