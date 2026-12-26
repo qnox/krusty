@@ -34761,7 +34761,11 @@ impl<'a> Checker<'a> {
         // `Any` never becomes an arbitrary concrete type without an explicit cast.
         // A capture is rigid: its upper bound being `Any` makes it no more the top type than a
         // declaration's type parameter is.
-        if expected.is_erased_top() && !expected.non_null().is_captured() {
+        // The one value that is no `Any` is a parameter whose bound admits null.
+        if expected.is_erased_top()
+            && !expected.non_null().is_captured()
+            && (expected.is_nullable() || !crate::assignable::can_be_null(self, actual))
+        {
             return;
         }
         if primitive_reference::reaches_reference(self, actual, expected) {

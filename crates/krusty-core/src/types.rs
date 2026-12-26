@@ -783,9 +783,8 @@ impl Ty {
         match self.kind() {
             TyKind::Null => Ty::Nothing,
             TyKind::DefinitelyNotNull(_) | TyKind::MutabilityFlexible(_) => self,
-            TyKind::TyParam(..) | TyKind::Var(..) => {
-                self.with_symbol_bound(self.ty_param_bound().unwrap().definitely_non_null())
-            }
+            // A parameter keeps its declared bound; the intersection is what excludes null.
+            TyKind::TyParam(..) | TyKind::Var(..) => self.marked_definitely_not_null(),
             TyKind::Captured(_, bounds) if bounds.upper.upper_bound_admits_null() => {
                 Ty::intern(TyKind::DefinitelyNotNull(self))
             }
@@ -1601,7 +1600,16 @@ impl Ty {
                     .filter(|(_, projection)| *projection == bounds.projection)
                     .map(|(known, _)| *known)
                     .collect::<Vec<_>>();
-                let name = format!("CapturedType({})", render(bounds.projection));
+                // The projection names a parameter as written, without its owner.
+                let name = format!(
+                    "CapturedType({})",
+                    bounds.projection.source_name_with_classifier_in(
+                        context,
+                        &|name| type_parameter_source_name(name).to_string(),
+                        classifier,
+                        platform_upper_bound,
+                    )
+                );
                 match same.iter().position(|known| *known == id) {
                     Some(position) if same.len() > 1 => format!("{name}#{}", position + 1),
                     _ => name,
