@@ -206,6 +206,7 @@ impl super::Checker<'_> {
                         context_receiver_role: receiver
                             .receiver_role
                             .filter(|role| role.is_context_parameter()),
+                        narrowed_to: None,
                         construction_sites: self
                             .implicit_receiver_selection(receiver)
                             .construction_sites,
@@ -284,6 +285,7 @@ impl super::Checker<'_> {
                                 .is_some_and(ReceiverDeclarationRole::is_context_parameter),
                             context_receiver_role: receiver_role
                                 .filter(|role| role.is_context_parameter()),
+                            narrowed_to: None,
                             construction_sites:
                                 super::constructor_receiver_frames::scoped_construction_sites(
                                     &self.constructor_receiver_frames,

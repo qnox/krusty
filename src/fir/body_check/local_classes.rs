@@ -1318,6 +1318,7 @@ impl BodyFirChecker<'_> {
                     object_receiver: None,
                     context_parameter: false,
                     context_receiver_role: None,
+                    narrowed_to: None,
                     construction_sites: Vec::new(),
                 })
             {

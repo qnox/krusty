@@ -664,34 +664,61 @@ impl BodyFirChecker<'_> {
             self.file.expr_span(cause_expression),
             &selected,
         )?;
-        if let (Some(receiver), Some(owner)) = (
-            receiver.as_mut(),
-            self.info
-                .narrowed_this_member
-                .get(&cause_expression)
-                .copied(),
-        ) {
-            let to = ResolvedTy::new(Ty::obj_name(owner)).map_err(|error| {
-                self.failure(
-                    self.file.expr_span(cause_expression),
-                    BodyCheckFailureKind::UnpublishableType(error),
-                )
-            })?;
-            receiver.conversion = Some(FirConversion {
-                origin: cause,
-                kind: super::arguments::checked_smart_cast(
-                    self.body
-                        .expr(receiver.value)
-                        .expect("checked receiver expression")
-                        .ty,
-                    to,
-                ),
-            });
+        if let Some(owner) = self
+            .info
+            .narrowed_this_member
+            .get(&cause_expression)
+            .copied()
+        {
+            receiver = receiver
+                .map(|receiver| {
+                    let span = self.file.expr_span(cause_expression);
+                    self.narrowed_implicit_receiver(receiver, owner, cause, span)
+                })
+                .transpose()?;
         }
         Ok(receiver)
     }
 
     pub(super) fn materialize_implicit_receiver(
+        &mut self,
+        cause: OriginId,
+        span: Option<Span>,
+        selected: &crate::resolve::ImplicitReceiverSelection,
+    ) -> Result<Option<FirReceiver>, BodyCheckFailure> {
+        let receiver = self.materialize_unnarrowed_implicit_receiver(cause, span, selected)?;
+        match (receiver, selected.narrowed_to) {
+            (Some(receiver), Some(owner)) => self
+                .narrowed_implicit_receiver(receiver, owner, cause, span)
+                .map(Some),
+            (receiver, _) => Ok(receiver),
+        }
+    }
+
+    /// `receiver` under the smart cast that narrowed it to `owner`.
+    fn narrowed_implicit_receiver(
+        &mut self,
+        mut receiver: FirReceiver,
+        owner: crate::types::TypeName,
+        cause: OriginId,
+        span: Option<Span>,
+    ) -> Result<FirReceiver, BodyCheckFailure> {
+        let to = ResolvedTy::new(Ty::obj_name(owner))
+            .map_err(|error| self.failure(span, BodyCheckFailureKind::UnpublishableType(error)))?;
+        receiver.conversion = Some(FirConversion {
+            origin: cause,
+            kind: super::arguments::checked_smart_cast(
+                self.body
+                    .expr(receiver.value)
+                    .expect("checked receiver expression")
+                    .ty,
+                to,
+            ),
+        });
+        Ok(receiver)
+    }
+
+    fn materialize_unnarrowed_implicit_receiver(
         &mut self,
         cause: OriginId,
         span: Option<Span>,
@@ -2641,10 +2668,7 @@ impl BodyFirChecker<'_> {
                         .get(&receiver)
                         .copied()
                         .unwrap_or_else(|| self.info.semantic_ty(receiver));
-                    let dispatch_receiver = FirReceiver {
-                        value: self.expression(receiver)?,
-                        conversion: None,
-                    };
+                    let dispatch_receiver = self.explicit_receiver(receiver)?;
                     let dispatch_receiver =
                         self.unnarrowed_receiver(receiver, dispatch_receiver)?;
                     if backing_field {
