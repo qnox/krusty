@@ -610,6 +610,32 @@ impl Emitter<'_> {
             self.discarding_diverges(body)
         } else if discarded_join && self.emit_local_update_as_arm_value(body, result_ty, code) {
             self.diverges(body)
+        } else if let Some(target) = branch_cast.filter(|target| {
+            matches!(
+                self.erased_reference_result(body),
+                Some(
+                    super::operand_representation::ErasedResult::Coerced { .. }
+                        | super::operand_representation::ErasedResult::BlockValue { .. }
+                )
+            ) && self.value_ty(body).unboxed_primitive().is_none()
+                && !crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(target))
+                && self.consumer_narrows_erased_result(body, *target)
+        }) {
+            // The consumer's conversion is applied here, from the slot the call leaves: kotlinc
+            // casts a bridged call's result once, to what the consumer needs.
+            let source = self.emit_consumed_operand(body, code);
+            let diverges = self.diverges(body);
+            if !diverges {
+                implicit_reference_coercion::emit(
+                    self.ir.expr(body),
+                    source,
+                    target,
+                    None,
+                    self.cw,
+                    code,
+                );
+            }
+            diverges
         } else {
             let source =
                 if crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(&result_ty))

@@ -1478,23 +1478,32 @@ impl Walk<'_> {
         };
         let owner = &self.ir.classes[class as usize];
         let declared = owner.properties.get(property as usize)?;
-        let private_default_setter_write = !read
-            && declared.has_private_default_setter()
-            && self
-                .ir
-                .jvm_companion_property_static(owner.fq_name, property)
-                .is_none();
-        if !private && !private_default_setter_write {
+        // A setter narrower than its property is private on its own. A declared one is a method,
+        // so it is bridged like any private accessor; a default one is a write of the field,
+        // which a hoisted companion property reaches through the outer class's `$cp` accessor.
+        let private_setter_write = !read
+            && declared.has_private_setter()
+            && (declared.modifiers.declared_setter
+                || self
+                    .ir
+                    .jvm_companion_property_static(owner.fq_name, property)
+                    .is_none());
+        if !private && !private_setter_write {
             return None;
         }
         // A same-class read still needs the accessor when an inline template is copied out.
         // `collect` keeps it only for another class or such a template.
-        declared.backing_field?;
         let accessor = match (read, declared.getter.is_some(), declared.setter.is_some()) {
             (true, true, _) => return None,
-            (true, false, _) => StaticAccessor::FieldGetter { class, property },
+            (true, false, _) => {
+                declared.backing_field?;
+                StaticAccessor::FieldGetter { class, property }
+            }
             (false, _, true) => StaticAccessor::MemberSetter { class, property },
-            (false, _, false) => StaticAccessor::FieldSetter { class, property },
+            (false, _, false) => {
+                declared.backing_field?;
+                StaticAccessor::FieldSetter { class, property }
+            }
         };
         Some((StaticOwner::Class(owner.fq_name), accessor))
     }
