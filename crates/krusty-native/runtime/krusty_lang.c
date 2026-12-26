@@ -190,7 +190,7 @@ kt_int kt_render_ulong(uint64_t value, char *buffer) {
 static KRef kt_unsigned_to_string(uint64_t value) {
     KByteArray *buffer = kt_bytes_new(24);
     kt_int length = kt_render_ulong(value, kt_bytes_of(buffer));
-    return kt_string_of((KRef)buffer, kt_bytes_of(buffer), length);
+    return kt_string_utf8(kt_bytes_of(buffer), length);
 }
 
 KRef kt_ubyte_to_string(kt_byte value) { return kt_unsigned_to_string((uint8_t)value); }
@@ -219,7 +219,7 @@ KRef kt_long_to_string_radix(kt_long value, kt_int radix) {
     while (count > 0) {
         out[length++] = digits[--count];
     }
-    return kt_string_of((KRef)buffer, out, length);
+    return kt_string_utf8(out, length);
 }
 
 KRef kt_int_to_string_radix(kt_int value, kt_int radix) {
@@ -757,7 +757,7 @@ static KRef kt_address_to_string(KRef self) {
     if (c_pointer) {
         text[length++] = ')';
     }
-    return kt_string_of((KRef)storage, text, length);
+    return kt_string_utf8(text, length);
 }
 
 static const kt_fn kt_address_vtable[] = {(kt_fn)kt_address_equals,
@@ -1323,10 +1323,10 @@ void *kt_string_to_c(KRef text) {
     if (text == NULL) {
         return NULL;
     }
-    kt_int length = text->as.string.byte_length;
+    kt_int length = ((KString *)text)->byte_length;
     char *copy = (char *)Kotlin_interop_malloc((long)length + 1, 1);
     if (length > 0) {
-        memcpy(copy, text->as.string.bytes, (size_t)length);
+        memcpy(copy, kt_string_bytes(text), (size_t)length);
     }
     copy[length] = 0;
     return copy;
@@ -1406,5 +1406,5 @@ KRef Kotlin_CString_toKStringFromUtf8Impl(const char *text) {
         }
         read += sequence;
     }
-    return kt_string_of((KRef)buffer, out, written);
+    return kt_string_utf8(out, written);
 }
