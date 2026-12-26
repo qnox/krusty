@@ -594,7 +594,6 @@ regressions/crossFileInlineWhenMapping.kt
 regressions/crossinlineReferenceToPrivateFunctionAcrossModules.kt
 regressions/dependencyMemberExtensionPropertyCarrier.kt
 regressions/emptyArrayOfConstructorDelegation.kt
-regressions/enumValueOfReifiedInInlineBody.kt
 regressions/finallyOnEveryExit.kt
 regressions/floatingSign.kt
 regressions/floatingToString.kt
