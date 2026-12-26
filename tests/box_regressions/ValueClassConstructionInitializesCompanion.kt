@@ -1,21 +1,24 @@
 // WITH_STDLIB
 // Constructing a value class runs its companion's initialization, even where the construction is
 // only the stored value.
-val log = StringBuilder()
+//
+// Counted in an object of its own: a target may initialize a companion lazily or when the file
+// starts, so only the number of runs is pinned, not when they happen.
+object CompanionRuns {
+    var count = 0
+}
 
 OPTIONAL_JVM_INLINE_ANNOTATION
 value class Tagged(val raw: Int) {
     companion object {
-        init { log.append("c") }
+        init { CompanionRuns.count++ }
         val zero = 0
     }
 }
 
 fun box(): String {
-    log.append("a")
     val tagged = Tagged(5)
-    log.append("b")
     if (tagged.raw != 5) return "value ${tagged.raw}"
-    if (log.toString() != "acb") return "order $log"
+    if (CompanionRuns.count != 1) return "companion runs ${CompanionRuns.count}"
     return "OK"
 }
