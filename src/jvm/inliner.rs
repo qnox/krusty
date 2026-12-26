@@ -187,10 +187,13 @@ pub fn inline(
         lambdas,
         inline_only,
         inline_markers: true,
+        keep_unmarked: false,
+        in_inline_function: false,
     };
     let lambda_expansion::Expanded {
         mut node,
         lambda_blocks,
+        ..
     } = lambda_expansion::expand(&node, &context, invokes, &mut *lines, scopes)?;
     preparation::remove_closure_assertions(&mut node)?;
     let mut node = parameters.remap(&node, frame_base)?;
@@ -232,6 +235,8 @@ fn preprocess_node_before_inline(
 ) -> Result<MethodNode, InlineError> {
     let mut editable = EditableMethod::new(node);
     fix_stack(&mut editable, "fake").map_err(InlineError::FixStack)?;
+    crate::jvm::bytecode_passes::coroutines::process_uninitialized_stores(&mut editable)
+        .map_err(|error| InlineError::Analysis(format!("{error:?}")))?;
     let mut node = editable.finish();
     temporaries::eliminate_before_inlining(&mut node, &parameters.captured_slots());
     Ok(node)
