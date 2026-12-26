@@ -48,6 +48,17 @@ fn declaration_base(symbol: KlibIrSymbol, flags: u64) -> KlibIrDeclarationBase {
 /// An interface `I` declaring the bodied members `hidden` (private) and `shown` (public), and a
 /// class `C` that implements it and declares nothing, both serialized by one module.
 fn interface_and_implementor() -> KlibDeclarationBodies {
+    interface_and_implementor_declaring(&[
+        ("hidden", PRIVATE, true, &[]),
+        ("shown", PUBLIC, true, &[]),
+    ])
+}
+
+/// The interface `I` and its implementor `C` with `I` declaring `members`: a name, its flags,
+/// whether it has a body, and the members of `I` it overrides.
+fn interface_and_implementor_declaring(
+    members: &[(&str, u64, bool, &[&str])],
+) -> KlibDeclarationBodies {
     let interface_symbol = class_symbol("fixture", "I");
     let mut arena = KlibIrArena::default();
     let ty = arena.push_type(KlibIrType::Error {
@@ -66,7 +77,7 @@ fn interface_and_implementor() -> KlibDeclarationBodies {
         vararg_element_type: None,
         default_value: None,
     };
-    let mut member = |name: &str, flags: u64| {
+    let mut member = |name: &str, flags: u64, body: bool, overridden: &[&str]| {
         let mut function = empty_constructor(
             &mut arena,
             interface_symbol.clone(),
@@ -76,10 +87,17 @@ fn interface_and_implementor() -> KlibDeclarationBodies {
         function.name = name.to_owned();
         function.constructor = false;
         function.dispatch_receiver = Some(receiver.clone());
-        function.body = Some(KlibIrBody::Block(Vec::new()));
+        function.body = body.then(|| KlibIrBody::Block(Vec::new()));
+        function.overridden = overridden
+            .iter()
+            .map(|name| member_symbol("I", name))
+            .collect();
         KlibIrMember::Function(arena.push_function(function))
     };
-    let members = vec![member("hidden", PRIVATE), member("shown", PUBLIC)];
+    let members = members
+        .iter()
+        .map(|&(name, flags, body, overridden)| member(name, flags, body, overridden))
+        .collect::<Vec<_>>();
     let interface = arena.push_class(KlibIrClass {
         base: declaration_base(interface_symbol.clone(), INTERFACE),
         name: "I".into(),
@@ -142,5 +160,22 @@ fn a_class_inherits_the_implementations_of_its_interfaces_public_members_only() 
         bodies.inherited_implementations_of("producer", &implementor),
         Ok(vec![(identity("shown"), vec![identity("shown")])]),
         "the interface's private member is no declaration the class implements"
+    );
+}
+
+#[test]
+fn an_interface_default_that_overrides_another_declaration_also_implements_itself() {
+    let bodies = interface_and_implementor_declaring(&[
+        ("base", PUBLIC, false, &[]),
+        ("derived", PUBLIC, true, &["base"]),
+    ]);
+    let implementor = class_symbol("fixture", "C").signature;
+    assert_eq!(
+        bodies.inherited_implementations_of("producer", &implementor),
+        Ok(vec![(
+            identity("derived"),
+            vec![identity("base"), identity("derived")]
+        )]),
+        "the default is reached through its own interface slot as well as the one it overrides"
     );
 }

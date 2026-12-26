@@ -522,9 +522,14 @@ impl KlibDeclarationBodies {
                     .into_iter()
                     .filter(|identity| *identity != body)
                     .collect::<Vec<_>>();
-                // An interface default no other declaration overrides implements itself for the
-                // class: the class's instances reach it through the interface it declares. A
+                // An interface default implements itself for the class, whether or not it also
+                // implements declarations it overrides: the class's instances reach it through
+                // the interface it declares (`CoroutineContext.Element.get` overrides
+                // `CoroutineContext.get`, and a call through either reaches that one body). A
                 // body a superclass declares is inherited only for the declarations it implements.
+                if self.is_interface_member(&body) && !implemented.contains(&body) {
+                    implemented.push(body.clone());
+                }
                 if implemented.is_empty() {
                     if crate::metadata::semantic::class_kind(interface.base.flags)
                         != crate::libraries::TypeKind::Interface
@@ -539,6 +544,17 @@ impl KlibDeclarationBodies {
             }
         }
         Ok(found)
+    }
+
+    /// Whether `identity` is declared by an interface, so a class inheriting it reaches it
+    /// through that interface.
+    fn is_interface_member(&self, identity: &KlibDependencyCallable) -> bool {
+        matches!(
+            self.member_owner(identity),
+            crate::klib_libraries::LocatedMember::One { class, .. }
+                if crate::metadata::semantic::class_kind(class.base.flags)
+                    == crate::libraries::TypeKind::Interface
+        )
     }
 
     /// `declarations` without those another of them overrides, directly or through the
