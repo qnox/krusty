@@ -632,6 +632,7 @@ impl AnonymousObjects for CallObjects<'_> {
         });
         let mut names = self.run.regenerated_object_names.0.borrow_mut();
         let object = names
+            .generators
             .entry(owner.clone())
             .or_default()
             .for_function(&owner, kotlin_name)
