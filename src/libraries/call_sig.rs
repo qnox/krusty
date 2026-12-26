@@ -73,6 +73,11 @@ impl CallSig {
                 .get(start..)
                 .unwrap_or_default()
                 .into(),
+            java_warning_nonnull_params: self
+                .java_warning_nonnull_params
+                .get(start..)
+                .unwrap_or_default()
+                .into(),
             result_enhancement: self.result_enhancement,
             required: self.required.saturating_sub(start),
             vararg: self.vararg,
@@ -114,6 +119,8 @@ impl CallSig {
             platform_nullable_params: selected(&self.platform_nullable_params, parameters).into(),
             enhanced_params: selected(&self.enhanced_params, parameters).into(),
             java_declared_nonnull_params: selected(&self.java_declared_nonnull_params, parameters)
+                .into(),
+            java_warning_nonnull_params: selected(&self.java_warning_nonnull_params, parameters)
                 .into(),
             result_enhancement: self.result_enhancement,
             required: crate::libraries::required_arity(parameters.len(), &param_defaults),
