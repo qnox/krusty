@@ -460,7 +460,8 @@ static void kt_list_unraw(KMutableList *list) {
 /* An empty list takes raw storage when the first element it is given is a boxed `Int`. */
 static void kt_list_adopt_raw_int(KMutableList *list, KRef first) {
     if (list->size == 0 && first != NULL && first->header.type == &kt_type_int
-        && !kt_storage_is_raw_int(list->elements)) {
+        && !kt_storage_is_raw_int(list->elements)
+        && !kt_library_quirk(KT_LIBRARY_LISTS_KEEP_BOXED_INTS)) {
         list->elements = kt_array_new(&kt_type_int_array, kt_length_of(list->elements));
     }
 }

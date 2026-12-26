@@ -1114,7 +1114,8 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::NanOperandFoldedToConstant
         // A Native runtime detail has its program in `runtime_detail`.
         | Quirk::SingleElementListIsArrayList
-        | Quirk::NativeUnboxedScalarIsReboxed => None,
+        | Quirk::NativeUnboxedScalarIsReboxed
+        | Quirk::NativeListKeepsBoxedInts => None,
     }
 }
 
@@ -1139,6 +1140,11 @@ fn runtime_detail(quirk: Quirk) -> Option<RuntimeDetail> {
             source: include_str!("kotlinc_native_runtime/unboxedScalarIsReboxed.kt"),
             kotlinc_native: "new box; new box",
             krusty: "same box; same box",
+        }),
+        Quirk::NativeListKeepsBoxedInts => Some(RuntimeDetail {
+            source: include_str!("kotlinc_native_runtime/nativeListKeepsBoxedInts.kt"),
+            kotlinc_native: "same box",
+            krusty: "new box",
         }),
         _ => None,
     }

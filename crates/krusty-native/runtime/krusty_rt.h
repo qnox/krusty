@@ -977,6 +977,8 @@ enum {
     KT_LIBRARY_RANGES_USE_PROGRESSION_MEMBERS = 8,
     /* `Quirk::NativeEncodesALoneSurrogateAsTheReplacementCharacter`. */
     KT_LIBRARY_ENCODES_LONE_SURROGATE_AS_REPLACEMENT = 16,
+    /* `Quirk::NativeListKeepsBoxedInts`: a list keeps the box it was given, never raw numbers. */
+    KT_LIBRARY_LISTS_KEEP_BOXED_INTS = 64,
 };
 
 /* The library behaviours `kt_runtime_library_quirks` set. */
