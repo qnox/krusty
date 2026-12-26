@@ -45,6 +45,7 @@ mod imported_functions;
 mod interface_descriptors;
 mod interface_records;
 pub(super) use imported_functions::ImportedAbis;
+mod leaf_inlining;
 mod lists;
 pub(super) use classifier_shapes::represents_dependency_classifier;
 pub(super) use lists::realizes_dependency_getter;
@@ -355,6 +356,7 @@ pub fn lower_file(
         dependency_bridges: 0,
         statics: Vec::new(),
         file_init: None,
+        leaves: leaf_inlining::LeafBodies::default(),
         file_init_flag: None,
         class_statics: class_statics::FileClassStatics::plan(ir)?,
         file_initialization: krusty::backend::file_initialization::FileInitializationPlan::new(ir),
@@ -418,7 +420,7 @@ pub fn lower_file(
         .iter()
         .map(|(&class, &initializer)| (initializer as usize, class))
         .collect();
-    for index in 0..ir.functions.len() {
+    for index in leaf_inlining::first_lowered(ir) {
         lowering.define_function(index, initialized_enum.get(&index).copied())?;
         if let Some(((_, parameters), entry)) = selected
             .filter(|(function, _)| *function == index as u32)
@@ -618,6 +620,8 @@ struct FileLowering<'a> {
     /// `kt_fileinit_<source>`, declared before any body so a body that touches one of the file's
     /// top-level properties can run the file's initialization first.
     file_init: Option<FuncId>,
+    /// The lowered bodies of this unit's leaf functions, which their callers paste.
+    leaves: leaf_inlining::LeafBodies,
     /// The byte `kt_fileinit_<source>` keeps its state in: 0 before it ran, 1 once it started (running
     /// or done), 2 once it failed. Declared with the function so a body of this file can skip the
     /// call while the state is 1, which is every access after the first.
@@ -1027,6 +1031,8 @@ impl<'a> FileLowering<'a> {
         // The emitted function, for when a compiled program answers wrongly and the IR that made it
         // reads correctly — the difference is then in this, and nothing else shows it.
         krusty::trace_compiler!("native", "{name}\n{}", context.func.display());
+        self.leaves.inline_into(&mut context)?;
+        self.leaves.remember(id, &context.func);
         if let Err(error) = self.module.define_function(id, &mut context) {
             return Err(declined!(
                 "compiling `{name}` ({error:?})\n{}",
