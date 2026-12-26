@@ -218,7 +218,14 @@ impl Checker<'_> {
             || self
                 .member_declaration(class, owner, method)
                 .and_then(|declaration| self.resolved_index?.declaration_header(declaration))
-                .is_some_and(|header| header.flags.has(crate::fir::DeclarationFlags::OVERRIDE))
+                .is_some_and(|header| {
+                    // An `expect` class and its actual share an owner name, so the owner's
+                    // member at this index can be the actual's. Only a header that agrees with
+                    // this function's own `actual` keyword describes it.
+                    header.flags.has(crate::fir::DeclarationFlags::OVERRIDE)
+                        && header.flags.has(crate::fir::DeclarationFlags::ACTUAL)
+                            == function.is_actual()
+                })
     }
 
     pub(super) fn check_resolved_function_override(
