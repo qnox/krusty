@@ -22,6 +22,7 @@ pub(super) fn checked_call_result(
     declared: Ty,
     erased_receiver_formals: &[String],
     applied: Ty,
+    approximated: Option<Ty>,
     serialized: Ty,
     same_type: impl Fn(Ty, Ty) -> bool,
     variance: &dyn Fn(TypeName, usize) -> TypeVariance,
@@ -38,6 +39,7 @@ pub(super) fn checked_call_result(
     if (erased_class_formal
         && matches!(serialized.kind(), TyKind::TyParam(_, bound) if bound == applied))
         || same_type(applied, serialized)
+        || approximated.is_some_and(|approximated| same_type(approximated, serialized))
         || writes_formal_arguments_as_one_representation(
             declared, applied, serialized, &same_type, variance,
         )
@@ -271,6 +273,7 @@ mod tests {
                 class_formal,
                 &class_formals,
                 Ty::String,
+                None,
                 caller_formal,
                 exact_type,
                 &invariant,
@@ -286,6 +289,7 @@ mod tests {
                     declared,
                     &class_formals,
                     Ty::String,
+                    None,
                     caller_formal,
                     exact_type,
                     &invariant,
@@ -298,6 +302,7 @@ mod tests {
                 class_formal,
                 &[],
                 Ty::String,
+                None,
                 caller_formal,
                 exact_type,
                 &invariant
@@ -309,6 +314,7 @@ mod tests {
                 class_formal,
                 &class_formals,
                 Ty::Int,
+                None,
                 caller_formal,
                 exact_type,
                 &invariant,
@@ -320,6 +326,7 @@ mod tests {
                 Ty::String,
                 &class_formals,
                 Ty::String,
+                None,
                 Ty::String,
                 exact_type,
                 &invariant,
@@ -332,7 +339,15 @@ mod tests {
     fn a_call_may_write_its_formal_arguments_as_the_same_representation() {
         let exact_type = |left, right| left == right;
         let result = |declared: Ty, applied: Ty, serialized: Ty| {
-            checked_call_result(declared, &[], applied, serialized, exact_type, &invariant)
+            checked_call_result(
+                declared,
+                &[],
+                applied,
+                None,
+                serialized,
+                exact_type,
+                &invariant,
+            )
         };
         let disagreement = Err(KlibBodyDeclineReason::SignatureMismatch(
             "a call is typed apart from its callee's result".to_owned(),
@@ -426,7 +441,15 @@ mod tests {
     fn a_call_declared_starred_may_be_serialized_starred_argument_by_argument() {
         let exact_type = |left, right| left == right;
         let result = |declared: Ty, applied: Ty, serialized: Ty| {
-            checked_call_result(declared, &[], applied, serialized, exact_type, &invariant)
+            checked_call_result(
+                declared,
+                &[],
+                applied,
+                None,
+                serialized,
+                exact_type,
+                &invariant,
+            )
         };
         let disagreement = Err(KlibBodyDeclineReason::SignatureMismatch(
             "a call is typed apart from its callee's result".to_owned(),
@@ -512,13 +535,29 @@ mod tests {
         let applied = serializer(any);
         let approximated = serializer(Ty::in_projection(Ty::nullable(Ty::Nothing)));
         assert_eq!(
-            checked_call_result(declared, &[], applied, approximated, exact_type, &invariant),
+            checked_call_result(
+                declared,
+                &[],
+                applied,
+                None,
+                approximated,
+                exact_type,
+                &invariant
+            ),
             Ok(approximated),
         );
         // Another declared argument keeps the exact result.
         let plain = serializer(formal);
         assert_eq!(
-            checked_call_result(plain, &[], applied, approximated, exact_type, &invariant),
+            checked_call_result(
+                plain,
+                &[],
+                applied,
+                None,
+                approximated,
+                exact_type,
+                &invariant
+            ),
             Err(KlibBodyDeclineReason::SignatureMismatch(
                 "a call is typed apart from its callee's result".to_owned(),
             )),
@@ -531,7 +570,15 @@ mod tests {
         let throwable = Ty::obj("kotlin/Throwable");
         let formal = Ty::ty_param("T", throwable);
         let result = |declared: Ty, applied: Ty, serialized: Ty| {
-            checked_call_result(declared, &[], applied, serialized, exact_type, &invariant)
+            checked_call_result(
+                declared,
+                &[],
+                applied,
+                None,
+                serialized,
+                exact_type,
+                &invariant,
+            )
         };
         // `createCopy(): T?` over a `CopyableThrowable<*>` is serialized `Any?`.
         assert_eq!(
