@@ -1036,7 +1036,8 @@ mod tests {
             judge(&cases, &listed, Path::new("list.txt")),
             vec![
                 problem(
-                    "differs.kt: krusty's diagnostics newly differ from kotlinc's",
+                    "differs.kt: krusty's diagnostics newly differ from kotlinc's; kotlinc reports \
+                     and krusty does not: A@0..1; krusty reports and kotlinc does not: none",
                     false
                 ),
                 problem(
