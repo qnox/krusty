@@ -38,6 +38,22 @@ struct ClassScan<'t, 'a> {
 }
 
 impl ClassScan<'_, '_> {
+    /// Run `scan` one nesting level deeper, under the limit [`TreeDecoder::nested`] sets. A body
+    /// table entry can name itself through a class, a function or an expression.
+    fn nested(
+        &mut self,
+        at: &Msg<'_>,
+        scan: impl FnOnce(&mut Self) -> Result<(), KlibIrDecodeError>,
+    ) -> Result<(), KlibIrDecodeError> {
+        if self.decoder.depth >= super::MAX_DEPTH {
+            return Err(at.error(format!("nesting exceeds {} levels", super::MAX_DEPTH)));
+        }
+        self.decoder.depth += 1;
+        let result = crate::wide_stack::on_wide_stack(|| scan(self));
+        self.decoder.depth -= 1;
+        result
+    }
+
     /// Any `IrDeclaration`: at file or class level, or as a statement.
     fn declaration(&mut self, msg: &Msg<'_>) -> Result<(), KlibIrDecodeError> {
         let (kind, declaration) = msg
@@ -79,6 +95,10 @@ impl ClassScan<'_, '_> {
     }
 
     fn class(&mut self, msg: &Msg<'_>) -> Result<(), KlibIrDecodeError> {
+        self.nested(msg, |scan| scan.nested_class(msg))
+    }
+
+    fn nested_class(&mut self, msg: &Msg<'_>) -> Result<(), KlibIrDecodeError> {
         let base = msg.required(1, "declaration base")?;
         let symbol = self
             .decoder
@@ -102,6 +122,10 @@ impl ClassScan<'_, '_> {
     }
 
     fn function(&mut self, msg: &Msg<'_>) -> Result<(), KlibIrDecodeError> {
+        self.nested(msg, |scan| scan.nested_function(msg))
+    }
+
+    fn nested_function(&mut self, msg: &Msg<'_>) -> Result<(), KlibIrDecodeError> {
         let function = msg.required(1, "function base")?;
         for (number, context) in [(4, "dispatch receiver"), (5, "extension receiver")] {
             if let Some(parameter) = function.message(number, context)? {
@@ -178,7 +202,7 @@ impl ClassScan<'_, '_> {
                 .oneof(2..=7, "IrStatement")?
                 .ok_or_else(|| statement.error("statement is empty"))?;
             match kind {
-                2 => self.declaration(&value)?,
+                2 => self.statement_declaration(&value)?,
                 3 => self.expression(&value)?,
                 other => {
                     return Err(value.error(format!("statement kind {other} outside its owner")))
@@ -188,10 +212,21 @@ impl ClassScan<'_, '_> {
         Ok(())
     }
 
-    fn expression(&mut self, msg: &Msg<'_>) -> Result<(), KlibIrDecodeError> {
-        if self.decoder.depth >= super::MAX_DEPTH {
-            return Err(msg.error(format!("nesting exceeds {} levels", super::MAX_DEPTH)));
+    /// A declaration standing as a statement, which only the kinds
+    /// [`TreeDecoder::statement`] accepts can.
+    fn statement_declaration(&mut self, msg: &Msg<'_>) -> Result<(), KlibIrDecodeError> {
+        let (kind, declaration) = msg
+            .oneof(1..=12, "IrDeclaration")?
+            .ok_or_else(|| msg.error("declaration is empty"))?;
+        match kind {
+            2 | 6 | 9 | 11 | 12 => self.declaration(msg),
+            other => {
+                Err(declaration.error(format!("declaration kind {other} cannot be a statement")))
+            }
         }
+    }
+
+    fn expression(&mut self, msg: &Msg<'_>) -> Result<(), KlibIrDecodeError> {
         let current = msg.oneof(5..=44, "IrExpression operation")?;
         let (number, operation) = match current {
             Some(current) => current,
@@ -205,10 +240,7 @@ impl ClassScan<'_, '_> {
                 (number, operation)
             }
         };
-        self.decoder.depth += 1;
-        let result = crate::wide_stack::on_wide_stack(|| self.operation(number, &operation));
-        self.decoder.depth -= 1;
-        result
+        self.nested(msg, |scan| scan.operation(number, &operation))
     }
 
     fn optional_expression(
