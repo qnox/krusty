@@ -1,3 +1,5 @@
+import kotlin.jvm.JvmInline
+
 @JvmInline value class Name(val text: String)
 @JvmInline value class Label(val name: Name)
 @JvmInline value class Alias(val name: Name?)
