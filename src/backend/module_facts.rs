@@ -1267,6 +1267,10 @@ impl crate::types::ClassifierFactSource for CheckedBackendClassifiers<'_> {
                 .zip(parameters.types.iter().copied())
                 .collect(),
             defaults,
+            constructor: match shape.constructors.as_slice() {
+                [constructor] => constructor.external_identity.map(|identity| identity.raw()),
+                _ => None,
+            },
         })
     }
 

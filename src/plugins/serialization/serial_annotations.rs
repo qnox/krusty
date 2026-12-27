@@ -1,9 +1,11 @@
 //! The annotation instances a serial descriptor records: kotlinc constructs one for each
 //! serial-info annotation on a serialized property and class and pushes it onto the descriptor.
 
+use crate::fir::ExternalCallableId;
 use crate::fx_hash::HashMap;
 use crate::ir::{
-    AnnoValue, AppliedAnnotation, ExprId, IrAnnotationConstruction, IrConst, IrExpr, IrFile,
+    AnnoValue, AppliedAnnotation, ExprId, IrAnnotationConstruction, IrConst, IrConstructorTarget,
+    IrExpr, IrFile,
 };
 use crate::libraries::AnnotationArgumentProvenance;
 use crate::types::{AnnotationClassShape, AnnotationValue, Ty, TypeName};
@@ -18,10 +20,19 @@ enum ElementDefault {
     Recorded(AnnotationValue),
 }
 
+/// The constructor a construction of an annotation class selects.
+#[derive(Clone, Copy)]
+enum Constructor {
+    /// The primary constructor of a class this file declares.
+    Declared,
+    /// A dependency's, under the identity its provider published.
+    Dependency(Option<ExternalCallableId>),
+}
+
 struct Shape {
     members: Vec<(String, Ty)>,
     defaults: Vec<Option<ElementDefault>>,
-    external: bool,
+    constructor: Constructor,
 }
 
 /// The shape of `annotation`: of this file's declaration, or as its provider recorded it.
@@ -47,7 +58,7 @@ fn shape_of(ir: &IrFile, ctx: &PluginContext, annotation: TypeName) -> Option<Sh
         return Some(Shape {
             members,
             defaults,
-            external: false,
+            constructor: Constructor::Declared,
         });
     }
     let shape = ctx.external_annotation_shape(annotation)?;
@@ -58,7 +69,7 @@ fn shape_of(ir: &IrFile, ctx: &PluginContext, annotation: TypeName) -> Option<Sh
             .iter()
             .map(|default| default.clone().map(ElementDefault::Recorded))
             .collect(),
-        external: true,
+        constructor: Constructor::Dependency(shape.constructor.map(ExternalCallableId::from_raw)),
     })
 }
 
@@ -81,7 +92,8 @@ pub(crate) fn external_shapes(
 }
 
 /// Construct the annotation `application` states, in the code of `scope`. `None` when the
-/// annotation class's shape, or an omitted element's default, is not known to this compilation.
+/// annotation class's shape, or an omitted element's default of a class this file declares, is not
+/// known to this compilation.
 pub(super) fn instance(
     ir: &mut IrFile,
     ctx: &PluginContext,
@@ -105,9 +117,12 @@ pub(super) fn instance(
             None => None,
         });
     }
-    if omitted
-        .iter()
-        .any(|&ordinal| defaults.get(ordinal).is_none_or(Option::is_none))
+    // A dependency's constructor evaluates its own defaults, so their values need not be known
+    // here; a construction of this file's class evaluates the checked expression.
+    if matches!(shape.constructor, Constructor::Declared)
+        && omitted
+            .iter()
+            .any(|&ordinal| defaults.get(ordinal).is_none_or(Option::is_none))
     {
         return None;
     }
@@ -125,8 +140,9 @@ pub(super) fn instance(
             arguments,
             defaults,
             scopes: vec![Some(scope)],
-            external: shape.external,
+            external: matches!(shape.constructor, Constructor::Dependency(_)),
         },
+        shape.constructor,
     );
     // kotlinc attributes a construction to the line its application is written on.
     if application.source_line != 0 {
@@ -135,8 +151,14 @@ pub(super) fn instance(
     Some(instance)
 }
 
-/// Allocate the construction `shape` describes over the stated `args`.
-fn construction(ir: &mut IrFile, args: Vec<ExprId>, shape: IrAnnotationConstruction) -> ExprId {
+/// Allocate the construction `shape` describes over the stated `args`, targeting `constructor` as
+/// a source construction of the class would.
+fn construction(
+    ir: &mut IrFile,
+    args: Vec<ExprId>,
+    shape: IrAnnotationConstruction,
+    constructor: Constructor,
+) -> ExprId {
     let omitted = (0..shape.members.len() as u32)
         .filter(|&member| shape.arguments.omits(member))
         .collect::<Vec<_>>();
@@ -146,10 +168,17 @@ fn construction(ir: &mut IrFile, args: Vec<ExprId>, shape: IrAnnotationConstruct
         ctor_params: Some(shape.members.iter().map(|(_, ty)| *ty).collect()),
         declared_params: None,
         ctor_desc: None,
-        external_target: None,
+        external_target: match constructor {
+            Constructor::Declared => None,
+            Constructor::Dependency(identity) => identity,
+        },
         defaults: omitted.into_boxed_slice(),
         default_prefix_count: 0,
     });
+    if let Constructor::Declared = constructor {
+        ir.construction_targets
+            .insert(expression, IrConstructorTarget::UNRESTRICTED_PRIMARY);
+    }
     ir.annotation_constructions.insert(expression, shape);
     expression
 }
@@ -266,8 +295,9 @@ fn recorded(
                     arguments,
                     defaults,
                     scopes: vec![Some(scope)],
-                    external: shape.external,
+                    external: matches!(shape.constructor, Constructor::Dependency(_)),
                 },
+                shape.constructor,
             ));
         }
     };
@@ -276,9 +306,14 @@ fn recorded(
 
 fn class_literal(ir: &mut IrFile, literal: Ty) -> Option<ExprId> {
     literal.kotlin_class_internal()?;
-    Some(ir.add_expr(IrExpr::KClassLiteral {
+    let expression = ir.add_expr(IrExpr::KClassLiteral {
         classifier: Some(literal),
         value: None,
         type_argument: literal.ty_param_name().is_some(),
-    }))
+    });
+    ir.set_logical_type(
+        expression,
+        Ty::obj_args("kotlin/reflect/KClass", &[literal]),
+    );
+    Some(expression)
 }
