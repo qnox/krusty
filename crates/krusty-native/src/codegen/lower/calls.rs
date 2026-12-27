@@ -300,11 +300,15 @@ impl BodyLowering<'_, '_, '_> {
                 params,
                 ret,
                 dispatch_receiver_ty,
+                continuation,
             } if dispatch_receiver.is_none() => self.module_default_entry_call(
                 *provider,
                 *target,
-                *dispatch_receiver_ty,
-                params,
+                default_entries::DefaultEntryFrame {
+                    dispatch_receiver_ty: *dispatch_receiver_ty,
+                    params,
+                    continuation: *continuation,
+                },
                 *ret,
                 args,
             ),
@@ -1369,6 +1373,7 @@ mod tests {
             singleton_extension_receiver: None,
             default_entry: None,
             dispatch_entry: None,
+            forwards_receiver: false,
         };
         assert_eq!(
             direct_dependency_export(Some(&export), Some(&export), &[])
