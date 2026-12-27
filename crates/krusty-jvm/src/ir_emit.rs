@@ -2232,11 +2232,62 @@ fn emit_class(
     let post_primary =
         member_schedule::split_post_primary_members(ir, after_primary, env.super_accessors);
     let overload_sites = jvm_overloads::sites(&post_primary.declared);
+    // Inherited interface default forwarders and interface-delegation members are the fake
+    // overrides of their supertypes, which kotlinc writes in supertype order; the forwarders
+    // precede `@JvmOverloads` and lifted callables.
+    let supertypes: Vec<TypeName> = c.interfaces.iter().collect();
+    let delegated_position = |member: &member_schedule::SourceOrderedMember<'_>| {
+        let function = match member {
+            member_schedule::SourceOrderedMember::Function(function) => Some(*function),
+            member_schedule::SourceOrderedMember::Property(property) => {
+                property.getter.or(property.setter)
+            }
+            _ => None,
+        }?;
+        let origin = ir.interface_delegation_origins.get(&function)?;
+        Some(
+            supertypes
+                .iter()
+                .position(|&interface| interface == origin.interface)
+                .unwrap_or(usize::MAX),
+        )
+    };
+    let forwarder_positions =
+        inherited_default_forwarders::forwarder_supertype_positions(ir, c, env);
+    let mut written = vec![false; forwarder_positions.len()];
+    let mut tail_position = None;
     for member in post_primary.declared {
+        if let Some(position) = delegated_position(&member) {
+            tail_position = Some(position);
+        }
+        if let Some(position) = tail_position {
+            // The first member of a later supertype's fake overrides ends the earlier ones.
+            let mut ready = Vec::new();
+            for (index, &forwarder) in forwarder_positions.iter().enumerate() {
+                if !written[index] && forwarder < position {
+                    written[index] = true;
+                    ready.push(index);
+                }
+            }
+            if !ready.is_empty() {
+                inherited_default_forwarders::emit_default_impls_forwarders_matching(
+                    ir,
+                    c,
+                    &mut cw,
+                    env,
+                    |index| ready.contains(&index),
+                );
+            }
+        }
         emit_scheduled_member(&member_emission, member, &mut cw);
     }
-    // Inherited interface default forwarders precede `@JvmOverloads` and lifted callables.
-    emit_default_impls_forwarders(ir, c, &mut cw, env);
+    inherited_default_forwarders::emit_default_impls_forwarders_matching(
+        ir,
+        c,
+        &mut cw,
+        env,
+        |index| !written[index],
+    );
     jvm_overloads::emit_class_overloads(ir, c, ctor_access, &overload_sites, facade, &mut cw, env);
     // kotlinc writes the no-argument constructor an all-default primary constructor gets before
     // the lambdas it lifts for the class: local functions precede it, lambdas follow it.
