@@ -920,7 +920,9 @@ fn hoist_expr(
                     value_types.insert(index, ty);
                 }
                 prelude.push(declaration);
-                prelude.push(value_try);
+                // The statement `try` owns the operand's suspensions now: hoist them inside its
+                // regions, where they stay conditional on the protected body.
+                hoist_stmt(ir, value_try, suspend_set, typing, value_types, prelude);
                 return value;
             }
         }
