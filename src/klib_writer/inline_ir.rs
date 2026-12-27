@@ -1395,7 +1395,9 @@ mod tests {
     use std::borrow::Cow;
 
     use super::*;
-    use crate::klib::body_tree::{BodyExprId, BodyKind, FunctionBody, TypeOperator, ValueRef};
+    use crate::klib_writer::body_tree::{
+        BodyExprId, BodyKind, FunctionBody, TypeOperator, ValueRef,
+    };
     use crate::metadata::id_signature::{
         callable_signature, CallableShape, DeclarationContainer, Placement, SignatureType,
         TypeParameterShape, TypeView,
@@ -1695,7 +1697,7 @@ mod tests {
                 origin: None,
             },
         );
-        let application = crate::klib::annotation_ir::PreparedAnnotation { body, call };
+        let application = crate::klib_writer::annotation_ir::PreparedAnnotation { body, call };
         let (mut on_function, callee) = fixture();
         on_function.annotations = vec![application.clone()];
         let (mut on_parameter, _) = fixture();
@@ -1751,7 +1753,9 @@ mod tests {
         let value = value(&mut body);
         let returned = body.push(Ty::Nothing, BodyKind::Return(value));
         body.statements
-            .push(crate::klib::body_tree::BodyStatement::Expression(returned));
+            .push(crate::klib_writer::body_tree::BodyStatement::Expression(
+                returned,
+            ));
         body
     }
 

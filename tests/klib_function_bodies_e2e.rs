@@ -10,7 +10,7 @@
 use std::path::{Path, PathBuf};
 
 use krusty::diag::DiagSink;
-use krusty::klib::backend::KlibBackend;
+use krusty::klib_writer::backend::KlibBackend;
 use krusty::klib::write::KlibPlatform;
 
 use crate::common;
