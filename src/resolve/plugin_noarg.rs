@@ -235,6 +235,20 @@ fn constructors(
     }
     crate::symbol_source::SymbolSource::classifier(table.libraries.as_ref(), classifier)
         .map(|shape| {
+            // A hidden constructor has no candidate identity. One without parameters is called as
+            // plain `<init>()`, like the one the plugin generates.
+            let hidden = shape
+                .hidden_constructors
+                .iter()
+                .map(|constructor| Constructor {
+                    target: constructor
+                        .parameter_defaults
+                        .is_empty()
+                        .then_some(NoArgSuperConstructor::Unrestricted),
+                    primary: constructor.primary,
+                    parameter_defaults: constructor.parameter_defaults.clone(),
+                    jvm_overloads: false,
+                });
             shape
                 .constructors
                 .iter()
@@ -249,6 +263,7 @@ fn constructors(
                         .collect(),
                     jvm_overloads: constructor.annotations.contains(&jvm_overloads),
                 })
+                .chain(hidden)
                 .collect()
         })
         .unwrap_or_default()

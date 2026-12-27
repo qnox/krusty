@@ -322,3 +322,52 @@ fn the_plugins_errors_match_kotlinc() {
         result.krusty_stdout, result.krusty_stderr
     );
 }
+
+/// A `SOURCE`-retained annotation leaves no trace on the library class. What a later module reads
+/// is the generated constructor itself, which metadata records as a `HIDDEN`-deprecated one; a
+/// hand-written `HIDDEN` constructor counts the same way.
+const HIDDEN_SUPER_LIBRARY: &[(&str, &str)] = &[(
+    "Base.kt",
+    "package lib\n\
+     @Retention(AnnotationRetention.SOURCE) annotation class NoArg\n\
+     @NoArg abstract class Generated(val x: Int)\n\
+     open class Written(val y: Int) {\n\
+         @Deprecated(\"binary only\", level = DeprecationLevel.HIDDEN)\n\
+         constructor() : this(5)\n\
+     }\n",
+)];
+
+const HIDDEN_SUPER_MAIN: &str = r#"import lib.Generated
+import lib.NoArg
+import lib.Written
+
+@NoArg
+class OfGenerated(x: Int) : Generated(x)
+
+@NoArg
+class OfWritten(y: Int) : Written(y)
+
+fun box(): String {
+    val generated = OfGenerated::class.java.getDeclaredConstructor().newInstance()
+    val written = OfWritten::class.java.getDeclaredConstructor().newInstance()
+    return if (generated.x == 0 && written.y == 5) "OK" else "${generated.x} ${written.y}"
+}
+"#;
+
+#[test]
+fn a_hidden_superclass_constructor_satisfies_the_plugin_across_modules() {
+    let fixture = PluginFixture::new("noarg-hidden-super");
+    let switches = noarg_switches(&["annotation=lib.NoArg"]);
+    let stdlib = common::stdlib_jar();
+    let reference_lib = fixture.kotlinc("lib", HIDDEN_SUPER_LIBRARY, &[], &switches);
+    let krusty_lib = fixture.krusty("lib", HIDDEN_SUPER_LIBRARY, &[], &switches);
+    let sources = [("Main.kt", HIDDEN_SUPER_MAIN)];
+    let reference = fixture.kotlinc("main", &sources, &[reference_lib], &switches);
+    let krusty = fixture.krusty(
+        "main",
+        &sources,
+        std::slice::from_ref(&krusty_lib),
+        &switches,
+    );
+    assert_same_classes_and_box(&reference, &krusty, &[stdlib, krusty_lib]);
+}

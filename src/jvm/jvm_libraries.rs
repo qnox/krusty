@@ -1779,9 +1779,8 @@ impl JvmLibraries {
             // emit token says only "the provider has no direct physical method for this declaration";
             // the selected application is paired with the matching physical marker below resolution.
             for declaration in meta_constructors.iter() {
-                // A HIDDEN-deprecated declaration was dropped above; never resurrect it here.
-                // Iterating the declarations directly (rather than the filtered param-list
-                // projection) keeps this loop and the hidden filter from ever disagreeing.
+                // A HIDDEN declaration was dropped above; iterating the declarations (not the
+                // filtered param lists) keeps this loop and that filter from disagreeing.
                 let signature = &declaration.params;
                 if self.constructor_hidden_at_api(declaration)
                     || signature.types.len() != signature.names.len()
@@ -2165,6 +2164,8 @@ impl JvmLibraries {
                 supertypes,
                 supertype_templates,
                 constructors,
+                hidden_constructors: self
+                    .hidden_constructors(&self.cp.class_members(&ci).constructors),
                 hidden_member_properties,
                 hidden_deprecated_callables,
                 declared_callables: Default::default(),

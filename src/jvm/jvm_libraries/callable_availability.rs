@@ -86,6 +86,21 @@ impl JvmLibraries {
             .collect()
     }
 
+    /// The constructors [`Self::visible_constructor_params`] leaves out.
+    pub(super) fn hidden_constructors(
+        &self,
+        constructors: &[crate::jvm::metadata::MetaConstructor],
+    ) -> Vec<crate::libraries::HiddenConstructor> {
+        constructors
+            .iter()
+            .filter(|constructor| self.constructor_hidden_at_api(constructor))
+            .map(|constructor| crate::libraries::HiddenConstructor {
+                primary: constructor.primary,
+                parameter_defaults: constructor.params.defaults.to_vec(),
+            })
+            .collect()
+    }
+
     pub(super) fn deprecated_hidden_at_api(
         &self,
         deprecated_hidden: bool,
