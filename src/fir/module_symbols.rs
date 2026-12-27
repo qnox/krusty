@@ -1016,6 +1016,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             inherited_by_delegation: false,
             signature_polymorphic: false,
             return_value_status: None,
+            hidden_renamed: false,
             realizes_kotlin_property: false,
         };
         function.visibility = header.visibility;
@@ -1324,6 +1325,7 @@ impl<'a> StreamedModuleSymbols<'a> {
                 inherited_by_delegation: false,
                 signature_polymorphic: false,
                 return_value_status: None,
+                hidden_renamed: false,
                 realizes_kotlin_property: false,
             };
             function.visibility = header.visibility;
@@ -1795,6 +1797,7 @@ impl<'a> StreamedModuleSymbols<'a> {
                 inherited_by_delegation: false,
                 signature_polymorphic: false,
                 return_value_status: None,
+                hidden_renamed: false,
                 realizes_kotlin_property: false,
             };
             function.visibility = header.visibility;

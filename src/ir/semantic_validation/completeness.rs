@@ -122,7 +122,7 @@ impl IrFile {
                     ..
                 } = self.expr(*expression)
                 {
-                    if self.shared_cell_initializer_element(*init).is_some() {
+                    if self.shared_cell_element(*init).is_some() {
                         holders.insert(*index);
                     }
                 }

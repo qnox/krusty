@@ -221,6 +221,17 @@ typedef struct KSubList {
 
 static const uint32_t kt_sub_list_offsets[] = {offsetof(KSubList, parent)};
 
+/* `kt_list_get` for a call site whose element type is `Int`: the number itself, so the site has
+   no box to unbox. The answer is the unboxed element of whichever list this is, and an exception
+   the read raised is the one that propagates. */
+kt_int kt_list_get_int(KRef list, kt_int index) {
+    KRef element = kt_list_get(list, index);
+    if (kt_pending_exception() != NULL) {
+        return 0;
+    }
+    return kt_unbox_int(element);
+}
+
 static kt_int kt_sub_list_collection_size(KRef self);
 
 const KType kt_type_sub_list = {KT_NAMED("kotlin.collections.", "SubList"),
@@ -364,6 +375,9 @@ KRef kt_list_single(KRef value) {
 /* Both list shapes answer here; see the note on `KMutableList` for why they share the entry point
    rather than each having its own. A growable list's array is capacity, so its SIZE is the field. */
 kt_int kt_list_size(KRef list) {
+    if (kt_is_mutable_list(list)) {
+        return ((const KMutableList *)list)->size;
+    }
     if (kt_is_sub_list(list)) {
         const KSubList *view = (const KSubList *)list;
         return kt_sub_list_is_stale(view) ? 0 : view->size;
@@ -392,7 +406,7 @@ kt_int kt_collection_size(KRef collection) {
 }
 
 kt_boolean kt_is_runtime_collection(KRef value) {
-    return kt_is_runtime_list(value) || kt_is_list_iterator(value) ||
+    return kt_is_runtime_list(value) || kt_is_list_iterator(value) || kt_is_map_iterator(value) ||
            kt_is_unsigned_array(value) || kt_map_collection_size(value) >= 0;
 }
 
@@ -406,6 +420,14 @@ kt_int kt_collection_size_or_default(KRef iterable, kt_int fallback) {
 kt_boolean kt_collection_is_empty(KRef collection) { return kt_collection_size(collection) == 0; }
 
 KRef kt_list_get(KRef list, kt_int index) {
+    if (kt_is_mutable_list(list)) {
+        const KMutableList *growable = (const KMutableList *)list;
+        if (index < 0 || index >= growable->size) {
+            kt_index_out_of_bounds(index, growable->size);
+            return NULL;
+        }
+        return kt_elements_of(growable->elements)[index];
+    }
     if (kt_is_sub_list(list)) {
         const KSubList *view = (const KSubList *)list;
         if (kt_sub_list_is_stale(view)) {
@@ -584,7 +606,10 @@ static kt_boolean kt_mutable_list_refuses_write(KRef self) {
         }
         root = ((const KSubList *)root)->parent;
     }
-    if (!((const KMutableList *)root)->read_only) {
+    /* A list the runtime made read-only reaches a write only where a program asked for the JVM's
+       `is MutableList` answer; it has no growable layout to read a flag from, and refuses as the
+       JVM's read-only lists do. */
+    if (root->header.type != &kt_type_list && !((const KMutableList *)root)->read_only) {
         return false;
     }
     kt_throw(kt_throwable_new(&kt_type_unsupported_operation_exception, NULL));
@@ -645,6 +670,17 @@ KRef kt_mutable_list_of(KRef elements) {
     KRef list = kt_mutable_list_with_capacity(length);
     kt_array_copy_into(((KMutableList *)list)->elements, 0, elements);
     ((KMutableList *)list)->size = length;
+    return list;
+}
+
+/* `listOf(x)` as Kotlin/Native's standard library has it, `arrayListOf(x)`: a growable list of the
+   one element, which a program can cast to `MutableList` and add to. Emitted only where the
+   program asks for kotlinc-native's runtime; `kt_list_single` is this runtime's own answer. */
+KRef kt_mutable_list_single(KRef value) {
+    /* `value` stays live in this parameter across the allocations. */
+    KRef list = kt_mutable_list_with_capacity(1);
+    kt_elements_of(((KMutableList *)list)->elements)[0] = value;
+    ((KMutableList *)list)->size = 1;
     return list;
 }
 
@@ -760,6 +796,21 @@ void kt_mutable_list_ensure_capacity(KRef self, kt_int minimum) {
     KRef replacement = kt_array_new(&kt_type_array, minimum);
     kt_array_copy_into(replacement, 0, list->elements);
     list->elements = replacement;
+    list->modifications++;
+}
+
+/* `ArrayList.trimToSize()`: storage for exactly the elements held. As in the standard library it
+   is always a modification, even when the storage already fits, so an iterator taken before it
+   fails afterwards. */
+void kt_mutable_list_trim_to_size(KRef self) {
+    KMutableList *list = (KMutableList *)self;
+    if (list->size < kt_length_of(list->elements)) {
+        /* The allocation can collect, and `self` is a root in the caller's frame, so the old array
+           stays reachable through it until the new one is stored. */
+        KRef replacement = kt_array_new(&kt_type_array, list->size);
+        kt_array_copy_range(list->elements, 0, replacement, 0, list->size);
+        list->elements = replacement;
+    }
     list->modifications++;
 }
 
@@ -1330,6 +1381,58 @@ void kt_list_iterator_set(KRef iterator, KRef element) {
         return;
     }
     (void)kt_mutable_list_set(self->list, self->last, element);
+}
+
+static void kt_list_iterator_remove(KRef iterator);
+
+/* `MutableIterator.remove` of one of the runtime's iterators: a map's, set's or view's, or a
+   list's. */
+void kt_iterator_remove(KRef iterator) {
+    if (kt_is_map_iterator(iterator)) {
+        kt_map_iterator_remove(iterator);
+        return;
+    }
+    kt_list_iterator_remove(iterator);
+}
+
+/* A list iterator's `remove`: removes the element the last `next()` or `previous()` answered and
+   leaves the iterator just before what followed it. As Kotlin/Native's does, it raises
+   `ConcurrentModificationException` when the list changed under the iterator and
+   `IllegalStateException` when there is no such element yet or it was already removed. */
+static void kt_list_iterator_remove(KRef iterator) {
+    KListIterator *self = kt_list_iterator_of(iterator);
+    if (kt_list_version(self->list) != self->modifications) {
+        kt_throw(kt_throwable_new(&kt_type_concurrent_modification_exception, NULL));
+        return;
+    }
+    if (self->last < 0) {
+        kt_illegal_state(kt_string_utf8("Call next() or previous() before removing element from the iterator.", 66));
+        return;
+    }
+    (void)kt_mutable_list_remove_at(self->list, self->last);
+    if (kt_pending_exception() != NULL) {
+        return;
+    }
+    self->at = self->last;
+    self->last = -1;
+    self->modifications = kt_list_version(self->list);
+}
+
+/* `MutableListIterator.add`: inserts the element before the one `next()` would answer, after the
+   one `previous()` would; the next `next()` is unaffected and the next `previous()` answers it. */
+void kt_list_iterator_add(KRef iterator, KRef element) {
+    KListIterator *self = kt_list_iterator_of(iterator);
+    if (kt_list_version(self->list) != self->modifications) {
+        kt_throw(kt_throwable_new(&kt_type_concurrent_modification_exception, NULL));
+        return;
+    }
+    kt_mutable_list_add_at(self->list, self->at, element);
+    if (kt_pending_exception() != NULL) {
+        return;
+    }
+    self->at++;
+    self->last = -1;
+    self->modifications = kt_list_version(self->list);
 }
 
 kt_int kt_list_iterator_next_index(KRef iterator) { return kt_list_iterator_of(iterator)->at; }

@@ -514,7 +514,7 @@ fn body_contains_unplanned_shared_cell(
             ..
         } = ir.expr(expression)
         {
-            if let Some(element) = ir.shared_cell_initializer_element(*initializer) {
+            if let Some(element) = ir.shared_cell_element(*initializer) {
                 if matches!(ir.expr(*initializer), IrExpr::GetField { .. })
                     && source_values.get(index) != Some(&crate::types::stored_value_ty(element))
                 {

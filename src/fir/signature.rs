@@ -32,6 +32,7 @@ mod postponed_argument_transaction;
 mod resolved_types;
 mod selected_result_publication;
 mod selections;
+mod signature_finalization;
 mod signature_state;
 pub use arena_ranges::{CallArgumentRange, OperandRange, SubstitutionRange};
 pub use call_arguments::*;
@@ -50,6 +51,8 @@ pub use postponed_argument_transaction::PostponedArgumentTransaction;
 pub use resolved_types::*;
 pub use selected_result_publication::SelectedResultPublicationSemantics;
 pub use selections::*;
+use signature_finalization::finalize_signatures_recovering;
+pub use signature_finalization::{finalize_signatures, SignatureFinalizationError};
 pub use signature_state::SignatureState;
 
 /// The `invoke` convention selected on a callee value.
@@ -677,6 +680,20 @@ pub trait SignatureSemantics:
         graph: &SignatureGraph,
     ) -> Result<ResolvedTy, DiagnosticId>;
 
+    /// Resolve the type written on the right of `as`: a bare generic classifier (or a generic
+    /// alias of one) takes the arguments `operand` proves. The operand is evaluated only when the
+    /// written type needs it, so a cast to an ordinary type never depends on its operand's type.
+    fn resolve_runtime_type_operand(
+        &self,
+        scope: SignatureScope,
+        origin: OriginId,
+        syntax: HeaderTypeId,
+        _operand: &mut dyn FnMut() -> Result<ResolvedTy, DiagnosticId>,
+        graph: &SignatureGraph,
+    ) -> Result<ResolvedTy, DiagnosticId> {
+        self.resolve_type(scope, origin, syntax, graph)
+    }
+
     fn select_value(
         &self,
         scope: SignatureScope,
@@ -946,6 +963,16 @@ pub trait SignatureSemantics:
         } else {
             expected
         })
+    }
+
+    /// `expected` with the variables of `declaration`'s builder frame replaced by what the frame
+    /// has collected, when that leaves no variable open.
+    fn solved_scoped_expectation(
+        &self,
+        _declaration: DeclarationId,
+        _expected: ResolvedTy,
+    ) -> Option<ResolvedTy> {
+        None
     }
 
     fn make_contextual_function_type(
@@ -2927,59 +2954,4 @@ impl FrontendModule {
             self.sources,
         )
     }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SignatureFinalizationError {
-    /// Required declarations that were not resolved, in the caller's stable declaration order.
-    pub declarations: Vec<(DeclarationId, Option<DiagnosticId>)>,
-}
-
-/// Force the signature publication boundary. A computing/uncomputed/failed declaration cannot be
-/// represented in the returned index, and the input states are consumed so no lazy state travels
-/// into FIR checking.
-pub fn finalize_signatures(
-    required: impl IntoIterator<Item = DeclarationId>,
-    states: HashMap<DeclarationId, SignatureState>,
-) -> Result<ResolvedModuleIndex, SignatureFinalizationError> {
-    let (index, declarations) = finalize_signatures_recovering(required, states);
-    if declarations.is_empty() {
-        Ok(index)
-    } else {
-        Err(SignatureFinalizationError { declarations })
-    }
-}
-
-fn finalize_signatures_recovering(
-    required: impl IntoIterator<Item = DeclarationId>,
-    mut states: HashMap<DeclarationId, SignatureState>,
-) -> (
-    ResolvedModuleIndex,
-    Vec<(DeclarationId, Option<DiagnosticId>)>,
-) {
-    let mut index = ResolvedModuleIndex::default();
-    let mut declarations = Vec::new();
-    for declaration in required {
-        match states.remove(&declaration) {
-            Some(SignatureState::Resolved(signature)) => {
-                index.signatures.insert(declaration, signature);
-            }
-            Some(SignatureState::Failed(diagnostic)) => {
-                declarations.push((declaration, Some(diagnostic)));
-            }
-            other @ (Some(SignatureState::Uncomputed | SignatureState::Computing) | None) => {
-                crate::trace_compiler!(
-                    "fir",
-                    "signature solver has no result for {declaration:?}: state={}",
-                    match other {
-                        Some(SignatureState::Uncomputed) => "uncomputed",
-                        Some(SignatureState::Computing) => "computing",
-                        _ => "absent",
-                    },
-                );
-                declarations.push((declaration, None));
-            }
-        }
-    }
-    (index, declarations)
 }

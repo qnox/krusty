@@ -20,6 +20,15 @@ impl SignatureCallResultConstraint {
         }
     }
 
+    /// The expectation of the declaration's own result: a safe call's expectation describes its
+    /// nullable lift, which says nothing about what the declaration returns.
+    pub fn declared_expected(self) -> Option<ResolvedTy> {
+        match self {
+            Self::Direct(expected) => Some(expected),
+            Self::SafeLifted(_) => None,
+        }
+    }
+
     pub(super) fn safe_lifted(self) -> Self {
         Self::SafeLifted(self.expected())
     }

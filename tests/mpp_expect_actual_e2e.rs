@@ -732,3 +732,29 @@ fun box(): String {
 "#,
     );
 }
+
+/// A member-extension property whose receiver is an `expect` class in the common declaration and
+/// its `actual` typealias where a class implements it is one override slot, so the class that also
+/// implements a dependency's interface owes no member for it.
+#[test]
+fn a_member_extension_property_receiver_is_one_slot_across_expect_and_actual() {
+    const COMMON: &str = r#"// LANGUAGE: +MultiPlatformProjects
+expect class E
+
+interface I {
+    val E.p: String
+}
+"#;
+
+    const PLATFORM: &str = r#"// LANGUAGE: +MultiPlatformProjects
+actual typealias E = String
+
+class C : I, Runnable {
+    override val String.p: String get() = "OK"
+    override fun run() {}
+}
+
+fun box(): String = with(C()) { "x".p }
+"#;
+    run_source_set_same_as_kotlinc(COMMON, PLATFORM);
+}

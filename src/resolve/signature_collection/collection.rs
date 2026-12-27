@@ -2801,13 +2801,10 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             Some(internal) => internal,
                             None => {
                                 if !compact_local_header {
-                                    let segment = class_names.unresolved_segment(s);
-                                    diags.report_error(
-                                        // An unresolved supertype is diagnosed at its own source span.
+                                    class_names.report_unresolved_supertype(
+                                        diags,
                                         supertype_reference_span(&classifier_header, c.span, s),
-                                        crate::diagnostic_wording::unresolved_type_reference(
-                                            &segment.name,
-                                        ),
+                                        s,
                                     );
                                 }
                                 s.to_string()

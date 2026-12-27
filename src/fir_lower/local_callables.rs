@@ -1185,7 +1185,7 @@ impl BodyLowering<'_> {
             })?
             .get();
         let params = local_function_parameters(body);
-        let param_checks = vec![None; params.len()];
+        let param_checks = local_function_parameter_checks(body, params.len());
         let receiver_parameter = body.receiver_type().map(|_| {
             u32::try_from(super::lifted_physical_parameter(
                 body.capture_parameter_start() as usize,
@@ -1765,6 +1765,33 @@ fn declaration_parameter_slot_offset(
         realization.has_extension_receiver
             && declaration_parameter >= realization.context_parameter_count as usize,
     )
+}
+
+/// The entry guards a local function's parameters carry from the checked body: a value that is a
+/// non-null Java value held as a box (`EnhancedNullability`) is guarded although its type is the
+/// flexible `T!` of the Java declaration. `physical` is the lifted parameter count.
+fn local_function_parameter_checks(
+    body: &FirBody,
+    physical: usize,
+) -> Vec<Option<crate::ir::IrParameterCheck>> {
+    let mut checks = vec![None; physical];
+    let values = body
+        .parameters()
+        .iter()
+        .skip(body.context_value_count() as usize);
+    let before = body.context_receiver_types().len() + usize::from(body.receiver_type().is_some());
+    let captures = physical.saturating_sub(before + values.len());
+    let start = body.capture_parameter_start() as usize;
+    for (ordinal, parameter) in values.enumerate() {
+        let own = before + ordinal;
+        let index = if own >= start { own + captures } else { own };
+        if parameter.enhanced {
+            if let Some(check) = checks.get_mut(index) {
+                *check = Some(crate::ir::IrParameterCheck::NonNull);
+            }
+        }
+    }
+    checks
 }
 
 fn local_function_parameters(body: &FirBody) -> Vec<Ty> {

@@ -62,6 +62,12 @@ pub struct MethodSig {
     pub parameter_annotations: Vec<Vec<crate::types::TypeName>>,
     /// Return nullability annotation. An absent annotation on a Java reference denotes `T!`.
     pub return_nullability: Option<JavaNullability>,
+    /// Per descriptor parameter: a non-null qualifier read at kotlinc's `warn` level, which leaves
+    /// the type flexible and only reports a nullable argument. Written by the qualifier pass.
+    pub parameter_warns_on_null: Vec<bool>,
+    /// A nullable qualifier on the result read at kotlinc's `warn` level: the type stays flexible
+    /// and only a use that rejects `null` is reported. Written by the qualifier pass.
+    pub return_warns_nullable: bool,
     /// The qualifiers on the types written inside the return and parameter types
     /// (`Pair<@Nullable T, String>`), in the same frames as the two fields above.
     pub type_argument_nullability: TypeArgumentQualifiers,
@@ -109,6 +115,11 @@ impl MethodSig {
     /// enclosing instance and captured parameters).
     pub fn parameter_nullability_after(&self, count: usize) -> &[Option<JavaNullability>] {
         self.parameter_nullability.get(count..).unwrap_or_default()
+    }
+    pub fn parameter_warns_on_null_after(&self, count: usize) -> &[bool] {
+        self.parameter_warns_on_null
+            .get(count..)
+            .unwrap_or_default()
     }
     pub fn type_argument_nullability_after(&self, count: usize) -> TypeArgumentQualifiers {
         self.type_argument_nullability.skipping_parameters(count)
@@ -1299,6 +1310,8 @@ pub fn parse_class(bytes: &[u8]) -> Result<ClassInfo, ReadError> {
             parameter_nullability: member.attributes.parameter_nullability,
             parameter_names: member.attributes.parameter_names,
             parameter_annotations: member.attributes.parameter_annotations,
+            parameter_warns_on_null: Vec::new(),
+            return_warns_nullable: false,
             return_nullability: member.attributes.declaration_nullability.value,
             type_argument_nullability: member.attributes.type_argument_nullability,
             deprecated_hidden: member.attributes.deprecated_hidden,
