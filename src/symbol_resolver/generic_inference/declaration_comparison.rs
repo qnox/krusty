@@ -61,7 +61,7 @@ pub(crate) fn generic_declaration_accepts_parameters_of(
     // against `(T) -> A`) has upper constraints and no lower one; kotlinc fixes it to its tightest
     // upper bound, so the general declaration still accepts the call.
     for (name, ty) in inferred.tightest_upper_bindings(source) {
-        if substituted.formals.iter().any(|formal| *formal == name) && !solved.contains_key(&name) {
+        if substituted.formals.contains(&name) && !solved.contains_key(&name) {
             solved.insert(name, ty);
         }
     }
