@@ -96,6 +96,7 @@ fn only_jumps_to(
     body: &Body,
     target: LabelId,
     allow_return_termination: bool,
+    transformed: bool,
 ) -> Option<(NodeId, Vec<NodeId>)> {
     let start = body.insn_at(target)?;
     if !body.prev_insn(start).is_some_and(|prev| {
@@ -103,7 +104,14 @@ fn only_jumps_to(
     }) {
         return None;
     }
-    if body.protected_label(start) {
+    // The transformer rebuilds the ranges around its suspension points, so a range starting at the
+    // target does not keep kotlinc from folding in a body it produced.
+    let protected = if transformed {
+        body.protected_end_or_handler(start)
+    } else {
+        body.protected_label(start)
+    };
+    if protected {
         return None;
     }
     let standing = body.labels_before(start);
@@ -214,6 +222,7 @@ pub(super) fn fold(
             body,
             target,
             generated_receiver || dead_code_removed || post_coroutine,
+            post_coroutine,
         ) else {
             continue;
         };
@@ -386,6 +395,7 @@ fn kotlinc_could_rewrite(
         body,
         target,
         generated_receiver || dead_code_removed || post_coroutine,
+        post_coroutine,
     ) else {
         // A protected range's bound at the target may be a rewrite kotlinc makes, but its matcher
         // still needs the reload to follow the check: an instruction in between (the `nop` that
