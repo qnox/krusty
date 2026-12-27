@@ -351,10 +351,10 @@ impl Checker<'_> {
             }
             ResolvedCall::Companion(member) => (&member.name, member.return_value_status),
             ResolvedCall::TopLevel(call) => {
-                (&call.callable.name, call.callable.return_value_status)
+                (&*call.callable.name, call.callable.return_value_status)
             }
             ResolvedCall::Extension(call) => {
-                (&call.callable.name, call.callable.return_value_status)
+                (&*call.callable.name, call.callable.return_value_status)
             }
             ResolvedCall::MemberExtension { .. } | ResolvedCall::LocalFunction(_) => return None,
         };

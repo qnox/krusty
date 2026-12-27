@@ -1024,7 +1024,11 @@ fn mapped_interface_override_publishes_external_declaration_identity() {
     assert_eq!(realization.callable.name, "removeAt");
     assert_eq!(realization.callable.physical_name(), "remove");
     assert_eq!(
-        realization.callable.reflection_name.as_deref(),
+        realization
+            .callable
+            .reflection_name
+            .as_deref()
+            .map(String::as_str),
         Some("removeAt")
     );
     assert!(realization.callable.owner.matches("java/util/List"));
@@ -1162,7 +1166,10 @@ fn a_dependency_extension_publishes_its_kotlin_name() {
         };
         let kotlin = realization.callable.name.clone();
         if matches!(kotlin.as_str(), "downTo" | "until") {
-            published.push((kotlin, realization.callable.physical_name().to_string()));
+            published.push((
+                kotlin.to_string(),
+                realization.callable.physical_name().to_string(),
+            ));
         }
     }
     published.sort();
@@ -1490,7 +1497,7 @@ fn dependency_superclass_publishes_its_dispatch_shape() {
             .expect("a dependency member's realization")
             .callable
             .name
-            .clone()
+            .to_string()
     };
     let members = superclass
         .members

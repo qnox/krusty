@@ -40,7 +40,7 @@ pub(super) fn append(
         callable.inline = inline;
         callable.suspend = builtin.is_suspend;
         callable.source_receiver = builtin.generic_sig.receiver;
-        callable.generic_sig = Some(Box::new(builtin.generic_sig.clone()));
+        callable.generic_sig = Some(crate::shared::Shared::from(builtin.generic_sig.clone()));
         callable.declared_params = Some(
             builtin
                 .generic_sig
@@ -94,7 +94,7 @@ pub(super) fn append(
             return_value_status: Some(builtin.return_value_status),
             realizes_kotlin_property: false,
         };
-        function.callable.annotations = builtin.annotations;
+        function.callable.annotations = builtin.annotations.into();
         let authority = builtin.compiler_builtin_owner;
         overloads.push(function);
         normalize_tail(cp, common, namespace, name, authority, overloads);

@@ -355,7 +355,7 @@ impl JvmLibraries {
         )
         .into_iter()
         .filter(|realization| {
-            realization.physical_name == own_physical_name
+            realization.physical_name == *own_physical_name
                 || !declares_jvm_name(&realization.physical_name)
         })
         .collect()

@@ -594,7 +594,7 @@ fn klib_member_primitives_survive_both_frozen_views() {
                 delegated_forwarder: None,
                 target,
                 default_provider: None,
-                params: provider.callable.params.clone(),
+                params: provider.callable.params.to_vec(),
                 ret: provider.callable.ret,
                 substitutions: Vec::new(),
                 defaults: Vec::new(),

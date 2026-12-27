@@ -150,12 +150,12 @@ impl Checker<'_> {
                     ResolvedCall::Extension(call) => (
                         call.callable.external_identity,
                         call.callable.ret,
-                        &call.callable.params,
+                        &*call.callable.params,
                     ),
                     ResolvedCall::TopLevel(call) => (
                         call.callable.external_identity,
                         call.callable.ret,
-                        &call.callable.params,
+                        &*call.callable.params,
                     ),
                     ResolvedCall::MemberExtension {
                         external_identity,

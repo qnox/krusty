@@ -249,7 +249,7 @@ impl JvmLibraries {
                         if let Some(mapping) = rename.filter(|mapping| {
                             mapping.parameter_names.len() == call_sig.parameter_identities.len()
                         }) {
-                            call_sig.param_names = mapping.parameter_names.to_vec();
+                            call_sig.param_names = mapping.parameter_names.to_vec().into();
                             call_sig.parameter_identities = mapping
                                 .parameter_names
                                 .iter()
@@ -301,12 +301,12 @@ impl JvmLibraries {
                         );
                         let callable = LibraryCallable {
                             return_value_status: m.return_value_status,
-                            annotations: m.annotations.clone(),
-                            annotation_applications: m.annotation_applications.clone(),
+                            annotations: m.annotations.clone().into(),
+                            annotation_applications: m.annotation_applications.clone().into(),
                             signature_polymorphic: m.is_signature_polymorphic(),
                             deprecation: m.deprecation.clone(),
-                            reflection_name: Some(m.name.clone()),
-                            physical_name: m.physical_name.clone(),
+                            reflection_name: Some(m.name.clone().into()),
+                            physical_name: m.physical_name.clone().map(Into::into),
                             inline: m.inline,
                             suspend,
                             context_count: m.context_count,
@@ -319,7 +319,7 @@ impl JvmLibraries {
                                 .into_boxed_slice(),
                             semantic_role,
                             collection_barrier,
-                            signature: m.signature.clone(),
+                            signature: m.signature.clone().map(Into::into),
                             // Preserve the declaration-level return recovered when the class member
                             // was aligned with metadata. This overload view is the common input to
                             // instance-member selection (named calls and operator `invoke` alike);
@@ -383,7 +383,7 @@ impl JvmLibraries {
                         // object-erased value-class parameter (`Result<T>` -> `Object`) must not be
                         // rebuilt as a physically boxed `Result<T>` merely because both facts were
                         // normalized through this member-overload view.
-                        callable.physical_params = m.physical_params.clone();
+                        callable.physical_params = m.physical_params.clone().into();
                         callable.physical_parameter_plan = m.physical_parameter_plan.clone();
                         callable.inline_body_plan = self.inline_body_plan(&callable).map(Box::new);
                         let inline_body_plan = callable.inline_body_plan.clone();
@@ -405,7 +405,8 @@ impl JvmLibraries {
                                 callable
                                     .physical_name
                                     .clone()
-                                    .unwrap_or_else(|| callable.name.clone()),
+                                    .unwrap_or_else(|| callable.name.clone())
+                                    .to_string(),
                                 callable.physical_params.iter().copied(),
                             )
                         });

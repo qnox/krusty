@@ -145,7 +145,7 @@ fn function_key(function: &FunctionInfo) -> FunctionKey {
     let normalize =
         |ty| crate::types::ty_canonicalize_params(neutral_formal_occurrences(ty, formals), formals);
     FunctionKey {
-        name: function.callable.name.clone(),
+        name: function.callable.name.to_string(),
         suspend: function.flags.suspend,
         context_count: function.context_count,
         formal_count: formals.len(),

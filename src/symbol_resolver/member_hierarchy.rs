@@ -2663,7 +2663,7 @@ mod tests {
         non_suspend.default_values = vec![Some(crate::libraries::DefaultValue::Int(1))];
         let mut suspend_override =
             suspend_candidate("dep/Derived", 0, false, Some(1), Some(Ty::String));
-        suspend_override.callable.params = vec![Ty::Int];
+        suspend_override.callable.params = vec![Ty::Int].into();
         suspend_override.callable.declared_ret = Some(Ty::String);
 
         let mut functions = FunctionSet {

@@ -5659,7 +5659,7 @@ impl<'a> Checker<'a> {
         let (score, index, params, ret, bindings) = best;
         let specialized = || {
             let mut selected = overloads[*index].clone();
-            selected.callable.params = params.clone();
+            selected.callable.params = params.clone().into();
             selected.callable.ret = *ret;
             selected
         };
@@ -17393,16 +17393,16 @@ fun box(): String {
             }
             info.call_sig = CallSig {
                 param_names: if matches!(name, "knownTop" | "knownPair" | "mixExt" | "typedExt") {
-                    vec!["a".to_string(), "b".to_string()]
+                    vec!["a".to_string(), "b".to_string()].into()
                 } else if name == "getValue" {
-                    vec!["thisRef".to_string(), "property".to_string()]
+                    vec!["thisRef".to_string(), "property".to_string()].into()
                 } else if matches!(name, "tag" | "literalChoice") {
-                    vec!["a".to_string()]
+                    vec!["a".to_string()].into()
                 } else {
-                    vec!["s".to_string()]
+                    vec!["s".to_string()].into()
                 },
                 param_defaults: Vec::new().into(),
-                lambda_param_types: Vec::new(),
+                lambda_param_types: Vec::new().into(),
                 required: match name {
                     "knownTop" | "knownPair" | "mixExt" | "typedExt" | "getValue" => 2,
                     _ => 1,
@@ -17950,9 +17950,9 @@ fun box(): String {
                     );
                     info.call_sig = CallSig {
                         param_names: if defaults.len() == 1 {
-                            vec!["a".to_string()]
+                            vec!["a".to_string()].into()
                         } else {
-                            vec!["a".to_string(), "b".to_string()]
+                            vec!["a".to_string(), "b".to_string()].into()
                         },
                         param_defaults: defaults.into(),
                         required: 1,
@@ -39426,9 +39426,9 @@ impl<'a> Checker<'a> {
                 self.callable_reference_target_function_type(binding, target)
             }
             ExprLowering::TopLevelFunctionRef(reference) => Some(if reference.target.suspend {
-                Ty::fun_suspend(reference.target.params.clone(), reference.target.ret)
+                Ty::fun_suspend(reference.target.params.to_vec(), reference.target.ret)
             } else {
-                Ty::fun(reference.target.params.clone(), reference.target.ret)
+                Ty::fun(reference.target.params.to_vec(), reference.target.ret)
             }),
             ExprLowering::ConstructorRef { signature, .. }
             | ExprLowering::SamConstructorReference { signature, .. }
@@ -40295,9 +40295,12 @@ impl<'a> Checker<'a> {
                             }
                         }
                         let ty = if selected.callable.suspend {
-                            Ty::fun_suspend(selected.callable.params.clone(), selected.callable.ret)
+                            Ty::fun_suspend(
+                                selected.callable.params.to_vec(),
+                                selected.callable.ret,
+                            )
                         } else {
-                            Ty::fun(selected.callable.params.clone(), selected.callable.ret)
+                            Ty::fun(selected.callable.params.to_vec(), selected.callable.ret)
                         };
                         let ty = self.record_top_level_function_ref(e, &name, selected, ty);
                         return self.set(e, ty);
@@ -42274,7 +42277,7 @@ impl<'a> Checker<'a> {
         let gm = GenericMethod {
             signature,
             params: member.params.clone(),
-            param_names: member.call_sig.param_names.clone(),
+            param_names: member.call_sig.param_names.to_vec(),
         };
         let has_symbolic_signature = gm.signature.params.iter().any(|parameter| {
             parameter.is_fun()
@@ -43239,7 +43242,7 @@ impl<'a> Checker<'a> {
         let param_names = if aligned {
             call_sig.param_names.clone()
         } else {
-            Vec::new()
+            Vec::new().into()
         };
         let param_defaults = if aligned && call_sig.param_defaults.len() == semantic_params.len() {
             call_sig.param_defaults
@@ -43277,7 +43280,7 @@ impl<'a> Checker<'a> {
             exact_params: call_sig.exact_params,
             no_infer_params: call_sig.no_infer_params,
             implicit_integer_coercion: call_sig.implicit_integer_coercion,
-            param_names,
+            param_names: param_names.to_vec(),
             parameter_identities: aligned_parameter_identities(&call_sig, aligned),
             param_default_values: vec![None; semantic_params.len()],
             lambda_param_types: semantic_params

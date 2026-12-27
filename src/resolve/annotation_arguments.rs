@@ -80,7 +80,7 @@ impl Checker<'_> {
         argument_names: &[Option<String>],
     ) -> Result<Vec<usize>, CallArgMappingFailure> {
         let signature = CallSig {
-            param_names: parameters.names.clone(),
+            param_names: parameters.names.clone().into(),
             param_defaults: parameters.defaults,
             required: required_arity(parameters.names.len(), &parameters.defaults),
             vararg: parameters.vararg.is_some(),

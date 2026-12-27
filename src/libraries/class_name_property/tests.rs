@@ -111,7 +111,7 @@ fn is_instance_function() -> crate::libraries::FunctionInfo {
         Ty::Boolean,
         "(Ljava/lang/Object;)Z",
     );
-    callable.params = vec![any];
+    callable.params = vec![any].into();
     let mut function = crate::libraries::FunctionInfo::plain(
         crate::libraries::FnKind::Member,
         Some(Ty::obj_name(wk::kclass())),

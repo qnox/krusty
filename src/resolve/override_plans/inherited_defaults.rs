@@ -452,7 +452,7 @@ impl Slot {
             )],
             Slot::Property(property) => std::iter::once(&property.getter)
                 .chain(property.setter.as_deref())
-                .map(|accessor| (accessor.params.clone().into_boxed_slice(), accessor.ret))
+                .map(|accessor| (accessor.params.as_slice().into(), accessor.ret))
                 .collect(),
         }
     }
@@ -945,7 +945,7 @@ fn dependency_function(
             .external_identity
             .map(crate::fir::ResolvedFunctionOverrideTarget::External),
         target: None,
-        parameters: callable.params.clone().into_boxed_slice(),
+        parameters: callable.params.as_slice().into(),
         parameter_identities: function
             .call_sig
             .physical_parameter_identities(
@@ -1001,7 +1001,7 @@ fn dependency_accessor(
         target: callable
             .external_identity
             .map(crate::fir::ResolvedPropertyOverrideTarget::External),
-        parameters: callable.params.clone().into_boxed_slice(),
+        parameters: callable.params.as_slice().into(),
         parameter_identities: identities.into_boxed_slice(),
         result: callable.ret,
         type_parameters: Box::default(),

@@ -62,6 +62,7 @@ pub mod plugin_callee_binding;
 pub mod plugin_ir;
 pub mod plugin_ir_apply;
 pub use krusty_core::name_tree;
+pub use krusty_core::shared;
 pub mod names;
 pub mod native_target;
 pub mod parser;

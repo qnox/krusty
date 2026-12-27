@@ -35,7 +35,7 @@ pub(super) fn freeze(
         SamMethodDeclaration::External(external) => {
             let realization = source.external_callable(external)?;
             if realization.callable.external_identity != Some(external)
-                || realization.callable.params != selected.declared_params
+                || *realization.callable.params != selected.declared_params[..]
                 || realization.callable.ret != selected.declared_ret
             {
                 return None;
@@ -58,7 +58,7 @@ pub(super) fn freeze(
                         let realized = source.external_callable(external)?;
                         if !producers.contains(&realized.dependency_callable.as_ref()?.module)
                             || realized.callable.external_identity != Some(external)
-                            || realized.callable.params != frame.parameters
+                            || *realized.callable.params != frame.parameters[..]
                             || realized.callable.ret != frame.result
                         {
                             return None;

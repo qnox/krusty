@@ -747,7 +747,7 @@ impl Checker<'_> {
         let parameter_count = constructor.params.len();
         let mut call_sig = constructor.call_sig.clone();
         if call_sig.param_names.len() != parameter_count {
-            call_sig.param_names = vec![String::new(); parameter_count];
+            call_sig.param_names = vec![String::new(); parameter_count].into();
         }
         if call_sig.parameter_identities.len() != parameter_count {
             call_sig.parameter_identities = (0..parameter_count)

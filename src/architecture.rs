@@ -1538,13 +1538,13 @@ mod tests {
         let text = fs::read_to_string(path)
             .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()));
         // `fx_hash` is the standard hash map and set with a fixed hasher, `archive` opens a zip
-        // file, and `worker_cells` is interior mutability threads can share: using any of them is
-        // no more a dependency on another compiler layer than using `std::collections`, the `zip`
-        // crate or `std::cell` is.
+        // file, `worker_cells` is interior mutability threads can share, and `shared` is a
+        // copy-on-write handle: using any of them is no more a dependency on another compiler layer
+        // than using `std::collections`, the `zip` crate, `std::cell` or `std::sync` is.
         let allowed: BTreeSet<_> = allowed
             .iter()
             .copied()
-            .chain(["fx_hash", "archive", "worker_cells"])
+            .chain(["fx_hash", "archive", "worker_cells", "shared"])
             .collect();
         let actual = crate_modules(&text);
         let offenders: Vec<_> = actual

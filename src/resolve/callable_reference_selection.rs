@@ -701,7 +701,7 @@ pub(super) fn specialize_candidate_with_type_arguments(
             .chain(specialized.params)
             .collect()
     } else {
-        specialized.params
+        specialized.params.into()
     };
     function.callable.ret = specialized.ret;
     function.call_sig.vararg_element_mapped_whole = specialized.vararg_element_mapped_whole;

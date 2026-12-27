@@ -70,7 +70,11 @@ impl LibraryType {
                     .any(|function| {
                         spelled(
                             &function.callable.name,
-                            function.callable.physical_name.as_deref(),
+                            function
+                                .callable
+                                .physical_name
+                                .as_deref()
+                                .map(String::as_str),
                         )
                     }))
     }

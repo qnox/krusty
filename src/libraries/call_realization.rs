@@ -822,14 +822,14 @@ impl LibraryCallable {
             return_value_status: None,
             deprecation: None,
             external_identity: None,
-            annotations: Vec::new(),
-            annotation_applications: Vec::new(),
+            annotations: Vec::new().into(),
+            annotation_applications: Vec::new().into(),
             signature_polymorphic: false,
             external_default_provider: None,
             external_property_identity: None,
             declaration_owner: None,
             owner: owner.into(),
-            name: name.into(),
+            name: name.into().into(),
             physical_name: None,
             reflection_name: None,
             compiler_intrinsic: None,
@@ -839,12 +839,12 @@ impl LibraryCallable {
             collection_barrier: None,
             plugin_expression: None,
             inline_body_plan: None,
-            physical_params: params.clone(),
+            physical_params: params.clone().into(),
             physical_parameter_plan: Some(parameter_plan),
-            params,
+            params: params.into(),
             ret,
             physical_ret,
-            descriptor: descriptor.into(),
+            descriptor: descriptor.into().into(),
             suspend: false,
             is_abstract: false,
             owner_is_interface: false,
@@ -889,7 +889,7 @@ impl LibraryCallable {
         descriptor: impl Into<String>,
     ) -> Self {
         let mut callable = Self::library(owner, name, params, ret, physical_ret, descriptor);
-        callable.declared_params = Some(callable.params.clone().into_boxed_slice());
+        callable.declared_params = Some(callable.params.as_slice().into());
         callable
     }
 
@@ -906,11 +906,11 @@ impl LibraryCallable {
             member.physical_ret,
             member.descriptor.clone(),
         );
-        callable.physical_name = member.physical_name.clone();
-        callable.reflection_name = Some("<init>".to_string());
+        callable.physical_name = member.physical_name.clone().map(Into::into);
+        callable.reflection_name = Some("<init>".to_string().into());
         callable.declared_params = Some(member.constructor_declaration_params().into());
         callable.semantic_role = member.semantic_role;
-        callable.physical_params = member.physical_params.clone();
+        callable.physical_params = member.physical_params.clone().into();
         callable.physical_parameter_plan = member.physical_parameter_plan.clone();
         callable.member_realization = member.realization;
         callable.default_realization = member.default_realization.clone();

@@ -468,15 +468,15 @@ impl JvmLibraries {
                 .filter(|_| !ret_metadata.nullable);
             let mut callable = LibraryCallable {
                 declaration_owner: Some(SemanticCallableOwner::Package(pkg)),
-                annotations: meta.annotations.clone(),
+                annotations: meta.annotations.clone().into(),
                 return_value_status: meta.return_value_status,
                 inline: inline_kind,
                 suspend,
                 default_call: is_default,
-                signature: c.signature.clone(),
+                signature: c.signature.clone().map(Into::into),
                 context_count,
                 contract,
-                generic_sig: generic_sig_for_callable.clone().map(Box::new),
+                generic_sig: generic_sig_for_callable.clone().map(Into::into),
                 declared_params,
                 declared_ret,
                 result_alias: meta.ret_alias,
@@ -485,8 +485,8 @@ impl JvmLibraries {
                     .clone()
                     .into_boxed_slice(),
                 // Selected by its Kotlin name, which reflection names (see the extension path).
-                reflection_name: Some(source_name.clone()),
-                physical_name: (c.name != source_name).then(|| c.name.clone()),
+                reflection_name: Some(source_name.clone().into()),
+                physical_name: (c.name != source_name).then(|| c.name.clone().into()),
                 ..LibraryCallable::library(
                     c.owner,
                     source_name,
@@ -496,7 +496,7 @@ impl JvmLibraries {
                     descriptor,
                 )
             };
-            callable.physical_params = physical_params;
+            callable.physical_params = physical_params.into();
             parameter_plans::source_only(&mut callable);
             if !is_default && call_sig.param_defaults.iter().any(|default| *default) {
                 self.realize_top_level_defaults(&mut callable);
@@ -687,16 +687,16 @@ impl JvmLibraries {
                 .apply(physical_ret);
             let callable = LibraryCallable {
                 return_value_status: Some(function.return_value_status),
-                annotations: function.annotations.clone(),
+                annotations: function.annotations.clone().into(),
                 suspend: function.is_suspend(),
                 inline: function_inline,
                 context_count: function.context_count(),
-                generic_sig: generic_sig.clone().map(Box::new),
+                generic_sig: generic_sig.clone().map(Into::into),
                 reified_type_parameter_ordinals: function.reified_type_parameter_ordinals().into(),
                 singleton_dispatch: Some(Box::new(singleton)),
                 physical_name: (function.jvm_name != function.kotlin_name)
-                    .then(|| function.jvm_name.clone()),
-                reflection_name: Some(function.kotlin_name.clone()),
+                    .then(|| function.jvm_name.clone().into()),
+                reflection_name: Some(function.kotlin_name.clone().into()),
                 ..LibraryCallable::library(
                     owner,
                     function.kotlin_name.clone(),
@@ -784,7 +784,7 @@ impl JvmLibraries {
                 LibraryCallable {
                     inline,
                     singleton_dispatch: Some(Box::new(singleton)),
-                    physical_name: (source_name != jvm_name).then(|| jvm_name.to_string()),
+                    physical_name: (source_name != jvm_name).then(|| jvm_name.to_string().into()),
                     ..LibraryCallable::library(owner, source_name, params, ret, physical, desc)
                 }
             };
@@ -2440,7 +2440,7 @@ impl JvmLibraries {
                         getter.desc,
                     );
                     getter.physical_name = (getter_physical_name != getter_source_name)
-                        .then_some(getter_physical_name);
+                        .then_some(getter_physical_name.into());
                     let semantic_context = property_signature
                         .map(|signature| signature.params.clone())
                         .unwrap_or_else(|| getter_params[..context_count].to_vec());
@@ -2449,10 +2449,10 @@ impl JvmLibraries {
                         .copied()
                         .chain(std::iter::once(receiver))
                         .collect();
-                    getter.declared_params = Some(getter.params.clone().into_boxed_slice());
+                    getter.declared_params = Some(getter.params.to_vec().into_boxed_slice());
                     getter.source_receiver = Some(receiver);
                     getter.context_count = context_count;
-                    getter.generic_sig = property_signature.cloned().map(Box::new);
+                    getter.generic_sig = property_signature.cloned().map(Into::into);
                     getter.owner_is_interface = ci.is_interface();
                     getter.is_abstract = mp.is_abstract;
                     getter.inline = property_getter_inline(mp.getter_inline, getter_public);
@@ -2494,13 +2494,14 @@ impl JvmLibraries {
                             setter.desc,
                         );
                         callable.physical_name =
-                            (setter.name != setter_source_name).then(|| setter.name.clone());
+                            (setter.name != setter_source_name).then(|| setter.name.clone().into());
                         callable.params = semantic_context
                             .iter()
                             .copied()
                             .chain([receiver, ty])
                             .collect();
-                        callable.declared_params = Some(callable.params.clone().into_boxed_slice());
+                        callable.declared_params =
+                            Some(callable.params.to_vec().into_boxed_slice());
                         callable.source_receiver = Some(receiver);
                         callable.context_count = context_count;
                         callable.owner_is_interface = ci.is_interface();
@@ -2595,15 +2596,15 @@ impl JvmLibraries {
                     getter_ret,
                     getter.desc,
                 );
-                getter.physical_name =
-                    (getter_physical_name != getter_source_name).then_some(getter_physical_name);
-                getter.params = semantic_context.clone();
-                getter.declared_params = Some(getter.params.clone().into_boxed_slice());
+                getter.physical_name = (getter_physical_name != getter_source_name)
+                    .then_some(getter_physical_name.into());
+                getter.params = semantic_context.clone().into();
+                getter.declared_params = Some(getter.params.to_vec().into_boxed_slice());
                 // The property declaration's generic signature owns classifier parameters too
                 // (`Base<T>.value: T?`). `specialize_property` reads that relation from the getter,
                 // just as it does for member-extension properties; omitting it here turned an
                 // applied `Base<String>.value` into the unbound upper bound `Any?`.
-                getter.generic_sig = property_signature.cloned().map(Box::new);
+                getter.generic_sig = property_signature.cloned().map(Into::into);
                 getter.context_count = context_count;
                 getter.owner_is_interface = ci.is_interface();
                 getter.is_abstract = mp.is_abstract;
@@ -2658,13 +2659,14 @@ impl JvmLibraries {
                         physical_ret,
                         s.desc,
                     );
-                    setter.physical_name = (s.name != setter_source_name).then(|| s.name.clone());
+                    setter.physical_name =
+                        (s.name != setter_source_name).then(|| s.name.clone().into());
                     setter.params = semantic_context
                         .iter()
                         .copied()
                         .chain(std::iter::once(ty))
                         .collect();
-                    setter.declared_params = Some(setter.params.clone().into_boxed_slice());
+                    setter.declared_params = Some(setter.params.to_vec().into_boxed_slice());
                     setter.context_count = context_count;
                     setter.owner_is_interface = ci.is_interface();
                     setter.is_abstract = mp.is_abstract;
@@ -2774,7 +2776,7 @@ impl JvmLibraries {
                     erased_ty,
                     field.descriptor.clone(),
                 );
-                getter.physical_name = getter_physical_name;
+                getter.physical_name = getter_physical_name.map(Into::into);
                 getter.external_identity = Some(self.cp.intern_external_callable(
                     &getter,
                     super::classpath::ExternalCallableKind::InstanceFieldRead,
@@ -2792,9 +2794,9 @@ impl JvmLibraries {
                         Ty::Unit,
                         field.descriptor.clone(),
                     );
-                    setter.physical_name = setter_physical_name;
-                    setter.params = vec![field_ty];
-                    setter.declared_params = Some(setter.params.clone().into_boxed_slice());
+                    setter.physical_name = setter_physical_name.map(Into::into);
+                    setter.params = vec![field_ty].into();
+                    setter.declared_params = Some(setter.params.to_vec().into_boxed_slice());
                     setter.external_identity = Some(self.cp.intern_external_callable(
                         &setter,
                         super::classpath::ExternalCallableKind::InstanceFieldWrite,

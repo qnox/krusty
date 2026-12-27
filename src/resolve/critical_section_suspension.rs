@@ -238,9 +238,9 @@ impl Checker<'_> {
     fn declared_callable_name(&self, resolved: &ResolvedCall) -> Option<String> {
         Some(match resolved {
             ResolvedCall::Member(member) => member.member.name.clone(),
-            ResolvedCall::TopLevel(top_level) => top_level.callable.name.clone(),
+            ResolvedCall::TopLevel(top_level) => top_level.callable.name.to_string(),
             ResolvedCall::Companion(member) => member.name.clone(),
-            ResolvedCall::Extension(extension) => extension.callable.name.clone(),
+            ResolvedCall::Extension(extension) => extension.callable.name.to_string(),
             ResolvedCall::MemberExtension { name, .. } => name.clone(),
             ResolvedCall::LocalFunction(local) => match self.file.stmt(local.stmt_id) {
                 Stmt::LocalFun(function) => function.name.clone(),

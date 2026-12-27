@@ -65,6 +65,7 @@ fn map_call(
             .ok_or(MappingFailure::UnsupportedPlan)?,
         parameters: parameters
             .into_iter()
+            .copied()
             .map(crate::fir::ResolvedTy::new)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| MappingFailure::UnsupportedPlan)?

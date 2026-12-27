@@ -63,21 +63,23 @@ impl ResolvedMember {
         let suspend = callable.suspend;
         let physical_params = callable.physical_params.clone();
         let mut member = LibraryMember::new(
-            callable.name,
-            callable.params,
+            callable.name.to_string(),
+            callable.params.to_vec(),
             callable.ret,
-            callable.descriptor,
+            callable.descriptor.to_string(),
         );
-        member.physical_name = callable.physical_name;
+        member.physical_name = callable
+            .physical_name
+            .map(crate::shared::Shared::into_owned);
         member.external_identity = callable.external_identity;
         member.declaration_owner = callable.declaration_owner;
         member.external_property_identity = callable.external_property_identity;
-        member.physical_params = callable.physical_params;
+        member.physical_params = callable.physical_params.to_vec();
         member.physical_parameter_plan = callable.physical_parameter_plan;
         member.owner = Some(callable.owner);
         member.physical_ret = callable.physical_ret;
-        member.signature = callable.signature;
-        member.generic_sig = callable.generic_sig.map(|signature| *signature);
+        member.signature = callable.signature.map(crate::shared::Shared::into_owned);
+        member.generic_sig = callable.generic_sig.map(crate::shared::Shared::into_owned);
         member.declared_params = callable.declared_params;
         member.set_is_interface(callable.owner_is_interface);
         member.set_is_abstract(callable.is_abstract);
@@ -104,7 +106,7 @@ impl ResolvedMember {
             receiver,
             ret: member.ret,
             member,
-            physical_params,
+            physical_params: physical_params.to_vec(),
             context_args: Vec::new(),
             projected_return_hazard,
             suspend,
@@ -125,7 +127,7 @@ impl ResolvedMember {
             declaring_receiver: None,
             actualized_expect_member: false,
             member,
-            physical_params: function.callable.physical_params.clone(),
+            physical_params: function.callable.physical_params.to_vec(),
             context_args: Vec::new(),
             ret,
             projected_return_hazard: function.projected_return_hazard,

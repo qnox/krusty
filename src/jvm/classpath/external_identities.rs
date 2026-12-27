@@ -115,8 +115,8 @@ impl Classpath {
         let key = ExternalCallableKey {
             owner: callable.owner,
             name: callable.physical_name().to_string(),
-            descriptor: callable.descriptor.clone(),
-            physical_params: callable.physical_params.clone(),
+            descriptor: callable.descriptor.to_string(),
+            physical_params: callable.physical_params.to_vec(),
             physical_ret: callable.physical_ret,
             default_call: callable.default_call,
             kind,
@@ -464,7 +464,7 @@ mod tests {
             Ty::obj("review/Answer"),
             "()Lreview/Answer;",
         );
-        first.physical_name = Some("physicalOperation".to_string());
+        first.physical_name = Some("physicalOperation".to_string().into());
         first.overridden_call_realizations = vec![crate::libraries::OverriddenCallRealization {
             kind: crate::libraries::OverriddenCallKind::Function,
             declaration_owner: type_name("review/FunctionDeclaration"),
@@ -532,7 +532,7 @@ mod tests {
             ret: Ty::String,
             return_policy: crate::libraries::GenericReturnPolicy::Exact,
         };
-        declared.generic_sig = Some(Box::new(signature.clone()));
+        declared.generic_sig = Some(crate::shared::Shared::from(signature.clone()));
 
         assert_eq!(
             cp.intern_external_callable(&declared, ExternalCallableKind::Member, None),
