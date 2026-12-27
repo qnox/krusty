@@ -5,21 +5,85 @@ use super::{
     class_ty, type_name, Callee, ClassId, ExprId, InlineKind, IrConst, IrExpr, IrFile, IrTypeOp,
     KtString, Ty, SERIALIZABLE_FQ,
 };
+use crate::ir::AppliedAnnotation;
 use crate::plugins::PluginContext;
 use crate::types::TypeName;
 
 const SERIAL_NAME_FQ: &str = "kotlinx/serialization/SerialName";
 
+/// The serial-info annotations an enum's serializer records: the enum's own and each entry's, in
+/// declaration order.
+#[derive(Clone, Default)]
+pub(in crate::plugins::serialization) struct EnumSerialInfo {
+    class: Vec<AppliedAnnotation>,
+    entries: Vec<Vec<AppliedAnnotation>>,
+}
+
+impl EnumSerialInfo {
+    fn of(ir: &IrFile, ctx: &PluginContext, class_id: ClassId) -> Self {
+        let class = &ir.classes[class_id as usize];
+        let entries = class
+            .enum_entries
+            .iter()
+            .map(|entry| {
+                class
+                    .field_annotations
+                    .iter()
+                    .filter(|annotations| annotations.field == entry.name)
+                    .flat_map(|annotations| annotations.annotations.applications())
+                    .filter(|applied| ctx.is_serial_info_annotation(applied.internal))
+                    .cloned()
+                    .collect()
+            })
+            .collect();
+        Self {
+            class: super::annotations::class_serial_info(ctx, ir, class_id),
+            entries,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.class.is_empty() && self.entries.iter().all(Vec::is_empty)
+    }
+}
+
 /// Build the factory call captured by an enum's cached-serializer initializer.
 pub(super) fn factory_call(
     ir: &mut IrFile,
+    ctx: &PluginContext,
     class_id: ClassId,
     name: ExprId,
     enums: ExprId,
 ) -> ExprId {
     let entry_serial_names = entry_serial_names(ir, class_id);
     let declares_serial_name = super::annotations::class_declares_serial_name(ir, class_id);
-    factory_call_with_names(ir, &entry_serial_names, declares_serial_name, name, enums)
+    let serial_info = EnumSerialInfo::of(ir, ctx, class_id);
+    let class = &ir.classes[class_id as usize];
+    let scope = class.companion_class.unwrap_or_else(|| class.fq_name_id());
+    factory_call_with_names(
+        ir,
+        ctx,
+        &EnumNames {
+            entry_serial_names: &entry_serial_names,
+            declares_serial_name,
+            serial_info: &serial_info,
+            scope,
+            owner: Some(class_id),
+        },
+        name,
+        enums,
+    )
+}
+
+/// What selects and fills an enum's serializer factory beside its name and values.
+struct EnumNames<'a> {
+    entry_serial_names: &'a [Option<KtString>],
+    declares_serial_name: bool,
+    serial_info: &'a EnumSerialInfo,
+    /// The class whose code constructs the annotations.
+    scope: TypeName,
+    /// The enum whose initializer builds the serializer; `None` for one built at a use site.
+    owner: Option<ClassId>,
 }
 
 /// The serializer kotlinc builds for an element whose type is a source enum WITHOUT a generated
@@ -33,6 +97,7 @@ pub(in crate::plugins::serialization) struct PlainEnumSerializer {
     /// when no entry names itself.
     declares_serial_name: bool,
     entry_serial_names: Vec<Option<KtString>>,
+    serial_info: EnumSerialInfo,
 }
 
 /// Select [`PlainEnumSerializer`] for `classifier` when it is a same-file enum that is not
@@ -56,6 +121,7 @@ pub(super) fn local_plain_enum_serializer(
         serial_name: super::annotations::class_serial_name(ir, class_id),
         declares_serial_name: super::annotations::class_declares_serial_name(ir, class_id),
         entry_serial_names: entry_serial_names(ir, class_id),
+        serial_info: EnumSerialInfo::of(ir, ctx, class_id),
     })
 }
 
@@ -72,18 +138,29 @@ impl PlainEnumSerializer {
             serial_name,
             declares_serial_name,
             entry_serial_names,
+            serial_info: EnumSerialInfo::default(),
         }
     }
 }
 
 /// `EnumsKt.create…EnumSerializer("<serial name>", E.values() as Array<Enum>, …)`.
-pub(super) fn emit_plain_enum_serializer(ir: &mut IrFile, plan: PlainEnumSerializer) -> ExprId {
+pub(super) fn emit_plain_enum_serializer(
+    ir: &mut IrFile,
+    ctx: &PluginContext,
+    plan: PlainEnumSerializer,
+) -> ExprId {
     let name = ir.add_expr(IrExpr::Const(IrConst::String(plan.serial_name)));
     let enums = enum_values_array(ir, plan.classifier);
     factory_call_with_names(
         ir,
-        &plan.entry_serial_names,
-        plan.declares_serial_name,
+        ctx,
+        &EnumNames {
+            entry_serial_names: &plan.entry_serial_names,
+            declares_serial_name: plan.declares_serial_name,
+            serial_info: &plan.serial_info,
+            scope: plan.classifier,
+            owner: None,
+        },
         name,
         enums,
     )
@@ -149,19 +226,28 @@ fn entry_serial_names(ir: &IrFile, class_id: ClassId) -> Vec<Option<KtString>> {
 
 fn factory_call_with_names(
     ir: &mut IrFile,
-    entry_serial_names: &[Option<KtString>],
-    declares_serial_name: bool,
+    ctx: &PluginContext,
+    facts: &EnumNames<'_>,
     name: ExprId,
     enums: ExprId,
 ) -> ExprId {
+    let entry_serial_names = facts.entry_serial_names;
     // `createSimpleEnumSerializer` derives every name from the constant spelling. A serial name,
-    // the enum's or an entry's, selects `createAnnotatedEnumSerializer`, whose null name elements
-    // mean “use that spelling”.
-    if !declares_serial_name && entry_serial_names.iter().all(Option::is_none) {
+    // the enum's or an entry's, or a serial-info annotation on either selects
+    // `createAnnotatedEnumSerializer`, whose null name elements mean “use that spelling”.
+    if !facts.declares_serial_name
+        && facts.serial_info.is_empty()
+        && entry_serial_names.iter().all(Option::is_none)
+    {
         let runtime = SerializationRuntime::of(ir);
         return SerializationRuntime::call(ir, &runtime.enum_simple, None, vec![name, enums]);
     }
 
+    // The enum's initializer starts on its owner's line, which the first argument marks: the
+    // call itself only marks where it invokes.
+    if let Some(owner) = facts.owner {
+        super::annotations::attribute_to_owner(ir, name, owner);
+    }
     let names: Vec<ExprId> = entry_serial_names
         .iter()
         .map(|name| {
@@ -177,11 +263,11 @@ fn factory_call_with_names(
         elements: names,
         spreads_read_when_filled: Default::default(),
     });
-    // Other entry/class annotations are a separate retained-annotation materialization gap. Keep
-    // their array slots explicit rather than fabricating values from source spellings.
-    let entry_annotations: Vec<ExprId> = entry_serial_names
-        .iter()
-        .map(|_| ir.add_expr(IrExpr::Const(IrConst::Null)))
+    let entry_annotations: Vec<ExprId> = (0..entry_serial_names.len())
+        .map(|entry| {
+            let applications = facts.serial_info.entries.get(entry);
+            optional_array(ir, ctx, facts, applications.map_or(&[], Vec::as_slice))
+        })
         .collect();
     let entry_annotations_array = ir.add_expr(IrExpr::Vararg {
         array_type: Ty::obj_args(
@@ -195,7 +281,10 @@ fn factory_call_with_names(
         elements: entry_annotations,
         spreads_read_when_filled: Default::default(),
     });
-    let class_annotations = ir.add_expr(IrExpr::Const(IrConst::Null));
+    if let Some(owner) = facts.owner.filter(|_| !facts.serial_info.is_empty()) {
+        super::annotations::attribute_to_owner(ir, entry_annotations_array, owner);
+    }
+    let class_annotations = optional_array(ir, ctx, facts, &facts.serial_info.class);
     let runtime = SerializationRuntime::of(ir);
     SerializationRuntime::call(
         ir,
@@ -211,13 +300,30 @@ fn factory_call_with_names(
     )
 }
 
+/// The array of the instances `applications` state, or `null` for none.
+fn optional_array(
+    ir: &mut IrFile,
+    ctx: &PluginContext,
+    facts: &EnumNames<'_>,
+    applications: &[AppliedAnnotation],
+) -> ExprId {
+    if applications.is_empty() {
+        return ir.add_expr(IrExpr::Const(IrConst::Null));
+    }
+    let array = super::annotations::recorded_array(ir, ctx, applications, facts.scope);
+    if let Some(owner) = facts.owner {
+        super::annotations::attribute_to_owner(ir, array, owner);
+    }
+    array
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         factory_call, type_name, Callee, IrConst, IrExpr, IrFile, KtString, SerializationRuntime,
         SERIAL_NAME_FQ,
     };
-    use crate::plugins::synthetic_class;
+    use crate::plugins::{synthetic_class, PluginContext};
 
     fn retained_serial_name(internal: &str) -> crate::ir::FieldAnnotations {
         crate::ir::FieldAnnotations {
@@ -285,11 +391,11 @@ mod tests {
             },
             _ => panic!("enum serializer factory must be a call"),
         };
-        let simple = factory_call(&mut ir, class, name_expr, enums);
+        let simple = factory_call(&mut ir, &PluginContext::default(), class, name_expr, enums);
         assert_eq!(called(&ir, simple).0, runtime.enum_simple.target);
 
         ir.classes[class as usize].field_annotations = vec![retained_serial_name(SERIAL_NAME_FQ)];
-        let annotated = factory_call(&mut ir, class, name_expr, enums);
+        let annotated = factory_call(&mut ir, &PluginContext::default(), class, name_expr, enums);
         let (target, args) = called(&ir, annotated);
         assert_eq!(target, runtime.enum_annotated.target);
         let IrExpr::Vararg { elements, .. } = ir.expr(args[2]) else {

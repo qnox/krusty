@@ -1007,14 +1007,19 @@ impl SerializationPlugin {
     /// `private static final Lazy $cachedSerializer$delegate` on the enum, read through a
     /// `public static final Lazy access$get$cachedSerializer$delegate$cp()` accessor. Matches kotlinc's
     /// member set (Companion class + `Companion` field + the accessor; no static `serializer()`).
-    fn add_enum_serializer_companion(ir: &mut IrFile, class_id: u32, class_name: TypeName) {
+    fn add_enum_serializer_companion(
+        ir: &mut IrFile,
+        ctx: &PluginContext,
+        class_id: u32,
+        class_name: TypeName,
+    ) {
         // `$cachedSerializer$delegate = LazyKt.lazy(PUBLICATION) { EnumsKt
         //     .createSimpleEnumSerializer(<name>, E.values()) }`.
         let name = ir.add_expr(IrExpr::Const(IrConst::String(
             annotations::class_serial_name(ir, class_id),
         )));
         let enums = enum_serializer::enum_values_array(ir, class_name);
-        let enum_ser = enum_serializer::factory_call(ir, class_id, name, enums);
+        let enum_ser = enum_serializer::factory_call(ir, ctx, class_id, name, enums);
         cached_serializer::add_companion_cached_serializer(ir, class_id, class_name, enum_ser);
     }
 }
@@ -1254,7 +1259,7 @@ impl IrPlugin for SerializationPlugin {
             // A `@Serializable enum`: no generated `$serializer` — `serializer()` lives on a nested
             // `Companion` and returns a runtime `EnumSerializer(name, E.values())` cached in a `Lazy`.
             if ir.classes[class_id as usize].is_enum {
-                Self::add_enum_serializer_companion(ir, class_id, class_name);
+                Self::add_enum_serializer_companion(ir, ctx, class_id, class_name);
                 continue;
             }
             // A `@Serializable object`: no generated `$serializer` — `serializer()` is a member of

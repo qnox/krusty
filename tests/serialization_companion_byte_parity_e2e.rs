@@ -165,7 +165,7 @@ pub(super) fn plugin_and_runtime() -> Option<(PathBuf, Vec<PathBuf>)> {
 /// javap output reduced to what this test asserts: member signatures, flags, instructions, debug
 /// tables, and the `InnerClasses` table, with constant-pool indices erased because their numbering
 /// is an emission-order artifact.
-fn structure(disassembly: &str) -> Vec<String> {
+pub(super) fn structure(disassembly: &str) -> Vec<String> {
     let mut out = Vec::new();
     for raw in disassembly.lines() {
         let line = raw.trim_end();

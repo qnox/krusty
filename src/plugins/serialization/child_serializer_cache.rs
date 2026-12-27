@@ -313,7 +313,7 @@ pub(super) fn add_child_serializer_cache(
             // Cache factories have a distinct JVM representation: direct collection operands and
             // the result are narrowed to `KSerializer`. Emit that representation from the selected
             // plan instead of reopening and rewriting generic IR by expression shape.
-            let es = emit_cached_element_serializer(ir, plan);
+            let es = emit_cached_element_serializer(ir, ctx, plan);
             let returned = ir.add_expr(IrExpr::Return(Some(es)));
             // The implicit return end line marks at the RETURN instruction; a statement line would also
             // open the statement at pc 0 and the later mark would collapse into it. kotlinc's

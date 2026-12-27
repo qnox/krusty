@@ -8,6 +8,7 @@ use crate::ir::{
 use crate::ir::{ExprId, IrExpr};
 use crate::kt_string::KtString;
 use crate::plugins::PluginContext;
+use crate::types::Ty;
 use crate::types::{type_name, AnnotationRetention, TypeName};
 
 use super::runtime_bindings::SerializationRuntime;
@@ -124,16 +125,6 @@ fn class_qualified_serial_name(ir: &IrFile, class_id: ClassId) -> Option<KtStrin
 /// Whether the class states its own `@SerialName`.
 pub(super) fn class_declares_serial_name(ir: &IrFile, class_id: ClassId) -> bool {
     class_serial_name_override(ir, class_id).is_some()
-}
-
-/// Whether this declaration carries an annotation whose resolved classifier is marked
-/// `@SerialInfo`. The provider performs the meta-annotation lookup; this query never infers the
-/// role from an annotation's spelling.
-pub(super) fn class_has_serial_info(ctx: &PluginContext, ir: &IrFile, class_id: ClassId) -> bool {
-    ir.classes[class_id as usize]
-        .applied_annotations
-        .applications()
-        .any(|application| ctx.is_serial_info_annotation(application.internal))
 }
 
 /// A class-level `@SerialName("…")`. An application whose value is not its `String` constant is a
@@ -267,8 +258,81 @@ pub(super) struct Descriptor {
     pub(super) line: u32,
 }
 
-/// Push the instance `application` states onto `descriptor`. An instance this compilation cannot
-/// construct is left as a plugin residual: dropping it would change the descriptor.
+/// The instance `application` states, constructed in the code of `scope`. One this compilation
+/// cannot construct is left as a plugin residual: dropping it would change the descriptor.
+fn instance_or_residual(
+    ir: &mut IrFile,
+    ctx: &PluginContext,
+    application: &AppliedAnnotation,
+    scope: TypeName,
+) -> ExprId {
+    super::serial_annotations::instance(ir, ctx, application, scope).unwrap_or_else(|| {
+        ir.add_expr(IrExpr::PluginPlaceholder {
+            plugin: "serialization",
+            kind: "serial-info-annotation",
+            exprs: Vec::new(),
+            data: vec![application.internal],
+            types: Vec::new(),
+        })
+    })
+}
+
+/// `arrayOf<Annotation>(…)` of the instances `applications` state, as a serializer's constructor
+/// takes them.
+pub(super) fn recorded_array(
+    ir: &mut IrFile,
+    ctx: &PluginContext,
+    applications: &[AppliedAnnotation],
+    scope: TypeName,
+) -> ExprId {
+    let elements = applications
+        .iter()
+        .map(|application| instance_or_residual(ir, ctx, application, scope))
+        .collect::<Vec<_>>();
+    ir.add_expr(IrExpr::Vararg {
+        array_type: Ty::obj_args("kotlin/Array", &[super::class_ty("kotlin/Annotation")]),
+        spreads: vec![false; elements.len()],
+        elements,
+        spreads_read_when_filled: Default::default(),
+    })
+}
+
+/// [`recorded_array`] of the annotations on `class_id` itself, for a serializer its owner's
+/// initializer constructs: kotlinc builds the array on the owner's line.
+pub(super) fn class_recorded_array(
+    ir: &mut IrFile,
+    ctx: &PluginContext,
+    class_id: ClassId,
+    scope: TypeName,
+) -> ExprId {
+    let applications = class_serial_info(ctx, ir, class_id);
+    let array = recorded_array(ir, ctx, &applications, scope);
+    attribute_to_owner(ir, array, class_id);
+    array
+}
+
+/// Attribute `array` to the line `class_id`'s declaration starts on.
+pub(super) fn attribute_to_owner(ir: &mut IrFile, array: ExprId, class_id: ClassId) {
+    let line = ir.classes[class_id as usize].decl_start_line;
+    if line != 0 {
+        ir.set_source_line(array, line);
+    }
+}
+
+/// [`attribute_to_owner`] every array `construction` takes as an argument.
+pub(super) fn attribute_arrays_to_owner(ir: &mut IrFile, construction: ExprId, class_id: ClassId) {
+    let mut arrays = Vec::new();
+    crate::ir::for_each_child(&ir.exprs, construction, &mut |child| {
+        if matches!(ir.expr(child), IrExpr::Vararg { .. }) {
+            arrays.push(child);
+        }
+    });
+    for array in arrays {
+        attribute_to_owner(ir, array, class_id);
+    }
+}
+
+/// Push the instance `application` states onto `descriptor`.
 pub(super) fn push(
     ir: &mut IrFile,
     ctx: &PluginContext,
@@ -276,17 +340,7 @@ pub(super) fn push(
     push: &BoundRuntimeFunction,
     descriptor: Descriptor,
 ) -> ExprId {
-    let Some(annotation) =
-        super::serial_annotations::instance(ir, ctx, application, descriptor.scope)
-    else {
-        return ir.add_expr(IrExpr::PluginPlaceholder {
-            plugin: "serialization",
-            kind: "serial-info-annotation",
-            exprs: Vec::new(),
-            data: vec![application.internal],
-            types: Vec::new(),
-        });
-    };
+    let annotation = instance_or_residual(ir, ctx, application, descriptor.scope);
     let receiver = ir.add_expr(IrExpr::GetValue(descriptor.local));
     let call = SerializationRuntime::push_call(ir, push, descriptor.class, receiver, annotation);
     ir.set_source_line(call, descriptor.line);
