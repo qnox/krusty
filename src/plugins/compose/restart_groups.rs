@@ -44,6 +44,8 @@
 //! The IR is built in the shape common lowering gives the same statements written in source, so
 //! every target realizes it exactly as it realizes them.
 
+mod cached_lambdas;
+
 use crate::ir::{
     Callee, ExprId, FunId, IrBinOp, IrConst, IrEnclosure, IrExpr, IrFile, IrFunction,
     IrNodePosition, IrParameterIdentity, IrShortCircuitKind, IrTypeOp,
@@ -307,6 +309,9 @@ pub(super) fn transform(ir: &mut IrFile) {
             {
                 place_lambda(ir, &facts.runtime, &callees, lambda, slots);
             }
+        }
+        for cached in &function.cached {
+            cached_lambdas::cache(ir, &facts.runtime, slots, function, cached);
         }
         super::branch_groups::place(ir, &facts.runtime, function);
         for site in &function.calls {
@@ -2410,6 +2415,7 @@ mod tests {
                 dispatch: false,
                 calls: Vec::new(),
                 branches: Vec::new(),
+                cached: Vec::new(),
                 lifting: Some((
                     crate::ir::IrLiftingSequence {
                         source: crate::fir::SourceFileId::from_raw(0),
@@ -2477,6 +2483,7 @@ mod tests {
                 dispatch: true,
                 calls: Vec::new(),
                 branches: Vec::new(),
+                cached: Vec::new(),
                 lifting: Some((
                     crate::ir::IrLiftingSequence {
                         source: crate::fir::SourceFileId::from_raw(0),
@@ -2542,6 +2549,7 @@ mod tests {
             dispatch: false,
             calls: Vec::new(),
             branches: Vec::new(),
+            cached: Vec::new(),
             lifting: Some((
                 IrLiftingSequence {
                     source: crate::fir::SourceFileId::from_raw(0),

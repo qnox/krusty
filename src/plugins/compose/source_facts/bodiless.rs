@@ -87,6 +87,7 @@ pub(super) fn function(
         dispatch: declaration.member.is_some(),
         calls: Vec::new(),
         branches: Vec::new(),
+        cached: Vec::new(),
         lifting: None,
     }
 }
