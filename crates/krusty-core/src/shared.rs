@@ -46,6 +46,32 @@ impl<T> Shared<[T]> {
         change(&mut values);
         *self = Self::from(values);
     }
+
+    /// The elements as a list of their own.
+    pub fn owned(&self) -> Vec<T>
+    where
+        T: Clone,
+    {
+        self.0.to_vec()
+    }
+
+    /// The elements as a boxed list of their own.
+    pub fn boxed(&self) -> Box<[T]>
+    where
+        T: Clone,
+    {
+        self.0.to_vec().into_boxed_slice()
+    }
+
+    /// The list with the element at `position` left out.
+    pub fn without(&self, position: usize) -> Self
+    where
+        T: Clone,
+    {
+        let mut values = self.0.to_vec();
+        values.remove(position);
+        Self::from(values)
+    }
 }
 
 impl Shared<str> {
@@ -89,6 +115,12 @@ impl From<&str> for Shared<str> {
 
 impl From<String> for Shared<str> {
     fn from(text: String) -> Self {
+        Self::from(text.as_str())
+    }
+}
+
+impl From<&String> for Shared<str> {
+    fn from(text: &String) -> Self {
         Self::from(text.as_str())
     }
 }
@@ -232,6 +264,8 @@ mod tests {
         assert_eq!(copy, [3, 2]);
         copy.edit(|values| values.push(4));
         assert_eq!(original, [1, 2]);
+        assert_eq!(copy, [3, 2, 4]);
+        assert_eq!(copy.without(1), [3, 4]);
         assert_eq!(copy, [3, 2, 4]);
     }
 }

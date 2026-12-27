@@ -39426,9 +39426,9 @@ impl<'a> Checker<'a> {
                 self.callable_reference_target_function_type(binding, target)
             }
             ExprLowering::TopLevelFunctionRef(reference) => Some(if reference.target.suspend {
-                Ty::fun_suspend(reference.target.params.to_vec(), reference.target.ret)
+                Ty::fun_suspend(reference.target.params.owned(), reference.target.ret)
             } else {
-                Ty::fun(reference.target.params.to_vec(), reference.target.ret)
+                Ty::fun(reference.target.params.owned(), reference.target.ret)
             }),
             ExprLowering::ConstructorRef { signature, .. }
             | ExprLowering::SamConstructorReference { signature, .. }
@@ -40295,12 +40295,9 @@ impl<'a> Checker<'a> {
                             }
                         }
                         let ty = if selected.callable.suspend {
-                            Ty::fun_suspend(
-                                selected.callable.params.to_vec(),
-                                selected.callable.ret,
-                            )
+                            Ty::fun_suspend(selected.callable.params.owned(), selected.callable.ret)
                         } else {
-                            Ty::fun(selected.callable.params.to_vec(), selected.callable.ret)
+                            Ty::fun(selected.callable.params.owned(), selected.callable.ret)
                         };
                         let ty = self.record_top_level_function_ref(e, &name, selected, ty);
                         return self.set(e, ty);

@@ -56,9 +56,7 @@ fn map_call(
         if call.callable.context_count >= parameters.len() {
             return Err(MappingFailure::UnsupportedPlan);
         }
-        parameters.edit(|values| {
-            values.remove(call.callable.context_count);
-        });
+        parameters = parameters.without(call.callable.context_count);
     }
     Ok(crate::fir::FirInlineCall {
         declaration: call

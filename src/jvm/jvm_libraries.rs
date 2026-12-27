@@ -2449,7 +2449,7 @@ impl JvmLibraries {
                         .copied()
                         .chain(std::iter::once(receiver))
                         .collect();
-                    getter.declared_params = Some(getter.params.to_vec().into_boxed_slice());
+                    getter.declared_params = Some(getter.params.boxed());
                     getter.source_receiver = Some(receiver);
                     getter.context_count = context_count;
                     getter.generic_sig = property_signature.cloned().map(Into::into);
@@ -2494,14 +2494,13 @@ impl JvmLibraries {
                             setter.desc,
                         );
                         callable.physical_name =
-                            (setter.name != setter_source_name).then(|| setter.name.clone().into());
+                            (setter.name != setter_source_name).then(|| (&setter.name).into());
                         callable.params = semantic_context
                             .iter()
                             .copied()
                             .chain([receiver, ty])
                             .collect();
-                        callable.declared_params =
-                            Some(callable.params.to_vec().into_boxed_slice());
+                        callable.declared_params = Some(callable.params.boxed());
                         callable.source_receiver = Some(receiver);
                         callable.context_count = context_count;
                         callable.owner_is_interface = ci.is_interface();
@@ -2599,7 +2598,7 @@ impl JvmLibraries {
                 getter.physical_name = (getter_physical_name != getter_source_name)
                     .then_some(getter_physical_name.into());
                 getter.params = semantic_context.clone().into();
-                getter.declared_params = Some(getter.params.to_vec().into_boxed_slice());
+                getter.declared_params = Some(getter.params.boxed());
                 // The property declaration's generic signature owns classifier parameters too
                 // (`Base<T>.value: T?`). `specialize_property` reads that relation from the getter,
                 // just as it does for member-extension properties; omitting it here turned an
@@ -2659,14 +2658,13 @@ impl JvmLibraries {
                         physical_ret,
                         s.desc,
                     );
-                    setter.physical_name =
-                        (s.name != setter_source_name).then(|| s.name.clone().into());
+                    setter.physical_name = (s.name != setter_source_name).then(|| (&s.name).into());
                     setter.params = semantic_context
                         .iter()
                         .copied()
                         .chain(std::iter::once(ty))
                         .collect();
-                    setter.declared_params = Some(setter.params.to_vec().into_boxed_slice());
+                    setter.declared_params = Some(setter.params.boxed());
                     setter.context_count = context_count;
                     setter.owner_is_interface = ci.is_interface();
                     setter.is_abstract = mp.is_abstract;
@@ -2796,7 +2794,7 @@ impl JvmLibraries {
                     );
                     setter.physical_name = setter_physical_name.map(Into::into);
                     setter.params = vec![field_ty].into();
-                    setter.declared_params = Some(setter.params.to_vec().into_boxed_slice());
+                    setter.declared_params = Some(setter.params.boxed());
                     setter.external_identity = Some(self.cp.intern_external_callable(
                         &setter,
                         super::classpath::ExternalCallableKind::InstanceFieldWrite,

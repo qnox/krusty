@@ -2018,13 +2018,12 @@ impl<'a> SymbolResolver<'a> {
             // specialized by this call's constraints; otherwise an omitted-default call such as
             // `assertEquals(String?, String)` selects correctly and is then spuriously rechecked as
             // `Any <- String?`.
-            callable.params = apply_platform_call_parameter_nullability(
+            callable.params = From::from(apply_platform_call_parameter_nullability(
                 semantic_params,
                 &base.call_sig.platform_nullable_params,
                 args,
                 base.call_sig.vararg,
-            )
-            .into();
+            ));
             // Same reasoning as `base_gsig`, for the JVM `Signature`: the `$default` synthetic carries
             // none, and a `<reified T>` splice reads its formal type-parameter NAMES from there to bind
             // the call's type arguments. The base's formals ARE the synthetic's — the mask/marker
@@ -4309,10 +4308,9 @@ mod tests {
                     "(Lkotlin/jvm/functions/Function1;)V",
                 ),
             );
-            candidate.callable.annotations = vec![crate::types::type_name(
+            candidate.callable.annotations = From::from(vec![crate::types::type_name(
                 "kotlin/OverloadResolutionByLambdaReturnType",
-            )]
-            .into();
+            )]);
             candidate
         };
         let int_candidate = candidate("chooseInt", int_transform);

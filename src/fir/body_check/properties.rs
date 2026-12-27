@@ -300,9 +300,7 @@ impl BodyFirChecker<'_> {
                     Some(u32::try_from(receiver_position).ok()?),
                 )
             } else {
-                parameters.edit(|values| {
-                    values.remove(receiver_position);
-                });
+                parameters = parameters.without(receiver_position);
                 (property.receiver, None)
             }
         } else {
@@ -369,9 +367,7 @@ impl BodyFirChecker<'_> {
                     Some(u32::try_from(receiver_position).ok()?),
                 )
             } else {
-                parameters.edit(|values| {
-                    values.remove(receiver_position);
-                });
+                parameters = parameters.without(receiver_position);
                 (property.receiver, None)
             }
         } else {
@@ -1429,9 +1425,7 @@ impl BodyFirChecker<'_> {
                 let extension_receiver_parameter =
                     singleton_dispatch.and_then(|_| u32::try_from(context_count).ok());
                 if singleton_dispatch.is_none() && context_count < parameters.len() {
-                    parameters.edit(|values| {
-                        values.remove(context_count);
-                    });
+                    parameters = parameters.without(context_count);
                 }
                 let external = access
                     .property
