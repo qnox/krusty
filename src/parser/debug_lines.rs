@@ -67,6 +67,11 @@ pub(super) fn attach(file: &mut File, src: &str) {
     for stmt in &mut file.stmt_arena {
         if let crate::ast::Stmt::LocalFun(function) = stmt {
             function.sig_line = span_line_at(function.span, function.span.lo);
+            function.param_lines = function
+                .params
+                .iter()
+                .map(|param| span_line_at(param.span, param.span.lo))
+                .collect();
         }
     }
     for stmt in &mut file.stmt_arena {
@@ -194,6 +199,11 @@ pub(super) fn attach(file: &mut File, src: &str) {
                 // or every member method keeps line 0 and gets no `LineNumberTable`.
                 for m in &mut c.methods {
                     m.sig_line = line_at(m.span.lo);
+                    m.param_lines = m
+                        .params
+                        .iter()
+                        .map(|param| line_at(param.span.lo))
+                        .collect();
                     m.decl_line = body_line(&m.body, m.sig_line);
                     m.body_lines = function_lines(&m.body, m.span);
                 }
@@ -244,6 +254,11 @@ pub(super) fn attach(file: &mut File, src: &str) {
             }
             Decl::Fun(f) => {
                 f.sig_line = line_at(f.span.lo);
+                f.param_lines = f
+                    .params
+                    .iter()
+                    .map(|param| line_at(param.span.lo))
+                    .collect();
                 f.decl_line = body_line(&f.body, f.sig_line);
                 f.body_lines = function_lines(&f.body, f.span);
             }

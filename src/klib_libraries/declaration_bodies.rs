@@ -1832,8 +1832,7 @@ impl KlibDeclarationBodies {
         let mut supertypes = self
             .libraries
             .iter()
-            .flat_map(|library| library.local_classes())
-            .flat_map(|(arena, class)| public_supertypes(arena, class))
+            .flat_map(|library| library.local_class_supertypes())
             .collect::<Vec<_>>();
         // Stable across processes: ordered by the serialized identity, not by interning order.
         supertypes.sort_by(|left, right| {
@@ -2488,17 +2487,10 @@ fn public_supertypes<'a>(
     arena: &'a KlibIrArena,
     class: &'a KlibIrClass,
 ) -> impl Iterator<Item = &'a KlibPublicIdSignature> {
-    class.supertypes.iter().filter_map(|&supertype| {
-        let KlibIrType::Simple { classifier, .. } = arena.ty(supertype) else {
-            return None;
-        };
-        match &classifier.signature {
-            KlibIrSignature::Public(signature) if classifier.kind == KlibIrSymbolKind::Class => {
-                Some(signature)
-            }
-            _ => None,
-        }
-    })
+    class
+        .supertypes
+        .iter()
+        .filter_map(|&supertype| arena.public_class(supertype))
 }
 
 fn class_identity(signature: &KlibIrSignature) -> Option<TypeName> {
