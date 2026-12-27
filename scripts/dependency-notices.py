@@ -24,17 +24,61 @@ LICENSE_FILE = re.compile(r"^(LICEN[SC]E|COPYING|COPYRIGHT|NOTICE|UNLICENSE)", r
 
 
 def permits(expression):
-    """Whether one alternative of an SPDX expression is permissive in every part.
+    """Whether an SPDX expression can be satisfied by permissive licenses alone.
 
-    Cargo's legacy `A/B` spelling means `A OR B`. A `WITH` exception only adds permissions, so the
-    license it qualifies decides.
+    `OR` offers a choice and `AND` requires every operand, with `AND` binding tighter and
+    parentheses grouping. Cargo's legacy `A/B` spelling means `A OR B`. A `WITH` exception only
+    adds permissions, so the license it qualifies decides. An expression that does not parse is
+    not permitted.
     """
-    expression = re.sub(r"\s+WITH\s+[\w.+-]+", "", expression.replace("/", " OR "))
-    for alternative in re.split(r"\s+OR\s+", expression.replace("(", " ").replace(")", " ")):
-        parts = [part for part in re.split(r"\s+AND\s+", alternative.strip()) if part]
-        if parts and all(part.strip() in PERMISSIVE for part in parts):
-            return True
-    return False
+    tokens = re.findall(r"\(|\)|[^\s()]+", expression.replace("/", " OR "))
+    position = 0
+
+    def peek():
+        return tokens[position] if position < len(tokens) else None
+
+    def take():
+        nonlocal position
+        position += 1
+        return tokens[position - 1]
+
+    def license_term():
+        if peek() == "(":
+            take()
+            permitted = alternatives()
+            if peek() != ")":
+                raise ValueError(expression)
+            take()
+            return permitted
+        if peek() in (None, ")", "AND", "OR", "WITH"):
+            raise ValueError(expression)
+        permitted = take() in PERMISSIVE
+        if peek() == "WITH":
+            take()
+            if peek() in (None, "(", ")", "AND", "OR", "WITH"):
+                raise ValueError(expression)
+            take()
+        return permitted
+
+    def conjunction():
+        permitted = license_term()
+        while peek() == "AND":
+            take()
+            permitted = license_term() and permitted
+        return permitted
+
+    def alternatives():
+        permitted = conjunction()
+        while peek() == "OR":
+            take()
+            permitted = conjunction() or permitted
+        return permitted
+
+    try:
+        permitted = alternatives()
+    except ValueError:
+        return False
+    return permitted and position == len(tokens)
 
 
 def cargo(*arguments):
