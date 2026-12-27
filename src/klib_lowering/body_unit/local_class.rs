@@ -1029,7 +1029,7 @@ fn publish_overrides(
                     edge.declared_parameter_identities.clone()
                 },
                 implementation_result,
-                suspend: false,
+                suspend: ir.suspend_funs.contains(&function),
                 has_kotlin_superclass_override: false,
                 depth: 1,
             });
