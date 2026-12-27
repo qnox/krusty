@@ -89,6 +89,9 @@ pub(crate) fn direct_supertypes(source: &dyn SymbolSource, ty: Ty) -> Vec<Ty> {
 /// Applied semantic hierarchy in breadth-first order. Providers expose only direct declarations;
 /// core owns the transitive walk and generic substitution for every declaration origin.
 pub(crate) fn applied_hierarchy(source: &dyn SymbolSource, root: Ty) -> Vec<(TypeName, Ty, usize)> {
+    // A function type is an instance of its `FunctionN` classifier, which is where its hierarchy
+    // starts; a type with no classifier would otherwise have no hierarchy at all.
+    let root = crate::libraries::function_classifiers::supertype_classifier(root);
     crate::assignable::applied_hierarchy_through(root, |_, applied| {
         direct_supertypes(source, applied)
     })

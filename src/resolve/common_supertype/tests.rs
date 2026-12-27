@@ -59,8 +59,13 @@ fn reflective_function_join_uses_the_declared_kfunction_supertype() {
     );
     assert_eq!(
         join("kotlin/reflect/KFunctionPretender"),
-        None,
-        "a KFunction-looking spelling does not make an unrelated callable classifier reflective"
+        Some(function),
+        "a KFunction-looking spelling is not reflective, but the class still implements the function type"
+    );
+    assert_eq!(
+        join("kotlin/String"),
+        Some(Ty::obj("kotlin/Any")),
+        "a function type and an unrelated class share only Any"
     );
     assert!(
         probe_diagnostics.diags.is_empty(),
