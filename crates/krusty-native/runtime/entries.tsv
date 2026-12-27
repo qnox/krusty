@@ -159,6 +159,7 @@ kt_indexed_value_index	allocates
 kt_indexed_value_value	allocates
 kt_initializer_enter	locked
 kt_initializer_leave	locked
+kt_initializer_wait	yields
 kt_int_progression	allocates
 kt_int_range	allocates
 kt_int_range_down_to	allocates
