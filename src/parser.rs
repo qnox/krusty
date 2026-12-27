@@ -969,8 +969,8 @@ impl<'a> Parser<'a> {
     /// first). `parse_branch` handles a bare statement body (`while (c) i++`), not just an expression.
     fn parse_loop_body(&mut self) -> ExprId {
         if self.at_semicolon() {
+            // The `;` stays for the statement boundary after the loop, as in kotlinc.
             let sp = self.tok().span;
-            self.bump();
             self.file.add_expr(
                 Expr::Block {
                     stmts: Vec::new(),

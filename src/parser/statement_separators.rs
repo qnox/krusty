@@ -132,6 +132,15 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_loop_body_leaves_its_semicolon_as_the_boundary() {
+        assert_eq!(parse_messages("fun f() { while (false); return }"), []);
+        assert_eq!(
+            parse_messages("fun f(l: List<Int>) { for (i in l); return }"),
+            []
+        );
+    }
+
+    #[test]
     fn a_semicolon_or_a_closing_brace_ends_a_statement() {
         assert_eq!(parse_messages("fun f() { val a = 1; val b = 2 }"), []);
         assert_eq!(parse_messages("fun f() = run { val a = 1; a }"), []);
