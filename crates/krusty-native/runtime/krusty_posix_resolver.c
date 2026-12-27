@@ -371,6 +371,10 @@ static int read_name(const unsigned char *message, size_t length, size_t at, cha
    name added to `out`, 0 when the name does not exist or has no such records, -1 when no nameserver
    answered. */
 static int dns_query(const KResolverConfig *config, const char *name, int type, KResolved *out) {
+    /* A domain name is at most 253 characters in text; longer is no name at all. */
+    if (strlen(name) > 253) {
+        return 0;
+    }
     unsigned char query[300];
     size_t size = 12;
     memset(query, 0, 12);
@@ -441,14 +445,15 @@ static int dns_query(const KResolverConfig *config, const char *name, int type, 
             if (got < 12) {
                 continue;
             }
-            answered = 1;
             unsigned code = message[3] & 0x0F;
             if (code == 3) {
                 return 0; /* the name does not exist */
             }
             if (code != 0) {
-                continue; /* SERVFAIL and the like: try the next server */
+                continue; /* SERVFAIL and the like: try the next server, and report it as a
+                             failure to answer if every server does the same */
             }
+            answered = 1;
             size_t length = (size_t)got;
             long cursor = skip_name(message, length, 12);
             if (cursor < 0) {
@@ -541,7 +546,7 @@ static int lookup_dns(const char *name, int family, KResolved *out) {
             tried_plain = 1;
         } else {
             const char *domain = config.search[step - 1];
-            if (length + 1 + strlen(domain) >= sizeof(candidate)) {
+            if (length + 1 + strlen(domain) > 253) {
                 continue;
             }
             memcpy(candidate, name, length);
@@ -856,7 +861,9 @@ int getaddrinfo(const char *node, const char *service, const KAddrInfo *hints, K
         }
         map = !has6 || (flags & KT_AI_ALL) != 0;
     }
-    if (node != NULL && !numeric_found) {
+    /* A name, or the loopback of no host and no AI_PASSIVE, is ordered by what the host can reach;
+       the wildcard addresses of AI_PASSIVE and numeric hosts keep their order. */
+    if ((node != NULL && !numeric_found) || (node == NULL && (flags & KT_AI_PASSIVE) == 0)) {
         order_by_route(resolved);
     }
 

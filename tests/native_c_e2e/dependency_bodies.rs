@@ -237,6 +237,7 @@ fun resolved(): String {
     rows += describe(\"127.0.0.1\", \"80\", 0, 99, 0)
     rows += describe(\"127.0.0.1\", \"80\", 0, 0, 77)
     rows += describe(\"127.0.0.1\", \"80\", 0x4000, 0, 0)
+    rows += describe(\"a\".repeat(260) + \".invalid\", \"80\", 0, 0, SOCK_STREAM)
     return rows.joinToString(\"\\n\")
 }
 ";
