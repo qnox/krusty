@@ -163,6 +163,8 @@ pub(super) struct JvmStaticField {
     pub(super) constant: Option<crate::libraries::LibraryConst>,
     pub(super) visibility: Visibility,
     pub(super) is_final: bool,
+    /// A Java declaration only warns that a read may be `null`.
+    pub(super) warns_nullable: bool,
     /// API-normalized availability from the exact metadata field declaration, when one exists.
     pub(super) deprecated_hidden: bool,
 }
@@ -2778,6 +2780,11 @@ impl JvmLibraries {
                     field.descriptor.clone(),
                 );
                 getter.physical_name = getter_physical_name;
+                getter.enhanced_result.marks = crate::libraries::TypeEnhancement::NONE
+                    .with_use_warning(
+                        self.qualified_field(field, &ci)
+                            .is_some_and(|field| field.warns_nullable),
+                    );
                 getter.external_identity = Some(self.cp.intern_external_callable(
                     &getter,
                     super::classpath::ExternalCallableKind::InstanceFieldRead,

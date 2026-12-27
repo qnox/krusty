@@ -255,6 +255,7 @@ impl JvmLibraries {
             constant,
             visibility: declaration.visibility,
             is_final: true,
+            warns_nullable: false,
             deprecated_hidden: self.property_hidden_at_api(declaration),
         };
         self.register_external_static_field(&mut field);
@@ -296,6 +297,8 @@ impl JvmLibraries {
                     // here made a valid subclass read indistinguishable from a missing property.
                     && f.access & 0x0002 == 0
             }) {
+                let qualified = self.qualified_field(f, &ci);
+                let f = qualified.as_ref().unwrap_or(f);
                 let erased_ty = declared_desc_to_ty(&f.descriptor);
                 let metadata = self.metadata_property_for_field(cur, &f.name, &f.descriptor);
                 let ty = if ci.meta.is_present() {
@@ -351,6 +354,7 @@ impl JvmLibraries {
                         Visibility::PackagePrivate
                     },
                     is_final: f.access & 0x0010 != 0,
+                    warns_nullable: f.warns_nullable,
                     deprecated_hidden: metadata
                         .as_ref()
                         .is_some_and(|property| self.property_hidden_at_api(property)),
@@ -555,6 +559,8 @@ impl JvmLibraries {
             descriptor.clone(),
         );
         getter.declaration_owner = Some(SemanticCallableOwner::Classifier(field.owner));
+        getter.enhanced_result.marks =
+            crate::libraries::TypeEnhancement::NONE.with_use_warning(field.warns_nullable);
         getter.physical_name = (field.name != getter_source_name).then(|| field.name.clone());
         getter.external_identity = field.external_identity;
         let setter = (!field.is_final).then(|| {

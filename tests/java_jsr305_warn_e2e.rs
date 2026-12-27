@@ -444,3 +444,72 @@ fn a_possibly_null_result_reaching_a_nullable_receiver_convention_is_not_reporte
     let expected = unsafe_receiver("25:17", "(Mutable)List<String!>?");
     assert_warns_like_kotlinc(kotlin, &classpath, &[], &[&expected]);
 }
+
+/// A field takes the qualifiers a method's result takes, its own default annotations included.
+const MAYBE_FIELDS: &[(&str, &str)] = &[
+    (
+        "lib/MaybeFields.java",
+        "package lib;\n\
+         import java.lang.annotation.*;\n\
+         @javax.annotation.Nonnull(when = javax.annotation.meta.When.MAYBE)\n\
+         @javax.annotation.meta.TypeQualifierDefault(ElementType.FIELD)\n\
+         @Retention(RetentionPolicy.RUNTIME)\n\
+         public @interface MaybeFields {}\n",
+    ),
+    (
+        "lib/Fields.java",
+        "package lib;\n\
+         import java.util.List;\n\
+         public class Fields {\n\
+         \x20   @MaybeFields public String text;\n\
+         \x20   @MaybeFields public final String fixed = null;\n\
+         \x20   @MaybeFields public List<String> all;\n\
+         \x20   @MaybeFields public static String shared;\n\
+         \x20   @MaybeFields public static final String CONSTANT = \"c\";\n\
+         \x20   public static class Sub extends Fields {}\n\
+         }\n",
+    ),
+];
+
+#[test]
+fn a_possibly_null_field_is_reported_like_a_result() {
+    let classpath = compile_java(MAYBE_FIELDS);
+    let kotlin = "import lib.Fields\n\
+        \n\
+        fun keep(value: Any?) {}\n\
+        \n\
+        class Inside : Fields() {\n\
+        \x20   fun use() = keep(text.length + this.text.length + shared.length)\n\
+        }\n\
+        \n\
+        fun use(fields: Fields) {\n\
+        \x20   keep(fields.text.length)\n\
+        \x20   keep(Fields.shared.length)\n\
+        \x20   keep(Fields.Sub.shared.length)\n\
+        \x20   keep(Fields.CONSTANT.length)\n\
+        \x20   keep(fields.all.size)\n\
+        \x20   val member: String = fields.text\n\
+        \x20   val static: String = Fields.shared\n\
+        \x20   val local = fields.text\n\
+        \x20   if (local != null) keep(local.length)\n\
+        \x20   if (fields.fixed != null) keep(fields.fixed.length)\n\
+        \x20   fields.text = \"a\"\n\
+        \x20   keep(fields.text.length)\n\
+        }\n";
+    let expected = [
+        unsafe_receiver("6:22", "String?"),
+        unsafe_receiver("6:36", "String?"),
+        unsafe_receiver("6:55", "String?"),
+        unsafe_receiver("10:10", "String?"),
+        unsafe_receiver("11:10", "String?"),
+        unsafe_receiver("12:10", "String?"),
+        unsafe_receiver("14:10", "(Mutable)List<String!>?"),
+        mismatch("15:26", "String?", "String"),
+        mismatch("16:26", "String?", "String"),
+        unsafe_receiver("19:36", "String?"),
+        unsafe_receiver("21:10", "String?"),
+    ];
+    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+    assert_warns_like_kotlinc(kotlin, &classpath, &[], &expected);
+    assert_warns_like_kotlinc(kotlin, &classpath, &["-Xjsr305=ignore"], &[]);
+}

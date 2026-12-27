@@ -186,6 +186,9 @@ impl Checker<'_> {
     }
 
     fn report_java_nullable_arguments(&mut self) {
+        if self.java_nullable_arguments.is_empty() {
+            return;
+        }
         let branches = self.conditional_branch_values();
         for (value, noted) in std::mem::take(&mut self.java_nullable_arguments) {
             // A declared type reaches into a conditional, but kotlinc judges the conditional's own
@@ -229,8 +232,6 @@ impl Checker<'_> {
         }
     }
 
-    /// Report each explicit receiver that may be `null` by its Java declaration and is used by a
-    /// member, or by an extension whose receiver rejects `null`.
     /// The values a conditional in this file produces through its branches.
     fn conditional_branch_values(&self) -> crate::fx_hash::HashSet<ExprId> {
         let mut branches = crate::fx_hash::HashSet::default();
@@ -254,6 +255,8 @@ impl Checker<'_> {
         format!("{}?", name.strip_suffix('!').unwrap_or(&name))
     }
 
+    /// Report each explicit receiver that may be `null` by its Java declaration and is used by a
+    /// member, or by an extension whose receiver rejects `null`.
     fn report_java_nullable_receivers(&mut self) {
         let mut uses: BTreeMap<u32, ReceiverUse> = BTreeMap::new();
         let mut callees = crate::fx_hash::HashSet::default();
