@@ -258,3 +258,29 @@ class Holder(defaulted: Any = object {}) {
 "#,
     )]);
 }
+
+#[test]
+fn a_class_in_a_lambda_of_a_member_initializer_is_named_without_the_constructor() {
+    assert_module_inner_class_rows(&[(
+        "Holder.kt",
+        r#"package rows
+inline fun passed(make: () -> Any): Any = make()
+class Holder {
+    val direct: Any = object {}
+    val inlined: Any = run { object {} }
+    val kept: () -> Any = { object {} }
+    val nested: Any = run { run { object {} } }
+    val mine: Any = passed { object {} }
+    init { val inBlock: Any = run { object {} } }
+    val last: Any = object {}
+    constructor() { val inBody: Any = run { object {} } }
+    fun body(): Any {
+        val first: Any = object {}
+        val second: Any = run { object {} }
+        val third: Any = object {}
+        return second
+    }
+}
+"#,
+    )]);
+}
