@@ -735,21 +735,36 @@ impl Emitter<'_> {
         if let Some(boxed) = self.emit_boxed_scalar_read(expression, code) {
             return Some(boxed);
         }
-        if let Some((invoke, ret)) = self.erased_invocation_box(expression) {
-            if self.transformed_result(invoke).is_none()
-                && !matches!(ret, Ty::Unit | Ty::Nothing)
-                && (ir_ty_to_jvm(&ret).is_jvm_scalar()
-                    || (self.is_value_class_ty(&ret) && jvm_is_erased_top(slot_jvm)))
-            {
-                self.erased_results.insert(invoke);
-                self.emit_value(invoke, code);
-                self.erased_results.remove(&invoke);
-                return Some(Ty::obj("java/lang/Object"));
-            }
+        if let Some(erased) = self.emit_erased_invocation_box(expression, slot, code) {
+            return Some(erased);
         }
         let (call, erased) = self.erased_scalar_result(expression)?;
         self.emit_value(call, code);
         Some(erased)
+    }
+
+    /// The function-value half of [`Self::emit_erased_scalar_box`]: an invocation whose checked
+    /// result is a scalar still hands a reference `slot` the box `FunctionN.invoke` returned.
+    pub(super) fn emit_erased_invocation_box(
+        &mut self,
+        expression: krusty::ir::ExprId,
+        slot: Ty,
+        code: &mut CodeBuilder,
+    ) -> Option<Ty> {
+        let slot = ir_ty_to_jvm(&slot);
+        let (invoke, ret) = self.erased_invocation_box(expression)?;
+        if !slot.is_reference()
+            || self.transformed_result(invoke).is_some()
+            || matches!(ret, Ty::Unit | Ty::Nothing)
+            || !(ir_ty_to_jvm(&ret).is_jvm_scalar()
+                || (self.is_value_class_ty(&ret) && jvm_is_erased_top(slot)))
+        {
+            return None;
+        }
+        self.erased_results.insert(invoke);
+        self.emit_value(invoke, code);
+        self.erased_results.remove(&invoke);
+        Some(Ty::obj("java/lang/Object"))
     }
 
     fn erased_invocation_box(
