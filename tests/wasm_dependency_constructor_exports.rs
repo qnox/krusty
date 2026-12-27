@@ -1708,12 +1708,14 @@ fn wasm_library_dependency_body_converts_a_function_value_to_suspend_runs() {
     }
 }
 
-/// A library suspend lambda ends in an inline call whose result is inferred as `Nothing`.
+/// A library class without a primary constructor declares a vararg secondary constructor that
+/// delegates to another of the class.
 #[test]
-fn wasm_library_lambda_ending_in_nothing_typed_use() {
-    let source =
-        include_str!("box_regressions/multimodule/DependencyLambdaEndingInNothingTypedUse.kt");
-    let stem = "DependencyLambdaEndingInNothingTypedUse";
+fn wasm_library_class_with_vararg_secondary_constructor() {
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyClassWithVarargSecondaryConstructor.kt"
+    );
+    let stem = "DependencyClassWithVarargSecondaryConstructor";
     super::super::box_reference_classes::checked_box(source, stem)
         .expect("pinned kotlinc must run the module graph");
     let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
@@ -1724,7 +1726,7 @@ fn wasm_library_lambda_ending_in_nothing_typed_use() {
         assert_eq!(
             lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
             Outcome::Pass,
-            "a library suspend lambda ending in a Nothing-typed use on {}",
+            "a library class with a vararg secondary constructor on {}",
             target.name()
         );
     }
