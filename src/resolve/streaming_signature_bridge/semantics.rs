@@ -1793,16 +1793,29 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 );
                 // The enclosing call's parameter is this constructor's expected type, delivered
                 // as the function shape of the interface it expects (`Comparator<in String>` as
-                // `(String, String) -> Int`). It fixes the classifier's formals that the written
-                // arguments leave open, so the lambda is entered with those types, not the
-                // formals themselves.
+                // `(String, String) -> Int`). The classifier's formals the written arguments leave
+                // open are completed from it by the selection the body check applies to the
+                // operand, so the lambda is entered with those types, not the formals themselves.
                 let shape = match expected.map(crate::fir::ResolvedTy::get) {
                     Some(contextual)
                         if shape.mentions_ty_param()
-                            && matches!(contextual.kind(), TyKind::Fun(_))
-                            && !contextual.mentions_ty_param() =>
+                            && matches!(contextual.kind(), TyKind::Fun(_)) =>
                     {
-                        contextual
+                        crate::resolve::sam_constructors::select_sam_constructor(
+                            &source,
+                            sam.clone(),
+                            None,
+                            contextual,
+                        )
+                        .map_or(shape, |selected| {
+                            Ty::fun_with_shape(
+                                selected.signature.params,
+                                selected.signature.ret,
+                                selected.signature.context_count,
+                                selected.signature.has_receiver,
+                                selected.signature.suspend,
+                            )
+                        })
                     }
                     _ => shape,
                 };
