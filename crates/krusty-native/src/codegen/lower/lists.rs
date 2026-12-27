@@ -166,8 +166,12 @@ pub(in super::super) fn leaves_represented_member_to_library(
     let answered = pair_symbol(signature).is_some()
         || indexed_value_symbol(signature).is_some()
         || matches!(
-            (declaration.name, declaration.parameters.len()),
-            ("equals", 1) | ("hashCode" | "toString", 0)
+            (declaration.name, declaration.parameters, declaration.result),
+            ("equals", [parameter], Ty::Boolean) if *parameter == any()
+        )
+        || matches!(
+            (declaration.name, declaration.parameters, declaration.result),
+            ("hashCode", [], Ty::Int) | ("toString", [], Ty::String)
         );
     (is_pair || is_indexed_value) && !answered
 }
