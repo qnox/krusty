@@ -981,6 +981,10 @@ pub enum IrExpr {
         /// Where a spread's elements are taken when the array is filled, after the last element,
         /// rather than when the spread is reached ([`IrFile::record_klib_checks`]).
         spreads_read_when_filled: IrKlibChecks<bool>,
+        /// Whether a spread operand is an array constructed for this argument: an array constructor
+        /// (`IntArray(n)`, `Array(n) { … }`) or `arrayOfNulls`. No one else holds such an array, so
+        /// a vararg that holds nothing else keeps it instead of a copy.
+        spreads_constructed_array: bool,
     },
     /// Allocate an uninitialized array of `size` elements (`anewarray` for a reference element,
     /// `newarray` for a primitive) — the sized constructor `Array<T>(n) { … }` / `arrayOfNulls<T>(n)`
@@ -2159,10 +2163,6 @@ pub struct IrFile {
     /// Source operator, conversion, indexing and member calls realized as builtin operations, on
     /// the node that realizes each.
     pub builtin_calls: crate::fx_hash::HashMap<ExprId, IrBuiltinCall>,
-    /// The values that realize a source array construction: an array constructor (`IntArray(n)`,
-    /// `Array(n) { … }`) or `arrayOfNulls`. No one else holds such an array, so a vararg it is
-    /// spread into may keep it instead of a copy.
-    pub constructed_arrays: crate::fx_hash::HashSet<ExprId>,
     /// Blocks that realize a source safe call `receiver?.selector`: a receiver temporary and a
     /// null-guarded selector.
     pub safe_calls: crate::fx_hash::HashSet<ExprId>,

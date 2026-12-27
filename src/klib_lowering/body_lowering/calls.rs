@@ -1965,6 +1965,7 @@ impl BodyLowering<'_> {
                         elements: Vec::new(),
                         spreads: Vec::new(),
                         spreads_read_when_filled: Default::default(),
+                        spreads_constructed_array: false,
                     }));
                 }
                 None => {

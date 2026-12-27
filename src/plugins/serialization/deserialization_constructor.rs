@@ -231,6 +231,7 @@ fn multi_mask_check(
         spreads: vec![false; seen_elements.len()],
         elements: seen_elements,
         spreads_read_when_filled: Default::default(),
+        spreads_constructed_array: false,
     });
 
     let required_elements = required_masks
@@ -242,6 +243,7 @@ fn multi_mask_check(
         spreads: vec![false; required_elements.len()],
         elements: required_elements,
         spreads_read_when_filled: Default::default(),
+        spreads_constructed_array: false,
     });
     let descriptor = descriptor_access(ir, serializer_id, cached_descriptor);
     let runtime = super::runtime_bindings::SerializationRuntime::of(ir);

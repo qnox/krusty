@@ -1216,6 +1216,7 @@ fn hoist_expr(
                 spreads,
                 elements: new_elements,
                 spreads_read_when_filled,
+                spreads_constructed_array: false,
             };
             e
         }

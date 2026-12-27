@@ -67,6 +67,7 @@ pub(super) fn vararg_value(
         spreads,
         elements,
         spreads_read_when_filled: Default::default(),
+        spreads_constructed_array: false,
     });
     if source_line != 0 {
         ir.set_source_line(value, source_line);
