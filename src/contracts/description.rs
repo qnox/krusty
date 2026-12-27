@@ -404,7 +404,7 @@ impl<'a> Decoder<'a, '_> {
         let param = match &self.term(lambda).kind {
             TermKind::Name(segments) if segments.len() == 1 => self
                 .param_ref(&segments[0])
-                .ok_or_else(|| Some((self.statement, reference_error(&segments[0]))))?,
+                .ok_or_else(|| Some((self.statement, self.reference_error(&segments[0]))))?,
             _ => {
                 return Err(Some((
                     self.statement,
@@ -479,7 +479,19 @@ impl<'a> Decoder<'a, '_> {
             return Err(None);
         };
         self.param_ref(name)
-            .ok_or_else(|| Some((self.statement, reference_error(name))))
+            .ok_or_else(|| Some((self.statement, self.reference_error(name))))
+    }
+
+    fn reference_error(&self, name: &str) -> String {
+        // A label that names no enclosing receiver of a member's contract is unresolved, as in
+        // kotlinc; a bare `this` is still the contract builder.
+        if name.starts_with("this@")
+            && !self.owner.has_receiver
+            && self.owner.dispatch_class.is_some()
+        {
+            return "can't resolve 'this' reference.".to_string();
+        }
+        reference_error_text(name)
     }
 
     fn param_ref(&self, name: &str) -> Option<ParamRef> {
@@ -504,7 +516,7 @@ impl<'a> Decoder<'a, '_> {
     }
 }
 
-fn reference_error(name: &str) -> String {
+fn reference_error_text(name: &str) -> String {
     if name == "this" || name.starts_with("this@") {
         "'this' can only be a qualified reference to the extension receiver of contract owner.."
             .to_string()
