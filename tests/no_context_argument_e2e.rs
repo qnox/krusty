@@ -41,3 +41,23 @@ fn every_missing_context_parameter_of_a_call_is_its_own_error() {
         ],
     );
 }
+
+#[test]
+fn a_member_property_read_without_its_context_reports_each_missing_parameter() {
+    common::assert_error_blocks_match_kotlinc(
+        &[(
+            "Main.kt",
+            "class K {\n\
+             \x20   context(c: String, d: Int) val p: Int get() = 1\n\
+             }\n\
+             fun call(k: K) {\n\
+             \x20   k.p\n\
+             \x20   K().p\n\
+             }\n",
+        )],
+        &[
+            "-Xrender-internal-diagnostic-names".to_string(),
+            "-XXLanguage:+ContextParameters".to_string(),
+        ],
+    );
+}
