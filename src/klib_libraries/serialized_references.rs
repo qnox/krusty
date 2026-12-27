@@ -7,7 +7,7 @@ use crate::metadata::id_signature::{package_function_signature, MetadataClass, M
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbolKind};
 use crate::symbol_source::SymbolSource;
 use crate::types::Ty;
-use std::sync::Mutex;
+use std::sync::RwLock;
 
 /// The dispatch classifier named by a reference and its applied declaring superclass/interface.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -40,15 +40,20 @@ pub enum KlibReferenceOrigin {
 #[derive(Default)]
 pub struct KlibReferenceBindings {
     libraries: Option<std::sync::Arc<KlibLibraries>>,
-    bound: Mutex<HashMap<(String, KlibDeclarationSignature), KlibReferenceOrigin>>,
+    /// Each module's references, each bound once: the lock guards only the table of slots, and a
+    /// slot is filled outside it, so threads binding different references run side by side while
+    /// two binding the same one wait for the first.
+    bound: RwLock<HashMap<String, HashMap<KlibDeclarationSignature, std::sync::Arc<Slot>>>>,
 }
+
+type Slot = std::sync::OnceLock<KlibReferenceOrigin>;
 
 impl KlibReferenceBindings {
     /// Bindings made against `opened`, the libraries as they opened.
     pub(super) fn over(opened: std::sync::Arc<KlibLibraries>) -> Self {
         Self {
             libraries: Some(opened),
-            bound: Mutex::default(),
+            bound: RwLock::default(),
         }
     }
 
@@ -61,27 +66,68 @@ impl KlibReferenceBindings {
         let Some(libraries) = &self.libraries else {
             return;
         };
-        let mut bound = self
-            .bound
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for reference in references {
-            let key = (module.to_owned(), reference);
-            if let std::collections::hash_map::Entry::Vacant(slot) = bound.entry(key) {
-                let origin = normalize_reference(libraries, module, &slot.key().1);
-                slot.insert(origin);
+        let references: Vec<KlibDeclarationSignature> = references.into_iter().collect();
+        // Almost every reference a body names is bound already, so the common case only reads: the
+        // threads checking different files look the table up together, and only a reference no
+        // thread has bound takes the write lock.
+        let mut pending = Vec::new();
+        let mut unseen = Vec::new();
+        {
+            let bound = self
+                .bound
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let slots = bound.get(module);
+            for reference in references {
+                match slots.and_then(|slots| slots.get(&reference)) {
+                    Some(slot) => {
+                        if slot.get().is_none() {
+                            pending.push((reference, std::sync::Arc::clone(slot)));
+                        }
+                    }
+                    None => unseen.push(reference),
+                }
             }
+        }
+        if !unseen.is_empty() {
+            let mut bound = self
+                .bound
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !bound.contains_key(module) {
+                bound.insert(module.to_owned(), HashMap::default());
+            }
+            let slots = bound
+                .get_mut(module)
+                .expect("the module's table was just made");
+            for reference in unseen {
+                let slot = match slots.get(&reference) {
+                    Some(slot) => std::sync::Arc::clone(slot),
+                    None => {
+                        let slot = std::sync::Arc::new(Slot::new());
+                        slots.insert(reference.clone(), std::sync::Arc::clone(&slot));
+                        slot
+                    }
+                };
+                pending.push((reference, slot));
+            }
+        }
+        for (reference, slot) in pending {
+            slot.get_or_init(|| normalize_reference(libraries, module, &reference));
         }
     }
 
     /// Lookup only: hierarchy selection and signature projection finished when the body that
     /// names `reference` was bound. A reference no reached body names is missing.
     pub fn get(&self, module: &str, reference: &KlibDeclarationSignature) -> KlibReferenceOrigin {
-        self.bound
-            .lock()
+        let slot = self
+            .bound
+            .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&(module.to_owned(), reference.clone()))
-            .cloned()
+            .get(module)
+            .and_then(|slots| slots.get(reference))
+            .cloned();
+        slot.and_then(|slot| slot.get().cloned())
             .unwrap_or(KlibReferenceOrigin::Missing)
     }
 }

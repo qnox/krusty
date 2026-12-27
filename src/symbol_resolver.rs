@@ -41,7 +41,7 @@ mod builtin_overrides;
 pub(crate) use builtin_overrides::{
     builtin_implementation_facts, represented_implementation_facts,
 };
-mod hierarchy_projection;
+pub(crate) mod hierarchy_projection;
 mod indexed_convention_selection;
 mod lambda_call_shape;
 mod mapped_top_level_expectation;
@@ -49,7 +49,7 @@ pub(crate) use mapped_top_level_expectation::{MappedTopLevelFamily, MappedTopLev
 mod member_hierarchy;
 mod member_property_selection;
 pub use member_property_selection::ShadowingKotlinProperty;
-mod member_specialization;
+pub(crate) mod member_specialization;
 mod overload_selection;
 pub(super) use overload_selection::parameter_at_least_as_specific;
 pub(crate) mod postponed_lambda_selection;
