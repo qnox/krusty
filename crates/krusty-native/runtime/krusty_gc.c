@@ -274,9 +274,33 @@ static size_t kt_weak_capacity;
 static const KType *kt_weak_reference_type;
 
 /* Drain the mark stack, tracing each object's reference fields PRECISELY from its type. */
+/* Objects taken off the mark stack wait here, prefetched, before they are read: the header of an
+   object nothing has touched since the last collection is a cache miss, and the next objects'
+   misses are served while this one is traced. Marking is most of a collection, and most of it is
+   waiting for memory. */
+#define KT_PREFETCH_SLOTS 8u
+
 static void kt_trace(void) {
-    while (kt_mark_top > 0) {
-        uint8_t *object = (uint8_t *)kt_mark_stack[--kt_mark_top];
+    uint8_t *queue[KT_PREFETCH_SLOTS];
+    uint32_t head = 0;
+    uint32_t queued = 0;
+    for (;;) {
+        while (queued < KT_PREFETCH_SLOTS && kt_mark_top > 0) {
+            uint8_t *next = (uint8_t *)kt_mark_stack[--kt_mark_top];
+            __builtin_prefetch(next);
+            queue[(head + queued) % KT_PREFETCH_SLOTS] = next;
+            queued++;
+        }
+        if (queued == 0) {
+            break;
+        }
+        uint8_t *object = queue[head];
+        /* A volatile store, so the slot is really cleared: the array dies with this call, and a stale
+           pointer left in that stack memory would be read by the next collection's conservative scan
+           as a root. */
+        ((uint8_t *volatile *)queue)[head] = NULL;
+        head = (head + 1) % KT_PREFETCH_SLOTS;
+        queued--;
         const KType *type = ((KObjectHeader *)object)->type;
         if (type == NULL) {
             continue;
@@ -611,11 +635,13 @@ void kt_gc_collect(void) {
     for (uint32_t i = 0; i < KT_CLASS_COUNT; i++) {
         kt_class_cursor[i] = kt_class_chunks[i];
     }
-    /* The next collection comes after as many bytes again as survived this one (at least the
-       minimum), so the heap settles at about twice the live set rather than collecting on every
-       few allocations when the live set is large. */
+    /* The next collection comes after 1.5 times the surviving bytes have been allocated (at least
+       the minimum). A collection's cost grows with the live set, not with what it frees, so
+       collecting after every live-set's worth of allocation spends most of a large steady heap's
+       time marking the same objects again; waiting a little longer trades some memory for that. */
     kt_allocated_since_collect = 0;
-    kt_next_collect_at = live_bytes > KT_MIN_COLLECT_BYTES ? live_bytes : KT_MIN_COLLECT_BYTES;
+    size_t next = live_bytes + live_bytes / 2;
+    kt_next_collect_at = next > KT_MIN_COLLECT_BYTES ? next : KT_MIN_COLLECT_BYTES;
     kt_collecting = false;
 }
 
