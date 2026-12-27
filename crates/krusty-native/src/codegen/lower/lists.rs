@@ -249,6 +249,10 @@ fn list_symbol(
             vec![any(), Ty::Int],
             Ty::Unit,
         ),
+        // `ArrayList.trimToSize`: drops the spare capacity, which is still a modification.
+        ("trimToSize", [], Ty::Unit) if mutates => {
+            ("kt_mutable_list_trim_to_size", vec![any()], Ty::Unit)
+        }
         ("removeAt", [Ty::Int], ret) if mutates && ret.is_reference() => {
             ("kt_mutable_list_remove_at", vec![any(), Ty::Int], any())
         }
@@ -286,6 +290,24 @@ fn list_iterator_symbol(
     declaration: classifier_shapes::CollectionDeclaration,
     signature: super::super::super::intrinsics::FunctionSignature<'_>,
 ) -> Option<(&'static str, Vec<Ty>, Ty)> {
+    // `MutableListIterator.set` replaces the element the last step answered, in the list the
+    // runtime's iterator walks. A source class that implements the interface answers it itself.
+    if declaration.mutates(&[CollectionKind::ListIterator]) {
+        match (signature.name, signature.params, signature.ret) {
+            ("set", [_], Ty::Unit) => {
+                return Some(("kt_list_iterator_set", vec![any(), any()], Ty::Unit));
+            }
+            ("add", [_], Ty::Unit) => {
+                return Some(("kt_list_iterator_add", vec![any(), any()], Ty::Unit));
+            }
+            _ => {}
+        }
+    }
+    if declaration.mutates(&[CollectionKind::Iterator, CollectionKind::ListIterator])
+        && (signature.name, signature.params, signature.ret) == ("remove", &[][..], Ty::Unit)
+    {
+        return Some(("kt_iterator_remove", vec![any()], Ty::Unit));
+    }
     if !declaration.reads(&[CollectionKind::ListIterator]) {
         return None;
     }
@@ -407,6 +429,17 @@ pub(super) struct RuntimeEntry<'c> {
     pub(super) carried: &'c [Ty],
     /// What the entry point hands back.
     pub(super) answer: Ty,
+}
+
+/// The runtime entry that answers `symbol` as a bare scalar when the call site asks for one: an
+/// element read at an `Int` site hands over the number rather than a box the site would unbox. The
+/// two entries answer identically; only what travels between them differs, so any list the
+/// generic entry reads, this one reads.
+pub(super) fn scalar_answer_entry(symbol: &str, ret: Ty) -> Option<&'static str> {
+    Some(match (symbol, ret) {
+        ("kt_list_get", Ty::Int) => "kt_list_get_int",
+        _ => return None,
+    })
 }
 
 impl BodyLowering<'_, '_, '_> {
@@ -1207,6 +1240,10 @@ impl BodyLowering<'_, '_, '_> {
         if self.terminated {
             return Ok(None);
         }
+        let (symbol, answer) = match scalar_answer_entry(symbol, ret) {
+            Some(scalar) => (scalar, ret),
+            None => (symbol, answer),
+        };
         let Some(value) = self.runtime_call(symbol, carried, answer, &operands)? else {
             return Ok(None);
         };
@@ -1363,6 +1400,26 @@ mod tests {
         assert!(list_iterator_symbol(steps, next_index).is_some());
         assert!(list_iterator_symbol(steps, long_index).is_none());
         assert!(list_iterator_symbol(face(CollectionKind::Iterator, false), previous).is_none());
+
+        // `set` is the mutable face's: the read-only `ListIterator` declares none.
+        let set_params = [element];
+        let set = signature(
+            "kotlin/collections/MutableListIterator",
+            "set",
+            &set_params,
+            Ty::Unit,
+        );
+        assert!(list_iterator_symbol(face(CollectionKind::ListIterator, true), set).is_some());
+        assert!(list_iterator_symbol(steps, set).is_none());
+
+        let remove = signature(
+            "kotlin/collections/MutableIterator",
+            "remove",
+            &[],
+            Ty::Unit,
+        );
+        assert!(list_iterator_symbol(face(CollectionKind::Iterator, true), remove).is_some());
+        assert!(list_iterator_symbol(face(CollectionKind::Iterator, false), remove).is_none());
     }
 
     #[test]

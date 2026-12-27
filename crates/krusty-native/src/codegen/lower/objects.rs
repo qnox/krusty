@@ -2535,6 +2535,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         {
             return self.direct_method_call(fid, receiver, &arguments);
         }
+        if self.file.ir.is_final_class_member(class, fid) {
+            return self.final_class_member_call(fid, receiver, &arguments);
+        }
         let key = model::function_key(self.file.ir, class, fid);
         let Some(slot) = self.file.dispatch_of(class, &key) else {
             return Err(declined!(
@@ -2576,34 +2579,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let classifier = self.file.ir.classes[class as usize].fq_name;
         let value = self.unbox_value(object, classifier)?;
         let mut arguments = vec![value];
-        arguments.extend(self.arguments(args, &params)?);
-        if self.terminated {
-            return Ok(None);
-        }
-        let func_ref = self.func_ref(id);
-        let call = self.emit_call(func_ref, &arguments)?;
-        Ok(self.builder.inst_results(call).first().copied())
-    }
-
-    /// A call of a method its class's table does not dispatch: a member of a dependency class
-    /// that no subclass can override, such as its constructor initializer or a final member.
-    pub(super) fn direct_method_call(
-        &mut self,
-        fid: FunId,
-        receiver: u32,
-        args: &[u32],
-    ) -> Result<Option<Value>, Unsupported> {
-        let Some(id) = self.file.functions[fid as usize] else {
-            return Err(declined!(
-                "a direct call of the abstract method `{}`",
-                self.file.ir.functions[fid as usize].name
-            ));
-        };
-        let params = super::super::super::captures::carried_parameters(self.file.ir, fid);
-        let Some(object) = self.receiver(receiver)? else {
-            return Ok(None);
-        };
-        let mut arguments = vec![object];
         arguments.extend(self.arguments(args, &params)?);
         if self.terminated {
             return Ok(None);

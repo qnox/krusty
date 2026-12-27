@@ -872,6 +872,24 @@ fun g(s: String) { s.w = 1 }
                 "var String.w: Int",
             ],
         },
+        // The same ambiguity under an inferred return type: signature evaluation and the body check
+        // both reach it and publish one diagnostic, not an unresolved reference beside it.
+        Case {
+            file: "InferredAmbiguity.kt",
+            source: "\
+import A.q
+import B.q
+object A { val String.q: Int get() = 1 }
+object B { val String.q: Int get() = 2 }
+fun f(s: String) = s.q
+",
+            arguments: &[],
+            diagnostics: &[
+                "InferredAmbiguity.kt:5:22: error: [OVERLOAD_RESOLUTION_AMBIGUITY] Overload resolution ambiguity between candidates:",
+                "val String.q: Int",
+                "val String.q: Int",
+            ],
+        },
         // A block body that can reach its end where a value is required: kotlinc reports it at the
         // body's closing brace, for functions, accessors and local functions alike.
         Case {

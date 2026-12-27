@@ -874,10 +874,7 @@ pub(crate) fn lower_value_classes(
                 let physical_is_ref = f
                     .params
                     .get(k)
-                    .and_then(|parameter| {
-                        jvm_tys(std::slice::from_ref(parameter)).into_iter().next()
-                    })
-                    .is_some_and(|parameter| is_ref(&parameter));
+                    .is_some_and(parameter_guards::holds_reference);
                 if chk.is_some() && (!physical_is_ref || declared_drops_guard) {
                     *chk = None;
                 }
@@ -2404,10 +2401,9 @@ pub(crate) fn lower_value_classes(
                 rhs,
                 owner,
                 carrier,
-            }) => {
-                let call = equality::compare(ir, owner, &carrier, true, lhs, rhs);
-                Some(equality::negated_if(ir, call, ne))
-            }
+            }) => Some(equality::same_class_comparison(
+                ir, id, owner, &carrier, lhs, rhs, ne,
+            )),
             None => None,
         };
         if let Some(r) = rewrite {
