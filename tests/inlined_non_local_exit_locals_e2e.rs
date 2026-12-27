@@ -7,52 +7,12 @@ const RETURN: &str =
     include_str!("box_regressions/inlinedNonLocalReturnSplitsLocalsAroundFinally.kt");
 
 /// The same for a `break` and a `continue` of the caller's loop.
-const JUMPS: &str = r#"
-inline fun visit(value: Int, action: (Int) -> Unit) {
-    val seen = value
-    action(seen)
-}
-class Log { var text = "" }
-fun skips(log: Log): Int {
-    var total = 0
-    var x = 0
-    while (x < 4) {
-        x++
-        try {
-            visit(x) { n ->
-                if (n == 2) continue
-                total += n
-            }
-        } finally {
-            log.text += "c;"
-        }
-    }
-    return total
-}
-fun stops(log: Log): Int {
-    var total = 0
-    var x = 0
-    while (x < 4) {
-        x++
-        try {
-            visit(x) { n ->
-                if (n == 3) break
-                total += n
-            }
-        } finally {
-            log.text += "b;"
-        }
-    }
-    return total
-}
-fun box(): String {
-    val log = Log()
-    val a = skips(log)
-    val b = stops(log)
-    return if (a == 8 && b == 3 && log.text == "c;c;c;c;b;b;b;") "OK" else "$a $b ${log.text}"
-}
-"#;
+const JUMPS: &str =
+    include_str!("box_regressions/inlinedNonLocalJumpSplitsLocalsAroundFinally.kt");
 
+/// A return that runs two `finally` blocks: the locals resume once, behind the last copy.
+const TWO_FINALLY: &str =
+    include_str!("box_regressions/inlinedNonLocalReturnPastTwoFinallyBlocks.kt");
 #[test]
 fn locals_split_around_the_finally_of_a_non_local_return_like_kotlinc() {
     let source =
@@ -99,4 +59,21 @@ fn locals_split_around_the_finally_of_a_non_local_jump_like_kotlinc() {
     assert!(!kotlinc.is_empty(), "kotlinc writes local tables");
     assert_eq!(local_tables(&comparison.krusty), kotlinc);
     common::expect_box_same_as_kotlinc(JUMPS, "inlined_non_local_jump_locals");
+}
+
+#[test]
+fn locals_resume_behind_the_last_of_two_finally_copies_like_kotlinc() {
+    let comparison = common::compare_with_kotlinc_plugin(
+        "InlinedNonLocalReturnTwoFinally",
+        TWO_FINALLY,
+        "InlinedNonLocalReturnTwoFinallyKt",
+        &[common::stdlib_jar()],
+        "17",
+        &[],
+    )
+    .expect("reference kotlinc and javap are provisioned");
+    let kotlinc = local_tables(&comparison.reference);
+    assert!(!kotlinc.is_empty(), "kotlinc writes local tables");
+    assert_eq!(local_tables(&comparison.krusty), kotlinc);
+    common::expect_box_same_as_kotlinc(TWO_FINALLY, "inlined_non_local_return_two_finally");
 }

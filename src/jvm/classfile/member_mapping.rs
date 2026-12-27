@@ -212,6 +212,17 @@ impl ClassWriter {
         index
     }
 
+    /// Record that the class's own code names `internal`: a reified type argument kotlinc's
+    /// inliner writes into the copied body through the call site's type mapper, so the class
+    /// constant it created is the caller's own and `InnerClasses` lists a nested class. A class the
+    /// copied body never named stays out of the pool.
+    pub fn claim_reified_class(&mut self, internal: &str) {
+        let physical = crate::jvm::names::classfile_internal_name(internal);
+        if let Some(class) = self.cp.class_index(&physical) {
+            self.members.mapped_classes.insert(class);
+        }
+    }
+
     /// Run `copy`, which writes instructions copied from a compiled inline function's body, with
     /// every member reference it interns recorded as copied.
     pub fn copying<T>(&mut self, copy: impl FnOnce(&mut Self) -> T) -> T {

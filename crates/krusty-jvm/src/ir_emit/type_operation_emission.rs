@@ -1071,6 +1071,13 @@ impl Emitter<'_> {
                 return Some(boxed);
             }
         }
+        // A compiler-inserted cast of a smart-cast primitive to its own wrapper (`x is Int`, then
+        // `x` where an `Int?` is expected) is the box the smart cast already reads.
+        if reference_target && op == IrTypeOp::Cast && implicit {
+            if let Some(boxed) = self.smart_cast_box(arg) {
+                return Some(boxed);
+            }
+        }
         (reference_target && implicit && !self.value_ty(arg).is_jvm_scalar()).then_some(arg)
     }
 
