@@ -80,11 +80,5 @@ fun <X> proven(s: Slice<X>, o: Slice<A>) {
     }
 }
 ";
-    let sources = [("Main.kt", SRC)];
-    let reference_args = common::language_directives::kotlinc_args(SRC);
-    assert_eq!(
-        common::reference_error_blocks(&sources, &reference_args),
-        Vec::<String>::new()
-    );
-    common::assert_error_blocks_match_kotlinc(&sources, &reference_args);
+    common::assert_accepted_like_kotlinc(SRC);
 }
