@@ -36,6 +36,7 @@ mod exceptions;
 mod expression_types;
 mod frame_objects;
 mod generated_property_reads;
+mod initializer_lock;
 mod intrinsic_operations;
 use arithmetic::scalar_bound;
 use carrier::{box_suffix, machine_carrier, scalar_suffix, Carrier};
@@ -1132,7 +1133,13 @@ impl<'a> FileLowering<'a> {
                     lowering.root_class_static_storage(class)?;
                 }
                 lowering.frame_objects = lowering.frame_constructions(body);
-                lowering.statement(body)
+                match initialized_enum {
+                    Some(class) => lowering
+                        .enum_initialization_under_the_lock(class, &mut |lowering| {
+                            lowering.statement(body)
+                        }),
+                    None => lowering.statement(body),
+                }
             },
         );
         // A REIFIED declaration whose body this generator cannot lower gets a TRAP for a body.

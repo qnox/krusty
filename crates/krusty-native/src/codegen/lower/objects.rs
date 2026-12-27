@@ -2040,73 +2040,74 @@ impl<'a> FileLowering<'a> {
             body.continue_in(construct);
             // Another thread that reads the slot while this initializer runs would see a
             // half-built object, so no thread hands over the lock until it is done.
-            if !per_thread {
-                body.runtime_call_unchecked("kt_initializer_enter", &[], Ty::Unit, &[])?;
-            }
-            // An owner initializer can reach this getter before the slot is published.
-            // Its recursive read sees the same slot while the outer activation proceeds.
-            if let Some(owner) = activate_owner {
-                let activating = body.builder.ins().iconst(types::I8, ACTIVATING);
-                body.builder
-                    .ins()
-                    .store(trusted(), activating, slot_address, ACTIVITY_BYTE);
-                let clear = |body: &mut BodyLowering<'_, '_, '_>| -> Result<(), Unsupported> {
-                    let zero = body.builder.ins().iconst(types::I8, 0);
+            let mut initialize = |body: &mut BodyLowering<'_, '_, '_>| -> Result<(), Unsupported> {
+                // An owner initializer can reach this getter before the slot is published.
+                // Its recursive read sees the same slot while the outer activation proceeds.
+                if let Some(owner) = activate_owner {
+                    let activating = body.builder.ins().iconst(types::I8, ACTIVATING);
                     body.builder
                         .ins()
-                        .store(trusted(), zero, slot_address, ACTIVITY_BYTE);
-                    Ok(())
-                };
-                body.undone_on_failure(
-                    &mut |body| body.activate_class(owner, |triggers| &triggers.before_companion),
-                    &mut |body| {
-                        if !per_thread {
-                            body.runtime_call_unchecked(
-                                "kt_initializer_leave",
-                                &[],
-                                Ty::Unit,
-                                &[],
-                            )?;
-                        }
-                        clear(body)?;
-                        body.record_class_initialization_failure(owner)
-                    },
-                )?;
-                clear(body)?;
-            }
-            if !per_thread {
-                body.runtime_call("kt_gc_add_global_root", &[any()], Ty::Unit, &[slot_address])?;
-            }
-            let instance = body.allocate(descriptor, size)?;
-            body.builder
-                .ins()
-                .store(trusted(), instance, slot_address, 0);
-            let func_ref = body.func_ref(constructor);
-            body.undone_on_failure(
-                &mut |body| body.emit_call(func_ref, &[instance]).map(drop),
-                &mut |body| {
-                    if !per_thread {
-                        body.runtime_call_unchecked("kt_initializer_leave", &[], Ty::Unit, &[])?;
-                    }
-                    let null = body.builder.ins().iconst(types::I64, 0);
-                    body.builder.ins().store(trusted(), null, slot_address, 0);
-                    if own_failure_state {
-                        let failed = body.builder.ins().iconst(types::I8, FAILED);
+                        .store(trusted(), activating, slot_address, ACTIVITY_BYTE);
+                    let clear = |body: &mut BodyLowering<'_, '_, '_>| -> Result<(), Unsupported> {
+                        let zero = body.builder.ins().iconst(types::I8, 0);
                         body.builder
                             .ins()
-                            .store(trusted(), failed, slot_address, ACTIVITY_BYTE);
-                        body.wrap_pending_class_initialization_failure()?;
-                    } else if let Some(owner) = owner {
-                        body.record_class_initialization_failure(owner)?;
-                    }
-                    Ok(())
-                },
-            )?;
-            if let Some(owner) = owner {
-                body.initialize_statics_after_companion_of(owner)?;
-            }
-            if !per_thread {
-                body.runtime_call_unchecked("kt_initializer_leave", &[], Ty::Unit, &[])?;
+                            .store(trusted(), zero, slot_address, ACTIVITY_BYTE);
+                        Ok(())
+                    };
+                    body.undone_on_failure(
+                        &mut |body| {
+                            body.activate_class(owner, |triggers| &triggers.before_companion)
+                        },
+                        &mut |body| {
+                            clear(body)?;
+                            body.record_class_initialization_failure(owner)
+                        },
+                    )?;
+                    clear(body)?;
+                }
+                if !per_thread {
+                    body.runtime_call(
+                        "kt_gc_add_global_root",
+                        &[any()],
+                        Ty::Unit,
+                        &[slot_address],
+                    )?;
+                }
+                let instance = body.allocate(descriptor, size)?;
+                body.builder
+                    .ins()
+                    .store(trusted(), instance, slot_address, 0);
+                let func_ref = body.func_ref(constructor);
+                body.undone_on_failure(
+                    &mut |body| body.emit_call(func_ref, &[instance]).map(drop),
+                    &mut |body| {
+                        let null = body.builder.ins().iconst(types::I64, 0);
+                        body.builder.ins().store(trusted(), null, slot_address, 0);
+                        if own_failure_state {
+                            let failed = body.builder.ins().iconst(types::I8, FAILED);
+                            body.builder.ins().store(
+                                trusted(),
+                                failed,
+                                slot_address,
+                                ACTIVITY_BYTE,
+                            );
+                            body.wrap_pending_class_initialization_failure()?;
+                        } else if let Some(owner) = owner {
+                            body.record_class_initialization_failure(owner)?;
+                        }
+                        Ok(())
+                    },
+                )?;
+                if let Some(owner) = owner {
+                    body.initialize_statics_after_companion_of(owner)?;
+                }
+                Ok(())
+            };
+            if per_thread {
+                initialize(body)?;
+            } else {
+                body.initializing_under_the_lock(&mut initialize)?;
             }
             body.builder.ins().jump(done, &[]);
 
