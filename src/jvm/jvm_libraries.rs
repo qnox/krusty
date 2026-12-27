@@ -1052,9 +1052,6 @@ impl JvmLibraries {
                             .map(|method| (method, Some(declaration), None))
                     })
                     .chain(meta_constructors.iter().filter_map(|declaration| {
-                        if self.constructor_hidden_at_api(declaration) {
-                            return None;
-                        }
                         let descriptor = declaration.jvm_desc?;
                         ci.methods
                             .iter()
@@ -1276,7 +1273,9 @@ impl JvmLibraries {
                         &member.params,
                     );
                     member.visibility = declaration.params.visibility;
+                    member.annotations = m.annotations.to_vec();
                     member.set_is_primary_constructor(declaration.primary);
+                    member.set_deprecated_hidden(self.constructor_hidden_at_api(declaration));
                     member.call_sig = CallSig::metadata_member(
                         member.params.len(),
                         declaration.params.names.clone(),
@@ -1765,14 +1764,13 @@ impl JvmLibraries {
             // emit token says only "the provider has no direct physical method for this declaration";
             // the selected application is paired with the matching physical marker below resolution.
             for declaration in meta_constructors.iter() {
-                // A HIDDEN declaration was dropped above; iterating the declarations (not the
-                // filtered param lists) keeps this loop and that filter from disagreeing.
                 let signature = &declaration.params;
-                if self.constructor_hidden_at_api(declaration)
-                    || signature.types.len() != signature.names.len()
+                let hidden = self.constructor_hidden_at_api(declaration);
+                if signature.types.len() != signature.names.len()
                     || signature.types.contains(&Ty::Error)
                     || constructors.iter().any(|constructor| {
-                        constructor.params.len() == signature.types.len()
+                        constructor.deprecated_hidden() == hidden
+                            && constructor.params.len() == signature.types.len()
                             && constructor.call_sig.param_names == signature.names
                     })
                 {
@@ -1791,6 +1789,7 @@ impl JvmLibraries {
                     &constructor.params,
                 );
                 constructor.visibility = signature.visibility;
+                constructor.set_deprecated_hidden(hidden);
                 constructor.call_sig = CallSig::metadata_member(
                     constructor.params.len(),
                     signature.names.clone(),
@@ -1920,6 +1919,9 @@ impl JvmLibraries {
                     ))
                     .collect::<Vec<_>>(),
             );
+            let (hidden_constructors, mut constructors): (Vec<_>, Vec<_>) = constructors
+                .into_iter()
+                .partition(LibraryMember::deprecated_hidden);
             // The class's own formal type parameters (`Pair` → `[A, B]`), for constructor type-argument
             // inference; empty for a non-generic type.
             let type_params = semantic_class_signature
@@ -2150,8 +2152,7 @@ impl JvmLibraries {
                 supertypes,
                 supertype_templates,
                 constructors,
-                hidden_constructors: self
-                    .hidden_constructors(&self.cp.class_members(&ci).constructors),
+                hidden_constructors,
                 hidden_member_properties,
                 hidden_deprecated_callables,
                 declared_callables: Default::default(),
@@ -2263,7 +2264,11 @@ impl JvmLibraries {
         owner: TypeName,
         classifier: &mut LibraryType,
     ) {
-        for constructor in &mut classifier.constructors {
+        for constructor in classifier
+            .constructors
+            .iter_mut()
+            .chain(&mut classifier.hidden_constructors)
+        {
             self.register_external_constructor(owner, constructor);
         }
         let declaration_owner = Some(SemanticCallableOwner::Classifier(owner));
