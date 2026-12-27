@@ -423,7 +423,7 @@ impl SignatureDescriptionBinder<'_, '_> {
                     .selected_value(segments)
                     .map_or(Ty::Error, |selected| selected.result.get()),
             },
-            TermKind::Other => Ty::Error,
+            TermKind::Integer(_) | TermKind::Other => Ty::Error,
         }
     }
 

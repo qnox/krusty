@@ -132,6 +132,32 @@ open class A {
 }
 
 #[test]
+fn an_equality_condition_against_an_integer_is_not_a_null_test() {
+    assert_matches_kotlinc(
+        "open class Result {
+    val someProperty: Int = 10
+    fun member(): Boolean {
+        contract { returns(true) implies (this@Result.someProperty == 10) }
+        return this@Result.someProperty == 10
+    }
+}
+fun parameter(x: Int): Boolean {
+    contract { returns(true) implies (x == 10) }
+    return x == 10
+}
+fun negated(x: Int?): Boolean {
+    contract { returns(true) implies (x != 10) }
+    return x != 10
+}
+fun againstNull(x: Int?): Boolean {
+    contract { returns(true) implies (x != null) }
+    return x != null
+}
+",
+    );
+}
+
+#[test]
 fn a_description_call_is_an_effect_only_when_it_selects_the_dsl() {
     assert_matches_kotlinc(
         "fun ContractBuilder.callsInPlace(block: () -> Unit, times: Int): CallsInPlace =
