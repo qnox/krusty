@@ -62,6 +62,7 @@ mod outside_members;
 mod pending_bodies;
 use pending_bodies::{lower_pending_body, PendingBody, PendingInitialization};
 mod private_members;
+use private_members::register_class_method;
 mod program_linking;
 mod replacement;
 mod sam_placement;
@@ -1431,6 +1432,10 @@ impl<'s> CallLinker for Linker<'_, 's> {
         fake_overrides::inherited_member(self, callee)
     }
 
+    fn file_private_class_name(&self, signature: &KlibIrSignature) -> Option<TypeName> {
+        super::same_library_class::classifier_name(&self.active_module, signature)
+    }
+
     fn link_local_function(
         &mut self,
         ir: &mut IrFile,
@@ -2728,15 +2733,6 @@ impl<'s> Linker<'_, 's> {
             abstract_slot: false,
         });
         Ok(declared)
-    }
-}
-
-/// Record `function` as a method of the materialized `class`, once. A member no class table
-/// numbers (a final or private one) still belongs to its class, so a call of it runs it directly.
-fn register_class_method(ir: &mut IrFile, class: crate::ir::ClassId, function: FunId) {
-    if !ir.classes[class as usize].methods.contains(&function) {
-        ir.classes[class as usize].methods.push(function);
-        ir.note_class_method(class, function);
     }
 }
 
