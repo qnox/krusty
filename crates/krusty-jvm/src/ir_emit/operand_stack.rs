@@ -386,6 +386,10 @@ impl Emitter<'_> {
             .map(|(index, _)| index + 1)
             .next_back()
             .unwrap_or(0);
+        if let Some(scalar) = self.inlined_invoke_scalar_result(default_plan, ops, spilled) {
+            self.sequence_operands_across_inlined_invoke(ops, scalar, operand_use, code, adapt);
+            return;
+        }
         if spilled > 0 {
             let temps = self.spill_sequenced_operands(&ops[..spilled], operand_use, false, code);
             for (operand_index, (&(slot, t, _), _)) in temps.iter().zip(ops).enumerate() {
@@ -403,6 +407,66 @@ impl Emitter<'_> {
         for (operand_index, &o) in ops.iter().enumerate().skip(spilled) {
             self.mark_synthesized_operand_run(default_plan, operand_index, &mut inside_run, code);
             let source = self.emit_sequenced_operand(o, operand_index, operand_use, code);
+            adapt(self, source, code);
+        }
+    }
+
+    /// The scalar type of the last spilled operand when it is an invoke of an inline lambda
+    /// parameter in a body kept for inlining and a prefix of operands is held below it.
+    fn inlined_invoke_scalar_result(
+        &self,
+        default_plan: Option<(u32, &[crate::default_call_operands::DefaultOperandOrigin])>,
+        ops: &[u32],
+        spilled: usize,
+    ) -> Option<Ty> {
+        if default_plan.is_some() || spilled < 2 {
+            return None;
+        }
+        let last = ops[spilled - 1];
+        let scalar = ir_ty_to_jvm(&self.value_ty(last));
+        (scalar.is_jvm_scalar() && self.is_inlined_invoke(self.without_implicit_coercions(last)))
+            .then_some(scalar)
+    }
+
+    /// Sequence operands whose last spilled one invokes an inline lambda the caller replaces. The
+    /// operands below it are pushed first and saved top-first as the invoke is reached, and its
+    /// result is held as the `Object` it returns: the caller's lambda body may suspend, so the
+    /// result is unboxed only after the saved operands are loaded back, as kotlinc does.
+    fn sequence_operands_across_inlined_invoke<F>(
+        &mut self,
+        ops: &[u32],
+        scalar: Ty,
+        operand_use: OperandUse<'_>,
+        code: &mut CodeBuilder,
+        mut adapt: F,
+    ) where
+        F: FnMut(&mut Self, Ty, &mut CodeBuilder),
+    {
+        let invoke = ops.len().min(
+            ops.iter()
+                .rposition(|&o| self.spills_operand_prefix(o))
+                .map_or(0, |i| i + 1),
+        ) - 1;
+        let prefix_types: Vec<Ty> = ops[..invoke]
+            .iter()
+            .enumerate()
+            .map(|(index, &o)| self.emit_sequenced_operand(o, index, operand_use, code))
+            .collect();
+        let mut temps = self.spill_pushed_operands(&prefix_types, code);
+        let result = self.without_implicit_coercions(ops[invoke]);
+        self.emit_erased_suspension(ops[invoke], code);
+        let erased = Ty::obj("java/lang/Object");
+        temps.push(self.spill_operand(result, erased, code));
+        for &(slot, t, _) in &temps[..invoke] {
+            load(t, slot, code);
+            adapt(self, t, code);
+        }
+        load(erased, temps[invoke].0, code);
+        unbox_prim_from(self.cw, code, erased, scalar);
+        adapt(self, scalar, code);
+        self.release_operand_spills(&temps);
+        for (index, &o) in ops.iter().enumerate().skip(invoke + 1) {
+            let source = self.emit_sequenced_operand(o, index, operand_use, code);
             adapt(self, source, code);
         }
     }
