@@ -1478,6 +1478,8 @@ kt_double Kotlin_math_floor(kt_double x);
 kt_double Kotlin_math_ceil(kt_double x);
 kt_float Kotlin_math_floorf(kt_float x);
 kt_float Kotlin_math_ceilf(kt_float x);
+kt_double Kotlin_native_FloatingPointParser_parseDoubleImpl(KRef text, kt_int exponent);
+kt_float Kotlin_native_FloatingPointParser_parseFloatImpl(KRef text, kt_int exponent);
 kt_double Kotlin_math_round(kt_double x);
 kt_float Kotlin_math_roundf(kt_float x);
 
