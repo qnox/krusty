@@ -1,9 +1,7 @@
-// TARGET_BACKEND: JVM
+// TARGET_BACKEND: JVM, NATIVE, WASM_JS
 // WITH_STDLIB
 // WITH_COMPOSE
-// PLATFORM-SPECIFIC: NATIVE and WASM_JS are not targets of this program yet: running a composition there lowers the
-// Compose runtime's own bodies, which waits on capabilities that are not in this change (the follow-up adds both
-// targets). WASM_WASI is not a target: the Compose runtime publishes no wasm-wasi KLIB, so no
+// PLATFORM-SPECIFIC: WASM_WASI is not a target: the Compose runtime publishes no wasm-wasi KLIB, so no
 // program on that lane can link it.
 package screens
 
