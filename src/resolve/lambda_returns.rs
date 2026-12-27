@@ -65,6 +65,12 @@ impl LambdaResultConstraint {
         }
     }
 
+    /// Whether a body under this constraint, for a function type returning `ret`, drops its last
+    /// value. A `Unit` that is only a lower bound keeps it.
+    pub(super) fn coerces_to_unit(self, ret: Ty) -> bool {
+        ret == Ty::Unit && !matches!(self, Self::Hinted(_))
+    }
+
     fn is_open(self) -> bool {
         matches!(self, Self::Open | Self::CallOwned | Self::Hinted(_))
     }
@@ -179,7 +185,8 @@ impl LambdaReturnScopes {
             .iter()
             .rposition(|active| *active == lambda)?;
         match self.active_constraints.get(position) {
-            Some(LambdaResultConstraint::Hinted(hint)) => Some(*hint),
+            // `Unit` types nothing a value leaves open, and expecting it would discard the value.
+            Some(LambdaResultConstraint::Hinted(hint)) if *hint != Ty::Unit => Some(*hint),
             _ => None,
         }
     }
@@ -855,14 +862,20 @@ impl Checker<'_> {
             LambdaResultConstraint::Hinted(hint) => {
                 self.report_valueless_exits_in_tail_literal(lambda, body, tail);
                 let result = self.semantic_lambda_result(body, inferred, has_value_returns);
-                // The hint is the result of the function type this lambda joins with: a value
-                // that fits it is returned as that type, as the join's own function type returns.
-                if !matches!(inferred, Ty::Unit | Ty::Nothing | Ty::Error)
-                    && self.receiver_is_assignable(inferred, hint)
-                {
+                // The hint is the result of the function type this lambda joins with, and the
+                // lambda returns what that join returns: the common supertype of the two, which
+                // is the hint itself for a value that fits it. A lambda without a value returns
+                // `Unit` itself.
+                if matches!(result, Ty::Unit | Ty::Nothing | Ty::Error) {
+                    result
+                } else if self.receiver_is_assignable(result, hint) {
                     hint
                 } else {
-                    result
+                    // Where the two only share an intersection (`Int` and `String`), the lambda
+                    // keeps its own result, as kotlinc does.
+                    super::conditional_branch::common_value_supertype(self, hint, result)
+                        .filter(|join| !matches!(join.non_null().kind(), TyKind::Intersection(_)))
+                        .unwrap_or(result)
                 }
             }
         }
@@ -985,13 +998,13 @@ impl Checker<'_> {
             LambdaResultConstraint::Fixed(expected) | LambdaResultConstraint::Bounded(expected) => {
                 self.expr_declared(scope, body, expected)
             }
-            LambdaResultConstraint::Hinted(hint) => {
+            LambdaResultConstraint::Hinted(hint) if hint != Ty::Unit => {
                 self.expected_provenance.lower_bound = true;
                 self.expr_expected(scope, body, hint)
             }
-            LambdaResultConstraint::Open | LambdaResultConstraint::CallOwned => {
-                self.expr(scope, body)
-            }
+            LambdaResultConstraint::Open
+            | LambdaResultConstraint::CallOwned
+            | LambdaResultConstraint::Hinted(_) => self.expr(scope, body),
         }
     }
 

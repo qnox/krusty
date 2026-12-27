@@ -7,7 +7,16 @@ class Remote(val f: ((host: String, auth: Int, t: Long) -> Exec)? = null) {
     }
 }
 
+// A fallback lambda whose value does not fit the left function type keeps the value: the two
+// function types join, and the lambda returns their common supertype.
+fun unitOr(f: (() -> Unit)?): Any? = (f ?: { 1 })()
+
+fun execOr(f: ((Int) -> Exec)?): Any = (f ?: { x -> "s$x" })(2)
+
 fun box(): String {
+    if (unitOr(null) != 1) return "unit left: ${unitOr(null)}"
+    if (execOr(null) != "s2") return "unrelated: ${execOr(null)}"
+    if (unitOr({}) != Unit) return "given unit"
     val made = Remote().go()
     if (made !is Local || made.host != "x" || made.auth != 1 || made.t != 2L) return "default"
     val given = Remote { h, _, _ -> object : Exec { override fun toString() = h } }.go()
