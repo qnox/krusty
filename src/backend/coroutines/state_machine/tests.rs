@@ -243,3 +243,35 @@ fn adopted_captured_type_parameters_deduplicate_by_identity_and_keep_source_name
         vec![("E", captured_key), ("B", bound_key)]
     );
 }
+
+/// An inlined body's local typed at the inline function's own parameter holds that parameter's
+/// erasure in the frame that contains the expansion: only a parameter some declaration of the frame
+/// publishes stays a parameter.
+#[test]
+fn a_value_typed_at_an_unpublished_inlined_type_parameter_is_stored_at_its_bound() {
+    let any = Ty::nullable(Ty::obj_name(wk::any()));
+    let inlined = Ty::ty_param(
+        crate::types::declaration_type_parameter(99, 0, 10, 0, "R"),
+        any,
+    );
+    let mut ir = IrFile::default();
+    let function = ir.add_fun(IrFunction {
+        name: "receive".to_string(),
+        params: Vec::new(),
+        ret: any,
+        body: None,
+        is_static: true,
+        dispatch_receiver: None,
+        param_checks: Vec::new(),
+    });
+    let mut values = HashMap::default();
+    values.insert(1, inlined);
+    values.insert(2, Ty::nullable(inlined));
+    values.insert(3, Ty::Int);
+
+    erase_inlined_type_parameters(&ir, function, &mut values);
+
+    assert_eq!(values[&1], any);
+    assert_eq!(values[&2], any);
+    assert_eq!(values[&3], Ty::Int);
+}
