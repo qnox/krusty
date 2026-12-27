@@ -41,7 +41,9 @@ element and not for two.
 
 - **Native runtime details** are these differences. Each is a named quirk of kind `NativeRuntime`,
   left out by default. `-Xkotlinc-native-runtime` reproduces all of them, and
-  `-Xkotlinc-native-runtime=SingleElementListIsArrayList` only the ones named. A program that
+  `-Xkotlinc-native-runtime=SingleElementListIsArrayList` only the ones named. A boxed scalar has
+  no identity in Kotlin, so a scalar read out of a box and stored again reuses that box
+  (`NativeUnboxedScalarIsReboxed`) where kotlinc-native allocates a second one. A program that
   depends on such a detail compiles unchanged with the key.
 - Only a difference a program can observe is a quirk. A change that affects speed or memory alone
   needs no entry and no key.
