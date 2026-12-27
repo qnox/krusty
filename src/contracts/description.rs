@@ -9,7 +9,7 @@
 //! effects and to kotlinc's "error in contract description" findings.
 
 use super::{Condition, ConditionType, Contract, Effect, InvocationKind, ParamRef, ReturnsValue};
-use crate::ast::{BinOp, Expr, ExprId, File, Stmt, TypeRef};
+use crate::ast::{BinOp, Expr, ExprId, File, Stmt, TypeRef, UnOp};
 
 /// A member of the contract DSL, identified by the declaration a call selected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,8 +94,9 @@ pub enum TermKind {
     /// A simple or dot-qualified name: `x`, `this`, `this@f`, `InvocationKind.EXACTLY_ONCE`.
     Name(Vec<String>),
     Bool(bool),
-    /// An integer literal, spelled as kotlinc renders it in a contract diagnostic (`Int(10)`).
-    Integer(String),
+    /// A literal other than `null` and a boolean, spelled as kotlinc renders it in a contract
+    /// diagnostic (`Int(10)`, `String(a)`).
+    Constant(String),
     Null,
     Is {
         operand: TermId,
@@ -200,7 +201,24 @@ impl Description {
                 qualified_name(file, e).map_or(TermKind::Other, TermKind::Name)
             }
             Expr::BoolLit(value) => TermKind::Bool(*value),
-            Expr::IntLit(value) => TermKind::Integer(format!("Int({value})")),
+            Expr::IntLit(value) => TermKind::Constant(format!("Int({value})")),
+            Expr::LongLit(value) => TermKind::Constant(format!("Long({value})")),
+            Expr::DoubleLit(value) => TermKind::Constant(format!("Double({value})")),
+            Expr::CharLit(unit) => {
+                TermKind::Constant(format!("Char({})", String::from_utf16_lossy(&[*unit])))
+            }
+            Expr::StringLit(text) => text.as_str().map_or(TermKind::Other, |text| {
+                TermKind::Constant(format!("String({text})"))
+            }),
+            Expr::Unary {
+                op: UnOp::Neg,
+                operand,
+            } if matches!(file.expr(*operand), Expr::IntLit(_)) => {
+                let Expr::IntLit(value) = file.expr(*operand) else {
+                    unreachable!("guarded by the match above")
+                };
+                TermKind::Constant(format!("Int(-{value})"))
+            }
             Expr::NullLit => TermKind::Null,
             Expr::Is {
                 operand,
@@ -409,20 +427,18 @@ impl<'a> Decoder<'a, '_> {
                 Box::new(self.condition(rhs)?),
             )),
             &TermKind::Equality { lhs, rhs, negated } => {
-                let (value, null) = if matches!(self.term(rhs).kind, TermKind::Null) {
-                    (lhs, rhs)
-                } else {
-                    (rhs, lhs)
+                // kotlinc accepts only `value == null` and `value != null` as an equality
+                // condition: the right-hand side is the one it checks.
+                let message = match &self.term(rhs).kind {
+                    TermKind::Null => None,
+                    TermKind::Constant(rendered) => Some(format!("{rendered}is not a null.")),
+                    TermKind::Bool(value) => Some(format!("Boolean({value})is not a null.")),
+                    _ => Some("'<expression>' is not a constant reference.".to_string()),
                 };
-                if !matches!(self.term(null).kind, TermKind::Null) {
-                    // kotlinc accepts only `== null` and `!= null` as an equality condition.
-                    return match &self.term(rhs).kind {
-                        TermKind::Integer(rendered) => {
-                            Err(Some((self.statement, format!("{rendered}is not a null."))))
-                        }
-                        _ => Err(None),
-                    };
+                if let Some(message) = message {
+                    return Err(Some((self.statement, message)));
                 }
+                let value = lhs;
                 Ok(Condition::IsNull {
                     param: self.reference(value)?,
                     negated,
