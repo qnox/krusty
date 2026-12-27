@@ -50,6 +50,7 @@ pub(super) fn binary_operation(intrinsic: CompilerIntrinsic) -> Option<FirBinary
         | CompilerIntrinsic::FloatingIsInfinite { .. }
         | CompilerIntrinsic::FloatingAdjacent { .. }
         | CompilerIntrinsic::CountLeadingZeroBits { .. }
+        | CompilerIntrinsic::CountOneBits { .. }
         | CompilerIntrinsic::CharIsSurrogate(_)
         | CompilerIntrinsic::RadixToString { .. }
         | CompilerIntrinsic::StringRangeEquals
@@ -66,6 +67,7 @@ pub(super) fn binary_operation(intrinsic: CompilerIntrinsic) -> Option<FirBinary
         | CompilerIntrinsic::StringGet
         | CompilerIntrinsic::StringPlus
         | CompilerIntrinsic::StringCompare
+        | CompilerIntrinsic::CompareValues
         | CompilerIntrinsic::StringSubSequence
         | CompilerIntrinsic::CharArrayToString(_)
         | CompilerIntrinsic::NullableAnyToString

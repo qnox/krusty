@@ -180,3 +180,99 @@ fn an_unused_dependency_overload_takes_its_signature() {
     );
     assert_eq!(observed, expected, "diagnostic mismatch for {source:?}");
 }
+
+const MAPPED_LIST: &str =
+    "import java.util.AbstractList;\npublic abstract class A extends AbstractList<String> {\n    \
+     public String get(int index) { return \"\"; }\n    public int size() { return 0; }\n";
+
+fn assert_both_accept(files: &[(&str, &str)]) {
+    let result = common::compiler_diagnostics(files, &[common::stdlib_jar()]);
+    assert_eq!(
+        (result.reference_code, result.krusty_code),
+        (0, 0),
+        "{files:?}\nkotlinc: {}\nkrusty: {}{}",
+        result.reference_stderr,
+        result.krusty_stderr,
+        result.krusty_stdout
+    );
+}
+
+/// A Java class that declares the builtin's renamed method (`remove(int)` for `removeAt`) and the
+/// Kotlin name itself holds the renamed method only as a hidden copy; a Kotlin override of the
+/// Kotlin name takes that copy's JVM signature.
+#[test]
+fn an_override_beside_a_hidden_renamed_java_method_is_an_accidental_override() {
+    assert_kotlinc_module_diagnostics(&[
+        (
+            "A.java",
+            &format!(
+                "{MAPPED_LIST}    public String remove(int index) {{ return \"\"; }}\n    \
+                 public abstract String removeAt(int index);\n}}\n"
+            ),
+        ),
+        (
+            "B.kt",
+            "class B : A() {\n    override fun removeAt(index: Int): String = \"\"\n}\n",
+        ),
+    ]);
+}
+
+#[test]
+fn an_override_of_the_kotlin_name_alone_is_not_an_accidental_override() {
+    assert_both_accept(&[
+        (
+            "A.java",
+            &format!("{MAPPED_LIST}    public abstract String removeAt(int index);\n}}\n"),
+        ),
+        (
+            "B.kt",
+            "class B : A() {\n    override fun removeAt(index: Int): String = \"\"\n}\n",
+        ),
+    ]);
+}
+
+#[test]
+fn an_override_beside_the_renamed_java_method_alone_is_not_an_accidental_override() {
+    assert_both_accept(&[
+        (
+            "A.java",
+            &format!("{MAPPED_LIST}    public String remove(int index) {{ return \"\"; }}\n}}\n"),
+        ),
+        (
+            "B.kt",
+            "class B : A() {\n    override fun removeAt(index: Int): String = \"\"\n}\n",
+        ),
+    ]);
+}
+
+#[test]
+fn a_java_class_that_is_not_a_builtin_keeps_charat_and_get_apart() {
+    assert_both_accept(&[
+        (
+            "A.java",
+            "public abstract class A {\n    public abstract char get(int index);\n    \
+             public char charAt(int index) { return 'K'; }\n}\n",
+        ),
+        (
+            "B.kt",
+            "class B : A() { override fun get(index: Int) = 'A' }\n",
+        ),
+    ]);
+}
+
+#[test]
+fn a_hidden_renamed_java_method_in_a_package_is_named_by_its_class() {
+    assert_kotlinc_module_diagnostics(&[
+        (
+            "A.java",
+            &format!(
+                "package lib;\n{MAPPED_LIST}    public String remove(int index) {{ return \"\"; }}\n    \
+                 public abstract String removeAt(int index);\n}}\n"
+            ),
+        ),
+        (
+            "B.kt",
+            "import lib.A\n\nclass B : A() {\n    override fun removeAt(index: Int): String = \"\"\n}\n",
+        ),
+    ]);
+}
