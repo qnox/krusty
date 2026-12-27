@@ -407,9 +407,10 @@ fn compile_consumer_with_platform(
     // `krusty cinterop` carries the target C library's exports in every library it makes: it is
     // offered to the link, and imported only for a name nothing else defines.
     assert!(
-        imports
-            .iter()
-            .all(|library| matches!(library.soname(), "libc.so.6" | "libpthread.so.0")),
+        imports.iter().all(|library| matches!(
+            library.soname(),
+            "libc.so.6" | "libpthread.so.0" | "libdl.so.2"
+        )),
         "the consumer is offered no library but the target C library"
     );
     Ok(objects)
