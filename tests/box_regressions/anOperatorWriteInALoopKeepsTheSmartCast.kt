@@ -40,7 +40,22 @@ fun concatenates(): Int {
     return s.length
 }
 
+// A pre-tested loop keeps the entry's proof even where the operator could store null.
+class C {
+    operator fun plus(i: Int): C? = null
+
+    fun use(): Int = 1
+}
+
+fun preTested(n: Int): Int {
+    var x: C? = null
+    x = C()
+    var i = 0
+    while (i++ < n) x += 1
+    return x.use()
+}
+
 fun box(): String {
-    val results = "${increments()} ${appends()} ${appendsAfterAGuard()} ${concatenates()}"
-    return if (results == "4 4 2 3") "OK" else results
+    val results = "${increments()} ${appends()} ${appendsAfterAGuard()} ${concatenates()} ${preTested(0)}"
+    return if (results == "4 4 2 3 1") "OK" else results
 }

@@ -835,13 +835,26 @@ impl Checker<'_> {
                     });
                     self.record_local_read_fact(scope, &name, proved);
                 } else if let Some(exit) = &exit {
-                    // The write checked inside the body ended the entry's proof; past the loop
-                    // the variable still reads as it did at the entry.
-                    let proved = exit.entry_reads.get(&binding.flow_identity).copied();
-                    let declared = self.lookup(scope, &name).map(|local| local.declared_ty);
-                    if proved != declared {
-                        self.record_local_read_fact(scope, &name, proved);
-                    }
+                    // The write checked inside the body ended the entry's proof. A pre-tested
+                    // loop reads past itself as it did at the entry, as kotlinc does. A
+                    // `do`/`while` body has always run, so there the writes count too.
+                    let entry_read = exit.entry_reads.get(&binding.flow_identity).copied();
+                    let local = self.lookup(scope, &name);
+                    let written_after_entry = binding.capture_identity.filter(|&identity| {
+                        matches!(parts, LoopParts::DoWhile { .. }) && exit.writes.writes(identity)
+                    });
+                    let proved = match (written_after_entry, &local, entry_read) {
+                        (Some(identity), Some(local), Some(entry_read)) => self.loop_exit_read(
+                            local.declared_ty,
+                            entry_read,
+                            exit.writes,
+                            identity,
+                        ),
+                        _ => entry_read,
+                    };
+                    let declared = local.map(|local| local.declared_ty);
+                    let narrower = proved.filter(|&proved| Some(proved) != declared);
+                    self.record_local_read_fact(scope, &name, narrower);
                 }
             }
         }
