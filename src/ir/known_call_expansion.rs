@@ -22,7 +22,9 @@ const SINGLE_CALL_BODY_NODES: usize = 600;
 
 impl IrFile {
     /// Expand every call of a small same-file function in place. Returns how many it expanded.
-    pub fn expand_known_calls(&mut self) -> usize {
+    /// A class flagged in `not_allocatable` (by class id) is one the target cannot allocate itself, so its constructions
+    /// stay calls.
+    pub fn expand_known_calls(&mut self, not_allocatable: &[bool]) -> usize {
         let candidates = self.expandable_functions();
         if candidates.is_empty() {
             return 0;
@@ -40,7 +42,7 @@ impl IrFile {
             }
             for site in self.call_sites_in(body) {
                 if matches!(self.expr(site), IrExpr::New { .. }) {
-                    if self.expand_construction(site, &mut next_temporary) {
+                    if self.expand_construction(site, &mut next_temporary, not_allocatable) {
                         expanded += 1;
                     }
                     continue;
@@ -144,7 +146,12 @@ impl IrFile {
     /// superclass state, no captures, no initialization of its own, and arguments in the class's
     /// own order. The allocation is bound first and the arguments after it, in order, and the
     /// result is the bound object.
-    fn expand_construction(&mut self, site: ExprId, next_temporary: &mut u32) -> bool {
+    fn expand_construction(
+        &mut self,
+        site: ExprId,
+        next_temporary: &mut u32,
+        not_allocatable: &[bool],
+    ) -> bool {
         let IrExpr::New {
             internal,
             args,
@@ -165,6 +172,13 @@ impl IrFile {
         };
         if crate::backend::selected_constructor(self, site, class_id, ctor_params.as_deref())
             != Some(0)
+        {
+            return false;
+        }
+        if not_allocatable
+            .get(class_id as usize)
+            .copied()
+            .unwrap_or(true)
         {
             return false;
         }
