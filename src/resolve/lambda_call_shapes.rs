@@ -325,6 +325,29 @@ impl Checker<'_> {
             || self.file.anon_fun_lambdas.contains(&lambda.0)
     }
 
+    /// Whether `lambda`, written for `expected`, takes an input mentioning `formal` without
+    /// annotating its type. A receiver or context input is never annotated.
+    fn lambda_takes_unannotated_input(
+        &self,
+        lambda: ExprId,
+        expected: &crate::types::FnSig,
+        formal: &crate::types::TyParamName,
+    ) -> bool {
+        if !matches!(self.file.expr(lambda), Expr::Lambda { .. }) {
+            return false;
+        }
+        let implicit = expected.context_count + usize::from(expected.has_receiver);
+        let annotations = self.file.lambda_param_types.get(&lambda.0);
+        expected.params.iter().enumerate().any(|(index, &input)| {
+            ty_mentions_param(input, std::slice::from_ref(formal))
+                && index.checked_sub(implicit).is_none_or(|value| {
+                    annotations
+                        .and_then(|written| written.get(value))
+                        .is_none_or(Option::is_none)
+                })
+        })
+    }
+
     /// Select a provider family's functional argument expectations before checking its bodies.
     pub(super) fn provider_member_lambda_expectations(
         &self,
@@ -1156,6 +1179,29 @@ impl Checker<'_> {
                         fixed_expectation_formals.insert(*formal);
                         shape.expected_only_formals.retain(|only| only != formal);
                     }
+                }
+            }
+        }
+        // A lambda that needs an input only the value arguments bind has it fixed before the
+        // lambda is analyzed; left open, the analysis would solve it from the body alone. A
+        // parameter the lambda annotates contributes a constraint instead, which may widen it.
+        for ((&argument, &argument_parameter), actual) in
+            args.iter().zip(&argument_parameters).zip(arg_tys)
+        {
+            let (None, TyKind::Fun(function)) = (actual, argument_parameter.non_null().kind())
+            else {
+                continue;
+            };
+            for formal in &semantic.formals {
+                if !self.lambda_takes_unannotated_input(argument, function, formal) {
+                    continue;
+                }
+                if let Some(&binding) = binds.get(formal.as_str()) {
+                    fixed_expectation_formals.insert(*formal);
+                    shape
+                        .fixed_input_bindings
+                        .entry(crate::types::TyParamName::new(formal))
+                        .or_insert(binding);
                 }
             }
         }

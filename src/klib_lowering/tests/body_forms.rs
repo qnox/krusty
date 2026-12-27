@@ -773,6 +773,39 @@ fn a_nullable_function_value_under_a_null_proof_invokes_as_source_does() {
 }
 
 #[test]
+fn a_local_initialized_from_a_read_a_null_test_proved_is_proven_too() {
+    // if (a != null) { val g: (() -> Int)? = a; return g() }; return 0
+    // where the producer declares the local nullable and serializes the bare read of `g`, as it
+    // does the temporary of a destructuring declaration
+    let demo = demo(&[("f", &[T::NullableFunction0Int], T::Int)], |_, body| {
+        let checked = body.param(0);
+        let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+        let equals = body.builtin(eqeq(), vec![checked, null], Some("EQEQ"));
+        let condition = body.builtin(not(), vec![equals], Some("EXCLEQ"));
+        let initial = body.param(0);
+        let (variable, symbol) = body.val(T::NullableFunction0Int, initial);
+        let function = body.get(&symbol, T::NullableFunction0Int);
+        let invoke = super::demo_package::operator(&["kotlin"], Some("Function0"), "invoke", &[]);
+        let invocation = body.call_signature(invoke.0, vec![function], None, T::Int);
+        let returned = body.ret(invocation);
+        let then = body.block(vec![variable, returned], T::Unit);
+        let otherwise = body.block(Vec::new(), T::Unit);
+        let guarded = body.when_("IF", vec![(condition, then)], otherwise, T::Unit);
+        let zero = body.int(0);
+        Some(vec![KlibIrStatement::Expression(guarded), body.ret(zero)])
+    });
+    // The local keeps its declared nullable type, and the read of it under the proof is cast to
+    // the non-null function type the invocation needs.
+    assert_eq!(
+        lowered_f(&demo),
+        "scope {scope {exhaustive:Unit when[Ne.Structural(v0!: () -> Int?, Null: Null): Boolean -> \
+         {val v1: () -> Int? = v0!: () -> Int?; return@Some(0) invoke(Cast<() -> Int>(v1!: () -> \
+         Int?): () -> Int): Int: Nothing}: Nothing, else -> {{}: Unit => Unit}: Unit]: Unit; \
+         return@Some(0) Int(0): Int: Nothing}: Nothing}"
+    );
+}
+
+#[test]
 fn a_nullable_type_parameter_under_a_null_proof_narrows_as_source_does() {
     let demo = demo(
         &[

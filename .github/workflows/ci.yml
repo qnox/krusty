@@ -142,7 +142,9 @@ jobs:
       # wrapper validation; every committed wrapper is checked here instead.
       - name: validate Gradle wrappers
         id: gradle_wrappers
-        run: scripts/check-gradle-wrappers.sh
+        env:
+          BASE: ${{ steps.base.outputs.sha }}
+        run: scripts/check-gradle-wrappers.sh "$BASE"
       - name: no unlisted binary files
         id: binary_files
         run: scripts/check-binary-files.sh
@@ -747,6 +749,11 @@ jobs:
       matrix: ${{ steps.versions.outputs.matrix }}
       max: ${{ steps.versions.outputs.max }}
       runs-on: ${{ steps.route.outputs.runs-on }}
+    # The e2e and conformance jobs sample the binaries built here by frame pointer
+    # (scripts/ci-perf.sh); without them a sample has no callers. Set for the whole job so that
+    # rust-cache keys the cached dependencies on the flag too.
+    env:
+      RUSTFLAGS: -C force-frame-pointers=yes
     steps:
       - *nodiscard
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -2243,16 +2250,8 @@ jobs:
         with:
           path: target/cache/kotlinc/${{ steps.max-version.outputs.version }}
           key: kotlinc-${{ steps.max-version.outputs.version }}
-      # ubuntu-latest has Bazelisk installed as `bazel`; the self-hosted image installs it as
-      # `bazelisk`.
       - name: put bazelisk on PATH as bazel
-        run: |
-          set -euo pipefail
-          if ! command -v bazel >/dev/null; then
-            mkdir -p "$RUNNER_TEMP/bin"
-            ln -s "$(command -v bazelisk)" "$RUNNER_TEMP/bin/bazel"
-            echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-          fi
+        run: scripts/install-bazelisk.sh 1.31.0
       # Bazelisk's downloads and the repository cache (the BCR modules the consumer resolves) are
       # kept by setup-bazel, which saves them from a master run only. It keys the Bazelisk cache on
       # .bazelversion, so the first Bazel release is written there, and the repository cache on the
