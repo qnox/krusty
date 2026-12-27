@@ -454,6 +454,18 @@ impl Checker<'_> {
                         .as_ref()
                         .and_then(|signature| signature.receiver)
                         .or(callable.source_receiver),
+                    Some(
+                        ExprLowering::CallableReference {
+                            target: CallableReferenceTarget::Property(property),
+                            ..
+                        }
+                        | ExprLowering::AdaptedCallableReference {
+                            target: CallableReferenceTarget::Property(property),
+                            ..
+                        },
+                    ) if property.extension_facade.is_some() => {
+                        property.getter.params.get(property.context_count).copied()
+                    }
                     Some(ExprLowering::MemberExtensionPropertyRead { receiver, .. }) => {
                         Some(*receiver)
                     }

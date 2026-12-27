@@ -777,6 +777,8 @@ fn a_member_of_an_implicit_receiver_and_a_bound_reference_see_the_mark() {
         class Box<T>(val item: T)\n\
         \n\
         fun keep(value: Any?) {}\n\
+        val String?.tag: Int get() = 0\n\
+        val String.head: Int get() = 0\n\
         \n\
         fun selected() {\n\
         \x20   maybe().apply { }.also { keep(it.length) }\n\
@@ -789,15 +791,18 @@ fn a_member_of_an_implicit_receiver_and_a_bound_reference_see_the_mark() {
         \x20   keep(maybe()::length)\n\
         \x20   keep(maybe()::class)\n\
         \x20   keep(maybe()::isNullOrEmpty)\n\
+        \x20   keep(maybe()::tag)\n\
+        \x20   keep(maybe()::head)\n\
         }\n";
     let expected = [
-        unsafe_receiver("8:35", "String?"),
-        unsafe_receiver("9:31", "String?"),
-        unsafe_receiver("10:31", "String?"),
-        unsafe_receiver("11:34", "String?"),
-        unsafe_receiver("12:34", "String?"),
-        unsafe_receiver("14:24", "String?"),
-        unsafe_receiver("15:10", "String?"),
+        unsafe_receiver("10:35", "String?"),
+        unsafe_receiver("11:31", "String?"),
+        unsafe_receiver("12:31", "String?"),
+        unsafe_receiver("13:34", "String?"),
+        unsafe_receiver("14:34", "String?"),
+        unsafe_receiver("16:24", "String?"),
+        unsafe_receiver("17:10", "String?"),
+        unsafe_receiver("21:10", "String?"),
     ];
     let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
     assert_warns_like_kotlinc(kotlin, &classpath, &[], &expected);
