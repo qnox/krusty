@@ -47,6 +47,7 @@ mod constructor_callable_references;
 mod constructor_delegation_failure;
 mod constructor_rung_failure;
 mod declaration_type_inference;
+mod indexed_operator_arguments;
 mod source_constructor_failure;
 use enclosing_receiver_labels::enclosing_receiver_labels;
 use intersection_receiver_selection::IndexedGetThroughIntersection;
