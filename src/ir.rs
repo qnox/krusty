@@ -2159,6 +2159,10 @@ pub struct IrFile {
     /// Source operator, conversion, indexing and member calls realized as builtin operations, on
     /// the node that realizes each.
     pub builtin_calls: crate::fx_hash::HashMap<ExprId, IrBuiltinCall>,
+    /// The values that realize a source array construction: an array constructor (`IntArray(n)`,
+    /// `Array(n) { … }`) or `arrayOfNulls`. No one else holds such an array, so a vararg it is
+    /// spread into may keep it instead of a copy.
+    pub constructed_arrays: crate::fx_hash::HashSet<ExprId>,
     /// Blocks that realize a source safe call `receiver?.selector`: a receiver temporary and a
     /// null-guarded selector.
     pub safe_calls: crate::fx_hash::HashSet<ExprId>,
