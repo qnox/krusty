@@ -13,7 +13,7 @@ use crate::libraries::{
     LibraryType,
 };
 use crate::symbol_source::SymbolSource;
-use crate::types::{Ty, TypeName, TypeVariance};
+use crate::types::{type_parameter_source_name, Ty, TypeName, TypeVariance};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BackendFactError {
@@ -63,6 +63,57 @@ pub trait BackendClassifierSource {
     /// Whether `ancestor` is `classifier` or one of the supertypes its facts publish, transitively.
     fn is_subclassifier(&self, classifier: TypeName, ancestor: TypeName) -> bool {
         is_subclassifier(self, classifier, ancestor)
+    }
+
+    /// The one most specific classifier, other than `Any`, that every one of `classifiers` is or
+    /// inherits from: the common supertype kotlinc maps an intersection of them to. Several
+    /// incomparable shared supertypes, or none, name no classifier.
+    fn single_common_supertype(&self, classifiers: &[TypeName]) -> Option<TypeName> {
+        let mut common: Option<Vec<TypeName>> = None;
+        for &classifier in classifiers {
+            let mut ancestors = vec![classifier];
+            let mut seen = crate::fx_hash::HashSet::default();
+            let mut pending = vec![classifier];
+            while let Some(next) = pending.pop() {
+                if !seen.insert(next) {
+                    continue;
+                }
+                if let Some(fact) = self.classifier(next) {
+                    for &supertype in fact.supertypes.iter() {
+                        ancestors.push(supertype);
+                        pending.push(supertype);
+                    }
+                }
+            }
+            common = Some(match common {
+                None => ancestors,
+                Some(shared) => shared
+                    .into_iter()
+                    .filter(|candidate| ancestors.contains(candidate))
+                    .collect(),
+            });
+        }
+        let shared = common?;
+        let mut distinct = Vec::new();
+        for candidate in shared {
+            if candidate != crate::types::wk::any() && !distinct.contains(&candidate) {
+                distinct.push(candidate);
+            }
+        }
+        let shared = distinct;
+        let most_specific = shared
+            .iter()
+            .copied()
+            .filter(|candidate| {
+                !shared
+                    .iter()
+                    .any(|other| other != candidate && self.is_subclassifier(*other, *candidate))
+            })
+            .collect::<Vec<_>>();
+        match most_specific.as_slice() {
+            [only] => Some(*only),
+            _ => None,
+        }
     }
 
     /// Every interface `classifier` is a proper subclassifier of, through the supertypes its facts
@@ -154,6 +205,8 @@ pub struct BackendClassifierFact {
     /// declaration.
     pub own_type_parameter_count: usize,
     pub type_param_variances: Box<[TypeVariance]>,
+    /// The names of those own parameters, in declaration order, as a generic signature spells them.
+    pub own_type_parameter_names: Box<[String]>,
     pub value_underlying: Option<Ty>,
     pub value_declaration: Option<crate::types::DeclaredValueClass>,
     /// The role its provider published for the declaration in type checks and casts.
@@ -276,6 +329,7 @@ impl BackendClassifierFact {
             annotations: Box::default(),
             own_type_parameter_count: 0,
             type_param_variances: Box::default(),
+            own_type_parameter_names: Box::default(),
             value_underlying: None,
             value_declaration: None,
             role: None,
@@ -307,6 +361,14 @@ impl BackendClassifierFact {
             annotations: shape.annotations.clone().into_boxed_slice(),
             own_type_parameter_count: shape.own_type_parameter_count,
             type_param_variances: shape.type_param_variances().to_vec().into_boxed_slice(),
+            // A module provider keys its parameters by declaration; a signature spells them as
+            // the source does.
+            own_type_parameter_names: shape
+                .type_params()
+                .iter()
+                .take(shape.own_type_parameter_count)
+                .map(|name| type_parameter_source_name(name).to_owned())
+                .collect(),
             value_underlying: shape.value_underlying,
             value_declaration: shape.value_declaration.clone(),
             role: shape.classifier_role(),
@@ -594,6 +656,21 @@ impl BackendModuleFacts {
                 .ok_or(BackendFactError::IncompleteClassifier(
                     classifier.classifier,
                 ))? as usize;
+            let own_type_parameter_names = index
+                .own_type_parameter_types(declaration)
+                .ok_or(BackendFactError::IncompleteClassifier(
+                    classifier.classifier,
+                ))?
+                .iter()
+                .map(|parameter| {
+                    parameter
+                        .ty_param_name()
+                        .map(|name| type_parameter_source_name(name).to_owned())
+                        .ok_or(BackendFactError::IncompleteClassifier(
+                            classifier.classifier,
+                        ))
+                })
+                .collect::<Result<Box<[_]>, _>>()?;
             let mut value_underlying = None;
             let mut value_declaration = None;
             if flags.has(crate::fir::DeclarationFlags::VALUE) {
@@ -653,6 +730,7 @@ impl BackendModuleFacts {
                     .into_boxed_slice(),
                 own_type_parameter_count,
                 type_param_variances,
+                own_type_parameter_names,
                 value_underlying,
                 value_declaration,
                 // A source declaration is neither a mapped collection builtin nor a `FunctionN`;

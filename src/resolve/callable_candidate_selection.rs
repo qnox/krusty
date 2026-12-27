@@ -12,7 +12,7 @@ pub(super) fn is_exact_argument_rank(expected: Ty, actual: Ty) -> bool {
 
 /// The call-site signature's parameters, before inference binds its variables, in the order of
 /// the scored shape. `None` when the shape names a parameter the signature does not declare.
-fn shaped_declared_parameters(
+pub(super) fn shaped_declared_parameters(
     signature: &crate::libraries::GenericSig,
     shape: &ContextualCallShape,
 ) -> Option<Vec<Ty>> {
@@ -710,9 +710,9 @@ impl Checker<'_> {
                         &source,
                         &result_signature,
                         type_args,
+                        &receiver_bindings,
                         &mut bindings,
-                        &widening_bindings,
-                        expected,
+                        crate::symbol_resolver::ExpectedResult::new(&widening_bindings, expected),
                         |actual, bound| self.receiver_is_assignable(actual, bound),
                     );
                     // A nested generic call may already have a concrete probe type even though the

@@ -5,7 +5,8 @@
 //! inherited declaration whose inputs it overrides. Names that keep more than one slot are
 //! published, as well as a single inherited fake-override slot merging unrelated sibling supertype
 //! declarations so JVM call-site realization can select the first supertype's descriptor in
-//! preorder.
+//! preorder, and a slot holding a hidden renamed Java method: any other single slot is one member
+//! on every target.
 
 use super::{
     applied_parameters_with_receiver, declarations_by_target, declared_functions, function_target,
@@ -156,15 +157,19 @@ fn name_slots(
             None => slots.push((slot, vec![member.function])),
         }
     }
-    (slots.len() > 1 || has_unrelated_sibling_fake_override(source, &slots)).then(|| {
-        ResolvedFunctionSlotFamily {
+    let hidden_renamed = slots
+        .iter()
+        .flat_map(|(_, functions)| functions)
+        .any(|function| function.hidden_renamed);
+    (slots.len() > 1 || hidden_renamed || has_unrelated_sibling_fake_override(source, &slots)).then(
+        || ResolvedFunctionSlotFamily {
             name: name.into(),
             slots: slots
                 .into_iter()
                 .map(|(_, functions)| functions.into_boxed_slice())
                 .collect(),
-        }
-    })
+        },
+    )
 }
 
 fn has_unrelated_sibling_fake_override(
@@ -241,6 +246,7 @@ fn declared_slot_function(
         applied_result: result,
         parameter_identities: identities,
         suspend: implementation.suspend,
+        hidden_renamed: false,
     }
 }
 
@@ -276,5 +282,6 @@ fn inherited_slot_function(
             "applied slot function result",
         ),
         suspend: applied.flags.suspend,
+        hidden_renamed: applied.flags.hidden_renamed && !applied.flags.is_final,
     })
 }

@@ -747,6 +747,7 @@ pub(super) fn record_for_test(ir: &mut IrFile) {
         type_parameters: Vec::new(),
         params,
         ret,
+        extension_receiver_position: None,
     };
     let descriptor = Ty::obj(PLUGIN_GENERATED_DESCRIPTOR);
     ir.plugin_facts.record(SerializationRuntime {
@@ -761,6 +762,7 @@ pub(super) fn record_for_test(ir: &mut IrFile) {
             type_parameters: Vec::new(),
             params: vec![Ty::String, Ty::Boolean],
             ret: Ty::Unit,
+            extension_receiver_position: None,
         },
         push_annotation: bound(Ty::Unit, vec![Ty::obj("kotlin/Annotation")], 30),
         push_class_annotation: bound(Ty::Unit, vec![Ty::obj("kotlin/Annotation")], 31),

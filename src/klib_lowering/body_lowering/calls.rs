@@ -1352,16 +1352,35 @@ impl BodyLowering<'_> {
         access: &KlibIrMemberAccess,
         ty: Ty,
     ) -> Lowered<ExprId> {
-        if !access.type_arguments.is_empty() {
-            return Err(mismatch("a local function is called with type arguments"));
+        if access.type_arguments.len() != local.formals.len() {
+            return Err(mismatch(
+                "a local function is called with another number of type arguments than it declares",
+            ));
         }
+        // Its parameters and result name its own type parameters; the call reads them at the
+        // type arguments it serializes.
+        let bound = self.bind_type_arguments(
+            &local.formals,
+            access,
+            &crate::fx_hash::HashMap::default(),
+            &crate::fx_hash::HashMap::default(),
+            None,
+        )?;
+        let substitute =
+            |ty: Ty| crate::types::ty_subst_formals(ty, &local.formals, &bound.bindings);
+        let params: Vec<Ty> = local
+            .params
+            .iter()
+            .map(|&param| substitute(param))
+            .collect();
+        let ret = substitute(local.ret);
         let mut operands = self.call_operands(
             access,
             ty,
             CalleeShape {
                 receiver: None,
-                params: &local.params,
-                ret: local.ret,
+                params: &params,
+                ret,
                 declared_result: local.ret,
                 context_count: local.context_count,
                 class_type_parameters: &[],
@@ -1374,7 +1393,10 @@ impl BodyLowering<'_> {
         let start = local.capture_start;
         operands.args.splice(start..start, captures);
         let call = self.ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::local(local.fun)),
+            callee: Box::new(Callee::Local {
+                function: local.fun,
+                type_arguments: bound.values,
+            }),
             dispatch_receiver: None,
             args: operands.args,
         });
@@ -1652,6 +1674,19 @@ impl BodyLowering<'_> {
             if let Some(primitive) = self.linker.common_primitive(&signature)? {
                 return self.primitive_call(primitive, access, ty);
             }
+        }
+        if access.type_arguments.is_empty() && self.linker.coroutine_context(&signature)? {
+            // The same checked read a source `coroutineContext` lowers to, which the coroutine
+            // preparation realizes on the continuation of the body it is lowered into.
+            let read = self.ir.add_expr(IrExpr::Call {
+                callee: Box::new(Callee::Intrinsic {
+                    operation: IrIntrinsic::CoroutineContext,
+                    ret: ty,
+                }),
+                dispatch_receiver: None,
+                args: Vec::new(),
+            });
+            return Ok(self.typed(read, ty));
         }
         let mut linked = match self.linker.link_accessor(self.ir, accessor)? {
             LinkedAccessorCall::Property(linked) => linked,

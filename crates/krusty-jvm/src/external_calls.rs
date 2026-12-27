@@ -2672,6 +2672,7 @@ mod tests {
                 annotations: Box::new([]),
                 own_type_parameter_count: 0,
                 type_param_variances: Box::new([]),
+                own_type_parameter_names: Box::default(),
                 value_underlying: Some(Ty::obj("kotlin/IntArray")),
                 value_declaration: None,
                 role: None,
@@ -2689,6 +2690,7 @@ mod tests {
             name: "clone".into(),
             physical_name: None,
             reflection_name: None,
+            multifile_facade: None,
             physical_owner,
             visibility: krusty::types::Visibility::Public,
             declaration_owner: Some(SemanticCallableOwner::Classifier(krusty::types::type_name(

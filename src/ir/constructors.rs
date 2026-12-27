@@ -455,6 +455,14 @@ pub enum IrCheckedConstructorTarget {
 pub struct IrExternalConstructorTarget {
     pub declaration: crate::fir::ExternalCallableId,
     pub descriptor: Option<String>,
+    /// The delegation leaves arguments out, so it reaches the dependency's default-argument entry
+    /// of this constructor: the constructor's whole frame, with a placeholder in each omitted
+    /// parameter, then the omission masks.
+    pub default_entry: bool,
+    /// The operands ahead of the declared parameters in the delegation: the enclosing instance of
+    /// an inner dependency superclass. The default entry's omission masks count only the
+    /// declared parameters after them.
+    pub prefix: u32,
 }
 
 impl IrExternalConstructorTarget {
@@ -462,6 +470,8 @@ impl IrExternalConstructorTarget {
         Self {
             declaration,
             descriptor: None,
+            default_entry: false,
+            prefix: 0,
         }
     }
 }
