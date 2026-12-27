@@ -77,7 +77,6 @@ inline/inline5.kt
 inline/typeParameterSymbolIsUnbound.kt
 inlineClasses/bridgesWhenInlineClassImplementsGenericInterfaceGeneric.kt
 inlineClasses/dnnInValue.kt
-inlineEvaluationOrder/inlineFunctionAsParameterOfQualifiedCall.kt
 innerClass/inheritanceMultipleModules1.kt
 innerClass/multipleModules.kt
 innerNested/passingOuterRef.kt
