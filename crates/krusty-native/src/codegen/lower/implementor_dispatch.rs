@@ -554,6 +554,27 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 },
             }]);
         }
+        // `CharSequence.length` reads the same runtime text as `get`: through the walk thunk of any
+        // object that has one, and the linked declaration for the rest.
+        if signature.params.is_empty()
+            && signature.ret == Ty::Int
+            && signature.owner.semantic_classifier().is_some_and(|owner| {
+                owner == krusty::types::type_name("kotlin/CharSequence")
+                    && super::super::super::intrinsics::is_non_string_text_length(
+                        owner,
+                        signature.name,
+                    )
+            })
+        {
+            return Ok(vec![RuntimeImplementation {
+                receiver: RuntimeReceiver::Predicate("kt_has_text_index"),
+                call: RuntimeCall::Function {
+                    symbol: "kt_string_length",
+                    parameters: vec![any()],
+                    result: Ty::Int,
+                },
+            }]);
+        }
         let mut implementations = Vec::new();
         if super::super::super::intrinsics::is_comparable_compare_to(signature) {
             implementations.push(RuntimeImplementation {

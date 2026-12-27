@@ -28,6 +28,7 @@ enum DeclarationShape {
         vararg: bool,
         defaulted: bool,
     },
+    TypeParameter,
 }
 
 struct RecordedDeclaration {
@@ -141,6 +142,29 @@ impl Checker<'_> {
         );
     }
 
+    /// Record the type parameters the declaration starting at `declaration_start` declares.
+    pub(super) fn record_type_parameter_declarations(
+        &mut self,
+        declaration_start: u32,
+        names: &[String],
+    ) {
+        let Some(spans) = self.file.type_parameter_name_spans.get(&declaration_start) else {
+            return;
+        };
+        let list = ScopeFrame::next();
+        for (name, name_span) in names.iter().zip(spans) {
+            self.declaration_conflicts.record(
+                list,
+                ConflictSpace::TypeParameters,
+                name,
+                RecordedDeclaration {
+                    name_span: *name_span,
+                    shape: DeclarationShape::TypeParameter,
+                },
+            );
+        }
+    }
+
     /// Report every group of declarations that share a name, once the file is checked.
     pub(super) fn report_declaration_conflicts(&mut self) {
         let recorded = std::mem::take(&mut self.declaration_conflicts.groups);
@@ -169,6 +193,7 @@ impl Checker<'_> {
                                     } => declaration_rendering::value_parameter(
                                         &source, &name, ty, vararg, defaulted,
                                     ),
+                                    DeclarationShape::TypeParameter => name.clone(),
                                 },
                             })
                             .collect(),
