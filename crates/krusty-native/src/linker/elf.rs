@@ -503,6 +503,8 @@ fn align_up(value: u64, align: u64) -> u64 {
 /// Globals are never entered as locals, so a weak definition does not capture its own object's
 /// references when another object supplies the strong one: every reference to a global name,
 /// wherever it is, resolves through the same table.
+thread_local! { static PROBE_LOCALS: std::cell::RefCell<Vec<(u64, String)>> = const { std::cell::RefCell::new(Vec::new()) }; }
+
 struct Symbols {
     strong: HashMap<String, u64>,
     weak: HashMap<String, u64>,
@@ -560,6 +562,7 @@ impl Symbols {
                     }
                 };
                 if symbol.is_local() {
+                    if let Ok(n) = symbol_name(&symbol) { if !n.is_empty() { PROBE_LOCALS.with(|l| l.borrow_mut().push((address, n.to_string()))); } }
                     symbols.locals.insert((file_index, symbol.index()), address);
                     continue;
                 }
@@ -782,6 +785,19 @@ fn link_with(
         recorded(&symbols, target)
     })?;
     symbols.strong.extend(bound);
+    if let Ok(path) = std::env::var("KRUSTY_LINK_MAP") {
+        let mut rows: Vec<(u64, &String)> = symbols
+            .strong
+            .iter()
+            .chain(symbols.weak.iter())
+            .map(|(name, address)| (*address, name))
+            .collect();
+        let locals: Vec<(u64, String)> = PROBE_LOCALS.with(|l| l.borrow().clone());
+        let mut text: String = locals.iter().map(|(a, n)| format!("{a:x} {n}\n")).collect();
+        rows.sort();
+        text.extend(rows.iter().map(|(a, n)| format!("{a:x} {n}\n")));
+        let _ = std::fs::write(path, text);
+    }
     let entry = symbols
         .global("_start")
         .ok_or_else(|| ProgramLinkError::UndefinedSymbol("_start".into()))?;
