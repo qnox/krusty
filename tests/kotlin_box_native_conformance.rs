@@ -1893,6 +1893,16 @@ fn native_official_dependency_construction_leaving_defaults_runs_the_default_ent
     );
 }
 
+/// A consumer calls a member extension of a library's companion object, leaving its default out:
+/// the call reaches the declaration's default entry.
+#[test]
+fn native_official_member_extension_of_an_object_leaving_a_default_runs_the_default_entry() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/OmittedDefaultOfObjectMemberExtension.kt"),
+        "OmittedDefaultOfObjectMemberExtension",
+    );
+}
+
 /// A library body calls an abstract member of an internal class of its own library.
 #[test]
 fn native_official_dependency_calls_an_abstract_member_of_an_internal_class_runs() {
