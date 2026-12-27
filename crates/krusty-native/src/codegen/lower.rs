@@ -1238,7 +1238,7 @@ pub(super) struct PendingFinally {
 impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// The function this body is being lowered for; see [`enclosing_function_name`].
     fn lowered_function(&self) -> String {
-        enclosing_function_name(&self.file.ir, &self.scope)
+        enclosing_function_name(self.file.ir, &self.scope)
     }
 
     /// How a semantic type is carried in this file; see [`FileLowering::carrier`].
