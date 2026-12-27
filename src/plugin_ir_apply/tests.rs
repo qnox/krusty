@@ -356,6 +356,7 @@ fn verify_class_header_refuses_mutated_header_or_method_count() {
         visibility: Visibility::Public,
         modality: Modality::Final,
         super_types: vec![any],
+        constructor: None,
         functions: Vec::new(),
     };
     let source = SourceFileId::from_raw(0);

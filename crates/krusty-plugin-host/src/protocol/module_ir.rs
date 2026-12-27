@@ -10,9 +10,9 @@ use super::{
 };
 use krusty_plugin_api::ir::{
     BlockIr, BodyIr, BranchIr, CallIr, CallOrigin, Callee, CatchIr, ClassIr, ClassKind, Constant,
-    ExpressionIr, ExpressionKind, FileIr, FunctionExpressionIr, FunctionIr, Modality, ModuleIr,
-    ParameterIr, PropertyIr, Span, StatementIr, TryIr, ValueId, VariableIr, Visibility, WhenIr,
-    WhenOrigin,
+    ConstructorIr, ExpressionIr, ExpressionKind, FileIr, FunctionExpressionIr, FunctionIr,
+    Modality, ModuleIr, ParameterIr, PropertyIr, Span, StatementIr, TryIr, ValueId, VariableIr,
+    Visibility, WhenIr, WhenOrigin,
 };
 
 pub(super) fn put_module(payload: &mut Vec<u8>, module: &ModuleIr) {
@@ -52,6 +52,10 @@ fn put_class(payload: &mut Vec<u8>, class: &ClassIr) {
         Modality::Abstract => 2,
     });
     put_list(payload, &class.super_types, put_type);
+    payload.push(u8::from(class.constructor.is_some()));
+    if let Some(constructor) = &class.constructor {
+        put_constructor(payload, constructor);
+    }
     put_list(payload, &class.functions, put_function);
     put_list(payload, &class.properties, put_property);
 }
@@ -73,6 +77,12 @@ fn put_function(payload: &mut Vec<u8>, function: &FunctionIr) {
     put_list(payload, &function.parameters, put_parameter);
     put_type(payload, &function.return_type);
     put_body(payload, &function.body);
+}
+
+fn put_constructor(payload: &mut Vec<u8>, constructor: &ConstructorIr) {
+    put_span(payload, constructor.span);
+    put_visibility(payload, constructor.visibility);
+    put_list(payload, &constructor.parameters, put_parameter);
 }
 
 fn put_parameter(payload: &mut Vec<u8>, parameter: &ParameterIr) {
@@ -130,6 +140,10 @@ fn put_expression(payload: &mut Vec<u8>, expression: &ExpressionIr) {
         }
         ExpressionKind::GetImplicitArgument(value) => {
             payload.push(12);
+            put_u32(payload, value.0);
+        }
+        ExpressionKind::GetInitializerParameter(value) => {
+            payload.push(13);
             put_u32(payload, value.0);
         }
         ExpressionKind::SetValue { value, to } => {
@@ -364,6 +378,14 @@ fn read_class(payload: &mut Payload) -> io::Result<ClassIr> {
             tag => return Err(malformed(format!("unknown modality {tag}"))),
         },
         super_types: payload.list(read_type)?,
+        constructor: match payload.byte()? {
+            0 => None,
+            _ => Some(ConstructorIr {
+                span: read_span(payload)?,
+                visibility: read_visibility(payload)?,
+                parameters: payload.list(read_parameter)?,
+            }),
+        },
         functions: payload.list(read_function)?,
         properties: payload.list(read_property)?,
     })
@@ -511,6 +533,7 @@ fn read_expression(payload: &mut Payload) -> io::Result<ExpressionIr> {
         })),
         11 => ExpressionKind::GetObject(read_class_name(payload)?),
         12 => ExpressionKind::GetImplicitArgument(ValueId(payload.u32()?)),
+        13 => ExpressionKind::GetInitializerParameter(ValueId(payload.u32()?)),
         tag => return Err(malformed(format!("unknown expression kind {tag}"))),
     };
     Ok(ExpressionIr { span, kind })
@@ -848,6 +871,15 @@ mod tests {
                 nullable: false,
                 annotations: Vec::new(),
             }],
+            constructor: Some(ConstructorIr {
+                span: Span { start: 6, end: 9 },
+                visibility: Visibility::Private,
+                parameters: vec![ParameterIr {
+                    span: Span { start: 7, end: 8 },
+                    name: "held".into(),
+                    ty: int.clone(),
+                }],
+            }),
             functions: vec![FunctionIr {
                 span: Span { start: 2, end: 18 },
                 name: "helper".into(),
