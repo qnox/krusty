@@ -111,6 +111,24 @@ pub(crate) fn clone_body_into_declaration(
     (copy, cloned)
 }
 
+/// Clone the delegate expression of member property `property` as part of a constructor a plugin
+/// adds to the class. The copy is written in that constructor, so its lambdas are the class
+/// initializer's (`_init_$lambda$0`), not the property's (`p_delegate$lambda$0`).
+pub(crate) fn clone_delegate_into_constructor(
+    ir: &mut IrFile,
+    root: ExprId,
+    property: &str,
+) -> ExprId {
+    let (copy, cloned) = clone_expression_dag(ir, root);
+    let mut copies = CopiedLambdas {
+        declaration: Some((property.to_owned(), String::new())),
+        lifting_container: Some((format!("{property}$delegate"), "<init>".to_owned())),
+        ..CopiedLambdas::default()
+    };
+    give_copied_lambdas_their_own_identity(ir, &cloned, &mut copies);
+    copy
+}
+
 /// What one copy has made so far: each original lambda's own copy (a lambda is reached both from
 /// its value's inline body and from its implementation's body), the lifting position each copy
 /// takes in place of its original's, by sequence, and the class name each copied lambda's class
@@ -122,6 +140,8 @@ struct CopiedLambdas {
     class_prefixes: Vec<(super::IrLocalClassNameProvenance, Box<[String]>)>,
     /// The name of the declaration the copied body came from and of the one it now belongs to.
     declaration: Option<(String, String)>,
+    /// The lifting container the copied body came from and the one its callables now lift into.
+    lifting_container: Option<(String, String)>,
 }
 
 fn give_copied_lambdas_their_own_identity(
@@ -269,9 +289,11 @@ fn own_lambda(ir: &mut IrFile, source: FunId, copies: &mut CopiedLambdas) {
         }
         // A lambda of the copied body itself is named in the declaration the body now belongs to.
         if let Some((original, declaration)) = &copies.declaration {
-            if let Some(first) = provenance.segments.first_mut() {
-                if first == original {
-                    first.clone_from(declaration);
+            if provenance.segments.first() == Some(original) {
+                if declaration.is_empty() {
+                    provenance.segments = provenance.segments[1..].into();
+                } else {
+                    provenance.segments[0].clone_from(declaration);
                 }
             }
         }
@@ -311,11 +333,27 @@ fn own_lambda(ir: &mut IrFile, source: FunId, copies: &mut CopiedLambdas) {
     }
     ir.lambda_origins.insert(target, origin);
     if let Some((sequence, mut site)) = ir.lifted_functions.get(&source).cloned() {
-        for step in site.path.iter_mut() {
-            step.position =
-                copied_lifting_position(ir, &sequence, step.position, &mut copies.positions);
+        let mut destination = sequence.clone();
+        if let Some((original, container)) = &copies.lifting_container {
+            if *sequence.container == **original {
+                destination.container = container.as_str().into();
+                site.container = destination.container.clone();
+                if let Some(&order) = ir.lifting_sequence_source_order.get(&sequence) {
+                    ir.lifting_sequence_source_order
+                        .entry(destination.clone())
+                        .or_insert(order);
+                }
+            }
         }
-        ir.lifted_functions.insert(target, (sequence, site));
+        for step in site.path.iter_mut() {
+            step.position = copied_lifting_position(
+                ir,
+                (&sequence, &destination),
+                step.position,
+                &mut copies.positions,
+            );
+        }
+        ir.lifted_functions.insert(target, (destination, site));
     }
     if let Some((_, cloned)) = body {
         give_copied_lambdas_their_own_identity(ir, &cloned, copies);
@@ -326,7 +364,7 @@ fn own_lambda(ir: &mut IrFile, source: FunId, copies: &mut CopiedLambdas) {
 /// other, numbered as the original's, nested in the copy of the lambda the original is nested in.
 fn copied_lifting_position(
     ir: &mut IrFile,
-    sequence: &super::IrLiftingSequence,
+    (sequence, destination): (&super::IrLiftingSequence, &super::IrLiftingSequence),
     position: u32,
     positions: &mut HashMap<(super::IrLiftingSequence, u32), u32>,
 ) -> u32 {
@@ -343,8 +381,8 @@ fn copied_lifting_position(
     };
     entry.scope = entry
         .scope
-        .map(|scope| copied_lifting_position(ir, sequence, scope, positions));
-    let entries = ir.lifting_sequences.entry(sequence.clone()).or_default();
+        .map(|scope| copied_lifting_position(ir, (sequence, destination), scope, positions));
+    let entries = ir.lifting_sequences.entry(destination.clone()).or_default();
     let copied = entries
         .keys()
         .next_back()
