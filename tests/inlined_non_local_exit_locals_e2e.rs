@@ -7,8 +7,7 @@ const RETURN: &str =
     include_str!("box_regressions/inlinedNonLocalReturnSplitsLocalsAroundFinally.kt");
 
 /// The same for a `break` and a `continue` of the caller's loop.
-const JUMPS: &str =
-    include_str!("box_regressions/inlinedNonLocalJumpSplitsLocalsAroundFinally.kt");
+const JUMPS: &str = include_str!("box_regressions/inlinedNonLocalJumpSplitsLocalsAroundFinally.kt");
 
 /// A return that runs two `finally` blocks: the locals resume once, behind the last copy.
 const TWO_FINALLY: &str =
