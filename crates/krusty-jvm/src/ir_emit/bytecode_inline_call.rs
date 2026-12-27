@@ -2449,6 +2449,32 @@ fn internal_package(internal: &str) -> &str {
     internal.rsplit_once('/').map_or("", |(package, _)| package)
 }
 
+/// Whether the code after an inlined lambda's return tests the lambda's result (`takeIf`'s
+/// `if (predicate(this))`), past the boxing a generic function type's result goes through. The
+/// dead test stays behind the return, so no safe-call fold applies to the target after it, as it
+/// does where the result is returned or dropped.
+fn result_feeds_condition(following: &[Node]) -> bool {
+    following
+        .iter()
+        .find_map(|node| match node {
+            Node::Insn(_) if is_inline_marker(node, None) => None,
+            Node::Insn(Insn::Type { op: 0xc0, .. }) => None,
+            Node::Insn(Insn::Method {
+                op: 0xb8 | 0xb6,
+                owner,
+                name,
+                ..
+            }) if owner.starts_with("java/lang/") && matches!(&**name, "valueOf" | "booleanValue") => {
+                None
+            }
+            Node::Insn(insn) => Some(insn),
+            _ => None,
+        })
+        .is_some_and(|insn| {
+            matches!(insn, Insn::Jump { op, .. } if (0x99..=0xa6).contains(op) || matches!(*op, 0xc6 | 0xc7))
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2593,30 +2619,4 @@ mod tests {
             krusty::libraries::InlineKind::CanInline,
         ));
     }
-}
-
-/// Whether the code after an inlined lambda's return tests the lambda's result (`takeIf`'s
-/// `if (predicate(this))`), past the boxing a generic function type's result goes through. The
-/// dead test stays behind the return, so no safe-call fold applies to the target after it, as it
-/// does where the result is returned or dropped.
-fn result_feeds_condition(following: &[Node]) -> bool {
-    following
-        .iter()
-        .find_map(|node| match node {
-            Node::Insn(_) if is_inline_marker(node, None) => None,
-            Node::Insn(Insn::Type { op: 0xc0, .. }) => None,
-            Node::Insn(Insn::Method {
-                op: 0xb8 | 0xb6,
-                owner,
-                name,
-                ..
-            }) if owner.starts_with("java/lang/") && matches!(&**name, "valueOf" | "booleanValue") => {
-                None
-            }
-            Node::Insn(insn) => Some(insn),
-            _ => None,
-        })
-        .is_some_and(|insn| {
-            matches!(insn, Insn::Jump { op, .. } if (0x99..=0xa6).contains(op) || matches!(*op, 0xc6 | 0xc7))
-        })
 }
