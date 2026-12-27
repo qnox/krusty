@@ -468,9 +468,24 @@ impl Checker<'_> {
         }
     }
 
+    /// The getter a `super.name` read names, reporting why when it selects none.
+    pub(super) fn read_super_property(
+        &mut self,
+        expression: ExprId,
+        receiver: ImplicitReceiverSelection,
+        qualifier: Option<&str>,
+        name: &str,
+    ) -> Option<ResolvedSuperCall> {
+        let target = self.select_super_property_accessor(receiver.clone(), qualifier, name, false);
+        if target.is_none() {
+            self.report_unresolved_super_property_read(expression, receiver, qualifier, name);
+        }
+        target
+    }
+
     /// A `super.name` read that selected no property: the abstract declaration it names is the
     /// error (`ABSTRACT_SUPER_CALL`, at the name), otherwise the property is not found.
-    pub(super) fn report_unresolved_super_property_read(
+    fn report_unresolved_super_property_read(
         &mut self,
         expression: ExprId,
         receiver: ImplicitReceiverSelection,
