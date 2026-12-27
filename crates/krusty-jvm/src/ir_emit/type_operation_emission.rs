@@ -630,7 +630,10 @@ impl Emitter<'_> {
         let identical_scalar = physical_arg.is_jvm_scalar()
             && jvm_ty.is_jvm_scalar()
             && semantic_arg.non_null() == target_semantic;
-        if identical_scalar && !self.ir.written_casts.contains(&expression) {
+        if identical_scalar
+            && (!self.ir.written_casts.contains(&expression)
+                || self.value_class_upcast(expression, arg))
+        {
             return;
         }
 
