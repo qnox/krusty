@@ -32,12 +32,72 @@ impl BodyLowering<'_, '_, '_> {
         let (Some(left), Some(right)) = (left, right) else {
             return Err("`compareTo` on `Unit`".into());
         };
-        self.runtime_call(
+        // An integral operand keeps the runtime's comparison; only a floating-point one has an
+        // ordered case that the machine answers.
+        if !matches!(operand, Ty::Float | Ty::Double) {
+            return self.runtime_call(
+                &format!("kt_compare_{suffix}"),
+                &[operand, operand],
+                ret,
+                &[left, right],
+            );
+        }
+        // Two ordered operands that differ are -1 or 1 from the machine comparison alone. Only
+        // two equal zeros (of either sign) and an unordered pair (a `NaN`) need Kotlin's total
+        // order, so only those reach the runtime.
+        let merge = self.builder.create_block();
+        self.builder.append_block_param(merge, types::I32);
+        let ordered = self.builder.create_block();
+        let rest = self.builder.create_block();
+        let equal = self.builder.create_block();
+        let total_order = self.builder.create_block();
+        let below = self.builder.ins().fcmp(FloatCC::LessThan, left, right);
+        let above = self.builder.ins().fcmp(FloatCC::GreaterThan, left, right);
+        let differ = self.builder.ins().bor(below, above);
+        self.builder.ins().brif(differ, ordered, &[], rest, &[]);
+
+        self.continue_in(ordered);
+        self.builder.seal_block(ordered);
+        let above = self.builder.ins().uextend(types::I32, above);
+        let below = self.builder.ins().uextend(types::I32, below);
+        let answer = self.builder.ins().isub(above, below);
+        self.builder.ins().jump(merge, &[BlockArg::Value(answer)]);
+
+        self.continue_in(rest);
+        self.builder.seal_block(rest);
+        let unordered = self.builder.ins().fcmp(FloatCC::Unordered, left, right);
+        let zero = if operand == Ty::Float {
+            self.builder.ins().f32const(0.0)
+        } else {
+            self.builder.ins().f64const(0.0)
+        };
+        let zeros = self.builder.ins().fcmp(FloatCC::Equal, left, zero);
+        let needs_total_order = self.builder.ins().bor(unordered, zeros);
+        self.builder
+            .ins()
+            .brif(needs_total_order, total_order, &[], equal, &[]);
+
+        self.continue_in(equal);
+        self.builder.seal_block(equal);
+        let same = self.builder.ins().iconst(types::I32, 0);
+        self.builder.ins().jump(merge, &[BlockArg::Value(same)]);
+
+        self.continue_in(total_order);
+        self.builder.seal_block(total_order);
+        let Some(answer) = self.runtime_call(
             &format!("kt_compare_{suffix}"),
             &[operand, operand],
             ret,
             &[left, right],
-        )
+        )?
+        else {
+            return Err("the runtime's `compareTo` answered no value".into());
+        };
+        self.builder.ins().jump(merge, &[BlockArg::Value(answer)]);
+
+        self.continue_in(merge);
+        self.builder.seal_block(merge);
+        Ok(Some(self.builder.block_params(merge)[0]))
     }
 
     /// A call of the standard library's `compareValues` whose operands both hold one builtin
