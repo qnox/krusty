@@ -1429,12 +1429,8 @@ fn order_members(found: Vec<FoundMember>) -> Vec<FoundMember> {
             0
         } else if *default_group {
             3
-        } else if member.kotlin_declared
-            || member.specification.physical_name == member.specification.source_name
-        {
-            1
         } else {
-            2
+            1
         }
     });
     grouped.into_iter().map(|(_, _, member)| member).collect()
