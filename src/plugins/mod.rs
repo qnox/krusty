@@ -1244,6 +1244,9 @@ fn triggered(ir: &IrFile, plugins: &registry::NativePlugins, ctx: &PluginContext
         || !ctx
             .classes_with(crate::types::type_name(serialization::SERIALIZABLE_FQ))
             .is_empty()
+        || serialization::serial_info_markers()
+            .into_iter()
+            .any(|marker| !ctx.classes_with(marker).is_empty())
 }
 
 /// The provider-confirmed kind of every serializer class a property's `@Serializable(with = …)`

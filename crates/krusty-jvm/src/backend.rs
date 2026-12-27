@@ -280,6 +280,7 @@ fn run_backend_passes_after_plugins(
     )
     .map_err(|_| SkipReason::SuperCalls)?;
     crate::annotation_constructions::lower_annotation_constructions(ir, facade);
+    crate::annotation_constructions::add_serial_info_implementations(ir, facade);
     crate::platform_visible_constructors::realize(ir);
     // A property's own annotations become a synthetic marker method — a JVM realization of a Kotlin
     // declaration that has no class-file form. Before the value-class pass, which renames a marker
@@ -1687,6 +1688,7 @@ impl Backend for JvmBackend {
         // realizes it as a generated concrete implementation before ordinary dependency
         // constructors are assigned physical descriptors/default stubs.
         crate::annotation_constructions::lower_annotation_constructions(&mut file.ir, &facade);
+        crate::annotation_constructions::add_serial_info_implementations(&mut file.ir, &facade);
         let mut default_call_operands =
             crate::default_call_operands::DefaultCallOperands::default();
         let mut property_realizations =

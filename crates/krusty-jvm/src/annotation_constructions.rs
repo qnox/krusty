@@ -10,7 +10,8 @@ use krusty::ir::{
     emitted_declaration_roots, EmittedDeclaration, ExprId, IrClass, IrCtorArg, IrEnclosure, IrExpr,
     IrField, IrFile,
 };
-use krusty::types::{type_name, Ty, TypeName};
+use krusty::plugins::serialization::SerialInfoAnnotationClasses;
+use krusty::types::{type_name, ClassifierDeclarationName, Ty, TypeName};
 
 /// The declared interface carried by an already-realized annotation implementation.
 pub(super) fn implementation_interface(ir: &IrFile, implementation: TypeName) -> Option<TypeName> {
@@ -25,6 +26,45 @@ pub(super) fn construction_interface(ir: &IrFile, expression: ExprId) -> Option<
         return None;
     };
     implementation_interface(ir, *internal)
+}
+
+/// Give each serial-info annotation class the serialization plugin recorded its nested `Impl`.
+pub(crate) fn add_serial_info_implementations(ir: &mut IrFile, facade: &str) {
+    let Some(SerialInfoAnnotationClasses(declared)) =
+        ir.plugin_facts.take::<SerialInfoAnnotationClasses>()
+    else {
+        return;
+    };
+    for interface in declared {
+        let class = ir
+            .class_id_by_name(interface)
+            .expect("a recorded annotation class is declared in this file");
+        let members = ir.classes[class as usize]
+            .fields
+            .iter()
+            .map(|field| (field.name.clone(), field.ty))
+            .collect::<Vec<_>>();
+        let name = interface.nested_child("Impl");
+        let mut implementation =
+            annotation_implementation(name, interface, &members, IrEnclosure::Classifier(class));
+        implementation.annotation_impl_is_member = true;
+        implementation.declaration_name = Some(ClassifierDeclarationName::Nested {
+            owner: interface,
+            name: "Impl".into(),
+        });
+        implementation.enclosure = None;
+        crate::local_class_names::record_generated_child_path(
+            ir,
+            name,
+            Some(interface),
+            facade,
+            "Impl",
+        );
+        if let Some(defaults) = ir.class_ctor_defaults_name(interface).cloned() {
+            ir.insert_class_ctor_defaults_name(name, defaults);
+        }
+        ir.add_class(implementation);
+    }
 }
 
 pub(crate) fn lower_annotation_constructions(ir: &mut IrFile, facade: &str) {
@@ -386,6 +426,7 @@ fn annotation_implementation(
         is_fun_interface: false,
         is_annotation: false,
         annotation_impl_of: Some(interface),
+        annotation_impl_is_member: false,
         is_sealed: false,
         sealed_subclasses: Default::default(),
         is_abstract: false,
