@@ -14,7 +14,8 @@ sealed class Either<out A, out B> {
         return this is Left<A>
     }
 
-    fun describe(): String = if (isLeft()) "left" else "right"
+    fun describe(): String =
+        if (isLeft()) "left " + (this as Left<A>).value else "right"
 }
 
 fun box(): String {
@@ -27,6 +28,6 @@ fun box(): String {
     val r: Either<Int, String> = Either.Right("ok")
     if (r.isLeft()) return "fail right branch"
     if (r.value.toString() != "ok") return "fail right value"
-    if (e.describe() != "left") return "fail describe: ${e.describe()}"
+    if (e.describe() != "left 41") return "fail describe: ${e.describe()}"
     return "OK"
 }
