@@ -364,7 +364,6 @@ compiler/testData/diagnostics/tests/callResolution/eagerLambdaAnalysis/complexFi
 compiler/testData/diagnostics/tests/callResolution/eagerLambdaAnalysis/constructorAndFunWithTheSameName.kt
 compiler/testData/diagnostics/tests/callResolution/eagerLambdaAnalysis/constructorCallWithLambdaArgumentAndThis.kt
 compiler/testData/diagnostics/tests/callResolution/eagerLambdaAnalysis/constructorSamAndFunWithTheSameName.kt
-compiler/testData/diagnostics/tests/callResolution/eagerLambdaAnalysis/dataFrameCase.kt
 compiler/testData/diagnostics/tests/callResolution/eagerLambdaAnalysis/genericMemberVsGenericFun.kt
 compiler/testData/diagnostics/tests/callResolution/eagerLambdaAnalysis/genericMemberVsNonGeneric.kt
 compiler/testData/diagnostics/tests/callResolution/eagerLambdaAnalysis/genericVsSuspend.kt
@@ -1791,7 +1790,6 @@ compiler/testData/diagnostics/tests/enum/classObjectInEnumPrivate.kt
 compiler/testData/diagnostics/tests/enum/compareTwoDifferentEnums.kt
 compiler/testData/diagnostics/tests/enum/constructorWithDefaultParametersOnly.kt
 compiler/testData/diagnostics/tests/enum/dontCreatePackageTypeForEnumEntry.kt
-compiler/testData/diagnostics/tests/enum/entries/entriesPropertyImportPrioritized.kt
 compiler/testData/diagnostics/tests/enum/entries/enumEntriesAmbiguityForbidden.kt
 compiler/testData/diagnostics/tests/enum/entries/enumEntriesAmbiguityPrioritized.kt
 compiler/testData/diagnostics/tests/enum/entries/javaEnumAdditionalCases.kt
@@ -2075,7 +2073,6 @@ compiler/testData/diagnostics/tests/funInterface/resolveFunInterfaceWithoutMainM
 compiler/testData/diagnostics/tests/funInterface/unitInCovariantPosition.kt
 compiler/testData/diagnostics/tests/funInterfaceDeclaration.kt
 compiler/testData/diagnostics/tests/functionAsExpression/Common.kt
-compiler/testData/diagnostics/tests/functionAsExpression/FunctionType.kt
 compiler/testData/diagnostics/tests/functionAsExpression/MissingParameterTypes.kt
 compiler/testData/diagnostics/tests/functionAsExpression/NameDeprecation.kt
 compiler/testData/diagnostics/tests/functionAsExpression/NonSuspendAnonFuncAsInitializerOfSuspendFunctionType.kt
@@ -2106,8 +2103,6 @@ compiler/testData/diagnostics/tests/functionLiterals/destructuringInLambdas/simp
 compiler/testData/diagnostics/tests/functionLiterals/destructuringInLambdas/underscore.kt
 compiler/testData/diagnostics/tests/functionLiterals/destructuringInLambdas/underscoreOld.kt
 compiler/testData/diagnostics/tests/functionLiterals/emptyLambdaTypeMismatchDiagnostic.kt
-compiler/testData/diagnostics/tests/functionLiterals/functionLIteralInBlockInIf.kt
-compiler/testData/diagnostics/tests/functionLiterals/functionLiteralWithoutArgumentList.kt
 compiler/testData/diagnostics/tests/functionLiterals/higherOrderCallMissingParameters.kt
 compiler/testData/diagnostics/tests/functionLiterals/kt16016.kt
 compiler/testData/diagnostics/tests/functionLiterals/kt47493.kt
@@ -3604,7 +3599,6 @@ compiler/testData/diagnostics/tests/multiplatform/duplicateSupertype.kt
 compiler/testData/diagnostics/tests/multiplatform/enum/constructorInHeaderEnum.kt
 compiler/testData/diagnostics/tests/multiplatform/enum/enumEntryWithBody.kt
 compiler/testData/diagnostics/tests/multiplatform/enum/javaEnum.kt
-compiler/testData/diagnostics/tests/multiplatform/enum/simpleEnum.kt
 compiler/testData/diagnostics/tests/multiplatform/errorProneAtomicArrayArgumentsInKMP.kt
 compiler/testData/diagnostics/tests/multiplatform/errorProneAtomicReferenceArgumentsInKMP.kt
 compiler/testData/diagnostics/tests/multiplatform/errorProneAtomicReferencePrimitivesInKMP.kt
@@ -3649,7 +3643,6 @@ compiler/testData/diagnostics/tests/multiplatform/headerClass/headerClassWithFun
 compiler/testData/diagnostics/tests/multiplatform/headerClass/implDataClass.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/inheritanceByDelegationInExpectClass.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/memberPropertyKinds.kt
-compiler/testData/diagnostics/tests/multiplatform/headerClass/modalityCheckForExplicitAndImplicitOverride.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/morePermissiveVisibilityOnActual.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/morePermissiveVisibilityOnActualViaTypeAlias_openMember.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/nestedClasses.kt
@@ -4226,7 +4219,6 @@ compiler/testData/diagnostics/tests/redeclarations/TopLevelPropertyVsClassifier.
 compiler/testData/diagnostics/tests/redeclarations/TypeAliasCtorVsFun.kt
 compiler/testData/diagnostics/tests/redeclarations/TypeAliasVsClass.kt
 compiler/testData/diagnostics/tests/redeclarations/TypeAliasVsProperty.kt
-compiler/testData/diagnostics/tests/redeclarations/interfaceTypeParameters.kt
 compiler/testData/diagnostics/tests/redeclarations/kotlinClassJavaClassNestedRedeclaration.kt
 compiler/testData/diagnostics/tests/redeclarations/kotlinClassJavaClassRedeclaration.kt
 compiler/testData/diagnostics/tests/redeclarations/kotlinEnumJavaEnumRedeclaration.kt

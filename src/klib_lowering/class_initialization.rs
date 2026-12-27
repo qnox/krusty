@@ -6,7 +6,7 @@
 
 use super::class_headers::{self, ClassMemberHeader};
 use super::decline::KlibBodyDeclineReason;
-use super::klib_types::semantic_type;
+use super::klib_types::semantic_type_in;
 use crate::fx_hash::HashSet;
 use crate::klib_libraries::{KlibCalleeOrigin, KlibDeclarationBodies};
 use crate::libraries::{
@@ -94,6 +94,18 @@ pub(super) struct SuperclassCall {
     /// Whether the unit materializes the superclass from its own admitted initialization. A
     /// superclass the target lays out itself is the target's, as `Any` is.
     pub(super) materialized: bool,
+}
+
+/// `id` as a type of the class `header` describes. A class private to a file of the class's own
+/// library, which a supertype or a type argument may name, is its file-local identity.
+fn header_type(
+    header: &ClassMemberHeader<'_, '_>,
+    id: crate::metadata::klib_ir::tree::KlibIrTypeId,
+) -> Result<Ty, KlibBodyDeclineReason> {
+    let resolve = |signature: &KlibIrSignature| {
+        super::same_library_class::classifier(header.bodies, &header.contract.module, signature)
+    };
+    semantic_type_in(header.arena, &header.types, id, &resolve)
 }
 
 fn mismatch(detail: &str) -> KlibBodyDeclineReason {
@@ -364,7 +376,7 @@ fn admit<'a, 'b>(
         .class
         .supertypes
         .iter()
-        .map(|&supertype| semantic_type(header.arena, &header.types, supertype))
+        .map(|&supertype| header_type(&header, supertype))
         .collect::<Result<Vec<_>, _>>()?;
     let Some(KlibIrBody::Block(statements)) = &header.function.body else {
         // A bodyless or synthetic constructor retains its separately authenticated target boundary.
@@ -375,7 +387,7 @@ fn admit<'a, 'b>(
         .this_receiver
         .as_ref()
         .ok_or_else(|| mismatch("a materialized class has no serialized instance receiver"))?;
-    if semantic_type(header.arena, &header.types, receiver.ty)? != contract.self_type() {
+    if header_type(&header, receiver.ty)? != contract.self_type() {
         return Err(mismatch(
             "a class instance receiver has another declared type",
         ));
@@ -505,7 +517,7 @@ fn superclass_delegation(
             let argument = argument.ok_or_else(|| {
                 mismatch("a superclass constructor delegation omits a type argument")
             })?;
-            semantic_type(header.arena, &header.types, argument)
+            header_type(header, argument)
         })
         .collect::<Result<Vec<_>, _>>()?;
     let KlibIrSignature::Public(signature) = &access.symbol.signature else {
@@ -580,7 +592,7 @@ fn superclass_delegation(
                 .class
                 .supertypes
                 .iter()
-                .filter_map(|&supertype| semantic_type(header.arena, &header.types, supertype).ok())
+                .filter_map(|&supertype| header_type(header, supertype).ok())
                 .find(|supertype| supertype.obj_internal() == Some(owner))
                 .ok_or_else(|| {
                     mismatch("an inner superclass is not among the class's supertypes")
@@ -701,14 +713,25 @@ fn own_delegation_from<'a, 'b>(
     }
     let header = class_headers::authenticate(selected, bodies)?;
     let contract = header.contract;
-    let Some(primary_signature) = &contract.primary_constructor else {
-        return Ok(None);
+    // A class without a primary constructor is initialized by one of its secondary constructors,
+    // which delegates to the superclass. A secondary constructor that delegates to another one of
+    // the class reaches that constructor, as one with a primary reaches the primary.
+    let primary = contract
+        .primary_constructor
+        .as_ref()
+        .map(|signature| KlibDependencyCallable {
+            module: contract.module.clone(),
+            declaration: KlibDeclarationSignature::Public(signature.clone()),
+        });
+    let own_signature = match (
+        &contract.primary_constructor,
+        &selected.identity().declaration,
+    ) {
+        (Some(primary), _) => primary,
+        (None, KlibDeclarationSignature::Public(own)) => own,
+        (None, _) => return Ok(None),
     };
-    let primary = KlibDependencyCallable {
-        module: contract.module.clone(),
-        declaration: KlibDeclarationSignature::Public(primary_signature.clone()),
-    };
-    if selected.identity() == &primary
+    if primary.as_ref() == Some(selected.identity())
         || header
             .function
             .regular_parameters
@@ -723,7 +746,7 @@ fn own_delegation_from<'a, 'b>(
         return Ok(None);
     };
     // A delegation to a superclass keeps the boundary.
-    let Some(target_signature) = constructor_of_same_class(access, primary_signature) else {
+    let Some(target_signature) = constructor_of_same_class(access, own_signature) else {
         return Ok(None);
     };
     let target = KlibDependencyCallable {
@@ -738,7 +761,7 @@ fn own_delegation_from<'a, 'b>(
         .map(|argument| {
             let argument = argument
                 .ok_or_else(|| mismatch("a delegation within the class omits a type argument"))?;
-            semantic_type(header.arena, &header.types, argument)
+            header_type(&header, argument)
         })
         .collect::<Result<Vec<_>, _>>()?;
     let own_formals = contract
@@ -754,7 +777,8 @@ fn own_delegation_from<'a, 'b>(
     // An inner class's delegation forwards the outer instance first, as its constructors take it.
     let inner = header.outer.is_some();
     let arguments = super::constructor_calls::constructor_arguments(access, inner)?;
-    let (target_selected, defaults) = if target == primary && contract.kind == TypeKind::Enum {
+    let target_is_primary = primary.as_ref() == Some(&target);
+    let (target_selected, defaults) = if target_is_primary && contract.kind == TypeKind::Enum {
         let Some(plan) = declared_instances_plan(contract, bodies, callees)? else {
             return Ok(None);
         };
@@ -791,11 +815,15 @@ fn own_delegation_from<'a, 'b>(
         ));
     }
     let admitted = match target_selected {
-        Some(selected) if target == primary && contract.is_value => {
+        Some(selected) if target_is_primary && contract.is_value => {
             arguments.iter().all(Option::is_some) && value_box_primary(selected, bodies, callees)?
         }
-        Some(selected) if target == primary => plan(selected, bodies, callees)?.is_some(),
-        Some(selected) => own_delegation_from(selected, bodies, callees, visited)?.is_some(),
+        Some(selected) if target_is_primary => plan(selected, bodies, callees)?.is_some(),
+        // Without a primary constructor the target initializes the class itself, or delegates on.
+        Some(selected) => {
+            plan(selected, bodies, callees)?.is_some()
+                || own_delegation_from(selected, bodies, callees, visited)?.is_some()
+        }
         None => true,
     };
     if !admitted {
@@ -870,17 +898,14 @@ fn value_box_primary(
     if !stored.final_ {
         return Ok(false);
     }
-    let parameter_type = semantic_type(header.arena, &header.types, parameter.ty)?;
+    let parameter_type = header_type(&header, parameter.ty)?;
     if !callees.same_type(stored.ty, parameter_type)
-        || !callees.same_type(
-            stored.ty,
-            semantic_type(header.arena, &header.types, *underlying_type)?,
-        )
+        || !callees.same_type(stored.ty, header_type(&header, *underlying_type)?)
     {
         return Ok(false);
     }
     if let Some(recorded_type) = initializer.ty {
-        let recorded_type = semantic_type(header.arena, &header.types, recorded_type)?;
+        let recorded_type = header_type(&header, recorded_type)?;
         if !callees.same_type(parameter_type, recorded_type) {
             return Ok(false);
         }
@@ -1259,7 +1284,8 @@ pub(super) fn target_class_delegation_callees(
 }
 
 /// The constructors that initialize an instance of the ordinary class `class`: its primary
-/// constructor, or each of its constructors when it has no primary one. A secondary constructor of
+/// constructor, or each of its constructors that delegates to the superclass when it has no primary
+/// one. A secondary constructor of
 /// a class with a primary one delegates to it and initializes nothing itself. `None` when the
 /// class's serialized constructors are not each one public declaration.
 pub(crate) fn initializing_constructors(
@@ -1268,7 +1294,26 @@ pub(crate) fn initializing_constructors(
 ) -> Option<Vec<KlibDependencyCallable>> {
     let constructors = match &class.primary_constructor {
         Some(primary) => vec![primary.clone()],
-        None => bodies.public_class_constructors(&class.module, &class.signature)?,
+        // A secondary constructor that delegates to another one of the class initializes nothing
+        // itself: the constructor it reaches does (`own_delegation`).
+        None => bodies
+            .public_class_constructors(&class.module, &class.signature)?
+            .into_iter()
+            .filter(|constructor| {
+                let identity = KlibDependencyCallable {
+                    module: class.module.clone(),
+                    declaration: KlibDeclarationSignature::Public(constructor.clone()),
+                };
+                !matches!(
+                    delegated_superclass_constructor(bodies, &identity),
+                    Some(KlibDependencyCallable {
+                        declaration: KlibDeclarationSignature::Public(target),
+                        ..
+                    }) if target.package() == constructor.package()
+                        && target.declaration() == constructor.declaration()
+                )
+            })
+            .collect(),
     };
     Some(
         constructors
