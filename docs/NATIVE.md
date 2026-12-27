@@ -91,6 +91,12 @@ how the global is kept consistent:
 - `init-once`: written before a second thread exists, constant afterwards.
 - `atomic`: accessed with C11 atomics, the memory order stated where it is used.
 
+A thread that calls foreign code does not unlock the mutator lock: it marks the lock as held by a
+thread that is away. A thread that waits for the lock takes it from an away holder with one
+compare-and-swap, and the holder takes it back on return if nobody did. A waiter also looks for the
+lock for a few microseconds before it sleeps, and the holder wakes no sleeper while one looks. Without
+this every short foreign call (a socket read or write) sleeps and wakes a thread across cores.
+
 Rules for new runtime code:
 
 1. A new mutable global gets a row in `state.tsv` with the tag that is true now; prefer `thread`,

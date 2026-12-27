@@ -85,3 +85,5 @@ workers	kt_next_worker_id	lock	worker numbering
 workers	kt_termination_futures	lock	termination futures
 workers	kt_worker_exits	atomic	futex word advanced with C11 atomics
 workers	kt_workers	lock	worker registry
+threads	kt_holder_away	atomic	true while the lock holder is inside a foreign call: a waiting thread takes the lock from it with one compare-and-swap
+threads	kt_spinners	atomic	count of threads looking for the lock before they sleep; the holder wakes no sleeper while it is above zero

@@ -163,3 +163,95 @@ fn threads_that_throw_and_catch_keep_their_own_exceptions_under_the_parallel_swi
     assert_eq!(parallel, plain);
     assert!(plain.ends_with("true\ntrue\ntrue\n"), "{plain}");
 }
+
+// PLATFORM-SPECIFIC: `Worker` and the POSIX calls exist only on Native. Four threads compute and
+// make a short foreign call after every step, the way a server's threads write to sockets; each
+// must get the answer it gets alone, and a fifth thread that stays inside a blocking `read` meanwhile
+// must not keep them from running. Waiting threads take the lock from a thread that is inside a
+// foreign call instead of sleeping until it is woken from another core.
+const FOREIGN_CALL_PROGRAM: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class, kotlinx.cinterop.ExperimentalForeignApi::class)
+
+import kotlin.concurrent.AtomicInt
+import kotlin.native.concurrent.Worker
+import kotlinx.cinterop.*
+import platform.posix.*
+
+val finished = AtomicInt(0)
+val blocked = AtomicInt(0)
+
+fun steps(seed: Int): Long {
+    val fd = open("/dev/null", O_WRONLY)
+    val buf = nativeHeap.allocArray<ByteVar>(1)
+    var sum = 0L
+    for (i in 0 until 20_000) {
+        var x = seed.toLong()
+        for (k in 0 until 200) { x = x * 31 + k }
+        sum += x
+        write(fd, buf, 1u)
+    }
+    close(fd)
+    return sum
+}
+
+class Result(var value: Long = 0L)
+
+fun main() {
+    val main = Worker.current
+    val ends = nativeHeap.allocArray<IntVar>(2)
+    check(pipe(ends) == 0)
+    val readEnd = ends[0]
+    val writeEnd = ends[1]
+    val blocker = Worker.start()
+    blocker.executeAfter(0) {
+        val byte = nativeHeap.allocArray<ByteVar>(1)
+        blocked.value = 1
+        read(readEnd, byte, 1u)
+        blocked.value = 2
+        main.executeAfter(0) {}
+    }
+    while (blocked.value == 0) main.park(1_000, true)
+    val expected = LongArray(4) { steps(it) }
+    val workers = Array(4) { Worker.start() }
+    val results = Array(4) { Result() }
+    for (i in 0 until 4) workers[i].executeAfter(0) {
+        results[i].value = steps(i)
+        finished.incrementAndGet()
+        main.executeAfter(0) {}
+    }
+    while (finished.value < 4) main.park(30_000_000, true)
+    for (i in 0 until 4) println(results[i].value == expected[i])
+    println(blocked.value)
+    write(writeEnd, nativeHeap.allocArray<ByteVar>(1), 1u)
+    while (blocked.value != 2) main.park(30_000_000, true)
+    println(blocked.value)
+    for (w in workers) w.requestTermination(true)
+    blocker.requestTermination(true)
+}
+"#;
+
+#[test]
+fn threads_that_make_short_foreign_calls_and_one_that_blocks_all_finish() {
+    let Some(root) = std::env::var_os("KRUSTY_KOTLIN_NATIVE").filter(|root| !root.is_empty())
+    else {
+        eprintln!("skipping: no Kotlin/Native distribution");
+        return;
+    };
+    let platform = Path::new(&root).join("klib/platform/linux_x64");
+    let posix = platform.join("org.jetbrains.kotlin.native.platform.posix");
+    let builtin = platform.join("org.jetbrains.kotlin.native.platform.builtin");
+    if !posix.exists() || !builtin.exists() {
+        eprintln!("skipping: no platform libraries");
+        return;
+    }
+    let (posix, builtin) = (posix.to_string_lossy(), builtin.to_string_lossy());
+    for extra in [&[][..], &["-Xnative-parallel"][..]] {
+        let mut arguments = vec!["-target", "linux_x64", "-l", &posix, "-l", &builtin];
+        arguments.extend_from_slice(extra);
+        let Some(output) = run(FOREIGN_CALL_PROGRAM, &arguments) else {
+            eprintln!("skipping: no linkable linux_x64 host");
+            return;
+        };
+        assert_eq!(output, "true\ntrue\ntrue\ntrue\n1\n2\n", "{extra:?}");
+    }
+}
