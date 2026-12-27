@@ -14,6 +14,8 @@ pub(super) struct DeclarationReference<'a> {
     /// The serialized target: a public declaration, or a function private to its file.
     pub(super) target: &'a KlibIrSignature,
     pub(super) access: &'a KlibIrMemberAccess,
+    /// The forwarding call the wrapper returns.
+    pub(super) call: KlibIrExprId,
     pub(super) arity: usize,
     pub(super) receiver: Option<BoundReceiver<'a>>,
     /// Whether the forwarding call passes the wrapper's first parameter as the dispatch receiver
@@ -215,6 +217,7 @@ pub(super) fn declaration_reference<'a>(
         invoke: *invoke,
         target: &target.signature,
         access,
+        call: *value,
         arity: family.arity(),
         receiver,
         dispatch,
