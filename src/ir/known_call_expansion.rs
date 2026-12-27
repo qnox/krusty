@@ -16,6 +16,9 @@ use crate::ir::Callee;
 
 /// The most expressions a function's body may have to be expanded at each of its calls.
 const EXPANDED_BODY_NODES: usize = 24;
+/// The largest body expanded because it has a single call site: the original stays, but its
+/// allocations then belong to its one caller.
+const SINGLE_CALL_BODY_NODES: usize = 600;
 
 impl IrFile {
     /// Expand every call of a small same-file function in place. Returns how many it expanded.
@@ -32,7 +35,7 @@ impl IrFile {
             let Some(body) = self.functions[caller].body else {
                 continue;
             };
-            if suspend.contains(&(caller as u32)) || candidates.contains_key(&(caller as u32)) {
+            if suspend.contains(&(caller as u32)) {
                 continue;
             }
             for site in self.call_sites_in(body) {
@@ -292,6 +295,7 @@ impl IrFile {
     /// no `tailrec` loop.
     fn expandable_functions(&self) -> HashMap<u32, ExprId> {
         let suspend: HashSet<u32> = self.suspend_funs.iter().copied().collect();
+        let call_counts = self.known_call_counts();
         let mut candidates = HashMap::default();
         for (index, function) in self.functions.iter().enumerate() {
             let Some(body) = function.body else {
@@ -302,7 +306,13 @@ impl IrFile {
             }
             let mut nodes = HashSet::default();
             crate::inline_expansion::mark_subtree(self, body, &mut nodes);
-            if nodes.len() > EXPANDED_BODY_NODES {
+            let single_call = call_counts.get(&(index as u32)) == Some(&1);
+            let limit = if single_call {
+                SINGLE_CALL_BODY_NODES
+            } else {
+                EXPANDED_BODY_NODES
+            };
+            if nodes.len() > limit {
                 continue;
             }
             let calls_local = nodes.iter().any(|&node| {
@@ -319,11 +329,33 @@ impl IrFile {
                     )
                 )
             });
-            if !calls_local {
+            // A function that calls itself, directly, is not expanded into its caller: the
+            // copy would still call it.
+            let calls_itself = nodes.iter().any(|&node| {
+                self.known_target(node)
+                    .is_some_and(|(target, _)| target == index as u32)
+            });
+            if !calls_itself && (single_call || !calls_local) {
                 candidates.insert(index as u32, body);
             }
         }
         candidates
+    }
+
+    /// How many call sites in this file name each function exactly.
+    fn known_call_counts(&self) -> HashMap<u32, usize> {
+        let mut counts: HashMap<u32, usize> = HashMap::default();
+        for function in &self.functions {
+            let Some(body) = function.body else {
+                continue;
+            };
+            for site in self.call_sites_in(body) {
+                if let Some((target, _)) = self.known_target(site) {
+                    *counts.entry(target).or_default() += 1;
+                }
+            }
+        }
+        counts
     }
 
     fn call_sites_in(&self, body: ExprId) -> Vec<ExprId> {
