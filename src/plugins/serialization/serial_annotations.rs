@@ -2,7 +2,7 @@
 //! serial-info annotation on a serialized property and class and pushes it onto the descriptor.
 
 use crate::fir::ExternalCallableId;
-use crate::fx_hash::HashMap;
+use crate::fx_hash::{HashMap, HashSet};
 use crate::ir::{
     AnnoValue, AppliedAnnotation, ExprId, IrAnnotationConstruction, IrConst, IrConstructorTarget,
     IrExpr, IrFile,
@@ -74,31 +74,36 @@ fn shape_of(ir: &IrFile, ctx: &PluginContext, annotation: TypeName) -> Option<Sh
 }
 
 /// The shapes of the annotation classes constructing `applied` can need and `ir` does not declare:
-/// the applied ones, and those their elements hold, transitively.
+/// the applied ones and those their elements hold, transitively, through the classes `ir` declares
+/// as well.
 pub(crate) fn external_shapes(
     ir: &IrFile,
     applied: impl Iterator<Item = TypeName>,
     classifiers: &dyn crate::types::ClassifierFactSource,
 ) -> HashMap<TypeName, AnnotationClassShape> {
+    let held = |ty: Ty| {
+        let ty = ty.non_null();
+        ty.array_read_elem().unwrap_or(ty).kotlin_class_internal()
+    };
     let mut shapes = HashMap::default();
+    let mut visited = HashSet::default();
     let mut pending = applied.collect::<Vec<_>>();
     while let Some(annotation) = pending.pop() {
-        if shapes.contains_key(&annotation)
-            || ir
-                .classes
-                .iter()
-                .any(|class| class.fq_name_id() == annotation)
-        {
+        if !visited.insert(annotation) {
             continue;
         }
-        let Some(shape) = classifiers.annotation_class_shape(annotation) else {
-            continue;
-        };
-        pending.extend(shape.members.iter().filter_map(|(_, ty)| {
-            let ty = ty.non_null();
-            ty.array_read_elem().unwrap_or(ty).kotlin_class_internal()
-        }));
-        shapes.insert(annotation, shape);
+        if let Some(class) = ir
+            .classes
+            .iter()
+            .find(|class| class.fq_name_id() == annotation)
+        {
+            if class.is_annotation {
+                pending.extend(class.fields.iter().filter_map(|field| held(field.ty)));
+            }
+        } else if let Some(shape) = classifiers.annotation_class_shape(annotation) {
+            pending.extend(shape.members.iter().filter_map(|&(_, ty)| held(ty)));
+            shapes.insert(annotation, shape);
+        }
     }
     shapes
 }
