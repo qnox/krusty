@@ -81,6 +81,35 @@ impl ConstPool {
         self.utf8_at(*descriptor_idx)
     }
 
+    /// The `BootstrapMethods` entry an `invokedynamic` call site constant names.
+    pub(super) fn invoke_dynamic_bootstrap(&self, idx: u16) -> Option<u16> {
+        match self.entry_at(idx)? {
+            Const::InvokeDynamic(bootstrap, _) => Some(*bootstrap),
+            _ => None,
+        }
+    }
+
+    /// Name every call site constant's bootstrap entry through `renumber`, keeping the pool's
+    /// lookup of existing entries in step.
+    pub(super) fn renumber_bootstrap_entries(&mut self, renumber: &[u16]) {
+        for slot in 1..=self.slot_entries.len() {
+            let Some(&entry) = self.slot_entries.get(slot - 1) else {
+                continue;
+            };
+            let Some(Const::InvokeDynamic(bootstrap, name_and_type)) =
+                self.entries.get_mut(entry as usize)
+            else {
+                continue;
+            };
+            let old = Const::InvokeDynamic(*bootstrap, *name_and_type);
+            *bootstrap = renumber[usize::from(*bootstrap)];
+            let new = Const::InvokeDynamic(*bootstrap, *name_and_type);
+            if self.dedup.remove(&old).is_some() {
+                self.dedup.insert(new, slot as u16);
+            }
+        }
+    }
+
     /// The descriptor of an `invokedynamic` call site.
     pub(super) fn invokedynamic_descriptor(&self, idx: u16) -> Option<&str> {
         let Const::InvokeDynamic(_, name_and_type) = self.entry_at(idx)? else {

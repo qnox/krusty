@@ -227,6 +227,10 @@ const NULL_ARRAY_ELEMENT_UNBOX: &str = include_str!("kotlinc_defects/nullArrayEl
 const READ_ONLY_LIST_IS_MUTABLE_LIST: &str =
     include_str!("kotlinc_defects/readOnlyListIsMutableList.kt");
 
+/// Every write a `MutableList` has, tried on read-only lists that pass `is MutableList`.
+const READ_ONLY_LIST_REFUSES_WRITES: &str =
+    include_str!("kotlinc_defects/readOnlyListRefusesWrites.kt");
+
 /// `FunctionReferenceEqualityAsksItsReceiver`: a bound reference compared with itself, over a
 /// receiver that is equal to nothing.
 const REFERENCE_SELF_EQUALITY: &str =
@@ -373,6 +377,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::JvmCompanionExtensionUseFromDependencyFailsToLower => Some(Defect {
+            fixed_on: &[],
+            source: include_str!("box_regressions/multimodule/companionExtensionsFromDependency.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Rejected,
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::JvmSamLambdaBoundErasedSlotFailsToLink => Some(Defect {
             fixed_on: &[],
             source: include_str!("kotlinc_defects/samLambdaBoundErasedSlot.kt"),
@@ -477,6 +491,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             separate_fragments: false,
             with_defect: Outcome::Answer("<null>".to_string()),
             fixed: Outcome::Answer("/ by zero".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
+        Quirk::NativeEncodesALoneSurrogateAsTheReplacementCharacter => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: include_str!("kotlinc_defects/stringEncodeLoneSurrogate.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("97,-17,-65,-67,98".to_string()),
+            fixed: Outcome::Answer("97,63,98".to_string()),
             wasm: None,
             otherwise: &[],
         }),
@@ -1096,9 +1120,11 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::NanResultFoldedToConstant
         | Quirk::StableDelegateCastReceiversAreInlined
         | Quirk::KlibReferenceAdapterParametersHaveAdapterOrigin
+        | Quirk::InlineReferenceTargetOpensItsOwnFrame
         | Quirk::NanOperandFoldedToConstant
         // A Native runtime detail has its program in `runtime_detail`.
-        | Quirk::SingleElementListIsArrayList => None,
+        | Quirk::SingleElementListIsArrayList
+        | Quirk::NativeUnboxedScalarIsReboxed => None,
     }
 }
 
@@ -1118,6 +1144,11 @@ fn runtime_detail(quirk: Quirk) -> Option<RuntimeDetail> {
             source: include_str!("kotlinc_native_runtime/singleElementListIsArrayList.kt"),
             kotlinc_native: "grew to 2; grew to 2",
             krusty: "read-only; read-only",
+        }),
+        Quirk::NativeUnboxedScalarIsReboxed => Some(RuntimeDetail {
+            source: include_str!("kotlinc_native_runtime/unboxedScalarIsReboxed.kt"),
+            kotlinc_native: "new box; new box",
+            krusty: "same box; same box",
         }),
         _ => None,
     }
@@ -1265,6 +1296,30 @@ fn krusty_reproduces_each_defect_by_default() {
     }
 }
 
+/// On Kotlin/Native a compilation follows the language by default: every defect and platform
+/// behavior is fixed, and only `-Xkotlinc-compatible` reproduces kotlinc-native's program.
+#[test]
+fn krusty_native_fixes_each_defect_by_default() {
+    let release = ReferenceProfile::of_release(environment_release());
+    for (quirk, defect, _) in defects() {
+        if !quirk.platforms().contains(&KotlincPlatform::Native) {
+            continue;
+        }
+        let expected = defect.outcome_after_fix(|remaining| {
+            release.has(remaining)
+                && !matches!(
+                    remaining.kind(),
+                    QuirkKind::Defect | QuirkKind::PlatformBehavior
+                )
+        });
+        if let Some((outcome, _)) =
+            native_outcome_and_diagnostics(defect.source, fragment_compilation(&defect), &[], false)
+        {
+            assert_eq!(outcome, expected, "{quirk:?} on Native by default");
+        }
+    }
+}
+
 /// The flag of the quirk's kind fixes it, alone or naming it; the other kind's flag does not.
 #[test]
 fn the_flag_of_each_quirks_kind_fixes_it() {
@@ -1321,6 +1376,47 @@ fn a_null_array_element_unbox_throws_a_catchable_npe_on_the_jvm() {
             Some(fixed.clone()),
             "{flag}"
         );
+    }
+}
+
+/// Where a program asks for the JVM's `is MutableList` answer, a read-only list of the Native
+/// runtime passes the check, and every write it then receives throws
+/// `UnsupportedOperationException` and leaves the list as it was, as the JVM's read-only lists do.
+/// Without the flag the list is no `MutableList` and no write reaches it.
+#[test]
+fn a_read_only_list_that_passes_the_jvms_check_refuses_every_write() {
+    let writes = Defect {
+        fixed_on: &[KotlincPlatform::Jvm],
+        source: READ_ONLY_LIST_REFUSES_WRITES,
+        separate_fragments: false,
+        java: &[],
+        with_defect: Outcome::Answer("read-only".to_string()),
+        fixed: Outcome::Answer("refused".to_string()),
+        wasm: None,
+        otherwise: &[],
+    };
+    if let Some(outcome) = kotlinc_outcome(KotlincPlatform::Jvm, &writes) {
+        assert_eq!(outcome, writes.fixed, "kotlinc on the JVM");
+    }
+    assert_eq!(
+        krusty_outcome(KotlincPlatform::Jvm, &writes, &[]),
+        Some(writes.fixed.clone())
+    );
+    let behavior = QuirkKind::PlatformBehavior
+        .fix_argument()
+        .expect("the kind has a flag");
+    let named = format!(
+        "{behavior}={}",
+        Quirk::ReadOnlyCollectionIsNoMutableCollection.name()
+    );
+    for (arguments, expected) in [
+        (&[][..], &writes.with_defect),
+        (&[behavior][..], &writes.fixed),
+        (&[named.as_str()][..], &writes.fixed),
+    ] {
+        if let Some(outcome) = krusty_outcome(KotlincPlatform::Native, &writes, arguments) {
+            assert_eq!(&outcome, expected, "{arguments:?}");
+        }
     }
 }
 
@@ -1423,6 +1519,8 @@ fn kotlinc_outcome(platform: KotlincPlatform, defect: &Defect) -> Option<Outcome
     let source = defect.source;
     match platform {
         KotlincPlatform::Jvm => {
+            let source = jvm_main_source(defect);
+            let source = source.as_str();
             let classpath = jvm_dependencies(defect);
             let mut arguments = common::language_directives::kotlinc_args(source);
             arguments.extend(plugin_arguments(source));
@@ -1560,9 +1658,54 @@ fn krusty_outcome(
     }
 }
 
+/// A JVM program written as a `// MODULE:` graph of a library and the program that uses it: the
+/// library's files, which kotlinc builds into a dependency, and the program's one `Main.kt`. Each
+/// carries the `// LANGUAGE:` directives of the whole program.
+struct JvmModuleGraph {
+    library: Vec<(String, String)>,
+    main: String,
+}
+
+fn jvm_module_graph(source: &str) -> Option<JvmModuleGraph> {
+    let modules = krusty::conformance::split_modules(source)?;
+    let [library, main] = modules.as_slice() else {
+        panic!("a JVM defect program is a library module and the module that uses it");
+    };
+    let header = source
+        .lines()
+        .filter(|line| line.starts_with("// LANGUAGE:"))
+        .map(|line| format!("{line}\n"))
+        .collect::<String>();
+    let [(_, main)] = main.files.as_slice() else {
+        panic!("the module that uses the library is one file");
+    };
+    Some(JvmModuleGraph {
+        library: library
+            .files
+            .iter()
+            .map(|(name, text)| (format!("{name}.kt"), format!("{header}{text}")))
+            .collect(),
+        main: format!("{header}{main}"),
+    })
+}
+
+/// The `Main.kt` a JVM compilation of `defect` compiles.
+fn jvm_main_source(defect: &Defect) -> String {
+    jvm_module_graph(defect.source).map_or_else(|| defect.source.to_owned(), |graph| graph.main)
+}
+
 /// Dependencies the fixture requires for both JVM compilation and execution.
 fn jvm_dependencies(defect: &Defect) -> Vec<std::path::PathBuf> {
     let mut dependencies = Vec::new();
+    if let Some(graph) = jvm_module_graph(defect.source) {
+        let library: Vec<(&str, &str)> = graph
+            .library
+            .iter()
+            .map(|(name, text)| (name.as_str(), text.as_str()))
+            .collect();
+        dependencies
+            .push(common::kotlinc_lib_out(&library).expect("kotlinc builds the library module"));
+    }
     if krusty::conformance::extra_libs(defect.source).reflect {
         dependencies.push(
             krusty::toolchain::dist_jar("kotlin-reflect.jar")
@@ -1672,7 +1815,7 @@ fn krusty_jvm_in_process_outcome(defect: &Defect, arguments: &[&str]) -> (Outcom
     let source = arguments
         .iter()
         .map(|argument| fix_directive(argument))
-        .chain([defect.source.to_owned()])
+        .chain([jvm_main_source(defect)])
         .collect::<String>();
     let mut classpath = vec![common::stdlib_jar()];
     classpath.extend(jvm_dependencies(defect));
@@ -1691,8 +1834,11 @@ fn krusty_jvm_in_process_outcome(defect: &Defect, arguments: &[&str]) -> (Outcom
 }
 
 fn krusty_jvm_outcome(defect: &Defect, arguments: &[&str]) -> Outcome {
-    let source = defect.source;
-    if enables_test_only_feature(source) {
+    let source = jvm_main_source(defect);
+    let source = source.as_str();
+    // The CLI takes the language features by the names of its release, where a program's directive
+    // is read for the release it is compiled under, which a module graph's feature needs.
+    if enables_test_only_feature(source) || jvm_module_graph(defect.source).is_some() {
         return krusty_jvm_in_process_outcome(defect, arguments).0;
     }
     let dependencies = jvm_dependencies(defect);
@@ -1907,6 +2053,18 @@ fn krusty_native_outcome_and_diagnostics(
     compilation: common::FragmentCompilation,
     arguments: &[&str],
 ) -> Option<(Outcome, String)> {
+    native_outcome_and_diagnostics(source, compilation, arguments, true)
+}
+
+/// A Native compilation of `source` under `arguments`, which reproduces kotlinc-native when
+/// `compatible`, and otherwise follows the language by default.
+fn native_outcome_and_diagnostics(
+    source: &str,
+    compilation: common::FragmentCompilation,
+    arguments: &[&str],
+    compatible: bool,
+) -> Option<(Outcome, String)> {
+    let compatibility = compatible.then_some(krusty::kotlin_version::KOTLINC_COMPATIBLE);
     let target = krusty_native::NativeTarget::host()?;
     if !krusty_native::can_link(target) {
         return None;
@@ -1916,6 +2074,7 @@ fn krusty_native_outcome_and_diagnostics(
     let outcome = program.map(|program| {
         let result = std::process::Command::new(common::krusty_binary())
             .arg("kotlinc-native")
+            .args(compatibility)
             .args(language_arguments(source))
             .args(common::kotlin_native_directive_arguments(source))
             .args(arguments)
@@ -2134,6 +2293,50 @@ fn a_reference_binding_several_values_fails_in_the_jvm_lowering_until_fixed() {
         assert_eq!(&outcome, expected, "krusty: {source}");
         let reported = if has_defect {
             vec![KOTLINC_REFERENCE_LOWERING_FAILURE.to_owned()]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(diagnostics, reported, "krusty diagnostics: {source}");
+        let (outcome, diagnostics) = krusty_jvm_in_process_outcome(&case, &[&fix]);
+        assert_eq!(outcome, case.fixed, "krusty fix: {source}");
+        assert_eq!(diagnostics, Vec::<String>::new(), "krusty fix: {source}");
+    }
+}
+
+/// What krusty reports where kotlinc 2.4's JVM lowering fails on a dependency's companion extension.
+const KOTLINC_COMPANION_EXTENSION_FAILURE: &str = "backend Internal error: Exception during IR lowering of a use of a dependency's companion extension";
+
+/// A call, a read and a write of a dependency's written `companion fun/val/var C.name`, and a call
+/// with version overloads, each fail in kotlinc 2.4's JVM lowering (`SyntheticAccessorLowering`,
+/// an `IndexOutOfBoundsException`), while the same uses in the declaring module compile
+/// (`companionExtensionsFromAnotherPackage.kt`). The fix gives the answer kotlinc 2.5 gives.
+#[test]
+fn a_dependencys_companion_extension_fails_in_the_jvm_lowering_until_fixed() {
+    let quirk = Quirk::JvmCompanionExtensionUseFromDependencyFailsToLower;
+    let fix = format!("-Xfix-kotlinc-defects={}", quirk.name());
+    for source in [
+        include_str!("box_regressions/multimodule/companionExtensionsFromDependency.kt"),
+        include_str!(
+            "box_regressions/multimodule/CompanionExtensionVersionOverloadsAcrossModules.kt"
+        ),
+    ] {
+        let case = Defect {
+            source,
+            ..defect(quirk).expect("the dependency companion extension defect")
+        };
+        let has_defect = environment_release() < KotlinVersion::V2_5_0;
+        let expected = if has_defect {
+            &case.with_defect
+        } else {
+            &case.fixed
+        };
+        if let Some(outcome) = kotlinc_outcome(KotlincPlatform::Jvm, &case) {
+            assert_eq!(&outcome, expected, "kotlinc: {source}");
+        }
+        let (outcome, diagnostics) = krusty_jvm_in_process_outcome(&case, &[]);
+        assert_eq!(&outcome, expected, "krusty: {source}");
+        let reported = if has_defect {
+            vec![KOTLINC_COMPANION_EXTENSION_FAILURE.to_owned()]
         } else {
             Vec::new()
         };

@@ -20,6 +20,7 @@ cd "$(dirname "$0")"
 source "$(dirname "$0")/scripts/test-deadline.sh"
 source "$(dirname "$0")/scripts/libtest-shards.sh"
 source "$(dirname "$0")/scripts/target-hygiene.sh"
+source "$(dirname "$0")/scripts/rustc-memory-budget.sh"
 
 # `gate` is a Cargo profile, not a target dir; and cargo never prunes `target/` itself. Refuse the
 # `--target-dir target/gate` mistake and drop orphan codegen objects before the first build.
@@ -27,6 +28,9 @@ target_root="${CARGO_TARGET_DIR:-$PWD/target}"
 [[ "$target_root" = /* ]] || target_root="$PWD/$target_root"
 target_hygiene_reject_profile_dir "$target_root"
 target_hygiene_prune "$target_root"
+
+# One rustc here peaks at 13 GiB; no other compile may start beside one that leaves no room.
+budget_rustc_memory
 
 # Frontend/corpus diagnosis is part of the test workflow, not a separate release-build path. Keep it
 # behind this harness so it receives the same provisioned Kotlin version and global deadline as the
@@ -60,6 +64,8 @@ fi
 if command -v just >/dev/null 2>&1; then
   v="$(just max-version)"
   just kotlinc "$v" >/dev/null
+  # krusty's Native platform libraries are made from sources, once per change of the generator.
+  just platform-libraries "$v" >/dev/null
   if [ "${KRUSTY_PROVISION_BOX_CORPUS:-1}" != 0 ]; then
     just box-corpus "$v" >/dev/null
     # Every compiler plugin that keeps its own box corpus beside its code (`just plugin-corpora`).

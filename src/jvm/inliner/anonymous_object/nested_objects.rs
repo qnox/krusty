@@ -37,6 +37,19 @@ pub(super) struct NestedObjects<'r, 'a> {
     /// copy that constructs it then does too (kotlinc merges the nested transformation's
     /// `reifiedTypeParametersUsages` into the enclosing one's).
     pub reified_parameters_remain: bool,
+    /// The nested objects an earlier method of the copy already regenerated, by original class and
+    /// constructor: a method kept beside another (a suspend method and its `$$forInline` copy)
+    /// constructs the same copy (`isAlreadyRegenerated`), which is written once.
+    pub already: &'r mut Vec<AlreadyRegenerated>,
+}
+
+/// A class a method of the copy constructs that is already regenerated.
+pub(super) struct AlreadyRegenerated {
+    pub original: String,
+    /// The constructor the nested copy was regenerated for; `None` for a class that is its own
+    /// copy, whose construction already names the copy's constructor.
+    pub constructor_desc: Option<String>,
+    pub object: RegeneratedObject,
 }
 
 impl AnonymousObjects for NestedObjects<'_, '_> {
@@ -92,6 +105,22 @@ impl AnonymousObjects for NestedObjects<'_, '_> {
                 constructor_desc: self.own_constructor.to_string(),
                 lambda_order: (0..lambdas.len()).collect(),
                 reified_parameters_remain: false,
+            });
+        }
+        if let Some(done) = self.already.iter().find(|done| {
+            done.original == class
+                && done
+                    .constructor_desc
+                    .as_deref()
+                    .is_none_or(|desc| desc == constructor_desc)
+        }) {
+            return Ok(match done.constructor_desc {
+                Some(_) => done.object.clone(),
+                None => RegeneratedObject {
+                    constructor_desc: constructor_desc.to_string(),
+                    lambda_order: (0..lambdas.len()).collect(),
+                    ..done.object.clone()
+                },
             });
         }
         let bytes = outer.classes.class_file(class).ok_or(unsupported(
@@ -152,11 +181,17 @@ impl AnonymousObjects for NestedObjects<'_, '_> {
         self.sam_wrappers.extend(regenerated.sam_wrappers);
         self.classes.push((new_class.clone(), regenerated.bytes));
         self.reified_parameters_remain |= regenerated.reified_parameters_remain;
-        Ok(RegeneratedObject {
+        let object = RegeneratedObject {
             name: new_class,
             constructor_desc: regenerated.constructor_desc,
             lambda_order: regenerated.lambda_order,
             reified_parameters_remain: regenerated.reified_parameters_remain,
-        })
+        };
+        self.already.push(AlreadyRegenerated {
+            original: class.to_string(),
+            constructor_desc: Some(constructor_desc.to_string()),
+            object: object.clone(),
+        });
+        Ok(object)
     }
 }

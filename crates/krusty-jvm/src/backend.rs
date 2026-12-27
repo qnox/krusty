@@ -266,6 +266,7 @@ fn run_backend_passes_after_plugins(
     // from the declarations' complete bounds, before any of them runs.
     crate::enclosing_capture_storage::realize(ir).map_err(SkipReason::CallArguments)?;
     crate::type_parameter_carriers::realize(ir);
+    crate::intersection_carriers::realize(ir, classifiers);
     let module_value_classes = classifiers.module().source_value_classes();
     let module_readable_value_classes = classifiers.module().metadata_readable_value_classes();
     // Plugins produce backend-neutral checked IR. Realize any semantic super dispatch they add at
@@ -1298,6 +1299,24 @@ impl JvmBackend {
         emit_opts.inner_class_resolver = Some(inner_class_resolver);
         emit_opts.multifile_facade = multifile_facade.clone();
         emit_opts.plugins = std::rc::Rc::new(native_plugins.host(module_name));
+        let Ok(access_plan) = crate::ir_emit::AccessPlan::compute(
+            &ir,
+            &facade_name,
+            emit_opts.jvm_default,
+            &crate::ir_emit::AccessPlanFacts {
+                signature_symbols,
+                property_realizations: &pass_facts.property_realizations,
+                property_reference_realizations: &pass_facts.property_reference_realizations,
+                local_delegate_access: &pass_facts.local_delegate_access,
+                generated_members: &pass_facts.generated_members,
+            },
+        ) else {
+            diags.error(
+                krusty::diag::Span::new(0, 0),
+                "member access bridges are missing a checked backend classifier fact".to_string(),
+            );
+            return outputs;
+        };
         let run = crate::ir_emit::EmitRun::default();
         let emit_metadata = crate::ir_emit::EmitMetadata {
             facade: metadata.as_ref(),
@@ -1327,6 +1346,7 @@ impl JvmBackend {
                 sam_wrapper_realizations: &pass_facts.sam_wrapper_realizations,
                 local_delegate_access: &pass_facts.local_delegate_access,
                 generated_members: &pass_facts.generated_members,
+                access_plan: &access_plan,
             },
             &emit_opts,
             &run,
@@ -1705,6 +1725,16 @@ impl Backend for JvmBackend {
             &file.callables,
             &mut default_call_operands,
         ) {
+            if matches!(
+                error,
+                crate::external_calls::ExternalRealizationError::KotlincCannotLower
+            ) {
+                diags.error(
+                    krusty::diag::Span::new(0, 0),
+                    crate::external_calls::KOTLINC_COMPANION_EXTENSION_FAILURE.to_string(),
+                );
+                return Vec::new();
+            }
             diags.error(
                 krusty::diag::Span::new(0, 0),
                 format!("internal error: missing JVM dependency realization for {error}"),

@@ -168,6 +168,7 @@ mod tests {
                 semantic_type_parameter_count
             ]
             .into_boxed_slice(),
+            own_type_parameter_names: Box::default(),
             value_underlying: None,
             value_declaration: None,
             role: None,
