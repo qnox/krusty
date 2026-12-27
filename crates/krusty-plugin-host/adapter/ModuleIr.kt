@@ -855,8 +855,11 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             }
             1 -> {
                 val identity = readCallable()
-                if (identity.kind == CallableKind.CONSTRUCTOR) throw Refused("$identity is a constructor, not a function or an accessor")
-                ({ resolveFunction(ir, identity, remappedClasses).symbol })
+                if (identity.kind == CallableKind.CONSTRUCTOR) {
+                    ({ resolveConstructor(ir, identity, remappedClasses).symbol })
+                } else {
+                    ({ resolveFunction(ir, identity, remappedClasses).symbol })
+                }
             }
             2 -> {
                 val file = readInt()
