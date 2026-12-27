@@ -290,7 +290,10 @@ impl BodyLowering<'_> {
             // A `Unit` branch of a `when` that is not itself `Unit` is the effect followed by the
             // `Unit` object, as an `if` branch's `CoerceToUnit` conversion makes it.
             let lowered = if result_ty != Ty::Unit
-                && self.converted_type(branch.result, None)?.canonical_semantic() == Ty::Unit
+                && self
+                    .converted_type(branch.result, None)?
+                    .canonical_semantic()
+                    == Ty::Unit
             {
                 let first_conversion = self.ir.exprs.len();
                 let converted = self.unit_value_after_effect(lowered, false, branch.origin);
