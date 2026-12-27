@@ -168,11 +168,11 @@ fn emission_pass_one_checks_inline_bodies_but_defers_ordinary_body_diagnostics()
         .expect("explicit signatures and the inline body must finalize in Pass 1");
     assert_eq!(streamed.module.inline_bodies().len(), 1);
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert_eq!(census.failures.len(), 1);
     assert_eq!(
         census.failures[0].stage,
-        crate::compiler::FrontendStage::Check
+        crate::frontend::FrontendStage::Check
     );
     assert_eq!(diagnostics.diags.len(), 1);
     assert_eq!(diagnostics.diags[0].file, 0);
@@ -245,7 +245,7 @@ fn emission_signature_collection_does_not_reject_valid_init_order_member_calls()
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some());
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -273,7 +273,7 @@ fn pass_two_resolves_local_type_parameter_annotations_in_lexical_class_scope() {
     );
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -302,7 +302,7 @@ fn pass_two_uses_stable_header_flags_for_top_level_val_smart_casts() {
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.files.is_empty(), "Pass 1 AST must be released");
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -329,7 +329,7 @@ fn inferred_object_extension_call_shapes_an_unused_implicit_it_in_both_passes() 
         analysis.streamed.is_some(),
         "Pass 1 signatures must finalize"
     );
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -359,11 +359,11 @@ fn emission_pass_one_does_not_check_ordinary_members_beside_an_inline_member() {
         .expect("the class header and inline member must finalize in Pass 1");
     assert_eq!(streamed.module.inline_bodies().len(), 1);
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert_eq!(census.failures.len(), 1);
     assert_eq!(
         census.failures[0].stage,
-        crate::compiler::FrontendStage::Check
+        crate::frontend::FrontendStage::Check
     );
     assert_eq!(diagnostics.diags.len(), 1);
     assert_eq!(diagnostics.diags[0].file, 0);
@@ -393,11 +393,11 @@ fn unresolved_body_local_classifier_header_is_checked_in_pass_two() {
         "an ordinary local header must not be checked during Pass 1: {:?}",
         diagnostics.diags
     );
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert_eq!(census.failures.len(), 1, "{:?}", census.failures);
     assert_eq!(
         census.failures[0].stage,
-        crate::compiler::FrontendStage::Check
+        crate::frontend::FrontendStage::Check
     );
     assert_eq!(census.failures[0].source, 0);
     assert_eq!(
@@ -480,7 +480,7 @@ fn emission_pass_one_defers_ordinary_anonymous_captures_to_the_active_file() {
         })
     }));
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -514,7 +514,7 @@ fn pass_two_publishes_anonymous_context_method_parameters_without_double_offset(
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -579,7 +579,7 @@ fn pass_two_checks_inline_owned_anonymous_members_from_compact_capture_context()
     assert!(analysis.files.is_empty());
     assert!(analysis.types.is_empty());
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -616,7 +616,7 @@ fn pass_two_keeps_inline_anonymous_members_enclosing_extension_receiver_label() 
     assert!(analysis.files.is_empty());
     assert!(analysis.types.is_empty());
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -653,7 +653,7 @@ fn pass_two_invokes_captured_extension_function_value_with_explicit_receiver_arg
     assert!(analysis.files.is_empty());
     assert!(analysis.types.is_empty());
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -690,7 +690,7 @@ fn pass_two_invokes_captured_extension_function_value_with_qualified_receiver() 
     assert!(analysis.files.is_empty());
     assert!(analysis.types.is_empty());
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -728,7 +728,7 @@ fn pass_one_finalizes_ordinary_anonymous_member_signatures_without_retaining_bod
         "explicit public signatures must finalize without checking body-local overrides"
     );
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -771,7 +771,7 @@ fn undemanded_anonymous_member_signature_remains_pass_two_lexical_work() {
         "an ordinary local member not demanded by a non-local signature must not be retained from Pass 1"
     );
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -809,7 +809,7 @@ fn pass_one_records_local_anonymous_hierarchy_for_pass_two_super_selection() {
         "compact local classifier headers must finalize before ordinary body checking"
     );
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -839,7 +839,7 @@ fn inferred_package_qualified_inline_call_shapes_its_lambda_before_body_streamin
         .as_ref()
         .expect("the package-qualified inferred signature must finalize");
     assert_eq!(streamed.module.inline_bodies().len(), 1);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -869,7 +869,7 @@ fn inferred_nested_classifier_companion_property_keeps_the_classifier_qualifier(
         analysis.streamed.is_some(),
         "the nested companion property must finalize the inferred result"
     );
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -898,7 +898,7 @@ fn inferred_qualified_enum_entry_property_keeps_the_enum_value_prefix() {
         analysis.streamed.is_some(),
         "the enum-entry-qualified inferred signature must finalize"
     );
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -925,7 +925,7 @@ fn enum_entry_initializer_call_keeps_stable_member_and_receiver_decisions() {
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -956,7 +956,7 @@ fn enum_entry_generic_member_signature_finalizes_from_compact_headers() {
         analysis.streamed.is_some(),
         "the header-only enum-entry member must finalize in Pass 1"
     );
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -988,7 +988,7 @@ fn enum_entry_generic_member_signature_honors_source_subtype_bound() {
         analysis.streamed.is_some(),
         "the source-bounded enum-entry member must finalize in Pass 1"
     );
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -1012,7 +1012,7 @@ fn object_name_call_uses_the_selected_singleton_invoke_extension() {
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -1037,7 +1037,7 @@ fn inferred_generic_constructor_uses_the_completed_lambda_result_type() {
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -1061,7 +1061,7 @@ fn concrete_constructor_argument_solves_before_symbolic_outer_expectation() {
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -1104,7 +1104,7 @@ fn pass_two_reparse_removes_the_complete_actualized_expect_class_subtree() {
         analysis.streamed.is_some(),
         "Pass 1 must finalize actual signatures"
     );
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -1152,7 +1152,7 @@ fn source_optional_expectation_keeps_finalized_constructor_and_file_suppression(
         "Pass 2 must consume the finalized annotation constructor signature"
     );
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -1183,7 +1183,7 @@ fn actualization_keeps_a_distinct_common_overload_after_body_compaction() {
     );
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -1218,7 +1218,7 @@ fn inferred_common_result_keeps_exact_actual_overload_identity() {
     );
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -1252,7 +1252,7 @@ fn intermediate_actual_keeps_the_expect_type_until_a_later_typealias() {
     );
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -1277,7 +1277,7 @@ fn anonymous_unit_cannot_rebind_an_earlier_top_level_classifier_header() {
     );
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -1310,7 +1310,7 @@ fn actualized_class_keeps_expect_constructor_and_member_defaults_in_pass_two() {
     );
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -1339,7 +1339,7 @@ fn pass_one_default_resolves_an_imported_sibling_source_package() {
     );
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -1389,7 +1389,7 @@ fn reparsed_body_resolves_a_platform_class_from_the_finalized_module_index() {
         "the finalized classifier must expose its primary constructor"
     );
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -1461,7 +1461,7 @@ fn reparsed_anonymous_object_retains_its_own_property_surface() {
         "the stable classifier provider must expose the anonymous object's property"
     );
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -1508,7 +1508,7 @@ fn non_local_property_signature_publishes_demanded_anonymous_member_surface() {
         "a demanded inferred member must survive as stable callable metadata"
     );
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -1714,7 +1714,7 @@ fn actual_typealias_to_object_is_a_singleton_value_in_pass_two() {
     );
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -1754,7 +1754,7 @@ fn pass_two_typealias_resolution_uses_the_finalized_index() {
         Some(crate::types::type_name("TextCell"))
     );
     let analysis = finish_pass_one(analysis);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -1779,7 +1779,7 @@ fn pass_two_resolves_and_validates_an_explicit_enum_entry_import() {
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -1822,7 +1822,7 @@ fn dependency_receiver_function_typealias_keeps_its_function_shape() {
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -1852,7 +1852,7 @@ fn qualified_alias_of_body_local_class_remains_pass_two_lexical_state() {
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -1886,7 +1886,7 @@ fn compact_constructor_completion_preserves_integer_literal_bound_adaptation() {
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -1915,7 +1915,7 @@ fn retained_inline_member_annotations_are_checked_under_the_enclosing_suppressio
     );
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -1949,7 +1949,7 @@ fn contextual_smartcast_signature_keeps_the_declaration_type_parameter() {
         analysis.streamed.is_some(),
         "the generic signature must finalize"
     );
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -1975,7 +1975,7 @@ fn statement_suppression_applies_while_streaming_only_its_body_subtree() {
     );
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -1998,7 +1998,7 @@ fn file_suppression_seeds_each_streamed_body_lexical_scope() {
     );
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -2021,7 +2021,7 @@ fn data_object_does_not_publish_a_generated_copy_candidate() {
     );
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -2046,7 +2046,7 @@ fn delegated_superclass_member_is_a_concrete_super_selection() {
     );
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -2098,7 +2098,7 @@ fn emission_pass_one_discovers_captures_only_inside_retained_inline_bodies() {
         .count();
     assert_eq!(generated_capture_fields, 1);
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -2209,7 +2209,7 @@ fn pass_one_inline_fir_publishes_owned_anonymous_object_members() {
         "the inferred anonymous-member result must be published under its stable identity before the retained inline FIR is checked",
     );
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -2243,7 +2243,7 @@ fn pass_one_inline_anonymous_member_retains_its_local_classifier_subtree() {
     );
 
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -2286,7 +2286,7 @@ fn pass_one_inline_fir_reads_an_inferred_anonymous_property_by_its_canonical_ide
         .expect("stable result declaration");
     assert_eq!(index.signature(result).unwrap().result.get(), Ty::String);
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -2319,7 +2319,7 @@ fn pass_one_retains_an_inline_member_nested_in_an_ordinary_property_initializer(
         .expect("the nested inline member must bind to its stable anonymous owner");
     assert_eq!(streamed.module.inline_bodies().len(), 1);
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -2365,7 +2365,7 @@ fn pass_one_inline_check_publishes_an_inferred_generic_anonymous_override() {
         .expect("anonymous apply declaration");
     assert!(index.signature(apply).is_some());
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -2416,7 +2416,7 @@ fn emission_pass_one_retains_inline_accessor_fir_only() {
         .count();
     assert_eq!(inline_accessors, 3);
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -2442,7 +2442,7 @@ fn inline_accessor_binding_ignores_released_sibling_body_spans() {
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -2473,7 +2473,7 @@ fn signature_default_binding_ignores_released_ordinary_local_class_ownership() {
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -3057,7 +3057,7 @@ fn nested_anonymous_inner_constructor_default_is_checked_and_owned_in_pass_one()
         .as_ref()
         .expect("the local constructor default must finish Pass 1");
     assert_eq!(streamed.module.default_arguments().len(), 1);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -3089,7 +3089,7 @@ fn local_constructor_default_captures_enclosing_class_header_parameter() {
         .as_ref()
         .expect("the captured local constructor default must finish Pass 1");
     assert_eq!(streamed.module.default_arguments().len(), 1);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -3121,7 +3121,7 @@ fn constructor_default_publishes_local_classifier_members_checked_inside_the_def
         .as_ref()
         .expect("the default's checked local signatures must finish Pass 1");
     assert_eq!(streamed.module.default_arguments().len(), 1);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -3151,7 +3151,7 @@ fn secondary_constructor_default_is_selected_from_the_stable_parameter_header() 
         .as_ref()
         .expect("the secondary constructor default must finish Pass 1");
     assert_eq!(streamed.module.default_arguments().len(), 1);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -3179,7 +3179,7 @@ fn pass_two_top_level_property_stability_uses_the_active_stable_declaration() {
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -3212,7 +3212,7 @@ fn nested_anonymous_member_default_is_fully_published_from_the_retained_default(
         .as_ref()
         .expect("both nested defaults must finish Pass 1");
     assert_eq!(streamed.module.default_arguments().len(), 2);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -3235,7 +3235,7 @@ fn default_check_does_not_reopen_released_declaration_annotation_arguments() {
     );
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -3266,7 +3266,7 @@ fn reparsed_local_member_result_is_joined_by_stable_declaration() {
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -3298,7 +3298,7 @@ fn reparsed_local_constructor_result_keeps_captured_type_parameter() {
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
     let analysis = finish_pass_one(analysis);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -3329,7 +3329,7 @@ fn reparsed_inner_constructor_uses_finalized_captured_parameter_shape() {
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
     let analysis = finish_pass_one(analysis);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -3355,7 +3355,7 @@ fn reparsed_secondary_constructor_respects_explicit_classifier_arguments() {
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
     let analysis = finish_pass_one(analysis);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -3387,7 +3387,7 @@ fn reparsed_constructor_combines_contravariant_argument_and_expected_supertype_c
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
     let analysis = finish_pass_one(analysis);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -3418,7 +3418,7 @@ fn reparsed_expected_supertype_contextualizes_a_nested_constructor_lambda() {
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
     let analysis = finish_pass_one(analysis);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -3450,7 +3450,7 @@ fn reparsed_constructor_bound_contextualizes_a_postponed_builder_result() {
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
     let analysis = finish_pass_one(analysis);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -3481,7 +3481,7 @@ fn reparsed_anonymous_function_spells_a_postponed_extension_receiver_parameter()
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
     let analysis = finish_pass_one(analysis);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -3511,7 +3511,7 @@ fn reparsed_constructor_retains_a_lambda_body_inference_solution() {
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
     let analysis = finish_pass_one(analysis);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -3540,7 +3540,7 @@ fn reparsed_constructor_merges_fixed_and_inferred_type_arguments() {
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
     let analysis = finish_pass_one(analysis);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -3569,7 +3569,7 @@ fn reparsed_constructor_infers_from_an_explicitly_typed_lambda_parameter() {
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
     let analysis = finish_pass_one(analysis);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -3602,7 +3602,7 @@ fn reparsed_typealias_constructor_infers_omitted_arguments_from_selected_context
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
     let analysis = finish_pass_one(analysis);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -3632,7 +3632,7 @@ fn reparsed_constructor_infers_integer_literal_from_the_class_parameter_bound() 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
     let analysis = finish_pass_one(analysis);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -3662,7 +3662,7 @@ fn reparsed_secondary_constructor_infers_its_class_type_argument() {
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
     let analysis = finish_pass_one(analysis);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -3688,7 +3688,7 @@ fn reparsed_constructor_preserves_a_lexically_fixed_class_type_argument() {
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
     let analysis = finish_pass_one(analysis);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -3717,7 +3717,7 @@ fn reparsed_no_arg_constructor_uses_a_symbolic_local_expected_type() {
     );
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -3741,7 +3741,7 @@ fn reparsed_interface_name_does_not_preempt_a_same_named_factory() {
     );
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -3764,7 +3764,7 @@ fn reparsed_object_typealias_selects_the_singleton_invoke() {
     );
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -3790,7 +3790,7 @@ fn reparsed_super_constructor_contextualizes_a_nested_generic_constructor() {
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
     let analysis = finish_pass_one(analysis);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -3815,7 +3815,7 @@ fn reparsed_equality_contextualizes_an_otherwise_unbound_generic_constructor() {
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
     let analysis = finish_pass_one(analysis);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -3843,7 +3843,7 @@ fn reparsed_call_parameter_contextualizes_a_bare_enum_entry() {
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
     let analysis = finish_pass_one(analysis);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -3868,7 +3868,7 @@ fn reparsed_call_parameter_contextualizes_an_empty_reference_array_factory() {
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
     let analysis = finish_pass_one(analysis);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -3893,7 +3893,7 @@ fn reparsed_classifier_identity_shadows_same_spelled_array_synthetic() {
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
     let analysis = finish_pass_one(analysis);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -3924,7 +3924,7 @@ fn reparsed_inferred_function_result_updates_only_its_stable_declaration() {
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -3952,7 +3952,7 @@ fn nested_inline_check_does_not_reopen_its_released_enclosing_body() {
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -3990,7 +3990,7 @@ fn nested_classifier_inside_local_class_publishes_inferred_member_result() {
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -4029,7 +4029,7 @@ fn bounded_reparse_binds_multiple_local_classifier_subtrees_in_source_order() {
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -4088,7 +4088,7 @@ fn stable_member_result_never_falls_back_to_active_parser_coordinates() {
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -4119,7 +4119,7 @@ fn reparsed_callable_references_use_stable_declarations_without_emit_owners() {
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
     let analysis = finish_pass_one(analysis);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -4161,7 +4161,7 @@ fn reparsed_contextual_collection_literal_replaces_its_fallback_call_target() {
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
     let analysis = finish_pass_one(analysis);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -4254,7 +4254,7 @@ fn bounded_body_binding_allows_distinct_declarations_with_shared_active_span() {
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -4285,7 +4285,7 @@ fn retained_inline_body_publishes_constructors_of_lexical_local_classes() {
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
