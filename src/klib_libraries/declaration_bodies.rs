@@ -1065,7 +1065,7 @@ impl KlibDeclarationBodies {
         let signature = ir_signature(&identity.declaration);
         if let KlibDeclarationSignature::FileLocal { .. } = identity.declaration {
             let trees = &self.libraries[*self.modules.get(&identity.module)?];
-            let (arena, function) = trees.file_private_function(&signature)?;
+            let (arena, function) = trees.file_local_declared_function(&signature)?;
             return Some((trees, arena, function));
         }
         let trees = &self.libraries[self.owner(&identity.module, &signature)?];
