@@ -9,6 +9,7 @@ use super::java_nullness_scope::JavaNullnessScope;
 use super::return_types::java_collection_return_lower_bound;
 use super::JvmLibraries;
 use crate::jvm::classreader::{ClassInfo, FieldSig};
+use crate::libraries::LibraryCallable;
 use crate::types::Ty;
 
 impl JvmLibraries {
@@ -49,6 +50,20 @@ impl JvmLibraries {
                 candidate.name == field.name && candidate.descriptor == field.descriptor
             })
             .cloned()
+    }
+
+    /// Mark the read `getter` of an instance `field` of `class` with the warning its qualifiers
+    /// state, as a static field's read is.
+    pub(super) fn mark_instance_field_read(
+        &self,
+        getter: &mut LibraryCallable,
+        field: &FieldSig,
+        class: &ClassInfo,
+    ) {
+        let warns = self
+            .qualified_field(field, class)
+            .is_some_and(|field| field.warns_nullable);
+        mark_field_read(getter, warns);
     }
 
     /// The type an instance field of a Java class declares, from its `Signature`.
@@ -101,4 +116,10 @@ pub(super) fn parse_declared_concrete_field_gsig(
     let (ty, has_free) =
         parse_declared_field_gsig(signature, erased_descriptor, &Default::default())?;
     (!has_free).then_some(ty)
+}
+
+/// A Java field only warns that a read may be `null` where its qualifiers say so.
+pub(super) fn mark_field_read(getter: &mut LibraryCallable, warns_nullable: bool) {
+    getter.enhanced_result.marks =
+        crate::libraries::TypeEnhancement::NONE.with_use_warning(warns_nullable);
 }
