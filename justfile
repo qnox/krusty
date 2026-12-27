@@ -140,6 +140,7 @@ release-tests:
     bash scripts/test-check-gradle-wrappers.sh
     bash scripts/test-check-binary-files.sh
     bash scripts/test-check-third-party-notices.sh
+    bash scripts/test-dependency-notices.sh
     bash scripts/test-just-without-rust.sh
     bash scripts/test-check-cache-writers.sh
 
@@ -956,6 +957,10 @@ package TARGET PRODUCT="krusty":
     cp "$bindir/$binary" "$staging/"
     # The Apache license and the notices of the code krusty carries travel with the binary.
     cp LICENSE THIRD_PARTY_NOTICES.md "$staging/"
+    # So do the license notices of the crates linked into this binary for this target. The script
+    # refuses a crate that offers no permissive license.
+    if [ "$product" = krusty ]; then cargo_package=krusty-cli; else cargo_package="$product"; fi
+    python3 scripts/dependency-notices.py "$cargo_package" "{{TARGET}}" > "$staging/THIRD_PARTY_DEPENDENCY_NOTICES.md"
     if [ "$product" = krusty ]; then
         mkdir -p "$staging/platform-libraries"
         for release in $(just supported-kotlin | tr , ' '); do
@@ -978,7 +983,7 @@ package TARGET PRODUCT="krusty":
         fi
         echo "dist/${name}.zip"
     else
-        tar -C "$staging" -czf "dist/${name}.tar.gz" "$binary" LICENSE THIRD_PARTY_NOTICES.md $([ "$product" = krusty ] && echo platform-libraries)
+        tar -C "$staging" -czf "dist/${name}.tar.gz" "$binary" LICENSE THIRD_PARTY_NOTICES.md THIRD_PARTY_DEPENDENCY_NOTICES.md $([ "$product" = krusty ] && echo platform-libraries)
         echo "dist/${name}.tar.gz"
     fi
 
