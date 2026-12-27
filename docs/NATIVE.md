@@ -113,13 +113,15 @@ Rules for new runtime code:
 
 `crates/krusty-native/runtime/entries.tsv` lists, for every function the runtime exports, whether it
 reaches state tagged `lock` or `world-stopped`, directly or through the functions it calls:
-`yields` when it can hand the mutator lock to another thread, `locked` when it reads or writes shared
-state and never hands the lock over. A program that runs its threads in parallel
-(`-Xnative-parallel`) takes a runtime lock around a `locked` entry. The list is derived from the
-compiled objects and `state.tsv`, and a test fails for a function that is missing from it or listed
-with the wrong kind, so a new runtime function cannot be forgotten. The derivation follows
-relocations, so it does not see a call through a function pointer: an entry that calls back into
-compiled code is a `yields` entry whatever the table says.
+`yields` when it can hand the mutator lock to another thread (it reaches `kt_mutator_lock`) or
+calls back into compiled code, as a comparator, `equals`, `toString` or a `forEach` lambda does,
+and that code polls for safepoints; `locked` when it reads or writes shared state and never does
+either. A program that runs its threads in parallel (`-Xnative-parallel`) takes a runtime lock
+around a `locked` entry and releases it around a callback or a hand-over. The list is derived from
+the compiled objects and `state.tsv`, and a test fails for a function that is missing from it or
+listed with the wrong kind, so a new runtime function cannot be forgotten. Calls back are found by
+disassembling the x86-64 objects (`objdump`) for calls through a pointer; a `switch` jump table
+looks the same, so the list errs towards `yields`.
 
 ## The linker
 
