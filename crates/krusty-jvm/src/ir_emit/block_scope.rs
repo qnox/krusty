@@ -165,6 +165,8 @@ impl Emitter<'_> {
                     .push_lambda_frame(frame_depth, body);
                 frame_depth
             });
+        // What an inlined lambda body drops is not dropped by the block that calls it.
+        let outer_dropped = lambda_body_frame.map(|_| self.discarded_values.enter_initializer());
         let EmittedBlock {
             discard_after_close,
             retains_postfix_temporary,
@@ -176,6 +178,9 @@ impl Emitter<'_> {
             close_discarded_provider_frame,
             discard_after_scope,
         } = self.emit_open_block_with_frame_body(input, terminal_target, entry, code);
+        if let Some(outer) = outer_dropped {
+            self.discarded_values.restore(outer);
+        }
         let mut discard_after_frame = discard_after_frame;
         if discard_after_frame.is_some() && self.active_safe_call_selector_contains(block) {
             // The guard restores the caller's line after the copied selector discards its result.

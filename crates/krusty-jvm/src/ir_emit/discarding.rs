@@ -49,6 +49,19 @@ impl Emitter<'_> {
         )
     }
 
+    /// Pop the `words` a discarded statement pushed, and remember the line it was dropped on.
+    fn drop_pushed_value(&mut self, statement: u32, words: i32, code: &mut CodeBuilder) {
+        if words > 0 {
+            self.discarded_values
+                .dropped(self.ir.source_line(statement));
+        }
+        match words {
+            1 => code.pop(),
+            2 => code.pop2(),
+            _ => {}
+        }
+    }
+
     pub(super) fn emit_discarding(&mut self, expression: u32, code: &mut CodeBuilder) {
         let node = self.ir.expr(expression).clone();
         self.emitting(expression, |emitter| {
@@ -244,11 +257,7 @@ impl Emitter<'_> {
                     if carried {
                         code.pop();
                     } else {
-                        match code.stack_height() - before {
-                            1 => code.pop(),
-                            2 => code.pop2(),
-                            _ => {}
-                        }
+                        self.drop_pushed_value(*arg, code.stack_height() - before, code);
                     }
                     return;
                 }
@@ -269,11 +278,7 @@ impl Emitter<'_> {
                     }
                     let before = code.stack_height();
                     self.emit_value(*arg, code);
-                    match code.stack_height() - before {
-                        2 => code.pop2(),
-                        1 => code.pop(),
-                        _ => {}
-                    }
+                    self.drop_pushed_value(*arg, code.stack_height() - before, code);
                     return;
                 }
                 // A discarded `x!! as Any` checks nothing past the assertion.
@@ -295,7 +300,9 @@ impl Emitter<'_> {
                     operand,
                     check: krusty::ir::NullCheck::Unnamed { .. },
                 } => {
-                    self.emit_value(*operand, code);
+                    if !self.emit_check_read_at_dropped_value_line(*operand, code) {
+                        self.emit_value(*operand, code);
+                    }
                     let check = self.cw.methodref(
                         "kotlin/jvm/internal/Intrinsics",
                         "checkNotNull",
@@ -432,14 +439,16 @@ impl Emitter<'_> {
             }
             return;
         }
-        discard(
-            if discarded_erased_invocation || discarded_nothing_cast {
-                krusty::types::Ty::obj("java/lang/Object")
-            } else {
-                self.value_ty(expression)
-            },
-            code,
-        );
+        let discarded_ty = if discarded_erased_invocation || discarded_nothing_cast {
+            krusty::types::Ty::obj("java/lang/Object")
+        } else {
+            self.value_ty(expression)
+        };
+        if slot_words(discarded_ty) > 0 {
+            self.discarded_values
+                .dropped(self.ir.source_line(expression));
+        }
+        discard(discarded_ty, code);
     }
 }
 
