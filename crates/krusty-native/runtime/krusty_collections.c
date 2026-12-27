@@ -883,7 +883,7 @@ void kt_mutable_list_trim_to_size(KRef self) {
     if (list->size < kt_length_of(list->elements)) {
         /* The allocation can collect, and `self` is a root in the caller's frame, so the old array
            stays reachable through it until the new one is stored. */
-        KRef replacement = kt_array_new(&kt_type_array, list->size);
+        KRef replacement = kt_array_new(kt_storage_is_raw_int(list->elements) ? &kt_type_int_array : &kt_type_array, list->size);
         kt_array_copy_range(list->elements, 0, replacement, 0, list->size);
         list->elements = replacement;
     }

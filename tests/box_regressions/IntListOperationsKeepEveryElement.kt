@@ -27,9 +27,13 @@ fun box(): String {
     xs.removeAll(listOf(1, 2))
     if (xs.size != 12) return "FAIL remove ${xs.size}"
     xs.clear()
+    xs.ensureCapacity(64)
+    xs.trimToSize()
     if (xs.size != 0 || xs.isNotEmpty()) return "FAIL clear"
     for (i in 0 until 5) xs.add(i)
     if (sum(xs) != 10) return "FAIL after clear"
+    xs.trimToSize()
+    if (xs.size != 5 || sum(xs) != 10) return "FAIL trimToSize"
 
     // Another kind of element converts the list; the elements already in it survive.
     val mixed = ArrayList<Any?>()
