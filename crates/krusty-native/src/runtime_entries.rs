@@ -5,16 +5,19 @@
 //! or `world-stopped` (`docs/NATIVE.md`, "Runtime state and threads"), directly or through the
 //! functions it calls:
 //!
-//! - `yields`: it can hand the mutator lock to another thread (it reaches `kt_mutator_lock`).
-//!   A thread inside one is not running Kotlin, and holds no runtime lock across it.
+//! - `yields`: it can hand the mutator lock to another thread: it reaches `kt_mutator_lock`, or it
+//!   reaches shared state and also calls through a function pointer, which is how the runtime
+//!   calls back into compiled code (a comparator, `equals`, `toString`, a `forEach` lambda), and
+//!   that code polls for safepoints. A thread inside one is not running Kotlin, and holds no
+//!   runtime lock across it.
 //! - `locked`: it reads or writes shared state and never hands the mutator lock over. A program
 //!   whose threads run in parallel (`-Xnative-parallel`) takes the runtime lock around it.
 //!
 //! A function in neither group touches only its arguments, thread-local state, atomics or state
-//! set once at start. The derivation follows relocations, so it does not see a call through a
-//! function pointer: a runtime function that calls back into compiled code is a `yields` entry
-//! whatever the table derives, and the piece that runs threads in parallel releases the runtime
-//! lock around such a callback.
+//! set once at start. Calls through a function pointer are found in the disassembly of the
+//! x86-64 objects (`objdump`): every function containing one, which includes the jump of a `switch`
+//! table, is treated as calling back, so the table errs towards `yields`. The other architectures
+//! compile the same sources.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -80,12 +83,19 @@ fn derived() -> BTreeMap<String, EntryKind> {
             }
         }
     };
+    let callers = indirect_callers();
     let yields = reach(&|node| node.ends_with("kt_mutator_lock"));
+    let calls_back: BTreeSet<String> = reach(&|node| callers.contains(node))
+        .into_iter()
+        .chain(callers.iter().cloned())
+        .collect();
     let touches = reach(&shared);
     globals
         .into_iter()
         .filter_map(|function| {
             let kind = if yields.contains(&function) {
+                EntryKind::Yields
+            } else if touches.contains(&function) && calls_back.contains(&function) {
                 EntryKind::Yields
             } else if touches.contains(&function) {
                 EntryKind::Locked
@@ -95,6 +105,63 @@ fn derived() -> BTreeMap<String, EntryKind> {
             Some((function, kind))
         })
         .collect()
+}
+
+/// The functions of the x86-64 Linux objects that call or jump through a register or memory
+/// operand, named as [`node`] names them.
+fn indirect_callers() -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    let target = crate::NativeTarget::new(crate::Arch::X86_64, crate::Os::Linux);
+    let Some(objects) = runtime_objects(target) else {
+        return found;
+    };
+    for (file, bytes) in objects {
+        let parsed = object::File::parse(*bytes).expect("a runtime object parses");
+        if parsed.format() != BinaryFormat::Elf {
+            continue;
+        }
+        let globals: BTreeSet<String> = parsed
+            .symbols()
+            .filter(|symbol| symbol.is_global() && !symbol.is_undefined())
+            .filter_map(|symbol| symbol.name().ok().map(str::to_string))
+            .collect();
+        let scratch = std::env::temp_dir().join(format!(
+            "krusty-entries-{}-{}",
+            std::process::id(),
+            file.replace('/', "_")
+        ));
+        std::fs::write(&scratch, bytes).expect("write a runtime object");
+        let listing = ["objdump", "llvm-objdump"]
+            .iter()
+            .find_map(|tool| {
+                std::process::Command::new(tool)
+                    .args(["-d", "--no-show-raw-insn"])
+                    .arg(&scratch)
+                    .output()
+                    .ok()
+                    .filter(|output| output.status.success())
+            })
+            .expect(
+                "objdump or llvm-objdump is needed to find the runtime's calls through pointers",
+            );
+        let _ = std::fs::remove_file(&scratch);
+        let mut current: Option<String> = None;
+        for line in String::from_utf8_lossy(&listing.stdout).lines() {
+            if let Some(header) = line.strip_suffix(">:") {
+                current = header.split_once(" <").map(|(_, name)| name.to_string());
+            } else if let Some(function) = &current {
+                let mut parts = line.split_whitespace().skip(1);
+                let indirect = std::iter::from_fn(|| parts.next())
+                    .skip_while(|word| !matches!(*word, "call" | "callq" | "jmp" | "jmpq"))
+                    .nth(1)
+                    .is_some_and(|operand| operand.starts_with('*'));
+                if indirect {
+                    found.insert(node(file, function, globals.contains(function)));
+                }
+            }
+        }
+    }
+    found
 }
 
 /// A function is named by its symbol when global and `object:symbol` when local to its object.
