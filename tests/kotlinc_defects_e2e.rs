@@ -367,6 +367,16 @@ const INTERFACE_BLOCK_STORED_PROPERTY: &str = "// LANGUAGE: +CompanionBlocksAndE
 /// new one has to say here which program shows it, unless it is an output detail.
 fn defect(quirk: Quirk) -> Option<Defect> {
     match quirk {
+        Quirk::CopiedBoundReferenceDelegateStoreIsDropped => Some(Defect {
+            fixed_on: &[],
+            source: include_str!("kotlinc_defects/copiedBoundReferenceDelegateStore.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("NPE".to_string()),
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::JvmContextualReferenceBindingSeveralValuesCrashes => Some(Defect {
             fixed_on: &[],
             source: include_str!("kotlinc_defects/contextualReferenceBindsSeveralValues.kt"),
@@ -1529,8 +1539,10 @@ fn kotlinc_outcome(platform: KotlincPlatform, defect: &Defect) -> Option<Outcome
             Some(if code != 0 {
                 Outcome::Rejected
             } else {
-                Outcome::Answer(common::kotlinc_box_result_with_classpath(
-                    source, &classpath,
+                Outcome::Answer(common::kotlinc_box_result_with_arguments(
+                    source,
+                    &classpath,
+                    &plugin_arguments(source),
                 ))
             })
         }

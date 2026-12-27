@@ -118,6 +118,7 @@ pub(super) fn route(
         return Routed::Failed;
     };
     let (form, explicit_suspend) = (origin.form, origin.explicit_suspend);
+    let deep_copy = origin.deep_copy;
     let superclass = if origin.restricted_receiver {
         type_name(RESTRICTED_SUSPEND_LAMBDA)
     } else {
@@ -282,6 +283,7 @@ pub(super) fn route(
             type_parameters: ir.lambda_type_parameters(fid).to_vec(),
             form,
             explicit_suspend,
+            deep_copy,
         },
     );
     route.machines.record_transformed(

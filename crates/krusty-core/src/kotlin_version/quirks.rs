@@ -323,6 +323,16 @@ quirks! {
         kind: Output,
         platforms: [Native, WasmJs, WasmWasi],
     }
+    /// A constructor a compiler plugin generates from a class's initializers, such as the
+    /// serialization plugin's deserialization constructor, does not evaluate the receiver of a
+    /// bound property reference delegate kept in `x$receiver` (`val x by make()::y`). The field
+    /// stays null and reading the property throws a `NullPointerException`.
+    CopiedBoundReferenceDelegateStoreIsDropped {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Jvm],
+    }
     /// Kotlin/Native and Kotlin/Wasm leave the message of `AssertionError(null as Any?)`
     /// absent. The JVM's Java constructor renders that operand as the string `"null"`.
     NullAssertionErrorObjectMessageIsAbsent {
