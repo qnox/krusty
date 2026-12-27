@@ -30,9 +30,13 @@ pub(in crate::ir_emit) fn emit(
     } else {
         value
     };
-    if emitter.spills_operand_prefix(value) && emitter.is_suspension_point(value) {
-        // A suspension point in the marked body of a `$$forInline` copy: kotlinc evaluates the
-        // holder first and keeps it in a local across the call.
+    let suspends_with_holder = emitter.is_suspension_point(value)
+        && emitter.spills_operand_prefix(value)
+        || emitter.is_suspending_lambda_invocation(value);
+    if suspends_with_holder {
+        // The assigned value suspends in the marked body of a `$$forInline` copy or in a lambda
+        // spliced in place: kotlinc's holder is on the stack before the value starts, so it is
+        // saved to a local ahead of the value's own parameters.
         let temps = emitter.spill_to_temps(&[holder, value], code);
         for &(slot, ty, _) in &temps {
             load(ty, slot, code);

@@ -4,6 +4,7 @@
 use super::backend_temporaries::TemporaryLease;
 use super::call_operands::DescriptorArityMismatch;
 use super::*;
+use krusty::ir::IrDebugLocalProvenance;
 
 /// Whether a sequence's consumer materializes each operand at its own slot type.
 #[derive(Clone, Copy)]
@@ -259,6 +260,33 @@ impl Emitter<'_> {
             } => self.must_spill_across_with(*body, visited_finalizers, inner_loops),
             _ => false,
         }
+    }
+
+    /// Whether `e` is a suspend lambda's invocation spliced in place, a block that binds the
+    /// invocation's continuation, whose body suspends.
+    pub(super) fn is_suspending_lambda_invocation(&self, e: u32) -> bool {
+        let IrExpr::Block { stmts, .. } = self.ir.expr(e) else {
+            return false;
+        };
+        if !stmts.iter().any(|&statement| {
+            matches!(
+                self.ir.debug_local_provenance(statement),
+                Some(IrDebugLocalProvenance::InlineLambdaContinuation { .. })
+            )
+        }) {
+            return false;
+        }
+        let mut pending = vec![e];
+        while let Some(expression) = pending.pop() {
+            if self.is_suspension_point(expression) || self.transformed_result(expression).is_some()
+            {
+                return true;
+            }
+            krusty::ir::for_each_child(&self.ir.exprs, expression, &mut |child| {
+                pending.push(child)
+            });
+        }
+        false
     }
 
     /// Whether `e` is itself a suspension point of the method's machine or an inlined invoke.
