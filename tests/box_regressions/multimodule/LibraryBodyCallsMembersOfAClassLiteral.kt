@@ -24,6 +24,9 @@ fun box(): String {
     if (keys.containsKey(Key(String::class, false))) return "a key differing in its flag"
     if (Key(String::class, true).hashCode() != Key(String::class, true).hashCode()) return "hash code of equal keys"
     if (Key(String::class, true) == Key(Int::class, true)) return "keys of two classes"
-    if (Key(String::class, true).toString() != "class kotlin.String/true") return Key(String::class, true).toString()
+    // The text of a class literal differs by platform (and by kotlin-reflect on the JVM), so the
+    // library body's text is compared with the one this module reads from the same literal.
+    val expected = String::class.toString() + "/true"
+    if (Key(String::class, true).toString() != expected) return Key(String::class, true).toString()
     return "OK"
 }
