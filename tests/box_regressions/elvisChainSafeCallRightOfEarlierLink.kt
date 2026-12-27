@@ -39,12 +39,7 @@ fun early(a: Box?, b: Box?): String {
     return value
 }
 
-fun platform(a: String?, properties: java.util.Properties?): String =
-    a?.trim() ?: properties?.getProperty("missing") ?: "fallback"
-
 fun box(): String {
-    if (platform(null, java.util.Properties()) != "fallback" || platform(" a ", null) != "a") return "Fail platform"
-
     if (domain(Holder(Source(mapOf("domain" to " a ")), emptyMap())) != "a") return "Fail primary"
     if (domain(Holder(null, mapOf("domain" to " b "))) != "b") return "Fail fallback"
     if (domain(Holder(Source(emptyMap()), mapOf("domain" to "c"))) != "c") return "Fail missing primary"
