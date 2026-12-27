@@ -228,6 +228,17 @@ fn placement(kind: SectionKind) -> Option<Placement> {
     })
 }
 
+/// Where the input section `name` of `kind` goes. The associated-object rows are always data: an
+/// input may write its rows as read-only data (the runtime's anchor row is `static const`) or as
+/// plain data (the rows codegen writes), and the two symbols that bound the rows only name them
+/// when every input's rows lie side by side in one segment.
+fn section_placement(name: &str, kind: SectionKind) -> Option<Placement> {
+    if name == ASSOCIATED_OBJECTS_SECTION {
+        return Some(Placement::Data);
+    }
+    placement(kind)
+}
+
 /// One input section's place in the output.
 #[derive(Clone, Copy)]
 struct Placed {
@@ -317,7 +328,7 @@ impl Layout {
                     || name == ".eh_frame"
                     || is_implementations_section(name);
                 if sh_flags.contains(object::elf::SHF_ALLOC)
-                    && placement(section.kind()).is_none()
+                    && section_placement(name, section.kind()).is_none()
                     && !unread
                 {
                     return Err(ProgramLinkError::Unsupported(format!(
@@ -408,7 +419,7 @@ impl Layout {
         inputs.sort_by_key(|(_, section)| section.name() == Ok(ASSOCIATED_OBJECTS_SECTION));
         for (file_index, section) in inputs {
             let name = section.name().unwrap_or("?");
-            if placement(section.kind()) != Some(wanted)
+            if section_placement(name, section.kind()) != Some(wanted)
                 || is_implementations_section(name)
                 || self.discarded.contains(&(file_index, section.index()))
             {
@@ -1462,6 +1473,33 @@ mod tests {
         // `.data` of both inputs first, then the rows of the first input and the second.
         assert_eq!(Image(&bytes).u64(0x40_1000), 0x40_1018);
         assert_eq!(Image(&bytes).u64(0x40_1008), 0x40_1048);
+    }
+
+    /// The runtime writes its anchor row as `static const`, so the section arrives as read-only data
+    /// from it and as plain data from codegen. Both lie between the symbols all the same.
+    #[test]
+    fn rows_written_as_read_only_data_lie_between_the_start_and_stop_symbols_too() {
+        let (mut first, _) = x86_64_start(&[0xc3]);
+        let bounds = first.section(".data", SectionKind::Data, &[0; 16], 8);
+        let start = first.undefined(SECTION_START);
+        let stop = first.undefined(SECTION_STOP);
+        first.reloc(bounds, 0, start, 0, 1);
+        first.reloc(bounds, 8, stop, 0, 1);
+        first.section(
+            ASSOCIATED_OBJECTS_SECTION,
+            SectionKind::ReadOnlyDataWithRel,
+            &[1; 24],
+            8,
+        );
+        let mut second = Obj::new(Arch::X86_64);
+        second.section(ASSOCIATED_OBJECTS_SECTION, SectionKind::Data, &[2; 24], 8);
+        let bytes = linked(Arch::X86_64, &[&first, &second]);
+        let (start, stop) = (Image(&bytes).u64(0x40_1000), Image(&bytes).u64(0x40_1008));
+        assert_eq!(stop - start, 48, "both inputs' rows, side by side");
+        assert!(
+            start >= 0x40_1000,
+            "in the writable segment, not the text one: {start:#x}"
+        );
     }
 
     #[test]
