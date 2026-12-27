@@ -993,16 +993,23 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 );
             }
         }
-        let record = self.file.laid_out.get(owner).ok_or_else(outside)?;
         let (function, params, _) = match declaration {
-            Some(krusty::fir::ResolvedFunctionOverrideTarget::Module(callable)) => {
-                record.methods.get(&callable).cloned().ok_or_else(|| {
+            // A class's method is in its record; an interface has no record, its file leaves the
+            // default bodies it defines.
+            Some(krusty::fir::ResolvedFunctionOverrideTarget::Module(callable)) => self
+                .file
+                .laid_out
+                .get(owner)
+                .and_then(|record| record.methods.get(&callable))
+                .or_else(|| self.file.laid_out.interface_default(owner, callable))
+                .cloned()
+                .ok_or_else(|| {
                     declined!(
                         "a `super` call to `{name}`, which the file declaring it does not export"
                     )
-                })?
-            }
+                })?,
             Some(krusty::fir::ResolvedFunctionOverrideTarget::External(target)) => {
+                let record = self.file.laid_out.get(owner).ok_or_else(outside)?;
                 let fact = self.file.callables.callable(target).ok_or_else(outside)?;
                 if !fact.is_member_function()
                     || fact.declaration_owner

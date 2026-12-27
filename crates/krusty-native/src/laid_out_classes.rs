@@ -37,6 +37,10 @@ pub(crate) fn producer_class_identity(
     })
 }
 
+/// The default body of an interface member: its function, the parameters it carries after the
+/// receiver, and its result.
+pub(crate) type InterfaceDefault = (ObjectFunction, Vec<Ty>, Ty);
+
 /// A function an earlier file's object defines or imports, as a later file names it.
 #[derive(Clone, Debug)]
 pub(crate) enum ObjectFunction {
@@ -181,6 +185,10 @@ pub(crate) struct LaidOutClasses {
     /// different plan of one identity poisons it.
     planned_slots: HashMap<krusty::backend::KlibClassIdentity, Option<PublishedClassSlots>>,
     classes: HashMap<TypeName, LaidOutClass>,
+    /// The default bodies of the interfaces earlier files of the source module declare, by the
+    /// interface and the member's checked identity: what a `super` call of a later file's class
+    /// enters. An interface has no layout, so it has no [`LaidOutClass`].
+    interface_defaults: HashMap<TypeName, HashMap<CallableId, InterfaceDefault>>,
     /// The exact KLIB layouts currently rebound to this module's TypeNames and interface numbers.
     /// These views are disposable; only `published_layouts` survives a module transition.
     published_by_name: HashMap<TypeName, LaidOutClass>,
@@ -206,6 +214,7 @@ impl LaidOutClasses {
         if self.source_module.as_deref() != Some(module_name) {
             self.source_module = Some(module_name.to_owned());
             self.classes.clear();
+            self.interface_defaults.clear();
             self.published_by_name.clear();
         }
     }
@@ -496,6 +505,26 @@ impl LaidOutClasses {
             .get(&class)
             .or_else(|| self.published_by_name.get(&class))
             .or_else(|| self.dependencies.get(&class))
+    }
+
+    /// The default body of `member`, which the earlier file declaring `interface` left.
+    pub(crate) fn interface_default(
+        &self,
+        interface: TypeName,
+        member: CallableId,
+    ) -> Option<&InterfaceDefault> {
+        self.interface_defaults.get(&interface)?.get(&member)
+    }
+
+    /// Record the default bodies of `interface`, as its declaring file defined them.
+    pub(crate) fn insert_interface_defaults(
+        &mut self,
+        interface: TypeName,
+        defaults: HashMap<CallableId, InterfaceDefault>,
+    ) {
+        if !self.support {
+            self.interface_defaults.insert(interface, defaults);
+        }
     }
 
     /// Record `class` as its declaring file laid it out.
