@@ -81,11 +81,32 @@ kt_boolean kt_equals_of_receiver(KRef a, KRef b) {
     return ((kt_boolean(*)(KRef, KRef))type->vtable[KT_SLOT_EQUALS])(a, b);
 }
 
+/* The hash a string keeps once computed (see `kt_builtin_hash_code`), when it has one: only an ASCII
+   string keeps it, in the `cursor` word, whose unit count equals its byte count. A hash lookup of a
+   string already hashed is then a read, without the call through its class's table. */
+static inline bool kt_string_kept_hash(const KString *string, kt_int *hash) {
+    kt_int length = string->byte_length;
+    if (length < INT32_MAX && string->units_plus_one == length + 1) {
+        uint64_t cached = __atomic_load_n(&string->cursor, __ATOMIC_RELAXED);
+        if (cached != 0) {
+            *hash = (kt_int)(uint32_t)cached;
+            return true;
+        }
+    }
+    return false;
+}
+
 kt_int kt_hash_code(KRef value) {
     if (value == NULL) {
         return 0;
     }
     const KType *type = value->header.type;
+    if (type == &kt_type_string) {
+        kt_int kept;
+        if (kt_string_kept_hash((const KString *)value, &kept)) {
+            return kept;
+        }
+    }
     if (type->vtable == NULL) {
         return kt_any_hash_code(value);
     }
@@ -201,7 +222,7 @@ kt_int kt_builtin_hash_code(KRef self) {
            one another the way a byte-by-byte `31 * h + b` chain does. */
         while (length - at >= 8) {
             uint64_t word;
-            memcpy(&word, bytes + at, sizeof word);
+            __builtin_memcpy(&word, bytes + at, sizeof word);
             if ((word & 0x8080808080808080ULL) != 0) {
                 break;
             }
