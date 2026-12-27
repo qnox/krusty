@@ -86,6 +86,27 @@ int unlink(const char *path) {
     return (int)kt_posix_result(kt_syscall(KT_SYS_UNLINKAT, KT_AT_FDCWD, (long)path, 0, 0, 0, 0));
 }
 
+/* `remove` is `unlink` for a file and `rmdir` for a directory, which `unlink` reports as EISDIR. */
+int remove(const char *path) {
+    long answer =
+        kt_syscall(KT_SYS_UNLINKAT, KT_AT_FDCWD, (long)path, 0, 0, 0, 0);
+    if (answer == -KT_EISDIR) {
+        answer = kt_syscall(KT_SYS_UNLINKAT, KT_AT_FDCWD, (long)path, KT_AT_REMOVEDIR, 0, 0, 0);
+    }
+    return (int)kt_posix_result(answer);
+}
+
+/* The kernel's `renameat2` with no flags is `rename`; it is the one rename every supported target's
+   table has. */
+int rename(const char *from, const char *to) {
+    return (int)kt_posix_result(
+        kt_syscall(KT_SYS_RENAMEAT2, KT_AT_FDCWD, (long)from, KT_AT_FDCWD, (long)to, 0, 0));
+}
+
+int access(const char *path, int mode) {
+    return (int)kt_posix_result(kt_syscall(KT_SYS_FACCESSAT, KT_AT_FDCWD, (long)path, mode, 0, 0, 0));
+}
+
 int rmdir(const char *path) {
     return (int)kt_posix_result(
         kt_syscall(KT_SYS_UNLINKAT, KT_AT_FDCWD, (long)path, KT_AT_REMOVEDIR, 0, 0, 0));
@@ -697,4 +718,159 @@ int printf(const char *format, ...) {
     int count = vfprintf(stdout, format, arguments);
     va_end(arguments);
     return count;
+}
+
+/* ---- path names -------------------------------------------------------------------------------- */
+
+/* `dirname` from <libgen.h>: the directory part of `path`, written in place, as the C library
+   does. No path, or a path with no slash, is "."; a path of slashes only is "/"; trailing slashes
+   do not count. */
+char *dirname(char *path) {
+    static char dot[] = ".";
+    if (path == NULL || path[0] == 0) {
+        return dot;
+    }
+    size_t end = strlen(path);
+    while (end > 1 && path[end - 1] == '/') {
+        end--;
+    }
+    while (end > 0 && path[end - 1] != '/') {
+        end--;
+    }
+    if (end == 0) {
+        return dot;
+    }
+    while (end > 1 && path[end - 1] == '/') {
+        end--;
+    }
+    /* glibc keeps exactly two leading slashes, which POSIX leaves implementation-defined. */
+    if (end == 1 && path[0] == '/' && path[1] == '/' && path[2] != '/') {
+        end = 2;
+    }
+    path[end] = 0;
+    return path;
+}
+
+#define KT_PATH_MAX 4096
+#define KT_SYMLINK_LIMIT 40
+
+/* `realpath`: the absolute, symbolic-link-free form of `path`, every component of which must
+   exist. The walk keeps the answer so far in `out` and the text still to resolve in `rest`, a
+   link's target being pushed in front of what remains, as glibc's own walk does; a chain of more
+   than 40 links is ELOOP. A caller's own buffer is `PATH_MAX` bytes; with none, the answer is
+   allocated and the caller frees it. */
+char *realpath(const char *path, char *resolved) {
+    if (path == NULL) {
+        *__errno_location() = KT_EINVAL;
+        return NULL;
+    }
+    if (path[0] == 0) {
+        *__errno_location() = KT_ENOENT;
+        return NULL;
+    }
+    char out[KT_PATH_MAX];
+    char rest[KT_PATH_MAX];
+    size_t length = 0;
+    size_t pending = strlen(path);
+    if (pending >= KT_PATH_MAX) {
+        *__errno_location() = KT_ENAMETOOLONG;
+        return NULL;
+    }
+    memcpy(rest, path, pending + 1);
+    if (rest[0] == '/') {
+        out[0] = '/';
+        length = 1;
+    } else {
+        long got = kt_syscall(KT_SYS_GETCWD, (long)out, KT_PATH_MAX, 0, 0, 0, 0);
+        if (got < 0) {
+            kt_posix_result(got);
+            return NULL;
+        }
+        length = strlen(out);
+    }
+    int links = 0;
+    size_t at = 0;
+    while (rest[at] != 0) {
+        while (rest[at] == '/') {
+            at++;
+        }
+        if (rest[at] == 0) {
+            break;
+        }
+        size_t start = at;
+        while (rest[at] != 0 && rest[at] != '/') {
+            at++;
+        }
+        size_t part = at - start;
+        if (part == 1 && rest[start] == '.') {
+            continue;
+        }
+        if (part == 2 && rest[start] == '.' && rest[start + 1] == '.') {
+            while (length > 1 && out[length - 1] != '/') {
+                length--;
+            }
+            if (length > 1) {
+                length--;
+            }
+            while (length > 1 && out[length - 1] == '/') {
+                length--;
+            }
+            continue;
+        }
+        size_t before = length;
+        if (length > 1 || out[0] != '/') {
+            if (length + 1 >= KT_PATH_MAX) {
+                *__errno_location() = KT_ENAMETOOLONG;
+                return NULL;
+            }
+            out[length++] = '/';
+        }
+        if (length + part >= KT_PATH_MAX) {
+            *__errno_location() = KT_ENAMETOOLONG;
+            return NULL;
+        }
+        memcpy(out + length, rest + start, part);
+        length += part;
+        out[length] = 0;
+        char target[KT_PATH_MAX];
+        long linked =
+            kt_syscall(KT_SYS_READLINKAT, KT_AT_FDCWD, (long)out, (long)target, KT_PATH_MAX - 1, 0, 0);
+        if (linked == -KT_EINVAL) {
+            continue; /* it exists and is not a link */
+        }
+        if (linked < 0) {
+            kt_posix_result(linked);
+            return NULL;
+        }
+        if (++links > KT_SYMLINK_LIMIT) {
+            *__errno_location() = KT_ELOOP;
+            return NULL;
+        }
+        target[linked] = 0;
+        size_t tail = strlen(rest + at);
+        if ((size_t)linked + tail + 1 >= KT_PATH_MAX) {
+            *__errno_location() = KT_ENAMETOOLONG;
+            return NULL;
+        }
+        memmove(rest + linked, rest + at, tail + 1);
+        memcpy(rest, target, (size_t)linked);
+        at = 0;
+        length = before; /* a relative target resolves against the link's directory */
+        if (target[0] == '/') {
+            out[0] = '/';
+            length = 1;
+        }
+    }
+    if (length == 0) {
+        out[length++] = '/';
+    }
+    out[length] = 0;
+    if (resolved == NULL) {
+        resolved = (char *)malloc(length + 1);
+        if (resolved == NULL) {
+            return NULL;
+        }
+    }
+    memcpy(resolved, out, length + 1);
+    return resolved;
 }
