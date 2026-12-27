@@ -297,6 +297,16 @@ pub(super) fn walk(
             .and_then(|class| synthetic_entries_edge(bodies, class, entries_factory)),
     );
     walked.constructor = realization.kind == crate::libraries::ExternalCallableKind::Constructor;
+    if walked.constructor {
+        plan_initialization(
+            source,
+            bodies,
+            entries_factory,
+            identity,
+            selected,
+            &mut walked,
+        );
+    }
     // A boxed value class's instances dispatch to its overrides, which emission walks with a
     // construction or a member of the class. An unsigned array's are frozen for every target:
     // only a target that dispatches its boxes to them walks them.
@@ -363,6 +373,75 @@ pub(super) fn walk(
         );
     }
     Ok(walked)
+}
+
+/// What running the constructor `identity` initializes its class reaches. The plan is checked
+/// against the hierarchy of the classes its own delegation chain names.
+fn plan_initialization(
+    source: &dyn SymbolSource,
+    bodies: &KlibDeclarationBodies,
+    entries_factory: Option<&KlibDependencyCallable>,
+    identity: &KlibDependencyCallable,
+    selected: crate::libraries::KlibBodyCallable<'_>,
+    walked: &mut WalkedDeclaration,
+) {
+    let chain = superclass_realizations(source, bodies, identity);
+    let declarations = std::iter::once(selected)
+        .chain(
+            chain
+                .iter()
+                .filter_map(|super_| super_.klib_body_callable()),
+        )
+        .collect::<Vec<_>>();
+    let mut classifiers = Vec::new();
+    let mut types = Vec::new();
+    for declaration in &declarations {
+        classifiers.extend(declaration.class_contract().map(|class| class.classifier));
+        classifiers.extend(
+            bodies
+                .type_classifiers_in_body(declaration.identity())
+                .iter()
+                .copied(),
+        );
+        types.extend(declaration.params().iter().copied());
+        types.push(declaration.ret());
+        types.extend(declaration.type_parameters().iter().copied());
+    }
+    let hierarchy = type_facts::freeze(source, classifiers, std::iter::empty(), types);
+    let facts = with_chain(
+        crate::klib_lowering::KlibCalleeFacts::new([selected])
+            .with_enum_entries_factory(entries_factory.cloned())
+            .with_type_oracle(&hierarchy)
+            .with_unadmitted_superclass_as_target_boundary(),
+        &chain,
+    );
+    // A plan that does not admit the class contributes nothing. Emission declines that
+    // constructor on its own; this walk must not turn that decline into a missing member-edge
+    // failure.
+    let Ok(initialization) = facts.constructor_initialization(identity, bodies) else {
+        return;
+    };
+    walked
+        .instance_callees
+        .extend(initialization.callees().ok().flatten().unwrap_or_default());
+    // A declared object or enum read by a constructor initializer is materialized even when no
+    // ordinary function body contains that read.
+    walked.instance_objects.extend(
+        initialization
+            .objects()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(crate::klib_lowering::object_classifier),
+    );
+    // Emission emits each member dispatch reaches with the class, though no walked body calls it.
+    walked
+        .instance_callees
+        .extend(initialization.dispatched_members().unwrap_or_default());
+    // The interface defaults the class inherits wait, as an object's do, for a walked body to
+    // call a declaration one implements, as emission holds them.
+    walked
+        .inherited_defaults
+        .extend(initialization.inherited_defaults().unwrap_or_default());
 }
 
 /// What reading one library object, or boxed unsigned array, as a value reaches.
@@ -528,7 +607,7 @@ fn synthetic_entries_edge(
 
 /// The realizations of the superclass constructors `constructor` delegates to, which the
 /// emission closure admits an initialization with.
-pub(super) fn superclass_realizations(
+fn superclass_realizations(
     source: &dyn SymbolSource,
     bodies: &crate::klib_libraries::KlibDeclarationBodies,
     constructor: &crate::libraries::KlibDependencyCallable,
@@ -552,7 +631,7 @@ pub(super) fn superclass_realizations(
 }
 
 /// `facts` with the declarations `chain` realizes.
-pub(super) fn with_chain<'a>(
+fn with_chain<'a>(
     mut facts: crate::klib_lowering::KlibCalleeFacts<'a>,
     chain: &'a [crate::libraries::ExternalCallableRealization],
 ) -> crate::klib_lowering::KlibCalleeFacts<'a> {
