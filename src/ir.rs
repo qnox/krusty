@@ -543,6 +543,11 @@ pub enum IrExpr {
         /// A coercion whose operand type is already a subtype of the target, or a written cast
         /// whose operand class already is (nullability aside), as the checker proved.
         upcast: bool,
+        /// A cast the type flow itself proved: the checker narrowed the operand to `type_operand`
+        /// because a test or assignment that dominates this use already established it, so the
+        /// value cannot fail the check. A backend that must keep the check for JVM verification may
+        /// ignore the fact; one with no verifier (Native) skips the run-time test.
+        flow_proven: bool,
         /// A declaration-result coercion whose value the checker consumes as another conversion
         /// (a widening to the nullable type) or as a suspension point's result, so that no
         /// `kotlin.Number` read applies to it: the checker selected none for the type the value
@@ -1248,6 +1253,8 @@ pub struct IrClass {
     /// param→field store.
     pub explicit_param_stores: bool,
     /// Instance methods — `FunId`s into `IrFile.functions` (each with `dispatch_receiver = Some`).
+    /// `IrExpr::MethodCall` names one by position: insert or reorder through
+    /// `IrFile::rearrange_class_methods`, remove through `IrFile::detach_class_method`.
     pub methods: Vec<FunId>,
     /// The members of interfaces a KLIB lowering unit installed that methods of this class
     /// override. Neither end has a declaration identity, so the edge names both functions.

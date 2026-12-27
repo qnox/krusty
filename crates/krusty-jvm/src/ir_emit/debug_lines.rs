@@ -360,6 +360,7 @@ impl Emitter<'_> {
         if self.ir.callable_scopes.contains(&expression)
             || self.ir.dispatch_line(expression).is_some()
             || crate::line_numbers::is_offsetless_empty_factory_array(self.ir, expression)
+            || self.ir.short_circuits.contains_key(&expression)
         {
             return None;
         }
