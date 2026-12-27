@@ -111,6 +111,22 @@ fn reads_crossinline_capture(ir: &IrFile, fid: u32) -> bool {
 /// The fields of `class` that store a `crossinline` parameter of the inline function it is written
 /// in (kotlinc's `FIELD_FOR_CROSSINLINE_CAPTURED_VALUE`), as lowering recorded on each capture.
 fn crossinline_capture_fields(class: &IrClass) -> HashSet<u32> {
+    let lambda_fields = class.lambda.iter().flat_map(|lambda| {
+        lambda
+            .captures
+            .iter()
+            .enumerate()
+            .filter(|(_, capture)| {
+                matches!(
+                    capture,
+                    krusty::ir::IrLambdaCapture::Value {
+                        crossinline: true,
+                        ..
+                    }
+                )
+            })
+            .map(|(field, _)| field as u32)
+    });
     class
         .ctor_args
         .iter()
@@ -121,6 +137,7 @@ fn crossinline_capture_fields(class: &IrClass) -> HashSet<u32> {
                 .is_some_and(|capture| capture.crossinline_parameter.is_some())
         })
         .filter_map(|argument| argument.field_index)
+        .chain(lambda_fields)
         .collect()
 }
 

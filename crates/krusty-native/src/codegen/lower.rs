@@ -12,6 +12,7 @@
 
 use krusty::fx_hash::HashMap;
 
+mod accessor_definitions;
 mod arithmetic;
 mod arrays;
 use arrays::IndexCheck;
@@ -46,9 +47,10 @@ mod imported_functions;
 mod interface_descriptors;
 mod interface_records;
 pub(super) use imported_functions::ImportedAbis;
+mod leaf_inlining;
 mod lists;
 pub(super) use classifier_shapes::represents_dependency_classifier;
-pub(super) use lists::realizes_dependency_getter;
+pub(super) use lists::{leaves_represented_member_to_library, realizes_dependency_getter};
 mod local_delegates;
 mod maps;
 mod member_calls;
@@ -358,9 +360,12 @@ pub fn lower_file(
         dependency_bridges: 0,
         statics: Vec::new(),
         file_init: None,
+        leaves: leaf_inlining::LeafBodies::default(),
+        cannot_throw: Default::default(),
         file_init_flag: None,
         class_statics: class_statics::FileClassStatics::plan(ir)?,
         file_initialization: krusty::backend::file_initialization::FileInitializationPlan::new(ir),
+        class_vtables: HashMap::default(),
         lambdas: HashMap::default(),
         local_delegate_helpers: HashMap::default(),
         reference_identities: HashMap::default(),
@@ -422,7 +427,7 @@ pub fn lower_file(
         .iter()
         .map(|(&class, &initializer)| (initializer as usize, class))
         .collect();
-    for index in 0..ir.functions.len() {
+    for index in leaf_inlining::first_lowered(ir) {
         lowering.define_function(index, initialized_enum.get(&index).copied())?;
         if let Some(((_, parameters), entry)) = selected
             .filter(|(function, _)| *function == index as u32)
@@ -622,6 +627,12 @@ struct FileLowering<'a> {
     /// `kt_fileinit_<source>`, declared before any body so a body that touches one of the file's
     /// top-level properties can run the file's initialization first.
     file_init: Option<FuncId>,
+    /// The lowered bodies of this unit's leaf functions, which their callers paste.
+    leaves: leaf_inlining::LeafBodies,
+    /// The functions no exception leaves: a call to one needs no check of the pending slot. A runtime
+    /// helper is listed by [`crate::runtime::never_throws`], a function of this unit joins once
+    /// its body is lowered and no path of it propagates an exception.
+    cannot_throw: krusty::fx_hash::HashSet<FuncId>,
     /// The byte `kt_fileinit_<source>` keeps its state in: 0 before it ran, 1 once it started (running
     /// or done), 2 once it failed. Declared with the function so a body of this file can skip the
     /// call while the state is 1, which is every access after the first.
@@ -630,6 +641,9 @@ struct FileLowering<'a> {
     class_statics: class_statics::FileClassStatics,
     /// Which accesses initialize this file, and whether the program's start does.
     file_initialization: krusty::backend::file_initialization::FileInitializationPlan,
+    /// The function in each slot of the vtable of each class this unit laid out, once its
+    /// descriptor is defined.
+    class_vtables: HashMap<ClassId, Vec<FuncId>>,
     /// The emitted pieces of each lambda, by the expression that creates it.
     lambdas: HashMap<u32, functions::LambdaItems>,
     /// Native-local accessor helper per checked local-delegate plan and accessor side.
@@ -864,6 +878,9 @@ impl<'a> FileLowering<'a> {
             .declare_function(symbol, Linkage::Import, &signature)
             .map_err(|error| format!("importing `{symbol}` ({error})"))?;
         self.imports.insert(symbol, id, signature);
+        if crate::runtime::never_throws(symbol) {
+            self.cannot_throw.insert(id);
+        }
         Ok(id)
     }
 
@@ -968,6 +985,7 @@ impl<'a> FileLowering<'a> {
         // converted into it — a carrier cannot, because `Boolean` and `UByte` share one.
         let carried = self.carrier(result);
         let frontend_config = self.module.target_config();
+        let propagates;
         let mut context = self.module.make_context();
         context.func.signature = signature;
         let mut builder_context = FunctionBuilderContext::new();
@@ -998,6 +1016,7 @@ impl<'a> FileLowering<'a> {
                     unresolved_reified: Vec::new(),
                     scope: krusty::ir::IrEnclosure::File,
                     frame_objects: krusty::fx_hash::HashMap::default(),
+                    unboxed_from: krusty::fx_hash::HashMap::default(),
                     frame_fields: krusty::fx_hash::HashMap::default(),
                     enum_base: None,
                 };
@@ -1022,6 +1041,7 @@ impl<'a> FileLowering<'a> {
                 }
                 // After the body, because only the body knows whether any call was made: a frame
                 // with nothing to propagate through never creates the block at all.
+                propagates = body.propagate.is_some();
                 body.seal_propagation();
                 // Last, because the two above may still be emitting into a dead block — the final
                 // `trap` just above is emitted into one whenever the body ended terminated.
@@ -1033,6 +1053,8 @@ impl<'a> FileLowering<'a> {
         // The emitted function, for when a compiled program answers wrongly and the IR that made it
         // reads correctly — the difference is then in this, and nothing else shows it.
         krusty::trace_compiler!("native", "{name}\n{}", context.func.display());
+        self.leaves.inline_into(&mut context)?;
+        self.leaves.remember(id, &context.func);
         if let Err(error) = self.module.define_function(id, &mut context) {
             return Err(declined!(
                 "compiling `{name}` ({error:?})\n{}",
@@ -1040,6 +1062,9 @@ impl<'a> FileLowering<'a> {
             ));
         }
         self.module.clear_context(&mut context);
+        if !propagates {
+            self.cannot_throw.insert(id);
+        }
         Ok(())
     }
 
@@ -1214,6 +1239,12 @@ struct BodyLowering<'a, 'b, 'c> {
     /// The constructions of this body whose object lives in this frame, each with the local it
     /// initializes; see `frame_objects`.
     frame_objects: krusty::fx_hash::HashMap<u32, u32>,
+    /// The scalar each unboxing of this body produced, with the box it read and its type. Boxing
+    /// that scalar again, with nothing changed in between, hands back the same box: Kotlin does
+    /// not promise a box's identity, and `a[i] = b[j]` over generic containers would otherwise
+    /// allocate on every move. The unboxing dominates every use of its scalar, and so does the
+    /// box it read, so the reuse is valid wherever the scalar is.
+    unboxed_from: krusty::fx_hash::HashMap<Value, (Value, Ty)>,
     /// The field variables of each local that holds a frame object.
     frame_fields: krusty::fx_hash::HashMap<u32, Vec<Variable>>,
     /// The enum constant whose construction is being lowered, taken by that construction: its
@@ -2038,6 +2069,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 erased,
                 same_erased_upper_bound,
                 klib,
+                flow_proven,
                 ..
             } => {
                 if matches!(
@@ -2062,6 +2094,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                         CastFacts {
                             erased,
                             same_erased_upper_bound,
+                            flow_proven,
                         },
                         self.file.ir.declaration_result_coercions.contains(&id),
                         klib.native.function_interface,
