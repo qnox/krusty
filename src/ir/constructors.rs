@@ -465,3 +465,16 @@ impl IrExternalConstructorTarget {
         }
     }
 }
+
+impl super::IrFile {
+    /// Make the construction at `site` select the dependency constructor its provider published
+    /// under the raw callable id `identity`.
+    pub(crate) fn target_dependency_constructor(&mut self, site: super::ExprId, identity: u32) {
+        if let super::IrExpr::New {
+            external_target, ..
+        } = &mut self.exprs[site as usize]
+        {
+            *external_target = Some(crate::fir::ExternalCallableId::from_raw(identity));
+        }
+    }
+}
