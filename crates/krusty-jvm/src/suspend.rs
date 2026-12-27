@@ -38,7 +38,7 @@ use resume_coercion::unbox;
 mod call_operand_realization;
 mod cps_bridges;
 pub(crate) use cps_bridges::finalize_suspend_bridges;
-mod cps_returns;
+pub(crate) mod cps_returns;
 use cps_returns::{box_returns, ensure_fallthrough_return, ensure_tail_return};
 pub(crate) mod cps;
 pub(crate) use cps::{EmitTimeMachines, SuspendLambdaClass, TransformedMachine};
