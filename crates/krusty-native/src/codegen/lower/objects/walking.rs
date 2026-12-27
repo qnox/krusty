@@ -339,7 +339,9 @@ impl FileLowering<'_> {
             }
             at = self.model.layout(id).superclass;
         }
-        0
+        // A class of a library has no property of this file's own: its getter is a function of
+        // the override edge `<get-name>`.
+        self.walk_text_member_slot(class, &format!("<get-{name}>"))
     }
 
     /// The slot of the class's `CharSequence.get` implementation, PLUS ONE so that 0 says it has
@@ -349,6 +351,12 @@ impl FileLowering<'_> {
     /// arity (`fun get(key: String)` beside `override fun get(index: Int)`) is never mistaken for
     /// it. Searched up the super chain for the class declaring the edge.
     fn walk_char_at_slot(&self, class: ClassId) -> u32 {
+        self.walk_text_member_slot(class, "get")
+    }
+
+    /// The slot of the class's implementation of the `CharSequence` member whose override edge is
+    /// named `edge_name`, PLUS ONE so that 0 says it has none; see [`Self::walk_char_at_slot`].
+    fn walk_text_member_slot(&self, class: ClassId, edge_name: &str) -> u32 {
         use crate::intrinsics::CollectionShape;
         let mut at = Some(class);
         while let Some(owner) = at {
@@ -362,7 +370,7 @@ impl FileLowering<'_> {
                 if !matches!(
                     edge.overridden,
                     krusty::fir::ResolvedFunctionOverrideTarget::External(_)
-                ) || edge.name != "get"
+                ) || edge.name != edge_name
                     || self.collection_shape(edge.overridden_owner) != Some(CollectionShape::Text)
                 {
                     continue;
