@@ -157,6 +157,13 @@ impl ClassWriter {
         }
     }
 
+    /// Declare an inlined lambda's parameter of `descriptor`. The lambda's body is the caller's own
+    /// code even where the parameter is bound beside instructions copied from the inline function,
+    /// so kotlinc's type mapper maps the parameter's type whether or not the binding is a copy.
+    pub fn declare_inline_lambda_parameter_type(&mut self, descriptor: &str) {
+        self.members.local_types.insert(descriptor.to_string());
+    }
+
     /// Whether the class's own code, or a declaration, names `internal` as a class constant.
     pub(super) fn names_class(&self, internal: &str) -> bool {
         self.cp
@@ -203,6 +210,17 @@ impl ClassWriter {
             self.members.copied_classes.insert(class);
         }
         index
+    }
+
+    /// Record that the class's own code names `internal`: a reified type argument kotlinc's
+    /// inliner writes into the copied body through the call site's type mapper, so the class
+    /// constant it created is the caller's own and `InnerClasses` lists a nested class. A class the
+    /// copied body never named stays out of the pool.
+    pub fn claim_reified_class(&mut self, internal: &str) {
+        let physical = crate::jvm::names::classfile_internal_name(internal);
+        if let Some(class) = self.cp.class_index(&physical) {
+            self.members.mapped_classes.insert(class);
+        }
     }
 
     /// Run `copy`, which writes instructions copied from a compiled inline function's body, with

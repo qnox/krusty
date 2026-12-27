@@ -1318,16 +1318,6 @@ impl TemplateCalls<'_, '_> {
         );
         dependencies.active.remove(identity);
         let template = template?;
-        // This expansion takes place before the outer caller supplies its inline operands.
-        // A function-typed parameter may need to forward such an operand without materializing it.
-        if ir
-            .inline_expansion_modes(template.function)
-            .is_some_and(|modes| modes.contains(&InlineExpansionMode::Splice))
-        {
-            return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                "a nested inline call that splices a function parameter",
-            ));
-        }
         if !template.class_type_parameters.is_empty() {
             return Err(KlibBodyDeclineReason::UnsupportedOperation(
                 "a nested inline call that binds class type parameters",
