@@ -210,11 +210,9 @@ pub(super) fn fold(
             continue;
         };
         let generated_receiver = post_coroutine && generated_receiver_temporary(body, jump, slot);
-        let Some((start, jumps)) = only_jumps_to(
-            body,
-            target,
-            generated_receiver || dead_code_removed || op == IFNULL,
-        ) else {
+        let Some((start, jumps)) =
+            only_jumps_to(body, target, generated_receiver || dead_code_removed)
+        else {
             continue;
         };
         if op == IFNONNULL {
@@ -382,11 +380,8 @@ fn kotlinc_could_rewrite(
         return false;
     };
     let generated_receiver = post_coroutine && generated_receiver_temporary(body, jump, slot);
-    let Some((start, jumps)) = only_jumps_to(
-        body,
-        target,
-        generated_receiver || dead_code_removed || op == IFNULL,
-    ) else {
+    let Some((start, jumps)) = only_jumps_to(body, target, generated_receiver || dead_code_removed)
+    else {
         // A protected range's bound at the target may be a rewrite kotlinc makes, but its matcher
         // still needs the reload to follow the check: an instruction in between (the `nop` that
         // opens a try body) ends the match.
