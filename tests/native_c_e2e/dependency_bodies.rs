@@ -1955,8 +1955,8 @@ SvBig sv_make_big(long a, long b, long c) { SvBig r; r.a = a; r.b = b; r.c = c; 
 long sv_big_sum(long scale, SvBig big, long offset) { return scale * (big.a + big.b + big.c) + offset - 0; }
 "#;
 
-#[test]
-fn c_calls_pass_and_return_every_struct_class_by_value() {
+/// Build the struct fixture and run `consumer` against the C functions in `STRUCT_CLASSES_C`.
+fn run_struct_consumer(consumer: &str, message: &str) {
     let Some(target) = host() else { return };
     let Some(stdlib) = stdlib() else {
         return require("the Native stdlib KLIB");
@@ -1988,7 +1988,7 @@ fn c_calls_pass_and_return_every_struct_class_by_value() {
     let mut objects = compile_consumer(
         target,
         &[stdlib, KlibLibraryInput::dependency(library)],
-        STRUCT_CLASSES_CONSUMER,
+        consumer,
     )
     .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
     objects.push(super::interop::c_object(
@@ -1999,6 +1999,61 @@ fn c_calls_pass_and_return_every_struct_class_by_value() {
     assert_eq!(
         run_static(target, &scratch.0, &objects),
         format!("{}OK", krusty_native::BOX_RESULT_FRAME),
-        "every struct class crosses the C ABI as the C compiler's own functions expect"
+        "{message}"
+    );
+}
+
+#[test]
+fn c_calls_pass_and_return_every_struct_class_by_value() {
+    run_struct_consumer(
+        STRUCT_CLASSES_CONSUMER,
+        "every struct class crosses the C ABI as the C compiler's own functions expect",
+    );
+}
+
+// PLATFORM-SPECIFIC: a C library's struct-by-value functions exist only through Kotlin/Native's
+// cinterop. The values live across suspensions and a `finally`, the shape of a selector loop that
+// builds a struct before its `try`, passes it to C inside it and passes it again when it ends.
+const STRUCT_SUSPEND_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import fixture.structvalue.*
+import kotlin.coroutines.*
+
+suspend fun pause() = suspendCoroutine<Unit> { it.resume(Unit) }
+
+suspend fun sums(): Double {
+    val kept = sv_make_pair(1.0, 2.0)
+    pause()
+    val first = sv_pair_sum(kept)
+    var total = 0.0
+    try {
+        pause()
+        total = first + sv_pair_sum(sv_make_pair(3.0, 4.0))
+    } finally {
+        total += sv_pair_sum(kept)
+    }
+    return total
+}
+
+fun box(): String {
+    var result = 0.0
+    var failure: Throwable? = null
+    val completion = object : Continuation<Double> {
+        override val context = EmptyCoroutineContext
+        override fun resumeWith(outcome: Result<Double>) {
+            outcome.fold({ result = it }, { failure = it })
+        }
+    }
+    suspend { sums() }.startCoroutine(completion)
+    if (failure != null) return \"failed: $failure\"
+    return if (result == 13.0) \"OK\" else \"wrong: $result\"
+}
+";
+
+#[test]
+fn c_struct_calls_keep_their_scratch_locals_in_a_suspend_function() {
+    run_struct_consumer(
+        STRUCT_SUSPEND_CONSUMER,
+        "a struct value lives across suspensions and a finally",
     );
 }
