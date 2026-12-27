@@ -2009,6 +2009,17 @@ impl BodylessExternalPreparation<'_, '_> {
                 return false;
             }
         }
+        match self.capabilities.callees.coroutine_context(&callee) {
+            Ok(true) => return true,
+            Ok(false) => {}
+            Err(reason) => {
+                self.diags.error(
+                    Span::new(0, 0),
+                    format!("invalid KLIB coroutine context intrinsic: {reason:?}"),
+                );
+                return false;
+            }
+        }
         match self.capabilities.callees.target_intrinsic(
             &callee,
             self.bodies,

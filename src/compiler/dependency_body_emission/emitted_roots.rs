@@ -756,6 +756,11 @@ pub(super) fn declarations(
         let callable = facts
             .target_callable(&identity, bodies, capabilities.target_realizes_callable)
             .map_err(|reason| format!("an invalid target declaration: {reason:?}"))?;
+        // Body lowering realizes a read of `coroutineContext` as the context intrinsic, so the
+        // getter's own body (it throws) is neither emitted nor a dependency.
+        let coroutine_context = facts
+            .coroutine_context(&identity)
+            .map_err(|reason| format!("an invalid coroutine context declaration: {reason:?}"))?;
         let getter = !externals.contains_key(&identity)
             && primitive.is_none()
             && target.is_none()
@@ -818,6 +823,7 @@ pub(super) fn declarations(
             && target.is_none()
             && !callable
             && !getter
+            && !coroutine_context
             && intrinsics.get(&identity).is_none()
             && bodies.function_has_body(&identity) == Some(true);
         if requires_ordinary
