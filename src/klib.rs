@@ -132,7 +132,7 @@ pub(crate) struct EntryRecord {
 /// One selected channel: its record, and its bytes once they are read.
 struct SemanticEntry {
     record: OnceLock<EntryRecord>,
-    bytes: OnceLock<Arc<[u8]>>,
+    bytes: OnceLock<Arc<Vec<u8>>>,
 }
 
 enum Source {
@@ -401,15 +401,12 @@ impl KlibArchive {
         }
         // One read of the file is both digested and parsed, so the identity names exactly the
         // generation this archive serves, however the path changes afterwards.
-        let mut bytes = Vec::new();
-        std::fs::File::open(path)
-            .and_then(|mut file| file.read_to_end(&mut bytes))
-            .map_err(|source| KlibError::Io {
-                operation: "read",
-                path: path.to_path_buf(),
-                source,
-            })?;
-        Self::open_bytes(path, bytes.into(), native_imports_frozen)
+        let bytes = read_shared_file(path).map_err(|source| KlibError::Io {
+            operation: "read",
+            path: path.to_path_buf(),
+            source,
+        })?;
+        Self::open_bytes(path, bytes, native_imports_frozen)
     }
 
     /// Where this klib was opened from, for diagnostics.
@@ -479,15 +476,10 @@ impl KlibArchive {
         Self::open_snapshot(path, self.native_imports_frozen)
     }
 
-    /// Read one entry's bytes. Missing or unreadable entries are corruption, never an empty symbol
-    /// source.
-    pub fn read(&self, entry: &str) -> Result<Vec<u8>, KlibError> {
-        Ok(self.read_shared(entry)?.to_vec())
-    }
-
-    /// [`Self::read`] without a copy: a selected entry is inflated on its first read and every
-    /// later read shares those bytes.
-    pub fn read_shared(&self, entry: &str) -> Result<Arc<[u8]>, KlibError> {
+    /// Read one entry's bytes. A selected entry is inflated on its first read and every later
+    /// read shares those bytes. Missing or unreadable entries are corruption, never an empty
+    /// symbol source.
+    pub fn read(&self, entry: &str) -> Result<Arc<Vec<u8>>, KlibError> {
         validate_entry_path(&self.root, entry)?;
         if self
             .entries
@@ -500,14 +492,14 @@ impl KlibArchive {
             });
         }
         let Some(frozen) = self.semantic_entries.get(entry) else {
-            return Ok(self.read_source(entry)?.into());
+            return Ok(Arc::new(self.read_source(entry)?));
         };
         if let Some(bytes) = frozen.bytes.get() {
             return Ok(Arc::clone(bytes));
         }
         // Two readers may race to the first read; both read the same checked generation.
         let bytes = self.read_source(entry)?;
-        Ok(Arc::clone(frozen.bytes.get_or_init(|| bytes.into())))
+        Ok(Arc::clone(frozen.bytes.get_or_init(|| Arc::new(bytes))))
     }
 
     /// Record which entries belong to the selected channels, without reading them. `records` are
@@ -543,7 +535,7 @@ impl KlibArchive {
             let _ = selected.record.set(EntryRecord {
                 size: bytes.len() as u64,
             });
-            let _ = selected.bytes.set(bytes.into());
+            let _ = selected.bytes.set(Arc::new(bytes));
         }
         Ok(())
     }
@@ -584,7 +576,7 @@ impl KlibArchive {
     }
 
     /// The `default/linkdata/module` header protobuf, which names the packages the library declares.
-    pub fn module_header(&self) -> Result<Vec<u8>, KlibError> {
+    pub fn module_header(&self) -> Result<Arc<Vec<u8>>, KlibError> {
         self.read("default/linkdata/module")
     }
 
@@ -638,6 +630,23 @@ impl KlibArchive {
             .iter()
             .any(|entry| entry.starts_with(IR_PREFIX))
     }
+}
+
+/// The whole file at `path`, read into one shared allocation of its length. A file that does not
+/// keep that length while it is read is an error, never a truncated snapshot.
+fn read_shared_file(path: &Path) -> std::io::Result<Arc<[u8]>> {
+    let mut file = std::fs::File::open(path)?;
+    let length = usize::try_from(file.metadata()?.len())
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::FileTooLarge))?;
+    let mut bytes: Arc<[u8]> = std::iter::repeat_n(0, length).collect();
+    file.read_exact(Arc::get_mut(&mut bytes).expect("the buffer is not shared yet"))?;
+    if file.read(&mut [0])? != 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "the file grew while it was read",
+        ));
+    }
+    Ok(bytes)
 }
 
 /// The package a fragment declares into, from its entry path.
@@ -1299,7 +1308,8 @@ mod tests {
         assert_eq!(
             archive
                 .module_header()
-                .expect("read the frozen module header"),
+                .expect("read the frozen module header")
+                .as_slice(),
             b"module-header",
             "a replacement at the selected path cannot alter decoded snapshot bytes"
         );
@@ -1324,11 +1334,21 @@ mod tests {
         let manifest = archive.manifest().expect("read fixture manifest");
         assert_eq!(manifest.unique_name(), Some("fixture"));
         assert_eq!(
-            archive.module_header().expect("read fixture module"),
+            *archive.module_header().expect("read fixture module"),
             raw_zip("0a153c756e7061636b65644578616d706c654b6c69623e3a00")
         );
         assert_eq!(archive.package_fragments().len(), 1);
         assert_eq!(archive.package_fragments()[0].package_fqname, "");
+    }
+
+    #[test]
+    fn every_read_of_a_selected_entry_shares_the_bytes_the_archive_holds() {
+        let root = temp_dir("klib-shared-read");
+        let path = write_raw_zip(&root, "fixture.klib", VALID_ZIP);
+        let archive = KlibArchive::open(&path).expect("open fixture");
+        let first = archive.read("default/linkdata/module").expect("read");
+        let second = archive.read("default/linkdata/module").expect("read again");
+        assert!(Arc::ptr_eq(&first, &second));
     }
 
     #[test]
@@ -1398,7 +1418,8 @@ mod tests {
         assert_eq!(
             opened
                 .read("default/linkdata/module")
-                .expect("first read after replacement"),
+                .expect("first read after replacement")
+                .as_slice(),
             b"first"
         );
         let opened_fingerprint = opened
@@ -1426,7 +1447,8 @@ mod tests {
         assert_eq!(
             opened
                 .read("default/linkdata/module")
-                .expect("read after the in-place rewrite"),
+                .expect("read after the in-place rewrite")
+                .as_slice(),
             b"first"
         );
         assert_eq!(
@@ -1781,7 +1803,10 @@ mod tests {
         let module = root.join("default/linkdata/module");
         std::fs::remove_file(&module).expect("remove inventoried entry");
         assert_eq!(
-            archive.module_header().expect("read the opened snapshot"),
+            archive
+                .module_header()
+                .expect("read the opened snapshot")
+                .as_slice(),
             b"module",
             "a selected semantic entry is immutable after the archive opens"
         );

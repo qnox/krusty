@@ -302,7 +302,7 @@ fn read_bodies(archive: &KlibArchive, mode: DecodeMode) -> Result<KlibIrBodies, 
         .then(|| read_per_file_table(archive, "bodies.knb"))
         .transpose()?;
     let expected = files.len();
-    let body_files = bodies.as_ref().map(Vec::len);
+    let body_files = bodies.as_ref().map(|table| table.len());
     if [strings.len(), signatures.len(), declarations.len()]
         .into_iter()
         .chain(body_files)
