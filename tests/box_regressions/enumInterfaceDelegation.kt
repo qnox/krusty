@@ -36,6 +36,20 @@ enum class FromProperty(val inner: H) : H by inner {
     E2(Im("f"))
 }
 
+interface G {
+    fun z(): String
+}
+
+class Gi(private val s: String) : G {
+    override fun z() = s
+}
+
+// Two delegations, one of them to a constructor property: the delegate field of the other precedes
+// the property's own field.
+enum class Two(val a: H, b: G) : H by a, G by b {
+    E1(Im("q"), Gi("r"))
+}
+
 fun read(h: H) = h.h() + h.p
 
 fun box(): String {
@@ -47,5 +61,7 @@ fun box(): String {
     if (parameter != "ccpddp") return "parameter: $parameter"
     val property = read(FromProperty.E1) + read(FromProperty.E2)
     if (property != "owneepffp") return "property: $property"
+    val two = read(Two.E1) + Two.E1.z() + Two.E1.a.h()
+    if (two != "qqprq") return "two: $two"
     return if (log.toString() == "<a><a><b><b>") "OK" else "log: $log"
 }

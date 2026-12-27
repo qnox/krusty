@@ -1699,7 +1699,7 @@ fn emit_class(
     let c = &ir.classes[class_id as usize];
     assert_determined_member_signatures(ir, c);
     if c.is_enum {
-        return emit_enum_class(ir, c, facade, env, opts);
+        return emit_enum_class(ir, class_id, facade, env, opts);
     }
     if let Some(iface) = &c.annotation_impl_of {
         return emit_annotation_impl_class(ir, c, *iface, facade, env, opts);
@@ -2773,11 +2773,12 @@ fn emit_interface_class(
 /// `<clinit>` that constructs the entries and fills `$VALUES`, and synthetic `values()`/`valueOf`.
 fn emit_enum_class(
     ir: &IrFile,
-    c: &krusty::ir::IrClass,
+    class_id: krusty::ir::ClassId,
     facade: &str,
     env: &EmitEnv,
     opts: &EmitOptions,
 ) -> Vec<u8> {
+    let c = &ir.classes[class_id as usize];
     const ACC_ENUM: u16 = 0x4000;
     const ACC_SYNTHETIC: u16 = 0x1000;
     let fq = c.fq_name();
@@ -2815,7 +2816,7 @@ fn emit_enum_class(
     let owner = c.fq_name();
     let primary_constructor = enum_primary_constructor::EnumPrimaryConstructor::new(
         ir,
-        c,
+        class_id,
         env,
         facade,
         &owner,

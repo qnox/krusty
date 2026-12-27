@@ -17,6 +17,7 @@ fn an_enum_forwards_to_its_interface_delegate() {
         "FromParameter",
         "FromProperty",
         "FromProperty$E1",
+        "Two",
     ] {
         common::byte_diff_against_kotlinc_cp(STEM, PROGRAM, class, &[common::stdlib_jar()])
             .expect("reference kotlinc is provisioned")
