@@ -1208,7 +1208,6 @@ impl Emitter<'_> {
             scopes.call_site_line = marker_line.map_or(-1, i32::from);
             scopes
         });
-        self.map_reified_argument_classes(reified);
         let mut lines = CallLines {
             emitter: self,
             body,
@@ -2054,24 +2053,6 @@ impl Emitter<'_> {
         }
     }
 
-    /// kotlinc maps each reified type argument through its type mapper when it expands the call,
-    /// so a nested class an argument names gets its `InnerClasses` row even though the only
-    /// constant naming it is the copied body's specialized `ldc`.
-    fn map_reified_argument_classes(
-        &mut self,
-        reified: &krusty::jvm::reified_arguments::ReifiedArguments,
-    ) {
-        let outer = self.cw.set_copying(false);
-        for argument in reified.classes.values() {
-            if let krusty::jvm::reified_arguments::ReifiedArgument::Class { internal, .. } =
-                argument
-            {
-                self.cw.class_ref(internal);
-            }
-        }
-        self.cw.set_copying(outer);
-    }
-
     fn write_inlined_instruction(&mut self, insn: &Insn, labels: &[Label], code: &mut CodeBuilder) {
         let delta = word_delta(insn).expect("an inlined body's stack was already followed");
         match insn {
@@ -2137,6 +2118,8 @@ impl Emitter<'_> {
         if omits_line {
             code.line_mapper().open_no_line_scope();
         }
+        let outer_cast =
+            std::mem::replace(&mut self.inline_only_operand_cast, placement.inline_only);
         self.emit_call_operand(
             placement.call_expression,
             placement.leading_non_argument_operands,
@@ -2145,6 +2128,7 @@ impl Emitter<'_> {
             index,
             code,
         );
+        self.inline_only_operand_cast = outer_cast;
         if omits_line {
             code.line_mapper().close_no_line_scope();
         }
