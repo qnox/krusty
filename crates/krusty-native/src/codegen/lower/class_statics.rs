@@ -423,6 +423,18 @@ impl BodyLowering<'_, '_, '_> {
             self.continue_in(record);
             let failed = self.builder.ins().iconst(types::I8, STATICS_FAILED);
             self.builder.ins().store(trusted(), failed, address, 0);
+            // A companion built before this failure stays published in its slot, and a read
+            // takes the slot as the instance: unpublish it, so the next read reaches the getter,
+            // which reports the failed owner.
+            let companion = self.file.ir.classes[class as usize]
+                .companion_class
+                .and_then(|name| self.file.ir.class_id_by_name(name))
+                .and_then(|companion| self.file.classes[companion as usize].singleton);
+            if let Some((slot, _)) = companion {
+                let slot = self.data_address(slot);
+                let none = self.builder.ins().iconst(types::I64, 0);
+                self.builder.ins().store(trusted(), none, slot, 0);
+            }
             self.wrap_pending_class_initialization_failure()?;
             self.builder.ins().jump(done, &[]);
             self.continue_in(done);

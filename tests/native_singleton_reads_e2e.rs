@@ -113,17 +113,7 @@ fn a_read_of_an_object_checks_its_slot_before_calling_the_getter() {
 #[test]
 fn an_object_is_constructed_once_when_first_read_and_keeps_its_state() {
     expect_ok_everywhere(
-        "var constructed = 0\n\
-         object Counter {\n\
-         \x20   var n = 0\n\
-         \x20   init { constructed++ }\n\
-         }\n\
-         fun box(): String {\n\
-         \x20   if (constructed != 0) return \"fail: constructed early $constructed\"\n\
-         \x20   for (i in 0 until 5) Counter.n += i\n\
-         \x20   if (constructed != 1) return \"fail: constructed $constructed\"\n\
-         \x20   return if (Counter.n == 10 && Counter === Counter) \"OK\" else \"fail: ${Counter.n}\"\n\
-         }\n",
+        include_str!("box_regressions/SingletonConstructedOnce.kt"),
         "SingletonConstructedOnce",
     );
 }
@@ -131,14 +121,7 @@ fn an_object_is_constructed_once_when_first_read_and_keeps_its_state() {
 #[test]
 fn an_object_whose_initialization_failed_fails_again_on_every_read() {
     expect_ok_everywhere(
-        "object Broken { val value: Int = error(\"boom\") }\n\
-         fun box(): String {\n\
-         \x20   var failures = 0\n\
-         \x20   repeat(3) {\n\
-         \x20       try { Broken.value } catch (e: Throwable) { failures++ }\n\
-         \x20   }\n\
-         \x20   return if (failures == 3) \"OK\" else \"fail: $failures\"\n\
-         }\n",
-        "SingletonFailedInitialization",
+        include_str!("box_regressions/SingletonFailedInitializationRepeats.kt"),
+        "SingletonFailedInitializationRepeats",
     );
 }
