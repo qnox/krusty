@@ -432,7 +432,8 @@ static int dns_query(const KResolverConfig *config, const char *name, int type, 
             if (fd < 0) {
                 continue;
             }
-            long timeout[2] = {config->timeout, 0};
+            /* glibc waits at least one second: a zero timeout is not "no timeout". */
+            long timeout[2] = {config->timeout > 0 ? config->timeout : 1, 0};
             setsockopt(fd, KT_SOL_SOCKET, KT_SO_RCVTIMEO, timeout, sizeof(timeout));
             if (connect(fd, destination, destination_length) != 0 ||
                 send(fd, query, size, 0) != (long)size) {
