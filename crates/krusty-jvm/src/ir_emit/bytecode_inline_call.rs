@@ -2034,6 +2034,7 @@ impl Emitter<'_> {
                         code.suspend_marker_call();
                         continue;
                     }
+                    let live = !code.is_dead();
                     self.write_inlined_instruction(insn, &labels, code);
                     if let Some(transfer) = returning.take() {
                         if let Some(start) = finally_gap_start.take() {
@@ -2042,6 +2043,9 @@ impl Emitter<'_> {
                             {
                                 finally_gaps.push(start..end);
                             }
+                        }
+                        if live {
+                            code.mark_inlined_return();
                         }
                         transfer.finish(code);
                         self.reopen_finally_segments(code);
