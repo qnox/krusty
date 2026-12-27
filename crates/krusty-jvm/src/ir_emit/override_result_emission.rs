@@ -230,6 +230,19 @@ impl Emitter<'_> {
                 return;
             }
         }
+        // A smart cast to a primitive returned at its wrapper is the box it tested.
+        if let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } = *self.ir.expr(value)
+        {
+            if let Some(boxed) = self.reboxed_smart_cast_operand(value, arg) {
+                let source = self.emit_consumed_operand(boxed, code);
+                self.adapt_physical_operand_for(value, source, ret, code);
+                return;
+            }
+        }
         let returned = self.value_ty(value);
         if returned.is_jvm_scalar()
             && !returned.is_unsigned()
