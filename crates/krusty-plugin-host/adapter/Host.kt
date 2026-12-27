@@ -297,7 +297,7 @@ private var current: PluginSet? = null
 private fun load(entries: List<String>, registrars: List<String>, options: List<String>): Reply {
     unload()
     for (entry in entries) checkEntry(File(entry))
-    val loader = URLClassLoader(
+    val loader = PluginClassLoader(
         entries.map { File(it).toURI().toURL() }.toTypedArray(),
         CompilerPluginRegistrar::class.java.classLoader,
     )

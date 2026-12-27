@@ -15,7 +15,7 @@ use crate::install;
 use crate::provision::{HostRuntime, COMPILER_MIN_JAVA};
 
 /// The adapter's sources every compiler builds, by file name.
-const SOURCES: [(&str, &str); 7] = [
+const SOURCES: [(&str, &str); 8] = [
     ("FirHeaders.kt", include_str!("../adapter/FirHeaders.kt")),
     ("Host.kt", include_str!("../adapter/Host.kt")),
     ("ModuleIr.kt", include_str!("../adapter/ModuleIr.kt")),
@@ -26,6 +26,10 @@ const SOURCES: [(&str, &str); 7] = [
     (
         "ScriptDefinitions.kt",
         include_str!("../adapter/ScriptDefinitions.kt"),
+    ),
+    (
+        "PluginClassLoader.kt",
+        include_str!("../adapter/PluginClassLoader.kt"),
     ),
     ("Session.kt", include_str!("../adapter/Session.kt")),
     ("Wire.kt", include_str!("../adapter/Wire.kt")),
