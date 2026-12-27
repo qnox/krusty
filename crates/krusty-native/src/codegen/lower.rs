@@ -52,6 +52,7 @@ mod leaf_inlining;
 mod lists;
 pub(super) use classifier_shapes::represents_dependency_classifier;
 pub(super) use lists::realizes_dependency_getter;
+pub(super) use type_checks::is_runtime_constructed;
 mod local_delegates;
 mod maps;
 mod member_calls;

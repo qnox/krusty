@@ -2383,7 +2383,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             let descriptor = self.file.import_data("kt_type_any")?;
             return Ok(Some(self.allocate(descriptor, model::HEADER_SIZE)?));
         }
-        if is_runtime_constructed(self.file, internal) {
+        if is_runtime_constructed(internal) {
             return self.runtime_construction(internal, args, selected);
         }
         if let Some(constructed) = self.value_construction(internal, args) {
@@ -2500,7 +2500,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             || declaration.is_interface
             || declaration.is_enum
             || declaration.is_value
-            || is_runtime_constructed(self.file, classifier)
+            || is_runtime_constructed(classifier)
             || self.file.values.is_value_class(classifier)
         {
             return Err(declined!("an allocation of `{name}`"));
