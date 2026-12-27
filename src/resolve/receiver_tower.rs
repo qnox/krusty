@@ -22,6 +22,14 @@ fn unavailable_dispatch_receiver(
     )
 }
 
+/// The declared type of the class rung with `identity`.
+fn unavailable_rung_ty(scope: &CheckerScope<'_>, identity: (usize, usize)) -> Option<Ty> {
+    scope
+        .implicit_receivers_with_declarations()
+        .into_iter()
+        .find_map(|(ty, _, candidate, _)| (candidate == identity).then_some(ty))
+}
+
 /// Whether a lexical dispatch-property binding belongs to the class rung a constructor header may
 /// not read yet.
 pub(super) fn is_unavailable_dispatch_property(
@@ -513,8 +521,9 @@ pub(super) fn declared_receivers(
     // from the lexical owner chain; ordinary nested classes remain a receiver cut. Lowering can
     // materialize this exact selection from the object's `INSTANCE`, so no storage inference or
     // name-based retry is involved.
-    let unavailable_owner =
-        unavailable_class_receiver.and_then(|unavailable| unavailable.ty.kotlin_class_internal());
+    let unavailable_owner = unavailable_class_receiver
+        .and_then(|identity| unavailable_rung_ty(scope, identity))
+        .and_then(|ty| ty.kotlin_class_internal());
     for owner in checker.lexical_source_class_names() {
         if unavailable_owner == Some(owner) {
             continue;
