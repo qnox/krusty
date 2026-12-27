@@ -609,6 +609,7 @@ KRef kt_mutable_list_copy_of(KRef elements);
 kt_boolean kt_mutable_list_add(KRef self, KRef value);
 void kt_mutable_list_add_at(KRef self, kt_int index, KRef value);
 void kt_mutable_list_ensure_capacity(KRef self, kt_int minimum);
+void kt_mutable_list_trim_to_size(KRef self);
 /* Answers the element that was there, as Kotlin's `set` does. */
 KRef kt_mutable_list_set(KRef self, kt_int index, KRef value);
 KRef kt_mutable_list_remove_at(KRef self, kt_int index);
@@ -630,6 +631,10 @@ KRef kt_list_iterator_previous(KRef iterator);
 kt_int kt_list_iterator_next_index(KRef iterator);
 kt_int kt_list_iterator_previous_index(KRef iterator);
 void kt_list_iterator_set(KRef iterator, KRef element);
+void kt_iterator_remove(KRef iterator);
+kt_boolean kt_is_map_iterator(KRef value);
+void kt_map_iterator_remove(KRef iterator);
+void kt_list_iterator_add(KRef iterator, KRef element);
 
 /* Iteration through a receiver the generator could only type by the INTERFACE, where either of the
    two iterable things this runtime has may turn up. The descriptor decides which, and `next`
@@ -967,6 +972,8 @@ enum {
     KT_LIBRARY_REFERENCE_EQUALITY_ASKS_RECEIVER = 4,
     /* The integral ranges inherit progression equality and hashing from Kotlin 2.5. */
     KT_LIBRARY_RANGES_USE_PROGRESSION_MEMBERS = 8,
+    /* `Quirk::NativeEncodesALoneSurrogateAsTheReplacementCharacter`. */
+    KT_LIBRARY_ENCODES_LONE_SURROGATE_AS_REPLACEMENT = 16,
 };
 
 /* The library behaviours `kt_runtime_library_quirks` set. */
@@ -1076,6 +1083,10 @@ KRef kt_string_builder_delete_at(KRef self, kt_int index);
 
 /* `sb.setLength(n)`, by UTF-16 unit as Kotlin counts: shorter truncates, longer pads with NUL. */
 void kt_string_builder_set_length(KRef self, kt_int length);
+
+/* `sb[index] = value`: the UTF-16 unit at `index` replaced; an index outside `0 until length`
+   raises with the builder unchanged. */
+void kt_string_builder_set(KRef self, kt_int index, kt_char value);
 KRef kt_string_builder_reverse(KRef self);
 
 /* Whether a value is one, for the entry points that serve both shapes. */
@@ -1337,6 +1348,8 @@ KRef kt_ktype_parameter_name(KRef self);
 KRef kt_ktype_parameter_upper_bounds(KRef self);
 kt_boolean kt_ktype_parameter_is_reified(KRef self);
 KRef kt_ktype_classifier(KRef self);
+KRef kt_ktype_argument_variances(KRef self);
+KRef kt_ktype_argument_types(KRef self);
 kt_boolean kt_ktype_is_marked_nullable(KRef self);
 
 /* `Double.toString`/`Float.toString`: the shortest decimal that reads back as exactly this value,
@@ -1459,6 +1472,8 @@ kt_double Kotlin_math_floor(kt_double x);
 kt_double Kotlin_math_ceil(kt_double x);
 kt_float Kotlin_math_floorf(kt_float x);
 kt_float Kotlin_math_ceilf(kt_float x);
+kt_double Kotlin_math_round(kt_double x);
+kt_float Kotlin_math_roundf(kt_float x);
 
 /* `countLeadingZeroBits`: the zero bits above the highest set one; the whole width for zero. */
 kt_int kt_count_leading_zero_bits_int(kt_int value);

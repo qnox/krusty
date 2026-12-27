@@ -466,6 +466,14 @@ def unavailable_reasons(entry):
                else f"changed {entry['changed']:,} measured output files")
 
 
+def built_by(project):
+    """(compile tasks, classes) krusty built and those it left to kotlinc, as two pairs. A task that
+    failed or did not run is in neither."""
+    krusty = [r for r in project['rows'] if r['built']]
+    kotlinc = [r for r in project['rows'] if not r['built'] and not r.get('blocked_by') and r.get('fallback')]
+    return tuple((len(rows), sum(r['classes'] for r in rows)) for rows in (krusty, kotlinc))
+
+
 def test_section(projects):
     """The projects' own tests run on krusty's classes against the same tests run on kotlinc's: of
     the tests that passed on kotlinc's classes, how many pass, fail, are skipped or do not run on
@@ -478,17 +486,22 @@ def test_section(projects):
     out = ['', '## Project tests', '',
            'Each project\'s own JVM tests run after each build, on the classes it compiled. Only a test that passed on',
            'kotlinc\'s classes is compared. A test task runs on *krusty\'s classes only* when krusty built every',
-           'compilation it runs; the other tasks also run classes kotlinc compiled.',
+           'compilation it runs; the other tasks also run classes kotlinc compiled. The compile tasks and classes',
+           'columns say how much of the tested code is krusty\'s: the first number is krusty\'s, the second what it',
+           'left to kotlinc.',
            '']
     totals = {scope: collections.Counter() for scope in ('total', 'krusty_classes')}
     if tested:
-        out += ['| Project | Test builds (kotlinc / krusty exit) | Passing on krusty\'s classes, all tasks | Fail | Skipped |'
+        out += ['| Project | Test builds (kotlinc / krusty exit) | Compile tasks, krusty / kotlinc |'
+                ' Classes, krusty / kotlinc | Passing on krusty\'s classes, all tasks | Fail | Skipped |'
                 ' Not run | Passing, tasks on krusty\'s classes only |',
-                '| --- | --- | ---: | ---: | ---: | ---: | ---: |']
+                '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |']
     for p in tested:
         t, own = p['tests']['total'], p['tests']['krusty_classes']
         exits = p['tests']['exit']
-        out.append(f"| {p['name']} | {exits.get('kotlinc')} / {exits.get('krusty')} | {passing(t)} | "
+        (tasks, classes), (left_tasks, left_classes) = built_by(p)
+        out.append(f"| {p['name']} | {exits.get('kotlinc')} / {exits.get('krusty')} | "
+                   f"{tasks:,} / {left_tasks:,} | {classes:,} / {left_classes:,} | {passing(t)} | "
                    f"{t['failed']:,} | {t['skipped']:,} | {t['not_run']:,} | "
                    f"{passing(own)} in {own['tasks']} / {t['tasks']} tasks |")
         for scope in totals:

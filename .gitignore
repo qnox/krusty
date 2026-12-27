@@ -21,3 +21,6 @@ tools/ktlint/
 /tools/krusty-bazel/bazel-*
 /tools/krusty-bazel/MODULE.bazel.lock
 .flattened-pom.xml
+# JVM crash dumps and replay files
+hs_err_pid*.log
+replay_pid*.log
