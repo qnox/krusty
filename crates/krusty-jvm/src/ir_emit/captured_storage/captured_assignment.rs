@@ -30,9 +30,9 @@ pub(in crate::ir_emit) fn emit(
     } else {
         value
     };
-    if emitter.spills_operand_prefix(value) && emitter.is_suspension_point(value) {
-        // A suspension point in the marked body of a `$$forInline` copy: kotlinc evaluates the
-        // holder first and keeps it in a local across the call.
+    if emitter.spills_operand_prefix(value) && emitter.contains_suspension_point(value) {
+        // A value holding a suspension point in the marked body of a `$$forInline` copy: kotlinc
+        // evaluates the holder first and keeps it in a local across the call.
         let temps = emitter.spill_to_temps(&[holder, value], code);
         for &(slot, ty, _) in &temps {
             load(ty, slot, code);

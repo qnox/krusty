@@ -266,6 +266,28 @@ impl Emitter<'_> {
         self.machine_suspensions.contains_key(&e) || self.is_inlined_invoke(e)
     }
 
+    /// Whether the value tree of `e` holds a suspension point of the method's machine or an
+    /// inlined invoke. A lambda's body is its own method and is not searched.
+    pub(super) fn contains_suspension_point(&self, e: u32) -> bool {
+        let mut pending = vec![e];
+        let mut seen = HashSet::default();
+        while let Some(expression) = pending.pop() {
+            if !seen.insert(expression) {
+                continue;
+            }
+            if self.is_suspension_point(expression) {
+                return true;
+            }
+            if matches!(self.ir.expr(expression), IrExpr::Lambda { .. }) {
+                continue;
+            }
+            krusty::ir::for_each_child(&self.ir.exprs, expression, &mut |child| {
+                pending.push(child)
+            });
+        }
+        false
+    }
+
     /// Whether operands already on the stack must be moved to temporaries before `e` is emitted.
     ///
     /// kotlinc keeps an operand prefix on the stack across ordinary branches in a later operand
