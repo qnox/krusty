@@ -13,6 +13,7 @@
 use krusty::fx_hash::HashMap;
 
 mod accessor_definitions;
+mod image_symbols;
 mod arithmetic;
 mod arrays;
 use arrays::IndexCheck;
@@ -1055,6 +1056,7 @@ impl<'a> FileLowering<'a> {
         krusty::trace_compiler!("native", "{name}\n{}", context.func.display());
         self.leaves.inline_into(&mut context)?;
         self.leaves.remember(id, &context.func);
+        image_symbols::mark_in_image(&mut context.func, &self.module);
         if let Err(error) = self.module.define_function(id, &mut context) {
             return Err(declined!(
                 "compiling `{name}` ({error:?})\n{}",
