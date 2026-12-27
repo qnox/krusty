@@ -455,9 +455,13 @@ impl IrFile {
         expression: ExprId,
     ) -> Option<(FunId, Vec<ExprId>, ExprId, usize)> {
         // The selected declaration's call is then a suspension point of the template, which the
-        // coroutine pass places only in a literal's own inline body.
-        if matches!(self.expr(expression), IrExpr::CallableReference(reference) if reference.declaration_suspend)
-        {
+        // coroutine pass places only in a literal's own inline body. A value converted to a
+        // suspend function type is invoked as an ordinary function: no suspension point.
+        if matches!(
+            self.expr(expression),
+            IrExpr::CallableReference(reference)
+                if reference.declaration_suspend && !reference.adds_suspension_to_value()
+        ) {
             return None;
         }
         self.callable_reference_body_template(expression)
