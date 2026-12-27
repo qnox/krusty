@@ -80,6 +80,17 @@ fn constructors_path() -> &'static str {
     &PATH
 }
 
+fn library_constructors_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/LibraryConstructors.kt"
+        )
+    });
+    &PATH
+}
+
 fn initializers_path() -> &'static str {
     static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         format!(
@@ -965,20 +976,36 @@ fn krusty_refuses_a_constructor_parameter_default() {
     );
 }
 
-/// Only the module's own constructors are calls the plugin IR names.
+/// A dependency's constructor is named by its class and signature, and an argument the call leaves
+/// to its default stays unwritten.
 #[test]
 #[ignore = "downloads kotlin-compiler-embeddable"]
-fn krusty_refuses_a_call_of_a_dependencys_constructor() {
+fn krusty_builds_the_ir_of_dependency_constructor_calls_as_kotlinc_does() {
     let (runtime, _) = runtime();
-    let source = temporary("krusty-dependency-constructor.kt");
-    std::fs::write(&source, "fun failure(): Any = RuntimeException()\n").unwrap();
+    let module = krusty_ir(&runtime, library_constructors_path());
+    let expected = kotlinc_dump(&runtime, library_constructors_path());
+    let out = temporary("krusty-library-constructors-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    let returned = host
+        .generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+    assert_eq!(returned, module);
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_refuses_a_construction_of_a_generic_dependency_class() {
+    let (runtime, _) = runtime();
+    let source = temporary("krusty-generic-constructor.kt");
+    std::fs::write(&source, "fun entry(): Any = Pair(1, 2)\n").unwrap();
     let source = source.to_string_lossy().into_owned();
     let (module, diags) = krusty_ir_at(&runtime, &source, std::slice::from_ref(&source), &[]);
     assert_eq!(module, None);
     let messages: Vec<&str> = diags.diags.iter().map(|diag| diag.msg.as_str()).collect();
     assert_eq!(
         messages,
-        ["compiler plugins cannot run on this code yet: krusty's plugin IR does not cover a call of a dependency's constructor"]
+        ["compiler plugins cannot run on this code yet: krusty's plugin IR does not cover a construction of a generic dependency class"]
     );
 }
 

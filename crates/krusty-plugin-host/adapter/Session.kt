@@ -29,6 +29,7 @@ import org.jetbrains.kotlin.cli.extensionsStorage
 import org.jetbrains.kotlin.fir.pipeline.Fir2IrActualizedResult
 import org.jetbrains.kotlin.fir.FirSession
 import org.jetbrains.kotlin.ir.IrElement
+import org.jetbrains.kotlin.ir.declarations.IrConstructor
 import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationWithName
 import org.jetbrains.kotlin.ir.declarations.IrFile
@@ -386,6 +387,12 @@ internal fun resolveFunction(
     identity: CallableIdentity,
     remappedClasses: MutableMap<ClassId, ClassId>? = null,
 ): IrSimpleFunction = match(ir, identity, remappedClasses).second as IrSimpleFunction
+
+internal fun resolveConstructor(
+    ir: Fir2IrActualizedResult,
+    identity: CallableIdentity,
+    remappedClasses: MutableMap<ClassId, ClassId>? = null,
+): IrConstructor = match(ir, identity, remappedClasses).second as IrConstructor
 
 /**
  * Records a round-trip mapping when kotlinc's JVM session resolves a KLIB/common class alias (such

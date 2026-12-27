@@ -1249,12 +1249,17 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
         ty: Ty,
         span: Span,
     ) -> Result<CallIr, Refusal> {
-        let FirConstructorTarget::Module {
-            declaration,
-            annotation: None,
-        } = &call.target
-        else {
-            return Err(self.refuse(span, "a call of a dependency's constructor"));
+        let (declaration, external) = match &call.target {
+            FirConstructorTarget::Module {
+                declaration,
+                annotation: None,
+            } => (Some(*declaration), None),
+            FirConstructorTarget::External {
+                declaration,
+                annotation: None,
+                ..
+            } => (None, Some(*declaration)),
+            _ => return Err(self.refuse(span, "a construction of an annotation")),
         };
         if call.outer_receiver.is_some()
             || call.context_parameter_count != 0
@@ -1269,14 +1274,23 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
                 "a constructor call with an outer instance, captures or type arguments",
             ));
         }
-        let position = self
-            .observed
-            .index
-            .callable(*declaration)
-            .and_then(|header| self.constructors.get(&header.declaration))
-            .copied();
-        let Some((file, class)) = position else {
-            return Err(self.refuse(span, "a call of a constructor other than a primary one"));
+        let callee = match (declaration, external) {
+            (_, Some(external)) => self.external_callee(external, None, span)?.0,
+            (Some(declaration), None) => {
+                let position = self
+                    .observed
+                    .index
+                    .callable(declaration)
+                    .and_then(|header| self.constructors.get(&header.declaration))
+                    .copied();
+                let Some((file, class)) = position else {
+                    return Err(
+                        self.refuse(span, "a call of a constructor other than a primary one")
+                    );
+                };
+                Callee::ModuleConstructor { file, class }
+            }
+            (None, None) => unreachable!("every constructor target names its declaration"),
         };
         if arguments_reordered(&call.arguments) {
             return Err(self.refuse(span, "reordered named arguments in a constructor call"));
@@ -1284,13 +1298,17 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
         let mut arguments: Vec<Option<ExpressionIr>> = Vec::new();
         arguments.resize_with(call.parameter_types.len(), || None);
         for argument in call.arguments.iter() {
-            let FirCallArgument::Expression {
-                parameter,
-                value,
-                conversion,
-            } = argument
-            else {
-                return Err(self.refuse(span, "a defaulted or vararg constructor argument"));
+            let (parameter, value, conversion) = match argument {
+                FirCallArgument::Expression {
+                    parameter,
+                    value,
+                    conversion,
+                } => (parameter, value, conversion),
+                // A dependency declares its own default, which the call leaves to it.
+                FirCallArgument::Default { .. } if external.is_some() => continue,
+                _ => {
+                    return Err(self.refuse(span, "a defaulted or vararg constructor argument"));
+                }
             };
             let Some(slot) = arguments.get_mut(*parameter as usize) else {
                 return Err(self.refuse(span, "an argument beyond the constructor's parameters"));
@@ -1298,7 +1316,7 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
             *slot = Some(self.converted(*value, *conversion, span)?);
         }
         Ok(CallIr {
-            callee: Callee::ModuleConstructor { file, class },
+            callee,
             origin: CallOrigin::None,
             ty: self.ty(ty, span)?,
             type_arguments: Vec::new(),
@@ -1538,10 +1556,14 @@ pub(crate) fn external_callable_identity(
         ExternalCallableKind::TopLevel => (false, false),
         ExternalCallableKind::Extension => (false, true),
         ExternalCallableKind::Member => (true, false),
+        ExternalCallableKind::Constructor => (false, false),
         other => return Err(format!("a call realized as {other:?}")),
     };
     if callable.context_count != 0 {
         return Err("a call to a function with context parameters".into());
+    }
+    if realization.kind == ExternalCallableKind::Constructor {
+        return external_constructor_identity(platform, realization);
     }
     let (package, classes, class_record) =
         match (&realization.declaration_owner, dispatch, receiver) {
@@ -1681,6 +1703,53 @@ pub(crate) fn external_callable_identity(
             extension,
             values,
             type_parameters: formals.len(),
+        },
+    ))
+}
+
+/// [`external_callable_identity`] of a constructor, which its class names. A generic class's and an
+/// inner class's constructors are not covered.
+fn external_constructor_identity(
+    platform: &dyn crate::libraries::SemanticPlatform,
+    realization: &crate::libraries::ExternalCallableRealization,
+) -> Result<(CallableIdentity, Layout), String> {
+    let Some(SemanticCallableOwner::Classifier(owner)) = realization.declaration_owner else {
+        return Err("a constructor of unknown class".into());
+    };
+    let Some(classifier) = platform.classifier(owner) else {
+        return Err("a constructor of a class the platform does not describe".into());
+    };
+    if !classifier.type_params().is_empty() {
+        return Err("a construction of a generic dependency class".into());
+    }
+    if classifier.outer_instance.is_some() {
+        return Err("a construction of a dependency's inner class".into());
+    }
+    let value_parameters = realization
+        .callable
+        .declared_params
+        .as_deref()
+        .ok_or_else(|| "a call to a dependency without declared parameters".to_string())?
+        .iter()
+        .map(|ty| identity(*ty, TypeParameters::NONE))
+        .collect::<Result<Vec<_>, _>>()?;
+    let values = value_parameters.len();
+    let class = class_name(owner);
+    Ok((
+        CallableIdentity {
+            kind: CallableKind::Constructor,
+            package: class.package,
+            classes: class.classes,
+            type_parameters: 0,
+            context_parameters: Vec::new(),
+            extension_receiver: None,
+            value_parameters,
+        },
+        Layout {
+            dispatch: false,
+            extension: false,
+            values,
+            type_parameters: 0,
         },
     ))
 }
