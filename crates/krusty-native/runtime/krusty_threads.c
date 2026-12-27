@@ -333,11 +333,71 @@ static void kt_release(KThread *thread) {
 }
 
 /* A thread inside an initializer that publishes state before it has built it (a singleton's slot, a
-   file's flag, a class's statics, an enum's entries) must not hand the lock to another thread, which
-   could read the half-built state. `kt_initializer_enter`/`leave` count the nesting; while the count
-   is not zero `kt_safepoint_yield` returns at once. */
-void kt_initializer_enter(void) { kt_running->initializer_depth++; }
-void kt_initializer_leave(void) { kt_running->initializer_depth--; }
+   file's flag, a class's statics, an enum's entries) must not hand the lock to another thread by
+   yielding at a poll, which could read the half-built state: `kt_safepoint_yield` returns at once
+   while the depth is not zero. A foreign call in the initializer does release the lock, as it must
+   when the call waits for another thread, and then every other thread that reaches a read of that
+   initializer's state waits for it (`kt_initializer_wait`), as in Kotlin/Native, where only the
+   threads that touch the same singleton wait. The initializer is named by the address of the slot or
+   flag its state lives in. */
+uint32_t kt_blocked_inits;
+static uint32_t kt_init_epoch;
+static uint32_t kt_init_waiters;
+
+void kt_initializer_enter(uintptr_t key) {
+    KThread *thread = kt_running;
+    if (thread->initializer_depth == KT_MAX_NESTED_INITIALIZERS) {
+        KT_FAIL("krusty: initializers nested too deeply\n");
+    }
+    thread->init_keys[thread->initializer_depth++] = key;
+}
+
+void kt_initializer_leave(void) {
+    kt_running->initializer_depth--;
+    if (__atomic_load_n(&kt_init_waiters, __ATOMIC_SEQ_CST) != 0) {
+        __atomic_add_fetch(&kt_init_epoch, 1, __ATOMIC_SEQ_CST);
+        kt_sys_futex_wake(&kt_init_epoch, 0x7fffffff);
+    }
+}
+
+/* Whether the thread is inside the initializer `key` names. */
+static bool kt_inside_initializer(const KThread *thread, uintptr_t key) {
+    for (uint32_t i = 0; i < thread->initializer_depth; i++) {
+        if (thread->init_keys[i] == key) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* A read of the state of the initializer `key` names, made while some thread is away from an
+   initializer: wait until no other thread is inside that one. The thread that is inside it reads
+   its own half-built state, as a recursive read does. Another thread's initializer is complete when
+   it leaves, which is what the wait is for. */
+void kt_initializer_wait(uintptr_t key) {
+    KThread *self = kt_running;
+    if (kt_inside_initializer(self, key)) {
+        return;
+    }
+    for (;;) {
+        bool inside = false;
+        for (KThread *thread = kt_threads; thread != NULL; thread = thread->next) {
+            if (thread != self && kt_inside_initializer(thread, key)) {
+                inside = true;
+                break;
+            }
+        }
+        if (!inside) {
+            return;
+        }
+        uint32_t seen = __atomic_load_n(&kt_init_epoch, __ATOMIC_SEQ_CST);
+        __atomic_add_fetch(&kt_init_waiters, 1, __ATOMIC_SEQ_CST);
+        KThread *released = kt_native_enter();
+        kt_sys_futex_wait_micros(&kt_init_epoch, seen, -1);
+        kt_native_leave(released);
+        __atomic_sub_fetch(&kt_init_waiters, 1, __ATOMIC_SEQ_CST);
+    }
+}
 
 /* ---- giving the lock to a waiting thread ----------------------------------------------------
    Called from the safepoint stubs below, which have pushed every register the compiled code could
@@ -544,6 +604,10 @@ __asm__(".text\n"
    call: every Kotlin frame of this thread lies at or above it. */
 KThread *kt_native_release(void) {
     KThread *thread = kt_running;
+    if (thread->initializer_depth != 0) {
+        thread->init_blocked++;
+        __atomic_add_fetch(&kt_blocked_inits, 1, __ATOMIC_SEQ_CST);
+    }
 #if defined(__linux__)
     thread->pending = KT_PENDING;
     KT_PENDING = NULL;
@@ -557,16 +621,25 @@ KThread *kt_native_release(void) {
 }
 
 void kt_native_leave(KThread *thread) {
+    bool held = false;
 #if defined(__linux__)
     if (kt_hold_back()) {
         kt_running = thread;
         thread->released = false;
         KT_PENDING = thread->pending;
         thread->pending = NULL;
-        return;
+        held = true;
     }
 #endif
-    kt_acquire(thread);
+    if (!held) {
+        kt_acquire(thread);
+    }
+    /* Counted until the thread holds the lock again: until then a thread that reads what its
+       initializer built so far must still wait for it. */
+    if (thread->init_blocked != 0) {
+        thread->init_blocked--;
+        __atomic_sub_fetch(&kt_blocked_inits, 1, __ATOMIC_SEQ_CST);
+    }
 }
 
 /* ---- in from foreign code ----------------------------------------------------------------------- */

@@ -95,6 +95,8 @@ typedef uint64_t KThreadId;
 
 /* A thread that runs Kotlin (`krusty_threads.c`). The first two fields are stored by assembly, at
    the offsets that file asserts. */
+#define KT_MAX_NESTED_INITIALIZERS 32
+
 struct KThread {
     /* While released: the callee-saved registers as the code that released it left them. */
     uintptr_t registers[KT_SAVED_REGISTERS];
@@ -120,6 +122,11 @@ struct KThread {
     struct KThreadObjectSlot *object_slots;
     /* Singleton initializers this thread is inside: it does not hand over the lock at a poll. */
     uint32_t initializer_depth;
+    /* The initializers the thread is inside, outermost first, each named by the address of the
+       slot or flag its state lives in. */
+    uintptr_t init_keys[KT_MAX_NESTED_INITIALIZERS];
+    /* Foreign calls the thread is in that it made inside an initializer, with the lock released. */
+    uint32_t init_blocked;
     /* The chunk this thread allocates each size class from once more than one thread exists: no
        other thread takes from it until a collection or this thread's end returns it. */
     struct KChunk *alloc_lease[KT_ALLOC_CLASSES];
@@ -154,7 +161,9 @@ static inline KRef *kt_pending_slot(void) { return kt_parallel ? kt_thread_pendi
 /* The collector returns every lease, with every thread stopped; a thread's end returns its own. */
 void kt_threads_forget_leases(void);
 void kt_gc_release_leases(KThread *thread);
-void kt_initializer_enter(void);
+void kt_initializer_enter(uintptr_t key);
+void kt_initializer_wait(uintptr_t key);
+extern uint32_t kt_blocked_inits;
 void kt_initializer_leave(void);
 
 /* `kotlin.native.processUnhandledException`: run the program's hook on `thrown`, and end the process

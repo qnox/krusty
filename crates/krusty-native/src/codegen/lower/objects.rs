@@ -2033,9 +2033,17 @@ impl<'a> FileLowering<'a> {
             }
             let construct = body.builder.create_block();
             let done = body.builder.create_block();
+            let settled = body.builder.create_block();
             body.builder
                 .ins()
-                .brif(can_construct, construct, &[], done, &[]);
+                .brif(can_construct, construct, &[], settled, &[]);
+
+            body.continue_in(settled);
+            if per_thread {
+                body.builder.ins().jump(done, &[]);
+            } else {
+                body.settled_initializer(slot_address, done)?;
+            }
 
             body.continue_in(construct);
             // Another thread that reads the slot while this initializer runs would see a
@@ -2107,7 +2115,7 @@ impl<'a> FileLowering<'a> {
             if per_thread {
                 initialize(body)?;
             } else {
-                body.initializing_under_the_lock(&mut initialize)?;
+                body.initializing_under_the_lock(slot_address, &mut initialize)?;
             }
             body.builder.ins().jump(done, &[]);
 

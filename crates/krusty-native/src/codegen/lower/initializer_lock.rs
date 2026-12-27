@@ -3,9 +3,14 @@
 //! A singleton's slot, a file's flag, a class's statics and an enum's entries are all set before
 //! the code that fills them has run, so that a recursive read from the same thread finds the
 //! initialization under way. Another thread that reads one of them in that window would see an
-//! object or a property that is not built yet, so a thread inside such an initializer does not
-//! hand the mutator lock over (`kt_initializer_enter`) until it is done (`kt_initializer_leave`),
-//! on the way out by an exception as well as by a return.
+//! object or a property that is not built yet. A thread inside such an initializer is named to
+//! the runtime by the address of the state it publishes (`kt_initializer_enter`, until
+//! `kt_initializer_leave`, on the way out by an exception as well as by a return), and does not
+//! yield the mutator lock at a poll. A foreign call in it does release the lock, since the call may
+//! wait for another thread; a thread that then reads the published state while it is away waits for
+//! the initializer to end (`kt_initializer_wait`), as in Kotlin/Native, where only the threads that
+//! touch the same declaration wait. Reads that find the state built pay one load of
+//! `kt_blocked_inits`, which is not zero only while a thread is away from an initializer.
 
 use super::*;
 
@@ -13,15 +18,37 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// Run `initialize` as an initializer no other thread can interleave with.
     pub(super) fn initializing_under_the_lock(
         &mut self,
+        key: Value,
         initialize: &mut dyn FnMut(&mut Self) -> Result<(), Unsupported>,
     ) -> Result<(), Unsupported> {
-        self.runtime_call_unchecked("kt_initializer_enter", &[], Ty::Unit, &[])?;
+        self.runtime_call_unchecked("kt_initializer_enter", &[any()], Ty::Unit, &[key])?;
         self.undone_on_failure(initialize, &mut |body| {
             body.runtime_call_unchecked("kt_initializer_leave", &[], Ty::Unit, &[])
                 .map(drop)
         })?;
         self.runtime_call_unchecked("kt_initializer_leave", &[], Ty::Unit, &[])
             .map(drop)
+    }
+}
+
+impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
+    /// A read that found the state of the initializer `key` names already published: wait for the
+    /// initializer to end when another thread is away inside it, then go on to `done`.
+    pub(super) fn settled_initializer(
+        &mut self,
+        key: Value,
+        done: Block,
+    ) -> Result<(), Unsupported> {
+        let away = self.file.import_data("kt_blocked_inits")?;
+        let address = self.data_address(away);
+        let blocked = self.builder.ins().load(types::I32, trusted(), address, 0);
+        let wait = self.builder.create_block();
+        self.builder.set_cold_block(wait);
+        self.builder.ins().brif(blocked, wait, &[], done, &[]);
+        self.continue_in(wait);
+        self.runtime_call_unchecked("kt_initializer_wait", &[any()], Ty::Unit, &[key])?;
+        self.builder.ins().jump(done, &[]);
+        Ok(())
     }
 }
 
@@ -50,9 +77,12 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let built = self.builder.ins().load(types::I8, trusted(), address, 0);
         let run = self.builder.create_block();
         let done = self.builder.create_block();
-        self.builder.ins().brif(built, done, &[], run, &[]);
+        let settled = self.builder.create_block();
+        self.builder.ins().brif(built, settled, &[], run, &[]);
+        self.continue_in(settled);
+        self.settled_initializer(address, done)?;
         self.continue_in(run);
-        self.initializing_under_the_lock(build)?;
+        self.initializing_under_the_lock(address, build)?;
         if !self.terminated {
             self.builder.ins().jump(done, &[]);
         }
