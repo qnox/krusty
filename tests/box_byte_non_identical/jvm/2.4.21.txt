@@ -282,7 +282,6 @@ directInvokeOptimization/kt53202_returns.kt
 directInvokeOptimization/simpleAnonymousFun.kt
 directInvokeOptimization/unboundMemberRef.kt
 elvis/genericElvisWithNullLHS.kt
-elvis/ofNonNullableResultType.kt
 elvis/withNothingConstraintAndExpectedType.kt
 enum/enumEntriesNameClashes.kt
 enum/kt20651_inlineLambda.kt

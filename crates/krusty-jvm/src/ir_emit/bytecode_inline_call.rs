@@ -1310,7 +1310,7 @@ impl Emitter<'_> {
             code.save_inline_stack_prefix();
         }
         let started_live = code.can_fall_through();
-        self.write_inlined_node(&inlined, placement, code);
+        let left_by_lambda = self.write_inlined_node(&inlined, placement, code);
         for argument in reified.classes.values() {
             if let krusty::jvm::reified_arguments::ReifiedArgument::Class { internal, .. } =
                 argument
@@ -1329,10 +1329,13 @@ impl Emitter<'_> {
         // marked again for the jump that follows; elsewhere it is forgotten, so the next mark of
         // any line is written.
         let restores_line = self.restores_line_after_inline();
-        // Past a body that cannot complete, the mark (and the call offsets that
-        // KotlinNothingValueExceptionLowering gives its synthetic throw) is dead code kotlinc
-        // still writes, and its line can survive.
-        if let Some(line) = call_mark.filter(|_| started_live && !code.can_fall_through()) {
+        // KotlinNothingValueExceptionLowering gives the synthetic throw the call's offsets.
+        // An inlined Nothing body can make the throw unreachable while its line still survives.
+        if let Some(line) = call_mark.filter(|_| {
+            started_live
+                && !code.can_fall_through()
+                && (left_by_lambda || self.value_ty(call_expression) == Ty::Nothing)
+        }) {
             code.line_after_inlined_exit(restores_line, line);
         } else {
             code.line_after_inline(restores_line);
@@ -1879,7 +1882,7 @@ impl Emitter<'_> {
         inlined: &MethodNode,
         mut placement: InlinePlacement<'_>,
         code: &mut CodeBuilder,
-    ) {
+    ) -> bool {
         let shapes = stack_shapes(inlined).expect("an inlined body's stack was already followed");
         let baseline = code.stack_height();
         let labels: Vec<Label> = (0..inlined.label_count())
@@ -1910,6 +1913,8 @@ impl Emitter<'_> {
         let mut returning = None;
         // A marked return that leaves a loop was written as the jump to it: the return goes.
         let mut jumped = false;
+        // A lambda left the inlined body by a non-local `return`, `break` or `continue`.
+        let mut left_by_lambda = false;
         let baseline_snapshot = code.stack_snapshot();
         let under = |brackets: &[bool]| {
             if brackets.contains(&true) {
@@ -1968,6 +1973,7 @@ impl Emitter<'_> {
                 // `finally` blocks between here and the loop.
                 Node::Insn(_) if inliner::is_non_local_return_marker(node) => {
                     code.forget_line();
+                    left_by_lambda = true;
                     let mark = self.frame.mark();
                     self.frame.reserve_through(inlined.locals_top());
                     let leaves =
@@ -2034,7 +2040,7 @@ impl Emitter<'_> {
         code.set_kept_dead_lines(prev_kept_dead_lines);
         code.ensure_locals(top_local);
         if !self.record_locals {
-            return;
+            return left_by_lambda;
         }
         for local in &inlined.local_variables {
             let (Some(start), Some(end)) =
@@ -2055,6 +2061,7 @@ impl Emitter<'_> {
                 code.add_local_entry(start, Some(length), local.slot, &name, &local.desc);
             }
         }
+        left_by_lambda
     }
 
     fn write_inlined_instruction(&mut self, insn: &Insn, labels: &[Label], code: &mut CodeBuilder) {
