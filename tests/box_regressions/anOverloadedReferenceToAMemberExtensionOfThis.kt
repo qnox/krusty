@@ -75,7 +75,26 @@ class Ranked {
     fun go() = pick(::over)
 }
 
+// Applicability comes before ranking, and before a block is taken to own the name.
+class Typed {
+    fun Typed.pick(n: Int, c: (Long) -> String) = "C" + c(1)
+    fun Any.pick(s: String, c: (Int) -> String) = "A" + c(1)
+    fun go() = pick("x", ::over)
+}
+
+class Nested {
+    fun nested(): String {
+        fun Nested.put(c: (Int) -> String) = "outer" + c(1)
+        return run {
+            fun Nested.put(c: (Int) -> String, n: Int) = "inner" + c(n)
+            put(::over)
+        }
+    }
+}
+
 fun box(): String {
+    if (Typed().go() != "Aint1") return Typed().go()
+    if (Nested().nested() != "outerint1") return Nested().nested()
     if (Ranked().go() != "own int1") return Ranked().go()
     val misfit = Misfit().all()
     if (misfit != "topx1, own 3, OK3") return misfit
