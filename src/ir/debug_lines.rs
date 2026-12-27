@@ -117,6 +117,11 @@ impl IrFile {
             .insert(returned, line);
     }
 
+    /// Forget `returned`'s closing-brace line: a return a plugin builds without offsets.
+    pub(crate) fn clear_fallthrough_return_line(&mut self, returned: ExprId) {
+        self.generated_lines.fallthrough_returns.remove(&returned);
+    }
+
     pub fn fallthrough_return_line(&self, returned: ExprId) -> Option<u32> {
         self.generated_lines
             .fallthrough_returns
