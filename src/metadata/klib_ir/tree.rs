@@ -244,7 +244,8 @@ impl KlibIrArena {
     }
 
     /// The number of `return`s naming `target` among `statements` and the expressions nested in
-    /// them.
+    /// them, including those in a lambda the statements pass to an inline function: the block
+    /// `target` names is the frame that `return` leaves once the lambda is expanded.
     pub(crate) fn returns_to(
         &self,
         statements: &[KlibIrStatement],
@@ -258,6 +259,15 @@ impl KlibIrArena {
             if matches!(&expression.kind, KlibIrExprKind::Return { target: named, .. } if named == target)
             {
                 count += 1;
+            }
+            if let KlibIrExprKind::FunctionExpression { function, .. }
+            | KlibIrExprKind::RichFunctionReference {
+                invoke: function, ..
+            } = &expression.kind
+            {
+                if let Some(KlibIrBody::Block(nested)) = &self.function(*function).body {
+                    push_statement_expressions(self, nested, &mut pending);
+                }
             }
             push_child_expressions(self, &expression.kind, &mut pending);
         }

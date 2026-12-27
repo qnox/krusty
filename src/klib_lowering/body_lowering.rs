@@ -857,6 +857,11 @@ pub(super) struct BodyLowering<'a> {
     returnable_targets: Vec<KlibIrSymbol>,
     /// Enclosing serialized returnable blocks, whose exact symbols own their local exits.
     returnable_frames: Vec<compiler_blocks::ReturnableFrame>,
+    /// How many of `returnable_frames` an enclosing body owns: this closure runs only where it is
+    /// expanded inside them, and a `return` to one of them leaves them structurally.
+    inherited_frames: usize,
+    /// Whether this body returned to a frame an enclosing body owns.
+    exited_inherited_frame: bool,
     /// The loops enclosing the expression being lowered, innermost last: each serialized loop
     /// identity with the label its `break`s and `continue`s name.
     loops: Vec<(u32, String)>,
@@ -921,6 +926,8 @@ impl<'a> BodyLowering<'a> {
             null_proven: HashSet::default(),
             returnable_targets: Vec::new(),
             returnable_frames: Vec::new(),
+            inherited_frames: 0,
+            exited_inherited_frame: false,
             loops: Vec::new(),
             breakable_loops: HashSet::default(),
             erasure_coercions: HashSet::default(),
