@@ -39125,42 +39125,6 @@ impl<'a> Checker<'a> {
         self.set(e, t)
     }
 
-    /// An explicitly expected callable-reference reflection type. The exact function signature is
-    /// retained separately, so invocation and function-parameter matching never reconstruct arity or
-    /// parameter types from this nominal classifier.
-    fn expected_callable_reference_type(
-        &self,
-        function_type: Ty,
-        expected: Option<Ty>,
-    ) -> Option<Ty> {
-        let TyKind::Fun(signature) = function_type.kind() else {
-            return None;
-        };
-        let expected = expected?.non_null();
-        let mut declared_arguments = signature.params.to_vec();
-        declared_arguments.push(signature.ret);
-        if expected.type_args() != declared_arguments {
-            return None;
-        }
-
-        let source = self.fed_source();
-        let mut pending = std::collections::VecDeque::from([expected]);
-        let mut seen = crate::fx_hash::HashSet::default();
-        while let Some(current) = pending.pop_front() {
-            let internal = current.obj_internal()?;
-            if !seen.insert(internal) {
-                continue;
-            }
-            if internal.matches(crate::types::KFUNCTION_INTERNAL)
-                || internal.matches("kotlin/reflect/KProperty")
-            {
-                return Some(expected);
-            }
-            pending.extend(crate::symbol_resolver::direct_supertypes(&source, current));
-        }
-        None
-    }
-
     fn selected_callable_reference_function_type(&self, expression: ExprId) -> Option<Ty> {
         match self.expr_lowers.get(&expression)? {
             ExprLowering::AdaptedCallableReference { signature, .. } => Some(*signature),
@@ -39226,21 +39190,10 @@ impl<'a> Checker<'a> {
         // A callable reference in a (possibly nullable) function-typed context is the adapted value
         // selected above. Its reflection classifier stays the natural standalone type, but must not
         // replace the contextual function type after overload/default/vararg adaptation succeeded.
-        // An unadapted function reference is the reflective object itself, so it keeps that type.
-        let unadapted = matches!(
-            self.expr_lowers.get(&e),
-            Some(
-                ExprLowering::CallableReference {
-                    target: CallableReferenceTarget::Classifier(_)
-                        | CallableReferenceTarget::Extension { .. }
-                        | CallableReferenceTarget::Member { .. },
-                    ..
-                } | ExprLowering::TopLevelFunctionRef(_)
-            )
-        ) && function_type.is_some_and(
-            |function| matches!(function.non_null().kind(), TyKind::Fun(shape) if !shape.suspend),
-        );
-        if expected.is_some_and(|expected| expected.non_null().is_fun()) && !misfit && !unadapted {
+        if expected.is_some_and(|expected| expected.non_null().is_fun())
+            && !misfit
+            && !self.is_reflective_value(e, function_type)
+        {
             return self.set(e, function_type.unwrap_or(nominal));
         }
         if let Some(reflect) = function_type

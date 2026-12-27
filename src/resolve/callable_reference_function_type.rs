@@ -171,4 +171,77 @@ impl<'a> Checker<'a> {
             }
         }
     }
+
+    /// An explicitly expected callable-reference reflection type. The exact function signature is
+    /// retained separately, so invocation and function-parameter matching never reconstruct arity or
+    /// parameter types from this nominal classifier.
+    pub(super) fn expected_callable_reference_type(
+        &self,
+        function_type: Ty,
+        expected: Option<Ty>,
+    ) -> Option<Ty> {
+        let TyKind::Fun(signature) = function_type.kind() else {
+            return None;
+        };
+        let expected = expected?.non_null();
+        let mut declared_arguments = signature.params.to_vec();
+        declared_arguments.push(signature.ret);
+        if expected.type_args() != declared_arguments {
+            return None;
+        }
+
+        let source = self.fed_source();
+        let mut pending = std::collections::VecDeque::from([expected]);
+        let mut seen = crate::fx_hash::HashSet::default();
+        while let Some(current) = pending.pop_front() {
+            let internal = current.obj_internal()?;
+            if !seen.insert(internal) {
+                continue;
+            }
+            if internal.matches(crate::types::KFUNCTION_INTERNAL)
+                || internal.matches("kotlin/reflect/KProperty")
+            {
+                return Some(expected);
+            }
+            pending.extend(crate::symbol_resolver::direct_supertypes(&source, current));
+        }
+        None
+    }
+
+    /// Whether the reference `expression` of type `function_type` is an unadapted function
+    /// reference: the reflective object itself, which a function-typed expectation does not retype.
+    pub(super) fn is_reflective_value(
+        &self,
+        expression: ExprId,
+        function_type: Option<Ty>,
+    ) -> bool {
+        matches!(
+            self.expr_lowers.get(&expression),
+            Some(
+                ExprLowering::CallableReference {
+                    target: CallableReferenceTarget::Classifier(_)
+                        | CallableReferenceTarget::Extension { .. }
+                        | CallableReferenceTarget::Member { .. },
+                    ..
+                } | ExprLowering::TopLevelFunctionRef(_)
+            )
+        ) && function_type.is_some_and(
+            |function| matches!(function.non_null().kind(), TyKind::Fun(shape) if !shape.suspend),
+        )
+    }
+
+    /// The type a reflective reference has where its reflection classifier is expected. Inference
+    /// binds a type parameter to the reference's own type, while the argument is still measured by
+    /// the function type it declares.
+    pub(super) fn reflective_reference_for_expected(
+        &self,
+        expression: ExprId,
+        nominal: Ty,
+        expected: Ty,
+    ) -> Option<Ty> {
+        self.reflective_callable_references
+            .contains(&expression)
+            .then(|| self.expected_callable_reference_type(nominal, Some(expected)))
+            .flatten()
+    }
 }

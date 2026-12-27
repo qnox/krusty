@@ -88,7 +88,11 @@ impl Checker<'_> {
                 .find(|function| self.receiver_is_assignable(*function, expected))
                 .unwrap_or(nominal)
         } else if !self.receiver_is_assignable(nominal, expected) {
-            if self.conditional_branches_admit_expected(expression, expected) {
+            if let Some(reflect) =
+                self.reflective_reference_for_expected(expression, nominal, expected)
+            {
+                reflect
+            } else if self.conditional_branches_admit_expected(expression, expected) {
                 expected
             } else {
                 self.flow_read_path(expression)
