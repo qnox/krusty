@@ -94,7 +94,8 @@ fn a_flow_map_over_callable_references_regenerates_its_objects_like_kotlinc() {
     }
 }
 
-const RESULT_COMPANION: &str = include_str!("box_regressions/continuationLambdaMapsResultCompanion.kt");
+const RESULT_COMPANION: &str =
+    include_str!("box_regressions/continuationLambdaMapsResultCompanion.kt");
 const RESULT_COMPANION_STEM: &str = "continuation_lambda_maps_result_companion";
 
 #[test]
@@ -107,7 +108,10 @@ fn a_lambda_moved_into_a_continuation_object_keeps_its_nested_classes_in_the_hos
         "OK"
     );
     let facade = "Continuation_lambda_maps_result_companionKt";
-    for class in [facade.to_string(), format!("{facade}$box$$inlined$Continuation$1")] {
+    for class in [
+        facade.to_string(),
+        format!("{facade}$box$$inlined$Continuation$1"),
+    ] {
         match common::byte_diff_against_kotlinc_cp(
             RESULT_COMPANION_STEM,
             RESULT_COMPANION,
