@@ -1,3 +1,6 @@
+// TARGET_BACKEND: JVM
+// FULL_JDK
+// PLATFORM-SPECIFIC: a Java collection get returns a platform-typed receiver, a JVM declaration.
 import java.util.concurrent.CopyOnWriteArrayList
 
 data class Token(val id: String, val by: String? = null, val uses: Int = 0)
