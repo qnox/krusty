@@ -43,6 +43,11 @@ impl HeaderTypeFlags {
         Self(bits)
     }
 
+    /// Every flag either type carries.
+    pub(super) const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
     pub const fn nullable(self) -> bool {
         self.0 & Self::NULLABLE != 0
     }
