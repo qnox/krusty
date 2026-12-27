@@ -969,6 +969,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 selected_argument_types,
                 postponed_bindings,
                 extension_parameters,
+                member_publication,
             )) = self.with_resolver(scope, |resolver| {
                 let level = self
                     .receiver_member_level_with_context_status(scope, resolver, receiver, spelling)
@@ -1013,8 +1014,16 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     *selected_alias.borrow_mut() = selected.constructor_alias().cloned();
                 }
                 if selected.kind == crate::libraries::FnKind::Member || selected_constructor.get() {
-                    let mut member = selected.member_with_return(result);
-                    member.params = parameters.clone();
+                    let parameter_by_argument =
+                        Self::selected_argument_parameters(&selected, arguments, trailing_lambda);
+                    let (member, publication) = CompactSelectedResultPublication::member_call(
+                        &selected,
+                        result,
+                        parameters.clone(),
+                        parameter_by_argument,
+                        whole_array_arguments(arguments),
+                        resolved_type_arguments.as_slice().into(),
+                    );
                     return Some((
                         result,
                         Some(member),
@@ -1023,6 +1032,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                         selected_argument_types,
                         postponed_bindings,
                         None,
+                        Some(publication),
                     ));
                 }
                 Some((
@@ -1033,6 +1043,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     selected_argument_types,
                     postponed_bindings,
                     Some(parameters),
+                    None,
                 ))
             }) {
                 self.commit_postponed_bindings(scope, postponed_bindings);
@@ -1141,6 +1152,10 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     ),
                     None => result,
                 };
+                if let Some(publication) = member_publication {
+                    let inputs = SelectionInputs::new(Some(receiver), &selected_argument_types);
+                    self.record_selected_result_publication(origin, publication, inputs);
+                }
                 crate::trace_compiler!(
                     "signature",
                     "implicit receiver call selected receiver={receiver:?} spelling={spelling} result={result:?}",
