@@ -1,7 +1,6 @@
 //! The annotation instances a serial descriptor records: kotlinc constructs one for each
 //! serial-info annotation on a serialized property and class and pushes it onto the descriptor.
 
-use crate::fir::ExternalCallableId;
 use crate::fx_hash::{HashMap, HashSet};
 use crate::ir::{
     AnnoValue, AppliedAnnotation, ExprId, IrAnnotationConstruction, IrConst, IrConstructorTarget,
@@ -26,7 +25,7 @@ enum Constructor {
     /// The primary constructor of a class this file declares.
     Declared,
     /// A dependency's, under the identity its provider published.
-    Dependency(Option<ExternalCallableId>),
+    Dependency(Option<u32>),
 }
 
 struct Shape {
@@ -69,7 +68,7 @@ fn shape_of(ir: &IrFile, ctx: &PluginContext, annotation: TypeName) -> Option<Sh
             .iter()
             .map(|default| default.clone().map(ElementDefault::Recorded))
             .collect(),
-        constructor: Constructor::Dependency(shape.constructor.map(ExternalCallableId::from_raw)),
+        constructor: Constructor::Dependency(shape.constructor),
     })
 }
 
@@ -197,16 +196,19 @@ fn construction(
         ctor_params: Some(shape.members.iter().map(|(_, ty)| *ty).collect()),
         declared_params: None,
         ctor_desc: None,
-        external_target: match constructor {
-            Constructor::Declared => None,
-            Constructor::Dependency(identity) => identity,
-        },
+        external_target: None,
         defaults: omitted.into_boxed_slice(),
         default_prefix_count: 0,
     });
-    if let Constructor::Declared = constructor {
-        ir.construction_targets
-            .insert(expression, IrConstructorTarget::UNRESTRICTED_PRIMARY);
+    match constructor {
+        Constructor::Declared => {
+            ir.construction_targets
+                .insert(expression, IrConstructorTarget::UNRESTRICTED_PRIMARY);
+        }
+        Constructor::Dependency(Some(identity)) => {
+            ir.target_dependency_constructor(expression, identity);
+        }
+        Constructor::Dependency(None) => {}
     }
     ir.annotation_constructions.insert(expression, shape);
     expression
