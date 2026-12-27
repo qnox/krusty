@@ -23,8 +23,9 @@ use crate::fir::{
     StreamedModuleSymbols,
 };
 use crate::fir_lower::{
-    lower_plugin_module_call, publish_module_classifier, publish_property,
-    DependencyInlineTemplates, DependencyTemplateCache, DispatchOperand, ModuleCallRequest,
+    lower_plugin_module_call, publish_module_classifier, publish_module_construction,
+    publish_property, DependencyInlineTemplates, DependencyTemplateCache, DispatchOperand,
+    ModuleCallRequest,
 };
 use crate::frontend::StreamingSourceSetAnalysis;
 use crate::ir::{
@@ -1131,8 +1132,63 @@ impl BodyDecoder<'_, '_> {
                 property,
                 setter,
             } => self.module_property(call, call_ty, (*file, *class, *property), *setter),
+            Callee::ModuleConstructor { file, class } => {
+                self.module_construction(call, call_ty, *file, *class)
+            }
             Callee::External(identity) => self.external_call(call, call_ty, identity, call_start),
         }
+    }
+
+    /// The call of a primary constructor of the module's own class.
+    fn module_construction(
+        &mut self,
+        call: &CallIr,
+        call_ty: Ty,
+        file: u32,
+        class: u32,
+    ) -> Result<(ExprId, Ty), String> {
+        let unknown = || format!("plugin IR constructed an unknown module class ({file}, {class})");
+        let encoded = self
+            .encoded
+            .files
+            .get(file as usize)
+            .and_then(|file| file.classes.get(class as usize))
+            .ok_or_else(unknown)?;
+        let constructor = encoded.constructor.ok_or_else(unknown)?;
+        let classifier = encoded.classifier;
+        let parameters = self
+            .index
+            .signature(constructor)
+            .ok_or_else(unknown)?
+            .parameters
+            .iter()
+            .map(|parameter| parameter.get())
+            .collect::<Vec<_>>();
+        if !call.type_arguments.is_empty() {
+            return Err("plugin IR passed type arguments to a module constructor".into());
+        }
+        if call.arguments.len() != parameters.len() {
+            return Err(format!(
+                "plugin IR passed {} arguments to a constructor expecting {}",
+                call.arguments.len(),
+                parameters.len()
+            ));
+        }
+        let mut arguments = Vec::with_capacity(parameters.len());
+        for (argument, parameter) in call.arguments.iter().zip(parameters) {
+            let argument = argument
+                .as_ref()
+                .ok_or("plugin IR omitted a module constructor argument")?;
+            let (argument, argument_ty) = self.expression(argument)?;
+            self.require_assignable(argument_ty, parameter, "passed to a module constructor")?;
+            arguments.push(argument);
+        }
+        let result = Ty::obj_name(classifier);
+        self.require_assignable(result, call_ty, "typed constructor call")?;
+        let expr = publish_module_construction(self.index, self.ir, constructor, arguments)
+            .ok_or("plugin IR cannot publish a module construction")?;
+        self.ir.set_logical_type(expr, result);
+        Ok((expr, result))
     }
 
     /// The call of the getter or setter of the module's own property, as the checked property

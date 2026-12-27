@@ -25,6 +25,7 @@ import org.jetbrains.kotlin.ir.expressions.IrBlockBody
 import org.jetbrains.kotlin.ir.expressions.IrCall
 import org.jetbrains.kotlin.ir.expressions.IrConst
 import org.jetbrains.kotlin.ir.expressions.IrConstKind
+import org.jetbrains.kotlin.ir.expressions.IrConstructorCall
 import org.jetbrains.kotlin.ir.expressions.IrDelegatingConstructorCall
 import org.jetbrains.kotlin.ir.expressions.IrExpression
 import org.jetbrains.kotlin.ir.expressions.IrFunctionExpression
@@ -75,11 +76,13 @@ internal class ModuleWriter(
     private sealed interface ModuleCallee {
         class TopLevel(val file: Int, val function: Int) : ModuleCallee
         class Member(val file: Int, val classIndex: Int, val function: Int) : ModuleCallee
+        class Constructor(val file: Int, val classIndex: Int) : ModuleCallee
         class Accessor(val file: Int, val classIndex: Int?, val property: Int, val setter: Boolean) : ModuleCallee
     }
 
     /** Each function of the module as it is now, by its file (and class) and position. */
     private val functions = HashMap<IrSimpleFunction, ModuleCallee>()
+    private val constructors = HashMap<IrConstructor, ModuleCallee.Constructor>()
     private val fileTopLevelFunctions = HashMap<IrFile, List<IrSimpleFunction>>()
     private val fileClasses = HashMap<IrFile, List<Pair<IrClass, List<IrSimpleFunction>>>>()
     private val fileProperties = HashMap<IrFile, List<IrProperty>>()
@@ -108,6 +111,9 @@ internal class ModuleWriter(
                         val classIndex = classes.size
                         memberFunctions.forEachIndexed { fnIndex, fn ->
                             functions[fn] = ModuleCallee.Member(fileIndex, classIndex, fnIndex)
+                        }
+                        primaryConstructors[declaration]?.let {
+                            constructors[it] = ModuleCallee.Constructor(fileIndex, classIndex)
                         }
                         classProperties.getValue(declaration).forEachIndexed { index, property ->
                             numberAccessors(fileIndex, classIndex, index, property)
@@ -523,6 +529,10 @@ internal class ModuleWriter(
                 writeByte(4)
                 writeCall(expression, function, values)
             }
+            is IrConstructorCall -> {
+                writeByte(4)
+                writeConstructorCall(expression, function, values)
+            }
             is IrBlock -> {
                 writeByte(5)
                 writeType(expression.type, function)
@@ -706,6 +716,8 @@ internal class ModuleWriter(
                 writeInt(module.property)
                 writeBoolean(module.setter)
             }
+            // A constructor is not a simple function, so no call names one.
+            is ModuleCallee.Constructor -> throw uncovered(call, "a constructor called as a function")
             null -> {
                 writeByte(1)
                 writeCallable(callee, call)
@@ -717,6 +729,26 @@ internal class ModuleWriter(
         for (argument in call.typeArguments) {
             writeType(argument ?: throw uncovered(call, "a call with a missing type argument"), function)
         }
+        writeInt(call.arguments.size)
+        for (argument in call.arguments) writeOptionalExpression(argument, function, values)
+    }
+
+    /** A call of one of the module's primary constructors; a dependency's is not covered. */
+    private fun DataOutputStream.writeConstructorCall(
+        call: IrConstructorCall,
+        function: IrSimpleFunction,
+        values: MutableList<IrValueDeclaration>,
+    ) {
+        val callee = call.symbol.owner
+        val module = constructors[callee]
+            ?: throw uncovered(call, "a call of the constructor of ${callee.parentClassOrNull?.name}")
+        if (call.typeArguments.isNotEmpty()) throw uncovered(call, "a generic constructor call")
+        writeByte(4)
+        writeInt(module.file)
+        writeInt(module.classIndex)
+        writeByte(callOriginTag(call.origin))
+        writeType(call.type, function)
+        writeInt(0)
         writeInt(call.arguments.size)
         for (argument in call.arguments) writeOptionalExpression(argument, function, values)
     }
