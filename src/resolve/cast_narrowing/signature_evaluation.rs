@@ -6,7 +6,7 @@
 use crate::fir::ResolvedTy;
 use crate::resolve::SymbolTable;
 
-pub(super) fn least_upper_bound(
+pub(crate) fn least_upper_bound(
     table: &SymbolTable,
     scope: crate::fir::SignatureScope,
     origin: crate::fir::OriginId,
@@ -39,7 +39,7 @@ pub(super) fn least_upper_bound(
     ResolvedTy::new(joined).map_err(|_| ())
 }
 
-pub(super) fn narrow_successful_cast(
+pub(crate) fn narrow_successful_cast(
     table: &SymbolTable,
     scope: crate::fir::SignatureScope,
     original: ResolvedTy,
