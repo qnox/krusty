@@ -16,9 +16,7 @@ gc	kt_mark_capacity	world-stopped	mark stack
 gc	kt_mark_stack	world-stopped	mark stack
 gc	kt_mark_top	world-stopped	mark stack
 gc	kt_next_collect_at	lock	collection trigger; written by the collector, read by the allocator
-gc	kt_sorted	lock	page registry; changes when chunks are registered
-gc	kt_sorted_capacity	lock	page registry
-gc	kt_sorted_count	lock	page registry
+gc	kt_page_table	lock	page table; changes when chunks are registered
 gc	kt_weak_capacity	lock	weak reference table; registered by mutators
 gc	kt_weak_count	lock	weak reference table
 gc	kt_weak_entries	lock	weak reference table
