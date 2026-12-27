@@ -12,8 +12,10 @@
 //!
 //! - **A new quirk** is one entry in that table and one `has` test at the place that implements
 //!   the old behavior, read from the compilation's profile. Adding a release to the `kotlin-versions` manifest needs no edit here.
-//! - **Every quirk has a [`QuirkKind`].** krusty reproduces every quirk by default, because kotlinc
-//!   is the specification, and a compilation fixes only the quirks its [`QuirkFixes`] name:
+//! - **Every quirk has a [`QuirkKind`].** The JVM reproduces every quirk by default, because kotlinc
+//!   is its specification, and a compilation fixes only the quirks its [`QuirkFixes`] name.
+//!   Kotlin/Native and Kotlin/Wasm follow the language by default ([`QuirkFixes::contract`]):
+//!   `-Xkotlinc-compatible` reproduces their kotlinc, and the keys then fix the quirks they name:
 //!   - **An output detail** (metadata stamps, debug names, diagnostic positions and wording) stays
 //!     as the release has it in every mode.
 //!   - **A defect** makes kotlinc compile a program wrongly: it rejects valid code, computes a
@@ -130,6 +132,11 @@ pub const JVM_PLATFORM_BEHAVIOR: &str = "-Xjvm-platform-behavior";
 /// The argument that reproduces kotlinc-native's runtime where krusty's own differs from it
 /// ([`QuirkKind::NativeRuntime`]).
 pub const KOTLINC_NATIVE_RUNTIME: &str = "-Xkotlinc-native-runtime";
+
+/// The argument that makes a Kotlin/Native compilation reproduce kotlinc's defects and platform
+/// behaviors, which it fixes by default ([`QuirkFixes::contract`]). The JVM reproduces kotlinc by
+/// default, so the argument changes nothing there.
+pub const KOTLINC_COMPATIBLE: &str = "-Xkotlinc-compatible";
 
 /// Declares every [`Quirk`] with the releases that have it and its [`QuirkKind`]. Each entry
 /// documents the behavior the affected releases show, which is what a `has` test selects.
@@ -420,6 +427,16 @@ quirks! {
         fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Output,
         platforms: [],
+    }
+    /// A callable reference to an `inline` function that is passed as an inline lambda argument
+    /// is inlined as an adapter lambda. From 2.5 kotlinc opens a frame of its own for that adapter,
+    /// `$i$f$<enclosing function>$<target>`, ahead of the lambda's `$i$a$` marker, which moves up one
+    /// slot.
+    InlineReferenceTargetOpensItsOwnFrame {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Jvm],
     }
     /// An invalid boxed value-class `operator equals` suggests a typed overload.
     /// From 2.5 only an inline value class receives the suggestion.
@@ -1456,6 +1473,18 @@ impl QuirkFixes {
                 fixed: Quirks::EMPTY,
                 reproduced: Quirks::of_kind(kind),
             },
+        }
+    }
+
+    /// What a Kotlin/Native or Kotlin/Wasm compilation asks for unless it asks to be
+    /// kotlinc-compatible ([`KOTLINC_COMPATIBLE`]): every defect and platform behavior fixed, so
+    /// the program compiles as the language and the declared library contracts say. Only the JVM
+    /// reproduces kotlinc by default.
+    pub const fn contract() -> Self {
+        Self {
+            fixed: Quirks::of_kind(QuirkKind::Defect)
+                .union(Quirks::of_kind(QuirkKind::PlatformBehavior)),
+            reproduced: Quirks::EMPTY,
         }
     }
 

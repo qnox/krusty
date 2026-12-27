@@ -47,6 +47,7 @@ mod fake_overrides;
 mod file_private_functions;
 mod host_imports;
 mod inherited_defaults;
+mod intrinsic_lookups;
 mod js_externals;
 #[cfg(test)]
 pub(crate) use fake_overrides::derive_emitted_body;
@@ -1191,17 +1192,14 @@ impl<'s> CallLinker for Linker<'_, 's> {
         Option<super::continuation_intrinsics::ContinuationIntrinsicCall>,
         KlibBodyDeclineReason,
     > {
-        let identity = match self
-            .sources
-            .bodies
-            .linked_origin(&self.active_module, signature)
-        {
-            KlibCalleeOrigin::Exact(identity) => identity,
-            // An intrinsic is a positive fact about one exact declaration; the call's own
-            // linking reports the canonical producer-origin ambiguity.
-            KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => return Ok(None),
-        };
-        self.sources.callees.continuation_intrinsic(&identity)
+        self.selected_continuation_intrinsic(signature)
+    }
+
+    fn coroutine_context(
+        &self,
+        signature: &KlibDeclarationSignature,
+    ) -> Result<bool, KlibBodyDeclineReason> {
+        self.selected_coroutine_context(signature)
     }
 
     fn unintercepted_suspension(
@@ -1209,19 +1207,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
         signature: &KlibDeclarationSignature,
     ) -> Result<Option<super::body_lowering::UninterceptedSuspensionCall>, KlibBodyDeclineReason>
     {
-        let identity = match self
-            .sources
-            .bodies
-            .linked_origin(&self.active_module, signature)
-        {
-            KlibCalleeOrigin::Exact(identity) => identity,
-            // An intrinsic is a positive fact about one exact declaration; the call's own
-            // linking reports the canonical producer-origin ambiguity.
-            KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => return Ok(None),
-        };
-        self.sources
-            .callees
-            .unintercepted_suspension(&identity, self.sources.bodies)
+        self.selected_unintercepted_suspension(signature)
     }
 
     fn sam_declaration(

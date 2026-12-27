@@ -9,6 +9,8 @@ use crate::ir::{CastParameterNames, SelectedAliasShape, WrittenNameSource};
 use crate::symbol_source::SymbolSource;
 use crate::types::{Ty, TyKind};
 
+pub(crate) mod signature_evaluation;
+
 use super::scope::{NarrowPath, PathRoot, ScopeKind};
 use super::stable_path::StablePathRead;
 use super::{Checker, CheckerScope, ExprLowering};
@@ -163,26 +165,12 @@ impl Checker<'_> {
     /// with a fixed application (`typealias IntAuto = Auto<Int>`) stays `Auto<Int>`, and a type
     /// parameter target (`x as T`) is already complete.
     pub(super) fn cast_target_with_operand_arguments(&self, operand: Ty, target: Ty) -> Ty {
-        // The operand's type arguments are read, not written: a capture among them is the
-        // projection it was made from (`Gen<Cap(*)>` is `Gen<*>`).
-        let operand = operand.approximate_captures();
-        let classifier = target.non_null();
-        if !classifier.type_args().is_empty()
-            || classifier.is_ty_param()
-            || operand.contains_error()
-        {
-            return target;
-        }
-        let applied = crate::symbol_resolver::apply_subtype_arguments_from_supertype(
+        crate::symbol_resolver::hierarchy_projection::bare_cast_target(
             &self.fed_source(),
-            target.non_null(),
-            operand.non_null(),
-        );
-        if target.is_nullable() {
-            Ty::nullable(applied)
-        } else {
-            applied
-        }
+            target,
+            || Ok::<_, std::convert::Infallible>(operand),
+        )
+        .unwrap_or(target)
     }
 
     /// Collect checked-cast facts from subexpressions that certainly ran when `expression` ran.
