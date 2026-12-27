@@ -106,7 +106,10 @@ impl Checker<'_> {
     /// `expected` type that rejects `null`.
     pub(super) fn note_java_nullable_result(&mut self, value: ExprId, expected: Ty) {
         let actual = self.expr_types[value.0 as usize];
-        if !actual.is_platform_nullable() || !self.value_enhancement(value).warns_on_use() {
+        // A lambda parameter's marks are known only once its call is committed: the report asks.
+        if !actual.is_platform_nullable()
+            || !(self.reads_lambda_input(value) || self.value_enhancement(value).warns_on_use())
+        {
             return;
         }
         self.java_nullable_arguments.insert(
@@ -201,7 +204,11 @@ impl Checker<'_> {
         for (value, noted) in std::mem::take(&mut self.java_nullable_arguments) {
             // A declared type reaches into a conditional or a vararg, but kotlinc does not judge
             // their parts.
-            if noted.result && unreported.contains(&ExprId(value)) {
+            if noted.result
+                && (unreported.contains(&ExprId(value))
+                    || self.reads_lambda_input(ExprId(value))
+                        && !self.value_enhancement(ExprId(value)).warns_on_use())
+            {
                 continue;
             }
             let solutions: HashMap<String, Ty> = self

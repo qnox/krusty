@@ -14,6 +14,8 @@
 //! after typing, so they never take part in selection or inference;
 //! [`super::platform_value_narrowing`] consumes them to decide kotlinc's implicit not-null casts.
 
+mod lambda_inputs;
+
 use super::scope::{NarrowPath, PathRoot};
 use super::{
     Checker, CheckerScope, Local, ReceiverFnValueOrigin, ResolvedCall, ResolvedConstructor,
@@ -35,6 +37,7 @@ pub(super) struct EnhancedLocals {
     /// generic call. The lambda expression owns this handoff; call substitution consumes it from
     /// the function type's result position without reopening the body.
     lambda_results: HashMap<ExprId, TypeEnhancement>,
+    lambda_inputs: lambda_inputs::EnhancedLambdaInputs,
 }
 
 #[derive(Clone)]
@@ -139,6 +142,9 @@ impl Checker<'_> {
             self.enhanced_locals.reads.insert(read, marks);
         } else {
             self.enhanced_locals.reads.remove(&read);
+            let path = NarrowPath::root_only(PathRoot::Value(local.flow_identity));
+            let proven = self.lookup_path_narrowing(scope, &path).is_some();
+            self.record_lambda_input_read(read, local.lexical_declaration, local, proven);
         }
     }
 
@@ -201,6 +207,9 @@ impl Checker<'_> {
     pub(super) fn value_enhancement(&self, e: ExprId) -> TypeEnhancement {
         if let Some(marks) = self.enhanced_locals.reads.get(&e) {
             return marks.clone();
+        }
+        if let Some(marks) = self.lambda_input_enhancement(e) {
+            return marks;
         }
         if let Some(result) = self.enhanced_locals.lambda_results.get(&e) {
             return function_result_enhancement(self.expr_types[e.0 as usize], result);
@@ -419,7 +428,7 @@ impl Checker<'_> {
 
     /// Bind the type parameters of `owner` to the marks of the matching type arguments of a
     /// receiver of type `receiver` with `marks`, seen as `owner`.
-    fn bind_class_parameters(
+    pub(super) fn bind_class_parameters(
         &self,
         owner: TypeName,
         receiver: Ty,
@@ -628,8 +637,28 @@ impl Checker<'_> {
         receiver: Option<(Ty, ExprId)>,
         arguments: &[(Ty, ExprId)],
     ) -> Vec<crate::types::TyParamName> {
+        let marks = self.operand_parameter_marks(formals, receiver, arguments);
+        formals
+            .iter()
+            .filter(|formal| {
+                marks
+                    .get(formal.as_str())
+                    .is_some_and(TypeEnhancement::head)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// The marks the values of a call that are not lambdas give the callee's `formals`, before
+    /// its lambdas' own types are known.
+    pub(super) fn operand_parameter_marks(
+        &self,
+        formals: &[crate::types::TyParamName],
+        receiver: Option<(Ty, ExprId)>,
+        arguments: &[(Ty, ExprId)],
+    ) -> HashMap<String, TypeEnhancement> {
         if formals.is_empty() {
-            return Vec::new();
+            return HashMap::default();
         }
         let mut constraints: HashMap<String, Vec<TypeEnhancement>> = HashMap::default();
         let values = receiver.into_iter().chain(arguments.iter().copied());
@@ -644,18 +673,15 @@ impl Checker<'_> {
             let marks = self.value_enhancement(value);
             constrain(self, formals, declared, actual, &marks, &mut constraints);
         }
-        formals
-            .iter()
-            .filter(|formal| {
-                constraints.get(formal.as_str()).is_some_and(|marks| {
-                    marks
-                        .iter()
-                        .skip(1)
-                        .fold(marks[0].clone(), |met, next| met.meet(next))
-                        .head()
-                })
+        constraints
+            .into_iter()
+            .map(|(name, marks)| {
+                let met = marks
+                    .iter()
+                    .skip(1)
+                    .fold(marks[0].clone(), |met, next| met.meet(next));
+                (name, met)
             })
-            .cloned()
             .collect()
     }
 }
