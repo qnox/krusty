@@ -12,8 +12,8 @@ use krusty::types::{Ty, TyKind};
 /// kotlinc guards a parameter whose type is non-null and whose JVM type is not primitive, which
 /// includes `Unit` (`kotlin.Unit`), `Nothing` (`java.lang.Void`), and type parameters whose
 /// ultimate bound erases to a reference type (including `Unit` and `Nothing`, but not `Int`/`Char`).
-pub(super) fn requires_reference_guard(ty: Ty) -> bool {
-    if ty.upper_bound_admits_null() {
+pub(super) fn requires_reference_guard(ir: &IrFile, ty: Ty) -> bool {
+    if crate::declared_type_nullability::admits_null_by_some_bound(ir, ty) {
         return false;
     }
     let mut current = ty;
@@ -41,19 +41,25 @@ fn realize_private_operator_receiver(ir: &mut IrFile, function: FunId) {
         })
         .unwrap_or_default();
     let declared_nullable = ir.declared_parameters(function).nullable.clone();
+    let guarded = ir
+        .functions
+        .get(function as usize)
+        .map(|value| {
+            value
+                .params
+                .iter()
+                .map(|&ty| requires_reference_guard(ir, ty))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
     let Some(function) = ir.functions.get_mut(function as usize) else {
         return;
     };
     function.param_checks.resize(function.params.len(), None);
-    for (ordinal, (check, ty)) in function
-        .param_checks
-        .iter_mut()
-        .zip(&function.params)
-        .enumerate()
-    {
+    for (ordinal, check) in function.param_checks.iter_mut().enumerate() {
         if receivers.get(ordinal).copied().unwrap_or(false)
             && !declared_nullable.get(ordinal).copied().unwrap_or(false)
-            && requires_reference_guard(*ty)
+            && guarded[ordinal]
         {
             *check = Some(krusty::ir::IrParameterCheck::NonNull);
         }
@@ -89,13 +95,17 @@ fn realize_function(ir: &mut IrFile, function: FunId) {
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
+    let guarded = parameters
+        .iter()
+        .map(|&ty| requires_reference_guard(ir, ty))
+        .collect::<Vec<_>>();
     let checks = &mut ir.functions[function as usize].param_checks;
     checks.resize(parameters.len(), None);
-    for (ordinal, ty) in parameters.into_iter().enumerate() {
+    for (ordinal, guarded) in guarded.into_iter().enumerate() {
         if checks[ordinal].is_some()
             || declared_nullable.get(ordinal).copied().unwrap_or(false)
             || unnamed.get(ordinal).copied().unwrap_or(false)
-            || !requires_reference_guard(ty)
+            || !guarded
         {
             continue;
         }
@@ -135,15 +145,16 @@ fn realize_lambda(ir: &mut IrFile, function: FunId) {
             _ => false,
         })
         .collect::<Vec<_>>();
+    let guarded = ir.functions[function as usize]
+        .params
+        .iter()
+        .zip(guarded)
+        .map(|(&ty, guarded)| guarded && requires_reference_guard(ir, ty))
+        .collect::<Vec<_>>();
     let lambda = &mut ir.functions[function as usize];
     lambda.param_checks.resize(lambda.params.len(), None);
-    for ((check, ty), guarded) in lambda
-        .param_checks
-        .iter_mut()
-        .zip(&lambda.params)
-        .zip(guarded)
-    {
-        if guarded && requires_reference_guard(*ty) {
+    for (check, guarded) in lambda.param_checks.iter_mut().zip(guarded) {
+        if guarded {
             *check = Some(krusty::ir::IrParameterCheck::NonNull);
         }
     }
@@ -233,7 +244,27 @@ pub(super) fn realize(ir: &mut IrFile) {
             )
         })
         .collect::<Vec<_>>();
-    for (class, hidden) in ir.classes.iter_mut().zip(hidden_for_value_class) {
+    let guarded_constructor_parameters = ir
+        .classes
+        .iter()
+        .map(|class| {
+            class
+                .ctor_args
+                .iter()
+                .map(|parameter| {
+                    parameter
+                        .declared_ty
+                        .is_some_and(|declared| requires_reference_guard(ir, declared))
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    for ((class, hidden), guarded) in ir
+        .classes
+        .iter_mut()
+        .zip(hidden_for_value_class)
+        .zip(guarded_constructor_parameters)
+    {
         // kotlinc guards no private function's parameters.
         let private = ir.ctor_visibilities.get(&class.fq_name_id())
             == Some(&krusty::types::Visibility::Private);
@@ -241,18 +272,11 @@ pub(super) fn realize(ir: &mut IrFile) {
             continue;
         }
         let assertion_names = crate::parameter_names::constructor_assertions(&class.ctor_args);
-        for (parameter, assertion_name) in class.ctor_args.iter_mut().zip(assertion_names) {
-            if parameter.check.is_some() {
-                continue;
-            }
-            let Some(name) = assertion_name else {
-                continue;
-            };
-            let Some(declared) = parameter.declared_ty else {
-                continue;
-            };
-            if requires_reference_guard(declared) {
-                parameter.check = Some(name);
+        for ((parameter, assertion_name), guarded) in
+            class.ctor_args.iter_mut().zip(assertion_names).zip(guarded)
+        {
+            if parameter.check.is_none() && guarded {
+                parameter.check = assertion_name;
             }
         }
     }
@@ -294,17 +318,42 @@ fn realize_secondary_constructors(ir: &mut IrFile) {
                 .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
-    for ((class, generated), hidden) in ir
+    let guarded = ir
+        .classes
+        .iter()
+        .map(|class| {
+            class
+                .secondary_ctors
+                .iter()
+                .map(|constructor| {
+                    constructor
+                        .named_params
+                        .iter()
+                        .map(|&(_, ty)| {
+                            requires_reference_guard(ir, ty)
+                                .then_some(krusty::ir::IrParameterCheck::NonNull)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    for (((class, generated), hidden), guarded) in ir
         .classes
         .iter_mut()
         .zip(generated)
         .zip(hidden_for_value_class)
+        .zip(guarded)
     {
         if !class.is_source_declared || class.is_enum {
             continue;
         }
-        for ((constructor, generated), hidden) in
-            class.secondary_ctors.iter_mut().zip(generated).zip(hidden)
+        for (((constructor, generated), hidden), checks) in class
+            .secondary_ctors
+            .iter_mut()
+            .zip(generated)
+            .zip(hidden)
+            .zip(guarded)
         {
             if generated
                 || (class.is_sealed && !hidden)
@@ -313,13 +362,7 @@ fn realize_secondary_constructors(ir: &mut IrFile) {
             {
                 continue;
             }
-            constructor.param_checks = constructor
-                .named_params
-                .iter()
-                .map(|(_, ty)| {
-                    requires_reference_guard(*ty).then_some(krusty::ir::IrParameterCheck::NonNull)
-                })
-                .collect();
+            constructor.param_checks = checks;
         }
     }
 }
@@ -416,18 +459,22 @@ mod tests {
 
     #[test]
     fn type_parameter_guards_non_null_reference_and_unit_bounds_but_not_primitives() {
-        assert!(requires_reference_guard(Ty::ty_param("R", Ty::Unit)));
-        assert!(requires_reference_guard(Ty::ty_param("R", Ty::Nothing)));
-        assert!(requires_reference_guard(Ty::ty_param(
-            "R",
-            Ty::obj("kotlin/Any")
-        )));
-        assert!(!requires_reference_guard(Ty::ty_param("T", Ty::Char)));
-        assert!(!requires_reference_guard(Ty::ty_param("T", Ty::Int)));
-        assert!(!requires_reference_guard(Ty::ty_param(
-            "R",
-            Ty::nullable(Ty::obj("kotlin/Any"))
-        )));
+        let ir = IrFile::default();
+        assert!(requires_reference_guard(&ir, Ty::ty_param("R", Ty::Unit)));
+        assert!(requires_reference_guard(
+            &ir,
+            Ty::ty_param("R", Ty::Nothing)
+        ));
+        assert!(requires_reference_guard(
+            &ir,
+            Ty::ty_param("R", Ty::obj("kotlin/Any"))
+        ));
+        assert!(!requires_reference_guard(&ir, Ty::ty_param("T", Ty::Char)));
+        assert!(!requires_reference_guard(&ir, Ty::ty_param("T", Ty::Int)));
+        assert!(!requires_reference_guard(
+            &ir,
+            Ty::ty_param("R", Ty::nullable(Ty::obj("kotlin/Any")))
+        ));
     }
 
     #[test]

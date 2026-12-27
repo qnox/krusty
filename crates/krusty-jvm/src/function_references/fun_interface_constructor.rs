@@ -225,7 +225,7 @@ mod tests {
             IrExpr::CallableReference(reference) => reference.clone(),
             _ => unreachable!(),
         };
-        let parameters = super::super::OwnInvokeParameters::new(&reference, signature)
+        let parameters = super::super::OwnInvokeParameters::new(&ir, &reference, signature)
             .expect("valid fun-interface constructor parameters");
         super::super::realize_own_invoke(
             &mut ir,
