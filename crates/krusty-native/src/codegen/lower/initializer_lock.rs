@@ -26,6 +26,30 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
 }
 
 impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
+    /// The body of function `function`, which may be an initializer: an enum's, a library file's,
+    /// or a plain function's, which runs as it is.
+    pub(super) fn function_body_under_the_lock(
+        &mut self,
+        function: usize,
+        initialized_enum: Option<ClassId>,
+        body: krusty::ir::ExprId,
+    ) -> Result<(), Unsupported> {
+        let is_file_initializer = self
+            .file
+            .ir
+            .dependency_file_initializers
+            .contains(&(function as krusty::ir::FunId));
+        match initialized_enum {
+            Some(class) => self.enum_initialization_under_the_lock(class, &mut |lowering| {
+                lowering.statement(body)
+            }),
+            None if is_file_initializer => self.dependency_file_initialization_under_the_lock(body),
+            None => self.statement(body),
+        }
+    }
+}
+
+impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// An enum's initializer: nothing when the enum is built, else `build` as an initializer no
     /// other thread can interleave with. The enum's own flag is read first, so the guard costs a
     /// use of a built enum one load and a branch.
