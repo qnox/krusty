@@ -97,6 +97,8 @@ pub(super) struct LambdaReturnScopes {
     pub(super) contextual_java_sam_constructor: Option<ExprId>,
     /// The last expressions of lambda bodies coerced to `Unit`, which kotlinc checks against it.
     pub(super) unit_coerced_tails: HashSet<ExprId>,
+    /// The operands of labelled returns to lambdas.
+    pub(super) returned_values: HashSet<ExprId>,
     /// Returns written `return@name` that resolved to a call argument's implicit label, by the
     /// start of the return, with that lambda. Whether the call is the built-in `suspend` is known
     /// only once it is selected, so [`Checker::report_returns_to_builtin_suspend`] decides.
@@ -123,6 +125,7 @@ impl Default for LambdaReturnScopes {
             unit_from_exits: HashSet::default(),
             contextual_java_sam_constructor: None,
             unit_coerced_tails: HashSet::default(),
+            returned_values: HashSet::default(),
             implicit_label_returns: HashMap::default(),
             valueless_exit_spans: HashMap::default(),
         }
@@ -155,6 +158,12 @@ struct LambdaExitForms {
 }
 
 impl LambdaReturnScopes {
+    /// Whether `expression` is a value some lambda produces: the body of the one being checked,
+    /// or the operand of a labelled return to one.
+    pub(super) fn is_result_value(&self, expression: ExprId) -> bool {
+        self.active_bodies.last() == Some(&expression) || self.returned_values.contains(&expression)
+    }
+
     /// The active lambda, its root body, and selected result contract.
     ///
     /// A conditional at this body's value edge may be owned by an enclosing postponed inference

@@ -200,7 +200,7 @@ impl Checker<'_> {
                     );
                     self.record_flexible_join(e, [then_branch, eb], result, false);
                     self.record_conditional_flow_type(e, [(then_branch, tt), (eb, et)]);
-                    self.complete_conditional_branches(
+                    let result = self.complete_conditional_branches(
                         scope,
                         e,
                         wanted.expected,
