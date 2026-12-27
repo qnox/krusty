@@ -376,6 +376,7 @@ impl From<&crate::types::AnnotationValue> for AnnoValue {
             } => AnnoValue::Annotation(AppliedAnnotation {
                 internal: *internal,
                 written_order: written.as_ref().map(|written| written.order.clone()),
+                source_line: written.as_ref().map_or(0, |written| written.line),
                 values: values
                     .iter()
                     .map(|(name, value)| (name.clone(), AnnoValue::from(value)))
@@ -394,6 +395,7 @@ impl From<&crate::types::AppliedAnnotation> for AppliedAnnotation {
         Self {
             internal: annotation.internal,
             written_order: Some(annotation.written.order.clone()),
+            source_line: annotation.written.line,
             values: annotation
                 .values
                 .iter()
@@ -413,6 +415,10 @@ impl From<&crate::types::ResolvedAnnotation> for AppliedAnnotation {
                 .written
                 .as_ref()
                 .map(|written| written.order.clone()),
+            source_line: annotation
+                .written
+                .as_ref()
+                .map_or(0, |written| written.line),
             values: annotation
                 .arguments
                 .iter()
@@ -434,4 +440,7 @@ pub struct AppliedAnnotation {
     /// annotation attributes keep declaration order. Providers and generated applications with
     /// no written form retain their stored order through `None`.
     pub written_order: Option<Box<[u16]>>,
+    /// The line of the source application, where code constructing it is attributed; 0 when it
+    /// was not written in source.
+    pub source_line: u32,
 }

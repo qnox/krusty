@@ -214,6 +214,7 @@ mod tests {
         RetainedAnnotation {
             retention,
             annotation: AppliedAnnotation {
+                source_line: 0,
                 written_order: None,
                 internal: type_name(class),
                 values,

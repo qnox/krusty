@@ -703,6 +703,7 @@ impl<'a> CommonIrBodySink<'a> {
                 .push_metadata_visible(crate::ir::RetainedAnnotation {
                     retention: crate::types::AnnotationRetention::Binary,
                     annotation: crate::ir::AppliedAnnotation {
+                        source_line: 0,
                         written_order: None,
                         internal: crate::types::wk::published_api(),
                         values: Vec::new(),

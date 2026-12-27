@@ -29,6 +29,10 @@ pub(super) struct SerializationRuntime {
     pub(super) inline_descriptor: BoundRuntimeFunction,
     /// `PluginGeneratedSerialDescriptor.addElement(name, isOptional)`.
     pub(super) add_element: BoundRuntimeFunction,
+    /// `PluginGeneratedSerialDescriptor.pushAnnotation(annotation)`.
+    pub(super) push_annotation: BoundRuntimeFunction,
+    /// `PluginGeneratedSerialDescriptor.pushClassAnnotation(annotation)`.
+    pub(super) push_class_annotation: BoundRuntimeFunction,
     /// `throwMissingFieldException(seen, goldenMask, descriptor)`.
     pub(super) missing_field: BoundRuntimeFunction,
     /// `throwArrayMissingFieldException(seenArray, goldenMaskArray, descriptor)`.
@@ -300,6 +304,20 @@ impl SerializationRuntime {
                 declaration: RuntimeDeclaration::Member(descriptor),
                 name: "addElement",
                 params: vec![Ty::String, Ty::Boolean],
+                ret: Ty::Unit,
+                appended: Vec::new(),
+            })?,
+            push_annotation: runtime.function(&RuntimeFunction {
+                declaration: RuntimeDeclaration::Member(descriptor),
+                name: "pushAnnotation",
+                params: vec![Ty::obj("kotlin/Annotation")],
+                ret: Ty::Unit,
+                appended: Vec::new(),
+            })?,
+            push_class_annotation: runtime.function(&RuntimeFunction {
+                declaration: RuntimeDeclaration::Member(descriptor),
+                name: "pushClassAnnotation",
+                params: vec![Ty::obj("kotlin/Annotation")],
                 ret: Ty::Unit,
                 appended: Vec::new(),
             })?,
@@ -623,6 +641,20 @@ impl SerializationRuntime {
         expression
     }
 
+    /// `receiver.push(annotation)` for `push` one of the descriptor's annotation members,
+    /// dispatched through the receiver's own class as `addElement` is.
+    pub(super) fn push_call(
+        ir: &mut IrFile,
+        push: &BoundRuntimeFunction,
+        receiver_class: crate::types::TypeName,
+        receiver: ExprId,
+        annotation: ExprId,
+    ) -> ExprId {
+        let call = Self::call(ir, push, Some(receiver), vec![annotation]);
+        ir.dispatch_classes.insert(call, receiver_class);
+        call
+    }
+
     /// `receiver.addElement(name, isOptional)`, called on a `receiver_class` instance: kotlinc
     /// dispatches through the receiver's own class, not the one that declares `addElement`.
     pub(super) fn add_element_call(
@@ -730,6 +762,8 @@ pub(super) fn record_for_test(ir: &mut IrFile) {
             params: vec![Ty::String, Ty::Boolean],
             ret: Ty::Unit,
         },
+        push_annotation: bound(Ty::Unit, vec![Ty::obj("kotlin/Annotation")], 30),
+        push_class_annotation: bound(Ty::Unit, vec![Ty::obj("kotlin/Annotation")], 31),
         type_parameters_serializers: bound(
             super::generated_serializer_member_shapes(Ty::obj("kotlin/Any"))[2].result,
             Vec::new(),

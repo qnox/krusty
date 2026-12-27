@@ -10,6 +10,7 @@ pub(super) fn attach(file: &mut File, src: &str) {
     // `line_starts[k]` = byte offset where line (k+1) begins; line 1 starts at 0.
     let line_starts = crate::diag::line_breaks::line_starts(src);
     file.source_line_count = line_starts.len() as u32;
+    file.source_line_starts = line_starts.clone();
     let line_at = |off: u32| -> u32 {
         // 1-based line: index of the last start <= off.
         match line_starts.binary_search(&off) {

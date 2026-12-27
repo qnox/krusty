@@ -226,6 +226,7 @@ mod tests {
                 crate::ir::RetainedAnnotation {
                     retention: crate::ir::AnnoRetention::Runtime,
                     annotation: crate::ir::AppliedAnnotation {
+                        source_line: 0,
                         written_order: None,
                         internal: type_name(internal),
                         values: vec![

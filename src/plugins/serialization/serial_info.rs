@@ -12,6 +12,11 @@ pub(crate) fn serial_info_markers() -> [TypeName; 2] {
     ]
 }
 
+/// Whether an annotation class annotated `meta` is a serial-info one.
+pub(crate) fn is_serial_info_marker(meta: TypeName) -> bool {
+    serial_info_markers().contains(&meta)
+}
+
 /// The serial-info annotation classes this file declares. kotlinc's plugin gives each, on a target
 /// with Java annotations, a nested `$Impl` class that implements it for the runtime.
 pub struct SerialInfoAnnotationClasses(pub Vec<TypeName>);

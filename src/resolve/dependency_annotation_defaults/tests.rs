@@ -83,6 +83,7 @@ fn sparse_provider_membership_survives_runtime_default_filling() {
 #[test]
 fn provider_written_indices_map_through_sparse_members_and_reject_invalid_payloads() {
     let written = WrittenAnnotation {
+        line: 0,
         short_name: "Inner".into(),
         use_site: None,
         order: Box::new([1, 0]),

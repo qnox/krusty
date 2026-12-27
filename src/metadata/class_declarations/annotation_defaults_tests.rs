@@ -49,6 +49,7 @@ fn recorded_defaults_follow_recursive_classifier_remapping() {
             AnnoValue::Class(Ty::obj_name(classifier)),
             AnnoValue::enum_entry(classifier, "ENTRY".into()),
             AnnoValue::Annotation(AppliedAnnotation {
+                source_line: 0,
                 written_order: None,
                 internal: classifier,
                 values: vec![("type".into(), AnnoValue::Class(Ty::obj_name(classifier)))],

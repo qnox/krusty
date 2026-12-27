@@ -43,6 +43,7 @@ pub(super) fn wrapper_annotations(
     annotations.push_metadata_visible(krusty::ir::RetainedAnnotation {
         retention: krusty::types::AnnotationRetention::Runtime,
         annotation: krusty::ir::AppliedAnnotation {
+            source_line: 0,
             internal: krusty::types::type_name(DEPRECATED),
             values: vec![
                 (

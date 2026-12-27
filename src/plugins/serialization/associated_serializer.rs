@@ -55,6 +55,7 @@ impl SerializationPlugin {
             .push(crate::ir::RetainedAnnotation {
                 retention: crate::ir::AnnoRetention::Runtime,
                 annotation: crate::ir::AppliedAnnotation {
+                    source_line: 0,
                     internal: type_name(SERIALIZABLE_WITH_FQ),
                     values: vec![(
                         "serializer".to_owned(),

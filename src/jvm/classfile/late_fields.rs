@@ -187,6 +187,7 @@ impl ClassWriter {
             // its type interns last and it ends the runtime-visible list.
             if lf.deprecated {
                 visible_anns.push(self.encode_annotation(&crate::ir::AppliedAnnotation {
+                    source_line: 0,
                     internal: crate::types::type_name("java/lang/Deprecated"),
                     values: Vec::new(),
                     written_order: None,

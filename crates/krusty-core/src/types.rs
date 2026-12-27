@@ -2232,6 +2232,9 @@ pub struct WrittenAnnotation {
     /// argument absent here was not written: an omitted Kotlin `vararg` element folds to an empty
     /// array all the same.
     pub order: Box<[u16]>,
+    /// The source line the application begins on, where its construction is attributed; 0 when
+    /// unknown.
+    pub line: u32,
 }
 
 impl ResolvedAnnotation {
@@ -2254,7 +2257,21 @@ pub struct AnnotationSemanticFacts {
 
 /// Provider-neutral checked facts for a classifier. Consumers receive stable identities and typed
 /// declaration facts without gaining name lookup, callable selection, or backend access.
+/// What constructing an annotation needs of its class: its elements in declaration order, and the
+/// value each element with a recorded default takes.
+#[derive(Clone, Debug)]
+pub struct AnnotationClassShape {
+    pub members: Vec<(String, Ty)>,
+    pub defaults: Vec<Option<AnnotationValue>>,
+}
+
 pub trait ClassifierFactSource {
+    /// The shape of the dependency annotation class `classifier`. `None` when the provider does
+    /// not know it as one.
+    fn annotation_class_shape(&self, _classifier: TypeName) -> Option<AnnotationClassShape> {
+        None
+    }
+
     fn classifier_annotations(&self, classifier: TypeName) -> Option<Vec<ResolvedAnnotation>>;
 
     /// Whether this classifier's single instance is reachable as an object value. A plugin that

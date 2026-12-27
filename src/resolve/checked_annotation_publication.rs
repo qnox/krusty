@@ -1250,6 +1250,7 @@ impl Checker<'_> {
         arguments: &[ExprId],
         use_site: Option<crate::types::PropertyAnnotationSite>,
         short_name: &str,
+        line: u32,
     ) -> Option<crate::types::AppliedAnnotation> {
         let FoldedAnnotationValues {
             values,
@@ -1271,6 +1272,7 @@ impl Checker<'_> {
                 short_name: short_name.into(),
                 use_site,
                 order,
+                line,
             }),
             retention,
             targets,
@@ -1420,6 +1422,12 @@ impl Checker<'_> {
                             short_name,
                             use_site: None,
                             order,
+                            line: self
+                                .file
+                                .expr_source_lines
+                                .get(e.0 as usize)
+                                .copied()
+                                .unwrap_or(0),
                         })),
                     }
                 }

@@ -166,6 +166,7 @@ impl Resolver<'_> {
             })
             .collect();
         Some(AppliedAnnotation {
+            source_line: 0,
             internal: crate::types::type_name(&internal),
             values,
             written_order: None,

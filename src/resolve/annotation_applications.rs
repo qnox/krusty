@@ -658,6 +658,7 @@ impl Checker<'_> {
                 arguments,
                 annotation.property_site,
                 written_short_name(&annotation.name),
+                self.file.source_line(annotation.at),
             ) {
                 Some(applied) => Some(applied),
                 None => {

@@ -372,6 +372,7 @@ fn binary(annotation: &str, values: Vec<(String, AnnoValue)>) -> RetainedAnnotat
     RetainedAnnotation {
         retention: AnnoRetention::Binary,
         annotation: AppliedAnnotation {
+            source_line: 0,
             written_order: None,
             internal: type_name(annotation),
             values,
