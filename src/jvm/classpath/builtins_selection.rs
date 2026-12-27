@@ -173,7 +173,7 @@ impl Classpath {
     /// claim it. A dependency-resolved stdlib (`kotlin-stdlib-2.3.20.jar` from a repository) has no
     /// sibling KLIB; like kotlinc, its builtins are then those of the entry that wins selection of
     /// the `kotlin` package fragment.
-    fn builtins_stdlib_entry(&self) -> Option<usize> {
+    pub(super) fn builtins_stdlib_entry(&self) -> Option<usize> {
         if self.common_expectation_klib().is_some() {
             return self.paired_stdlib_entry();
         }

@@ -300,14 +300,12 @@ fn a_foreign_alias_cannot_change_the_stdlib_list_storage_plan() {
     std::fs::write(&path, writer.finish()).expect("write foreign alias");
     let identity = type_name("kotlin/collections/ArrayList");
     let foreign_only = super::Classpath::new(vec![directory.clone()]);
-    assert!(foreign_only
-        .paired_stdlib_type_alias_expansion(identity)
-        .is_none());
+    assert!(foreign_only.stdlib_type_alias_expansion(identity).is_none());
     let stdlib = crate::toolchain::stdlib_jar().expect("selected reference stdlib");
     let classpath = std::sync::Arc::new(super::Classpath::new(vec![directory.clone(), stdlib]));
     assert_eq!(
         classpath
-            .paired_stdlib_type_alias_expansion(identity)
+            .stdlib_type_alias_expansion(identity)
             .expect("the selected stdlib alias")
             .declaration_name
             .as_deref()
@@ -403,6 +401,18 @@ fn nullable_string_plus_role(
     plus.callable.compiler_intrinsic
 }
 
+/// The role of `kotlin.coroutines.suspendCoroutine`.
+fn suspend_coroutine_role(libraries: &JvmLibraries) -> Option<crate::types::SemanticCallRole> {
+    let symbols = libraries.symbols(
+        SymbolNamespace::Package(type_name("kotlin/coroutines")),
+        "suspendCoroutine",
+    );
+    let [function] = symbols.callables.functions() else {
+        panic!("expected one suspendCoroutine");
+    };
+    function.callable.semantic_role
+}
+
 /// A build tool's stdlib has its repository file name and no Kotlin distribution beside it. Its
 /// builtins are still the compiler's: `kotlin.plus` has no JVM class to call.
 #[test]
@@ -427,6 +437,12 @@ fn a_repository_named_stdlib_owns_its_builtins() {
     assert_eq!(
         nullable_string_plus_role(&libraries),
         Some(crate::libraries::CompilerIntrinsic::StringPlus)
+    );
+    // The same authority covers the operations a facade class declares, which `.kotlin_builtins`
+    // does not list.
+    assert_eq!(
+        suspend_coroutine_role(&libraries),
+        Some(crate::types::SemanticCallRole::KotlinSuspendCoroutine)
     );
     drop(libraries);
     std::fs::remove_dir_all(directory).expect("remove repository stdlib");
