@@ -1513,6 +1513,7 @@ fn inline_caller_keeps_spliced_finally_markers() {
             enum_entries: &mut crate::jvm::reified_arguments::NoEnumEntriesReads,
             scopes: None,
             keep_finally_markers: true,
+            enclosing_expansions: 0,
         },
     )
     .expect("inlines keeping finally markers");
