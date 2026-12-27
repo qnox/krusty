@@ -1042,7 +1042,7 @@ impl Checker<'_> {
         // not the platform erasure (`Void`) the provider's raw candidate record keeps.
         Some(RuntimeFunction {
             function: callable.external_identity?,
-            parameters: callable.params.into_owned().into_boxed_slice(),
+            parameters: callable.params.to_vec().into_boxed_slice(),
             result: callable.ret,
         })
     }

@@ -338,12 +338,14 @@ impl CallSig {
             if position > identities.len() {
                 return None;
             }
-            identities.insert(
-                position,
-                crate::fir::ResolvedParameterIdentity::ExtensionReceiver,
-            );
+            identities.edit(|values| {
+                values.insert(
+                    position,
+                    crate::fir::ResolvedParameterIdentity::ExtensionReceiver,
+                )
+            });
         }
-        Some(identities.into_owned().into_boxed_slice())
+        Some(identities.to_vec().into_boxed_slice())
     }
 }
 

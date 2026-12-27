@@ -330,7 +330,7 @@ pub(crate) fn declared_property(
     );
     for annotation in &property.annotations {
         if !getter.annotations.contains(annotation) {
-            getter.annotations.push(*annotation);
+            getter.annotations.edit(|values| values.push(*annotation));
         }
     }
     let mut setter = accessors.setter.map(|name| {

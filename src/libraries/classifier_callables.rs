@@ -468,11 +468,7 @@ mod tests {
         assert_eq!(candidate.callable.name, "sourceName");
         assert_eq!(candidate.callable.physical_name(), "platformName");
         assert_eq!(
-            candidate
-                .callable
-                .reflection_name
-                .as_deref()
-                .map(String::as_str),
+            candidate.callable.reflection_name.as_deref(),
             Some("sourceName")
         );
         let selected = candidate.member_with_return(Ty::Int);

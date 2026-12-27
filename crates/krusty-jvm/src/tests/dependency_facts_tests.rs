@@ -320,11 +320,11 @@ impl Backend for FactRecorder {
             let declaration = realization.callable;
             assert_eq!(fact.name, declaration.name);
             assert_eq!(
-                fact.physical_name.as_ref(),
+                fact.physical_name.as_deref(),
                 declaration.physical_name.as_deref()
             );
             assert_eq!(
-                fact.reflection_name.as_ref(),
+                fact.reflection_name.as_deref(),
                 declaration.reflection_name.as_deref()
             );
             assert_eq!(fact.physical_owner, declaration.owner);

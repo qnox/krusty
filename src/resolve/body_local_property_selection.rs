@@ -730,9 +730,9 @@ fn apply_checked_accessor_shape(
 ) {
     let checked_contexts = |accessor: &mut crate::libraries::LibraryCallable| {
         let published = accessor.context_count.min(accessor.params.len());
-        accessor
-            .params
-            .splice(..published, context_params.iter().copied());
+        accessor.params.edit(|params| {
+            params.splice(..published, context_params.iter().copied());
+        });
         accessor.context_count = context_params.len();
     };
     checked_contexts(getter);

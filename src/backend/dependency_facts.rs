@@ -1483,9 +1483,7 @@ impl CheckedBackendCallables {
                 DependencyMemberHeader {
                     physical_owner: callable.owner,
                     name: callable.name.to_string(),
-                    physical_name: callable
-                        .physical_name
-                        .map(crate::shared::Shared::into_owned),
+                    physical_name: callable.physical_name.map(|text| text.to_string()),
                     descriptor: callable.descriptor.to_string(),
                 },
             );
@@ -1892,16 +1890,12 @@ impl CheckedBackendCallables {
                 let callable = realization.callable;
                 let signature_polymorphic = callable.signature_polymorphic;
                 let contract = callable.contract.clone();
-                let annotations = callable.annotations.into_owned().into_boxed_slice();
+                let annotations = callable.annotations.to_vec().into_boxed_slice();
                 slot.insert(BackendCallableFact {
                     name: callable.name.to_string(),
                     klib_body_accessor,
-                    physical_name: callable
-                        .physical_name
-                        .map(crate::shared::Shared::into_owned),
-                    reflection_name: callable
-                        .reflection_name
-                        .map(crate::shared::Shared::into_owned),
+                    physical_name: callable.physical_name.map(|text| text.to_string()),
+                    reflection_name: callable.reflection_name.map(|text| text.to_string()),
                     physical_owner: callable.owner,
                     visibility: callable.visibility,
                     declaration_owner: realization.declaration_owner,

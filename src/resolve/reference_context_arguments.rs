@@ -342,9 +342,9 @@ impl Checker<'_> {
                 ..
             } => {
                 let parameters = match target {
-                    CallableReferenceTarget::Member { member, .. } => &member.params,
-                    CallableReferenceTarget::Classifier(member) => &member.params,
-                    CallableReferenceTarget::Extension { callable, .. } => &callable.params,
+                    CallableReferenceTarget::Member { member, .. } => &member.params[..],
+                    CallableReferenceTarget::Classifier(member) => &member.params[..],
+                    CallableReferenceTarget::Extension { callable, .. } => &callable.params[..],
                     CallableReferenceTarget::ClassifierProperty { .. }
                     | CallableReferenceTarget::Property(_)
                     | CallableReferenceTarget::TopLevelProperty(_) => return None,

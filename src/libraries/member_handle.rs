@@ -20,7 +20,7 @@ impl FunctionInfo {
             .callable
             .physical_name
             .clone()
-            .map(crate::shared::Shared::into_owned);
+            .map(|text| text.to_string());
         member.physical_parameter_plan = self.callable.physical_parameter_plan.clone();
         member.owner = Some(self.callable.owner);
         member.declaration_owner = self.callable.declaration_owner;
@@ -35,11 +35,7 @@ impl FunctionInfo {
         member.result_alias = self.callable.result_alias;
         member.overridden_results = self.callable.overridden_results.clone();
         member.enhanced_result = self.callable.enhanced_result.clone();
-        member.signature = self
-            .callable
-            .signature
-            .clone()
-            .map(crate::shared::Shared::into_owned);
+        member.signature = self.callable.signature.clone().map(|text| text.to_string());
         member.default_values = self.default_values.clone();
         member.default_realization = self.callable.default_realization.clone();
         member.external_default_provider = self.callable.external_default_provider;

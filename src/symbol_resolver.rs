@@ -4165,7 +4165,7 @@ mod tests {
         let mut leaf = top_level_nullable_string_info();
         leaf.kind = FnKind::Member;
         leaf.receiver = Some(Ty::obj("demo/Leaf"));
-        leaf.callable.params.clear();
+        leaf.callable.params = Default::default();
         leaf.callable.ret = Ty::String;
         leaf.ret = crate::libraries::ReturnInfo::default();
 

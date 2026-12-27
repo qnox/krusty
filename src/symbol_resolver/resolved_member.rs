@@ -68,9 +68,7 @@ impl ResolvedMember {
             callable.ret,
             callable.descriptor.to_string(),
         );
-        member.physical_name = callable
-            .physical_name
-            .map(crate::shared::Shared::into_owned);
+        member.physical_name = callable.physical_name.map(|text| text.to_string());
         member.external_identity = callable.external_identity;
         member.declaration_owner = callable.declaration_owner;
         member.external_property_identity = callable.external_property_identity;
@@ -78,7 +76,7 @@ impl ResolvedMember {
         member.physical_parameter_plan = callable.physical_parameter_plan;
         member.owner = Some(callable.owner);
         member.physical_ret = callable.physical_ret;
-        member.signature = callable.signature.map(crate::shared::Shared::into_owned);
+        member.signature = callable.signature.map(|text| text.to_string());
         member.generic_sig = callable.generic_sig.map(crate::shared::Shared::into_owned);
         member.declared_params = callable.declared_params;
         member.set_is_interface(callable.owner_is_interface);

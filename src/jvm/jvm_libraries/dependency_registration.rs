@@ -138,7 +138,7 @@ impl JvmLibraries {
         };
         for &annotation in method.annotations.iter() {
             if !callable.annotations.contains(&annotation) {
-                callable.annotations.push(annotation);
+                callable.annotations.edit(|values| values.push(annotation));
             }
         }
     }

@@ -142,27 +142,27 @@ impl Checker<'_> {
                     ResolvedCall::Member(selected) => (
                         selected.member.external_identity,
                         selected.member.ret,
-                        &selected.member.params,
+                        &selected.member.params[..],
                     ),
                     ResolvedCall::Companion(member) => {
-                        (member.external_identity, member.ret, &member.params)
+                        (member.external_identity, member.ret, &member.params[..])
                     }
                     ResolvedCall::Extension(call) => (
                         call.callable.external_identity,
                         call.callable.ret,
-                        &*call.callable.params,
+                        &call.callable.params[..],
                     ),
                     ResolvedCall::TopLevel(call) => (
                         call.callable.external_identity,
                         call.callable.ret,
-                        &*call.callable.params,
+                        &call.callable.params[..],
                     ),
                     ResolvedCall::MemberExtension {
                         external_identity,
                         ret,
                         params,
                         ..
-                    } => (*external_identity, *ret, params),
+                    } => (*external_identity, *ret, &params[..]),
                     ResolvedCall::LocalFunction(_) => return None,
                 };
                 dependency(identity)?;

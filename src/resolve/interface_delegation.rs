@@ -424,7 +424,6 @@ fn platform_member(callable: &crate::libraries::LibraryCallable) -> PlatformMemb
             .physical_name
             .as_deref()
             .unwrap_or(&callable.name)
-            .as_str()
             .into(),
         parameters: callable.physical_params.as_slice().into(),
         result: callable.physical_ret,
