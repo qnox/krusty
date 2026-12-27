@@ -553,6 +553,22 @@ impl BodyLowering<'_, '_, '_> {
                         "a `{ty:?}` in a position that requires a reference"
                     ));
                 };
+                // Kotlin promises no identity for a box, so the box a scalar was read out of is
+                // handed back rather than a second one allocated. `-Xjvm-platform-behavior` asks
+                // for the JVM's answers (`Quirk::NativeSmartCastReusesGuardedPrimitiveBox`) and
+                // `-Xkotlinc-native-runtime` for kotlinc-native's, which box again
+                // (`Quirk::NativeUnboxedScalarIsReboxed`).
+                let reference = self.file.ir.reference;
+                if reference
+                    .has(krusty::kotlin_version::Quirk::NativeSmartCastReusesGuardedPrimitiveBox)
+                    && !reference.has(krusty::kotlin_version::Quirk::NativeUnboxedScalarIsReboxed)
+                {
+                    if let Some(&(boxed, unboxed_ty)) = self.unboxed_from.get(&value) {
+                        if unboxed_ty == ty {
+                            return Ok(Some(boxed));
+                        }
+                    }
+                }
                 self.runtime_call(
                     &format!("kt_box_{suffix}"),
                     &[ty],
@@ -567,12 +583,16 @@ impl BodyLowering<'_, '_, '_> {
                 let Some(suffix) = box_suffix(ty) else {
                     return Err(declined!("an unboxing to `{ty:?}`"));
                 };
-                self.runtime_call(
+                let unboxed = self.runtime_call(
                     &format!("kt_unbox_{suffix}"),
                     &[Ty::obj("kotlin/Any")],
                     ty,
                     &[value],
-                )
+                )?;
+                if let Some(scalar) = unboxed {
+                    self.unboxed_from.insert(scalar, (value, ty));
+                }
+                Ok(unboxed)
             }
             (Some(Carrier::Scalar(from, signed)), Carrier::Scalar(to, _)) => {
                 Ok(Some(self.resize(value, from, signed, to)))
@@ -734,8 +754,13 @@ fun nonCallOperandUnboxesBeforeInline(value: Int?): Boolean {
 fun main() { nonCallOperandUnboxesBeforeInline(null) }
 "#;
         assert!(
-            emits_int_box(non_call_operand, QuirkFixes::NONE),
-            "ordinary local variable unboxes before entering inline lambda so subsequent boxing allocates"
+            emits_int_box(non_call_operand, QuirkFixes::all(QuirkKind::NativeRuntime)),
+            "ordinary local variable unboxes before entering inline lambda so subsequent boxing \
+             allocates, as kotlinc-native's runtime does"
+        );
+        assert!(
+            !emits_int_box(non_call_operand, QuirkFixes::NONE),
+            "krusty's own runtime hands back the box the scalar was read from"
         );
 
         let bool_when = r#"

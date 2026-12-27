@@ -168,7 +168,7 @@ mod tests {
     fn a_program_reproduces_kotlinc_natives_library_unless_it_fixes_its_defects() {
         use krusty::kotlin_version::{KotlinVersion, QuirkFixes, QuirkKind, ReferenceProfile};
         let reproduced = ReferenceProfile::of_release(KotlinVersion::V2_4_21);
-        assert_eq!(library_quirks(reproduced), 7);
+        assert_eq!(library_quirks(reproduced), 23);
         let jvm = reproduced.with_fixes(QuirkFixes::all(QuirkKind::PlatformBehavior));
         assert_eq!(library_quirks(jvm), 0);
         let fixes = QuirkFixes::from_argument(
@@ -177,14 +177,14 @@ mod tests {
         )
         .expect("a fix argument")
         .expect("platform behaviors");
-        assert_eq!(library_quirks(reproduced.with_fixes(fixes)), 2);
+        assert_eq!(library_quirks(reproduced.with_fixes(fixes)), 18);
     }
 
     #[test]
     fn kotlin_2_5_range_members_follow_the_release_with_or_without_platform_fixes() {
         use krusty::kotlin_version::{KotlinVersion, QuirkFixes, QuirkKind, ReferenceProfile};
         let reproduced = ReferenceProfile::of_release(KotlinVersion::V2_5_0);
-        assert_eq!(library_quirks(reproduced), 15);
+        assert_eq!(library_quirks(reproduced), 31);
         let fixes = QuirkFixes::all(QuirkKind::PlatformBehavior);
         assert_eq!(library_quirks(reproduced.with_fixes(fixes)), 8);
     }

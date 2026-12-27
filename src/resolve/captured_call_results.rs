@@ -138,8 +138,15 @@ impl Checker<'_> {
     /// result mentions, so a capture never leaves the call that introduced it. A property read
     /// keeps the capture, which is how two members of one receiver share it. A result checked
     /// against an expectation naming a capture is that capture's to relate: `mc.addAll(
-    /// arrayListOf())` solves `arrayListOf`'s variable to the capture.
-    pub(super) fn completed_call_result(&mut self, e: ExprId, t: Ty, expected: Option<Ty>) -> Ty {
+    /// arrayListOf())` solves `arrayListOf`'s variable to the capture. A result that does not fit
+    /// its `declared` expectation keeps the capture too, so the mismatch names it as kotlinc does.
+    pub(super) fn completed_call_result(
+        &mut self,
+        e: ExprId,
+        t: Ty,
+        expected: Option<Ty>,
+        declared: bool,
+    ) -> Ty {
         if matches!(
             self.file.expr(e),
             Expr::Call { .. } | Expr::SafeCall { args: Some(_), .. }
@@ -149,6 +156,12 @@ impl Checker<'_> {
             let approximated = t.approximate_result_captures_with(&|classifier, index| {
                 crate::assignable::TypeOracle::type_param_variance(self, classifier, index)
             });
+            if declared
+                && expected
+                    .is_some_and(|expected| !self.receiver_is_assignable(approximated, expected))
+            {
+                return t;
+            }
             self.set(e, approximated)
         } else {
             t
