@@ -2,6 +2,26 @@
 // WITH_SERIALIZATION
 import kotlinx.serialization.*
 import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.descriptors.*
+import kotlinx.serialization.encoding.*
+
+class Token
+
+object TokenSerializer : KSerializer<Token> {
+    override val descriptor = PrimitiveSerialDescriptor("Token", PrimitiveKind.STRING)
+    override fun serialize(encoder: Encoder, value: Token) {}
+    override fun deserialize(decoder: Decoder) = Token()
+}
+
+typealias Label = String
+
+// The result of a function type, suspend or not, keeps its own spelling.
+@Serializable
+class Spelt(
+    @Contextual val suspending: (suspend () -> @Serializable(with = TokenSerializer::class) Token)? = null,
+    @Contextual val plain: (() -> @Serializable(with = TokenSerializer::class) Token)? = null,
+    @Contextual val labelled: (suspend (Label) -> List<Label>)? = null,
+)
 
 @Serializable
 class Contextually(
@@ -37,6 +57,11 @@ fun box(): String {
     val generic = Generic.serializer(String.serializer()).descriptor
     val sink = generic.getElementDescriptor(0).kind.toString()
     if (sink != "CONTEXTUAL") return "generic $sink"
+    val spelt = Spelt.serializer().descriptor
+    for (i in 0 until spelt.elementsCount) {
+        val kind = spelt.getElementDescriptor(i).kind.toString()
+        if (kind != "CONTEXTUAL") return "spelt $i $kind"
+    }
     val units = UnitProperties.serializer().descriptor
     val unit = units.getElementDescriptor(0).serialName
     if (unit != "kotlin.Unit") return "unit $unit"

@@ -43,23 +43,31 @@ fn record_checked_source_facts(
     if let Some(name) = facts.parameter_name.as_deref() {
         annotations.record_parameter_name(reference.span.lo, name);
     }
-    let children = if !reference.fun_params.is_empty() || reference.name == "<fun>" {
-        let mut children = reference.fun_params.iter().collect::<Vec<_>>();
-        if !reference.fun_suspend() {
+    let children: Vec<(&crate::ast::TypeRef, &Spelled)> =
+        if !reference.fun_params.is_empty() || reference.name == "<fun>" {
+            let parameters = reference.fun_params.len();
             let Some(result) = reference.arg.as_deref() else {
                 return false;
             };
-            children.push(result);
-        }
-        children
-    } else {
-        reference.targs.iter().collect()
-    };
-    children.len() == facts.args.len()
-        && children
-            .into_iter()
-            .zip(&facts.args)
-            .all(|(child, facts)| record_checked_source_facts(annotations, child, facts))
+            if facts.args.len() != parameters + 1 {
+                return false;
+            }
+            let result_facts = facts.function_result(parameters, reference.fun_suspend());
+            reference
+                .fun_params
+                .iter()
+                .zip(&facts.args)
+                .chain(std::iter::once((result, result_facts)))
+                .collect()
+        } else {
+            if reference.targs.len() != facts.args.len() {
+                return false;
+            }
+            reference.targs.iter().zip(&facts.args).collect()
+        };
+    children
+        .into_iter()
+        .all(|(child, facts)| record_checked_source_facts(annotations, child, facts))
 }
 
 /// What one source file says about its type occurrences beyond their resolved types: the alias

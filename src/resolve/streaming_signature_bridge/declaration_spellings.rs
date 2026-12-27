@@ -106,13 +106,16 @@ fn project_local_alias_spelling(
                 });
                 let source = source.as_ref().unwrap_or(&occurrence.source);
                 if !source.fun_params.is_empty() || source.name == "<fun>" {
-                    if source.fun_suspend() {
-                        children.truncate(source.fun_params.len());
+                    let mut args: Vec<Spelled> =
+                        children.into_iter().map(|(_, spelling)| spelling).collect();
+                    if let Some(result) = args.get_mut(source.fun_params.len()) {
+                        *result =
+                            Spelled::in_result_place(std::mem::take(result), source.fun_suspend());
                     }
                     let spelling = Spelled {
                         classifier_segment: occurrence.binding.classifier_segment,
                         definitely_non_null: source.definitely_non_null(),
-                        args: children.into_iter().map(|(_, spelling)| spelling).collect(),
+                        args,
                         annotations: annotations.at(source.span.lo).to_vec(),
                         parameter_name: annotations
                             .parameter_name_at(source.span.lo)
@@ -401,15 +404,12 @@ fn source_facts(reference: &crate::ast::TypeRef, annotations: &RecordedTypeAnnot
             .iter()
             .map(|argument| source_facts(argument, annotations))
             .collect::<Vec<_>>();
-        if !reference.fun_suspend() {
-            args.push(
-                reference
-                    .arg
-                    .as_deref()
-                    .map(|result| source_facts(result, annotations))
-                    .unwrap_or_default(),
-            );
-        }
+        let result = reference
+            .arg
+            .as_deref()
+            .map(|result| source_facts(result, annotations))
+            .unwrap_or_default();
+        args.push(Spelled::in_result_place(result, reference.fun_suspend()));
         args
     } else {
         reference

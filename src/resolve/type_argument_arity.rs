@@ -258,9 +258,12 @@ impl Checker<'_> {
                 return;
             };
             let components = shape.params.iter().zip(signature.params.iter().copied());
-            let ret = shape.ret.map(|ret| (ret, signature.ret));
-            for (index, (component, resolved)) in components.chain(ret).enumerate() {
+            for (index, (component, resolved)) in components.enumerate() {
                 self.check_finalized_type_arity(component, resolved, spelled.arg(index));
+            }
+            if let Some(ret) = shape.ret {
+                let spelled = spelled.function_result(signature.params.len(), signature.suspend);
+                self.check_finalized_type_arity(ret, signature.ret, spelled);
             }
             return;
         }

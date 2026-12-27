@@ -479,9 +479,7 @@ fn classifier_and_arguments(
         .enumerate()
         .map(|(ordinal, parameter)| (*parameter, annotated.arg(ordinal)))
         .collect();
-    // A suspend function's result is spelled as the argument of its continuation.
-    let result = annotated.arg(shape.params.len());
-    let result = if shape.suspend { result.arg(0) } else { result };
+    let result = annotated.function_result(shape.params.len(), shape.suspend);
     arguments.push((shape.ret, result));
     Some((
         function_classifier_identity(shape.params.len(), shape.suspend),

@@ -242,10 +242,8 @@ impl HeaderSyntaxArena {
                     for parameter in arena.type_operands(parameters) {
                         visit(arena, *parameter, classifier_segment, out)?;
                     }
-                    if !ty.flags.suspend_function() {
-                        if let Some(result) = result {
-                            visit(arena, result, classifier_segment, out)?;
-                        }
+                    if let Some(result) = result {
+                        visit(arena, result, classifier_segment, out)?;
                     }
                 }
             }

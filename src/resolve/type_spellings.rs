@@ -158,7 +158,8 @@ pub(in crate::resolve) fn spelling_of_ref_with(
     // type are synthesized as `params… + ret`, so the component spellings are laid out in that
     // order for the encoder to consume positionally; a named parameter's spelling carries its name.
     // A SUSPEND function type's tail is the CPS
-    // `Continuation`/`Any?` pair instead of the return, so its return spelling has no slot.
+    // `Continuation`/`Any?` pair instead of the return, so its return is spelled as the
+    // continuation's argument.
     //
     // This is tested on the SPELLED node, not the resolved one: an alias right-hand side and a
     // written function type use arrow syntax, while a use of `typealias Handler<T> = (T) -> String`
@@ -189,25 +190,22 @@ pub(in crate::resolve) fn spelling_of_ref_with(
                 receiver.parameter_name = None;
             }
         }
-        if !spelled.fun_suspend() {
-            args.push(
-                spelled
-                    .arg
-                    .as_deref()
-                    .map(|ret| {
-                        spelling_of_ref_with(
-                            ret,
-                            tparams,
-                            expansions,
-                            alias_expansion,
-                            spellings,
-                            resolve_argument,
-                            resolved_spelling_of,
-                        )
-                    })
-                    .unwrap_or_default(),
-            );
-        }
+        let result = spelled
+            .arg
+            .as_deref()
+            .map(|ret| {
+                spelling_of_ref_with(
+                    ret,
+                    tparams,
+                    expansions,
+                    alias_expansion,
+                    spellings,
+                    resolve_argument,
+                    resolved_spelling_of,
+                )
+            })
+            .unwrap_or_default();
+        args.push(Spelled::in_result_place(result, spelled.fun_suspend()));
         return Spelled {
             classifier_segment,
             definitely_non_null: spelled.definitely_non_null(),
