@@ -23,6 +23,19 @@ suspend fun skip(log: StringBuilder, text: String) {
     log.append(text)
 }
 
+suspend fun guarded(log: StringBuilder, text: String) {
+    pause()
+    try {
+        if (text.length > 1) {
+            return
+        }
+        pause()
+        log.append("body ")
+    } finally {
+        log.append("done ")
+    }
+}
+
 fun box(): String {
     val log = StringBuilder()
     val block: suspend () -> Unit = {
@@ -30,7 +43,9 @@ fun box(): String {
         record(log, "c")
         skip(log, "")
         skip(log, "d")
+        guarded(log, "ab")
+        guarded(log, "c")
     }
     block.startCoroutine(Continuation(EmptyCoroutineContext) { })
-    return if (log.toString() == "long short d") "OK" else log.toString()
+    return if (log.toString() == "long short ddone body done ") "OK" else log.toString()
 }

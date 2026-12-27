@@ -289,11 +289,12 @@ impl Emitter<'_> {
         // The cleanup an inlined call carries ends under that call's line: the return states no
         // line of its own after it. Nor does a return that leaves an inline frame.
         let through_inlined_cleanup = self.returns_through_inlined_cleanup();
-        if !completes_without_result
-            && !unit_of_bare_return
+        // A finalizer moves the line, so the return restores its own before the physical return.
+        let restores_line = !completes_without_result
+            && (!unit_of_bare_return || !self.return_finalizers.is_empty())
             && !transfer.leaves_inline_frame()
-            && !through_inlined_cleanup
-        {
+            && !through_inlined_cleanup;
+        if restores_line {
             self.mark_return(returned, code);
         }
         if transfer.survives {
