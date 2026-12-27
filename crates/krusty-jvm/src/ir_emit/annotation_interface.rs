@@ -217,6 +217,7 @@ mod tests {
     fn target_annotations(entries: &[&str]) -> krusty::ir::DeclarationAnnotations {
         let enum_owner = krusty::types::type_name("kotlin/annotation/AnnotationTarget");
         let annotation = krusty::ir::AppliedAnnotation {
+            source_line: 0,
             written_order: None,
             internal: krusty::types::type_name("kotlin/annotation/Target"),
             values: vec![(
