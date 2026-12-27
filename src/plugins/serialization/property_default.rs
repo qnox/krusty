@@ -100,6 +100,8 @@ fn class_body_parameters(ir: &IrFile, class_id: ClassId) -> Option<u32> {
 
 /// How the method a default is copied into reaches what the constructor saw.
 pub(super) struct DefaultFrame<'a> {
+    /// The member of the class that method is.
+    pub(super) destination: crate::ir::InitializerDestination<'a>,
     /// The first value index the method has not claimed; the initializer's own locals are moved
     /// there.
     pub(super) first_free_local: u32,
@@ -127,17 +129,11 @@ pub(super) fn default_in_frame(
     frame: DefaultFrame<'_>,
 ) -> Option<ExprId> {
     let (initializer, parameter_count) = checked_default_in_scope(ir, class_id, field)?;
-    // A delegate is written in its property; its copy is written in the generated method.
-    let delegated = ir.classes[class_id as usize]
-        .fields
-        .get(field)
-        .filter(|field| field.is_property_delegate())
-        .and_then(|field| field.name.strip_suffix("$delegate"))
-        .map(str::to_owned);
-    let copy = match delegated {
-        Some(property) => crate::ir::clone_delegate_into_constructor(ir, initializer, &property),
-        None => crate::ir::clone_expression_with_own_lambdas(ir, initializer),
-    };
+    // An initializer is written in its property; its copy is written in the generated method.
+    let name = &ir.classes[class_id as usize].fields.get(field)?.name;
+    let property = name.strip_suffix("$delegate").unwrap_or(name).to_owned();
+    let copy =
+        crate::ir::clone_initializer_into(ir, initializer, Some(&property), frame.destination);
     place_in_frame(ir, class_id, copy, parameter_count, frame)
 }
 
@@ -151,7 +147,7 @@ pub(super) fn initializer_block_in_frame(
     frame: DefaultFrame<'_>,
 ) -> Option<ExprId> {
     let parameter_count = class_body_parameters(ir, class_id)?;
-    let copy = crate::ir::clone_expression_with_own_lambdas(ir, body);
+    let copy = crate::ir::clone_initializer_into(ir, body, None, frame.destination);
     place_in_frame(ir, class_id, copy, parameter_count, frame)
 }
 

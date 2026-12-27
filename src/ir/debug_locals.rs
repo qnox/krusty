@@ -259,6 +259,9 @@ pub struct IrLambdaOrigin {
     /// an inline call writes no class, but a target spells its inline-depth marker from this
     /// provenance. The realized spelling stays in that target's own state.
     pub class_provenance: Option<super::IrLocalClassNameProvenance>,
+    /// Set for the copy a deep copy of a declaration body made: it has no checked declaration, so
+    /// a class written for it records no function of its own.
+    pub deep_copy: bool,
 }
 
 impl IrFile {

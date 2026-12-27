@@ -510,6 +510,10 @@ impl SerializeBody<'_> {
                             foo_id,
                             field,
                             super::property_default::DefaultFrame {
+                                destination: crate::ir::InitializerDestination::Function {
+                                    function: write_self,
+                                    name: "write$Self",
+                                },
                                 first_free_local: after_element_temporaries,
                                 read_field: &mut read_field,
                                 // `write$Self` is a static member of the class, so the object it

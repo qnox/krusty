@@ -258,6 +258,7 @@ mod tests {
                 explicit_suspend: false,
                 restricted_receiver: false,
                 class_provenance: None,
+                deep_copy: false,
             },
         );
     }

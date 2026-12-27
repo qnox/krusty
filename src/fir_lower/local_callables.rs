@@ -2142,6 +2142,7 @@ pub(super) fn record_lifting_sites(
                 scope,
                 container,
                 order: step.position,
+                added_member: None,
             },
         );
     }
@@ -2257,32 +2258,10 @@ pub(crate) fn record_lambda_origin(
             explicit_suspend,
             restricted_receiver,
             class_provenance: None,
+            deep_copy: false,
         },
     );
     assert!(previous.is_none(), "one FIR lambda has one semantic origin");
-}
-
-/// Returns the next 1-based local-class-name ordinal for a generated local/lambda class under
-/// `source`, `lexical_owner`, and `segments`.
-pub(crate) fn next_local_class_name_ordinal(
-    ir: &crate::ir::IrFile,
-    source: crate::ir::IrLocalClassNameRoot,
-    lexical_owner: Option<crate::ir::IrLocalClassOwner>,
-    segments: &[String],
-) -> u32 {
-    ir.lambda_origins
-        .values()
-        .filter_map(|origin| origin.class_provenance.as_ref())
-        .chain(ir.local_class_name_provenance.values())
-        .chain(ir.callable_reference_provenance.values())
-        .filter(|provenance| {
-            provenance.source == source
-                && provenance.lexical_owner == lexical_owner
-                && provenance.segments.as_ref() == segments
-        })
-        .filter_map(|provenance| provenance.ordinal)
-        .max()
-        .map_or(1, |max| max.saturating_add(1))
 }
 
 /// Builds the [`IrParameterIdentity`] for one lambda value capture.

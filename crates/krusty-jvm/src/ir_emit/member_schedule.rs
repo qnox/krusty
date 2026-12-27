@@ -665,10 +665,12 @@ pub(super) fn order_lifted_functions(ir: &IrFile, members: &mut [u32]) {
             // they follow the declared members in source order.
             _ => (
                 0,
-                declaring_member_order(ir, function).map_or_else(
-                    || sequence_rank(sequence).unwrap_or(usize::MAX),
-                    |order| order as usize,
-                ),
+                added_member_order(ir, function)
+                    .or_else(|| declaring_member_order(ir, function))
+                    .map_or_else(
+                        || sequence_rank(sequence).unwrap_or(usize::MAX),
+                        |order| order as usize,
+                    ),
             ),
         }
     };
@@ -698,6 +700,18 @@ pub(super) fn order_lifted_functions(ir: &IrFile, members: &mut [u32]) {
     {
         members[slot] = function;
     }
+}
+
+/// Where `function` sorts among a class's members when a compiler plugin wrote it in a member it
+/// added: after every source member.
+fn added_member_order(ir: &IrFile, function: &u32) -> Option<u32> {
+    let (sequence, site) = &ir.lifted_functions[function];
+    let entry = own_position(&site.path)
+        .and_then(|position| ir.lifting_sequences.get(sequence)?.get(&position))?;
+    Some(match entry.added_member? {
+        krusty::ir::AddedMember::Function => u32::MAX - 1,
+        krusty::ir::AddedMember::Constructor => u32::MAX,
+    })
 }
 
 /// The source order of the declared member whose body writes `function`, a lifted lambda: its

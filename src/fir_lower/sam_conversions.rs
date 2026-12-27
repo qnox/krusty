@@ -193,6 +193,7 @@ impl BodyLowering<'_> {
                 explicit_suspend: false,
                 restricted_receiver: false,
                 class_provenance: None,
+                deep_copy: false,
             },
         );
     }
@@ -253,6 +254,7 @@ impl BodyLowering<'_> {
                 scope,
                 container,
                 order,
+                added_member: None,
             },
         );
         let mut path = parent_path;

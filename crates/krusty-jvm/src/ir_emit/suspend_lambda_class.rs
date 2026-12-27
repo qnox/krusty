@@ -496,7 +496,11 @@ pub(super) fn emit_suspend_lambda_class(
         &mut cw,
     );
     // A lambda class is local to the scope it was written in, unless an inline function's.
-    let (d1, d2) = match lambda_metadata(ir, lambda, &formatter) {
+    let reflected = match lambda.deep_copy {
+        true => Ok((Vec::new(), Vec::new())),
+        false => lambda_metadata(ir, lambda, &formatter),
+    };
+    let (d1, d2) = match reflected {
         Ok(metadata) => metadata,
         Err(error) => {
             env.run.set_emit_error(error);

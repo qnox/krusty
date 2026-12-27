@@ -13,9 +13,9 @@ use crate::types::{Ty, Visibility};
 use super::dependency_templates::DependencyTemplateCache;
 use super::inlining::splice_immediate_lambda;
 use super::{
-    create_lambda_expression, finalize_lambda_bodies, next_local_class_name_ordinal,
-    record_lambda_origin, record_lambda_provenance, BodyLowering, BodyScopes, FirLoweringFailure,
-    LambdaBodySpec, LambdaExprSpec, LambdaOriginSpec,
+    create_lambda_expression, finalize_lambda_bodies, record_lambda_origin,
+    record_lambda_provenance, BodyLowering, BodyScopes, FirLoweringFailure, LambdaBodySpec,
+    LambdaExprSpec, LambdaOriginSpec,
 };
 
 /// Where a plugin's lambda is written, and what its implementation function takes and returns.
@@ -76,8 +76,7 @@ pub(crate) fn declare_synthesized_lambda(
         },
     );
     let segments = vec![enclosing_name.clone()];
-    let ordinal = next_local_class_name_ordinal(
-        ir,
+    let ordinal = ir.next_local_class_name_ordinal(
         IrLocalClassNameRoot::Source(source),
         lexical_owner,
         &segments,
