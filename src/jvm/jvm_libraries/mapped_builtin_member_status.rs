@@ -19,6 +19,8 @@ const DEPRECATED_HIDDEN_METHODS_2_4: &str =
     include_str!("mapped_builtin_member_status/deprecated_hidden_methods_2_4.tsv");
 const HIDDEN_METHODS_2_4: &str =
     include_str!("mapped_builtin_member_status/hidden_methods_2_4.tsv");
+const HIDDEN_CONSTRUCTORS_2_4: &str =
+    include_str!("mapped_builtin_member_status/hidden_constructors_2_4.tsv");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MappedBuiltinMemberStatus {
@@ -67,6 +69,11 @@ fn deprecated_hidden_methods() -> &'static [PolicyMethod] {
 fn hidden_methods() -> &'static [PolicyMethod] {
     static METHODS: std::sync::OnceLock<Box<[PolicyMethod]>> = std::sync::OnceLock::new();
     METHODS.get_or_init(|| parse_methods(HIDDEN_METHODS_2_4))
+}
+
+fn hidden_constructors() -> &'static [PolicyMethod] {
+    static CONSTRUCTORS: std::sync::OnceLock<Box<[PolicyMethod]>> = std::sync::OnceLock::new();
+    CONSTRUCTORS.get_or_init(|| parse_methods(HIDDEN_CONSTRUCTORS_2_4))
 }
 
 fn parse_methods(input: &'static str) -> Box<[PolicyMethod]> {
@@ -143,6 +150,20 @@ pub(super) fn retain_joined_mapped_members(
                     &member.descriptor,
                 ) && member.descriptor == builtin.descriptor
             })
+    });
+}
+
+/// Drop the JDK constructors kotlinc's JVM-builtins policy withholds from `kotlin_face`
+/// (`java.lang.String(byte[])`), so a call reaches the Kotlin declaration of that shape.
+pub(in crate::jvm) fn retain_visible_mapped_constructors(
+    kotlin_face: TypeName,
+    jvm_owner: TypeName,
+    constructors: &mut Vec<LibraryMember>,
+) {
+    constructors.retain(|constructor| {
+        !hidden_constructors()
+            .iter()
+            .any(|entry| entry.matches(kotlin_face, jvm_owner, constructor))
     });
 }
 

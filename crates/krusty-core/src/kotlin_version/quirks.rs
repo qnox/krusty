@@ -323,6 +323,16 @@ quirks! {
         kind: Output,
         platforms: [Native, WasmJs, WasmWasi],
     }
+    /// A constructor a compiler plugin generates from a class's initializers, such as the
+    /// serialization plugin's deserialization constructor, does not evaluate the receiver of a
+    /// bound property reference delegate kept in `x$receiver` (`val x by make()::y`). The field
+    /// stays null and reading the property throws a `NullPointerException`.
+    CopiedBoundReferenceDelegateStoreIsDropped {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Jvm],
+    }
     /// Kotlin/Native and Kotlin/Wasm leave the message of `AssertionError(null as Any?)`
     /// absent. The JVM's Java constructor renders that operand as the string `"null"`.
     NullAssertionErrorObjectMessageIsAbsent {
@@ -492,6 +502,16 @@ quirks! {
     /// internal error, and a single context compiles. From 2.5 the carrier records bound contexts
     /// in an array.
     JvmContextualReferenceBindingSeveralValuesCrashes {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [Jvm],
+    }
+    /// The JVM backend of kotlinc 2.4 cannot lower a use of a dependency's written
+    /// `companion fun/val/var C.name`: `SyntheticAccessorLowering` fails with an internal error
+    /// (an `IndexOutOfBoundsException`) on any call, read or write of one from another module, while
+    /// the same use in the declaring module compiles. From 2.5 it lowers.
+    JvmCompanionExtensionUseFromDependencyFailsToLower {
         since: None,
         fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Defect,
@@ -874,6 +894,17 @@ quirks! {
     /// into another is a new object. Kotlin promises no identity for a boxed scalar, so krusty's
     /// Native runtime hands the box it read back instead of allocating a second one.
     NativeUnboxedScalarIsReboxed {
+        since: None,
+        fixed_in: None,
+        kind: NativeRuntime,
+        platforms: [Native],
+    }
+    /// Kotlin/Native's `ArrayList.addAll(elements)` asks a collection of the program's own for its
+    /// `size`, then for its `iterator()`, and reads that many elements without asking `hasNext`;
+    /// `ArrayList(elements)` and `toMutableList()` ask the size once more, for the capacity.
+    /// krusty's Native runtime walks the collection until its iterator ends, and the copying
+    /// constructor asks the size once.
+    ArrayListAddAllAsksItsArgumentsSize {
         since: None,
         fixed_in: None,
         kind: NativeRuntime,

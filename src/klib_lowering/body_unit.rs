@@ -1645,6 +1645,16 @@ impl<'s> CallLinker for Linker<'_, 's> {
         self.static_storage(ir, field)
     }
 
+    fn field_getter(
+        &mut self,
+        function: &KlibIrSymbol,
+        field: &KlibIrSymbol,
+    ) -> Option<KlibIrSymbol> {
+        self.sources
+            .bodies
+            .module_property_getter_of_field(&self.active_module, function, field)
+    }
+
     fn singleton(
         &mut self,
         ir: &mut IrFile,
@@ -2319,29 +2329,6 @@ impl<'s> Linker<'_, 's> {
             vararg: parameter_vararg(declaration),
             edge: self.external_member_edge(identity)?,
         })
-    }
-
-    /// The exact declaration of the `indices` getter a loop calls, which dependency preparation
-    /// reached as the loop's edge.
-    fn indices_getter_identity(
-        &self,
-        getter: &KlibAccessorIdSignature,
-    ) -> Result<KlibDependencyCallable, KlibBodyDeclineReason> {
-        let signature = KlibDeclarationSignature::Accessor(getter.clone());
-        match self
-            .sources
-            .bodies
-            .callee_origin(&self.active_module, &signature)
-        {
-            KlibCalleeOrigin::Exact(identity) => Ok(identity),
-            // Dependency preparation omitted this getter's edge: the loop is not one this unit counts.
-            KlibCalleeOrigin::Missing => Err(KlibBodyDeclineReason::UnsupportedOperation(
-                "a `for` loop over an `indices` getter without a provider declaration",
-            )),
-            KlibCalleeOrigin::Ambiguous => Err(KlibBodyDeclineReason::AmbiguousCalleeOrigin(
-                Box::new(getter.property().clone()),
-            )),
-        }
     }
 
     /// A call of the value class member `selected`, which this unit emits as a member of its

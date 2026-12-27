@@ -36,6 +36,16 @@ pub struct IrLiftingEntry {
     /// takes an order between the value it adapts and the next source callable; `position` stays
     /// the stable key the frontend recorded.
     pub order: u32,
+    /// Set for a copy a compiler plugin wrote in a member it adds: the target emits its method
+    /// after every source member's, in the order of the added members.
+    pub added_member: Option<AddedMember>,
+}
+
+/// The kind of member a compiler plugin adds, in the order kotlinc's plugins declare them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum AddedMember {
+    Function,
+    Constructor,
 }
 
 impl super::IrFile {
@@ -79,6 +89,7 @@ impl super::IrFile {
                 scope: None,
                 container: Some(container),
                 order,
+                added_member: None,
             },
         );
         self.lifting_sequence_source_order
@@ -257,6 +268,7 @@ mod tests {
                 scope: None,
                 container: Some(IrEnclosure::Function(function)),
                 order,
+                added_member: None,
             },
         );
     }
