@@ -34,6 +34,7 @@ mod equality;
 mod exceptions;
 mod expression_types;
 mod frame_objects;
+mod generated_property_reads;
 mod intrinsic_operations;
 use arithmetic::scalar_bound;
 use carrier::{box_suffix, machine_carrier, scalar_suffix, Carrier};
@@ -2252,6 +2253,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 if let IrCheckedOperation::ExternalPropertyRead {
                     target,
                     receiver: Some(receiver),
+                    result,
                     ..
                 } = &**checked_op
                     && self.type_of_member_of(*target).is_some() =>
@@ -2259,7 +2261,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 let member = self
                     .type_of_member_of(*target)
                     .expect("checked by the guard");
-                self.type_of_member(member, *target, *receiver)
+                self.type_of_member(member, *target, *receiver, *result)
             }
             // `e.message`: the one field a runtime `Throwable` carries.
             IrExpr::Checked(ref checked_op)
@@ -2504,6 +2506,12 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     None,
                 )
             }
+            IrExpr::PropertyRead {
+                receiver: Some(receiver),
+                owner,
+                declaration: Some(declaration),
+                ..
+            } => self.generated_property_read(owner, declaration, receiver),
             IrExpr::Checked(ref checked_op)
                 if let IrCheckedOperation::PropertyReference { .. } = &**checked_op =>
             {

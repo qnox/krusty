@@ -1348,6 +1348,8 @@ KRef kt_ktype_parameter_name(KRef self);
 KRef kt_ktype_parameter_upper_bounds(KRef self);
 kt_boolean kt_ktype_parameter_is_reified(KRef self);
 KRef kt_ktype_classifier(KRef self);
+KRef kt_ktype_argument_variances(KRef self);
+KRef kt_ktype_argument_types(KRef self);
 kt_boolean kt_ktype_is_marked_nullable(KRef self);
 
 /* `Double.toString`/`Float.toString`: the shortest decimal that reads back as exactly this value,
@@ -1470,6 +1472,8 @@ kt_double Kotlin_math_floor(kt_double x);
 kt_double Kotlin_math_ceil(kt_double x);
 kt_float Kotlin_math_floorf(kt_float x);
 kt_float Kotlin_math_ceilf(kt_float x);
+kt_double Kotlin_math_round(kt_double x);
+kt_float Kotlin_math_roundf(kt_float x);
 
 /* `countLeadingZeroBits`: the zero bits above the highest set one; the whole width for zero. */
 kt_int kt_count_leading_zero_bits_int(kt_int value);

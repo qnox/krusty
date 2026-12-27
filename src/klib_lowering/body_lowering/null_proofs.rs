@@ -291,7 +291,11 @@ impl BodyLowering<'_> {
             .ty
             .and_then(|ty| self.semantic(ty).ok())
             .is_some_and(|ty| !ty.is_nullable() && !Self::is_type_parameter(ty));
-        if !local.ty.is_nullable() || !stored_non_null {
+        // A read a null test already proved non-null stores a non-null value, as kotlinc types the
+        // local the smart cast initializes.
+        let stored_proven = NullProvenRead::from_read(self.arena, stored)
+            .is_some_and(|proof| self.null_proven.contains(&proof));
+        if !local.ty.is_nullable() || !(stored_non_null || stored_proven) {
             return Vec::new();
         }
         self.stable_value_proof(symbol, true).into_iter().collect()

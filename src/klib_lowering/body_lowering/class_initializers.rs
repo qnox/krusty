@@ -27,6 +27,11 @@ impl<'a> BodyLowering<'a> {
         if let Some(superclass) = &plan.superclass {
             let mut arguments = Vec::with_capacity(superclass.arguments.len());
             let mut omitted = Vec::new();
+            // The temporaries a reordered delegation evaluates its arguments into run first.
+            let mut prelude = Vec::with_capacity(superclass.temporaries.len());
+            for temporary in &superclass.temporaries {
+                prelude.push(self.statement(temporary)?);
+            }
             for (ordinal, (argument, &ty)) in superclass
                 .arguments
                 .iter()
@@ -42,6 +47,7 @@ impl<'a> BodyLowering<'a> {
             let declaration = &mut self.ir.classes[class as usize];
             if plan.primary {
                 declaration.super_args = arguments;
+                declaration.super_arg_prelude = prelude;
                 if !omitted.is_empty() {
                     self.ir
                         .super_constructor_default_arguments
@@ -59,6 +65,7 @@ impl<'a> BodyLowering<'a> {
                         mismatch("a secondary constructor's initialization has no constructor")
                     })?;
                 secondary.delegate_args = arguments;
+                secondary.delegate_prelude = prelude;
                 secondary.default_parameters = omitted;
             }
         }
