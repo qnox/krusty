@@ -1321,6 +1321,12 @@ void *Kotlin_interop_malloc(long size, int align) {
     return address;
 }
 
+/* How many bytes the block at `address` holds: what its mapping covers past the address. */
+size_t kt_interop_block_capacity(void *address) {
+    KInteropBlock *block = (KInteropBlock *)((char *)address - sizeof(KInteropBlock));
+    return block->length - (size_t)((char *)address - (char *)block->base);
+}
+
 void Kotlin_interop_free(void *address) {
     if (address == NULL) {
         return;
