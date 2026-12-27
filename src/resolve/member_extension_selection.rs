@@ -624,6 +624,7 @@ impl Checker<'_> {
                 true,
                 args,
                 arg_tys,
+                Default::default(),
             ) {
                 return Err(());
             }

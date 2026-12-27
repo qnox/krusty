@@ -1266,6 +1266,9 @@ pub struct CallSig {
     pub enhanced_params: ParamFlags,
     /// Per logical parameter, whether its Java declaration enhances its head to non-null.
     pub java_declared_nonnull_params: ParamFlags,
+    /// Per logical parameter, whether the platform passes it erased, so no call asserts the
+    /// argument (`Map.get(key)`, `Collection.contains(element)`).
+    pub erased_params: ParamFlags,
     /// Per logical parameter, whether its Java declaration asks for a warning when a nullable
     /// value is passed, while the type stays flexible.
     pub java_warning_nonnull_params: ParamFlags,

@@ -639,9 +639,15 @@ impl<'a> Checker<'a> {
                 .call_sig
                 .vararg_index
                 .and_then(|index| index.checked_sub(selected.context_count));
-            if !self
-                .expect_indexed_operator_params(scope, &params, vararg, true, arg_exprs, arg_tys)
-            {
+            if !self.expect_indexed_operator_params(
+                scope,
+                &params,
+                vararg,
+                true,
+                arg_exprs,
+                arg_tys,
+                Default::default(),
+            ) {
                 return None;
             }
             let semantic = selected.semantic_signature();
