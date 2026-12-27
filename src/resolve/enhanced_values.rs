@@ -14,7 +14,10 @@
 //! after typing, so they never take part in selection or inference;
 //! [`super::platform_value_narrowing`] consumes them to decide kotlinc's implicit not-null casts.
 
-use super::{Checker, Local, ReceiverFnValueOrigin, ResolvedCall, ResolvedConstructor};
+use super::scope::{NarrowPath, PathRoot};
+use super::{
+    Checker, CheckerScope, Local, ReceiverFnValueOrigin, ResolvedCall, ResolvedConstructor,
+};
 use crate::ast::ExprId;
 use crate::fx_hash::HashMap;
 use crate::libraries::{GenericSig, TypeEnhancement};
@@ -112,7 +115,12 @@ impl Checker<'_> {
     }
 
     /// Record that `read` reads `local` at its declared type.
-    pub(super) fn record_enhanced_local_read(&mut self, read: ExprId, local: &Local) {
+    pub(super) fn record_enhanced_local_read(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        read: ExprId,
+        local: &Local,
+    ) {
         if !matches!(local.origin, ReceiverFnValueOrigin::Local) || local.ty != local.declared_ty {
             self.enhanced_locals.reads.remove(&read);
             return;
@@ -123,7 +131,12 @@ impl Checker<'_> {
             .get(&local.flow_identity)
             .filter(|fact| fact.declared == local.declared_ty)
         {
-            self.enhanced_locals.reads.insert(read, fact.value.clone());
+            let mut marks = fact.value.clone();
+            let path = NarrowPath::root_only(PathRoot::Value(local.flow_identity));
+            if self.lookup_path_narrowing(scope, &path).is_some() {
+                marks = marks.proven_present();
+            }
+            self.enhanced_locals.reads.insert(read, marks);
         } else {
             self.enhanced_locals.reads.remove(&read);
         }
@@ -373,7 +386,7 @@ impl Checker<'_> {
             .into_iter()
             .find(|(owner, _, _)| *owner == target)?;
         if !marks.has_marked_arguments() {
-            return Some((applied, TypeEnhancement::new(marks.head(), Vec::new())));
+            return Some((applied, marks.with_arguments(Vec::new())));
         }
         let declaration = self.resolver().classifier(class)?;
         let parameters = declaration.type_params();
@@ -394,8 +407,7 @@ impl Checker<'_> {
                 .position(|parameter| parameter == name)
                 .map(|index| marks.argument(index).clone())
         };
-        let view_marks = TypeEnhancement::new(
-            marks.head(),
+        let view_marks = marks.with_arguments(
             symbolic_view
                 .type_args()
                 .iter()
