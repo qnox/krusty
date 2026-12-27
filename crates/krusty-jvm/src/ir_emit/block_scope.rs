@@ -1796,6 +1796,7 @@ impl Emitter<'_> {
         if code.is_dead() {
             // The lambda left by `return`, `break` or `throw`: kotlinc still writes the line its
             // caller resumes on, in code its dead-code pass removes.
+            code.drop_dead_lines();
             let previous = code.set_kept_dead_lines(true);
             self.mark_frame_resumption_line(block, marks_line, code);
             code.set_kept_dead_lines(previous);
@@ -2280,7 +2281,7 @@ impl Emitter<'_> {
                 code,
             );
             if pending.marks_after_inlined_call {
-                code.line_after_inline(self.inside_condition);
+                self.line_after_inlined_body(pending.block, code);
             }
         }
         true

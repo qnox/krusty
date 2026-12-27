@@ -506,6 +506,12 @@ impl CodeBuilder {
         self.dead_line.kept = false;
     }
 
+    /// Forget the lines dead code marked so far. kotlinc removes the dead code of a lambda's
+    /// body before it inlines it, so only the marks made around the inlined body remain.
+    pub fn drop_dead_lines(&mut self) {
+        self.dead_line.pending.clear();
+    }
+
     /// Set whether dead code keeps its last line and jump targets, returning the previous state.
     pub fn set_kept_dead_lines(&mut self, kept: bool) -> bool {
         std::mem::replace(&mut self.dead_line.kept, kept)

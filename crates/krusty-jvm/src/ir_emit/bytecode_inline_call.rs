@@ -1329,13 +1329,10 @@ impl Emitter<'_> {
         // marked again for the jump that follows; elsewhere it is forgotten, so the next mark of
         // any line is written.
         let restores_line = self.restores_line_after_inline();
-        // KotlinNothingValueExceptionLowering gives the synthetic throw the call's offsets.
-        // An inlined Nothing body can make the throw unreachable while its line still survives.
-        if let Some(line) = call_mark.filter(|_| {
-            started_live
-                && !code.can_fall_through()
-                && self.value_ty(call_expression) == Ty::Nothing
-        }) {
+        // Past a body that cannot complete, the mark (and the call offsets that
+        // KotlinNothingValueExceptionLowering gives its synthetic throw) is dead code kotlinc
+        // still writes, and its line can survive.
+        if let Some(line) = call_mark.filter(|_| started_live && !code.can_fall_through()) {
             code.line_after_inlined_exit(restores_line, line);
         } else {
             code.line_after_inline(restores_line);
