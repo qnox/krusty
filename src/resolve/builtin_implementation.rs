@@ -205,7 +205,7 @@ pub(crate) fn published_override_facts(
 /// The builtin implementations of the selected external member `identity`, from its own
 /// declaration: its declaring classifier and its property-or-function name. A declaration that is
 /// not a member dispatches to nothing.
-pub(super) fn for_external_member(
+pub(crate) fn for_external_member(
     source: &dyn crate::symbol_source::SymbolSource,
     identity: ExternalCallableId,
 ) -> Result<Box<[BuiltinImplementation]>, ExternalCallableId> {

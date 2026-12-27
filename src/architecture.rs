@@ -584,9 +584,25 @@ mod tests {
         let text = fs::read_to_string(&lowerer).expect("read checked KLIB lowerer facts");
         assert!(text.contains("crate::ir::CheckedKlibDependencyFacts"));
         assert!(!text.contains("crate::fir::CheckedKlibDependencyFacts"));
-        let checker = source_path("src/resolve/dependency_body_call_edges.rs");
+        let checker = source_path("src/compiler/checked_klib_bodies.rs");
         let text = fs::read_to_string(&checker).expect("read KLIB body hierarchy checker");
-        assert!(text.contains("klib_type_facts::freeze"));
+        assert!(text.contains("type_facts::freeze"));
+    }
+
+    #[test]
+    fn the_checker_does_not_depend_on_klib_lowering() {
+        // The stages above the checker are to become their own crate, so the dependency points
+        // one way: the driver joins the checker's facts with the lowering's body queries.
+        let mut files = rust_files_under("src/resolve");
+        files.push(source_path("src/resolve.rs"));
+        for path in files {
+            let text = fs::read_to_string(&path).expect("read checker source");
+            assert!(
+                !text.contains("crate::klib_lowering"),
+                "{} names the KLIB lowering",
+                path.display()
+            );
+        }
     }
 
     #[test]
