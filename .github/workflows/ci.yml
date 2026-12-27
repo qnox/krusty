@@ -1677,7 +1677,8 @@ jobs:
         with:
           name: plugin-pct-${{ matrix.version }}
           path: plugins.txt
-          if-no-files-found: ignore
+          # A passing corpora step must have written it; a failed one may have stopped first.
+          if-no-files-found: ${{ steps.non_box.outcome == 'success' && 'error' || 'ignore' }}
       # kotlinc's diagnostics test data, scored by false accepts against
       # tests/diagnostics_false_accepts and by reported diagnostics against
       # tests/diagnostics_ledger_mismatches. Its kotlinc results are box reference compiles, restored
