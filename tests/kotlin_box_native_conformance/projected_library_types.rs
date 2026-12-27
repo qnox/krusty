@@ -1,4 +1,4 @@
-//! Projection shapes preserved by the official KLIB producer.
+//! Projection and omitted-default shapes preserved by the official KLIB producer.
 
 use super::run_native_against_official_producer;
 
@@ -51,5 +51,10 @@ fn native_official_dependency_type_parameter_result_through_a_star_runs() {
             "../box_regressions/multimodule/DependencyCallsATypeParameterResultThroughAStar.kt"
         ),
         "DependencyCallsATypeParameterResultThroughAStar",
+#[test]
+fn native_official_dependency_suspend_interface_member_omits_its_default() {
+    run_native_against_official_producer(
+        include_str!("../box_regressions/multimodule/OmittedDefaultOfSuspendInterfaceMember.kt"),
+        "OmittedDefaultOfSuspendInterfaceMember",
     );
 }
