@@ -116,7 +116,7 @@ impl Body<'_> {
     ) -> Result<(), Unsupported> {
         let elem = self
             .ir
-            .shared_cell_initializer_element(init)
+            .shared_cell_element(init)
             .ok_or("a shared cell declared without its cell")?;
         let cell = if matches!(self.ir.expr(init), IrExpr::RefNew { .. }) {
             self.new_cell(init)?
@@ -124,6 +124,33 @@ impl Body<'_> {
             self.cell_holder(init, elem)?
         };
         let local = self.local(ValType::nullable(cell));
+        self.code.local_set(local);
+        self.values.insert(index, (local, elem));
+        self.cells.insert(index, cell);
+        Ok(())
+    }
+
+    /// The slot of the cell `read` reads as a holder: an inlined body binds a cell its caller
+    /// declared to a local of its own by reading the caller's slot.
+    pub(super) fn shared_cell_slot_read(&self, read: u32) -> Option<u32> {
+        match self.ir.expr(read) {
+            IrExpr::GetValue(slot) if self.cells.contains_key(slot) => Some(*slot),
+            _ => None,
+        }
+    }
+
+    /// Declare value `index` as another name of the cell the slot `init` reads holds.
+    pub(super) fn shared_cell_alias(&mut self, index: u32, init: u32) -> Result<(), Unsupported> {
+        let slot = self
+            .shared_cell_slot_read(init)
+            .ok_or("a shared cell alias without its cell")?;
+        let cell = self.cells[&slot];
+        let &(source, elem) = self
+            .values
+            .get(&slot)
+            .ok_or("a shared cell alias of an undeclared cell")?;
+        let local = self.local(ValType::nullable(cell));
+        self.code.local_get(source);
         self.code.local_set(local);
         self.values.insert(index, (local, elem));
         self.cells.insert(index, cell);

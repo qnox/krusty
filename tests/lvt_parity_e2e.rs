@@ -291,3 +291,59 @@ fun mixed(x: Pair<String, Any>, suffix: String): String = useWithSuffix(x, suffi
         &["DestructuredSourceLambdaKt"],
     );
 }
+
+/// A dependency's inline function whose omitted default ends the call (`TODO()`) stores nothing
+/// into the parameter, so kotlinc leaves no `$iv` local for it in the caller's table.
+#[test]
+fn an_omitted_default_that_throws_leaves_no_inlined_parameter_local() {
+    let library = common::kotlinc_library(
+        "package lvtfixture\ninline fun required(value: String = TODO()) = value\n",
+    )
+    .expect("reference compiler must build the inline fixture");
+    let src = "import lvtfixture.required\nfun call(): String = required()\n";
+    let dir = common::scratch_dir().expect("scratch directory");
+    let reference_dir = dir.join("ref");
+    let krusty_dir = dir.join("out");
+    std::fs::create_dir_all(&reference_dir).expect("reference dir");
+    std::fs::create_dir_all(&krusty_dir).expect("output dir");
+    let source_path = dir.join("LvtThrowingDefault.kt");
+    std::fs::write(&source_path, src).expect("write source");
+    let (code, stderr) = common::kotlinc_compile(&[
+        "-d".to_string(),
+        reference_dir.to_string_lossy().into_owned(),
+        "-cp".to_string(),
+        library.to_string_lossy().into_owned(),
+        source_path.to_string_lossy().into_owned(),
+    ])
+    .expect("reference kotlinc is provisioned");
+    assert_eq!(code, 0, "kotlinc failed: {stderr}");
+    let jdk = common::jdk_modules();
+    let classes = common::compile_in_process(
+        src,
+        "LvtThrowingDefault",
+        &[library, common::stdlib_jar()],
+        Some(jdk.as_path()),
+    )
+    .expect("krusty compiles the caller");
+    for (internal, bytes) in &classes {
+        std::fs::write(krusty_dir.join(format!("{internal}.class")), bytes).expect("write class");
+    }
+    let table = |directory: &std::path::Path| {
+        common::javap(&[
+            "-p",
+            "-c",
+            "-l",
+            "-cp",
+            &directory.to_string_lossy(),
+            "LvtThrowingDefaultKt",
+        ])
+        .expect("javap lists the class")
+    };
+    let want = table(&reference_dir);
+    assert!(
+        !want.contains("$iv"),
+        "kotlinc's own table has no inlined local, spelled out so a reference change is visible:\n{want}"
+    );
+    assert_eq!(table(&krusty_dir), want);
+    let _ = std::fs::remove_dir_all(dir);
+}

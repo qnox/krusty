@@ -1119,13 +1119,7 @@ class TestClassLoader extends ClassLoader {
 /// Unset or blank keeps `default_ms`. An explicit value must be an integer from 1 through
 /// `u32::MAX`, so the Java long and the client's added margin stay representable.
 pub fn timeout_ms_from(name: &str, raw: Option<&str>, default_ms: u64) -> u64 {
-    let Some(raw) = raw.map(str::trim).filter(|raw| !raw.is_empty()) else {
-        return default_ms;
-    };
-    match raw.parse::<u32>() {
-        Ok(value) if value > 0 => u64::from(value),
-        _ => panic!("{name} must be an integer from 1 through 4294967295, got {raw}"),
-    }
+    krusty_test_support::live_reference::timeout_ms_from(name, raw, default_ms)
 }
 
 /// Milliseconds the shared `BoxRunner` waits for one `box()` call: `KRUSTY_BOX_TIMEOUT_MS`, 10s by

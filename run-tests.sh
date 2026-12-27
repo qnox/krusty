@@ -60,6 +60,8 @@ fi
 if command -v just >/dev/null 2>&1; then
   v="$(just max-version)"
   just kotlinc "$v" >/dev/null
+  # krusty's Native platform libraries are made from sources, once per change of the generator.
+  just platform-libraries "$v" >/dev/null
   if [ "${KRUSTY_PROVISION_BOX_CORPUS:-1}" != 0 ]; then
     just box-corpus "$v" >/dev/null
     # Every compiler plugin that keeps its own box corpus beside its code (`just plugin-corpora`).

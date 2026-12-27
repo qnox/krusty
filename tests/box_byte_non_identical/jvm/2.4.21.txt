@@ -7,9 +7,7 @@
 annotations/annotationWithDefaultArgInDifferentModule.kt
 annotations/instances/AnnotationInstantiationWithArray.kt
 annotations/instances/annotationInstancesEmptyDefaultLowered.kt
-annotations/instances/annotationWithTypeParameters.kt
 annotations/instances/inInlineFunction.kt
-annotations/instances/multimoduleTypeParams.kt
 annotations/instances/repeatableInstantiation.kt
 annotations/instances/varargInAnnotationParameterInstantiation.kt
 annotations/intrinsicConstEvaluationInSources.kt
@@ -200,7 +198,6 @@ coroutines/intrinsicSemantics/startCoroutineUninterceptedOrReturnInterception.kt
 coroutines/iterateOverArray.kt
 coroutines/kt15017.kt
 coroutines/kt21080.kt
-coroutines/kt24135.kt
 coroutines/kt28844.kt
 coroutines/kt30858.kt
 coroutines/kt44781.kt
@@ -222,7 +219,6 @@ coroutines/recursiveSuspend.kt
 coroutines/simpleSuspendCallableReference.kt
 coroutines/stackUnwinding/inlineSuspendFunction.kt
 coroutines/stackUnwinding/rethrowInFinallyWithSuspension.kt
-coroutines/stackUnwinding/suspendInCycle.kt
 coroutines/suspendConversion/onInlineArgument.kt
 coroutines/suspendConversion/suspendConversionBetweenFunInterfaces.kt
 coroutines/suspendCoroutineFromStateMachine.kt
@@ -255,8 +251,6 @@ coroutines/varSpilling/fakeInlinerVariables.kt
 coroutines/varSpilling/kt85203_2.kt
 coroutines/varSpilling/refinedIntTypesAnalysis.kt
 coroutines/varargCallFromSuspend.kt
-dataClasses/dnnInPropertyType.kt
-dataClasses/propertyOfDnnType.kt
 deadCodeElimination/intersectingVariableRange.kt
 defaultArguments/captureInTailrec.kt
 defaultArguments/kt36853_nestedObject.kt
@@ -321,8 +315,6 @@ fullValueClasses/construction.kt
 fullValueClasses/inapplicableTypes.kt
 fullValueClasses/kt70461.kt
 funInterface/castFromAny.kt
-funInterface/contravariantIntersectionTypeWithNonTrivialCommonSupertype.kt
-funInterface/contravariantIntersectionTypeWithNonTrivialCommonSupertype2.kt
 funInterface/funInterfaceTypealias.kt
 funInterface/funInterfaceWithSuspendMethod.kt
 funInterface/inlinedSamWrapper.kt
@@ -351,7 +343,6 @@ inference/coercionToUnitWithLastLambdaExpression.kt
 inference/coerctionToUnitForLastExpressionWithStarProjection.kt
 inference/earlierReifiedFixFlexible.kt
 inference/kt38664.kt
-inference/kt49838.kt
 inference/noCoercionToUniForNullableLambdaReturnType.kt
 inference/overrideGenericDefaultMethod.kt
 inference/pcla/callableReferenceAndCoercionToUnit.kt
@@ -382,7 +373,6 @@ inline/inline21.kt
 inline/inline26.kt
 inline/kt67024.kt
 inline/kt67866.kt
-inline/lateinitProperty.kt
 inline/localObjectReturnedFromWhen.kt
 inline/multipleInheritanceClash.kt
 inline/nestedLabelsInlinedClashingAtFunctionsWithClosure.kt
@@ -478,7 +468,6 @@ ir/kt52677.kt
 ir/serializationRegressions/anonFakeOverride.kt
 javaInterop/objectMethods/cloneableClassWithoutClone.kt
 jdk/kt1397.kt
-ktype/ktype1_basics1.kt
 ktype/nonReified_class.kt
 ktype/nonReified_fun.kt
 ktype/nonReified_reifiedUpperBound.kt
@@ -542,9 +531,6 @@ reflection/functions/genericOverriddenFunction.kt
 reflection/typeOf/nonReifiedTypeParameters/recursiveBoundWithInline.kt
 reflection/typeOf/nonReifiedTypeParameters/recursiveBoundWithoutInline.kt
 regressions/FunctionValueWrongArityYieldsToReceiverMember.kt
-regressions/LambdaResultIntersectionArgument.kt
-regressions/LocalIntersectionArgument.kt
-regressions/LocalIntersectionListOf.kt
 regressions/NullableFunctionValueSuspendConversion.kt
 regressions/ReceiverLifetimeContrast.kt
 regressions/anonymousInterfaceDelegateOperands.kt
@@ -553,7 +539,6 @@ regressions/arrayElementWriteOrder.kt
 regressions/arrayFactoriesAreOrdinaryCalls.kt
 regressions/arrayListIteratorInterfaces.kt
 regressions/arrayListListIteratorInterfaces.kt
-regressions/arrayListRange.kt
 regressions/arrayListValueMembers.kt
 regressions/arrayLiteralSpread.kt
 regressions/collectionLiteralForTypeVariableBuiltFromOtherBound.kt
@@ -671,9 +656,7 @@ try/returnsDifferentTypes.kt
 typeErasure/funWithTypeParameterContextParameterAndExtensionReceiverInsideClass.kt
 typeErasure/outerClassWithTypeParameterAndChainOfInnerClassesWithTypeParameters.kt
 typeErasure/outerClassWithTypeParameterAndInnerClassWithTypeParameter.kt
-typeMapping/nothing.kt
 typeMapping/nullNothing.kt
-typeMapping/nullableNothing.kt
 typealias/localTypeAliases.kt
 typealias/nestedTypeAliasesAndTypeArguments.kt
 typealias/typeAliasInAnonymousObjectType.kt

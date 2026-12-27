@@ -528,35 +528,30 @@ pub(super) fn static_methodref(
     }
 }
 
-/// Plan every static accessor the file may need, whichever lambda implementations a pass emits,
-/// and keep the result on the emit run for [`select_for_pass`] to narrow. It reads the private
-/// bridge calls and protected bridges [`access_bridges::plan_member_bridges`] recorded, so it runs
-/// after them and before the first pass.
+/// Plan every static accessor the file may need, whichever lambda implementations a pass emits.
+/// [`select_for_pass`] narrows the result for each pass. It reads the bridges
+/// [`access_bridges::plan_member_bridges`] planned, so it runs after them.
 pub(super) fn plan_candidates(
     ir: &IrFile,
-    env: &EmitEnv,
+    facts: &super::access_plan::AccessPlanFacts,
+    bridges: &access_bridges::MemberAccessBridges,
     contexts: &[EmissionContext],
     class_member_fids: &HashSet<u32>,
-) {
-    let (protected_calls, private_member_bridges) = (
-        env.run.protected_member_access_bridges.borrow(),
-        env.run.private_member_access_bridges.borrow(),
-    );
-    let candidates = plan(
+) -> StaticAccessorPlan {
+    plan(
         ir,
         &PlanInputs {
-            classifiers: env.signature_symbols,
-            property_realizations: env.property_realizations,
-            local_delegate_access: env.local_delegate_access,
-            property_reference_realizations: env.property_reference_realizations,
-            protected_calls: &protected_calls,
-            private_member_bridges: &private_member_bridges,
+            classifiers: facts.signature_symbols,
+            property_realizations: facts.property_realizations,
+            local_delegate_access: facts.local_delegate_access,
+            property_reference_realizations: facts.property_reference_realizations,
+            protected_calls: &bridges.protected,
+            private_member_bridges: &bridges.private,
         },
         contexts,
         class_member_fids,
-        &env.run.private_member_bridge_calls.borrow(),
-    );
-    *env.run.static_accessor_candidates.borrow_mut() = candidates;
+        &bridges.private_calls,
+    )
 }
 
 /// Publish the accessors the pass in progress needs: the planned candidates less the forwarders
@@ -566,7 +561,7 @@ pub(super) fn select_for_pass(ir: &IrFile, env: &EmitEnv) {
         env.run.dead_lambdas.borrow(),
         env.run.rescued_lambdas.borrow(),
     );
-    let selected = env.run.static_accessor_candidates.borrow().select(
+    let selected = env.access_plan.candidates.select(
         ir,
         super::lambda_implementation_placement::LambdaElision {
             dead: &dead,
@@ -699,6 +694,16 @@ pub(super) fn plan(
     // Where each lifted function's continuation use falls among the others at the end of the
     // container: kotlinc lifts local functions in postfix order, deepest first.
     let mut lifted_rank: HashMap<usize, usize> = HashMap::default();
+    // kotlinc appends each lambda it lifts to its class after the members the source wrote, and
+    // reaches an accessor only when its synthetic-accessor lowering visits that method, so a use
+    // inside a lifted lambda follows every use of the class's other members, whatever line the
+    // lambda stands on.
+    let lifted_bodies = ir
+        .lifted_functions
+        .keys()
+        .filter_map(|&function| ir.functions[function as usize].body)
+        .collect::<HashSet<_>>();
+    let mut lifted_uses: HashSet<usize> = HashSet::default();
     let lifted_order = {
         let mut lifted: Vec<u32> = ir.lifted_functions.keys().copied().collect();
         lifted.sort_unstable();
@@ -770,6 +775,8 @@ pub(super) fn plan(
                     );
                     if facade_context {
                         facade_functions.extend(first_use..uses.len());
+                    } else if lifted_bodies.contains(&root) {
+                        lifted_uses.extend(first_use..uses.len());
                     }
                     // A synthesized accessor's uses stand at its line as a whole, whatever line
                     // its code marks.
@@ -838,6 +845,7 @@ pub(super) fn plan(
     uses.sort_by_key(|(index, found)| {
         (
             facade_functions.contains(index),
+            lifted_uses.contains(index) || lifted_rank.contains_key(index),
             found.line,
             !leading.contains(index),
             lifted_rank.get(index).copied(),

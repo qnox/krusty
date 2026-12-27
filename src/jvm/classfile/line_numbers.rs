@@ -97,6 +97,16 @@ impl ClassWriter {
         }
     }
 
+    /// Intern a method's `LocalVariableTable` strings before it is added. kotlinc visits the table
+    /// after the body and before the frames' classes, so a method whose table is attached after its
+    /// frames were written reserves the strings here, once its body has interned its constants.
+    pub fn reserve_local_table_names(&mut self, locals: &[(String, String, u16)]) {
+        for (name, descriptor, _) in locals {
+            self.cp.utf8(name);
+            self.cp.utf8(descriptor);
+        }
+    }
+
     /// Intern an `init` block's local names before the constructor's parameter rows, so a kept
     /// local's strings precede `this` the way kotlinc visits them.
     pub fn reserve_ranged_local_names(&mut self, locals: &[(u16, u16, u16, String, String)]) {
