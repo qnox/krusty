@@ -173,6 +173,80 @@ fun box(): String {
 }
 ";
 
+const RESOLVER_PRODUCER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+package lib
+
+import kotlinx.cinterop.*
+import platform.posix.*
+
+fun describe(host: String?, service: String?, flags: Int, family: Int, socktype: Int): String = memScoped {
+    val hints = alloc<addrinfo>()
+    hints.ai_flags = flags
+    hints.ai_family = family
+    hints.ai_socktype = socktype
+    hints.ai_protocol = 0
+    val found = alloc<CPointerVar<addrinfo>>()
+    val status = getaddrinfo(host, service, hints.ptr, found.ptr)
+    if (status != 0) return@memScoped \"error $status\"
+    val text = StringBuilder()
+    var entry = found.value
+    while (entry != null) {
+        val info = entry.pointed
+        val address = info.ai_addr!!
+        fun bytesOf(pointer: CPointer<*>, count: Int): String {
+            val bytes = pointer.reinterpret<ByteVar>()
+            return (0 until count).joinToString(\".\") { (bytes[it].toInt() and 0xFF).toString(16) }
+        }
+        var rendered = \"\"
+        val port: Int
+        if (info.ai_family == AF_INET) {
+            val v4 = address.reinterpret<sockaddr_in>().pointed
+            rendered = bytesOf(v4.sin_addr.ptr, 4)
+            port = ((v4.sin_port.toInt() and 0xFF) shl 8) or ((v4.sin_port.toInt() shr 8) and 0xFF)
+        } else {
+            val v6 = address.reinterpret<sockaddr_in6>().pointed
+            rendered = bytesOf(v6.sin6_addr.ptr, 16)
+            port = ((v6.sin6_port.toInt() and 0xFF) shl 8) or ((v6.sin6_port.toInt() shr 8) and 0xFF)
+        }
+        text.append(\"${info.ai_family}/${info.ai_socktype}/${info.ai_protocol}/${info.ai_addrlen} $rendered:$port ${info.ai_canonname?.toKString()};\")
+        entry = info.ai_next
+    }
+    freeaddrinfo(found.value)
+    text.toString()
+}
+
+fun resolved(): String {
+    val rows = ArrayList<String>()
+    rows += describe(\"127.0.0.1\", \"80\", 0, 0, 0)
+    rows += describe(\"::1\", \"8080\", 0, 0, SOCK_STREAM)
+    rows += describe(\"localhost\", \"8080\", 0, AF_INET, SOCK_STREAM)
+    rows += describe(\"localhost\", \"http\", AI_CANONNAME, AF_INET, SOCK_STREAM)
+    rows += describe(null, \"9000\", AI_PASSIVE, 0, SOCK_STREAM)
+    rows += describe(null, \"9000\", 0, 0, SOCK_STREAM)
+    rows += describe(null, \"9000\", AI_PASSIVE, AF_INET, SOCK_DGRAM)
+    rows += describe(\"192.168.1.5\", \"80\", AI_V4MAPPED, AF_INET6, SOCK_STREAM)
+    rows += describe(\"192.168.1.5\", \"80\", 0, AF_INET6, SOCK_STREAM)
+    rows += describe(\"192.168.1.5\", \"80\", AI_NUMERICHOST or AI_CANONNAME, 0, SOCK_STREAM)
+    rows += describe(\"localhost\", \"80\", AI_NUMERICHOST, 0, 0)
+    rows += describe(\"127.0.0.1\", \"no-such-service\", 0, 0, SOCK_STREAM)
+    rows += describe(\"127.0.0.1\", \"80\", AI_NUMERICSERV, 0, SOCK_STREAM)
+    rows += describe(\"127.0.0.1\", \"http\", AI_NUMERICSERV, 0, SOCK_STREAM)
+    rows += describe(\"127.0.0.1\", null, 0, 0, SOCK_DGRAM)
+    rows += describe(null, null, 0, 0, 0)
+    rows += describe(\"127.0.0.1\", \"80\", 0, 99, 0)
+    rows += describe(\"127.0.0.1\", \"80\", 0, 0, 77)
+    rows += describe(\"127.0.0.1\", \"80\", 0x4000, 0, 0)
+    return rows.joinToString(\"\\n\")
+}
+";
+
+const RESOLVER_CONSUMER: &str = "\
+import lib.resolved
+
+fun box(): String = resolved().replace(\"\\n\", \"|\")
+";
+
 const C_STRING_PRODUCER: &str = "\
 @file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
 package lib
@@ -1381,6 +1455,18 @@ fn run_against_official_library_with_carried_posix(
     consumer_source: &str,
     message: &str,
 ) {
+    run_against_official_output(producer_source, consumer_source, Some("OK"), message);
+}
+
+/// As [`run_against_official_library_with_carried_posix`], but the consumer's `box()` result is
+/// whatever the Kotlin/Native distribution's own run of the same program prints: the oracle, not a
+/// literal. `expected` pins that result too when the program has one known answer.
+fn run_against_official_output(
+    producer_source: &str,
+    consumer_source: &str,
+    expected: Option<&str>,
+    message: &str,
+) {
     let Some(target) = host() else { return };
     let Some(stdlib) = stdlib() else {
         return require("the Native stdlib KLIB");
@@ -1391,10 +1477,11 @@ fn run_against_official_library_with_carried_posix(
     let scratch = Scratch::new();
     let oracle = scratch.0.join("oracle");
     std::fs::create_dir_all(&oracle).expect("create the oracle directory");
-    assert_eq!(
-        official_program_output(&oracle, producer_source, consumer_source),
-        "OK\n"
-    );
+    let official = official_program_output(&oracle, producer_source, consumer_source);
+    let official = official.strip_suffix('\n').unwrap_or(&official).to_string();
+    if let Some(expected) = expected {
+        assert_eq!(official, expected, "the official program's own answer");
+    }
     let producer = scratch.0.join("producer");
     std::fs::create_dir_all(&producer).expect("create the producer directory");
     let library = official_library(&producer, producer_source, &[])
@@ -1421,7 +1508,7 @@ fn run_against_official_library_with_carried_posix(
     .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
     assert_eq!(
         run_static(target, &scratch.0, &objects),
-        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        format!("{}{official}", krusty_native::BOX_RESULT_FRAME),
         "{}",
         message
     );
@@ -1433,6 +1520,16 @@ fn a_library_body_calls_the_c_librarys_files_time_and_memory_functions_served_by
         LIBC_PRODUCER,
         LIBC_CONSUMER,
         "access, rename, remove, realpath, gmtime_r, the malloc family and pselect match glibc",
+    );
+}
+
+#[test]
+fn a_library_body_resolves_addresses_and_services_as_the_c_library_does() {
+    run_against_official_output(
+        RESOLVER_PRODUCER,
+        RESOLVER_CONSUMER,
+        None,
+        "getaddrinfo answers numeric hosts, /etc/hosts, services and every error as glibc does",
     );
 }
 
