@@ -239,3 +239,16 @@ fn locals_the_compiler_generates_do_not_conflict() {
         "class C { var n = 0 }\nfun f(c: C) {\n    c.n++\n    c.n++\n    for ((a, b) in listOf(1 to 2)) {}\n    for ((a, b) in listOf(3 to 4)) {}\n}\n",
     );
 }
+
+#[test]
+fn type_parameters_of_one_declaration_conflict_on_every_member() {
+    assert_conflicts(
+        "class D<T, T>\nfun <A, B, A> f() {}\n",
+        &[
+            (1, 9, "[REDECLARATION] Conflicting declarations:\nT\nT"),
+            (1, 12, "[REDECLARATION] Conflicting declarations:\nT\nT"),
+            (2, 6, "[REDECLARATION] Conflicting declarations:\nA\nA"),
+            (2, 12, "[REDECLARATION] Conflicting declarations:\nA\nA"),
+        ],
+    );
+}

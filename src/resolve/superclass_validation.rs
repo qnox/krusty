@@ -135,13 +135,6 @@ impl Checker<'_> {
                         .is_none_or(|shape| shape.source_file.is_none())
                 })
         };
-        let written_supertype_has_diagnostic = class.supertypes.iter().any(|reference| {
-            self.diags.diags.iter().any(|diagnostic| {
-                diagnostic.file == self.file_index
-                    && reference.span.lo <= diagnostic.span.lo
-                    && diagnostic.span.hi <= reference.span.hi
-            })
-        });
         self.selected_superclass(class, current_owner).is_some_and(
             |(_, superclass, separate_emission)| {
                 separate_emission
@@ -151,14 +144,21 @@ impl Checker<'_> {
                         .is_some_and(|shape| shape.inheritance.is_abstract)
             },
         ) || !(self.file.is_local_declaration(declaration)
-            || self.file.is_anonymous_object_class(declaration)
-            || written_supertype_has_diagnostic)
-            && class.supertypes.iter().any(|reference| {
-                self.resolved_type_tys
-                    .get(&(reference.span.lo, reference.span.hi))
-                    .filter(|ty| !ty.mentions_error())
-                    .and_then(|ty| ty.non_null().kotlin_class_internal())
-                    .is_some_and(declared_by_a_dependency)
+            || self.file.is_anonymous_object_class(declaration))
+            && current_owner.is_some_and(|owner| {
+                // A supertype counts when it names a classifier with the arguments it declares: an
+                // argument that does not resolve (`List<Unres>`) leaves the classifier's
+                // obligations, a wrong number of arguments (`Comparable`) names no usable type.
+                crate::symbol_resolver::direct_supertypes(&self.fed_source(), Ty::obj_name(owner))
+                    .into_iter()
+                    .filter_map(|supertype| {
+                        let internal = supertype.non_null().kotlin_class_internal()?;
+                        let shape = self.resolver().classifier(internal)?;
+                        (shape.kind == crate::libraries::TypeKind::Interface
+                            && supertype.non_null().type_args().len() == shape.type_params.len())
+                        .then_some(internal)
+                    })
+                    .any(declared_by_a_dependency)
             })
     }
 

@@ -1016,3 +1016,60 @@ fn constructor_prefix_receiver_matches_complete_reference_bytes_in_both_lambda_m
         assert_lambda_mode_identical_to_kotlinc(source, mode);
     }
 }
+
+/// A lifted suspend lambda whose body builds an unrealized nested suspend lambda (such as an
+/// inlined `crossinline` suspend lambda) cannot become a `SuspendLambda` class or a synchronous
+/// `kotlin.jvm.internal.Lambda` class. Under `-Xlambdas=class`, it stays on `invokedynamic` and
+/// executes with parity against `kotlinc`.
+#[test]
+fn crossinline_suspend_lambda_runs_under_class_lambda_mode() {
+    let source = include_str!("box_regressions/crossinlineSuspendLambdaInInlineFun.kt");
+    let stdlib = common::stdlib_jar();
+    let work = common::scratch_dir().expect("allocate crossinline suspend fixture");
+    let source_path = work.join("CrossinlineSuspend.kt");
+    std::fs::write(&source_path, source).expect("write crossinline suspend fixture");
+
+    for (lambda_strategy, sam_strategy) in [("class", "class"), ("indy", "indy")] {
+        let krusty_out = work.join(format!("krusty-{lambda_strategy}-{sam_strategy}"));
+        std::fs::create_dir_all(&krusty_out).expect("create krusty output");
+        let output = std::process::Command::new(common::krusty_binary())
+            .args([
+                "-d",
+                krusty_out.to_str().expect("UTF-8 output"),
+                "-no-reflect",
+                &format!("-Xlambdas={lambda_strategy}"),
+                &format!("-Xsam-conversions={sam_strategy}"),
+            ])
+            .arg(&source_path)
+            .output()
+            .expect("run krusty CLI");
+        assert!(
+            output.status.success(),
+            "krusty rejected crossinline suspend fixture under lambda={lambda_strategy}, sam={sam_strategy}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let outcome = common::run_box(&[], "CrossinlineSuspendKt", &[krusty_out, stdlib.clone()])
+            .expect("run krusty crossinline suspend fixture");
+        assert_eq!(
+            outcome, "OK",
+            "krusty lambda={lambda_strategy}, sam={sam_strategy}"
+        );
+    }
+
+    let reference_out = work.join("reference-class");
+    let reference_args = [
+        "-d".to_string(),
+        reference_out.to_string_lossy().into_owned(),
+        "-nowarn".to_string(),
+        "-Xlambdas=class".to_string(),
+        "-Xsam-conversions=class".to_string(),
+        source_path.to_string_lossy().into_owned(),
+    ];
+    let (code, stderr) = common::kotlinc_compile(&reference_args).expect("reference compiler");
+    assert_eq!(code, 0, "kotlinc rejected crossinline suspend: {stderr}");
+    let reference = common::run_box(&[], "CrossinlineSuspendKt", &[reference_out, stdlib])
+        .expect("run kotlinc crossinline suspend fixture");
+    assert_eq!(reference, "OK");
+
+    let _ = std::fs::remove_dir_all(work);
+}

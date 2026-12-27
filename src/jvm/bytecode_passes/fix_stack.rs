@@ -282,8 +282,15 @@ fn reserved_first_local(method: &EditableMethod, opening: NodeId, words: u16) ->
 
 /// `FixStackMethodTransformer.transform`, for the inline-call markers.
 pub(crate) fn fix_stack(method: &mut EditableMethod, owner: &str) -> Result<(), FixStackError> {
+    let existing: std::collections::HashSet<NodeId> = method.insns.ids().into_iter().collect();
     normalize_inline_stacks(method, owner)?;
-    super::spliced_locals::sort_after_fix_stack(method);
+    let saved: std::collections::HashSet<NodeId> = method
+        .insns
+        .ids()
+        .into_iter()
+        .filter(|id| !existing.contains(id))
+        .collect();
+    super::spliced_locals::sort_after_fix_stack(method, &saved);
     Ok(())
 }
 

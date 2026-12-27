@@ -69,3 +69,13 @@ fn explicit_call_targs_property_use_is_clean() {
         "unexpected diagnostics: {diagnostics:?}"
     );
 }
+
+#[test]
+fn a_nested_call_takes_its_lambda_types_from_the_expected_parameter_in_an_inferred_signature() {
+    let source =
+        include_str!("box_regressions/nestedCallLambdaFromExpectedParameterInInferredSignature.kt");
+    common::expect_box_same_as_kotlinc(
+        source,
+        "nested_call_lambda_from_expected_parameter_in_inferred_signature",
+    );
+}
