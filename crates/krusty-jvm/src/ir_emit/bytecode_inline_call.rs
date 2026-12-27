@@ -21,6 +21,7 @@ mod lambda_node;
 mod lambda_route;
 use lambda_node::{callable_reference_template, LambdaCapture};
 mod regenerated_objects;
+use crate::ir_emit::try_emission::split_local_range;
 pub(super) use compiled_module_callee::{compile_inline_callees, CompiledInlineCallees};
 pub(super) use compiled_module_classes::{write_class, ModuleClassBodies};
 use default_bridge::CalleeNodes;
@@ -1952,6 +1953,10 @@ impl Emitter<'_> {
         let mut brackets: Vec<bool> = Vec::new();
         // A marked return is being written: the protected regions reopen after it.
         let mut returning = None;
+        // Where each marked return ran `finally` copies: the locals of this expansion end at the
+        // returned value's spill and resume after the return, as kotlinc's inliner splits them.
+        let mut finally_gaps: Vec<std::ops::Range<u16>> = Vec::new();
+        let mut finally_gap_start = None;
         // A marked return that leaves a loop was written as the jump to it: the return goes.
         let mut jumped = false;
         // A lambda left the inlined body by a non-local `return`, `break` or `continue`.
@@ -2025,6 +2030,8 @@ impl Emitter<'_> {
                             jumped = true;
                         }
                         None => {
+                            finally_gap_start =
+                                (!self.return_finalizers.is_empty()).then(|| code.bytes.len());
                             returning = Some(self.emit_finalizers_before_return(code));
                         }
                     }
@@ -2072,6 +2079,13 @@ impl Emitter<'_> {
                     }
                     self.write_inlined_instruction(insn, &labels, code);
                     if let Some(transfer) = returning.take() {
+                        if let Some(start) = finally_gap_start.take() {
+                            if let (Ok(start), Ok(end)) =
+                                (u16::try_from(start), u16::try_from(code.bytes.len()))
+                            {
+                                finally_gaps.push(start..end);
+                            }
+                        }
                         transfer.finish(code);
                         self.reopen_finally_segments(code);
                     }
@@ -2083,6 +2097,7 @@ impl Emitter<'_> {
         if !self.record_locals {
             return left_by_lambda;
         }
+        let mut resumed = Vec::new();
         for local in &inlined.local_variables {
             let (Some(start), Some(end)) =
                 (bound_at[local.start.index()], bound_at[local.end.index()])
@@ -2099,8 +2114,21 @@ impl Emitter<'_> {
             if bound_dead[local.start.index()] && length == 0 {
                 code.add_dead_local_entry(local.slot, &name, &local.desc);
             } else {
-                code.add_local_entry(start, Some(length), local.slot, &name, &local.desc);
+                // kotlinc writes each local's first segment in place and the segments after a
+                // `finally` copy once every local has its own.
+                let mut segments =
+                    split_local_range(start, Some(length), code.bytes.len(), &finally_gaps)
+                        .into_iter();
+                if let Some((start, length)) = segments.next() {
+                    code.add_local_entry(start, length, local.slot, &name, &local.desc);
+                }
+                resumed.extend(segments.map(|(start, length)| {
+                    (start, length, local.slot, name.clone(), local.desc.clone())
+                }));
             }
+        }
+        for (start, length, slot, name, desc) in resumed.into_iter().rev() {
+            code.add_local_entry(start, length, slot, &name, &desc);
         }
         left_by_lambda
     }
