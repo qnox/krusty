@@ -1330,9 +1330,9 @@ fn encode_type_with_parameter(
                 message.field_varint(3, 1);
             }
             message.field_varint(6, classifier as u64);
-            // kotlinc interns every annotation of the function type, the extension and context
-            // markers included, before the node's abbreviation.
             let mut annotations = type_annotations(strings, spelled);
+            // kotlinc interns every annotation of the node before its abbreviation, the function
+            // type's own ones included.
             if signature.has_receiver {
                 annotations.push(extension_function_annotation(strings));
             }
