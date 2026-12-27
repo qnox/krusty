@@ -349,6 +349,44 @@ pub(crate) fn functional_parameter_shapes(
         .collect()
 }
 
+/// [`postponed_call_expectations_beside`] for a call whose sibling arguments carry no integer literal.
+pub(crate) fn postponed_call_expectations(
+    arguments: &[SigCallArgumentProbe<'_>],
+    parameters: &[Ty],
+    call_sig: &CallSig,
+    inlined: &[bool],
+    trailing_lambda: bool,
+    refresh_typed_postponed: bool,
+) -> Option<Box<[SigCallArgumentExpectation]>> {
+    postponed_call_expectations_beside(
+        arguments,
+        parameters,
+        call_sig,
+        inlined,
+        trailing_lambda,
+        IntegerLiteralBounds::empty(),
+        refresh_typed_postponed,
+    )
+}
+
+/// [`postponed_expectations_beside`] for a call whose sibling arguments carry no integer literal.
+pub(crate) fn postponed_expectations(
+    arguments: &[SigCallArgumentProbe<'_>],
+    slots: &[Option<usize>],
+    parameters: &[Ty],
+    inlined: &[bool],
+    refresh_typed_postponed: bool,
+) -> Box<[SigCallArgumentExpectation]> {
+    postponed_expectations_beside(
+        arguments,
+        slots,
+        parameters,
+        inlined,
+        IntegerLiteralBounds::empty(),
+        refresh_typed_postponed,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::call_expectation_lookup_required;
@@ -408,42 +446,4 @@ mod tests {
             false,
         ));
     }
-}
-
-/// [`postponed_call_expectations_beside`] for a call whose sibling arguments carry no integer literal.
-pub(crate) fn postponed_call_expectations(
-    arguments: &[SigCallArgumentProbe<'_>],
-    parameters: &[Ty],
-    call_sig: &CallSig,
-    inlined: &[bool],
-    trailing_lambda: bool,
-    refresh_typed_postponed: bool,
-) -> Option<Box<[SigCallArgumentExpectation]>> {
-    postponed_call_expectations_beside(
-        arguments,
-        parameters,
-        call_sig,
-        inlined,
-        trailing_lambda,
-        IntegerLiteralBounds::empty(),
-        refresh_typed_postponed,
-    )
-}
-
-/// [`postponed_expectations_beside`] for a call whose sibling arguments carry no integer literal.
-pub(crate) fn postponed_expectations(
-    arguments: &[SigCallArgumentProbe<'_>],
-    slots: &[Option<usize>],
-    parameters: &[Ty],
-    inlined: &[bool],
-    refresh_typed_postponed: bool,
-) -> Box<[SigCallArgumentExpectation]> {
-    postponed_expectations_beside(
-        arguments,
-        slots,
-        parameters,
-        inlined,
-        IntegerLiteralBounds::empty(),
-        refresh_typed_postponed,
-    )
 }
