@@ -742,7 +742,85 @@ __attribute__((noinline)) static void *kt_gc_allocate_slow(const KType *type, ui
 /* The common case first: a small object, no collection due, and room in the chunk its class last
    allocated from. That chunk is where the slow path would start looking too, so taking from it
    here hands out exactly the slot the slow path would. */
+/* ---- LOCAL STUDY: allocations by type and call chain -------------------------------------- */
+#define KT_SITE_DEPTH 12
+typedef struct {
+    const KType *type;
+    void *chain[KT_SITE_DEPTH];
+    uint64_t objects;
+    uint64_t bytes;
+} KtAllocSite;
+#define KT_SITE_SLOTS (1u << 18)
+static KtAllocSite kt_alloc_sites[KT_SITE_SLOTS];
+
+static inline void kt_profile_allocation(const KType *type, uint32_t size, void **frame) {
+    void *chain[KT_SITE_DEPTH] = {0};
+    uint64_t hash = (uint64_t)(uintptr_t)type * 0x9E3779B97F4A7C15ull;
+    void **at = frame;
+    for (int depth = 0; depth < KT_SITE_DEPTH && at != NULL; depth++) {
+        chain[depth] = at[1];
+        hash = (hash ^ (uint64_t)(uintptr_t)at[1]) * 0x9E3779B97F4A7C15ull;
+        void **next = (void **)at[0];
+        if (next <= at || (uintptr_t)next - (uintptr_t)at > (1u << 20)) {
+            break;
+        }
+        at = next;
+    }
+    uint32_t slot = (uint32_t)(hash >> 40) & (KT_SITE_SLOTS - 1);
+    for (;;) {
+        KtAllocSite *site = &kt_alloc_sites[slot];
+        if (site->type == NULL) {
+            site->type = type;
+            for (int depth = 0; depth < KT_SITE_DEPTH; depth++) {
+                site->chain[depth] = chain[depth];
+            }
+        }
+        if (site->type == type) {
+            int same = 1;
+            for (int depth = 0; depth < KT_SITE_DEPTH; depth++) {
+                same &= site->chain[depth] == chain[depth];
+            }
+            if (same) {
+                site->objects++;
+                site->bytes += size;
+                return;
+            }
+        }
+        slot = (slot + 1) & (KT_SITE_SLOTS - 1);
+    }
+}
+
+static void kt_profile_number(uint64_t value, int hex) {
+    char text[24];
+    int at = 24;
+    uint64_t base = hex ? 16 : 10;
+    do {
+        text[--at] = "0123456789abcdef"[value % base];
+        value /= base;
+    } while (value != 0);
+    kt_sys_write(2, text + at, (size_t)(24 - at));
+    kt_sys_write(2, " ", 1);
+}
+
+void kt_alloc_profile_dump(void) {
+    for (uint32_t slot = 0; slot < KT_SITE_SLOTS; slot++) {
+        KtAllocSite *site = &kt_alloc_sites[slot];
+        if (site->type == NULL) {
+            continue;
+        }
+        kt_sys_write(2, "ALLOC ", 6);
+        kt_profile_number(site->objects, 0);
+        kt_profile_number(site->bytes, 0);
+        for (int depth = 0; depth < KT_SITE_DEPTH; depth++) {
+            kt_profile_number((uint64_t)(uintptr_t)site->chain[depth], 1);
+        }
+        kt_sys_write(2, site->type->name, site->type->name_length);
+        kt_sys_write(2, "\n", 1);
+    }
+}
+
 void *kt_gc_allocate(const KType *type, uint32_t size) {
+    kt_profile_allocation(type, size, (void **)__builtin_frame_address(0));
     if (size <= kt_size_classes[KT_CLASS_COUNT - 1] &&
         kt_allocated_since_collect < kt_next_collect_at) {
         uint32_t class_index =

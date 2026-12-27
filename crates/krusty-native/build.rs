@@ -41,6 +41,8 @@ const COMMON_FLAGS: &[&str] = &[
     // (the runtime is linked whole, and a definition being present is not a use).
     "-ffunction-sections",
     "-O2",
+    "-fno-omit-frame-pointer",
+    "-fno-optimize-sibling-calls",
     "-c",
 ];
 

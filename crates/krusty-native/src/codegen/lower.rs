@@ -35,6 +35,7 @@ mod enums;
 mod equality;
 mod exceptions;
 mod expression_types;
+mod alloc_report;
 mod frame_objects;
 mod intrinsic_operations;
 use arithmetic::scalar_bound;
@@ -142,6 +143,7 @@ fn isa_for(
     for (name, value) in [
         ("is_pic", "false"),
         ("opt_level", "none"),
+        ("preserve_frame_pointers", "true"),
         ("enable_verifier", if verify { "true" } else { "false" }),
         ("use_colocated_libcalls", "false"),
     ] {
@@ -1108,6 +1110,15 @@ impl<'a> FileLowering<'a> {
         }
         semantic_slots.extend(function.params.iter().copied());
         let name = function.name.clone();
+        let report_symbol = self.symbols.functions[index].clone();
+        let report_source = format!(
+            "{}.{}",
+            function
+                .dispatch_receiver
+                .map(|owner| owner.render())
+                .unwrap_or_default(),
+            function.name
+        );
         let ret = function.ret;
         let attempt = self.emit_function(
             id,
@@ -1125,7 +1136,15 @@ impl<'a> FileLowering<'a> {
                     lowering.root_class_static_storage(class)?;
                 }
                 let locals = frame_objects::LocalUses::of(lowering.file.ir, body);
-                lowering.frame_objects = lowering.frame_constructions(body, &locals);
+                if std::env::var_os("KRUSTY_NO_FRAME_OBJECTS").is_none() {
+                    lowering.frame_objects = lowering.frame_constructions(body, &locals);
+                }
+                lowering.report_allocation_sites(
+                    &report_symbol,
+                    body,
+                    slots.len() as u32,
+                    &report_source,
+                );
                 lowering.frame_iterators = lowering.frame_iterator_calls(&locals);
                 lowering.statement(body)
             },
@@ -1451,7 +1470,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             self.record_value_class_locals(id);
         }
         self.lowering_depth += 1;
+        let report_previous = alloc_report::CURRENT.with(|current| current.replace(id));
         let result = self.statement_effect(id);
+        alloc_report::CURRENT.with(|current| current.set(report_previous));
         self.lowering_depth -= 1;
         result.map_err(|declined| declined.at(self.file.ir.node_origin(id)))
     }
@@ -2042,7 +2063,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             self.record_value_class_locals(id);
         }
         self.lowering_depth += 1;
+        let report_previous = alloc_report::CURRENT.with(|current| current.replace(id));
         let result = self.expression_value(id);
+        alloc_report::CURRENT.with(|current| current.set(report_previous));
         self.lowering_depth -= 1;
         result.map_err(|declined| declined.at(self.file.ir.node_origin(id)))
     }

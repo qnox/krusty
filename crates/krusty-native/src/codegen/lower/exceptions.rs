@@ -36,6 +36,7 @@ impl BodyLowering<'_, '_, '_> {
         func_ref: FuncRef,
         arguments: &[Value],
     ) -> Result<Inst, Unsupported> {
+        self.report_call(func_ref);
         let call = self.builder.ins().call(func_ref, arguments);
         let cannot_throw = super::leaf_inlining::callee_id(self.builder.func, func_ref)
             .is_some_and(|callee| self.file.cannot_throw.contains(&callee));
@@ -92,6 +93,7 @@ impl BodyLowering<'_, '_, '_> {
     ) -> Result<Option<Value>, Unsupported> {
         let id = self.file.import(symbol, params, ret)?;
         let func_ref = self.func_ref(id);
+        self.report_call(func_ref);
         let call = self.builder.ins().call(func_ref, arguments);
         Ok(self.builder.inst_results(call).first().copied())
     }

@@ -412,6 +412,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 return Ok(self.builder.inst_results(call).first().copied());
             }
         };
+        self.report_virtual(slot);
         let flags = trusted();
         let ty = self
             .builder
