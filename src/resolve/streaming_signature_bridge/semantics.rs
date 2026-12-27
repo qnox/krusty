@@ -784,6 +784,12 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             .iter()
             .map(|argument| argument.get())
             .collect::<Vec<_>>();
+        let call = super::classifier_associated::AssociatedSignatureArguments {
+            arguments,
+            type_arguments,
+            trailing_lambda,
+            expected,
+        };
         if let Some((qualifier, name)) = spelling.rsplit_once('.') {
             if qualifier == "super"
                 || qualifier.starts_with("super<")
@@ -823,14 +829,8 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             // compact graph has already committed an ordinary value-root form before this call.
             // Package and classifier namespace interpretations remain; associated values reached
             // through those namespaces are folded into a receiver only after namespace resolution.
-            let package_call = self.select_qualified_package_call(
-                scope,
-                spelling,
-                arguments,
-                type_arguments,
-                trailing_lambda,
-                demand,
-            );
+            let package_call =
+                self.select_qualified_package_call(scope, origin, spelling, &call, demand);
             if package_call.is_ok() {
                 return package_call;
             }
@@ -905,18 +905,9 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             if let Some(classifier) = self.qualified_classifier_or_source_alias(scope, qualifier) {
                 // Associated declarations precede the members of `C`'s companion-object value;
                 // an inapplicable one is final and does not reinterpret `C` as that value.
-                match self.select_qualified_associated_call(
-                    scope,
-                    classifier,
-                    name,
-                    &super::classifier_associated::AssociatedSignatureArguments {
-                        arguments,
-                        type_arguments,
-                        trailing_lambda,
-                        expected,
-                    },
-                    demand,
-                )? {
+                match self
+                    .select_qualified_associated_call(scope, classifier, name, &call, demand)?
+                {
                     super::classifier_associated::AssociatedSignatureCall::Selected(result) => {
                         return Ok(result);
                     }
@@ -960,18 +951,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 ImplicitRung::PrioritizedClassifierProperties(_) => continue,
                 crate::resolve::implicit_rungs::ImplicitRung::StaticScope(classifier) => {
                     if let super::classifier_associated::AssociatedSignatureCall::Selected(result) =
-                        self.select_static_scope_call(
-                            scope,
-                            classifier,
-                            spelling,
-                            &super::classifier_associated::AssociatedSignatureArguments {
-                                arguments,
-                                type_arguments,
-                                trailing_lambda,
-                                expected,
-                            },
-                            demand,
-                        )?
+                        self.select_static_scope_call(scope, classifier, spelling, &call, demand)?
                     {
                         return Ok(result);
                     }
