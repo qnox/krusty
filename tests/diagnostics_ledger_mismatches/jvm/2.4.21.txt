@@ -87,7 +87,6 @@ compiler/testData/diagnostics/tests/StarsInFunctionCalls.kt
 compiler/testData/diagnostics/tests/StringPrefixAndSuffix.kt
 compiler/testData/diagnostics/tests/StringTemplates.kt
 compiler/testData/diagnostics/tests/SupertypeListChecks.kt
-compiler/testData/diagnostics/tests/SyntaxErrorInTestHighlighting.kt
 compiler/testData/diagnostics/tests/TraitOverrideObjectMethods.kt
 compiler/testData/diagnostics/tests/TraitWithConstructor.kt
 compiler/testData/diagnostics/tests/TypeMismatchOnOverrideWithSyntaxErrors.kt

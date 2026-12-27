@@ -367,6 +367,7 @@ impl Parser<'_> {
                 break;
             }
             stmts.push(self.parse_stmt());
+            self.require_statement_separator();
         }
         self.block_trailing_is_value = saved_block_value;
         // Prepend `val (a, b) = <synthetic-param>` for each destructured parameter (reversed so the

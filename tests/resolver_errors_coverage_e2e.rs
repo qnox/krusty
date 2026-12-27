@@ -74,7 +74,7 @@ fn constructor_too_few_args() {
 
 #[test]
 fn local_function_wrong_arity() {
-    let d = diags("fun box(): Int { fun g(a: Int): Int = a; return g(1, 2) }");
+    let d = diags("fun box(): Int { fun g(a: Int): Int = a\n return g(1, 2) }");
     assert_rejected(&d, "local function wrong arity");
 }
 

@@ -38,7 +38,7 @@ fn collect_local_call_shapes(body: &FirBody, selected: &mut Vec<(usize, u32, boo
 #[test]
 fn local_function_declaration_and_call_use_body_local_callable_identity() {
     let (body, _) = checked_function_body(
-        "fun outer(value: Int): Int { fun twice(input: Int): Int = input * 2; return twice(value) }\n",
+        "fun outer(value: Int): Int { fun twice(input: Int): Int = input * 2;\n return twice(value) }\n",
         "outer",
     );
     let FirExprKind::Block { statements, .. } =
@@ -648,7 +648,7 @@ fn nearer_local_extension_beats_applicable_enclosing_direct_function() {
 #[test]
 fn recursive_local_call_points_to_the_enclosing_body_declaration() {
     let (body, _) = checked_function_body(
-        "fun outer(): Int { fun loop(value: Int): Int = if (value == 0) 0 else loop(value - 1); return loop(2) }\n",
+        "fun outer(): Int { fun loop(value: Int): Int = if (value == 0) 0 else loop(value - 1);\n return loop(2) }\n",
         "outer",
     );
     let FirExprKind::Block { statements, .. } =
@@ -681,7 +681,7 @@ fn recursive_local_call_points_to_the_enclosing_body_declaration() {
 #[test]
 fn local_function_capture_keeps_value_identity_type_and_shared_cell_decision() {
     let (body, _) = checked_function_body(
-        "fun outer(): Int { var value = 1; fun read(): Int = value; value = 2; return read() }\n",
+        "fun outer(): Int { var value = 1; fun read(): Int = value;\n value = 2; return read() }\n",
         "outer",
     );
     let FirExprKind::Block { statements, .. } =
@@ -823,7 +823,7 @@ fn captured_increment_forms_read_and_write_the_shared_value() {
 #[test]
 fn local_function_reference_uses_body_local_callable_identity() {
     let (body, _) = checked_function_body(
-        "fun outer(): () -> Int { fun answer(): Int = 42; return ::answer }\n",
+        "fun outer(): () -> Int { fun answer(): Int = 42;\n return ::answer }\n",
         "outer",
     );
     let FirExprKind::Block { statements, .. } =

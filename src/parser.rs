@@ -45,6 +45,7 @@ mod qualified_type_arguments;
 mod qualified_type_name;
 mod return_labels;
 mod scripts;
+mod statement_separators;
 mod statements;
 mod superclass_references;
 mod syntax_features;
@@ -1680,7 +1681,9 @@ impl<'a> Parser<'a> {
     fn parse_accessor_body(&mut self) -> FunBody {
         if self.eat(TokenKind::Eq) {
             self.skip_semicolons();
-            FunBody::Expr(self.parse_expr())
+            let expression = self.parse_expr();
+            self.eat(TokenKind::Semicolon);
+            FunBody::Expr(expression)
         } else if self.at(TokenKind::LBrace) {
             FunBody::Block(self.parse_block_expr(false))
         } else {
@@ -2098,7 +2101,10 @@ impl<'a> Parser<'a> {
         self.skip_semicolons();
         let body = if self.eat(TokenKind::Eq) {
             self.skip_semicolons();
-            FunBody::Expr(self.parse_expr())
+            let expression = self.parse_expr();
+            // kotlinc's function body takes the `;` that ends it.
+            self.eat(TokenKind::Semicolon);
+            FunBody::Expr(expression)
         } else if self.at(TokenKind::LBrace) {
             FunBody::Block(self.parse_block_expr(false))
         } else {
@@ -3773,7 +3779,7 @@ mod tests {
         );
         assert_eq!(
             anonymous_object_type_parameters(
-                "fun <T> build(): Any { class T; fun <T> nested(): Any = object {}; return nested<String>() }"
+                "fun <T> build(): Any { class T; fun <T> nested(): Any = object {}\n return nested<String>() }"
             ),
             vec!["T"]
         );
