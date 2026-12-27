@@ -583,3 +583,51 @@ fn a_possibly_null_value_is_followed_through_branches_and_type_arguments() {
     assert_warns_like_kotlinc(kotlin, &classpath, &[], &expected);
     assert_warns_like_kotlinc(kotlin, &classpath, &["-Xjsr305=ignore"], &[]);
 }
+
+#[test]
+fn a_possibly_null_conditional_is_reported_as_an_argument() {
+    let classpath = compile_java(MAYBE_RESULTS);
+    let kotlin = "import lib.Source.maybe\n\
+        \n\
+        var kept: String = \"\"\n\
+        \n\
+        class Sink { operator fun plus(s: String) = s\n\
+        \x20   operator fun get(s: String) = s }\n\
+        \n\
+        fun take(s: String) {}\n\
+        fun all(vararg s: String) {}\n\
+        \n\
+        fun arguments(c: Boolean, items: MutableList<String>) {\n\
+        \x20   take(if (c) maybe() else maybe())\n\
+        \x20   take(when { c -> maybe()\n\
+        \x20       else -> maybe() })\n\
+        \x20   take(try { maybe() } catch (e: Exception) { maybe() })\n\
+        \x20   take((if (c) maybe() else maybe()))\n\
+        \x20   Sink() + if (c) maybe() else maybe()\n\
+        \x20   Sink()[if (c) maybe() else maybe()]\n\
+        \x20   items[0] = if (c) maybe() else maybe()\n\
+        \x20   take(if (c) maybe() else \"\")\n\
+        \x20   all(maybe(), \"\")\n\
+        \x20   all(\"\", if (c) maybe() else maybe())\n\
+        }\n\
+        \n\
+        fun committed(c: Boolean): String {\n\
+        \x20   val typed: String = if (c) maybe() else maybe()\n\
+        \x20   kept = if (c) maybe() else maybe()\n\
+        \x20   return if (c) maybe() else maybe()\n\
+        }\n\
+        \n\
+        fun body(c: Boolean): String = if (c) maybe() else maybe()\n";
+    let expected = [
+        mismatch("12:10", "String?", "String"),
+        mismatch("13:10", "String?", "String"),
+        mismatch("15:10", "String?", "String"),
+        mismatch("16:11", "String?", "String"),
+        mismatch("17:14", "String?", "String"),
+        mismatch("18:12", "String?", "String"),
+        mismatch("19:16", "String?", "String"),
+    ];
+    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+    assert_warns_like_kotlinc(kotlin, &classpath, &[], &expected);
+    assert_warns_like_kotlinc(kotlin, &classpath, &["-Xjsr305=ignore"], &[]);
+}
