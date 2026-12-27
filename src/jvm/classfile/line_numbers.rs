@@ -623,6 +623,10 @@ impl DeadLine {
     fn revive(&mut self, marks: &mut Vec<(u16, u16)>, pc: u16) {
         self.revived = None;
         if let Some(line) = self.pending.take() {
+            // The entry is written at offset 0, where an equal entry already stands.
+            if marks.last() == Some(&(0, line)) {
+                return;
+            }
             let index = marks.len();
             self.revived = Some((index, pc));
             self.revived_pcs.push((index, pc));
