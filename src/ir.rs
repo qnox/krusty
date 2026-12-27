@@ -93,7 +93,7 @@ mod range_runtime;
 pub use coroutine_runtime::{IrCoroutineBase, IrCoroutineInbox, IrCoroutineRuntime};
 mod inline_return_frame_bodies;
 mod specialized_copies;
-pub use range_runtime::{IrRangeRuntime, IrRuntimeProperty, UnsignedWidening};
+pub use range_runtime::{IrRangeBounds, IrRangeRuntime, IrRuntimeProperty, UnsignedWidening};
 pub use specialized_copies::{IrInlineCallee, IrSpecializedAnonymousClass, IrSpecializedFunction};
 mod suspension_points;
 pub use suspension_points::*;

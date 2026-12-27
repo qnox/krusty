@@ -1,6 +1,6 @@
 //! Declarations selected for counted-loop and range-membership realization.
 
-use crate::ir::{IrRangeRuntime, IrRuntimeFunction, IrRuntimeProperty};
+use crate::ir::{IrRangeBounds, IrRangeRuntime, IrRuntimeFunction, IrRuntimeProperty};
 use crate::symbol_source::{SymbolNamespace, SymbolSource};
 use crate::types::{type_name, Ty};
 
@@ -31,7 +31,54 @@ pub(super) fn selected(source: &dyn SymbolSource) -> IrRangeRuntime {
             })
             .collect(),
         unsigned_widenings: unsigned_widenings(source),
+        range_bounds: range_bounds(source),
     }
+}
+
+/// The `first` and `last` members of each stdlib range class, declared by the progression it
+/// extends.
+pub(super) fn range_bounds(
+    source: &dyn SymbolSource,
+) -> Vec<(crate::types::TypeName, IrRangeBounds)> {
+    [
+        (
+            "kotlin/ranges/IntRange",
+            "kotlin/ranges/IntProgression",
+            Ty::Int,
+        ),
+        (
+            "kotlin/ranges/LongRange",
+            "kotlin/ranges/LongProgression",
+            Ty::Long,
+        ),
+        (
+            "kotlin/ranges/CharRange",
+            "kotlin/ranges/CharProgression",
+            Ty::Char,
+        ),
+        (
+            "kotlin/ranges/UIntRange",
+            "kotlin/ranges/UIntProgression",
+            Ty::UInt,
+        ),
+        (
+            "kotlin/ranges/ULongRange",
+            "kotlin/ranges/ULongProgression",
+            Ty::ULong,
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(range, progression, element)| {
+        let progression = type_name(progression);
+        Some((
+            type_name(range),
+            IrRangeBounds {
+                first: member_property(source, progression, "first", element)?,
+                last: member_property(source, progression, "last", element)?,
+            },
+        ))
+    })
+    .collect()
 }
 
 /// The member conversions a membership widens a narrower unsigned operand with.
@@ -90,10 +137,19 @@ fn int_member_property(
     class: crate::types::TypeName,
     name: &str,
 ) -> Option<IrRuntimeProperty> {
+    member_property(source, class, name, Ty::Int)
+}
+
+fn member_property(
+    source: &dyn SymbolSource,
+    class: crate::types::TypeName,
+    name: &str,
+    ty: Ty,
+) -> Option<IrRuntimeProperty> {
     let classifier = source.classifier(class)?;
     let declared = classifier.declared_callables.get(name)?;
     let mut candidates = declared.properties().iter().filter(|property| {
-        property.kind == crate::libraries::PropKind::Member && property.ty == Ty::Int
+        property.kind == crate::libraries::PropKind::Member && property.ty == ty
     });
     let (Some(selected), None) = (candidates.next(), candidates.next()) else {
         return None;

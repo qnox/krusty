@@ -48,6 +48,15 @@ pub(super) fn for_checked_unit(checker: &Checker<'_>) -> Result<Facts, ExternalC
         record_member(&mut facts, source, widening.function.function)?;
     }
 
+    // And it reads the bounds of a range value a membership tests.
+    for (_, bounds) in super::range_runtime::range_bounds(source) {
+        for property in [bounds.first.property, bounds.last.property] {
+            if let Some(property) = source.external_property(property) {
+                record_member(&mut facts, source, property.getter)?;
+            }
+        }
+    }
+
     // A target reads an asserted erased generic number through the selected `Number` member
     // conversions (`IrNumberRuntime`); no source call need select them.
     for conversion in super::number_runtime::conversions(source) {
