@@ -589,13 +589,28 @@ pub fn remap_forest_value_indices(
                     }
                 }
             }
-            IrExpr::Checked(checked_op) => {
-                if let IrCheckedOperation::RangeLoop { variable, .. } = &mut **checked_op {
+            IrExpr::Checked(checked_op) => match &mut **checked_op {
+                IrCheckedOperation::RangeLoop { variable, .. } => {
                     if *variable >= threshold {
                         *variable = by(*variable);
                     }
                 }
-            }
+                // The scratch locals a C struct call declares are read by the calls it carries, so
+                // they move with them.
+                IrCheckedOperation::ForeignStructCall {
+                    slot, result_slot, ..
+                } => {
+                    if *slot >= threshold {
+                        *slot = by(*slot);
+                    }
+                    if let Some(result_slot) = result_slot.as_mut() {
+                        if *result_slot >= threshold {
+                            *result_slot = by(*result_slot);
+                        }
+                    }
+                }
+                _ => {}
+            },
             IrExpr::When {
                 origin: super::IrWhenOrigin::SafeCallGuard { guarded_local },
                 ..
