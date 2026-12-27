@@ -24,6 +24,7 @@ mod concatenation_forms;
 mod enum_realization;
 mod external_constructions;
 mod external_references;
+mod function_type_class_literals;
 mod inline_only;
 mod inline_plan_tests;
 mod integral_constants;
@@ -1863,38 +1864,6 @@ fn same_file_inline_call_specializes_reified_types_fixed_by_callable_argument() 
         .collect::<Vec<_>>();
     assert!(classifiers.contains(&Ty::String), "{classifiers:?}");
     assert!(classifiers.contains(&Ty::Int), "{classifiers:?}");
-}
-
-#[test]
-fn same_file_inline_call_normalizes_reified_function_type_class_literals() {
-    let ir = lower_single_source_with_jvm_stdlib(
-        "inline fun <reified T : Any> kclassOf() = T::class\n\
-         fun use() {\n\
-             kclassOf<(Int) -> Boolean>()\n\
-             kclassOf<Int.(String, Int) -> Unit>()\n\
-         }\n",
-        "ReifiedFunctionTypeClassLiteral",
-    );
-
-    let classifiers = ir
-        .exprs
-        .iter()
-        .filter_map(|expression| match expression {
-            IrExpr::KClassLiteral {
-                classifier: Some(classifier),
-                ..
-            } => classifier.obj_internal(),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert!(
-        classifiers.contains(&crate::types::type_name("kotlin/Function1")),
-        "{classifiers:?}"
-    );
-    assert!(
-        classifiers.contains(&crate::types::type_name("kotlin/Function3")),
-        "{classifiers:?}"
-    );
 }
 
 #[test]
