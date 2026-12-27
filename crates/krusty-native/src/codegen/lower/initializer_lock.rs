@@ -60,3 +60,47 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         Ok(())
     }
 }
+
+impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
+    /// A library file's initializer, which common lowering writes as `if (done) return; done =
+    /// true; <initializers>`: the flag is read first, so a use of an initialized file costs one
+    /// load and a branch, and the flag is set and the initializers run as one initializer no
+    /// other thread can interleave with.
+    pub(super) fn dependency_file_initialization_under_the_lock(
+        &mut self,
+        body: krusty::ir::ExprId,
+    ) -> Result<(), Unsupported> {
+        let IrExpr::Block { stmts, .. } = self.file.ir.expr(body).clone() else {
+            return Err(declined!("a library file initializer that is not a block"));
+        };
+        let [_check, mark, steps @ ..] = stmts.as_slice() else {
+            return Err(declined!("a library file initializer without its flag"));
+        };
+        let IrExpr::SetStatic { index, .. } = self.file.ir.expr(*mark) else {
+            return Err(declined!("a library file initializer without its flag"));
+        };
+        let slot = self.file.statics[*index as usize];
+        let address = self.data_address(slot);
+        let built = self.builder.ins().load(types::I8, trusted(), address, 0);
+        let run = self.builder.create_block();
+        let done = self.builder.create_block();
+        self.builder.ins().brif(built, done, &[], run, &[]);
+        self.continue_in(run);
+        let (mark, steps) = (*mark, steps.to_vec());
+        self.initializing_under_the_lock(&mut |body| {
+            body.statement(mark)?;
+            for step in &steps {
+                if body.terminated {
+                    break;
+                }
+                body.statement(*step)?;
+            }
+            Ok(())
+        })?;
+        if !self.terminated {
+            self.builder.ins().jump(done, &[]);
+        }
+        self.continue_in(done);
+        Ok(())
+    }
+}
