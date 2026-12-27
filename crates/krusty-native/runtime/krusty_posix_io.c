@@ -836,7 +836,18 @@ char *realpath(const char *path, char *resolved) {
         long linked =
             kt_syscall(KT_SYS_READLINKAT, KT_AT_FDCWD, (long)out, (long)target, KT_PATH_MAX - 1, 0, 0);
         if (linked == -KT_EINVAL) {
-            continue; /* it exists and is not a link */
+            /* It exists and is not a link; when the path goes on past it, even by a trailing
+               slash, it has to be a directory. `O_PATH` asks no permission to read it. */
+            if (rest[at] == '/') {
+                long directory = kt_syscall(KT_SYS_OPENAT, KT_AT_FDCWD, (long)out,
+                                            KT_O_PATH | KT_O_DIRECTORY | KT_O_CLOEXEC, 0, 0, 0);
+                if (directory < 0) {
+                    kt_posix_result(directory);
+                    return NULL;
+                }
+                close((int)directory);
+            }
+            continue;
         }
         if (linked < 0) {
             kt_posix_result(linked);

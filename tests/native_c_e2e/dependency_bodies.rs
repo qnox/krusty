@@ -117,6 +117,9 @@ fun filesAndNames(): String {
     val descriptor = open(from, O_WRONLY or O_CREAT, 420)
     if (descriptor < 0) return \"open: $errno\"
     close(descriptor)
+    for (suffix in listOf(\"/\", \"/.\", \"/..\", \"/../from\")) {
+        if (realpath(from + suffix, null) != null || errno != ENOTDIR) return \"realpath through a file with $suffix: $errno\"
+    }
     if (rename(from, to) != 0) return \"rename: $errno\"
     if (access(from, F_OK) == 0) return \"the old name remains\"
     if (access(to, R_OK or W_OK) != 0) return \"the new name\"
@@ -153,6 +156,7 @@ fun timeAndMemory(): String = memScoped {
     pause.tv_sec = 0
     pause.tv_nsec = 1_000_000
     if (pselect(0, null, null, null, pause.ptr, null) != 0) return@memScoped \"pselect: $errno\"
+    if (pause.tv_sec != 0L || pause.tv_nsec != 1_000_000L) return@memScoped \"pselect changed its timeout\"
     seen.toString()
 }
 ";
