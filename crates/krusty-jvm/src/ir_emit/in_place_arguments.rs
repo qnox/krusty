@@ -465,12 +465,42 @@ impl Emitter<'_> {
                 if self.leaves_stray_argument_end(expression) {
                     return true;
                 }
-                krusty::ir::for_each_child(&self.ir.exprs, expression, &mut |child| {
-                    pending.push(child);
-                });
+                self.for_each_body_child(expression, &mut |child| pending.push(child));
             }
             false
         })
+    }
+
+    /// The children of `expression` whose code lands in the method being emitted. A lambda's
+    /// `inline_body` is its own function's template, in its own value numbering: it joins this
+    /// method only where an inline call expands the literal, so any other lambda contributes its
+    /// captures alone.
+    fn for_each_body_child(&self, expression: u32, visit: &mut impl FnMut(u32)) {
+        match self.ir.expr(expression) {
+            IrExpr::Lambda { captures, .. } => captures.iter().for_each(|&capture| visit(capture)),
+            IrExpr::Call { args, .. } => {
+                krusty::ir::for_each_child(&self.ir.exprs, expression, &mut |child| {
+                    let expanded = args.iter().enumerate().any(|(index, &argument)| {
+                        argument == child
+                            && (0..=1).any(|leading| {
+                                self.is_inlined_literal(expression, leading, index, argument)
+                                    == Ok(true)
+                            })
+                    });
+                    visit(child);
+                    if expanded {
+                        if let IrExpr::Lambda {
+                            inline_body: Some(body),
+                            ..
+                        } = self.ir.expr(child)
+                        {
+                            visit(*body);
+                        }
+                    }
+                });
+            }
+            _ => krusty::ir::for_each_child(&self.ir.exprs, expression, &mut |child| visit(child)),
+        }
     }
 
     /// A classpath `@InlineOnly` static call whose arguments are not placed in place but one of

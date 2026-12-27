@@ -36,6 +36,21 @@ class Registry {\n\
 }\n\
 ";
 
+const STRAY_END_IN_ANOTHER_METHOD: &str = "\
+class Vault(val a: String, val b: String? = null, val d: Int = 0)\n\
+\n\
+fun later(action: (Vault) -> Unit): Unit = action(Vault(\"y\"))\n\
+\n\
+class Registry {\n\
+    val vaults = mutableMapOf<String, Vault>()\n\
+\n\
+    fun add(w: Vault) {\n\
+        vaults[\"V1\"] = w\n\
+        later { v -> println(v) }\n\
+    }\n\
+}\n\
+";
+
 #[test]
 fn a_constructor_with_defaults_is_evaluated_where_the_body_loads_it() {
     common::assert_class_code_matches_kotlinc(
@@ -48,4 +63,13 @@ fn a_constructor_with_defaults_is_evaluated_where_the_body_loads_it() {
 #[test]
 fn a_stray_argument_end_keeps_every_argument_of_the_method_stored() {
     common::assert_class_code_matches_kotlinc("InPlaceStrayEnd", STRAY_ARGUMENT_END, "Registry");
+}
+
+#[test]
+fn a_stray_argument_end_in_a_separately_emitted_lambda_leaves_the_method_alone() {
+    common::assert_class_code_matches_kotlinc(
+        "InPlaceStrayEndElsewhere",
+        STRAY_END_IN_ANOTHER_METHOD,
+        "Registry",
+    );
 }
