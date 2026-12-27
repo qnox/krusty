@@ -10,9 +10,8 @@
 //! Every emitter that annotates a declared position asks here; whether the position is a JVM
 //! reference at all is its physical descriptor's question, not this one.
 
-use krusty::fx_hash::HashSet;
 use krusty::ir::IrFile;
-use krusty::types::{Ty, TyKind};
+use krusty::types::{Ty, TyKind, TyParamName};
 
 const NOT_NULL: &str = "Lorg/jetbrains/annotations/NotNull;";
 const NULLABLE: &str = "Lorg/jetbrains/annotations/Nullable;";
@@ -59,33 +58,17 @@ pub(super) fn is_unannotated_type_parameter(ir: &IrFile, declared: Ty) -> bool {
     declared.is_ty_param() && declared_reference_nullability(ir, declared) == 0
 }
 
-/// kotlinc's `isNullable` for a type parameter: a type parameter admits `null` when any one of
-/// its declared bounds does, even beside a bound that rejects it (`where T : K, T : A?`).
-/// Kotlin's own typing takes all bounds together, so only the guard and the nullability annotation read them this
-/// way.
+/// kotlinc's `isNullable` for a type parameter ([`Ty::declared_occurrence_admits_null`]) over
+/// the module's recorded declarations. Kotlin's own typing takes all bounds together, so only the
+/// guard and the nullability annotation read them this way.
 pub(super) fn admits_null_by_some_bound(ir: &IrFile, ty: Ty) -> bool {
-    fn walk(ir: &IrFile, ty: Ty, seen: &mut HashSet<Ty>) -> bool {
-        match ty.kind() {
-            TyKind::TyParam(name, bound) if seen.insert(ty) => {
-                match ir.type_parameter_declaration(name) {
-                    // An occurrence bound other than the declared one was tightened by the
-                    // occurrence itself (`T & Any`), which then decides alone.
-                    Some(declaration)
-                        if declaration
-                            .bounds
-                            .first()
-                            .is_some_and(|&(first, _)| first == bound) =>
-                    {
-                        declaration
-                            .bounds
-                            .iter()
-                            .any(|&(bound, _)| walk(ir, bound, seen))
-                    }
-                    _ => walk(ir, bound, seen),
-                }
-            }
-            _ => ty.upper_bound_admits_null(),
-        }
-    }
-    walk(ir, ty, &mut HashSet::default())
+    let parameter = match ty.kind() {
+        TyKind::TyParam(name, _) => Some(name.as_str()),
+        _ => None,
+    };
+    ty.declared_occurrence_admits_null(parameter, &|name| {
+        ir.type_parameter_declaration(TyParamName::from(name))
+            .map(|declaration| declaration.bounds.iter().map(|&(bound, _)| bound).collect())
+            .unwrap_or_default()
+    })
 }
