@@ -646,7 +646,9 @@ impl Decoder {
 /// The attribute of a group record that changes the calling convention, or why the group cannot
 /// be read. The record is the group id, the position it applies to, then each attribute: an enum
 /// attribute `0, kind`, an integer one `1, kind, value`, a string one `3, key, 0` or
-/// `4, key, 0, value, 0`, a type one `5, kind` or `6, kind, type`.
+/// `4, key, 0, value, 0`, a type one `5, kind` or `6, kind, type`, a constant-range one
+/// `7, kind, bit width, lower, upper` (the bounds of a width over 64 bits are a packed pair of word
+/// counts, then those words of the lower bound and of the upper bound).
 fn group_attribute(operands: &[u64]) -> Result<Option<&'static str>, String> {
     let mut at = 2;
     let mut found = None;
@@ -672,6 +674,21 @@ fn group_attribute(operands: &[u64]) -> Result<Option<&'static str>, String> {
                 }
                 None
             }
+            7 => {
+                let width = *operands
+                    .get(at + 2)
+                    .ok_or("a constant range attribute without its bit width")?;
+                let kind = operands.get(at + 1);
+                at += if width > 64 {
+                    let words = *operands
+                        .get(at + 3)
+                        .ok_or("a constant range attribute without its word counts")?;
+                    4 + (words & 0xffff_ffff) as usize + (words >> 32) as usize
+                } else {
+                    5
+                };
+                kind
+            }
             other => return Err(format!("an attribute record of kind {other}")),
         };
         if at > operands.len() {
@@ -688,6 +705,9 @@ fn group_attribute(operands: &[u64]) -> Result<Option<&'static str>, String> {
     }
     Ok(found)
 }
+
+#[cfg(test)]
+mod tests;
 
 /// How a function-block record that is not read is named in an error: the instruction when it is
 /// a common one, its record code otherwise.
