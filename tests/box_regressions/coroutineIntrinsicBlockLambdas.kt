@@ -1,6 +1,10 @@
 import kotlin.coroutines.*
 import kotlin.coroutines.intrinsics.*
 
+fun interface Action {
+    fun act()
+}
+
 var log = ""
 var pending: () -> Unit = {}
 
@@ -17,7 +21,7 @@ suspend fun unintercepted(tag: String): Unit = suspendCoroutineUninterceptedOrRe
 }
 
 suspend fun intercepted(tag: String): Unit = suspendCoroutine { c ->
-    Runnable { note(tag) }.run()
+    Action { note(tag) }.act()
     tag.let { item -> pending = { note(item) } }
     c.resume(Unit)
 }
