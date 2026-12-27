@@ -314,6 +314,7 @@ impl Backend for CraneliftBackend {
             // only throws, so no unit emits it.
             || declaration.is_cvariable_type_of()
             || declaration.is_static_c_function()
+            || declaration.is_associated_object_lookup()
     }
 
     fn realizes_dependency_getter(
