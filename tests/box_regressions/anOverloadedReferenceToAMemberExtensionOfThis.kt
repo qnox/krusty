@@ -34,7 +34,41 @@ class Local {
     }
 }
 
+// An override ranks above the member extension it overrides.
+open class Base {
+    open fun Base.take(c: (Src) -> String): String = "base " + c(Impl())
+}
+
+class Derived : Base() {
+    override fun Base.take(c: (Src) -> String): String = c(Impl())
+    fun overridden() = take(Src::read)
+}
+
+// A local declaration the arguments do not fit leaves the call to the next level.
+fun top(c: (Int) -> Int, s: String): String = "top$s" + c(1)
+
+class Misfit {
+    private fun use(c: (Int, Int) -> Int): String = "own " + c(1, 2)
+    private fun Misfit.consume(c: (Src) -> String, n: Int): String = c(Impl()) + n
+    fun count(): String {
+        fun Misfit.top(c: (Int) -> Int): String = "local " + c(1)
+        return top({ it }, "x")
+    }
+    fun shape(): String {
+        fun Misfit.use(c: (Int) -> Int): String = "local " + c(1)
+        return use { a, b -> a + b }
+    }
+    fun reference(): String {
+        fun Misfit.consume(c: (Src) -> String): String = "local " + c(Impl())
+        return consume(Src::read, 3)
+    }
+    fun all() = listOf(count(), shape(), reference()).joinToString()
+}
+
 fun box(): String {
+    val misfit = Misfit().all()
+    if (misfit != "topx1, own 3, OK3") return misfit
+    if (Derived().overridden() != "OK") return Derived().overridden()
     if (Local().viaLocal() != "local long") return Local().viaLocal()
     val b = B()
     val all = listOf(b.only(), b.sized(), b.explicit(), Concrete().fixed())
