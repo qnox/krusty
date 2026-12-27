@@ -185,15 +185,11 @@ impl<'a> EnumPrimaryConstructor<'a> {
             }
             // As in a class constructor, the interface delegates are stored ahead of the
             // constructor properties.
-            let mut delegation_lines = Vec::new();
             let rest = e.emit_interface_delegation_initializers(
                 *class_id,
                 &mut ctor,
-                &mut delegation_lines,
+                store_lines.recording(),
             );
-            for entry in delegation_lines {
-                store_lines.push(entry);
-            }
             store_parameters(e.cw, &mut ctor, &mut store_lines);
             e.render_initializer_boundaries = true;
             for statement in rest {
