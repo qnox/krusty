@@ -731,7 +731,7 @@ fn module_surface(
                     .into_iter()
                     .find(|property| property.stable_declaration == Some(child))
                     .expect("a module interface property is visible through its provider");
-                let type_parameters = property_type_parameters(source, &applied);
+                let type_parameters = property_type_parameters(source, receiver, &applied);
                 let mut parameters = signature
                     .parameters
                     .iter()
@@ -864,7 +864,7 @@ fn dependency_surface(
                         .is_some_and(|getter| functions.contains(&getter))
             })
         {
-            let type_parameters = property_type_parameters(source, &applied);
+            let type_parameters = property_type_parameters(source, receiver, &applied);
             let mut accessors = vec![dependency_accessor(
                 &property.getter,
                 property.visibility,
@@ -934,14 +934,28 @@ fn type_parameters(
 /// bound travels on each occurrence; several are recorded by their declaration's provider.
 fn property_type_parameters(
     source: &dyn SymbolSource,
+    receiver: Ty,
     property: &PropertyInfo,
 ) -> Box<[crate::fir::InheritedTypeParameter]> {
+    let bindings = receiver
+        .obj_internal()
+        .and_then(|owner| source.classifier(owner))
+        .map(|classifier| crate::libraries::classifier_bindings(&classifier, receiver))
+        .unwrap_or_default();
     property
         .formals
         .iter()
         .map(|name| {
-            let bounds = source
+            let bounds: Vec<Ty> = source
                 .type_variable_bounds(name.as_str())
+                .map(|bounds| {
+                    // Declared bounds name the interface's own parameters; the applied view
+                    // states them for its arguments.
+                    bounds
+                        .into_iter()
+                        .map(|bound| crate::types::ty_subst_keep_unbound(bound, &bindings))
+                        .collect()
+                })
                 .unwrap_or_else(|| {
                     property
                         .receiver

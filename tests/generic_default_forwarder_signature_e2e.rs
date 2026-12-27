@@ -193,7 +193,12 @@ fn a_generic_extension_property_forwarder_declares_the_property_type_parameters(
     common::assert_classes_identical_to_kotlinc(
         "genericExtensionPropertyForwarders",
         PROPERTY_PROGRAM,
-        &["Held", "GenericExtensionPropertyForwardersKt$box$first$1"],
+        &[
+            "Held",
+            "Plain",
+            "Concrete",
+            "GenericExtensionPropertyForwardersKt$box$first$1",
+        ],
     );
 }
 
