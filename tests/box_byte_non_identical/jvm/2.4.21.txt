@@ -297,7 +297,6 @@ enum/enumEntriesNameClashes.kt
 enum/kt20651_inlineLambda.kt
 enum/kt7257.kt
 enum/kt7257_anonObjectInit.kt
-evaluate/intrinsicConst/kCallableNameWithSideEffect.kt
 evaluate/serialization/annotationOnFakeOverride.kt
 evaluate/serialization/annotationSerialization.kt
 evaluate/serialization/typeAnnotation.kt
