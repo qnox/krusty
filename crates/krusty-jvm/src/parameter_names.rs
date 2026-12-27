@@ -1175,6 +1175,7 @@ mod tests {
                 explicit_suspend: false,
                 restricted_receiver: false,
                 class_provenance: None,
+                deep_copy: false,
             },
         );
         use krusty::kotlin_version::{KotlinVersion, ReferenceProfile};
@@ -1296,6 +1297,7 @@ mod tests {
             explicit_suspend: false,
             restricted_receiver: false,
             class_provenance: None,
+            deep_copy: false,
         };
 
         ir.lambda_origins.insert(function, origin(None));
@@ -1629,6 +1631,7 @@ mod tests {
                 explicit_suspend: false,
                 restricted_receiver: false,
                 class_provenance: None,
+                deep_copy: false,
             }),
             sam: Some(Box::new(IrSamTarget {
                 classifier: type_name("demo/ExtSam"),

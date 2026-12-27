@@ -480,7 +480,12 @@ pub(super) fn declared_receivers(
     // from the lexical owner chain; ordinary nested classes remain a receiver cut. Lowering can
     // materialize this exact selection from the object's `INSTANCE`, so no storage inference or
     // name-based retry is involved.
+    let unavailable_owner =
+        unavailable_class_receiver.and_then(|unavailable| unavailable.ty.kotlin_class_internal());
     for owner in checker.lexical_source_class_names() {
+        if unavailable_owner == Some(owner) {
+            continue;
+        }
         let receiver = Ty::obj_name(owner);
         if checker.classifier_is_object(owner)
             && !receivers
@@ -511,7 +516,7 @@ pub(super) fn declared_receivers(
         .flat_map(|owner| checker.companions_of(owner).to_vec())
         .collect::<Vec<_>>();
     for companion in companions {
-        if checker.annotated_classifier == Some(companion) {
+        if checker.annotated_classifier == Some(companion) || unavailable_owner == Some(companion) {
             continue;
         }
         let ty = Ty::obj_name(companion);
@@ -587,6 +592,10 @@ pub struct ImplicitReceiverSelection {
     pub(crate) context_receiver_role: Option<ReceiverDeclarationRole>,
     /// Role-authenticated frame changes, consumed only for construction-site forwards.
     pub(crate) construction_sites: Vec<constructor_receiver_frames::ConstructorReceiverProjection>,
+    /// The classifier a smart cast narrowed the receiver to, where the access that selected it has
+    /// no expression of its own to key the cast (a write through a bare name). The receiver is
+    /// loaded as `ty` and cast to this.
+    pub narrowed_to: Option<TypeName>,
 }
 
 impl ImplicitReceiverSelection {
@@ -602,6 +611,7 @@ impl ImplicitReceiverSelection {
             object_receiver: None,
             context_parameter: false,
             context_receiver_role: None,
+            narrowed_to: None,
             construction_sites: Vec::new(),
         }
     }
@@ -669,6 +679,22 @@ impl Checker<'_> {
             .classifier_declaration(receiver.declared_ty.non_null().kotlin_class_internal()?)
     }
 
+    /// [`Self::implicit_receiver_selection`] for a write through a bare name: a narrowed receiver
+    /// is selected at its declared type with the cast recorded on the selection itself.
+    pub(super) fn implicit_write_receiver_selection(
+        &self,
+        receiver: ImplicitReceiver,
+    ) -> ImplicitReceiverSelection {
+        let mut selection = self.implicit_receiver_selection(receiver);
+        if receiver.ty != receiver.declared_ty {
+            if let Some(owner) = receiver.ty.non_null().obj_internal() {
+                selection.ty = receiver.declared_ty;
+                selection.narrowed_to = Some(owner);
+            }
+        }
+        selection
+    }
+
     pub(super) fn implicit_receiver_selection(
         &self,
         receiver: ImplicitReceiver,
@@ -695,6 +721,7 @@ impl Checker<'_> {
             context_receiver_role: receiver
                 .receiver_role
                 .filter(|role| role.is_context_parameter()),
+            narrowed_to: None,
             construction_sites: self
                 .constructor_receiver_frames
                 .iter()
@@ -844,7 +871,7 @@ mod tests {
         assert_eq!(receivers[2].receiver_role, Some(lambda_role()));
     }
 
-    fn checked_receiver_query_builds(source: &str) -> usize {
+    fn check_frontend_diagnostics(source: &str) -> (usize, Vec<String>) {
         use crate::features::Session;
         use crate::source::SourceInput;
         MAX_BUILDS_PER_QUERY.with(|max| max.set(0));
@@ -863,8 +890,10 @@ mod tests {
             &mut diagnostics,
         );
         let _ = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
-        assert!(diagnostics.diags.is_empty());
-        MAX_BUILDS_PER_QUERY.with(std::cell::Cell::get)
+        (
+            MAX_BUILDS_PER_QUERY.with(std::cell::Cell::get),
+            diagnostics.diags.into_iter().map(|diag| diag.msg).collect(),
+        )
     }
 
     #[test]
@@ -873,6 +902,33 @@ mod tests {
     fun double(): Int = size + size
 }
 "#;
-        assert_eq!(checked_receiver_query_builds(source), 1);
+        let (builds, diags) = check_frontend_diagnostics(source);
+        assert!(diags.is_empty(), "{diags:?}");
+        assert_eq!(builds, 1);
+    }
+
+    #[test]
+    fn unavailable_object_or_companion_is_excluded_from_its_super_constructor_receivers() {
+        for source in [
+            "abstract class Base(val x: String)\nobject O : Base(ok) { val ok = \"OK\" }\n",
+            "abstract class Base(val x: String)\nclass Host { companion object : Base(ok) { val ok = \"OK\" } }\n",
+            "abstract class Base(val x: String)\ninterface IHost { companion object : Base(ok) { val ok = \"OK\" } }\n",
+        ] {
+            let (_, diags) = check_frontend_diagnostics(source);
+            assert_eq!(
+                diags,
+                vec!["Cannot access '<this>' before the instance has been initialized."]
+            );
+        }
+
+        let nested_outer_available = r#"// WITH_STDLIB
+abstract class Base(val x: String)
+object Outer {
+    fun outerOk() = "OK"
+    object Inner : Base(run { outerOk() })
+}
+"#;
+        let (_, diags) = check_frontend_diagnostics(nested_outer_available);
+        assert!(diags.is_empty(), "{diags:?}");
     }
 }

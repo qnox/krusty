@@ -12,8 +12,10 @@
 //!
 //! - **A new quirk** is one entry in that table and one `has` test at the place that implements
 //!   the old behavior, read from the compilation's profile. Adding a release to the `kotlin-versions` manifest needs no edit here.
-//! - **Every quirk has a [`QuirkKind`].** krusty reproduces every quirk by default, because kotlinc
-//!   is the specification, and a compilation fixes only the quirks its [`QuirkFixes`] name:
+//! - **Every quirk has a [`QuirkKind`].** The JVM reproduces every quirk by default, because kotlinc
+//!   is its specification, and a compilation fixes only the quirks its [`QuirkFixes`] name.
+//!   Kotlin/Native and Kotlin/Wasm follow the language by default ([`QuirkFixes::contract`]):
+//!   `-Xkotlinc-compatible` reproduces their kotlinc, and the keys then fix the quirks they name:
 //!   - **An output detail** (metadata stamps, debug names, diagnostic positions and wording) stays
 //!     as the release has it in every mode.
 //!   - **A defect** makes kotlinc compile a program wrongly: it rejects valid code, computes a
@@ -130,6 +132,11 @@ pub const JVM_PLATFORM_BEHAVIOR: &str = "-Xjvm-platform-behavior";
 /// The argument that reproduces kotlinc-native's runtime where krusty's own differs from it
 /// ([`QuirkKind::NativeRuntime`]).
 pub const KOTLINC_NATIVE_RUNTIME: &str = "-Xkotlinc-native-runtime";
+
+/// The argument that makes a Kotlin/Native compilation reproduce kotlinc's defects and platform
+/// behaviors, which it fixes by default ([`QuirkFixes::contract`]). The JVM reproduces kotlinc by
+/// default, so the argument changes nothing there.
+pub const KOTLINC_COMPATIBLE: &str = "-Xkotlinc-compatible";
 
 /// Declares every [`Quirk`] with the releases that have it and its [`QuirkKind`]. Each entry
 /// documents the behavior the affected releases show, which is what a `has` test selects.
@@ -316,6 +323,16 @@ quirks! {
         kind: Output,
         platforms: [Native, WasmJs, WasmWasi],
     }
+    /// A constructor a compiler plugin generates from a class's initializers, such as the
+    /// serialization plugin's deserialization constructor, does not evaluate the receiver of a
+    /// bound property reference delegate kept in `x$receiver` (`val x by make()::y`). The field
+    /// stays null and reading the property throws a `NullPointerException`.
+    CopiedBoundReferenceDelegateStoreIsDropped {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Jvm],
+    }
     /// Kotlin/Native and Kotlin/Wasm leave the message of `AssertionError(null as Any?)`
     /// absent. The JVM's Java constructor renders that operand as the string `"null"`.
     NullAssertionErrorObjectMessageIsAbsent {
@@ -421,6 +438,16 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// A callable reference to an `inline` function that is passed as an inline lambda argument
+    /// is inlined as an adapter lambda. From 2.5 kotlinc opens a frame of its own for that adapter,
+    /// `$i$f$<enclosing function>$<target>`, ahead of the lambda's `$i$a$` marker, which moves up one
+    /// slot.
+    InlineReferenceTargetOpensItsOwnFrame {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// An invalid boxed value-class `operator equals` suggests a typed overload.
     /// From 2.5 only an inline value class receives the suggestion.
     BoxedValueClassEqualsSuggestsTypedOverload {
@@ -475,6 +502,16 @@ quirks! {
     /// internal error, and a single context compiles. From 2.5 the carrier records bound contexts
     /// in an array.
     JvmContextualReferenceBindingSeveralValuesCrashes {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [Jvm],
+    }
+    /// The JVM backend of kotlinc 2.4 cannot lower a use of a dependency's written
+    /// `companion fun/val/var C.name`: `SyntheticAccessorLowering` fails with an internal error
+    /// (an `IndexOutOfBoundsException`) on any call, read or write of one from another module, while
+    /// the same use in the declaring module compiles. From 2.5 it lowers.
+    JvmCompanionExtensionUseFromDependencyFailsToLower {
         since: None,
         fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Defect,
@@ -847,6 +884,16 @@ quirks! {
     /// passes and `add` grows it, where `listOf(a, b)` on the same platform is no `MutableList`.
     /// krusty's Native runtime answers the read-only list it answers for every other `listOf`.
     SingleElementListIsArrayList {
+        since: None,
+        fixed_in: None,
+        kind: NativeRuntime,
+        platforms: [Native],
+    }
+    /// Kotlin/Native boxes a scalar again each time one is stored into a generic position, even
+    /// when the scalar was just read out of a box: an element read from a list and written back
+    /// into another is a new object. Kotlin promises no identity for a boxed scalar, so krusty's
+    /// Native runtime hands the box it read back instead of allocating a second one.
+    NativeUnboxedScalarIsReboxed {
         since: None,
         fixed_in: None,
         kind: NativeRuntime,
@@ -1446,6 +1493,18 @@ impl QuirkFixes {
                 fixed: Quirks::EMPTY,
                 reproduced: Quirks::of_kind(kind),
             },
+        }
+    }
+
+    /// What a Kotlin/Native or Kotlin/Wasm compilation asks for unless it asks to be
+    /// kotlinc-compatible ([`KOTLINC_COMPATIBLE`]): every defect and platform behavior fixed, so
+    /// the program compiles as the language and the declared library contracts say. Only the JVM
+    /// reproduces kotlinc by default.
+    pub const fn contract() -> Self {
+        Self {
+            fixed: Quirks::of_kind(QuirkKind::Defect)
+                .union(Quirks::of_kind(QuirkKind::PlatformBehavior)),
+            reproduced: Quirks::EMPTY,
         }
     }
 

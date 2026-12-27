@@ -175,6 +175,7 @@ pub(super) fn lift_capturing_lambda(
         },
         class_name,
     )?;
+    lift_other_constructions(ir, site, lambda, &types[..lambda.capture_count], class_name)?;
     record_lifted_shared_cells(
         ir,
         class,
@@ -184,6 +185,92 @@ pub(super) fn lift_capturing_lambda(
     );
     for invocation in invocations {
         splice_lifted_body(ir, invocation, lambda, field_base, class, inline_callee)?;
+    }
+    Ok(())
+}
+
+/// Every other construction of the copy: an expansion of the enclosing body made before the lift
+/// copied the construction with the lambda still its argument. It passes that lambda's own
+/// captures, in the place the lift gave them, as the lifted construction does.
+fn lift_other_constructions(
+    ir: &mut crate::ir::IrFile,
+    site: &CopySite<'_>,
+    lambda: &InlineLambdaArgument,
+    types: &[Ty],
+    class_name: TypeName,
+) -> Result<(), super::super::super::FirLoweringFailure> {
+    let class = site.class;
+    let name = ir.classes[class as usize].fq_name_id();
+    let declaration = &ir.classes[class as usize];
+    let added = lambda.capture_count;
+    let insert_at = (declaration.constructor_prefix_count as usize)
+        .checked_sub(added)
+        .ok_or_else(|| malformed(class_name))?;
+    let unlifted_arguments = (declaration.ctor_args.len() + 1)
+        .checked_sub(added)
+        .ok_or_else(|| malformed(class_name))?;
+    let stale = ir
+        .exprs
+        .iter()
+        .enumerate()
+        .filter_map(|(id, expression)| match expression {
+            IrExpr::New { internal, args, .. }
+                if *internal == name
+                    && id as ExprId != site.construction
+                    && args.len() == unlifted_arguments =>
+            {
+                match ir.expr(*args.get(lambda.parameter)?) {
+                    IrExpr::Lambda { captures, .. } if captures.len() == added => {
+                        Some((id as ExprId, captures.clone()))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    for (construction, operands) in stale {
+        for &capture in &operands {
+            if matches!(
+                ir.expr(capture),
+                IrExpr::GetValue(_) | IrExpr::GetField { .. }
+            ) {
+                let _ = ir.take_source_line(capture);
+                ir.mark_positionless(capture);
+            }
+        }
+        let IrExpr::New {
+            args,
+            ctor_params,
+            declared_params,
+            default_prefix_count,
+            ..
+        } = &mut ir.exprs[construction as usize]
+        else {
+            return Err(malformed(class_name));
+        };
+        args.remove(lambda.parameter);
+        for (offset, capture) in operands.iter().copied().enumerate() {
+            args.insert(insert_at + offset, capture);
+        }
+        if let Some(parameters) = ctor_params {
+            parameters.remove(lambda.parameter);
+            for (offset, ty) in types.iter().cloned().enumerate() {
+                parameters.insert(insert_at + offset, ty);
+            }
+        }
+        if let Some(declared) = declared_params {
+            let mut parameters = declared.to_vec();
+            parameters.remove(lambda.parameter);
+            for (offset, ty) in types.iter().cloned().enumerate() {
+                parameters.insert(insert_at + offset, ty);
+            }
+            *declared = parameters.into_boxed_slice();
+        }
+        if lambda.parameter < *default_prefix_count as usize {
+            *default_prefix_count -= 1;
+        }
+        *default_prefix_count += u32::try_from(added).map_err(|_| malformed(class_name))?;
     }
     Ok(())
 }

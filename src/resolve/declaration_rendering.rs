@@ -90,6 +90,14 @@ pub(super) fn value_parameter(
     )
 }
 
+/// An enum entry in a redeclaration diagnostic: `enum entry A: E`.
+pub(super) fn enum_entry(source: &dyn SymbolSource, name: &str, enum_class: TypeName) -> String {
+    format!(
+        "enum entry {name}: {}",
+        classifier_display(source, enum_class, &[], false)
+    )
+}
+
 /// A function as its classifier declares it.
 pub(super) fn declared_function(source: &dyn SymbolSource, function: &FunctionInfo) -> String {
     function_declaration(

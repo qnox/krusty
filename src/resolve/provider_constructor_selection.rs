@@ -664,9 +664,12 @@ impl Checker<'_> {
                             &source,
                             signature,
                             explicit_type_arguments.as_slice(),
+                            &crate::symbol_resolver::GSigBinds::default(),
                             &mut bindings,
-                            &expected_bindings,
-                            expected,
+                            crate::symbol_resolver::ExpectedResult::new(
+                                &expected_bindings,
+                                expected,
+                            ),
                             |actual, bound| self.receiver_is_assignable(actual, bound),
                         );
                     }
