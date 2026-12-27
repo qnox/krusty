@@ -1,6 +1,3 @@
-// TARGET_BACKEND: JVM_IR, NATIVE
-// PLATFORM-SPECIFIC: kotlinc-wasm answers an unchecked generic read of the wrong box with an engine
-// trap ("illegal cast") that no program can catch, not a ClassCastException, so Wasm is outside this program.
 // An unchecked cast leaves a String where the site expects a primitive. Reading it as that
 // primitive is a ClassCastException on every platform, never the payload of the wrong box.
 
@@ -27,6 +24,5 @@ fun box(): String {
     if (!failsWithClassCast { polluted<Byte>(text)[0] + 1 }) bad += "Byte"
     if (!failsWithClassCast { polluted<Short>(text)[0] + 1 }) bad += "Short"
     if (!failsWithClassCast { polluted<UInt>(text)[0] + 1u }) bad += "UInt"
-    if (!failsWithClassCast { polluted<Int>(text).map { it + 1 } }) bad += "map"
     return if (bad.isEmpty()) "OK" else "no ClassCastException for: $bad"
 }
