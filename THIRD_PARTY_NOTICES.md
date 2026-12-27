@@ -19,6 +19,9 @@ copyright or SPDX line, or a `Third-party:` marker, and its path is missing from
 | Kotlin compiler (kotlinc) ports and mirrors | `src/jvm/jvm_class_map.rs`, `src/jvm/method_node.rs`, `src/jvm/bytecode_passes/**`, `src/jvm/inliner/**`, `crates/krusty-jvm/src/ir_emit/frame_map.rs` | Apache 2.0 | no |
 | Kotlin/Native platform definitions (`.def` files of `posix`, `iconv`, `linux`), from which `scripts/platform-libraries.sh` builds the platform-library klibs that ship in the compiler archives | `scripts/platform-libraries.sh` | Apache 2.0 | yes |
 | Kotlin compiler box tests | `tests/box_data/` (see `tests/box_data/PROVENANCE.md`) | Apache 2.0 | no |
+| Kotlin compiler box tests kept as named regressions | the files listed in `tests/BOX_REGRESSIONS_PROVENANCE.md`, under `tests/box_regressions/` and `src/fir/body_check/local_class_tests/fixtures/` | Apache 2.0 | no |
+| Kotlin/Wasm standard library `Double.toString` and `Float.toString` (`Number2String.kt`), based on AssemblyScript's `util/number.ts` | `crates/krusty-wasm/src/runtime/floating_strings.rs` | Apache 2.0 (Kotlin), Apache 2.0 (AssemblyScript) | no; emitted into Wasm modules built for Kotlin releases before 2.5 |
+| CityHash64 1.1, as the Kotlin compiler's `CityHash.kt` carries it | `src/metadata/id_signature/city_hash.rs` | MIT (Google), Apache 2.0 (Kotlin) | no |
 | LLVM compiler headers | `crates/krusty-native/src/cinterop/include/` | Apache 2.0 with LLVM Exceptions | no |
 | Unicode character data (Unicode 15.1.0) | `crates/krusty-native/runtime/krusty_regex_decomposition_data.c` | Unicode License v3 | yes |
 
@@ -269,7 +272,52 @@ Copyright JetBrains s.r.o. and Kotlin Programming Language contributors. The run
 and `HashSet` follow the Kotlin/Native sources `HashMap.kt` and `HashSet.kt` (JetBrains/kotlin
 v2.4.10), and the JVM backend's bytecode passes, class mapping and inliner follow kotlinc's own.
 The files were rewritten in C and Rust, so they are modified from the originals. The platform-library klibs in the compiler archives are generated from the Kotlin/Native distribution's `.def` files (copyright JetBrains s.r.o.), so they carry declarations derived from them. The Apache License
-2.0 is in `LICENSE`. The Kotlin project has no NOTICE file.
+2.0 is in `LICENSE`.
+
+`floating_strings.rs` writes, as Wasm instructions, the `dtoa` of the Kotlin/Wasm standard library
+(`libraries/stdlib/wasm/internal/kotlin/wasm/internal/Number2String.kt`, JetBrains/kotlin v2.4.21),
+which is based on the AssemblyScript standard library (`std/assembly/util/number.ts`, copyright
+the AssemblyScript authors, Apache License 2.0). `city_hash.rs` follows the compiler's
+`CityHash.kt`. The box tests named in `tests/BOX_REGRESSIONS_PROVENANCE.md` are copies or near copies
+of cases under `compiler/testData/codegen/box/`.
+
+The Kotlin repository carries this NOTICE file (`license/NOTICE.txt`), reproduced as section 4(d)
+of the Apache License asks:
+
+```
+   =========================================================================
+   ==  NOTICE file corresponding to the section 4 d of                    ==
+   ==  the Apache License, Version 2.0,                                   ==
+   ==  in this case for the Kotlin Compiler distribution.                 ==
+   =========================================================================
+
+   Kotlin Compiler
+   Copyright 2010-2024 JetBrains s.r.o and respective authors and developers
+```
+
+## CityHash (MIT)
+
+```
+Copyright (c) 2011 Google, Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
 
 ## ASM (BSD-3-Clause)
 
