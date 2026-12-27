@@ -65,11 +65,15 @@ impl ProductionSignatureSemantics<'_> {
         scope: crate::fir::SignatureScope,
         origin: crate::fir::OriginId,
         spelling: &str,
-        arguments: &[crate::fir::ResolvedSigCallArgument<'_>],
-        type_arguments: &[crate::fir::ResolvedTy],
-        trailing_lambda: bool,
+        call: &super::classifier_associated::AssociatedSignatureArguments<'_, '_>,
         demand: &mut crate::fir::SignatureDemand<'_>,
     ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
+        let super::classifier_associated::AssociatedSignatureArguments {
+            arguments,
+            type_arguments,
+            trailing_lambda,
+            ..
+        } = *call;
         let (qualifier, name) = spelling.rsplit_once('.').ok_or_else(Self::failure)?;
         self.with_qualified_package_resolver(scope, qualifier, |package, resolver| {
         let candidates = self.implicit_context_candidates(

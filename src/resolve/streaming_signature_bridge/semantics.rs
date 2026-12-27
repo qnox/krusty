@@ -848,9 +848,12 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 scope,
                 origin,
                 spelling,
-                arguments,
-                type_arguments,
-                trailing_lambda,
+                &super::classifier_associated::AssociatedSignatureArguments {
+                    arguments,
+                    type_arguments,
+                    trailing_lambda,
+                    expected: None,
+                },
                 demand,
             );
             if package_call.is_ok() {
