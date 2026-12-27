@@ -100,8 +100,14 @@ int epoll_wait(int fd, void *events, int capacity, int timeout) {
 int pselect(int count, void *reads, void *writes, void *errors, const void *timeout,
             const void *mask) {
     long block[2] = {(long)mask, 8};
+    /* The kernel writes the time left back into the timeout; the C library's `pselect` leaves the
+       caller's alone, so the kernel gets a copy. */
+    long remaining[2];
+    if (timeout != NULL) {
+        memcpy(remaining, timeout, sizeof(remaining));
+    }
     return (int)kt_posix_result(kt_syscall(KT_SYS_PSELECT6, count, (long)reads, (long)writes,
-                                           (long)errors, (long)timeout,
+                                           (long)errors, timeout == NULL ? 0 : (long)remaining,
                                            mask == NULL ? 0 : (long)block));
 }
 

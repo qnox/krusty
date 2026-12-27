@@ -184,6 +184,7 @@ static inline long kt_posix_result(long answer) {
 #define KT_O_TRUNC 01000
 #define KT_O_APPEND 02000
 #define KT_O_CLOEXEC 02000000
+#define KT_O_PATH 010000000
 /* arm64 has its own <asm/fcntl.h>, where O_DIRECTORY and O_DIRECT trade places with the
    asm-generic values every other supported target uses: 040000 there is O_DIRECTORY, and
    0200000 is O_DIRECT. */
@@ -217,6 +218,7 @@ static inline long kt_posix_result(long answer) {
 #define KT_SA_RESTART 0x10000000
 
 #define KT_ENOENT 2
+#define KT_ENOTDIR 20
 #define KT_EBADF 9
 #define KT_EISDIR 21
 #define KT_ELOOP 40
