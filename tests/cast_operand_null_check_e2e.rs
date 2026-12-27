@@ -2,7 +2,7 @@
 //! is a construction, a class object, a `!!`, or a `val` holding one. A primitive operand is boxed
 //! and checked like any other, and so is the success branch of `as?` on an inline-class operand.
 
-mod common;
+use super::common;
 
 const SOURCE: &str = r#"
 class Box(val s: String)
