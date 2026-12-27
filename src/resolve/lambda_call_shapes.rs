@@ -2609,6 +2609,17 @@ impl Checker<'_> {
         result_constraint: CallResultConstraint,
         module_member: Option<(&crate::libraries::LibraryMember, Option<&GenericMemberPlan>)>,
     ) -> CallLambdaShaping {
+        // A safe call's `R?` coerced to `Unit?` leaves its variable the `Unit` a plain call coerced
+        // to `Unit` gets: the shapes below read the expectation of the unlifted result.
+        let untyped = match result_constraint {
+            CallResultConstraint::SafeLifted(expected) if expected == Ty::nullable(Ty::Unit) => {
+                UntypedLambdaCall {
+                    expected: Some(Ty::Unit),
+                    ..untyped
+                }
+            }
+            _ => untyped,
+        };
         let UntypedLambdaCall {
             args,
             partial,

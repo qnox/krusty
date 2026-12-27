@@ -35568,7 +35568,42 @@ impl<'a> Checker<'a> {
                                 Some(name),
                             )
                         } else {
-                            self.check_lambda_with_types_labeled(scope, x, pt, Some(name))
+                            // The same result handling as the call written without `?.`: a result
+                            // the shape fixed bounds the lambda's tail, and a `Unit` result puts it
+                            // in statement position.
+                            if let Some(TyKind::Fun(signature)) = shape
+                                .as_ref()
+                                .and_then(|shape| shape.fixed_expected_types.as_ref())
+                                .and_then(|types| types.get(i))
+                                .copied()
+                                .flatten()
+                                .map(|expected| expected.non_null().kind())
+                            {
+                                return self.check_shaped_lambda_literal(
+                                    scope,
+                                    x,
+                                    (signature, pt),
+                                    (shape.as_ref(), i, call),
+                                    Some(name),
+                                );
+                            }
+                            let coerce_return_to_unit = expected_types
+                                .and_then(|types| types.get(i))
+                                .copied()
+                                .flatten()
+                                .is_some_and(|expected| {
+                                    matches!(
+                                        expected.non_null().kind(),
+                                        TyKind::Fun(signature) if signature.ret == Ty::Unit
+                                    )
+                                });
+                            self.check_lambda_with_types_and_return(
+                                scope,
+                                x,
+                                pt,
+                                coerce_return_to_unit,
+                                Some(name),
+                            )
                         }
                     }
                     _ => {
