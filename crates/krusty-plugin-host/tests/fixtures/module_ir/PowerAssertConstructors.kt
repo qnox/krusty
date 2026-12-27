@@ -12,14 +12,17 @@ class Scaled(factor: Int) {
 
 val endpoint: String = "h"
 
+// An object in the asserted expression would put its hash code in the message.
+fun shown(): String = Endpoint(endpoint, Scaled(4).doubled).shown()
+
 fun check(expected: String) {
-    require(endpoint + "!" == expected)
+    require(shown() == expected)
 }
 
 fun box(): String {
     var result = ""
     try {
-        check("h!")
+        check("h8")
         check("unset")
     } catch (e: Throwable) {
         result = "${e.message}"

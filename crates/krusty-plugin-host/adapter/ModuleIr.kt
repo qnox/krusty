@@ -58,6 +58,9 @@ import org.jetbrains.kotlin.ir.util.classId
 import org.jetbrains.kotlin.ir.util.constructors
 import org.jetbrains.kotlin.ir.util.createThisReceiverParameter
 import org.jetbrains.kotlin.ir.util.patchDeclarationParents
+import org.jetbrains.kotlin.ir.symbols.IrFunctionSymbol
+import org.jetbrains.kotlin.ir.symbols.IrConstructorSymbol
+import org.jetbrains.kotlin.ir.expressions.impl.IrConstructorCallImpl
 import org.jetbrains.kotlin.ir.declarations.IrConstructor
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.FqName
@@ -92,6 +95,9 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
     /** The module's top-level properties, by file and then by position in it. */
     private val properties = mutableListOf<List<IrProperty>>()
 
+    /** The module's primary constructors, by file and class; an interface has none. */
+    private val constructors = mutableListOf<List<IrConstructorSymbol?>>()
+
     /** The module's member properties, by file, class, and position in that class. */
     private val memberProperties = mutableListOf<List<List<IrProperty>>>()
 
@@ -114,17 +120,19 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             }
             functions += fileFunctions
             val fileMemberProperties = mutableListOf<List<IrProperty>>()
+            val fileConstructors = mutableListOf<IrConstructorSymbol?>()
             val fileMemberFunctions = mutableListOf<List<IrSimpleFunction>>()
             val fileClasses = pending.classes.map { pendingClass ->
                 val irClass = pendingClass.irClass
                 irClass.superTypes = pendingClass.superTypes.map { it(null) }
                 // As kotlinc has it, a class's initializers see its `this`, then its constructor's parameters.
                 val scope = mutableListOf<IrValueDeclaration>(irClass.thisReceiver!!)
-                pendingClass.constructor?.let { pending ->
-                    val constructor = buildPrimaryConstructor(pending, irClass)
+                val constructor = pendingClass.constructor?.let { buildPrimaryConstructor(it, irClass) }
+                if (constructor != null) {
                     scope += constructor.parameters
                     irClass.declarations += constructor
                 }
+                fileConstructors += constructor?.symbol
                 val classProperties = pendingClass.properties.map { pending ->
                     val property = buildPropertyShell(pending, irClass, irClass, scope, initializers)
                     irClass.declarations += property
@@ -144,6 +152,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             }
             memberFunctions += fileMemberFunctions
             memberProperties += fileMemberProperties
+            constructors += fileConstructors
             val fileProperties = pending.properties.map { property ->
                 buildPropertyShell(property, pending.file, null, emptyList(), initializers)
             }
@@ -835,7 +844,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
     }
 
     private fun DataInputStream.readCall(start: Int, end: Int): Node {
-        val callee: () -> IrSimpleFunctionSymbol = when (val tag = readByte().toInt()) {
+        val callee: () -> IrFunctionSymbol = when (val tag = readByte().toInt()) {
             0 -> {
                 val file = readInt()
                 val index = readInt()
@@ -874,6 +883,14 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
                     accessor?.symbol ?: throw Refused("the module's property ${property.name} has no setter")
                 })
             }
+            4 -> {
+                val file = readInt()
+                val classIdx = readInt()
+                ({
+                    constructors.getOrNull(file)?.getOrNull(classIdx)
+                        ?: throw Refused("the module has no constructor of class $classIdx in file $file")
+                })
+            }
             else -> throw Refused("unknown callee kind $tag")
         }
         val explicitOrigin = readCallOrigin()
@@ -888,14 +905,20 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             }
             // kotlinc's IR marks a property access, which the plugin IR spells as the call of its
             // getter or setter and cannot be written any other way: a read, or an assignment.
-            val property = symbol.owner.correspondingPropertySymbol?.owner
+            val property = (symbol.owner as? IrSimpleFunction)?.correspondingPropertySymbol?.owner
             val origin = explicitOrigin ?: when {
                 property == null -> null
                 symbol.owner == property.getter -> IrStatementOrigin.GET_PROPERTY
                 symbol.owner == property.setter -> IrStatementOrigin.EQ
                 else -> null
             }
-            val call = IrCallImpl(start, end, type(function), symbol, typeArguments.size, origin, null)
+            val call = when (symbol) {
+                is IrConstructorSymbol ->
+                    IrConstructorCallImpl(start, end, type(function), symbol, typeArguments.size, 0, origin)
+                is IrSimpleFunctionSymbol ->
+                    IrCallImpl(start, end, type(function), symbol, typeArguments.size, origin, null)
+                else -> throw Refused("a call of ${symbol.owner.name}")
+            }
             typeArguments.forEachIndexed { index, argument -> call.typeArguments[index] = argument(function) }
             arguments.forEachIndexed { index, argument -> call.arguments[index] = argument?.expression(function, values) }
             call

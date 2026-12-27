@@ -23,6 +23,8 @@ use crate::diag::kotlinc_offsets::{kotlinc_text, Utf16Offsets};
 /// One encoded class's checked declaration, classifier identity, and member callable ids.
 pub(crate) struct EncodedClass {
     pub(crate) classifier: TypeName,
+    /// The primary constructor, which an interface does not have.
+    pub(crate) constructor: Option<DeclarationId>,
     pub(crate) functions: Vec<CallableId>,
     pub(crate) properties: Vec<PropertyId>,
 }
@@ -97,6 +99,7 @@ struct ClassState {
     classifier: TypeName,
     header: Option<ClassHeaderData>,
     constructor: Option<ConstructorIr>,
+    constructor_declaration: Option<DeclarationId>,
     functions: Vec<(String, Option<FunctionIr>, Option<CallableId>)>,
     properties: Vec<PropertyState>,
 }
@@ -169,6 +172,7 @@ impl<'p> ModuleIrEncoder<'p> {
                 });
                 meta_classes.push(EncodedClass {
                     classifier: class.classifier,
+                    constructor: class.constructor_declaration,
                     functions: member_callables,
                     properties: member_property_ids,
                 });
@@ -250,6 +254,7 @@ impl ModuleIrEncoder<'_> {
             calls: &calls,
             positions: &self.positions,
             property_positions: &self.property_positions,
+            constructors: &self.primary_constructors,
             owner_is_class: position.class.is_some(),
         };
         match encode_property(scope, declaration) {
@@ -295,6 +300,7 @@ impl ModuleIrEncoder<'_> {
             calls: &calls,
             positions: &self.positions,
             property_positions: &self.property_positions,
+            constructors: &self.primary_constructors,
             owner_is_class: true,
         };
         match encode_primary_constructor(scope, decl, syntax, class_span) {
@@ -383,6 +389,7 @@ impl CheckedBodyObserver for ModuleIrEncoder<'_> {
                             classifier: classifier_header.classifier,
                             header: None,
                             constructor: None,
+                            constructor_declaration: None,
                             functions: Vec::new(),
                             properties: Vec::new(),
                         });
@@ -532,6 +539,8 @@ impl CheckedBodyObserver for ModuleIrEncoder<'_> {
         let declaration = DeclarationId::from_raw(observed.owner.raw());
         if let Some(&(file, class)) = self.primary_constructors.get(&declaration) {
             if !observed.body.is_default_fragment() {
+                self.files[file as usize].classes[class as usize].constructor_declaration =
+                    Some(declaration);
                 self.observe_primary_constructor(observed, file, class);
                 return;
             }
@@ -584,6 +593,7 @@ impl CheckedBodyObserver for ModuleIrEncoder<'_> {
             calls: &calls,
             positions: &self.positions,
             property_positions: &self.property_positions,
+            constructors: &self.primary_constructors,
             owner_is_class: owner_class_kind.is_some(),
         };
         match encode_function(scope, declaration, owner_class_kind) {
