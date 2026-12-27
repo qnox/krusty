@@ -193,14 +193,6 @@ pub enum ClassifierAccess {
     PackagePrivate,
 }
 
-/// One entry of [`LibraryType::hidden_constructors`].
-#[derive(Clone, Debug)]
-pub struct HiddenConstructor {
-    pub primary: bool,
-    /// Per parameter, whether it declares a default.
-    pub parameter_defaults: Vec<bool>,
-}
-
 /// Inheritance capabilities declared by one classifier. This is part of the classifier record, not a
 /// second provider query; core consumes it while walking the class model.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2022,8 +2014,8 @@ pub struct LibraryType {
     pub supertype_templates: Vec<Ty>,
     pub constructors: Vec<LibraryMember>,
     /// `HIDDEN`-deprecated constructors. They are never resolution candidates, but a rule that
-    /// reads a classifier's declared constructors still sees them.
-    pub hidden_constructors: Vec<HiddenConstructor>,
+    /// reads a classifier's declared constructors still sees them, and may delegate to one.
+    pub hidden_constructors: Vec<LibraryMember>,
     /// Physical names that block an inherited Kotlin property without denoting one themselves,
     /// such as a private or static Java field.
     pub hidden_member_properties: HashSet<String>,
