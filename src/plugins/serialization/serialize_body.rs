@@ -532,7 +532,14 @@ impl SerializeBody<'_> {
                         def
                     }
                 };
-                let neq = ir.add_expr(IrExpr::primitive_bin_op(crate::ir::IrBinOp::Ne, cur, def));
+                // The comparison a source `value.x != default` is: the checked mode of the
+                // property's own type, so a reference compares structurally on every backend.
+                let neq = ir.add_expr(IrExpr::Equality {
+                    op: crate::ir::IrBinOp::Ne,
+                    mode: crate::types::EqualityMode::of_source_operands(*ty, *ty),
+                    lhs: cur,
+                    rhs: def,
+                });
                 // SHORT-CIRCUIT, as kotlinc shapes it: ask the encoder first and answer
                 // `true` without reading the property at all, otherwise fall through to the
                 // comparison. `IrBinOp::Or` here is the EAGER form — it holds the left operand
