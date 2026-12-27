@@ -66,7 +66,9 @@ pub(super) mod ktype {
     /// Nonzero on a descriptor that names a dependency class by identity alone; see the note on
     /// `KType`.
     pub const NOMINAL: u32 = 188;
-    pub const SIZE: usize = 192;
+    /// The `order_kind` word at 192 is the runtime's own to set and stays zero in every descriptor
+    /// emitted here, which is why it has no named offset.
+    pub const SIZE: usize = 200;
 }
 
 const CLASS_NAMES_MEMBER: u32 = 1;
