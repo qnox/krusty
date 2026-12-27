@@ -2,17 +2,19 @@
 //! `PolymorphicSerializer(Function1::class)`, and `Function{N+1}` for a suspend function type on
 //! the JVM. krusty had no serializer for it and rejected the file.
 //!
-//! The shared program, `tests/box_regressions/serialization/functionTypeProperty.kt`, runs on
-//! every lane. The tests here compare the JVM classes with kotlinc's.
+//! The program runs on the JVM here and its classes are compared with kotlinc's. It joins the
+//! shared box regressions once the Wasm backends can call a library serializer through
+//! `SerializationStrategy`, which they decline today.
 
 use super::common::compare_with_kotlinc_plugin;
 use super::serialization_companion_byte_parity_e2e::plugin_and_runtime;
 use super::serialization_test_support::both_compilers_box;
 
-const PROGRAM: &str = include_str!("box_regressions/serialization/functionTypeProperty.kt");
+const PROGRAM: &str =
+    include_str!("fixtures/serialization_function_properties/functionTypeProperty.kt");
 
 #[test]
-fn the_shared_function_property_program_runs_on_the_jvm() {
+fn the_function_property_program_runs_on_the_jvm() {
     assert_eq!(both_compilers_box(PROGRAM, "function_property"), "OK");
 }
 
