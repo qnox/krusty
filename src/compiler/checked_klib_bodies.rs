@@ -10,7 +10,6 @@ use crate::symbol_source::SymbolSource;
 use crate::types::{Ty, TypeName};
 #[cfg(test)]
 use walked_declaration::klib_dependency_member_call_edge;
-use walked_declaration::{superclass_realizations, with_chain};
 
 /// A malformed emitted body keeps the precise producer declaration and reason; a member
 /// whose checked facts cannot be joined keeps its existing external identity diagnostic.
@@ -112,11 +111,6 @@ pub(crate) struct BodyGraph {
     inherited_defaults: Vec<crate::klib_lowering::InheritedDefault>,
     read_instances: crate::fx_hash::HashSet<TypeName>,
     visited: crate::fx_hash::HashSet<crate::libraries::KlibDependencyCallable>,
-    constructors: Vec<crate::libraries::KlibDependencyCallable>,
-    /// Each constructor whose initialization was read: `None` once its plan was admitted, or the
-    /// number of walked classifiers when its plan was declined, so a later walk that reaches more
-    /// classes reads the plan again against the larger hierarchy.
-    expanded: crate::fx_hash::HashMap<crate::libraries::KlibDependencyCallable, Option<usize>>,
 }
 
 struct CompletedImplementations {
@@ -147,8 +141,6 @@ impl BodyGraph {
             inherited_defaults,
             read_instances,
             visited,
-            constructors,
-            expanded,
             ..
         } = self;
         let roots = roots.into_iter().collect::<Vec<_>>();
@@ -176,122 +168,54 @@ impl BodyGraph {
             seen: read_instances,
         };
         pending.extend(objects.read(read_objects.iter().copied(), inherited_defaults)?);
-        // A constructor's initialization and the members dispatch reaches on its class are read once the
-        // walk has the class hierarchy its supertype arguments are checked against, which the bodies
-        // walked so far name; what they reach may name more classes, so the walk repeats until none is
-        // new.
-        loop {
-            while let Some(identity) = next_reached(&mut pending, inherited_defaults, visited) {
-                if !visited.insert(identity.clone()) {
-                    continue;
-                }
-                let walked = match memo.and_then(|memo| memo.declarations.get(&identity)) {
-                    Some(walked) => walked,
-                    None => {
-                        let walked =
-                            walked_declaration::walk(source, bodies, entries_factory, &identity)?;
-                        match memo {
-                            Some(memo) => memo.declarations.keep(identity.clone(), walked),
-                            None => std::sync::Arc::new(walked),
-                        }
-                    }
-                };
-                classifier_roots.extend_from_slice(&walked.classifier_roots);
-                for (key, declaration) in &walked.sam_declarations {
-                    sam_declarations
-                        .entry(key.clone())
-                        .or_insert_with(|| declaration.clone());
-                }
-                pending.extend_from_slice(&walked.callees);
-                inherited_defaults.extend_from_slice(&walked.inherited_defaults);
-                pending.extend(objects.read(walked.objects.iter().copied(), inherited_defaults)?);
-                pending.extend_from_slice(&walked.initializer_callees);
-                for (member, facts) in &walked.members {
-                    if let std::collections::hash_map::Entry::Vacant(slot) =
-                        implementations.entry(*member)
-                    {
-                        slot.insert(facts.clone());
-                        members.push(*member);
+        while let Some(identity) = next_reached(&mut pending, inherited_defaults, visited) {
+            if !visited.insert(identity.clone()) {
+                continue;
+            }
+            let walked = match memo.and_then(|memo| memo.declarations.get(&identity)) {
+                Some(walked) => walked,
+                None => {
+                    let walked =
+                        walked_declaration::walk(source, bodies, entries_factory, &identity)?;
+                    match memo {
+                        Some(memo) => memo.declarations.keep(identity.clone(), walked),
+                        None => std::sync::Arc::new(walked),
                     }
                 }
-                pending.extend(walked_declaration::target_added_constructors(
-                    source,
-                    added_constructors,
-                    &identity,
-                ));
-                semantic_types.extend_from_slice(&walked.semantic_types);
-                pending.extend(
-                    objects.read(walked.instance_objects.iter().copied(), inherited_defaults)?,
-                );
-                pending.extend_from_slice(&walked.instance_callees);
-                if walked.constructor {
-                    constructors.push(identity.clone());
-                    #[cfg(test)]
-                    reached_constructors.insert(identity.clone());
-                }
-                if let Some(edge) = &walked.member_edge {
-                    member_edges.insert(identity, edge.clone());
+            };
+            classifier_roots.extend_from_slice(&walked.classifier_roots);
+            for (key, declaration) in &walked.sam_declarations {
+                sam_declarations
+                    .entry(key.clone())
+                    .or_insert_with(|| declaration.clone());
+            }
+            pending.extend_from_slice(&walked.callees);
+            inherited_defaults.extend_from_slice(&walked.inherited_defaults);
+            pending.extend(objects.read(walked.objects.iter().copied(), inherited_defaults)?);
+            pending.extend_from_slice(&walked.initializer_callees);
+            for (member, facts) in &walked.members {
+                if let std::collections::hash_map::Entry::Vacant(slot) =
+                    implementations.entry(*member)
+                {
+                    slot.insert(facts.clone());
+                    members.push(*member);
                 }
             }
-            let hierarchy = type_facts::freeze(
+            pending.extend(walked_declaration::target_added_constructors(
                 source,
-                classifier_roots.clone(),
-                std::iter::empty(),
-                semantic_types.clone(),
-            );
-            let mut expansions = 0;
-            for identity in constructors.clone() {
-                let walked = classifier_roots.len();
-                match expanded.get(&identity) {
-                    Some(None) => continue,
-                    Some(Some(declined_at)) if *declined_at >= walked => continue,
-                    _ => {}
-                }
-                expanded.insert(identity.clone(), Some(walked));
-                expansions += 1;
-                let Some((_, realization)) = source.external_callable_by_dependency(&identity)
-                else {
-                    continue;
-                };
-                let Some(selected) = realization.klib_body_callable() else {
-                    continue;
-                };
-                let chain = superclass_realizations(source, bodies, &identity);
-                let facts = with_chain(
-                    crate::klib_lowering::KlibCalleeFacts::new([selected])
-                        .with_enum_entries_factory(entries_factory.cloned())
-                        .with_type_oracle(&hierarchy)
-                        .with_unadmitted_superclass_as_target_boundary(),
-                    &chain,
-                );
-                // A plan that does not admit the class contributes nothing. Emission declines that
-                // constructor on its own; this walk must not turn that decline into a missing
-                // member-edge failure.
-                let Ok(initialization) = facts.constructor_initialization(&identity, bodies) else {
-                    continue;
-                };
-                expanded.insert(identity.clone(), None);
-                pending.extend(initialization.callees().ok().flatten().unwrap_or_default());
-                // A declared object or enum read by a constructor initializer is materialized even
-                // when no ordinary function body contains that read.
-                let constructed = initialization.objects().unwrap_or_default();
-                pending.extend(
-                    objects.read(
-                        constructed
-                            .iter()
-                            .filter_map(crate::klib_lowering::object_classifier),
-                        inherited_defaults,
-                    )?,
-                );
-                // Emission emits each member dispatch reaches with the class, though no walked body
-                // calls it.
-                pending.extend(initialization.dispatched_members().unwrap_or_default());
-                // The interface defaults the class inherits wait, as an object's do, for a walked
-                // body to call a declaration one implements, as emission holds them.
-                inherited_defaults.extend(initialization.inherited_defaults().unwrap_or_default());
+                added_constructors,
+                &identity,
+            ));
+            semantic_types.extend_from_slice(&walked.semantic_types);
+            pending
+                .extend(objects.read(walked.instance_objects.iter().copied(), inherited_defaults)?);
+            pending.extend_from_slice(&walked.instance_callees);
+            #[cfg(test)]
+            if walked.constructor {
+                reached_constructors.insert(identity.clone());
             }
-            if expansions == 0 {
-                break;
+            if let Some(edge) = &walked.member_edge {
+                member_edges.insert(identity, edge.clone());
             }
         }
         // Range realization calls `Comparable.compareTo` on its own for a body's membership in a range
