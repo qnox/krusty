@@ -25,6 +25,8 @@ const WHEN_OVER_VALUE_CLASS_PROGRAM: &str =
     include_str!("box_regressions/multimodule/libraryInlineWhenOverValueClassLambdaResults.kt");
 const SHARED_STDLIB_CALL_PROGRAM: &str =
     include_str!("box_regressions/multimodule/libraryAndProgramCallTheSameStdlibInlineFunction.kt");
+const SUSPENDING_VALUE_CLASS_PROGRAM: &str =
+    include_str!("box_regressions/multimodule/libraryInlineValueClassResultAcrossSuspension.kt");
 const FORWARDING_PROGRAM: &str =
     include_str!("box_regressions/multimodule/libraryInlineMemberOfOpenClassForwardingLambdas.kt");
 
@@ -84,6 +86,14 @@ fn a_when_typed_by_a_type_parameter_over_value_class_arms_expands_from_serialize
 #[test]
 fn a_program_expands_a_stdlib_inline_call_a_library_body_also_makes() {
     library_inline_returns_run(SHARED_STDLIB_CALL_PROGRAM, &["-Xklib-ir-inliner=disabled"]);
+}
+
+#[test]
+fn a_value_class_result_local_survives_the_state_machine_of_a_library_suspend_function() {
+    library_inline_returns_run(
+        SUSPENDING_VALUE_CLASS_PROGRAM,
+        &["-Xklib-ir-inliner=disabled"],
+    );
 }
 
 /// Produce the program's library with `producer_arguments`, then compile and run its consumer

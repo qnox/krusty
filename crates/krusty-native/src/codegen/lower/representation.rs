@@ -474,6 +474,12 @@ impl BodyLowering<'_, '_, '_> {
                 let boxed = self.box_nullable(value, from, source)?;
                 self.convert_carriers(boxed, Some(any()), values.project(target))
             }
+            // The `null` an inline expansion leaves as the placeholder of a result local typed by
+            // a value class is that value class's zero, carried as its value: there is no box to
+            // read it from.
+            (None, Some(_)) if source == Some(Ty::Null) && !target.is_nullable() => {
+                Ok(Some(self.zero_of(values.project(target))))
+            }
             (None, Some(to)) => self.unbox_nullable(value, to, target),
             (None, None) => self.convert_carriers(
                 value,
