@@ -67,36 +67,33 @@ fn data_property_fields(
     through_getters: bool,
     ir: &IrFile,
 ) -> Result<Vec<DataField>, FirFileLoweringFailure> {
-    let mut properties =
-        ir.checked_properties
-            .values()
-            .filter(|property| {
-                property.class == Some(class)
-                    && property.flags.has(DeclarationFlags::PROPERTY_PARAMETER)
-            })
-            .filter_map(|property| {
-                let anchor = index.declaration_anchor(property.declaration)?;
-                let declared = ir.classes[class as usize]
-                    .properties
-                    .iter()
-                    .find(|candidate| candidate.name == property.name)?;
-                let field_index = declared.backing_field?;
-                let field = &ir.classes[class as usize].fields[field_index as usize];
-                Some((
-                    anchor.sibling,
-                    DataField {
-                        index: field_index,
-                        name: property.name.clone(),
-                        ty: field.ty,
-                        nullable_parameter: !is_definitely_non_null_parameter(declared.ty)
-                            && field.type_param.as_deref().is_some_and(|parameter| {
-                                parameter_admits_null(ir, class, parameter)
-                            }),
-                        getter: through_getters.then_some(declared.ty),
-                    },
-                ))
-            })
-            .collect::<Vec<_>>();
+    let mut properties = ir
+        .checked_properties
+        .values()
+        .filter(|property| {
+            property.class == Some(class)
+                && property.flags.has(DeclarationFlags::PROPERTY_PARAMETER)
+        })
+        .filter_map(|property| {
+            let anchor = index.declaration_anchor(property.declaration)?;
+            let declared = ir.classes[class as usize]
+                .properties
+                .iter()
+                .find(|candidate| candidate.name == property.name)?;
+            let field_index = declared.backing_field?;
+            let field = &ir.classes[class as usize].fields[field_index as usize];
+            Some((
+                anchor.sibling,
+                DataField {
+                    index: field_index,
+                    name: property.name.clone(),
+                    ty: field.ty,
+                    admits_null: field_admits_null(ir, class, field),
+                    getter: through_getters.then_some(declared.ty),
+                },
+            ))
+        })
+        .collect::<Vec<_>>();
     let expected = ir
         .checked_properties
         .values()
@@ -112,22 +109,28 @@ fn data_property_fields(
     Ok(properties.into_iter().map(|(_, field)| field).collect())
 }
 
-/// Whether the property is typed by a type parameter at a bound that excludes `null`, as
-/// `T & Any` is.
-fn is_definitely_non_null_parameter(ty: Ty) -> bool {
-    ty.is_ty_param() && !ty.upper_bound_admits_null()
-}
-
-/// Whether a class type parameter admits `null`: when any of its bounds does (`T : Any?`), or it
-/// has none and is bounded by `Any?`. `T : Any` and `T : Box<J>` exclude it.
-fn parameter_admits_null(ir: &IrFile, class: ClassId, parameter: &str) -> bool {
-    let mut bounds = ir.classes[class as usize]
+/// Whether a data-class property's value can be `null` at run time, which decides whether its
+/// generated members guard it. Its own type decides first. A bare type-parameter occurrence is
+/// then nullable when any declared bound is, in either order ([`Ty::any_declared_bound_admits_null`],
+/// kotlinc's `IrType.isNullable`), unless the occurrence itself tightened the parameter: a
+/// definitely-non-null `T & Any` is a non-null type whose parameter's first bound admits `null`.
+fn field_admits_null(ir: &IrFile, class: ClassId, field: &crate::ir::IrField) -> bool {
+    if field.ty.upper_bound_admits_null() {
+        return true;
+    }
+    let Some(parameter) = field.type_param.as_deref() else {
+        return false;
+    };
+    let declared = ir.classes[class as usize]
         .type_param_bounds
         .iter()
         .filter(|(name, _)| name == parameter)
-        .map(|(_, bound)| bound)
-        .peekable();
-    bounds.peek().is_none() || bounds.any(|bound| bound.upper_bound_admits_null())
+        .map(|(_, bound)| *bound)
+        .collect::<Vec<_>>();
+    let tightened = declared
+        .first()
+        .is_none_or(|first| first.upper_bound_admits_null());
+    !tightened && Ty::any_declared_bound_admits_null(declared)
 }
 
 #[derive(Clone)]
@@ -135,9 +138,7 @@ struct DataField {
     index: u32,
     name: String,
     ty: Ty,
-    /// The property is typed by a class type parameter that admits `null` (see
-    /// [`parameter_admits_null`]), so its generated members guard the value.
-    nullable_parameter: bool,
+    admits_null: bool,
     /// The property's type when generated members read it through its getter rather than its
     /// field.
     getter: Option<Ty>,
@@ -329,9 +330,7 @@ fn synthesize_components_and_copy(
         ir.functions[copy as usize].param_checks = fields
             .iter()
             .map(|field| {
-                (field.ty.is_reference()
-                    && !field.ty.upper_bound_admits_null()
-                    && !field.nullable_parameter)
+                (field.ty.is_reference() && !field.admits_null)
                     .then_some(crate::ir::IrParameterCheck::NonNull)
             })
             .collect();
@@ -533,7 +532,7 @@ fn field_hash(class: ClassId, field: &DataField, ir: &mut IrFile) -> ExprId {
         field.read(ir, class, this)
     };
     let value = read(ir);
-    if !field.ty.is_nullable() && !field.nullable_parameter {
+    if !field.admits_null {
         return intrinsic(
             ir,
             crate::ir::IrIntrinsic::GeneratedPropertyHash { ty: field.ty },

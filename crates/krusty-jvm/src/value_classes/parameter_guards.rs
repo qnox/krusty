@@ -8,7 +8,7 @@
 //! gives the static members this pass synthesizes (`constructor-impl`, the `-impl` statics) the
 //! contracts of the declarations they realize.
 
-use super::{erase, is_ref, vc_underlying_nullable, Under};
+use super::{erase, is_ref, jvm_tys, vc_underlying_nullable, Under};
 use krusty::ir::{IrFunction, IrSecondaryCtor};
 use krusty::types::Ty;
 
@@ -19,6 +19,16 @@ pub(super) fn carrier_keeps_guard(declared: &Ty, under: &Under) -> bool {
     // `Unit` and `Nothing` are reference classes on the JVM (`kotlin/Unit`, `java/lang/Void`).
     (is_ref(&carrier) || matches!(carrier, Ty::Unit | Ty::Nothing))
         && !vc_underlying_nullable(declared, under)
+}
+
+/// Whether a physical parameter of type `parameter` holds a reference. A flexible `T!` parameter
+/// holds its box whatever `T` is, so the guard a checked `EnhancedNullability` value carries stays.
+pub(super) fn holds_reference(parameter: &Ty) -> bool {
+    parameter.is_platform_nullable()
+        || jvm_tys(std::slice::from_ref(parameter))
+            .into_iter()
+            .next()
+            .is_some_and(|physical| is_ref(&physical))
 }
 
 /// A value-class member realized as a static over its carrier takes that carrier as parameter 0.

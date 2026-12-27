@@ -184,6 +184,19 @@ impl Checker<'_> {
         }
     }
 
+    /// Record the selected `get` operator of the subscript `index` over `receiver`. Its receiver
+    /// is the call's receiver like a written call's, so the marks of its type arguments reach the
+    /// element it produces.
+    pub(super) fn record_indexed_get(
+        &mut self,
+        index: ExprId,
+        receiver: ExprId,
+        target: super::ResolvedCall,
+    ) {
+        self.record_flexible_call_inputs(index, Some(receiver), false);
+        self.resolved_calls.insert(index, target);
+    }
+
     /// Whether `e` produces an enhanced result: a call whose value carries `EnhancedNullability`,
     /// or a value conditional or `try` one of whose branches produces one (a common
     /// supertype keeps the attribute). A declared type reaching the conditional then guards its
