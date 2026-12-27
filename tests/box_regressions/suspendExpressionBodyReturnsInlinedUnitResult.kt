@@ -37,6 +37,28 @@ suspend fun declared(text: String): Unit = withLock { save(text) }
 
 suspend fun anything(text: String): Any? = withLock { save(text) }
 
+// The same holds where the generic function belongs to this module and is not inline, whether the
+// function around the call suspends or not.
+fun <T> notInline(owner: Any? = null, action: () -> T): T = action()
+
+fun note() {
+    log += "n"
+}
+
+class Same {
+    fun <T> member(owner: Any? = null, action: () -> T): T = action()
+
+    suspend fun <T> suspending(owner: Any? = null, action: suspend () -> T): T = action()
+}
+
+fun plain(): Any? = notInline { note() }
+
+suspend fun sameModule() = notInline { note() }
+
+suspend fun sameModuleMember(same: Same) = same.member { note() }
+
+suspend fun sameModuleSuspending(same: Same) = same.suspending { note() }
+
 fun launch(block: suspend () -> Any?): Any? {
     var result: Any? = null
     block.startCoroutine(Continuation(EmptyCoroutineContext) { result = it.getOrThrow() })
@@ -48,7 +70,11 @@ fun box(): String {
         launch { implicit("a") },
         launch { declared("b") },
         launch { anything("c") },
+        plain(),
+        launch { sameModule() },
+        launch { sameModuleMember(Same()) },
+        launch { sameModuleSuspending(Same()) },
     )
     if (results.any { it != Unit }) return "Fail: $results"
-    return if (log == "laulbulcu") "OK" else log
+    return if (log == "laulbulcunnnn") "OK" else log
 }

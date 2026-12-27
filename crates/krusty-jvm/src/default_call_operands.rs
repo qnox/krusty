@@ -187,7 +187,7 @@ impl DefaultCallOperands {
         ir: &krusty::ir::IrFile,
         call: ExprId,
     ) -> bool {
-        self.contains(call)
+        (self.contains(call) || omits_an_argument(ir, call))
             && ir
                 .call_declared_ret
                 .get(&call)
@@ -336,6 +336,15 @@ impl DefaultCallOperands {
         }
         true
     }
+}
+
+/// Whether the member call `call` leaves a parameter to its declaration's default, which a
+/// default-argument bridge fills once the call is realized.
+fn omits_an_argument(ir: &krusty::ir::IrFile, call: ExprId) -> bool {
+    matches!(
+        ir.expr(call),
+        krusty::ir::IrExpr::MethodCall { args, .. } if args.iter().any(Option::is_none)
+    )
 }
 
 #[cfg(test)]
