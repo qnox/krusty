@@ -63,6 +63,7 @@ pub use callee_facts::KlibCalleeFacts;
 pub(crate) use callee_facts::{CallEdge, DeclaredInstancesInitialization};
 pub(crate) use class_headers::is_unpublished_member;
 pub(crate) use class_initialization::{
+    declaring_class_constructors, declaring_class_members, delegated_constructor_chain,
     delegated_superclass_constructor, initializing_constructors, value_class_overrides,
     InheritedDefault,
 };
