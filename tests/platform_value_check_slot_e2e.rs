@@ -75,3 +75,41 @@ fn a_checked_extension_receiver_reserves_its_slot_too() {
         "Reader",
     );
 }
+
+/// An inline call inside a receiver stores its own checked receiver at its own slot and hands it
+/// back, so it does not move the slot of the call the receiver belongs to (`use` over
+/// `bufferedReader()` over a platform `inputStream`).
+const INLINE_CALL_IN_RECEIVER: &str = "\
+fun read(process: Process): String {\n\
+    val text = process.inputStream.bufferedReader().use { it.readText() }.trim()\n\
+    return text\n\
+}\n\
+";
+
+#[test]
+fn an_inline_call_inside_a_receiver_keeps_the_receivers_own_slot() {
+    common::assert_class_code_matches_kotlinc(
+        "PlatformValueCheckInlineReceiver",
+        INLINE_CALL_IN_RECEIVER,
+        "PlatformValueCheckInlineReceiverKt",
+    );
+}
+
+/// A receiver the inlined body reads twice keeps one slot for the checked value: the temporary
+/// kotlinc declares for the check is that receiver's own slot, so a vararg array in the checked
+/// value's evaluation sits directly above it.
+const READ_TWICE: &str = "\
+fun keepFirst(): Any {\n\
+    val first = java.util.Arrays.asList(\"a\", \"b\").first().also { println(it) }\n\
+    return first\n\
+}\n\
+";
+
+#[test]
+fn a_receiver_read_twice_shares_the_checked_values_slot() {
+    common::assert_class_code_matches_kotlinc(
+        "PlatformValueCheckReadTwice",
+        READ_TWICE,
+        "PlatformValueCheckReadTwiceKt",
+    );
+}

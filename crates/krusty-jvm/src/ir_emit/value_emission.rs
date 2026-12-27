@@ -1820,10 +1820,12 @@ impl super::Emitter<'_> {
                     _ => {
                         // kotlinc declares the checked value's temporary before evaluating it, so
                         // the locals the operand allocates sit above that slot.
-                        let reserved = matches!(check, NullCheck::Named { .. }).then(|| {
-                            self.frame
-                                .enter_temp(TempRole::PlatformValueCheck, Ty::obj("A"))
-                        });
+                        let reserved = (matches!(check, NullCheck::Named { .. })
+                            && self.receivers_ahead_evaluating == 0)
+                            .then(|| {
+                                self.frame
+                                    .enter_temp(TempRole::PlatformValueCheck, Ty::obj("A"))
+                            });
                         self.emit_value(*operand, code);
                         if let Some(reserved) = reserved {
                             self.frame.leave_temp(reserved);
