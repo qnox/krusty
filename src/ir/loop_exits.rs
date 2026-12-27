@@ -11,17 +11,6 @@ impl IrFile {
     /// Whether `expression` is a `while (true)` loop that no reachable `break` leaves, so that
     /// evaluating it never completes normally.
     pub fn loop_never_exits(&self, expression: ExprId) -> bool {
-        self.loop_without_exit(expression, true)
-    }
-
-    /// Whether `expression` is a `while (true)` loop that no `break` in its body leaves, counting
-    /// a `break` after a statement that always diverges: the shape the source states, which an
-    /// inline-return frame around `error(..)` keeps (its exit follows the diverging statement).
-    pub fn loop_never_left_by_break(&self, expression: ExprId) -> bool {
-        self.loop_without_exit(expression, false)
-    }
-
-    fn loop_without_exit(&self, expression: ExprId, skips_dead_code: bool) -> bool {
         let IrExpr::While {
             cond,
             body,
@@ -35,22 +24,14 @@ impl IrFile {
         // A counted loop whose counter can overflow leaves from its update, the guard that
         // breaks once the counter reaches the last value.
         matches!(self.expr(*cond), IrExpr::Const(IrConst::Boolean(true)))
-            && !self.reaches_exit(*body, label.as_deref(), true, skips_dead_code)
-            && !update.is_some_and(|update| {
-                self.reaches_exit(update, label.as_deref(), true, skips_dead_code)
-            })
+            && !self.reaches_exit(*body, label.as_deref(), true)
+            && !update.is_some_and(|update| self.reaches_exit(update, label.as_deref(), true))
     }
 
     /// Whether evaluating `expression` can reach a `break` leaving the loop labelled `label`, or,
     /// while `unlabeled` holds, an unlabelled `break` of that loop. A statement after one that
     /// always diverges is never reached.
-    fn reaches_exit(
-        &self,
-        expression: ExprId,
-        label: Option<&str>,
-        unlabeled: bool,
-        skips_dead_code: bool,
-    ) -> bool {
+    fn reaches_exit(&self, expression: ExprId, label: Option<&str>, unlabeled: bool) -> bool {
         match self.expr(expression) {
             IrExpr::Break { label: None, .. } => unlabeled,
             IrExpr::Break {
@@ -59,33 +40,29 @@ impl IrFile {
             } => label == Some(target.as_str()),
             IrExpr::Block { stmts, value } => {
                 for &statement in stmts {
-                    if self.reaches_exit(statement, label, unlabeled, skips_dead_code) {
+                    if self.reaches_exit(statement, label, unlabeled) {
                         return true;
                     }
-                    if skips_dead_code
-                        && self.expr_discarding_diverges_by(statement, &|leaf, _| {
-                            self.loop_never_exits(leaf)
-                        })
-                    {
+                    if self.expr_discarding_diverges_by(statement, &|leaf, _| {
+                        self.loop_never_exits(leaf)
+                    }) {
                         return false;
                     }
                 }
-                value.is_some_and(|value| {
-                    self.reaches_exit(value, label, unlabeled, skips_dead_code)
-                })
+                value.is_some_and(|value| self.reaches_exit(value, label, unlabeled))
             }
             // An unlabelled `break` inside a nested loop leaves that loop.
             IrExpr::While { .. } => {
                 let mut reaches = false;
                 for_each_child(&self.exprs, expression, &mut |child| {
-                    reaches |= self.reaches_exit(child, label, false, skips_dead_code);
+                    reaches |= self.reaches_exit(child, label, false);
                 });
                 reaches
             }
             _ => {
                 let mut reaches = false;
                 for_each_child(&self.exprs, expression, &mut |child| {
-                    reaches |= self.reaches_exit(child, label, unlabeled, skips_dead_code);
+                    reaches |= self.reaches_exit(child, label, unlabeled);
                 });
                 reaches
             }
@@ -133,16 +110,6 @@ mod tests {
             value: None,
         });
         assert!(ir.expr_diverges_by(outer, &|leaf, _| ir.loop_never_exits(leaf)));
-    }
-
-    #[test]
-    fn a_break_after_a_throw_still_leaves_the_loop_the_source_states() {
-        let mut ir = IrFile::default();
-        let operand = ir.add_expr(IrExpr::Const(IrConst::Null));
-        let thrown = ir.add_expr(IrExpr::Throw { operand });
-        let exit = exit(&mut ir, Some("frame"));
-        let frame = frame(&mut ir, vec![thrown, exit]);
-        assert!(!ir.loop_never_left_by_break(frame));
     }
 
     #[test]
