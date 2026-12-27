@@ -1,43 +1,67 @@
-//! Duplicate primary-constructor parameter names are illegal (kotlinc: conflicting declaration).
-//! Covers the class-check `cl.props` duplicate scan.
+//! Duplicate primary-constructor parameter names are illegal (kotlinc: `REDECLARATION`). The
+//! parameter side is reported by the declaration-conflict grouping pass; the property side of a
+//! `val`/`var` parameter is not reported yet.
 
 use super::common;
+use super::diagnostics_parity_support::complete_errors;
 
 fn diags(src: &str) -> Vec<String> {
-    common::front_end_diagnostics(src, &[], None)
+    common::front_end_diagnostics_with_stdlib(src)
 }
 
-fn assert_rejected(src: &str) {
-    let d = diags(src);
-    assert!(
-        d.iter()
-            .any(|m| m.contains("constructor parameter") && m.contains("more than once")),
-        "expected a duplicate-ctor-param diagnostic, got: {d:?}\nsrc: {src}"
+/// The errors krusty's compiler reports for `src`, as `line:column message`.
+fn compiler_errors(src: &str) -> Vec<String> {
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("Conflicts.kt", src)],
+        &[common::stdlib_jar()],
+        &[],
     );
+    complete_errors(&result.krusty_stderr, true)
+        .into_iter()
+        .map(|error| format!("{}:{} {}", error.line, error.column, error.message))
+        .collect()
+}
+
+fn assert_rejected(src: &str, expected: &[&str]) {
+    assert_eq!(compiler_errors(src), expected, "src: {src}");
 }
 
 fn assert_accepts(src: &str) {
     let d = diags(src);
-    assert!(
-        !d.iter()
-            .any(|m| m.contains("constructor parameter") && m.contains("more than once")),
-        "unexpected duplicate-ctor-param diagnostic: {d:?}\nsrc: {src}"
-    );
+    assert!(d.is_empty(), "unexpected diagnostics: {d:?}\nsrc: {src}");
 }
 
 #[test]
 fn two_val_params_same_name() {
-    assert_rejected("class C(val x: Int, val x: Int)");
+    assert_rejected(
+        "class C(val x: Int, val x: Int)",
+        &[
+            "1:13 conflicting declarations:\nx: Int\nx: Int",
+            "1:25 conflicting declarations:\nx: Int\nx: Int",
+        ],
+    );
 }
 
 #[test]
 fn val_and_plain_same_name() {
-    assert_rejected("class C(val x: Int, x: Int)");
+    assert_rejected(
+        "class C(val x: Int, x: Int)",
+        &[
+            "1:13 conflicting declarations:\nx: Int\nx: Int",
+            "1:21 conflicting declarations:\nx: Int\nx: Int",
+        ],
+    );
 }
 
 #[test]
 fn dup_among_three() {
-    assert_rejected("class C(val a: Int, val b: Int, val a: String)");
+    assert_rejected(
+        "class C(val a: Int, val b: Int, val a: String)",
+        &[
+            "1:13 conflicting declarations:\na: Int\na: String",
+            "1:37 conflicting declarations:\na: Int\na: String",
+        ],
+    );
 }
 
 #[test]
