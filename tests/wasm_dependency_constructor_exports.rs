@@ -9,6 +9,9 @@ use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantic
 #[path = "wasm_dependency_value_construction.rs"]
 mod value_construction;
 
+#[path = "wasm_dependency_projected_class.rs"]
+mod projected_class;
+
 #[test]
 fn wasm_official_dependency_constructor_roots_allocate_and_rebind() {
     let source =
@@ -1159,6 +1162,17 @@ fn wasm_official_dependency_library_class_calls_super_of_open_and_final_members(
     );
 }
 
+/// An official producer's library bodies call the members of the unsigned classes, which the
+/// consumer's support unit emits from the stdlib's bodies.
+#[test]
+fn wasm_official_dependency_calls_unsigned_members() {
+    run_against_official_producer_with(
+        include_str!("box_regressions/multimodule/dependencyUnsignedMembers.kt"),
+        "DependencyUnsignedMembers",
+        &["-language-version", "2.2"],
+    );
+}
+
 /// Kotlin/Wasm 2.0.0 writes negated range membership as a negation of positive membership.
 #[test]
 fn wasm_legacy_dependency_negates_a_positive_membership_call() {
@@ -1257,6 +1271,30 @@ fn wasm_library_adapts_a_function_value_invoke() {
             lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
             Outcome::Pass,
             "a library body adapting a function value's invoke on {}",
+            target.name()
+        );
+    }
+}
+
+/// A library body leaves out arguments of an interface member with a body: the call dispatches, so an
+/// override in the library or in the program wins over the interface's own body.
+#[test]
+fn wasm_library_body_omitting_defaults_of_a_bodied_interface_member_dispatches() {
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyBodyCallsInterfaceMemberLeavingDefaults.kt"
+    );
+    let stem = "DependencyBodyCallsInterfaceMemberLeavingDefaults";
+    super::super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library body omitting the defaults of an interface member on {}",
             target.name()
         );
     }
@@ -1422,4 +1460,15 @@ fn wasm_library_declares_a_local_suspend_function() {
             target.name()
         );
     }
+}
+
+/// An official producer's body hands a `var` its lambdas share to an inlined call, which the
+/// consumer's expansion binds to a local of its own: that local is the same cell.
+#[test]
+fn wasm_official_dependency_inline_receiver_is_captured_variable() {
+    run_against_official_producer_with(
+        include_str!("box_regressions/multimodule/dependencyInlineReceiverIsCapturedVariable.kt"),
+        "DependencyInlineReceiver",
+        &["-language-version", "2.2"],
+    );
 }

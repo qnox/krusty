@@ -1,9 +1,13 @@
 //! Lexical callable admission through the shared syntax-aware applicability contract.
 
+use super::candidate_applicability::ApplicabilityLevel;
 use super::*;
 
+/// How well a lexical callable fits a call; the larger rank is the more specific fit.
+pub(super) type LocalCallRank = (usize, std::cmp::Reverse<usize>, bool);
+
 pub(super) struct ScoredLocalCall {
-    pub(super) rank: (usize, std::cmp::Reverse<usize>, bool),
+    pub(super) rank: LocalCallRank,
     pub(super) signature: Signature,
     pub(super) bindings: crate::symbol_resolver::GSigBinds,
 }
@@ -16,7 +20,7 @@ pub(super) fn score(
     arg_tys: &[Ty],
     arg_names: Option<&[Option<String>]>,
     trailing_lambda: bool,
-) -> Option<ScoredLocalCall> {
+) -> Result<ScoredLocalCall, ApplicabilityLevel> {
     let context_count = signature.context_count.min(signature.params.len());
     let value_parameters = (context_count..signature.params.len()).collect::<Vec<_>>();
     let mut call_sig = signature.call_sig().select_parameters(&value_parameters);
@@ -27,7 +31,8 @@ pub(super) fn score(
         arg_names,
         trailing_lambda,
         &call_sig,
-    )?;
+    )
+    .ok_or(ApplicabilityLevel::ArgumentsMappingError)?;
     let (selected, bindings) = if let Some(generic) = signature.generic_sig.as_ref() {
         let source = checker.fed_source();
         let whole_arrays = named_whole_array_varargs(&mapping, arg_names, &call_sig);
@@ -59,6 +64,24 @@ pub(super) fn score(
                     }),
                 signature.vararg_index,
             );
+        // A call inside the function's own body passes its own type parameter on: general
+        // inference ignores that identity pair, but the call still has its type argument.
+        if let (Some(declared), Some(actual)) = (generic.receiver, signature.source_receiver) {
+            crate::symbol_resolver::member_specialization::preserve_receiver_identity_bindings(
+                declared,
+                actual,
+                &mut bindings,
+            );
+        }
+        for ((&parameter, &actual), _) in mapping.iter().zip(arg_tys).zip(args) {
+            if let Some(&declared) = generic.params.get(parameter + context_count) {
+                crate::symbol_resolver::member_specialization::preserve_receiver_identity_bindings(
+                    declared,
+                    actual,
+                    &mut bindings,
+                );
+            }
+        }
         // Captured lexical formals already belong to the enclosing application. Only the
         // selected declaration's own formals may be inferred from this argument list.
         bindings.retain(|formal, _| generic.formals.contains(formal));
@@ -67,7 +90,7 @@ pub(super) fn score(
             &bindings,
             |actual, bound| checker.generic_bound_admits(actual, bound),
         ) {
-            return None;
+            return Err(ApplicabilityLevel::Inapplicable);
         }
         let selected = local_extension_applicability::specialize_local_signature(
             &source, signature, generic, &bindings,
@@ -78,7 +101,7 @@ pub(super) fn score(
     };
     if let (Some(actual), Some(expected)) = (signature.source_receiver, selected.source_receiver) {
         if !checker.receiver_is_assignable(actual, expected) {
-            return None;
+            return Err(ApplicabilityLevel::Inapplicable);
         }
     }
     let partial_arg_tys = arg_tys.iter().copied().map(Some).collect::<Vec<_>>();
@@ -93,8 +116,9 @@ pub(super) fn score(
             arg_names,
             trailing_lambda,
         },
-    )?;
-    Some(ScoredLocalCall {
+    )
+    .ok_or(ApplicabilityLevel::Inapplicable)?;
+    Ok(ScoredLocalCall {
         rank: score.rank,
         signature: selected,
         bindings,
@@ -197,6 +221,17 @@ impl<'a> Checker<'a> {
             );
             for (formal, actual) in inferred {
                 bindings.entry(formal).or_insert(actual);
+            }
+            // A call inside the function's own body passes its own type parameter on: general
+            // inference ignores that identity pair, but the call still has its type argument.
+            for (&parameter, &actual) in parameters.iter().zip(actuals.iter()) {
+                if let Some(&declared) = generic.params.get(parameter) {
+                    crate::symbol_resolver::member_specialization::preserve_receiver_identity_bindings(
+                        declared,
+                        actual,
+                        &mut bindings,
+                    );
+                }
             }
             let substitute = |ty: Ty, bindings: &crate::symbol_resolver::GSigBinds| {
                 crate::symbol_resolver::ty_subst_keep_unbound(ty, bindings)

@@ -33,3 +33,25 @@ fun box(): String {
     }
     expect_native_box(source, "NativeCIntegerConversion", "OK");
 }
+
+// PLATFORM-SPECIFIC: Kotlin/Native supplies the kotlinx.cinterop native heap declarations.
+#[test]
+fn a_source_allocation_on_the_native_heap_interprets_an_opaque_pointed_object() {
+    let source = r#"
+import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.nativeHeap
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.free
+
+@OptIn(ExperimentalForeignApi::class)
+fun box(): String {
+    val block = nativeHeap.alloc(8L, 8)
+    nativeHeap.free(block)
+    return "OK"
+}
+"#;
+    if let Some(answer) = kotlin_native_box(source) {
+        assert_eq!(answer, "OK");
+    }
+    expect_native_box(source, "NativeHeapOpaquePointed", "OK");
+}

@@ -51,6 +51,7 @@ mod java_field_types;
 mod java_nullability;
 mod java_nullness_scope;
 mod java_operator_convention;
+mod java_type_qualifiers;
 mod mapped_builtin_member_status;
 mod member_function_declarations;
 mod object_methods;
@@ -82,7 +83,8 @@ use crate::language_version::LanguageVersion;
 use builtin_classifier_shapes::{mapped_builtin_property, mapped_builtin_signature};
 use builtins_customizer::JvmBuiltInsCustomizer;
 use generic_signatures::{
-    concrete_generic_ret, mark_receiver_fun_params, parse_field_gsig, suspend_return_from_gsig,
+    concrete_generic_ret, gsig_unbox_wrapper, mark_receiver_fun_params, parse_field_gsig,
+    suspend_return_from_gsig,
 };
 pub use generic_signatures::{parse_class_gsig, parse_method_gsig};
 use inline_capability::{metadata_inline, property_accessor_inline, property_getter_inline};
@@ -145,6 +147,8 @@ pub struct JvmLibraries {
     /// compilation-wide answer for ordinary source sets.
     scoped_property_stability: SharedCell<static_properties::PropertyStabilityByAccessor>,
     java_package_nullness: java_nullness_scope::JavaPackageNullness,
+    jsr305: crate::jvm::jsr305::Jsr305Settings,
+    qualified_java_classes: java_type_qualifiers::QualifiedJavaClasses,
 }
 
 /// JVM-only description of a classfile field used to realize an already-normalized Kotlin
@@ -525,6 +529,7 @@ impl JvmLibraries {
                     inherited_by_delegation: false,
                     signature_polymorphic: false,
                     return_value_status: meta.return_value_status,
+                    hidden_renamed: false,
                     realizes_kotlin_property: false,
                 },
                 associated_classifier: meta.associated_classifier,
@@ -720,6 +725,7 @@ impl JvmLibraries {
                     inherited_by_delegation: false,
                     signature_polymorphic: false,
                     return_value_status: Some(function.return_value_status),
+                    hidden_renamed: false,
                     realizes_kotlin_property: false,
                 },
                 ..FunctionInfo::plain(
@@ -892,6 +898,8 @@ impl JvmLibraries {
             building_types: Default::default(),
             scoped_property_stability: Default::default(),
             java_package_nullness: Default::default(),
+            jsr305: Default::default(),
+            qualified_java_classes: Default::default(),
         })
     }
 
@@ -1003,6 +1011,7 @@ impl JvmLibraries {
             let mut members = Vec::new();
             let mut companion = Vec::new();
             let mut enum_entries_accessor = None;
+            let ci = self.java_qualified_class(ci);
             let has_kotlin_metadata = ci.meta.is_present();
             let uses_java_type_semantics = !has_kotlin_metadata;
             let class_nullness = self.java_nullness_scope(&ci);
@@ -1129,12 +1138,18 @@ impl JvmLibraries {
                 // to expose their classfile methods directly. Constructors are attributed by their
                 // dedicated constructor metadata below; the enum entries accessor is retained only as
                 // an explicit classifier capability and is not published as a member.
+                let owners = java_nullability::CallOwners::resolve(
+                    &self.cp,
+                    (ci.this_class, internal_name),
+                    m,
+                    uses_java_type_semantics,
+                );
                 let platform_nullable_params = uses_java_type_semantics.then(|| {
                     java_nullability::java_platform_nullable_parameters(
                         &params,
                         m,
                         constructor_enclosing_prefix,
-                        ci.this_class,
+                        owners.enhancement,
                         nullness,
                     )
                 });
@@ -1397,8 +1412,10 @@ impl JvmLibraries {
                         m.parameter_nullability_after(constructor_enclosing_prefix),
                         m.return_nullability,
                         &m.type_argument_nullability_after(constructor_enclosing_prefix),
-                        uses_java_type_semantics
-                            .then(|| generic_signatures::JavaGenericMethod::new(&ci, m, nullness)),
+                        uses_java_type_semantics.then(|| {
+                            generic_signatures::JavaGenericMethod::new(&ci, m, nullness)
+                                .enhanced_by(owners.enhancement)
+                        }),
                     );
                     if uses_java_type_semantics
                         && !m.is_static()
@@ -1453,7 +1470,7 @@ impl JvmLibraries {
                     java_nullability::publish_call(
                         &mut member,
                         java_nullable,
-                        internal_name,
+                        owners,
                         m,
                         nullness,
                         constructor_enclosing_prefix,
@@ -1862,11 +1879,10 @@ impl JvmLibraries {
                             }))
                         .then_some(params)
                     };
-                    let real_start = outer_count;
-                    let real_end = real_start + source_count;
+                    let real_end = outer_count + source_count;
                     let real_parameters_match = |params: &[Ty]| {
                         params.len() >= real_end
-                            && params[real_start..real_end] == expected_real_params
+                            && params[outer_count..real_end] == expected_real_params
                     };
                     constructor.nonvirtual_realization = ci.methods.iter().find_map(|method| {
                         let params = marker_parameters(method)?;
@@ -1882,11 +1898,12 @@ impl JvmLibraries {
                     constructor.default_realization = ci.methods.iter().find_map(|method| {
                         let params = marker_parameters(method)?;
                         let shape_matches = if has_defaults {
-                            params.len() == outer_count + source_count + mask_count + 1
-                                && real_parameters_match(&params)
-                                && params[real_end..real_end + mask_count]
-                                    .iter()
-                                    .all(|parameter| *parameter == Ty::Int)
+                            super::value_class_declarations::default_stub_matches(
+                                constructor,
+                                &expected_real_params,
+                                params.get(outer_count..)?,
+                                mask_count,
+                            )
                         } else {
                             params.len() == outer_count + source_count + 1
                                 && real_parameters_match(&params)
@@ -1897,7 +1914,7 @@ impl JvmLibraries {
                                 name: "<init>".to_string(),
                                 descriptor: method.descriptor.clone(),
                                 declaration_owner: internal_name,
-                                real_params: params[real_start..real_end].to_vec(),
+                                real_params: params[outer_count..real_end].to_vec(),
                                 mask_count: if has_defaults { mask_count } else { 0 },
                                 ret: Ty::Unit,
                                 suspend: false,
@@ -2097,8 +2114,9 @@ impl JvmLibraries {
             let inheritance =
                 builtin_classifier_shapes::classifier_inheritance(class_access, &constructors);
             let members: Vec<_> = members.into_iter().chain(builtin_members).collect();
-            let callable_signature =
-                callable_signature.or_else(|| function_interface_signature(&supertypes, &members));
+            let callable_signature = callable_signature.or_else(|| {
+                generic_signatures::function_interface_signature(&supertypes, &members)
+            });
             if let Some(callable) = callable_signature {
                 if !callable_signatures.contains(&callable) {
                     callable_signatures.push(callable);
@@ -2199,21 +2217,6 @@ impl JvmLibraries {
     }
 }
 
-fn gsig_unbox_wrapper(g: Ty) -> Ty {
-    let TyKind::Obj(internal, args) = g.kind() else {
-        return g;
-    };
-    super::jvm_class_map::wrapper_to_kotlin_prim_name(internal)
-        .map(super::classpath::kotlin_name_to_ty)
-        .unwrap_or_else(|| {
-            if args.is_empty() {
-                super::classpath::kotlin_type_name_to_ty(internal)
-            } else {
-                g
-            }
-        })
-}
-
 /// Names declared by a JVM signature, independent of a provider's application builder.
 pub(crate) fn signature_formals(sig: &str) -> Vec<String> {
     parse_formals(sig).0
@@ -2222,27 +2225,6 @@ pub(crate) fn signature_formals(sig: &str) -> Vec<String> {
 fn parse_concrete_field_gsig(signature: &str, erased_descriptor: &str) -> Option<Ty> {
     let (ty, has_free) = parse_field_gsig(signature, erased_descriptor, &Default::default())?;
     (!has_free).then_some(ty)
-}
-
-fn function_interface_signature(
-    supertypes: &TypeNameList,
-    members: &[LibraryMember],
-) -> Option<Ty> {
-    if !supertypes.contains_name(type_name("kotlin/Function")) {
-        return None;
-    }
-    let mut invokes = members.iter().filter(|member| member.name == "invoke");
-    let invoke = invokes.next()?;
-    if invokes.next().is_some() {
-        return None;
-    }
-    let (params, ret) = invoke
-        .generic_sig
-        .as_ref()
-        .map_or((&*invoke.params, invoke.ret), |signature| {
-            (&*signature.params, signature.ret)
-        });
-    Some(Ty::fun(params.to_vec(), ret))
 }
 
 /// Whether kotlinc treats the Java class `info` as purely implementing a Kotlin mutable collection
@@ -2890,7 +2872,7 @@ impl JvmLibraries {
             overloads.extend(self.builtin_property_realization(
                 recv,
                 name,
-                &functions,
+                &mut functions,
                 mapped_property,
                 function_renames,
             ));
@@ -3260,7 +3242,6 @@ impl JvmLibraries {
                 .is_some_and(|name| name.matches("kotlin/coroutines/Continuation"))
         };
         let suspend = member.suspend();
-        let real_params = member.params.clone();
         let holder_name = crate::types::type_name_nested_child(owner, "DefaultImpls");
         let holder = if class.is_interface() {
             self.cp.find_name(holder_name)
@@ -3310,7 +3291,8 @@ impl JvmLibraries {
                         name: bridge_name.clone(),
                         descriptor: method.descriptor.clone(),
                         declaration_owner: class_name,
-                        real_params: real_params.clone(),
+                        // Compiled parameters: an omitted value class is its carrier's zero.
+                        real_params: base_params.clone(),
                         mask_count,
                         ret,
                         suspend,

@@ -114,6 +114,9 @@ fn bare_generic_typealias_runtime_operands_are_checked_as_star_expansions() {
         "kotlin/collections/List",
         &[Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any")))],
     );
+    // kotlinc types `value as L` as `List<Int>`: the alias's class takes its arguments from the
+    // operand, while the written target of the operation stays the star expansion.
+    let arguments_from_operand = Ty::obj_args("kotlin/collections/List", &[Ty::Int]);
     let operations = (0..body.expression_count())
         .filter_map(|raw| body.expr(FirExprId::from_raw(raw as u32)))
         .filter_map(|expression| match &expression.kind {
@@ -128,7 +131,7 @@ fn bare_generic_typealias_runtime_operands_are_checked_as_star_expansions() {
         [
             (FirTypeOperation::NotIs(_), first_target, Ty::Boolean),
             (FirTypeOperation::Cast(_), second_target, result),
-        ] if *first_target == target && *second_target == target && *result == target
+        ] if *first_target == target && *second_target == target && *result == arguments_from_operand
     ));
 }
 

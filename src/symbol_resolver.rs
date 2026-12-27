@@ -49,7 +49,7 @@ pub(crate) use mapped_top_level_expectation::{MappedTopLevelFamily, MappedTopLev
 mod member_hierarchy;
 mod member_property_selection;
 pub use member_property_selection::ShadowingKotlinProperty;
-mod member_specialization;
+pub(crate) mod member_specialization;
 mod overload_selection;
 pub(super) use overload_selection::parameter_at_least_as_specific;
 pub(crate) mod postponed_lambda_selection;
@@ -61,7 +61,7 @@ use property_references::{
     build_property_reference_from_declaration, select_extension_property_ref,
 };
 mod argument_parameter_mapping;
-mod qualified_classifiers;
+pub(crate) mod qualified_classifiers;
 pub(crate) use argument_parameter_mapping::{argument_constraints, value_parameter_of_argument};
 mod raw_member_view;
 pub(crate) use qualified_classifiers::{ClassifierMiss, CompletedClassifierPath};

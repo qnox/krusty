@@ -74,6 +74,10 @@ the order in which classes initialize. Either flag can name the quirks it fixes
 (`-Xfix-kotlinc-defects=<quirk>,...`), and the output then differs from kotlinc's wherever a fixed
 quirk applies.
 
+On Kotlin/Native krusty's runtime is its own and favors speed where Kotlin promises nothing, such
+as the class behind a `List`. `-Xkotlinc-native-runtime` reproduces kotlinc-native's runtime in
+those details too; see [the compatibility policy](docs/COMPATIBILITY.md).
+
 ### Gradle
 
 Download `krusty-gradle-plugin-<version>.zip` from the
@@ -197,6 +201,7 @@ changing its plugin configuration.
 | all-open (`plugin.allopen`, `plugin.spring`, `plugin.jpa`) | Supported, with the `spring` and `jpa` presets. |
 | no-arg (`plugin.noarg`, `plugin.jpa`) | Supported, with the `jpa` preset; `invokeInitializers=true` is not implemented. |
 | sam-with-receiver | Supported. |
+| Power-Assert | On the JVM the command line runs the plugin's own jar in krusty's plugin host. The built-in version, used where no host runs (`krusty kotlinc-native`), is partial: a configured top-level library function (`kotlin.assert`, `kotlin.require`, `kotlin.check`) with a condition made of reads, calls, property reads, `==`/`!=`, comparisons, arithmetic, `!`, templates, `!!`, and `&&`/`\|\|` at the top of the condition. Anything else (`?.`, `is`, `in`, `&&` inside another expression, member functions, ...) fails with an error that names it. |
 | KSP (KSP2) | Supported through a build system: under Gradle, KSP's own `kspKotlin` task runs the processors and krusty compiles what they generate; under the Kotlin Toolchain, processors from Maven artifacts run before the module compiles, and krusty compiles the Kotlin sources they generate with the module's own and picks up their generated classes and resources; a processor that generates Java sources fails the module for now. The plain command line has no codegen host and rejects the KSP plugin. |
 | kapt | Supported under Gradle: kapt's own tasks generate stubs and run the annotation processors with kotlinc, and krusty compiles the module after them. kapt's jar alone, which the Kotlin Gradle plugin passes to every compile of a kapt project, changes nothing; kapt options on the command line fail with an error. |
 | Compose, Parcelize, assignment and every other FIR/IR plugin | Not supported. The command line fails with an error. The Gradle plugin reports the unsupported plugin and leaves that compile task to kotlinc, so the build still succeeds. |
