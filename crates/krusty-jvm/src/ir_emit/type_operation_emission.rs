@@ -635,7 +635,15 @@ impl Emitter<'_> {
             });
             let kept_temporary = (check == NonNullCastCheck::Temporary
                 && (self.keeps_marked_body || cast_line.is_some()))
-            .then(|| self.spill_operand(arg, physical_arg, code));
+            .then(|| {
+                // A primitive operand has been boxed by now, so the temporary holds the box.
+                let stacked = physical_arg
+                    .is_jvm_scalar()
+                    .then(|| semantic_scalar_adapter(semantic_arg, physical_arg).boxed_ref())
+                    .flatten()
+                    .unwrap_or(physical_arg);
+                self.spill_operand(arg, stacked, code)
+            });
             if let Some((slot, ty, _)) = kept_temporary {
                 if let Some(line) = cast_line {
                     self.mark_expression_line(expression, line, code);

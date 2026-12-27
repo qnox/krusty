@@ -53,6 +53,8 @@ fun localScalarVar(): Any {
     return s as Any
 }
 fun arithmetic(x: Int): Any = (x + 1) as Any
+suspend inline fun suspendArithmetic(x: Int): Any = (x + 1) as Any
+suspend inline fun suspendWide(x: Long): Any = (x + 1L) as Any
 fun nullableTarget(x: Int): Any? = x as Int?
 fun scalarSame(x: Int): Int = x as Int
 fun longSame(x: Long): Long = (x + 1L) as Long
