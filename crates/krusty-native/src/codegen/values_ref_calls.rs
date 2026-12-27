@@ -193,11 +193,30 @@ fn rewrite(
                 .nominal_classifier()
                 .expect("a CValuesRef parameter names its class"),
         );
+        // A `CPointer` answers `getPointer` with itself. It is a value class: the reference
+        // holds its box, which the type test finds and the cast unwraps, so it is never asked to
+        // dispatch.
+        let star = Ty::obj_args(
+            "kotlinx/cinterop/CPointer",
+            &[Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any")))],
+        );
+        let tested = typed(ir, IrExpr::GetValue(held), parameter.non_null());
+        let is_pointer = typed(
+            ir,
+            IrExpr::type_op(IrTypeOp::InstanceOf, tested, star),
+            Ty::Boolean,
+        );
+        let boxed = typed(ir, IrExpr::GetValue(held), parameter.non_null());
+        let unwrapped = typed(ir, IrExpr::type_op(IrTypeOp::Cast, boxed, pointer), pointer);
         let nullable = Ty::nullable(pointer);
         let guarded = typed(
             ir,
             IrExpr::When {
-                branches: vec![(Some(is_null), none), (None, call)],
+                branches: vec![
+                    (Some(is_null), none),
+                    (Some(is_pointer), unwrapped),
+                    (None, call),
+                ],
                 origin: IrWhenOrigin::Synthesized,
             },
             nullable,
