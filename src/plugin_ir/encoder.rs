@@ -4,7 +4,7 @@
 use crate::ast::{ClassDecl, ClassInit, ClassKind as AstClassKind, Modality as AstModality};
 use crate::compiler::{CheckedBodyObserver, ObservedBody, ObservedDeclarationUnit, ObservedModule};
 use crate::diag::Span;
-use crate::fir::{CallableId, DeclarationId, DeclarationKind, SourceFileId};
+use crate::fir::{CallableId, DeclarationId, DeclarationKind, PropertyId, SourceFileId};
 use crate::fx_hash::{HashMap, HashSet};
 use crate::types::TypeName;
 use krusty_plugin_api::ir::{
@@ -23,12 +23,14 @@ use crate::diag::kotlinc_offsets::{kotlinc_text, Utf16Offsets};
 pub(crate) struct EncodedClass {
     pub(crate) classifier: TypeName,
     pub(crate) functions: Vec<CallableId>,
+    pub(crate) properties: Vec<PropertyId>,
 }
 
 /// One encoded file's source identity, top-level callable ids, and encoded top-level classes.
 pub(crate) struct EncodedFile {
     pub(crate) source: SourceFileId,
     pub(crate) functions: Vec<CallableId>,
+    pub(crate) properties: Vec<PropertyId>,
     pub(crate) classes: Vec<EncodedClass>,
 }
 
@@ -52,12 +54,13 @@ pub(super) enum ModuleFunctionPosition {
     },
 }
 
+/// The plugin IR's numbering of a property: top-level or inside a top-level class.
 #[derive(Clone, Copy)]
-struct PropertyPosition {
-    file: u32,
+pub(super) struct PropertyPosition {
+    pub(super) file: u32,
     /// The index of the property's class among the file's, when it is a member.
-    class: Option<usize>,
-    property: usize,
+    pub(super) class: Option<u32>,
+    pub(super) property: u32,
 }
 
 pub(crate) struct ModuleIrEncoder<'p> {
@@ -86,7 +89,7 @@ struct FileState {
     classes: Vec<ClassState>,
 }
 
-type PropertyState = (String, Option<PropertyIr>);
+type PropertyState = (String, PropertyId, Option<PropertyIr>);
 
 struct ClassState {
     declaration: DeclarationId,
@@ -149,6 +152,8 @@ impl<'p> ModuleIrEncoder<'p> {
                 };
                 let (member_fns, member_callables) =
                     finish_functions(file.source, class.functions)?;
+                let (member_properties, member_property_ids) =
+                    finish_properties(file.source, class.properties)?;
                 ir_classes.push(ClassIr {
                     span: header.span,
                     name: header.name,
@@ -157,22 +162,25 @@ impl<'p> ModuleIrEncoder<'p> {
                     modality: header.modality,
                     super_types: header.super_types,
                     functions: member_fns,
-                    properties: finish_properties(file.source, class.properties)?,
+                    properties: member_properties,
                 });
                 meta_classes.push(EncodedClass {
                     classifier: class.classifier,
                     functions: member_callables,
+                    properties: member_property_ids,
                 });
             }
+            let (properties, property_ids) = finish_properties(file.source, file.properties)?;
             ir_files.push(FileIr {
                 functions,
-                properties: finish_properties(file.source, file.properties)?,
+                properties,
                 classes: ir_classes,
                 ..file.ir
             });
             meta_files.push(EncodedFile {
                 source: file.source,
                 functions: callable_ids,
+                properties: property_ids,
                 classes: meta_classes,
             });
         }
@@ -209,17 +217,18 @@ fn finish_functions(
 fn finish_properties(
     source: SourceFileId,
     properties: Vec<PropertyState>,
-) -> Result<Vec<PropertyIr>, Refusal> {
-    properties
-        .into_iter()
-        .map(|(name, property)| {
-            property.ok_or_else(|| Refusal {
-                source,
-                span: Span::new(0, 0),
-                what: format!("the property `{name}` without a checked initializer"),
-            })
-        })
-        .collect()
+) -> Result<(Vec<PropertyIr>, Vec<PropertyId>), Refusal> {
+    let mut encoded = Vec::with_capacity(properties.len());
+    let mut ids = Vec::with_capacity(properties.len());
+    for (name, id, property) in properties {
+        encoded.push(property.ok_or_else(|| Refusal {
+            source,
+            span: Span::new(0, 0),
+            what: format!("the property `{name}` without a checked initializer"),
+        })?);
+        ids.push(id);
+    }
+    Ok((encoded, ids))
 }
 
 impl ModuleIrEncoder<'_> {
@@ -237,16 +246,17 @@ impl ModuleIrEncoder<'_> {
             offsets: &state.offsets,
             calls: &calls,
             positions: &self.positions,
+            property_positions: &self.property_positions,
             owner_is_class: position.class.is_some(),
         };
         match encode_property(scope, declaration) {
             Ok(property) => {
                 let file = &mut self.files[position.file as usize];
                 let slots = match position.class {
-                    Some(class) => &mut file.classes[class].properties,
+                    Some(class) => &mut file.classes[class as usize].properties,
                     None => &mut file.properties,
                 };
-                slots[position.property].1 = Some(property);
+                slots[position.property as usize].2 = Some(property);
             }
             Err(refusal) => self.refuse(refusal),
         }
@@ -290,10 +300,14 @@ impl CheckedBodyObserver for ModuleIrEncoder<'_> {
                             PropertyPosition {
                                 file,
                                 class: None,
-                                property: properties.len(),
+                                property: properties.len() as u32,
                             },
                         );
-                        properties.push((name.to_string(), None));
+                        properties.push((
+                            name.to_string(),
+                            PropertyId::from_raw(declaration.raw()),
+                            None,
+                        ));
                     }
                     DeclarationKind::Classifier => {
                         let Some(classifier_header) = module.index.classifier_header(declaration)
@@ -365,11 +379,15 @@ impl CheckedBodyObserver for ModuleIrEncoder<'_> {
                             declaration,
                             PropertyPosition {
                                 file,
-                                class: Some(class_idx as usize),
-                                property: class.properties.len(),
+                                class: Some(class_idx),
+                                property: class.properties.len() as u32,
                             },
                         );
-                        class.properties.push((name.to_string(), None));
+                        class.properties.push((
+                            name.to_string(),
+                            PropertyId::from_raw(declaration.raw()),
+                            None,
+                        ));
                     }
                     DeclarationKind::Constructor => {
                         if anchor.sibling == 0 {
@@ -499,15 +517,16 @@ impl CheckedBodyObserver for ModuleIrEncoder<'_> {
         let state = &self.files[file as usize];
         // Each body's syntax is parsed for it alone.
         let calls = CallSpans::new(observed.file);
-        match encode_function(
-            &observed,
-            declaration,
-            &state.raw_text,
-            &state.offsets,
-            &calls,
-            &self.positions,
-            owner_class_kind,
-        ) {
+        let scope = BodyScope {
+            observed: &observed,
+            raw_text: &state.raw_text,
+            offsets: &state.offsets,
+            calls: &calls,
+            positions: &self.positions,
+            property_positions: &self.property_positions,
+            owner_is_class: owner_class_kind.is_some(),
+        };
+        match encode_function(scope, declaration, owner_class_kind) {
             Ok(function) => match position {
                 ModuleFunctionPosition::TopLevel {
                     file,

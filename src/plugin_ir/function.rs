@@ -14,14 +14,14 @@ use crate::fir::{
     DeclarationId, FirCall, FirCallArgument, FirCallTarget, FirConstant, FirConversion,
     FirConversionKind, FirExprId, FirExprKind, FirIntrinsic, FirJumpKind, FirPropertyDispatch,
     FirPropertyTarget, FirStatementId, FirStatementKind, FirTypeParameterRef, LocalValueId, Origin,
-    SyntheticOriginKind,
+    PropertyId, SyntheticOriginKind,
 };
 use crate::fx_hash::HashMap;
 use crate::libraries::ExternalCallableKind;
 use crate::types::{SemanticCallableOwner, Ty, TyKind, TypeName};
 
 use super::call_spans::CallSpans;
-use super::encoder::ModuleFunctionPosition;
+use super::encoder::{ModuleFunctionPosition, PropertyPosition};
 use super::operators::bool_const;
 #[cfg(test)]
 use super::operators::{int_type, kotlin_simple_type};
@@ -31,14 +31,19 @@ use crate::diag::kotlinc_offsets::Utf16Offsets;
 
 /// The function `declaration` whose checked body `observed` holds.
 pub(super) fn encode_function(
-    observed: &ObservedBody<'_>,
+    scope: BodyScope<'_, '_>,
     declaration: DeclarationId,
-    raw_text: &str,
-    offsets: &Utf16Offsets,
-    calls: &CallSpans,
-    positions: &HashMap<DeclarationId, ModuleFunctionPosition>,
     owner_class: Option<(TypeName, PluginClassKind)>,
 ) -> Result<FunctionIr, Refusal> {
+    let BodyScope {
+        observed,
+        raw_text,
+        offsets,
+        calls,
+        positions,
+        property_positions,
+        ..
+    } = scope;
     let index = observed.index;
     let name = index
         .declaration_name(declaration)
@@ -106,6 +111,7 @@ pub(super) fn encode_function(
         offsets,
         calls,
         positions,
+        property_positions,
         has_dispatch_receiver,
         values: Vec::new(),
     };
@@ -223,6 +229,7 @@ pub(super) struct BodyScope<'a, 'o> {
     pub(super) offsets: &'a Utf16Offsets,
     pub(super) calls: &'a CallSpans,
     pub(super) positions: &'a HashMap<DeclarationId, ModuleFunctionPosition>,
+    pub(super) property_positions: &'a HashMap<DeclarationId, PropertyPosition>,
     pub(super) owner_is_class: bool,
 }
 
@@ -238,6 +245,7 @@ pub(super) struct BodyEncoder<'a, 'o> {
     pub(super) offsets: &'a Utf16Offsets,
     pub(super) calls: &'a CallSpans,
     positions: &'a HashMap<DeclarationId, ModuleFunctionPosition>,
+    property_positions: &'a HashMap<DeclarationId, PropertyPosition>,
     has_dispatch_receiver: bool,
     /// Lexical stack of active value declarations: optional `<this>`, parameters, then locals in
     /// active scopes.
@@ -253,6 +261,7 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
             offsets: scope.offsets,
             calls: scope.calls,
             positions: scope.positions,
+            property_positions: scope.property_positions,
             has_dispatch_receiver: false,
             values: Vec::new(),
         }
@@ -663,8 +672,14 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
                     expression.ty.get(),
                     span,
                 )?;
-                // A write through a receiver starts at the property's name, as a read does.
-                let written = if dispatch_receiver.is_some() {
+                // A write through a written receiver starts at the property's name, as a read does.
+                let explicit_receiver = dispatch_receiver.as_ref().is_some_and(|receiver| {
+                    !matches!(
+                        body.expr(receiver.value).map(|value| &value.kind),
+                        Some(FirExprKind::ImplicitReceiver { .. })
+                    )
+                });
+                let written = if explicit_receiver {
                     self.calls
                         .get(span)
                         .ok_or_else(|| self.refuse(span, "a property write not written as one"))?
@@ -1196,8 +1211,54 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
         })
     }
 
-    /// A read of a dependency property as the call of its getter, or, when `written` carries the
-    /// assigned value, a write as the call of its setter: kotlinc's IR spells both as calls.
+    /// [`Self::property_call`] of one of the module's own properties, named by its position.
+    fn module_property_call(
+        &mut self,
+        property: PropertyId,
+        dispatch_receiver: Option<&crate::fir::FirReceiver>,
+        written: Option<(FirExprId, Option<FirConversion>)>,
+        ty: Ty,
+        span: Span,
+    ) -> Result<CallIr, Refusal> {
+        let position = self
+            .observed
+            .index
+            .property(property)
+            .and_then(|header| self.property_positions.get(&header.declaration))
+            .copied();
+        let Some(position) = position else {
+            return Err(self.refuse(span, "a property that is not one of the module's own"));
+        };
+        if position.class.is_some() != dispatch_receiver.is_some() {
+            return Err(self.refuse(span, "a property accessor with unexpected arguments"));
+        }
+        let mut arguments = Vec::new();
+        if let Some(receiver) = self.converted_receiver(dispatch_receiver, span)? {
+            arguments.push(Some(receiver));
+        }
+        if let Some((value, conversion)) = written {
+            arguments.push(Some(self.converted(value, conversion, span)?));
+        }
+        Ok(CallIr {
+            callee: Callee::ModuleAccessor {
+                file: position.file,
+                class: position.class,
+                property: position.property,
+                setter: written.is_some(),
+            },
+            origin: if written.is_some() {
+                CallOrigin::None
+            } else {
+                CallOrigin::GetProperty
+            },
+            ty: self.ty(ty, span)?,
+            type_arguments: Vec::new(),
+            arguments,
+        })
+    }
+
+    /// A read of a property as the call of its getter, or, when `written` carries the assigned
+    /// value, a write as the call of its setter: kotlinc's IR spells both as calls.
     fn property_call(
         &mut self,
         target: &FirPropertyTarget,
@@ -1206,6 +1267,13 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
         ty: Ty,
         span: Span,
     ) -> Result<CallIr, Refusal> {
+        if let FirPropertyTarget::Module {
+            property,
+            inline_splice: None,
+        } = target
+        {
+            return self.module_property_call(*property, dispatch_receiver, written, ty, span);
+        }
         let FirPropertyTarget::External {
             property,
             extension_receiver_parameter: None,
@@ -1215,7 +1283,7 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
         else {
             return Err(self.refuse(
                 span,
-                "a property that is not an ordinary dependency member or top-level property",
+                "a property that is not an ordinary member or top-level property",
             ));
         };
         let platform = self.observed.symbols.semantic_platform();
@@ -1630,15 +1698,16 @@ mod tests {
             let offsets = Utf16Offsets::new(raw_text);
             let calls = CallSpans::new(observed.file);
             let positions = HashMap::default();
-            match encode_function(
-                &observed,
-                declaration,
+            let scope = BodyScope {
+                observed: &observed,
                 raw_text,
-                &offsets,
-                &calls,
-                &positions,
-                None,
-            ) {
+                offsets: &offsets,
+                calls: &calls,
+                positions: &positions,
+                property_positions: &HashMap::default(),
+                owner_is_class: false,
+            };
+            match encode_function(scope, declaration, None) {
                 Ok(function) => self.functions.push((name, function)),
                 Err(refusal) => {
                     self.refusal.get_or_insert(refusal.what);

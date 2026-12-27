@@ -163,6 +163,21 @@ fn put_expression(payload: &mut Vec<u8>, expression: &ExpressionIr) {
                     put_u32(payload, *class);
                     put_u32(payload, *function);
                 }
+                Callee::ModuleAccessor {
+                    file,
+                    class,
+                    property,
+                    setter,
+                } => {
+                    payload.push(3);
+                    put_u32(payload, *file);
+                    payload.push(u8::from(class.is_some()));
+                    if let Some(class) = class {
+                        put_u32(payload, *class);
+                    }
+                    put_u32(payload, *property);
+                    payload.push(u8::from(*setter));
+                }
             }
             payload.push(call_origin_tag(call.origin));
             put_type(payload, &call.ty);
@@ -438,6 +453,15 @@ fn read_expression(payload: &mut Payload) -> io::Result<ExpressionIr> {
                     file: payload.u32()?,
                     class: payload.u32()?,
                     function: payload.u32()?,
+                },
+                3 => Callee::ModuleAccessor {
+                    file: payload.u32()?,
+                    class: match payload.byte()? {
+                        0 => None,
+                        _ => Some(payload.u32()?),
+                    },
+                    property: payload.u32()?,
+                    setter: payload.byte()? != 0,
                 },
                 tag => return Err(malformed(format!("unknown callee kind {tag}"))),
             };

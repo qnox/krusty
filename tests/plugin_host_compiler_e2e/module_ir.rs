@@ -79,6 +79,17 @@ fn initializers_path() -> &'static str {
     });
     &PATH
 }
+
+fn accesses_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/Accesses.kt"
+        )
+    });
+    &PATH
+}
 fn sample_path() -> &'static str {
     static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         format!(
@@ -896,6 +907,23 @@ fn krusty_builds_the_ir_of_properties_as_kotlinc_does() {
     let module = krusty_ir(&runtime, initializers_path());
     let expected = kotlinc_dump(&runtime, initializers_path());
     let out = temporary("krusty-initializers-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    let returned = host
+        .generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+    assert_eq!(returned, module);
+}
+
+/// A read and a write of the module's own property are the calls of its accessors, as kotlinc's IR
+/// has them.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_builds_the_ir_of_module_property_accesses_as_kotlinc_does() {
+    let (runtime, _) = runtime();
+    let module = krusty_ir(&runtime, accesses_path());
+    let expected = kotlinc_dump(&runtime, accesses_path());
+    let out = temporary("krusty-accesses-dump.txt");
     let mut host = host_with_dump(&runtime, &out);
     let returned = host
         .generate(&module)
