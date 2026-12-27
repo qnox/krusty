@@ -397,8 +397,27 @@ void kt_initializer_leave(void) { kt_running->initializer_depth--; }
    foreign call and takes the lock back after the waiter has had a chance to get it: the lock is not
    fair, and without the pause the thread would often win it again before the waiter ran. */
 #if defined(__linux__)
+/* MEASUREMENT ONLY: KRUSTY_POLL_MODE=noyield makes every poll that fires return at once. */
+static int kt_measure_poll_mode(void) {
+    static int mode = -1;
+    if (mode < 0) {
+        mode = 0;
+        for (char **e = kt_process_environment(); e != NULL && *e != NULL; e++) {
+            const char *k = "KRUSTY_POLL_MODE=";
+            const char *v = *e;
+            while (*k != 0 && *v == *k) { k++; v++; }
+            if (*k == 0) { mode = v[0] == 'n' ? 1 : 0; }
+        }
+    }
+    return mode;
+}
+
 void kt_safepoint_yield(uintptr_t sp) {
     KThread *thread = kt_running;
+    if (kt_measure_poll_mode() == 1) {
+        __atomic_store_n(&kt_safepoint_requested, 0, __ATOMIC_RELAXED);
+        return;
+    }
     CTR(C_YIELD);
     kt_ctr_maybe_dump(C_YIELD);
     __atomic_store_n(&kt_safepoint_requested, 0, __ATOMIC_RELAXED);
