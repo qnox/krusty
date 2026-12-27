@@ -9946,7 +9946,13 @@ impl<'a> Checker<'a> {
                 } else {
                     None
                 };
-                let adapted_outer = has_callable_ref_argument
+                let local_extension_lambda = has_lambda_argument
+                    && self
+                        .lookup_lexical_callable_overload_rungs(scope, &fname)
+                        .iter()
+                        .flatten()
+                        .any(|candidate| self.is_local_extension(candidate));
+                let adapted_outer = (has_callable_ref_argument || local_extension_lambda)
                     .then(|| {
                         self.select_callable_ref_outer_signature(
                             scope,
@@ -9961,7 +9967,7 @@ impl<'a> Checker<'a> {
                                     .call_has_trailing_lambda
                                     .contains(&call.0),
                             },
-                            expected,
+                            (expected, !has_callable_ref_argument),
                         )
                     })
                     .flatten();
