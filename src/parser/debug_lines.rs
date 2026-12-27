@@ -63,6 +63,12 @@ pub(super) fn attach(file: &mut File, src: &str) {
             }
         }
     }
+    // A local function's declaration line, where its `$default` stub maps.
+    for stmt in &mut file.stmt_arena {
+        if let crate::ast::Stmt::LocalFun(function) = stmt {
+            function.sig_line = span_line_at(function.span, function.span.lo);
+        }
+    }
     for stmt in &mut file.stmt_arena {
         if let crate::ast::Stmt::Destructure { entries, .. } = stmt {
             for entry in entries {

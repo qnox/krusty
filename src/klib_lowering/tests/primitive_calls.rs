@@ -682,7 +682,12 @@ fn an_unsigned_carrier_conversion_authenticates_as_the_common_conversion() {
         return;
     };
     let libraries = stdlib(&root);
-    for (owner, name) in [("kotlin/UInt", "toInt"), ("kotlin/ULong", "toLong")] {
+    for (owner, name) in [
+        ("kotlin/UInt", "toInt"),
+        ("kotlin/ULong", "toLong"),
+        ("kotlin/UByte", "toByte"),
+        ("kotlin/UShort", "toShort"),
+    ] {
         let class = libraries
             .classifier(type_name(owner))
             .expect("stdlib class");
@@ -707,37 +712,6 @@ fn an_unsigned_carrier_conversion_authenticates_as_the_common_conversion() {
             proof.operation,
             super::super::primitive_calls::CommonPrimitive::Conversion,
             "{owner}.{name}"
-        );
-    }
-}
-
-#[test]
-fn a_narrow_unsigned_carrier_conversion_stays_an_ordinary_call() {
-    let Some(root) = distribution_root() else {
-        return;
-    };
-    let libraries = stdlib(&root);
-    // The builtin realization recognizes only `UInt.toInt` and `ULong.toLong` as the numeric
-    // conversion, so these two, though `= data` over a `Short` or `Byte` field like them, carry no
-    // intrinsic and authenticate as no common primitive: a body that calls one keeps the call.
-    for (owner, name) in [("kotlin/UShort", "toShort"), ("kotlin/UByte", "toByte")] {
-        let class = libraries
-            .classifier(type_name(owner))
-            .expect("stdlib class");
-        let target = class.declared_callables[name].functions()[0]
-            .callable
-            .external_identity
-            .expect("provider identity");
-        let provider = libraries
-            .external_callable(target)
-            .expect("exact declaration");
-        let selected = provider.klib_body_callable().unwrap();
-        assert_eq!(selected.compiler_intrinsic(), None, "{owner}.{name}");
-        assert!(
-            super::super::primitive_calls::authenticate(selected, libraries.declaration_bodies())
-                .unwrap_or_else(|reason| panic!("{owner}.{name}: {reason:?}"))
-                .is_none(),
-            "{owner}.{name} authenticates as a common primitive"
         );
     }
 }

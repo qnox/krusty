@@ -727,6 +727,16 @@ impl SemanticPlatform for DependencyPlatform {
             .inherited_accessor_properties(source, receiver, property)
     }
 
+    fn kotlin_receiver_synthetic_setter(
+        &self,
+        source: &dyn crate::symbol_source::SymbolSource,
+        receiver: Ty,
+        property: &crate::libraries::PropertyInfo,
+    ) -> Option<crate::libraries::PropertyInfo> {
+        self.platform
+            .kotlin_receiver_synthetic_setter(source, receiver, property)
+    }
+
     fn builtin_type_internal(&self, simple_name: &str) -> Option<String> {
         self.platform.builtin_type_internal(simple_name)
     }

@@ -105,6 +105,7 @@ impl ProductionSignatureSemantics<'_> {
                             &kinds,
                             &resolved_type_arguments,
                             beside_reference,
+                            None,
                         )
                         .unwrap_or_else(|| selected.applied_params().to_vec());
                     let parameters = parameters
@@ -183,9 +184,7 @@ impl ProductionSignatureSemantics<'_> {
                 )
                 .map(Some);
         }
-        crate::fir::ResolvedTy::new(member.ret)
-            .map(Some)
-            .map_err(|_| Self::failure())
+        Self::resolved(member.ret).map(Some)
     }
 
     /// The classifier a companion-associated declaration is associated with.
@@ -398,9 +397,7 @@ impl ProductionSignatureSemantics<'_> {
                         .map(AssociatedSignatureCall::Selected);
                 }
             }
-            return crate::fir::ResolvedTy::new(callable.ret)
-                .map(AssociatedSignatureCall::Selected)
-                .map_err(|_| Self::failure());
+            return Self::resolved(callable.ret).map(AssociatedSignatureCall::Selected);
         }
         Ok(AssociatedSignatureCall::Inapplicable)
     }
@@ -470,9 +467,7 @@ impl ProductionSignatureSemantics<'_> {
                 .as_slice()
             {
                 [selected] => {
-                    return crate::fir::ResolvedTy::new(*selected)
-                        .map(Some)
-                        .map_err(|_| Self::failure());
+                    return Self::resolved(*selected).map(Some);
                 }
                 [] => {}
                 [_, _, ..] => return Err(Self::failure()),
@@ -496,7 +491,7 @@ impl ProductionSignatureSemantics<'_> {
                 .map(Ty::kind),
         ) {
             return self
-                .select_receiverless_function_reference(scope, functions, expected, demand)
+                .select_receiverless_function_reference(scope, functions, expected, true, demand)
                 .map(Some);
         }
         if let Some(nearest) = functions
@@ -527,9 +522,7 @@ impl ProductionSignatureSemantics<'_> {
             } else {
                 Ty::fun(params, ret)
             };
-            return crate::fir::ResolvedTy::new(reference)
-                .map(Some)
-                .map_err(|_| Self::failure());
+            return Self::resolved(reference).map(Some);
         }
         let Some(nearest) = properties
             .iter()
@@ -549,9 +542,7 @@ impl ProductionSignatureSemantics<'_> {
             .libraries
             .property_reference_type(0, mutable, &[value.result.get()])
             .ok_or_else(Self::failure)?;
-        crate::fir::ResolvedTy::new(reference)
-            .map(Some)
-            .map_err(|_| Self::failure())
+        Self::resolved(reference).map(Some)
     }
 
     /// The nested classifier `Outer.spelling` selects through the ordinary nested-classifier lookup.

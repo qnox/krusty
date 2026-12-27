@@ -344,6 +344,7 @@ pub(in super::super) fn expand_calls_from(
     let mut expansion = Expansion {
         next_temporary: crate::inline_expansion::fresh_value_base(ir),
         stack: HashSet::default(),
+        definition_stacks: HashMap::default(),
         lambdas: HashMap::default(),
         blocks: HashSet::default(),
         prepared: HashSet::default(),
@@ -365,15 +366,45 @@ pub(in super::super) fn expand_calls_from(
     // Every lambda passed for an inlined parameter now runs only as the copies of its body. Its
     // expression stays in the arena, orphaned, with the implementation consumed, as checked FIR
     // lowering leaves a lambda it spliced into an inline caller: no target creates it.
+    //
+    // A lambda created by the body of an inline function is a template of that body: a later
+    // expansion of the function, for another call or another root of the unit, splices it again.
+    // Its body stays, and the function stays out of every target as an inline-only one.
+    let templates = lambdas_of_inline_bodies(ir);
     for function in expansion
         .lambdas
         .into_values()
         .map(|lambda| lambda.function)
         .chain(expansion.blocks)
     {
-        ir.functions[function as usize].body = None;
+        if templates.contains(&function) {
+            ir.inline_only_fns.insert(function);
+        } else {
+            ir.functions[function as usize].body = None;
+        }
     }
     Ok(())
+}
+
+/// The implementations of the lambdas the bodies of the unit's inline functions create.
+fn lambdas_of_inline_bodies(ir: &IrFile) -> HashSet<FunId> {
+    let mut created = HashSet::default();
+    let mut seen = HashSet::default();
+    let mut pending: Vec<ExprId> = ir
+        .inline_only_fns
+        .iter()
+        .filter_map(|function| ir.functions.get(*function as usize)?.body)
+        .collect();
+    while let Some(expression) = pending.pop() {
+        if !seen.insert(expression) {
+            continue;
+        }
+        if let IrExpr::Lambda { impl_fn, .. } = ir.expr(expression) {
+            created.insert(*impl_fn);
+        }
+        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+    }
+    created
 }
 
 /// The inline function of the unit `site` calls, when it is such a call. A call that leaves
@@ -396,9 +427,14 @@ fn inline_callee(ir: &IrFile, site: ExprId) -> Result<Option<FunId>, KlibBodyDec
 struct InlinedLambda {
     function: FunId,
     captures: Vec<u32>,
+    /// The type arguments the lambda's body reads. A default lambda belongs to the inline function
+    /// it is a default of, so its body names that function's type parameters, which the call
+    /// expanding the default binds; a lambda a caller passes names the caller's own.
+    bindings: TypeBindings,
 }
 
 /// The type arguments an expanded body reads, by the type parameter they bind.
+#[derive(Clone, Default)]
 struct TypeBindings {
     arguments: HashMap<String, Ty>,
     reified: HashMap<String, Ty>,
@@ -409,6 +445,10 @@ struct Expansion {
     next_temporary: u32,
     /// The inline functions and lambdas whose expansion is in progress.
     stack: HashSet<FunId>,
+    /// The expansions in progress where each inlined lambda was written. A lambda's body runs in
+    /// its callee's expansion, but it belongs to the caller: a call in it is recursive only through
+    /// what was being expanded where the lambda is written.
+    definition_stacks: HashMap<FunId, HashSet<FunId>>,
     /// The local each inlined parameter's lambda stands in, by the slot the copied bodies read.
     lambdas: HashMap<u32, InlinedLambda>,
     /// The unintercepted suspension blocks expanded into the bodies that suspend through them.
@@ -516,13 +556,18 @@ impl Expansion {
                 })?;
                 let copy = self.default_copy(ir, default, &frame, &bindings)?;
                 if spliced && matches!(ir.expr(copy), IrExpr::Lambda { sam: None, .. }) {
-                    self.lambda(ir, copy, &mut statements)?
+                    let slot = self.lambda(ir, copy, &mut statements)?;
+                    if let Some(lambda) = slot.and_then(|slot| self.lambdas.get_mut(&slot)) {
+                        lambda.bindings = bindings.clone();
+                    }
+                    slot
                 } else {
                     let ty = parameter.ok_or_else(|| {
                         KlibBodyDeclineReason::SignatureMismatch(
                             "an inline call omits a parameter its function lacks".to_owned(),
                         )
                     })?;
+                    let ty = crate::types::ty_subst_keep_unbound(ty, &bindings.arguments);
                     Some(self.declare(ir, &mut statements, ty, copy)?)
                 }
             } else {
@@ -540,6 +585,7 @@ impl Expansion {
                 match (lambda, omits, parameter) {
                     (Some(slot), ..) => Some(slot),
                     (None, true, Some(ty)) => {
+                        let ty = crate::types::ty_subst_keep_unbound(ty, &bindings.arguments);
                         Some(self.declare(ir, &mut statements, ty, argument)?)
                     }
                     (None, ..) => {
@@ -618,9 +664,13 @@ impl Expansion {
                 }
                 // The lambda is expanded at each invocation, never created.
                 ir.inline_only_fns.insert(impl_fn);
+                self.definition_stacks
+                    .entry(impl_fn)
+                    .or_insert_with(|| self.stack.clone());
                 InlinedLambda {
                     function: impl_fn,
                     captures: slots,
+                    bindings: TypeBindings::default(),
                 }
             }
             _ => return Ok(None),
@@ -718,7 +768,20 @@ impl Expansion {
             .map(|slot| InlineOperand::Slot(*slot))
             .chain(args.into_iter().map(InlineOperand::Value))
             .collect();
-        self.splice(ir, site, lambda.function, operands, Vec::new())?;
+        let written = self.definition_stacks.get(&lambda.function).cloned();
+        let running = written.map(|written| std::mem::replace(&mut self.stack, written));
+        let expanded = self.splice_bound(
+            ir,
+            site,
+            lambda.function,
+            operands,
+            Vec::new(),
+            &lambda.bindings,
+        );
+        if let Some(running) = running {
+            self.stack = running;
+        }
+        expanded?;
         Ok(())
     }
 

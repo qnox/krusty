@@ -225,6 +225,7 @@ impl Checker<'_> {
                     .last()
                     .map(|(_, name)| name.clone())
                     .unwrap_or_default(),
+                segment: None,
             }),
             (ResolvedQualifier::Value, _) => Ok(None),
             (ResolvedQualifier::Classifier(_), None) => unreachable!("classifier has applied type"),
@@ -496,6 +497,33 @@ impl Checker<'_> {
             .call_type_args
             .get(&expression.0)
             .is_some_and(|arguments| !arguments.is_empty())
+    }
+
+    /// Resolve `name` as a nested classifier reachable from callable-reference qualifier `owner`.
+    /// A supertype's nested classifier is a member of `owner` only when it is `inner`:
+    /// `Derived::Inner` names the inherited inner class, whereas `Derived::Nested` is not a
+    /// member of `Derived`.
+    pub(super) fn callable_reference_nested_classifier(
+        &self,
+        owner: TypeName,
+        name: &str,
+    ) -> crate::symbol_resolver::InheritedNestedClassifier {
+        let source = self.fed_source();
+        crate::symbol_resolver::inherited_nested_classifier_name(
+            name,
+            vec![owner],
+            |current| {
+                crate::symbol_resolver::direct_supertypes(&source, Ty::obj_name(current))
+                    .into_iter()
+                    .filter_map(Ty::kotlin_class_internal)
+                    .collect()
+            },
+            |candidate| {
+                source.classifier(candidate).is_some_and(|classifier| {
+                    candidate.nested_owner() == Some(owner) || classifier.outer_instance.is_some()
+                })
+            },
+        )
     }
 }
 
