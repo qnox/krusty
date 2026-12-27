@@ -2820,3 +2820,14 @@ fn flexible_lambda_inputs(
     }
     shape
 }
+
+/// Whether the callable type a lambda argument is checked against has a `Unit` result, which puts
+/// the lambda's last expression in statement position. Ordinary and safe calls share this rule.
+pub(super) fn expects_unit_result(expected: Option<Ty>) -> bool {
+    expected.is_some_and(|expected| {
+        matches!(
+            expected.non_null().kind(),
+            TyKind::Fun(signature) if signature.ret == Ty::Unit
+        )
+    })
+}

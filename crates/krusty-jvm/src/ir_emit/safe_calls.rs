@@ -197,8 +197,7 @@ impl Emitter<'_> {
                         (when::keeps_discarded_value(true, ty).then_some(ty), false)
                     } else {
                         let scalar = self.discarded_safe_call_scalar_wrapper(*selector);
-                        let selector_to_unit = scalar.is_some()
-                            && self.lambda_body_scope.discards_unit_at(expression)
+                        let selector_to_unit = self.lambda_body_scope.discards_unit_at(expression)
                             && crate::line_numbers::realizes_inlined_call(
                                 self.ir,
                                 safe_call_selector_boundary(self.ir, *selector),
