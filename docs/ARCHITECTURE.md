@@ -105,7 +105,13 @@ can use `--include-build`; releases include a portable local Maven repository wi
 and plugin-marker publications. The Kotlin JVM plugin still owns source sets, `project()` edges,
 compiler options, classpaths, friend paths,
 and compile outputs. The public Kotlin task is disabled and depends on a typed, cacheable replacement
-task whose `ExecOperations` and `FileSystemOperations` are injected by Gradle. The replacement execs
+task whose `FileSystemOperations` is injected by Gradle. Every krusty task of a build, the support
+check and the classpath fingerprint included, sends its command line to one `krusty command-server`
+process that a shared build service holds, so what one task reads of the classpath the next does not
+read again; the process ends with the build. It runs in the Gradle daemon's directory, where the
+Kotlin Gradle plugin and kotlinc resolve a relative path in a compile's arguments. A command line
+that ends that process, or panics in it, is run again in a process of its own, whose report is the
+task's. The replacement runs
 the krusty binary (`-Pkrusty.binary`, `KRUSTY_BIN`, or else the plugin release's own compiler,
 downloaded once into the Gradle user home and checked against the release's `SHA256SUMS`, whose
 OpenPGP signature must chain to the root key bundled in the plugin) with the task's complete `.kt` and same-module
