@@ -367,6 +367,10 @@ impl Body<'_> {
             .ref_cast(false, HeapType::Concrete(member.table))
             .struct_get(member.table, slot_field(member.slot))
             .call_ref(member.signature);
+        if self.declared_reads.contains(&id) {
+            // The read that follows tests the reference at the declaration's result.
+            return Ok(());
+        }
         self.coerce_emitted_value(result, frame.applied_result)?;
         match self.type_of(id)? {
             Some(ty) => self.coerce_emitted_value(frame.applied_result, ty),
@@ -476,6 +480,10 @@ impl Body<'_> {
         }
         let stub = self.runtime.objects.interfaces.stub(self.module, member);
         self.code.call(stub);
+        if self.declared_reads.contains(&id) {
+            // The read that follows tests the reference at the declaration's result.
+            return Ok(());
+        }
         let result = if let Some(frame) = &frame {
             self.coerce_emitted_value(result, frame.applied_result)?;
             frame.applied_result
