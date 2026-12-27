@@ -243,7 +243,8 @@ impl Checker<'_> {
             ) {
                 let conditional = ExprId(index as u32);
                 terminal_value_expressions(self.file, conditional, &|_| true, &mut values);
-                branches.extend(values.drain(..).filter(|&value| value != conditional));
+                branches.extend(values.drain(..));
+                branches.insert(conditional);
             }
         }
         branches
