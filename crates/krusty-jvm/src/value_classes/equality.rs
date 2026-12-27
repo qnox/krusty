@@ -11,9 +11,13 @@
 //! An operand that is not already a variable read goes to a temporary, in source order, which the
 //! bytecode optimizer folds back onto the stack as kotlinc's does. `!=` negates the same
 //! expression. Two boxed operands, or a value class only on the right, keep the boxed `areEqual`.
+//!
+//! A generated member's property comparison is the same `==`, so it takes the same specialization:
+//! a data class's through this pass, a value class's where its `equals-impl` is built, since the
+//! pass does not visit a generated static.
 
 use super::{desc, erase, Repr, ReprCtx, Under};
-use krusty::ir::{Callee, ExprId, IrBinOp, IrConst, IrExpr, IrFile};
+use krusty::ir::{Callee, ExprId, IrBinOp, IrConst, IrExpr, IrFile, IrIntrinsic};
 use krusty::libraries::InlineKind;
 use krusty::types::{Ty, TypeName};
 
@@ -23,6 +27,9 @@ pub(super) struct Equality {
     value_class: TypeName,
     left: Operand,
     right: Operand,
+    /// A null-checked operand that is already a variable read is copied to a temporary as well, as
+    /// kotlinc copies the operands of a value class's `equals-impl`.
+    copies_reads: bool,
 }
 
 /// How one operand is carried.
@@ -95,7 +102,65 @@ pub(super) fn specialize(ctx: &ReprCtx<'_>, left: ExprId, right: ExprId) -> Opti
         value_class,
         left,
         right,
+        copies_reads: false,
     })
+}
+
+/// The comparison a value class's `equals-impl` makes of its property held in the locals `left` and
+/// `right`, when the property's type is itself a value class carried unboxed. Temporaries start at
+/// `fresh`.
+pub(super) fn unboxed_property_comparison(
+    ir: &mut IrFile,
+    under: &Under,
+    declared: Ty,
+    (left, right): (ExprId, ExprId),
+    mut fresh: u32,
+) -> Option<ExprId> {
+    let owner = declared.non_null().obj_internal()?;
+    let carrier = erase(under.get(&owner)?, under);
+    let nullable = declared.is_nullable();
+    if !nullable {
+        return Some(compare(ir, owner, &carrier, true, left, right));
+    }
+    if super::nullable_is_boxed(owner, under) {
+        return None;
+    }
+    let operand = Operand {
+        nullable,
+        unboxed: true,
+        ty: Ty::nullable(carrier),
+    };
+    let comparison = ir.add_expr(IrExpr::primitive_bin_op(IrBinOp::Eq, left, right));
+    let equality = Equality {
+        value_class: owner,
+        left: operand,
+        right: operand,
+        copies_reads: true,
+    };
+    realize(ir, comparison, equality, under, &mut fresh);
+    Some(comparison)
+}
+
+/// The specialization of the property comparison a generated `equals` makes at `id`.
+pub(super) fn specialize_generated_property(ctx: &ReprCtx<'_>, id: ExprId) -> Option<Equality> {
+    let (left, right) = generated_property_operands(&ctx.exprs[id as usize])?;
+    specialize(ctx, left, right)
+}
+
+fn generated_property_operands(expression: &IrExpr) -> Option<(ExprId, ExprId)> {
+    let IrExpr::Call { callee, args, .. } = expression else {
+        return None;
+    };
+    match (&**callee, args.as_slice()) {
+        (
+            Callee::Intrinsic {
+                operation: IrIntrinsic::GeneratedPropertyEquals { .. },
+                ..
+            },
+            &[left, right],
+        ) => Some((left, right)),
+        _ => None,
+    }
 }
 
 /// Rewrite the `==`/`!=` at `id` as `equality`. `fresh` is the next unused local slot.
@@ -110,12 +175,17 @@ pub(super) fn realize(
         IrExpr::PrimitiveBinOp { op, lhs, rhs, .. } | IrExpr::Equality { op, lhs, rhs, .. } => {
             (op, lhs, rhs)
         }
-        _ => unreachable!("a specialized equality is a primitive or recorded `==`/`!=`"),
+        ref other => {
+            let (lhs, rhs) = generated_property_operands(other)
+                .expect("a specialized equality is `==`/`!=` or a generated property comparison");
+            (IrBinOp::Eq, lhs, rhs)
+        }
     };
     let Equality {
         value_class: owner,
         left,
         right,
+        copies_reads,
     } = equality;
     let carrier = under
         .get(&owner)
@@ -135,7 +205,7 @@ pub(super) fn realize(
     }
     let mut stmts = Vec::new();
     let mut hold = |ir: &mut IrFile, value: ExprId, ty: Ty| match ir.exprs[value as usize] {
-        IrExpr::GetValue(slot) => slot,
+        IrExpr::GetValue(slot) if !copies_reads => slot,
         _ => {
             let slot = *fresh;
             *fresh += 1;
@@ -245,6 +315,27 @@ pub(super) fn compare(
     ir.call_declared_params
         .insert(call, vec![value, right_parameter].into_boxed_slice());
     call
+}
+
+/// The actual value passed to the already-selected `equals(Any?)` declaration. Common IR keeps the
+/// checked widening to `Any?`; JVM value-class realization needs the value underneath when two
+/// unboxed instances can compare their carriers directly.
+pub(super) fn value_class_equals_argument(exprs: &[IrExpr], argument: ExprId) -> ExprId {
+    match &exprs[argument as usize] {
+        IrExpr::TypeOp {
+            op: krusty::ir::IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } if type_operand
+            .non_null()
+            .obj_internal()
+            .is_some_and(|classifier| classifier == krusty::types::wk::any()) =>
+        {
+            *arg
+        }
+        _ => argument,
+    }
 }
 
 /// `if (slot == null) when_null else otherwise`.
