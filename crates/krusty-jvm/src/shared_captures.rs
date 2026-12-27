@@ -5,19 +5,10 @@
 //! constructor parameters as `kotlin.jvm.internal.Ref` holders without making that JVM choice part
 //! of frontend semantics.
 
-use krusty::fx_hash::{HashMap, HashSet};
+use krusty::fx_hash::HashMap;
 
-use krusty::ir::{ClassId, ExprId, IrExpr, IrFile, IrTypeOp};
+use krusty::ir::{ClassId, IrExpr, IrFile};
 use krusty::types::{Ty, TyKind, TypeName};
-
-/// Each shared-cell slot's declared type and the expressions that declare it.
-type DeclaredCells = HashMap<u32, (Ty, Vec<ExprId>)>;
-/// A captured slot, the implementation parameter that carries it, and the holder it requires.
-type CapturedCell = (u32, Option<(u32, u32)>, Ty);
-/// One implementation parameter capturing a slot, with the holder that edge requires.
-type SlotCapture = (Option<(u32, u32)>, Ty);
-/// A read or write of a cell: the access, the cell expression and the accessed type.
-type CellAccess = (ExprId, ExprId, Ty);
 
 const OBJECT_REF: &str = "kotlin/jvm/internal/Ref$ObjectRef";
 
@@ -30,43 +21,17 @@ pub(super) fn is_object_cell(name: TypeName) -> bool {
 
 /// The JVM holder class and its `element` field descriptor for one captured element type.
 pub(crate) fn holder_class(elem: &Ty) -> (&'static str, &'static str) {
-    if elem.is_nullable() {
-        return ("kotlin/jvm/internal/Ref$ObjectRef", "Ljava/lang/Object;");
-    }
-    match elem.non_null().kind() {
-        TyKind::INT | TyKind::UINT => ("kotlin/jvm/internal/Ref$IntRef", "I"),
-        TyKind::LONG | TyKind::ULONG => ("kotlin/jvm/internal/Ref$LongRef", "J"),
-        TyKind::FLOAT => ("kotlin/jvm/internal/Ref$FloatRef", "F"),
-        TyKind::DOUBLE => ("kotlin/jvm/internal/Ref$DoubleRef", "D"),
-        TyKind::BOOLEAN => ("kotlin/jvm/internal/Ref$BooleanRef", "Z"),
-        TyKind::CHAR => ("kotlin/jvm/internal/Ref$CharRef", "C"),
-        TyKind::BYTE | TyKind::UBYTE => ("kotlin/jvm/internal/Ref$ByteRef", "B"),
-        TyKind::SHORT | TyKind::USHORT => ("kotlin/jvm/internal/Ref$ShortRef", "S"),
-        TyKind::Obj(name, _) if name.matches("kotlin/Int") || name.matches("kotlin/UInt") => {
-            ("kotlin/jvm/internal/Ref$IntRef", "I")
-        }
-        TyKind::Obj(name, _) if name.matches("kotlin/Long") || name.matches("kotlin/ULong") => {
-            ("kotlin/jvm/internal/Ref$LongRef", "J")
-        }
-        TyKind::Obj(name, _) if name.matches("kotlin/Float") => {
-            ("kotlin/jvm/internal/Ref$FloatRef", "F")
-        }
-        TyKind::Obj(name, _) if name.matches("kotlin/Double") => {
-            ("kotlin/jvm/internal/Ref$DoubleRef", "D")
-        }
-        TyKind::Obj(name, _) if name.matches("kotlin/Boolean") => {
-            ("kotlin/jvm/internal/Ref$BooleanRef", "Z")
-        }
-        TyKind::Obj(name, _) if name.matches("kotlin/Char") => {
-            ("kotlin/jvm/internal/Ref$CharRef", "C")
-        }
-        TyKind::Obj(name, _) if name.matches("kotlin/Byte") || name.matches("kotlin/UByte") => {
-            ("kotlin/jvm/internal/Ref$ByteRef", "B")
-        }
-        TyKind::Obj(name, _) if name.matches("kotlin/Short") || name.matches("kotlin/UShort") => {
-            ("kotlin/jvm/internal/Ref$ShortRef", "S")
-        }
-        _ => ("kotlin/jvm/internal/Ref$ObjectRef", "Ljava/lang/Object;"),
+    use krusty::ir::shared_cell_aliases::holders::ElementCell;
+    match ElementCell::of(elem) {
+        ElementCell::Int => ("kotlin/jvm/internal/Ref$IntRef", "I"),
+        ElementCell::Long => ("kotlin/jvm/internal/Ref$LongRef", "J"),
+        ElementCell::Float => ("kotlin/jvm/internal/Ref$FloatRef", "F"),
+        ElementCell::Double => ("kotlin/jvm/internal/Ref$DoubleRef", "D"),
+        ElementCell::Boolean => ("kotlin/jvm/internal/Ref$BooleanRef", "Z"),
+        ElementCell::Char => ("kotlin/jvm/internal/Ref$CharRef", "C"),
+        ElementCell::Byte => ("kotlin/jvm/internal/Ref$ByteRef", "B"),
+        ElementCell::Short => ("kotlin/jvm/internal/Ref$ShortRef", "S"),
+        ElementCell::Object => ("kotlin/jvm/internal/Ref$ObjectRef", "Ljava/lang/Object;"),
     }
 }
 
@@ -156,306 +121,33 @@ pub(super) fn lower_class_capture_slots(ir: &mut IrFile) {
     }
 }
 
-/// Put a specialized shared cell back on the holder an uncloned escaping lambda still takes.
-///
-/// Inlining substitutes a type parameter in the copied template, including `RefNew`/`RefGet`/
-/// `RefSet`. That selects a primitive holder when the argument is `Int`. The lambda's
-/// implementation is not cloned for an ordinary parameter, and its capture parameter stays the
-/// erased `Ref$ObjectRef`. The cell has to use that holder; a primitive element is boxed into it
-/// and unboxed on the way out. A capture whose recorded element already selects the same holder,
-/// including a primitive cell an inlined lambda splices, is left alone.
+/// The JVM's holder of each shared cell: one `Ref` class per primitive and the object cell.
+fn jvm_holders() -> krusty::ir::shared_cell_aliases::holders::CellHolders<'static> {
+    krusty::ir::shared_cell_aliases::holders::CellHolders {
+        holder: &|element| holder_class(element).0,
+        erased: OBJECT_REF,
+        constructor_cell: &erased_cell_element,
+    }
+}
+
+/// Put a specialized shared cell back on the holder an uncloned escaping lambda still takes; see
+/// [`krusty::ir::shared_cell_aliases::holders`].
 pub(crate) fn restore_erased_escaping_capture_holders(ir: &mut IrFile) {
-    let bodies = ir
-        .functions
-        .iter()
-        .filter_map(|function| function.body)
-        .collect::<Vec<_>>();
-    for body in bodies {
-        restore_body(ir, body);
-    }
-}
-
-fn restore_body(ir: &mut IrFile, body: ExprId) {
-    let declarations = krusty::ir::value_namespace_expressions(ir, body)
-        .into_iter()
-        .filter_map(|expression| match ir.expr(expression) {
-            IrExpr::Variable { index, .. } => Some((*index, expression)),
-            _ => None,
-        })
-        .collect::<HashMap<_, _>>();
-    let mut declared: DeclaredCells = HashMap::default();
-    let mut captured: Vec<CapturedCell> = Vec::new();
-    let mut reads: Vec<CellAccess> = Vec::new();
-    let mut writes: Vec<CellAccess> = Vec::new();
-    collect_body(
+    krusty::ir::shared_cell_aliases::holders::restore_erased_escaping_capture_holders(
         ir,
-        body,
-        &mut declared,
-        &mut captured,
-        &mut reads,
-        &mut writes,
+        &jvm_holders(),
     );
-
-    // One slot can be captured by several implementations. Each implementation's current
-    // parameter is the holder that edge requires. The semantic type recorded when the capture
-    // was built is not that holder: value-class lowering may already have specialized both the
-    // cell and the parameter to `IntRef` while the record still names the value class.
-    let mut captures_by_slot: HashMap<u32, Vec<SlotCapture>> = HashMap::default();
-    for (slot, parameter, required) in captured {
-        captures_by_slot
-            .entry(slot)
-            .or_default()
-            .push((parameter, required));
-    }
-    let mut erased_of = HashMap::default();
-    let mut retargeted = Vec::new();
-    for (slot, edges) in captures_by_slot {
-        let Some((specialized, _)) = declared.get(&slot) else {
-            continue;
-        };
-        let specialized_holder = holder_class(specialized).0;
-        if edges
-            .iter()
-            .all(|(_, required)| holder_class(required).0 == specialized_holder)
-        {
-            continue;
-        }
-        // A shared implementation over an erased type parameter requires ObjectRef. If another
-        // implementation was specialized to a primitive holder, move that exact capture contract
-        // to the erased holder too; two holder objects could not represent one mutable source var.
-        let Some(erased) = edges
-            .iter()
-            .map(|(_, required)| *required)
-            .find(|required| holder_class(required).0 == OBJECT_REF)
-        else {
-            continue;
-        };
-        for (parameter, required) in edges {
-            // A constructor's holder is its class's ABI and is never moved.
-            if let Some((function, ordinal)) = parameter {
-                if holder_class(&required).0 != OBJECT_REF {
-                    retargeted.push((function, ordinal, erased));
-                }
-            }
-        }
-        erased_of.insert(slot, erased);
-    }
-    if erased_of.is_empty() {
-        return;
-    }
-    for (function, ordinal, erased) in retargeted {
-        retarget_capture_parameter(ir, function, ordinal, erased);
-    }
-    for (id, holder, element) in reads {
-        let Some(slot) = value_slot(ir, holder) else {
-            continue;
-        };
-        let Some(erased) = erased_of.get(&slot).copied() else {
-            continue;
-        };
-        if holder_class(&element).0 == holder_class(&erased).0 {
-            continue;
-        }
-        krusty::trace_compiler!(
-            "lower",
-            "erased shared-cell read slot={slot} element={element:?} holder={erased:?}"
-        );
-        reread_through_erased_holder(ir, id, element, erased);
-    }
-    for (id, holder, element) in writes {
-        let Some(slot) = value_slot(ir, holder) else {
-            continue;
-        };
-        let Some(erased) = erased_of.get(&slot).copied() else {
-            continue;
-        };
-        if holder_class(&element).0 == holder_class(&erased).0 {
-            continue;
-        }
-        box_into_erased_holder(ir, id, erased);
-    }
-    for (slot, (_, holders)) in declared {
-        let Some(erased) = erased_of.get(&slot).copied() else {
-            continue;
-        };
-        for holder in holders {
-            let IrExpr::RefNew { elem, init } = ir.expr(holder) else {
-                continue;
-            };
-            let operand_declaration = init
-                .and_then(|init| value_slot(ir, init))
-                .and_then(|slot| declarations.get(&slot).copied())
-                .filter(|declaration| ir.call_operand_bindings.contains(declaration))
-                .filter(|declaration| ir.inline_declared_type(*declaration).is_some());
-            if holder_class(elem).0 == holder_class(&erased).0 {
-                continue;
-            }
-            krusty::trace_compiler!(
-                "lower",
-                "erased shared-cell slot={slot} element={elem:?} holder={erased:?}"
-            );
-            box_into_erased_holder(ir, holder, erased);
-            // The holder crosses an escaping closure's declaration-erased capture boundary. Its
-            // initializer is the exact materialized inline operand recorded by common lowering;
-            // preserve that declaration type in the physical slot too, so boxing happens at the
-            // inline-call boundary rather than later at the holder write.
-            if let Some(declaration) = operand_declaration {
-                let declared = ir
-                    .inline_declared_type(declaration)
-                    .expect("filtered inline declaration type");
-                if let IrExpr::Variable { ty, .. } = &mut ir.exprs[declaration as usize] {
-                    *ty = declared;
-                }
-            }
-        }
-    }
-}
-
-/// Move one implementation's exact shared-capture parameter to `erased`, including every access
-/// through that parameter. This keeps all consumers of one mutable source cell on the same holder.
-fn retarget_capture_parameter(ir: &mut IrFile, function: u32, ordinal: u32, erased: Ty) {
-    let Some(parameter) = ir
-        .functions
-        .get_mut(function as usize)
-        .and_then(|function| function.params.get_mut(ordinal as usize))
-    else {
-        return;
-    };
-    if holder_class(parameter).0 == holder_class(&erased).0 {
-        return;
-    }
-    *parameter = erased;
-    if let Some(element) = ir.shared_capture_parameters.get_mut(&(function, ordinal)) {
-        *element = erased;
-    }
-    let Some(body) = ir
-        .functions
-        .get(function as usize)
-        .and_then(|function| function.body)
-    else {
-        return;
-    };
-    let expressions = krusty::ir::value_namespace_expressions(ir, body);
-    let mut reads = Vec::new();
-    let mut writes = Vec::new();
-    for id in expressions {
-        match ir.expr(id) {
-            IrExpr::RefGet { holder, elem } if value_slot(ir, *holder) == Some(ordinal) => {
-                reads.push((id, *elem));
-            }
-            IrExpr::RefSet { holder, elem, .. } if value_slot(ir, *holder) == Some(ordinal) => {
-                writes.push((id, *elem));
-            }
-            _ => {}
-        }
-    }
-    for (id, specialized) in reads {
-        if holder_class(&specialized).0 != holder_class(&erased).0 {
-            reread_through_erased_holder(ir, id, specialized, erased);
-        }
-    }
-    for (id, specialized) in writes {
-        if holder_class(&specialized).0 != holder_class(&erased).0 {
-            box_into_erased_holder(ir, id, erased);
-        }
-    }
 }
 
 /// Reconcile a lambda class's captured parameters with their exact shared-cell contracts before
-/// class realization consumes the parameter ordinals. An inline specialization may specialize the
-/// body access to a primitive while the declaration-owned capture edge remains erased; reads and
-/// writes must be adapted while that stable `(function, ordinal)` identity is still available.
+/// class realization consumes the parameter ordinals.
 pub(super) fn realize_lambda_capture_parameters(ir: &mut IrFile, function: u32, captured: usize) {
-    let contracts = (0..captured)
-        .filter_map(|ordinal| {
-            let ordinal = u32::try_from(ordinal).expect("lambda capture ordinal fits u32");
-            ir.shared_capture_parameters
-                .get(&(function, ordinal))
-                .copied()
-                .map(|element| (ordinal, element))
-        })
-        .collect::<Vec<_>>();
-    for (ordinal, element) in contracts {
-        retarget_capture_parameter(ir, function, ordinal, element);
-    }
-}
-
-fn reread_through_erased_holder(ir: &mut IrFile, id: ExprId, specialized: Ty, erased: Ty) {
-    let moved = ir.exprs[id as usize].clone();
-    let moved_id = ir.add_expr(moved);
-    if let IrExpr::RefGet { elem, .. } = &mut ir.exprs[moved_id as usize] {
-        *elem = erased;
-    }
-    ir.exprs[id as usize] = IrExpr::type_op(IrTypeOp::ImplicitCoercion, moved_id, specialized);
-}
-
-fn box_into_erased_holder(ir: &mut IrFile, id: ExprId, erased: Ty) {
-    match ir.expr(id) {
-        IrExpr::RefNew { init, .. } => {
-            let init = *init;
-            let init = init.map(|value| coerce_to(ir, value, erased));
-            if let IrExpr::RefNew { elem, init: slot } = &mut ir.exprs[id as usize] {
-                *elem = erased;
-                *slot = init;
-            }
-        }
-        IrExpr::RefSet { value, .. } => {
-            let value = *value;
-            let value = coerce_to(ir, value, erased);
-            if let IrExpr::RefSet {
-                elem, value: slot, ..
-            } = &mut ir.exprs[id as usize]
-            {
-                *elem = erased;
-                *slot = value;
-            }
-        }
-        _ => {}
-    }
-}
-
-fn coerce_to(ir: &mut IrFile, value: ExprId, target: Ty) -> ExprId {
-    ir.add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, value, target))
-}
-
-fn value_slot(ir: &IrFile, expr: ExprId) -> Option<u32> {
-    match ir.expr(expr) {
-        IrExpr::GetValue(slot) => Some(*slot),
-        _ => None,
-    }
-}
-
-enum BodyNode {
-    Lambda {
-        function: u32,
-        captures: Vec<ExprId>,
-    },
-    /// An instance of a class whose constructor takes shared cells, such as a lambda class another
-    /// declaration wrote: its constructor fixes each cell's holder.
-    Construct {
-        arguments: Vec<ExprId>,
-        parameters: Vec<Ty>,
-    },
-    Variable {
-        index: u32,
-        init: Option<ExprId>,
-    },
-    Read {
-        holder: ExprId,
-        element: Ty,
-    },
-    Write {
-        holder: ExprId,
-        element: Ty,
-    },
-    Descend,
-}
-
-/// The constructor parameters of a lambda class this file declares: one per field.
-fn lambda_class_constructor(ir: &IrFile, internal: TypeName) -> Option<Vec<Ty>> {
-    let class = &ir.classes[ir.class_id_by_name(internal)? as usize];
-    class.lambda.as_ref()?;
-    Some(class.fields.iter().map(|field| field.ty).collect())
+    krusty::ir::shared_cell_aliases::holders::realize_lambda_capture_parameters(
+        ir,
+        function,
+        captured,
+        &jvm_holders(),
+    );
 }
 
 /// The element a constructor parameter of the erased `Ref$ObjectRef<T>` holder carries.
@@ -469,125 +161,10 @@ fn erased_cell_element(parameter: Ty) -> Option<Ty> {
     arguments.first().copied()
 }
 
-fn collect_body(
-    ir: &IrFile,
-    root: ExprId,
-    declared: &mut DeclaredCells,
-    captured: &mut Vec<CapturedCell>,
-    reads: &mut Vec<CellAccess>,
-    writes: &mut Vec<CellAccess>,
-) {
-    let mut pending = vec![root];
-    let mut seen = HashSet::default();
-    while let Some(id) = pending.pop() {
-        if !seen.insert(id) {
-            continue;
-        }
-        let node = match ir.expr(id) {
-            IrExpr::Lambda {
-                impl_fn, captures, ..
-            } => BodyNode::Lambda {
-                function: *impl_fn,
-                captures: captures.clone(),
-            },
-            IrExpr::New {
-                internal,
-                args,
-                ctor_params,
-                ..
-            // A foreign class publishes its physical constructor parameters on the expression;
-            // a lambda class realized in this file owns the same contract in its capture fields.
-            } => match ctor_params
-                .clone()
-                .or_else(|| lambda_class_constructor(ir, *internal))
-            {
-                Some(parameters) => BodyNode::Construct {
-                    arguments: args.clone(),
-                    parameters,
-                },
-                None => BodyNode::Descend,
-            },
-            IrExpr::Variable { index, init, .. } => BodyNode::Variable {
-                index: *index,
-                init: *init,
-            },
-            IrExpr::RefGet { holder, elem } => BodyNode::Read {
-                holder: *holder,
-                element: *elem,
-            },
-            IrExpr::RefSet { holder, elem, .. } => BodyNode::Write {
-                holder: *holder,
-                element: *elem,
-            },
-            _ => BodyNode::Descend,
-        };
-        match node {
-            BodyNode::Lambda { function, captures } => {
-                for (ordinal, capture) in captures.iter().copied().enumerate() {
-                    let ordinal = u32::try_from(ordinal).expect("capture ordinal fits u32");
-                    if ir
-                        .shared_capture_parameters
-                        .contains_key(&(function, ordinal))
-                    {
-                        let required = ir
-                            .functions
-                            .get(function as usize)
-                            .and_then(|function| function.params.get(ordinal as usize))
-                            .copied();
-                        if let (Some(slot), Some(required)) = (value_slot(ir, capture), required) {
-                            captured.push((slot, Some((function, ordinal)), required));
-                        }
-                    }
-                    pending.push(capture);
-                }
-            }
-            BodyNode::Construct {
-                arguments,
-                parameters,
-            } => {
-                for (argument, parameter) in arguments.iter().copied().zip(parameters) {
-                    if let (Some(slot), Some(element)) =
-                        (value_slot(ir, argument), erased_cell_element(parameter))
-                    {
-                        captured.push((slot, None, element));
-                    }
-                }
-                pending.extend(arguments);
-            }
-            BodyNode::Variable { index, init } => {
-                if let Some(init) = init {
-                    if let IrExpr::RefNew { elem, .. } = ir.expr(init) {
-                        declared
-                            .entry(index)
-                            .or_insert_with(|| (*elem, Vec::new()))
-                            .1
-                            .push(init);
-                    }
-                    pending.push(init);
-                }
-            }
-            BodyNode::Read { holder, element } => {
-                reads.push((id, holder, element));
-                pending.push(holder);
-            }
-            BodyNode::Write { holder, element } => {
-                writes.push((id, holder, element));
-                pending.push(holder);
-                if let IrExpr::RefSet { value, .. } = ir.expr(id) {
-                    pending.push(*value);
-                }
-            }
-            BodyNode::Descend => {
-                krusty::ir::for_each_child(&ir.exprs, id, &mut |child| pending.push(child));
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use krusty::ir::{IrClass, IrCtorArg, IrField};
+    use krusty::ir::{IrClass, IrCtorArg, IrField, IrTypeOp};
 
     #[test]
     fn realizes_only_marked_class_capture_slots() {
