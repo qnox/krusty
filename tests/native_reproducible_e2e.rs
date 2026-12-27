@@ -49,6 +49,28 @@ fn native_objects_are_identical_across_compilations() {
     }
 }
 
+/// A coroutine program pulls `kotlin.Result` in from the standard library, a value class whose
+/// members each need a box-reading bridge. The bridges are defined from one lookup of the class
+/// tables, so their order is the order those are visited in.
+#[test]
+fn native_value_class_bridges_are_laid_out_in_one_order() {
+    let source = include_str!("box_regressions/UnitFunctionDiscardingResultResumesCaller.kt");
+    let sources = [("Coroutines", source)];
+    let target = krusty_native::NativeTarget::host().expect("a Native host");
+    let first = match common::native_objects(&sources, target, None) {
+        Ok(first) => first,
+        Err(common::native_backend::NativeBox::Unavailable) => return,
+        Err(other) => panic!("the program must compile: {other:?}"),
+    };
+    for _ in 0..8 {
+        let again = common::native_objects(&sources, target, None).expect("a later compilation");
+        assert_eq!(first.len(), again.len());
+        for (index, (a, b)) in first.iter().zip(&again).enumerate() {
+            assert!(a == b, "object {index} differs between compilations");
+        }
+    }
+}
+
 fn wasm_artifacts(
     sources: &[(&str, &str)],
     target: krusty_wasm::WasmTarget,

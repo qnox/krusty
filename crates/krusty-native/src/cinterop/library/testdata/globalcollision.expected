@@ -5,9 +5,6 @@ module_name: <globalcollision>
 package: globalcollision
 default/linkdata/package_globalcollision/
 === default/linkdata/package_globalcollision/0_globalcollision.knm
-package {
-  package_fq_name: globalcollision
-}
 class {
   flags: 7
   fq_name: globalcollision/S

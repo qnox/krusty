@@ -150,6 +150,22 @@ fn realized_callee_frame_name<'a>(
     written.or(realized).unwrap_or(fallback)
 }
 
+/// The name of the frame kotlinc 2.5 opens for the adapter of a callable reference to an inline
+/// function placed as an inline lambda: `$i$f$<enclosing function>$<target>`, each spelled as a
+/// frame marker spells its callee.
+pub(super) fn inline_reference_frame_name(
+    ir: &IrFile,
+    enclosing: FunId,
+    target: Option<FunId>,
+    source_target: &str,
+) -> String {
+    format!(
+        "$i$f${}${}",
+        realized_callee_frame_name(ir, Some(enclosing), ""),
+        realized_callee_frame_name(ir, target, source_target),
+    )
+}
+
 /// The name of an inline-depth marker local, or `None` for any other local and for a lambda
 /// marker whose class provenance was never realized.
 fn marker_name(ir: &IrFile, declaration: ExprId) -> Option<String> {

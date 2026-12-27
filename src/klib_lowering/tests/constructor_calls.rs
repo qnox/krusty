@@ -204,8 +204,21 @@ fn a_compiled_constructor_authenticates_the_provider_paired_callback_type() {
         .external_callable_by_dependency(&identity)
         .unwrap();
     let selected = provider.klib_body_callable().unwrap();
-    super::super::constructor_calls::authenticate(selected, libraries.declaration_bodies())
-        .unwrap_or_else(|reason| panic!("the exact compiled constructor: {reason:?}"));
+    let declaration =
+        super::super::constructor_calls::authenticate(selected, libraries.declaration_bodies())
+            .unwrap_or_else(|reason| panic!("the exact compiled constructor: {reason:?}"));
+    // A call passes the callback at the physical type the producer's constructor takes: the
+    // composer and change mask precede the result of the declared `@Composable` function type.
+    assert_eq!(
+        declaration.declared_parameters(),
+        [
+            Ty::fun(
+                vec![Ty::obj("androidx/compose/runtime/Composer"), Ty::Int],
+                Ty::Unit
+            ),
+            Ty::obj("kotlin/String")
+        ]
+    );
 
     let trees = read_declaration_trees(&KlibArchive::open(&path).unwrap()).unwrap();
     let mut trees = trees.into_trees();

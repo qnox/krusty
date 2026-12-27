@@ -128,6 +128,17 @@ fn a_reified_contravariant_intersection_argument_describes_nothing() {
 }
 
 #[test]
+fn a_type_describes_its_arguments() {
+    // Star, `in`, `out` and invariant projections, nested and nullable arguments, and a class
+    // with a recursively bounded parameter: kotlinc-native builds each through the stdlib's own
+    // `KTypeProjectionList`, as this target does from the static object's arrays.
+    both(
+        include_str!("box_regressions/typeOfArguments.kt"),
+        "TypeOfArguments",
+    );
+}
+
+#[test]
 fn files_naming_one_type_share_its_object_and_its_class() {
     // Portable: the files' types are equal, hash alike and name one classifier.
     let declarations = (

@@ -122,6 +122,9 @@ fn bind_import_path(
                     || owner_type
                         .as_ref()
                         .is_some_and(|owner| owner.is_enum_entry(segment))
+                    || owner_type.as_ref().is_some_and(|declared| {
+                        declared.classifier_property(owner, segment).is_some()
+                    })
                     || (owner_type.as_ref().is_some_and(|owner| owner.is_object())
                         && !matches!(inherited, Callables::None))
                 {

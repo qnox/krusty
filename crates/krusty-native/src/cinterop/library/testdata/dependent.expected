@@ -1,0 +1,120 @@
+default/
+default/linkdata/
+=== default/linkdata/module
+module_name: <dependent>
+package: dependent
+default/linkdata/package_dependent/
+=== default/linkdata/package_dependent/0_dependent.knm
+class {
+  flags: 7
+  fq_name: dependent/dep_box
+  companion_object_name: Companion
+  supertype: kotlinx/cinterop/CStructVar
+  nested_class_name: Companion
+  constructor {
+    value_parameter {
+      name: rawPtr
+      type: kotlin/native/internal/NativePtr /* = ^kotlinx/cinterop/NativePtr */
+    }
+  }
+  property {
+    name: corner
+    return_type: base/base_point
+    getter_flags: 199
+    getter_annotation: @kotlinx/cinterop/internal/CStruct.MemberAt(offset = long(0))
+  }
+  property {
+    name: id
+    return_type: kotlin/UInt /* = ^base/base_id */
+    setter_value_parameter {
+      name: value
+      type: kotlin/UInt /* = ^base/base_id */
+    }
+    getter_flags: 199
+    setter_flags: 199
+    flags: 1798
+    getter_annotation: @kotlinx/cinterop/internal/CStruct.MemberAt(offset = long(8))
+    setter_annotation: @kotlinx/cinterop/internal/CStruct.MemberAt(offset = long(8))
+  }
+  property {
+    name: color
+    return_type: base/base_color
+    setter_value_parameter {
+      name: value
+      type: base/base_color
+    }
+    getter_flags: 199
+    setter_flags: 199
+    flags: 1798
+    getter_annotation: @kotlinx/cinterop/internal/CStruct.MemberAt(offset = long(12))
+    setter_annotation: @kotlinx/cinterop/internal/CStruct.MemberAt(offset = long(12))
+  }
+  annotation: @kotlinx/cinterop/internal/CStruct(spelling = string("struct  { struct  { int x; int y; } corner; unsigned int id; unsigned int color; }"))
+  annotation: @kotlinx/cinterop/ExperimentalForeignApi()
+}
+class {
+  flags: 391
+  fq_name: dependent/dep_box.Companion
+  supertype: kotlinx/cinterop/CStructVar.Type
+  constructor {
+    flags: 2
+  }
+  annotation: @kotlinx/cinterop/internal/CStruct.VarType(size = long(16), align = int(4))
+  annotation: @kotlin/Deprecated(message = string("Use sizeOf<T>() or alignOf<T>() instead."), replaceWith = annotation(@kotlin/ReplaceWith(imports = array(), expression = string(""))), level = enum(kotlin/DeprecationLevel .WARNING))
+}
+is_empty: 0
+fq_name: dependent
+class_name: dependent/dep_box, dependent/dep_box.Companion
+=== default/linkdata/package_dependent/1_dependent.knm
+package {
+  function {
+    name: dep_next
+    return_type: kotlin/UInt /* = ^base/base_id */
+    value_parameter {
+      name: id
+      type: kotlin/UInt /* = ^base/base_id */
+    }
+    value_parameter {
+      name: at
+      type: kotlinx/cinterop/CValuesRef<base/base_point>?
+    }
+    value_parameter {
+      name: color
+      type: base/base_color
+    }
+    flags: 4103
+    annotation: @kotlinx/cinterop/internal/CCall.Direct(name = string("dep_next"))
+    annotation: @kotlinx/cinterop/ExperimentalForeignApi()
+  }
+  function {
+    name: dep_origin
+    return_type: kotlinx/cinterop/CValue<base/base_point /* = ^base/base_point_t */>
+    flags: 4103
+    annotation: @kotlinx/cinterop/internal/CCall.Direct(name = string("dep_origin"))
+    annotation: @kotlinx/cinterop/ExperimentalForeignApi()
+  }
+  package_fq_name: dependent
+}
+is_empty: 0
+fq_name: dependent
+=== default/manifest
+abi_version=2.4.0
+builtins_platform=NATIVE
+compiler_version=2.4.21
+depends=base stdlib
+exportForwardDeclarations=
+headers=dependent.h
+includedForwardDeclarations=
+includedHeaders=eaf0ca46666e40a43b8269f73eb25f33420064f716308a473b5fc121d1703c77
+interop=true
+ir_provider=kotlin.native.cinterop
+ir_signature_versions=1,2
+metadata_version=2.4.0
+native_targets=linux_x64
+package=dependent
+unique_name=dependent
+default/resources/
+default/targets/
+default/targets/linux_x64/
+default/targets/linux_x64/included/
+default/targets/linux_x64/native/

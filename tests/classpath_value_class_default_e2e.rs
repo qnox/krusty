@@ -144,3 +144,41 @@ fn dependency_default_construction_compares_with_equals_impl0() {
     };
     assert_eq!(main(&classes.krusty), main(&classes.reference));
 }
+
+/// kotlinc's `$default` constructor takes a defaulted value class over a nullable type as its box,
+/// while the constructor itself takes the carrier. A call that omits an argument goes to the former,
+/// with a supplied one boxed, and the program's facade class is kotlinc's.
+#[test]
+fn dependency_default_constructor_takes_a_nullable_carrier_value_class_boxed() {
+    const LIB: &str = "package lib\n\
+         @JvmInline value class Id(val v: String?)\n\
+         class Rec(val id: Id = Id(\"a\"), val n: Int = 0) {\n\
+         \x20   val a: Int\n\
+         \x20   constructor(a: Int, id: Id = Id(\"q\"), n: Int = 1) : this(id, n + a)\n\
+         \x20   init { a = 0 }\n\
+         }\n";
+    const MAIN: &str = "import lib.Id\n\
+         import lib.Rec\n\
+         fun box(): String {\n\
+         \x20   if (Rec().id.v != \"a\") return \"omitted\"\n\
+         \x20   if (Rec(Id(\"w\")).id.v != \"w\") return \"supplied\"\n\
+         \x20   if (Rec(n = 3).n != 3) return \"later\"\n\
+         \x20   if (Rec(a = 2).id.v != \"q\") return \"secondary\"\n\
+         \x20   if (Rec(a = 2, id = Id(\"z\")).id.v != \"z\") return \"secondary supplied\"\n\
+         \x20   return \"OK\"\n\
+         }\n";
+    let Some(output) = common::expect_box_run_against("dependency_boxed_ctor_default", LIB, MAIN)
+    else {
+        eprintln!("skipping: kotlinc/JVM toolchain unavailable");
+        return;
+    };
+    assert_eq!(output.trim(), "OK", "box() returned {output:?}");
+    let Some(classes) = common::classes_against_kotlinc_lib("Main", &[("Lib.kt", LIB)], MAIN)
+    else {
+        return;
+    };
+    assert_eq!(
+        classes.krusty.get("MainKt"),
+        classes.reference.get("MainKt")
+    );
+}

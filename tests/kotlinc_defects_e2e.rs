@@ -227,6 +227,10 @@ const NULL_ARRAY_ELEMENT_UNBOX: &str = include_str!("kotlinc_defects/nullArrayEl
 const READ_ONLY_LIST_IS_MUTABLE_LIST: &str =
     include_str!("kotlinc_defects/readOnlyListIsMutableList.kt");
 
+/// Every write a `MutableList` has, tried on read-only lists that pass `is MutableList`.
+const READ_ONLY_LIST_REFUSES_WRITES: &str =
+    include_str!("kotlinc_defects/readOnlyListRefusesWrites.kt");
+
 /// `FunctionReferenceEqualityAsksItsReceiver`: a bound reference compared with itself, over a
 /// receiver that is equal to nothing.
 const REFERENCE_SELF_EQUALITY: &str =
@@ -477,6 +481,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             separate_fragments: false,
             with_defect: Outcome::Answer("<null>".to_string()),
             fixed: Outcome::Answer("/ by zero".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
+        Quirk::NativeEncodesALoneSurrogateAsTheReplacementCharacter => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: include_str!("kotlinc_defects/stringEncodeLoneSurrogate.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("97,-17,-65,-67,98".to_string()),
+            fixed: Outcome::Answer("97,63,98".to_string()),
             wasm: None,
             otherwise: &[],
         }),
@@ -1096,9 +1110,11 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::NanResultFoldedToConstant
         | Quirk::StableDelegateCastReceiversAreInlined
         | Quirk::KlibReferenceAdapterParametersHaveAdapterOrigin
+        | Quirk::InlineReferenceTargetOpensItsOwnFrame
         | Quirk::NanOperandFoldedToConstant
         // A Native runtime detail has its program in `runtime_detail`.
-        | Quirk::SingleElementListIsArrayList => None,
+        | Quirk::SingleElementListIsArrayList
+        | Quirk::NativeUnboxedScalarIsReboxed => None,
     }
 }
 
@@ -1118,6 +1134,11 @@ fn runtime_detail(quirk: Quirk) -> Option<RuntimeDetail> {
             source: include_str!("kotlinc_native_runtime/singleElementListIsArrayList.kt"),
             kotlinc_native: "grew to 2; grew to 2",
             krusty: "read-only; read-only",
+        }),
+        Quirk::NativeUnboxedScalarIsReboxed => Some(RuntimeDetail {
+            source: include_str!("kotlinc_native_runtime/unboxedScalarIsReboxed.kt"),
+            kotlinc_native: "new box; new box",
+            krusty: "same box; same box",
         }),
         _ => None,
     }
@@ -1265,6 +1286,30 @@ fn krusty_reproduces_each_defect_by_default() {
     }
 }
 
+/// On Kotlin/Native a compilation follows the language by default: every defect and platform
+/// behavior is fixed, and only `-Xkotlinc-compatible` reproduces kotlinc-native's program.
+#[test]
+fn krusty_native_fixes_each_defect_by_default() {
+    let release = ReferenceProfile::of_release(environment_release());
+    for (quirk, defect, _) in defects() {
+        if !quirk.platforms().contains(&KotlincPlatform::Native) {
+            continue;
+        }
+        let expected = defect.outcome_after_fix(|remaining| {
+            release.has(remaining)
+                && !matches!(
+                    remaining.kind(),
+                    QuirkKind::Defect | QuirkKind::PlatformBehavior
+                )
+        });
+        if let Some((outcome, _)) =
+            native_outcome_and_diagnostics(defect.source, fragment_compilation(&defect), &[], false)
+        {
+            assert_eq!(outcome, expected, "{quirk:?} on Native by default");
+        }
+    }
+}
+
 /// The flag of the quirk's kind fixes it, alone or naming it; the other kind's flag does not.
 #[test]
 fn the_flag_of_each_quirks_kind_fixes_it() {
@@ -1321,6 +1366,47 @@ fn a_null_array_element_unbox_throws_a_catchable_npe_on_the_jvm() {
             Some(fixed.clone()),
             "{flag}"
         );
+    }
+}
+
+/// Where a program asks for the JVM's `is MutableList` answer, a read-only list of the Native
+/// runtime passes the check, and every write it then receives throws
+/// `UnsupportedOperationException` and leaves the list as it was, as the JVM's read-only lists do.
+/// Without the flag the list is no `MutableList` and no write reaches it.
+#[test]
+fn a_read_only_list_that_passes_the_jvms_check_refuses_every_write() {
+    let writes = Defect {
+        fixed_on: &[KotlincPlatform::Jvm],
+        source: READ_ONLY_LIST_REFUSES_WRITES,
+        separate_fragments: false,
+        java: &[],
+        with_defect: Outcome::Answer("read-only".to_string()),
+        fixed: Outcome::Answer("refused".to_string()),
+        wasm: None,
+        otherwise: &[],
+    };
+    if let Some(outcome) = kotlinc_outcome(KotlincPlatform::Jvm, &writes) {
+        assert_eq!(outcome, writes.fixed, "kotlinc on the JVM");
+    }
+    assert_eq!(
+        krusty_outcome(KotlincPlatform::Jvm, &writes, &[]),
+        Some(writes.fixed.clone())
+    );
+    let behavior = QuirkKind::PlatformBehavior
+        .fix_argument()
+        .expect("the kind has a flag");
+    let named = format!(
+        "{behavior}={}",
+        Quirk::ReadOnlyCollectionIsNoMutableCollection.name()
+    );
+    for (arguments, expected) in [
+        (&[][..], &writes.with_defect),
+        (&[behavior][..], &writes.fixed),
+        (&[named.as_str()][..], &writes.fixed),
+    ] {
+        if let Some(outcome) = krusty_outcome(KotlincPlatform::Native, &writes, arguments) {
+            assert_eq!(&outcome, expected, "{arguments:?}");
+        }
     }
 }
 
@@ -1907,6 +1993,18 @@ fn krusty_native_outcome_and_diagnostics(
     compilation: common::FragmentCompilation,
     arguments: &[&str],
 ) -> Option<(Outcome, String)> {
+    native_outcome_and_diagnostics(source, compilation, arguments, true)
+}
+
+/// A Native compilation of `source` under `arguments`, which reproduces kotlinc-native when
+/// `compatible`, and otherwise follows the language by default.
+fn native_outcome_and_diagnostics(
+    source: &str,
+    compilation: common::FragmentCompilation,
+    arguments: &[&str],
+    compatible: bool,
+) -> Option<(Outcome, String)> {
+    let compatibility = compatible.then_some(krusty::kotlin_version::KOTLINC_COMPATIBLE);
     let target = krusty_native::NativeTarget::host()?;
     if !krusty_native::can_link(target) {
         return None;
@@ -1916,6 +2014,7 @@ fn krusty_native_outcome_and_diagnostics(
     let outcome = program.map(|program| {
         let result = std::process::Command::new(common::krusty_binary())
             .arg("kotlinc-native")
+            .args(compatibility)
             .args(language_arguments(source))
             .args(common::kotlin_native_directive_arguments(source))
             .args(arguments)
