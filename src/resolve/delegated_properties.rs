@@ -86,6 +86,19 @@ impl<'a> DelegateConventionQuery<'a> {
     }
 }
 
+/// The declaration facts of a class or enum-entry body property that its delegate is checked
+/// against.
+pub(super) struct MemberDelegate {
+    /// The type of the instance that holds the property.
+    pub(super) owner: Ty,
+    pub(super) dispatch_name: ResolvedDelegateDispatchName,
+    pub(super) extension_receiver: Option<Ty>,
+    /// The checked written type, when the delegate is to be checked against it.
+    pub(super) expected: Option<Ty>,
+    /// The property type the declaration's signature already carries.
+    pub(super) signature: Option<Ty>,
+}
+
 #[derive(Clone)]
 pub(crate) struct DelegateConventionSite {
     pub(crate) reference: ReferenceProfile,
@@ -1453,6 +1466,69 @@ impl Checker<'_> {
                 None
             }
         }
+    }
+
+    /// Check the delegate of a property declared in a class or enum-entry body: select its
+    /// `getValue`/`setValue` conventions and record the facts its `$delegate` storage lowers from.
+    /// Answers the property type the delegate infers when no checked type is `expected`.
+    pub(super) fn check_member_property_delegate(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        property: &crate::ast::PropDecl,
+        delegate: ExprId,
+        member: MemberDelegate,
+    ) -> Option<Ty> {
+        // kotlinc gives a script's properties no dispatch receiver: their delegates
+        // see `null` and a reference without the script, like a top-level property.
+        let dispatch = (!self.is_script_receiver(member.owner)).then_some(member.owner);
+        let owner_ref = dispatch.unwrap_or(Ty::Null);
+        let this_ref = member.extension_receiver.unwrap_or(owner_ref);
+        let expected_property = member
+            .expected
+            .filter(|ty| !ty.mentions_error() && !ty.mentions_pending());
+        let mut site = DelegateConventionSite::of(
+            property,
+            dispatch,
+            member.extension_receiver,
+            self.file.language.reference,
+        );
+        site.dispatch_diagnostic_name = Some(member.dispatch_name);
+        let (delegate_ty, delegate_ret) = self.check_delegate_getvalue(
+            scope,
+            delegate,
+            owner_ref,
+            this_ref,
+            expected_property,
+            &mut site,
+        );
+        let inferred = expected_property
+            .is_none()
+            .then(|| {
+                delegate_ret
+                    .filter(|ty| *ty != Ty::Error)
+                    .map(inferred_declaration_ty)
+            })
+            .flatten();
+        if property.is_var {
+            let property_ty = expected_property
+                .or(delegate_ret)
+                .or_else(|| {
+                    member
+                        .signature
+                        .filter(|ty| !ty.mentions_error() && !ty.mentions_pending())
+                })
+                .unwrap_or(Ty::Error);
+            self.record_delegate_setvalue(
+                scope,
+                delegate,
+                delegate_ty,
+                this_ref,
+                property_ty,
+                site,
+            );
+        }
+        self.finish_executable_root(delegate);
+        inferred
     }
 
     /// Check a delegate expression and select its convention as one contextual operation.

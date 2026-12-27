@@ -385,6 +385,10 @@ fn publish_property(
     let header = index.declaration_header(property.declaration).ok_or(
         FirFileLoweringFailure::MissingProperty(property.declaration),
     )?;
+    let entry_class = index
+        .declaration_anchor(property.declaration)
+        .and_then(|anchor| anchor.owner)
+        .and_then(|entry| ir.checked_enum_entry_classes.get(&entry).copied());
     // As for a function, only the owner's edges for its own declaration say what it overrides.
     let overridden_types = owner
         .map(|classifier| {
@@ -415,7 +419,11 @@ fn publish_property(
             context_parameters,
             extension_receiver: property.extension_receiver.map(crate::fir::ResolvedTy::get),
             mutable: property.mutable,
-            owner: owner.map(|classifier| classifier.classifier),
+            // An entry body's property is declared by the entry's subclass, which its delegate
+            // metadata names and whose array holds it.
+            owner: entry_class
+                .map(|class| ir.classes[class as usize].fq_name)
+                .or_else(|| owner.map(|classifier| classifier.classifier)),
             owner_kind: owner.map(|_| classifier_kind(owner_flags)),
             companion_associated: header.flags.has(DeclarationFlags::COMPANION),
             companion_owner,

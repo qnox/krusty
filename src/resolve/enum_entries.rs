@@ -1,3 +1,4 @@
+use super::delegated_properties::MemberDelegate;
 use super::{
     accessor_bodies, backing_field_binding, class_internal, enclosing_enum_entry_context,
     enum_entry_member_signature, enum_entry_method_owner, lexical_context_receiver,
@@ -11,6 +12,7 @@ use super::{
 use crate::ast::{
     AstEnumEntry, ClassDecl, ClassInit, Decl, DeclId, ExprId, FunBody, FunDecl, PropDecl,
 };
+use crate::fir::ResolvedDelegateDispatchName;
 use crate::symbol_resolver::ScopedValue;
 use crate::types::{Ty, TypeName};
 
@@ -609,10 +611,34 @@ impl Checker<'_> {
                         bp.context_params.len(),
                     );
 
+                    let extension_receiver = bp
+                        .receiver
+                        .as_ref()
+                        .map(|receiver| checker.type_ref_ty(&property_scope, receiver));
                     let Some(ty) = (if !check_init {
                         prop_decl
                             .and_then(|declaration| checker.resolved_index?.signature(declaration))
                             .map(|signature| signature.result.get())
+                    } else if let Some(delegate) = bp.delegate {
+                        let declared = bp.ty.as_ref().map(|reference| {
+                            checker.check_declaration_type(&property_scope, reference)
+                        });
+                        let signature = prop_decl
+                            .and_then(|declaration| checker.resolved_index?.signature(declaration))
+                            .map(|signature| signature.result.get());
+                        let inferred = checker.check_member_property_delegate(
+                            &property_scope,
+                            bp,
+                            delegate,
+                            MemberDelegate {
+                                owner: entry_receiver,
+                                dispatch_name: ResolvedDelegateDispatchName::Anonymous,
+                                extension_receiver,
+                                expected: declared,
+                                signature,
+                            },
+                        );
+                        declared.or(signature).or(inferred)
                     } else if let Some(reference) = &bp.ty {
                         let declared = checker.check_declaration_type(&property_scope, reference);
                         if let Some(init) = bp.init {
@@ -678,10 +704,6 @@ impl Checker<'_> {
                     // rung now; the file-level declaration walk has no separate AST declaration to
                     // revisit. Every transient expression fact produced here is consumed by the
                     // selected Pass-2 accessor body and never becomes module identity.
-                    let extension_receiver = bp
-                        .receiver
-                        .as_ref()
-                        .map(|receiver| checker.type_ref_ty(&property_scope, receiver));
                     let previous_extension_receiver = checker.this_extension_receiver;
                     if let (Some(receiver), Some(reference)) =
                         (extension_receiver, bp.receiver.as_ref())

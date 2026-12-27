@@ -29,6 +29,7 @@ pub(super) fn emit_enum_entry_subclass(
     let mut cw = new_registered_writer(env, &fq_name, &superclass, opts);
     cw.set_access(0x0010 | 0x0020); // FINAL | SUPER (package-private)
 
+    delegated_property_array::declare(env, c.fq_name, &mut cw);
     // Entry-body PROPERTIES are private backing fields (read via synthesized getters, like kotlinc).
     for (field_index, field) in c.fields.iter().enumerate() {
         let acc = 0x0002 | if field.is_final() { 0x0010 } else { 0 };
@@ -99,6 +100,7 @@ pub(super) fn emit_enum_entry_subclass(
         }
     };
     let mut ctor = CodeBuilder::new(1 + prefix_words);
+    let mut store_lines = initializer_lines::ConstructorInitializerLines::default();
     mark_entry(&mut ctor);
     let ctor_max = {
         let mut e = Emitter::new(
@@ -168,7 +170,7 @@ pub(super) fn emit_enum_entry_subclass(
         e.this_uninitialized = false;
         if let Some(init_body) = c.init_body {
             e.render_initializer_boundaries = true;
-            e.emit(init_body, &mut ctor);
+            e.emit_constructor_init_body(c, init_body, &mut ctor, &mut store_lines);
             e.render_initializer_boundaries = false;
             mark_entry(&mut ctor);
         }
@@ -179,6 +181,9 @@ pub(super) fn emit_enum_entry_subclass(
         .iter()
         .map(|&(pc, line)| (pc, u32::from(line)))
         .collect();
+    // A property's store opens on its line ahead of its receiver.
+    ctor_lines.extend_from_slice(store_lines.entries());
+    ctor_lines.sort_by_key(|&(pc, _)| pc);
     ctor_lines.dedup_by(|next, prev| next.1 == prev.1);
     ctor.ret_void();
     ctor.ensure_locals(ctor_max);
@@ -228,6 +233,7 @@ pub(super) fn emit_enum_entry_subclass(
     // Their anonymous subclass still needs the JVM descriptor adapters derived from those edges
     // (for example `apply(Object)` forwarding to `apply(String)`).
     emit_bridges(ir, c, &mut cw, env);
+    delegated_property_array::add_initializer(ir, env, c, &fq_name, facade, &mut cw);
     attach_synth_debug_tables(
         ir,
         env.override_results,

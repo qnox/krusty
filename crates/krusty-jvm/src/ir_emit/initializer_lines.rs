@@ -14,6 +14,11 @@ impl ConstructorInitializerLines {
         self.entries.push(entry);
     }
 
+    /// The lines the initializer's stores open on, by the offset each store starts at.
+    pub(super) fn entries(&self) -> &[(u16, u32)] {
+        &self.entries
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
