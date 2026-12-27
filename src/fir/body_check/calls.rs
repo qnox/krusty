@@ -135,13 +135,28 @@ impl BodyFirChecker<'_> {
             Ty::Int,
         )?;
         let cause = self.expression_origin(expression)?;
+        // `Char` compares as `Int`, but a boxed `Char` (a platform-typed lambda parameter, an
+        // element of a generic list) unboxes as `Character.charValue`, never as `Number.intValue`:
+        // the operands are brought to the primitive they have and only then compared.
+        let carrier = if operand.get() == Ty::Int
+            && selected.receiver.canonical_semantic().non_null() == Ty::Char
+        {
+            self.resolved_type(
+                self.file
+                    .expr_span(expression)
+                    .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?,
+                Ty::Char,
+            )?
+        } else {
+            operand
+        };
         let receiver = FirReceiver {
             value: receiver.value,
             conversion: self.receiver_conversion(
                 expression,
                 cause,
                 receiver,
-                Some(operand.get()),
+                Some(carrier.get()),
             )?,
         };
         Ok(FirExprKind::Call(FirCall {
@@ -160,7 +175,7 @@ impl BodyFirChecker<'_> {
             arguments: self.call_arguments_with_context(
                 expression,
                 &[*argument],
-                &[operand.get()],
+                &[carrier.get()],
                 std::iter::empty(),
                 None,
             )?,
