@@ -88,17 +88,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             // A final class has no consumer-side override. Keep its existing direct realization.
             return None;
         }
-        let Some(record) = self.file.laid_out.get(owner) else {
+        let planned = match self.file.laid_out.planned_slots(identity) {
+            Ok(Some(planned)) => planned,
             // Runtime/Kotlin library classes also carry exact KLIB identities, but no Native
             // source-object layout. They retain their existing runtime or direct realization.
-            return None;
+            Ok(None) => return None,
+            Err(reason) => return Some(Err(Unsupported::from(reason))),
         };
-        if record.class_identity.as_ref() != Some(identity) {
-            return Some(Err(declined!(
-                "a published class layout of `{}` with a different identity",
-                owner.render()
-            )));
-        }
         let callee = match callee {
             Ok(callee) => callee,
             Err(reason) => return Some(Err(Unsupported::from(reason))),
@@ -142,19 +138,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             // the layout its producer published numbers the member, and the declaration states the
             // frame the slot is called with.
             None => {
-                let layout = match self.file.laid_out.published_layout(identity) {
-                    Ok(Some(layout)) => layout,
-                    Ok(None) => {
-                        return Some(Err(declined!(
-                            "a published dispatch table for `{}`",
-                            owner.render()
-                        )))
-                    }
-                    Err(reason) => return Some(Err(Unsupported::from(reason))),
-                };
                 let Some(&slot) = fact
                     .member_slot_identity()
-                    .and_then(|member| layout.slots.declarations.get(&member))
+                    .and_then(|member| planned.declarations.get(&member))
                 else {
                     return Some(Err(declined!(
                         "the selected overridable member slot of `{}`",
@@ -237,6 +223,12 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             let runtime = self.runtime_member_entry(owner, Ty::obj_name(owner), signature);
             let produced = match runtime {
                 Some((symbol, carried, answer)) if carried.len() == arguments.len() + 1 => {
+                    let record = self.file.laid_out.get(owner).ok_or_else(|| {
+                        declined!(
+                            "the descriptor of `{}`, whose object is not laid out yet",
+                            owner.render()
+                        )
+                    })?;
                     let descriptor = self.file.import_data(&record.descriptor)?;
                     let operands: Vec<(Value, Option<Ty>)> = arguments
                         .iter()

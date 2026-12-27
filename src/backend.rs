@@ -463,6 +463,18 @@ pub trait Backend: Sync {
         diags: &mut DiagSink,
     ) -> Vec<Artifact>;
 
+    /// Plan a dependency support unit's classes (layouts, slots, interface numbers) before the
+    /// support units its bodies select are lowered, so those units read the plan instead of
+    /// waiting for this unit's object. The plan is made once: [`Backend::lower_ir_file`] of the
+    /// same unit consumes it. A backend whose units do not read each other's layouts plans nothing.
+    fn plan_dependency_unit(
+        &self,
+        _file: &mut CheckedIrFile<'_>,
+        _state: &mut Self::State,
+        _diags: &mut DiagSink,
+    ) {
+    }
+
     /// The state one source file lowers against on its own, for a backend whose files are
     /// independent: lowering a file reads what the module fixed before its first file and never
     /// what lowering another file recorded. `None` when every file lowers into one shared program.
