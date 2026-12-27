@@ -134,3 +134,26 @@ fn module_function_annotation_is_emitted() {
         "RUNTIME annotation missing on module function"
     );
 }
+
+/// A Java annotation that declares no `@Retention` is CLASS-retained for Java, but kotlinc treats it
+/// as RUNTIME and writes each Kotlin application into the visible attributes.
+#[test]
+fn a_java_annotation_without_retention_is_emitted_as_kotlinc_emits_it() {
+    let java = [(
+        "Plain.java".to_string(),
+        "package lib;\npublic @interface Plain {}\n".to_string(),
+    )];
+    let (library, _) =
+        common::javac_compile(&java, &[]).expect("javac compiles the Java annotation");
+    common::assert_classes_identical_to_kotlinc_against_jdk(
+        "Marked",
+        "package demo\n\
+         import lib.Plain\n\
+         @Plain\n\
+         class Marked {\n\
+             @Plain fun marked(@Plain value: Int) = value\n\
+         }\n",
+        &["demo/Marked"],
+        &[library],
+    );
+}
