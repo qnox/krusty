@@ -94,6 +94,8 @@ pub enum TermKind {
     /// A simple or dot-qualified name: `x`, `this`, `this@f`, `InvocationKind.EXACTLY_ONCE`.
     Name(Vec<String>),
     Bool(bool),
+    /// An integer literal, spelled as kotlinc renders it in a contract diagnostic (`Int(10)`).
+    Integer(String),
     Null,
     Is {
         operand: TermId,
@@ -198,6 +200,7 @@ impl Description {
                 qualified_name(file, e).map_or(TermKind::Other, TermKind::Name)
             }
             Expr::BoolLit(value) => TermKind::Bool(*value),
+            Expr::IntLit(value) => TermKind::Integer(format!("Int({value})")),
             Expr::NullLit => TermKind::Null,
             Expr::Is {
                 operand,
@@ -412,7 +415,13 @@ impl<'a> Decoder<'a, '_> {
                     (rhs, lhs)
                 };
                 if !matches!(self.term(null).kind, TermKind::Null) {
-                    return Err(None);
+                    // kotlinc accepts only `== null` and `!= null` as an equality condition.
+                    return match &self.term(rhs).kind {
+                        TermKind::Integer(rendered) => {
+                            Err(Some((self.statement, format!("{rendered}is not a null."))))
+                        }
+                        _ => Err(None),
+                    };
                 }
                 Ok(Condition::IsNull {
                     param: self.reference(value)?,
