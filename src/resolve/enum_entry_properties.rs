@@ -58,7 +58,8 @@ struct DeclaredPropertyInput {
 }
 
 impl Checker<'_> {
-    /// Entry-body properties captured by a nested `inner` classifier. Enum entries have no AST
+    /// Entry-body properties captured by a nested `inner` classifier, wherever in the body they
+    /// are declared. Enum entries have no AST
     /// declaration of their own, so the nested class records the enum as `inner_of`; recover the
     /// intervening entry scope once and publish the same stable sibling identities used while the
     /// entry body itself is checked.
@@ -81,12 +82,7 @@ impl Checker<'_> {
         let outer_internal = type_name(&class_internal(self.file, &outer.name));
         let entry_owner = type_name_nested_child(outer_internal, &entry.name);
         let mut properties = Vec::new();
-        for (field, property) in entry
-            .props
-            .iter()
-            .enumerate()
-            .filter(|(_, property)| property.span.lo < class.span.lo)
-        {
+        for (field, property) in entry.props.iter().enumerate() {
             let Some((entry_decl, prop_decl)) = self.enum_entry_property_declaration(
                 outer_declaration,
                 entry_index as u32,

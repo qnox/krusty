@@ -730,7 +730,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         );
         self.selected_calls.forget_abbreviation(origin);
         self.forget_selected_result_publication(origin);
-        let entry_candidates = self.enclosing_enum_entry_callables(scope, spelling);
+        let entry_candidates = enum_entries::entry_callables(self.headers, scope, spelling);
         if !entry_candidates.is_empty() {
             let argument_types = arguments
                 .iter()
@@ -2942,7 +2942,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         }
         if self.enclosing_constructor_parameter(scope, root).is_some()
             || self.enclosing_capture_type(scope, root).is_some()
-            || self.enclosing_enum_entry_property(scope, root).is_some()
+            || enum_entries::entry_property(self.headers, scope, root).is_some()
         {
             return Ok(true);
         }
@@ -2986,7 +2986,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         if root == "this"
             || self.enclosing_constructor_parameter(scope, root).is_some()
             || self.enclosing_capture_type(scope, root).is_some()
-            || self.enclosing_enum_entry_property(scope, root).is_some()
+            || enum_entries::entry_property(self.headers, scope, root).is_some()
         {
             return Ok(true);
         }

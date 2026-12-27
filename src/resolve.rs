@@ -31164,7 +31164,7 @@ impl<'a> Checker<'a> {
             let label_depth = labels.len();
             self.this_labels.extend(labels);
             // An inner class declared inside one enum entry captures the entry receiver and its
-            // preceding properties. Keep this lexical publication shared with Pass-1 inference.
+            // properties. Keep this lexical publication shared with Pass-1 inference.
             let entry_properties = self.enclosing_enum_entry_properties(scope, cl, &props);
             props.extend(entry_properties);
             self.declare_enclosing_enum_entry_methods(scope, cl);
