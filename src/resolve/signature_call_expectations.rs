@@ -17,6 +17,7 @@ pub(crate) fn contextual_candidate_parameters(
     kinds: &[CallArgKind],
     type_arguments: &[Ty],
     arguments: &[SigCallArgumentProbe<'_>],
+    expected: Option<Ty>,
 ) -> (Option<Vec<Ty>>, IntegerLiteralBounds) {
     let beside_reference = arguments.iter().any(|argument| {
         matches!(
@@ -25,7 +26,13 @@ pub(crate) fn contextual_candidate_parameters(
         )
     });
     (
-        resolver.contextual_call_parameters(selected, kinds, type_arguments, beside_reference),
+        resolver.contextual_call_parameters(
+            selected,
+            kinds,
+            type_arguments,
+            beside_reference,
+            expected,
+        ),
         crate::symbol_resolver::contextual_call_parameters::integer_literal_lower_bounds_beside(
             selected,
             kinds,
@@ -52,10 +59,17 @@ impl CandidateShape {
         call: (&[CallArgKind], &[Ty], &[SigCallArgumentProbe<'_>]),
         provisional: Vec<Ty>,
         skipped: usize,
+        expected: Option<Ty>,
     ) -> Self {
         let (kinds, type_arguments, arguments) = call;
-        let (contextual, bounds) =
-            contextual_candidate_parameters(resolver, selected, kinds, type_arguments, arguments);
+        let (contextual, bounds) = contextual_candidate_parameters(
+            resolver,
+            selected,
+            kinds,
+            type_arguments,
+            arguments,
+            expected,
+        );
         let parameters = contextual.unwrap_or(provisional);
         let value_parameters = parameters
             .get(skipped.min(parameters.len())..)

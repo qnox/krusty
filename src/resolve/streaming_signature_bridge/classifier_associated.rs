@@ -100,6 +100,7 @@ impl ProductionSignatureSemantics<'_> {
                         (&kinds, &resolved_type_arguments, arguments),
                         selected.applied_params().to_vec(),
                         selected.context_count,
+                        None,
                     );
                     shape.expectations(
                         arguments,
