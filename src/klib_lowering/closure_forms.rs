@@ -47,6 +47,34 @@ pub(super) fn unbound_rich_reference(kind: &KlibIrExprKind) -> bool {
         && *flags & !RESTRICTED_SUSPENSION == 0)
 }
 
+/// A reference to a declaration whose `invoke` is the inlined body of that declaration: kotlinc
+/// inlined the forwarded call into the wrapper, so no forwarding call remains to authenticate. The
+/// wrapper is an ordinary lambda over its own parameters.
+pub(super) fn inlined_declaration_reference(arena: &KlibIrArena, expression: &KlibIrExpr) -> bool {
+    let KlibIrExprKind::RichFunctionReference {
+        bound_values,
+        reflection_target: Some(_),
+        invoke,
+        flags,
+        origin: None,
+        ..
+    } = &expression.kind
+    else {
+        return false;
+    };
+    bound_values.is_empty()
+        && *flags & !RESTRICTED_SUSPENSION == 0
+        && arena.function(*invoke).base.origin == INLINED_WRAPPER_ORIGIN
+        && matches!(&arena.function(*invoke).body, Some(KlibIrBody::Block(statements))
+            if matches!(statements.as_slice(), [crate::metadata::klib_ir::tree::KlibIrStatement::Expression(returned)]
+                if matches!(&arena.expr(*returned).kind, KlibIrExprKind::Return { value, .. }
+                    if matches!(arena.expr(*value).kind, KlibIrExprKind::ReturnableBlock { .. }))))
+        && super::callable_references::declaration_reference(arena, expression).is_none()
+}
+
+/// The origin of the function kotlinc gives a reference's `invoke`.
+const INLINED_WRAPPER_ORIGIN: &str = "LOCAL_FUNCTION_FOR_LAMBDA";
+
 /// A reference to a declaration whose invocation kotlinc adapts to the expected function type: it
 /// is a plain function value of that type, not a reflective one, and its serialized `invoke` is
 /// the adapter that drops a result for `Unit`, fills defaults and collects a `vararg`. The adapter
@@ -115,7 +143,8 @@ pub(crate) fn emitted_closure_function(
             origin,
             ..
         } if unbound_rich_reference(&expression.kind)
-            || adapted_rich_reference(arena, expression) =>
+            || adapted_rich_reference(arena, expression)
+            || inlined_declaration_reference(arena, expression) =>
         {
             let KlibIrSignature::Public(signature) = &overridden.signature else {
                 return None;
@@ -161,6 +190,12 @@ pub(super) fn closure_origin<'a>(
             if adapted_rich_reference(arena, expression) =>
         {
             Some(arena.function(*invoke).base.origin.as_str())
+        }
+        // The wrapper of an inlined declaration reference is an ordinary lambda.
+        (KlibIrExprKind::RichFunctionReference { .. }, _)
+            if inlined_declaration_reference(arena, expression) =>
+        {
+            Some("LAMBDA")
         }
         _ => origin.as_deref(),
     }

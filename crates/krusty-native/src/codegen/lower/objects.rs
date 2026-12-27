@@ -606,14 +606,7 @@ impl<'a> FileLowering<'a> {
             }
             self.define_descriptor(class)?;
         }
-        let accessors: Vec<(Slot, FuncId)> = self
-            .accessors
-            .iter()
-            .map(|(slot, id)| (slot.clone(), *id))
-            .collect();
-        for (slot, id) in accessors {
-            self.define_accessor(&slot, id)?;
-        }
+        self.define_accessors()?;
         for class in 0..self.ir.classes.len() as ClassId {
             if self.classes[class as usize].constructor.is_some() {
                 self.define_constructor(class)?;
@@ -1524,7 +1517,7 @@ impl<'a> FileLowering<'a> {
 
     /// A synthesized accessor: the field load or store an open property without a source
     /// accessor dispatches to.
-    fn define_accessor(&mut self, slot: &Slot, id: FuncId) -> Result<(), Unsupported> {
+    pub(super) fn define_accessor(&mut self, slot: &Slot, id: FuncId) -> Result<(), Unsupported> {
         if let Slot::Bridge {
             declared,
             target_slot,

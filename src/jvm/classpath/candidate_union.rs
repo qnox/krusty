@@ -136,6 +136,7 @@ mod tests {
             signature: None,
             public: true,
             compiler_stdlib: false,
+            facade: None,
         }
     }
 

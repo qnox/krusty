@@ -107,6 +107,9 @@ pub enum IrLambdaCapture {
     Value {
         source_name: Box<str>,
         inlined: bool,
+        /// The value is a `crossinline` parameter of the inline function the lambda is written
+        /// in, captured directly or through an enclosing class's capture of it.
+        crossinline: bool,
     },
     /// A captured implicit receiver, by its position among [`IrLambdaClass::captured_receivers`].
     Receiver(u32),
