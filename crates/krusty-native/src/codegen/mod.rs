@@ -408,6 +408,9 @@ impl Backend for CraneliftBackend {
         file.ir.expand_known_calls(&not_allocatable);
         // An object a function only reads and writes through its fields becomes locals.
         file.ir.replace_allocations_by_fields();
+        // Every body now says which accesses it makes; record how each function uses its
+        // parameters for the lowering to read.
+        file.ir.compute_function_flows();
         // The common realizations above add type operations; record what each KLIB platform
         // checks on them.
         file.ir.record_klib_checks();
