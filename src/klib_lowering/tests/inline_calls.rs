@@ -283,6 +283,65 @@ fn a_lambda_argument_is_expanded_where_the_inline_body_invokes_it() {
     );
 }
 
+/// A `var` the lambda argument captures stays one shared cell where the inline body invokes the
+/// lambda: the expansion binds the lambda's cell parameter to the cell itself, never to a copy of
+/// the cell's value, so the lambda's reads and writes reach the cell.
+#[test]
+fn a_captured_var_is_the_cell_the_expanded_lambda_reads_and_writes() {
+    let demo = demo_inlining(
+        &[
+            ("run", &[T::Function0Int], T::Int),
+            ("caller", &[T::Int], T::Int),
+        ],
+        &["run"],
+        |name, body| match name {
+            "run" => {
+                let invocation = invoke(body, 0);
+                Some(vec![body.ret(invocation)])
+            }
+            _ => {
+                let initial = body.int(7);
+                let (declaration, symbol) = body.var(T::Int, initial);
+                let block = lambda(body, |body, target| {
+                    let next = body.int(8);
+                    let write = body.set(&symbol, next);
+                    let read = body.get(&symbol, T::Int);
+                    vec![
+                        write,
+                        KlibIrStatement::Expression(lambda_return(body, target, read)),
+                    ]
+                });
+                let call = body.call("run", vec![block], T::Int);
+                Some(vec![declaration, body.ret(call)])
+            }
+        },
+    );
+    let mut unit = DependencyBodyUnit::default();
+    demo.lower(&mut unit, "caller", &["caller", "run"])
+        .expect("the inline call and its lambda expand");
+    let ir = unit.ir();
+    validated(ir);
+    let caller = function_named(ir, "caller");
+    assert_no_function_value(ir, caller);
+    let reached = reached(ir, caller);
+    let cells = reached
+        .iter()
+        .filter(|expression| matches!(expression, IrExpr::RefNew { .. }))
+        .count();
+    assert_eq!(cells, 1, "the var is one shared cell");
+    let copies = reached
+        .iter()
+        .filter(|expression| {
+            matches!(expression, IrExpr::Variable { init: Some(init), .. }
+                if matches!(ir.expr(*init), IrExpr::GetValue(_)))
+        })
+        .count();
+    assert_eq!(
+        copies, 0,
+        "the cell is not copied into a value of its element type"
+    );
+}
+
 #[test]
 fn a_lambda_argument_coerced_to_another_function_type_is_expanded_where_the_inline_body_invokes_it()
 {
