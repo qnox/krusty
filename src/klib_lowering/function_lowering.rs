@@ -29,10 +29,11 @@ mod class_initializers;
 mod closure_headers;
 pub(super) use class_initializers::{
     constructor_template_header, initializer_header, local_initializer_header, local_member_header,
+    LocalInitializerInstance,
 };
 mod declared_type_parameters;
 pub(super) use closure_headers::{closure_header, local_function_header, CaptureParameter};
-pub(super) use declared_type_parameters::file_private_formals;
+pub(super) use declared_type_parameters::{file_private_formals, own as own_type_parameters};
 mod reference_headers;
 pub(super) use reference_headers::reference_header;
 pub(super) mod vararg_parameters;

@@ -39,13 +39,16 @@ pub(super) fn lower(
     updaters: &[LoweredUpdater],
 ) {
     let mut updates = Vec::new();
+    let mut forwards = Vec::new();
     let replacements = extensions
         .iter()
         .map(|extension| {
             let functions = EXTENSION_HANDLERS
                 .into_iter()
                 .enumerate()
-                .map(|(index, handler)| specialize(ir, extension, index, handler, &mut updates))
+                .map(|(index, handler)| {
+                    specialize(ir, extension, index, handler, &mut updates, &mut forwards)
+                })
                 .collect::<Vec<_>>();
             // Only the specializations are compiled; the declaration keeps its metadata record.
             ir.inline_only_fns.insert(extension.function);
@@ -53,6 +56,31 @@ pub(super) fn lower(
         })
         .collect::<Vec<_>>();
     declare_update_functions(ir, updates);
+    for forward in forwards {
+        let IrExpr::Call { callee, args, .. } = &mut ir.exprs[forward.expression as usize] else {
+            unreachable!("a recorded forwarded extension call is a call");
+        };
+        let replacement = replacements[forward.callee][forward.handler];
+        let type_arguments = match &mut **callee {
+            Callee::Local { type_arguments, .. }
+            | Callee::LocalWithDefaults { type_arguments, .. } => std::mem::take(type_arguments),
+            _ => Box::default(),
+        };
+        **callee = Callee::Local {
+            function: replacement,
+            type_arguments,
+        };
+        args.remove(0);
+        for (place, value) in std::iter::once(forward.handler_value)
+            .chain(forward.selector)
+            .enumerate()
+        {
+            args.insert(place, value);
+        }
+        if ir.compiled_inline_call(forward.expression).is_some() {
+            ir.record_compiled_inline_call(forward.expression, replacement);
+        }
+    }
     for extension_call in calls {
         let updater = &updaters[extension_call.updater];
         let selector = updater.read_handler(
@@ -95,6 +123,7 @@ fn specialize(
     index: usize,
     handler: ExtensionHandler,
     updates: &mut Vec<UpdateOfCopy>,
+    forwards: &mut Vec<ForwardOfCopy>,
 ) -> FunId {
     let source = extension.function;
     let declaration = ir.functions[source as usize].clone();
@@ -177,6 +206,23 @@ fn specialize(
                 .chain(selected)
                 .chain([copies[&update.action]])
                 .collect(),
+        });
+    }
+    for forward in &extension.forwards {
+        let (handler_value, selected) = reads(
+            ir,
+            copies[&forward.receiver],
+            &forward.lambdas,
+            &copies,
+            selector,
+            &mut threaded,
+        );
+        forwards.push(ForwardOfCopy {
+            expression: copies[&forward.expression],
+            callee: forward.callee,
+            handler: index,
+            handler_value,
+            selector: selected,
         });
     }
     let handler_ty = Ty::obj_name(handler.class(extension.value));
@@ -270,6 +316,16 @@ fn replace(ir: &mut IrFile, expression: ExprId, lowered: ExprId) {
         stmts: vec![],
         value: Some(lowered),
     };
+}
+
+/// A call a specialization makes of another extension's specialization for the same handler,
+/// passing its own handler and selector.
+pub(super) struct ForwardOfCopy {
+    expression: ExprId,
+    callee: usize,
+    handler: usize,
+    handler_value: ExprId,
+    selector: Option<ExprId>,
 }
 
 /// An update function a specialization applies to its handler: the call is made of the function
