@@ -5,6 +5,7 @@
 use super::common;
 
 const SOURCE: &str = r#"import java.io.File
+import java.math.BigDecimal
 
 fun <T : Comparable<T>> Array<out T>.ordered(): List<T> = toList()
 
@@ -32,6 +33,8 @@ fun boxedValueOf() = id(Integer.valueOf(1))
 
 fun constructedValueOf() = C(Integer.valueOf(1))
 
+fun rangeEnd() = BigDecimal.ONE..BigDecimal.TEN
+
 fun orderedNames(dir: File): List<String>? = dir.listFiles()?.ordered()?.map { nameOf(it) }
 
 fun unorderedNames(dir: File): List<String>? = dir.listFiles()?.unordered()?.map { nameOf(it) }
@@ -44,6 +47,7 @@ fun box(): String {
     constructed()
     constructedInt()
     constructedValueOf()
+    if (BigDecimal("5") !in rangeEnd()) return "fail range"
     if (boxedInt() != 1 || boxedValueOf() != 1) return "fail boxed"
     return if (orderedNames(dir) == listOf("a.txt", "b.txt") && unorderedNames(dir)?.sorted() == listOf("a.txt", "b.txt")) "OK" else "fail"
 }

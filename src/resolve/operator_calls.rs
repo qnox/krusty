@@ -936,7 +936,13 @@ impl<'a> Checker<'a> {
             );
             return None;
         }
-        self.expect_call_args(scope, &params, false, arg_exprs, arg_tys);
+        self.expect_call_args_declared(
+            scope,
+            &params,
+            &semantic.params[context_count..],
+            arg_exprs,
+            arg_tys,
+        );
         self.note_java_nullable_operands(
             site,
             &selected,
