@@ -1650,6 +1650,7 @@ fn plugin_arguments(source: &str) -> Vec<String> {
         .flat_map(|corpus| {
             corpus
                 .compiler_arguments(
+                    source,
                     environment_release(),
                     krusty::compilation_target::CompilationTarget::Jvm,
                 )
