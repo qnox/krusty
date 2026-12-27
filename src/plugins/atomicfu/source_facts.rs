@@ -40,6 +40,21 @@ pub(super) struct AtomicExtension {
     pub(super) operations: Vec<ExtensionOperation>,
     /// The update functions (`loop`, `update`, …) its body applies to its receiver.
     pub(super) updates: Vec<ExtensionUpdate>,
+    /// The calls its body makes of another atomic extension on its receiver.
+    pub(super) forwards: Vec<ExtensionForward>,
+}
+
+/// A call of an atomic extension made on another atomic extension's own receiver. Each
+/// specialization of the caller calls the same specialization of the callee with its own handler
+/// and selector.
+pub(super) struct ExtensionForward {
+    pub(super) expression: ExprId,
+    /// The called extension, an index into [`AtomicfuFileFacts::extensions`].
+    pub(super) callee: usize,
+    /// The call's read of the caller's receiver, or of a lambda's capture of it.
+    pub(super) receiver: ExprId,
+    /// The lambdas of the caller's body that enclose the read, outermost first.
+    pub(super) lambdas: Vec<ExprId>,
 }
 
 /// One operation an atomic extension applies to its receiver.
@@ -1092,6 +1107,7 @@ refusal: false,
                 value,
                 operations: Vec::new(),
                 updates: Vec::new(),
+                forwards: Vec::new(),
             });
         }
     }
@@ -1386,7 +1402,7 @@ refusal: false,
                 caller,
             });
         }
-        self.extension_calls(&owner_of, &live, &mut receivers);
+        self.extension_calls(&owner_of, &live, &extension_receivers, &mut receivers);
         // A member function's own expressions, where `this` is its value 0, by that function.
         let mut member_expressions = crate::fx_hash::HashMap::default();
         for declaration in &self.ir.classes {
@@ -1832,6 +1848,7 @@ refusal: false,
         &mut self,
         owner_of: &[Option<ClassId>],
         live: &[bool],
+        extension_receivers: &HashMap<ExprId, ExtensionReceiver>,
         receivers: &mut Vec<ExprId>,
     ) {
         for expression in (0..self.ir.exprs.len() as ExprId)
@@ -1853,6 +1870,22 @@ refusal: false,
             let Some(&read) = args.first() else {
                 continue;
             };
+            // An extension's own receiver handed to another extension: each specialization
+            // calls the callee's with its own handler.
+            if let Some(at) = extension_receivers.get(&read) {
+                if !at.implementation && !at.materialized {
+                    receivers.push(read);
+                    self.extensions[at.extension]
+                        .forwards
+                        .push(ExtensionForward {
+                            expression,
+                            callee: extension,
+                            receiver: at.read,
+                            lambdas: at.lambdas.clone(),
+                        });
+                }
+                continue;
+            }
             let span = self.source.expression_span(self.ir, expression);
             let Some(AtomicTarget {
                 slot: updater,

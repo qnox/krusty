@@ -293,6 +293,7 @@ impl JvmLibraries {
                     inherited_by_delegation: false,
                     signature_polymorphic: false,
                     return_value_status: Some(mf.return_value_status),
+                    hidden_renamed: false,
                     realizes_kotlin_property: false,
                 },
                 call_sig,

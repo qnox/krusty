@@ -42,11 +42,28 @@ pub struct DirectCFunction {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CStructMember {
     offset: u64,
+    array: bool,
 }
 
 impl CStructMember {
     pub(crate) fn new(offset: u64) -> Self {
-        Self { offset }
+        Self {
+            offset,
+            array: false,
+        }
+    }
+
+    /// A member that is a fixed-size array: a read yields the address of its first element.
+    pub(crate) fn array(offset: u64) -> Self {
+        Self {
+            offset,
+            array: true,
+        }
+    }
+
+    /// Whether the member is an array, whose read is the address it starts at.
+    pub fn is_array(&self) -> bool {
+        self.array
     }
 
     /// The member's distance from the start of its struct, in bytes.
@@ -407,6 +424,19 @@ impl<'a> KlibBodyCallable<'a> {
     /// are its extension receiver, if any, then its value parameters; a member's or a
     /// context-taking declaration's layout is not read from here, so it names none.
     pub(crate) fn non_null_after_return(self) -> Vec<usize> {
+        self.operand_positions(crate::contracts::Contract::non_null_after_return)
+    }
+
+    /// The positions of the boolean operands the contract promises are true once a call returns
+    /// normally (`returns() implies value`), laid out as [`Self::non_null_after_return`] does.
+    pub(crate) fn true_after_return(self) -> Vec<usize> {
+        self.operand_positions(crate::contracts::Contract::true_after_return)
+    }
+
+    fn operand_positions(
+        self,
+        concluded: fn(&crate::contracts::Contract) -> Vec<crate::contracts::ParamRef>,
+    ) -> Vec<usize> {
         use crate::contracts::ParamRef;
         let extension = match self.kind {
             ExternalCallableKind::TopLevel => 0,
@@ -417,7 +447,7 @@ impl<'a> KlibBodyCallable<'a> {
             return Vec::new();
         }
         self.contract
-            .map(crate::contracts::Contract::non_null_after_return)
+            .map(concluded)
             .unwrap_or_default()
             .into_iter()
             .filter_map(|param| match param {
@@ -863,6 +893,7 @@ impl LibraryCallable {
             name: name.into(),
             physical_name: None,
             reflection_name: None,
+            multifile_facade: None,
             compiler_intrinsic: None,
             semantic_role: None,
             property_accessor_role: None,

@@ -25,6 +25,9 @@ pub struct IrFunctionPosition {
     /// A method without it is a bridge, a default stub or another representation, not a source
     /// declaration.
     pub signature_offset: Option<u32>,
+    /// The source byte offset of the declaration's name, where a declaration-name diagnostic is
+    /// reported.
+    pub name_offset: Option<u32>,
     /// The start of the source declaration, including annotations and modifiers.
     pub declaration_offset: Option<u32>,
 }
@@ -103,6 +106,7 @@ mod tests {
             close_line: Some(9),
             end_line: Some(9),
             signature_offset: Some(41),
+            name_offset: Some(45),
             declaration_offset: Some(28),
         };
         *ir.function_position_mut(0) = source;

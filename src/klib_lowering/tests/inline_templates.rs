@@ -144,6 +144,44 @@ fn default_null_checks_lower_branch_local_returns_in_prepared_inline_blocks() {
     }
 }
 
+/// `require(value)` declares `returns() implies value`, which the body lowering reads as the
+/// proof its condition operand gives the code after the call; `requireNotNull` declares the
+/// non-null form instead.
+#[test]
+fn require_declares_its_condition_true_after_the_call_returns() {
+    let Some(root) = distribution_root() else {
+        return;
+    };
+    let libraries = stdlib(&root);
+    let symbols = libraries.symbols(SymbolNamespace::Package(type_name("kotlin")), "require");
+    let selected = symbols
+        .callables
+        .functions()
+        .iter()
+        .filter(|function| function.callable.params.first() == Some(&Ty::Boolean))
+        .map(|function| {
+            let declaration = libraries
+                .external_callable(
+                    function
+                        .callable
+                        .external_identity
+                        .expect("provider identity"),
+                )
+                .expect("the selected declaration is realized");
+            let callable = declaration.klib_body_callable().expect("a KLIB body");
+            (callable.params().len(), callable.true_after_return())
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        selected.len(),
+        2,
+        "require(Boolean) and require(Boolean, ()->Any)"
+    );
+    for (_, positions) in selected {
+        assert_eq!(positions, [0]);
+    }
+}
+
 #[test]
 fn selected_suspend_inline_template_keeps_its_unintercepted_suspension_block() {
     use crate::compilation_target::CompilationTarget::{WasmJs, WasmWasi};
