@@ -95,7 +95,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// A library file's initializer, which common lowering writes as `if (done) return; done =
     /// true; <initializers>`: the flag is read first, so a use of an initialized file costs one
     /// load and a branch, and the flag is set and the initializers run as one initializer no
-    /// other thread can interleave with.
+    /// other thread can interleave with. A thread that finds the flag set while another is away
+    /// inside the initializers waits for them, as it does for a singleton.
     pub(super) fn dependency_file_initialization_under_the_lock(
         &mut self,
         body: krusty::ir::ExprId,
@@ -114,10 +115,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let built = self.builder.ins().load(types::I8, trusted(), address, 0);
         let run = self.builder.create_block();
         let done = self.builder.create_block();
-        self.builder.ins().brif(built, done, &[], run, &[]);
+        let settled = self.builder.create_block();
+        self.builder.ins().brif(built, settled, &[], run, &[]);
+        self.continue_in(settled);
+        self.settled_initializer(address, done)?;
         self.continue_in(run);
         let (mark, steps) = (*mark, steps.to_vec());
-        self.initializing_under_the_lock(&mut |body| {
+        self.initializing_under_the_lock(address, &mut |body| {
             body.statement(mark)?;
             for step in &steps {
                 if body.terminated {
