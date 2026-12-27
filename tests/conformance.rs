@@ -80,6 +80,8 @@ mod mock_runtime_support;
 mod native_dependency_body_conversions;
 #[path = "native_dependency_crossinline_storage.rs"]
 mod native_dependency_crossinline_storage;
+#[path = "native_dependency_default_lambda_twice.rs"]
+mod native_dependency_default_lambda_twice;
 #[path = "native_dependency_delegated_property_setter.rs"]
 mod native_dependency_delegated_property_setter;
 #[path = "native_dependency_inherited_stable_property.rs"]

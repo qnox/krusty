@@ -31,6 +31,8 @@ const TEMPLATE_CONSTANTS: &str =
     include_str!("box_regressions/multimodule/DependencyTemplateFoldsConstants.kt");
 const DELEGATING_OBJECT_LITERAL: &str =
     include_str!("box_regressions/multimodule/DependencyObjectLiteralDelegatesAnInterface.kt");
+const DEFAULT_LAMBDA_TWICE: &str =
+    include_str!("box_regressions/multimodule/DependencyBodyExpandsADefaultLambdaTwice.kt");
 const INIT_BLOCK: &str =
     include_str!("box_regressions/multimodule/DependencyObjectLiteralWithInitBlock.kt");
 const NULLABLE_ASSERTION: &str =
@@ -195,6 +197,14 @@ fn a_dependency_returns_a_set_of_an_anonymous_object_as_its_supertype() {
 #[test]
 fn a_dependency_object_literal_delegates_an_interface() {
     atomicfu_consumer_runs(DELEGATING_OBJECT_LITERAL, &[]);
+fn a_dependency_expands_a_default_lambda_twice() {
+    atomicfu_consumer_runs(DEFAULT_LAMBDA_TWICE, &[]);
+}
+
+/// The same, from a producer whose inline functions are kept uninlined, as ktor's are.
+#[test]
+fn an_uninlined_dependency_expands_a_default_lambda_twice() {
+    atomicfu_consumer_runs(DEFAULT_LAMBDA_TWICE, &["-Xklib-ir-inliner=disabled"]);
 }
 
 #[test]
