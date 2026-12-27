@@ -49,6 +49,16 @@ impl Checker<'_> {
                 ));
             }
         }
+        let host = self.native_plugins.host(self.session.module_name());
+        crate::plugins::implied_annotations::append_implied(
+            &host.annotation_implications(),
+            &mut annotations,
+            |annotation, marker| {
+                self.with_classifier_applied_annotations(annotation, |meta| {
+                    meta.iter().any(|meta| meta.annotation == marker)
+                })
+            },
+        );
         let constructor_properties = cl
             .props
             .iter()

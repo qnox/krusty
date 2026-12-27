@@ -22,6 +22,7 @@ pub mod command_line;
 pub mod compose;
 mod convention;
 pub mod deps;
+pub(crate) mod implied_annotations;
 pub mod module_functions;
 pub mod parcelize;
 pub mod plugin_order;
@@ -172,6 +173,13 @@ pub struct FrontendExpressionContext<'a> {
 /// its module index without materializing every source classifier for each planned body.
 pub trait FrontendClassifierAnnotations {
     fn classifier_annotations(&self, classifier: TypeName) -> Option<&[TypeName]>;
+
+    /// Whether `classifier` is annotated `annotation`, for a classifier that need not be one the
+    /// planned calls name, such as the annotation class of one that is.
+    fn is_annotated(&self, classifier: TypeName, annotation: TypeName) -> bool {
+        self.classifier_annotations(classifier)
+            .is_some_and(|annotations| annotations.contains(&annotation))
+    }
 }
 
 /// An eagerly collected annotation table, keyed by classifier.
@@ -184,10 +192,24 @@ impl FrontendClassifierAnnotations for ClassifierAnnotationMap {
 }
 
 impl FrontendExpressionContext<'_> {
-    pub fn has_classifier_annotation(&self, classifier: TypeName, annotation: TypeName) -> bool {
-        self.classifier_annotations
+    /// Whether `classifier` is annotated `annotation`, or one of its annotations implies it.
+    pub(crate) fn has_classifier_annotation(
+        &self,
+        classifier: TypeName,
+        annotation: TypeName,
+        implications: &[implied_annotations::AnnotationImplication],
+    ) -> bool {
+        let Some(annotations) = self
+            .classifier_annotations
             .classifier_annotations(classifier)
-            .is_some_and(|annotations| annotations.contains(&annotation))
+        else {
+            return false;
+        };
+        let mut effective = annotations.to_vec();
+        implied_annotations::append_implied(implications, &mut effective, |applied, marker| {
+            self.classifier_annotations.is_annotated(applied, marker)
+        });
+        effective.contains(&annotation)
     }
 
     pub fn resolve_singleton_member_call(
@@ -466,6 +488,41 @@ impl Clone for PluginContext {
 }
 
 impl PluginContext {
+    /// Add to each class of `ir` the annotations its own imply.
+    fn with_implied_annotations(
+        mut self,
+        ir: &IrFile,
+        implications: &[implied_annotations::AnnotationImplication],
+        classifiers: &dyn crate::types::ClassifierFactSource,
+    ) -> Self {
+        if implications.is_empty() {
+            return self;
+        }
+        let local_classes = ir
+            .classes
+            .iter()
+            .map(|class| (class.fq_name_id(), class))
+            .collect::<crate::fx_hash::HashMap<_, _>>();
+        for annotations in self.class_annotations.values_mut() {
+            implied_annotations::append_implied(implications, annotations, |applied, marker| {
+                local_classes.get(&applied).map_or_else(
+                    || {
+                        classifiers
+                            .classifier_annotations(applied)
+                            .is_some_and(|meta| meta.iter().any(|meta| meta.annotation == marker))
+                    },
+                    |class| {
+                        class
+                            .applied_annotations
+                            .applications()
+                            .any(|meta| meta.internal == marker)
+                    },
+                )
+            });
+        }
+        self
+    }
+
     /// Add which of the file's applied annotations are serial-info ones, and the shapes of those
     /// declared elsewhere.
     fn with_serial_info(
@@ -886,6 +943,13 @@ pub trait IrPlugin: Send + Sync {
         None
     }
 
+    /// Annotations this plugin reads through a meta-annotation, as a `@MetaSerializable`
+    /// annotation class stands for `@Serializable`. Every view a plugin gets of a class's
+    /// annotations includes what they imply.
+    fn annotation_implications(&self) -> Vec<implied_annotations::AnnotationImplication> {
+        Vec::new()
+    }
+
     /// Annotations that make `open` the default modality of the classes they match and of the
     /// members those classes declare, as kotlinc's FIR status transformer for all-open does. A class
     /// matches when it, a meta-annotation of one of its annotations at any depth, or one of its
@@ -1195,7 +1259,9 @@ pub fn declare_enabled(
     generated_serializer_statuses: Option<crate::types::SerializationGeneratedMemberStatuses>,
     classifiers: &dyn crate::types::ClassifierFactSource,
 ) {
-    let mut ctx = PluginContext::from_ir(ir);
+    let implications = plugins.host(module_name).annotation_implications();
+    let mut ctx =
+        PluginContext::from_ir(ir).with_implied_annotations(ir, &implications, classifiers);
     if !triggered(ir, plugins, &ctx) {
         return;
     }
@@ -1204,11 +1270,9 @@ pub fn declare_enabled(
     }
     // A class's generated members are declared over every element it inherits, those of a
     // superclass compiled apart from this file included.
+    let parents = serialization::external_serializable_parents(ir, &ctx, classifiers);
     let ctx = ctx
-        .with_external_serializable_parents(serialization::external_serializable_parents(
-            ir,
-            classifiers,
-        ))
+        .with_external_serializable_parents(parents)
         .with_serial_info(ir, classifiers);
     plugins.host(module_name).declare(ir, &ctx);
 }
@@ -1245,11 +1309,13 @@ fn complete_in(
     ctx: PluginContext,
     classifiers: &dyn crate::types::ClassifierFactSource,
 ) {
+    let implications = plugins.host(module_name).annotation_implications();
+    let ctx = ctx.with_implied_annotations(ir, &implications, classifiers);
     if !triggered(ir, plugins, &ctx) {
         return;
     }
     record_external_value_classes(ir, classifiers);
-    let parents = serialization::external_serializable_parents(ir, classifiers);
+    let parents = serialization::external_serializable_parents(ir, &ctx, classifiers);
     let external = external_serializers(
         ir,
         classifiers,
@@ -1487,7 +1553,6 @@ fn external_serializers(
     inherited: Vec<Ty>,
 ) -> crate::fx_hash::HashMap<TypeName, serialization::ExternalSerializer> {
     let serializable = crate::types::type_name(serialization::SERIALIZABLE_FQ);
-    let serial_info = crate::types::type_name("kotlinx/serialization/SerialInfo");
     // Whether an application among `annotations` is a `@SerialInfo` annotation, or one whose
     // meta-annotations the facts cannot state, which then cannot be shown not to be one.
     let carries_serial_info = |annotations: &[crate::types::ResolvedAnnotation]| {
@@ -1495,14 +1560,15 @@ fn external_serializers(
             classifiers
                 .classifier_annotations(application.annotation)
                 .is_none_or(|meta| {
-                    meta.iter()
-                        .any(|annotation| annotation.annotation == serial_info)
+                    meta.iter().any(|annotation| {
+                        serialization::is_serial_info_marker(annotation.annotation)
+                    })
                 })
         })
     };
     external_classifier_candidates_with(ir, inherited)
         .filter_map(|classifier| {
-            let annotations = classifiers.classifier_annotations(classifier)?;
+            let annotations = serialization::classifier_annotations(classifiers, classifier)?;
             let application = annotations
                 .iter()
                 .find(|annotation| annotation.annotation == serializable);
@@ -1772,6 +1838,16 @@ impl PluginHost {
         self.plugins
             .iter()
             .flat_map(|plugin| plugin.assignment_annotations().iter().copied())
+            .collect()
+    }
+
+    /// Every registered plugin's [`IrPlugin::annotation_implications`].
+    pub(crate) fn annotation_implications(
+        &self,
+    ) -> Vec<implied_annotations::AnnotationImplication> {
+        self.plugins
+            .iter()
+            .flat_map(|plugin| plugin.annotation_implications())
             .collect()
     }
 

@@ -8,8 +8,11 @@
 
 use super::SymbolTable;
 use crate::fir::{DeclarationFlags, DeclarationId, DeclarationKind, ResolvedModuleIndex};
+use crate::plugins::implied_annotations::{append_implied, AnnotationImplication};
 use crate::plugins::{FrontendDeclaredClass, FrontendDeclaredProperty};
+use crate::resolve::plugin_class_predicate::annotation_carries;
 use crate::spelling::Spelled;
+use crate::types::ResolvedAnnotation;
 
 /// Publish the serial elements the enabled plugins commit to for each source class.
 pub(super) fn publish_plugin_class_records(index: &mut ResolvedModuleIndex, table: &SymbolTable) {
@@ -17,6 +20,7 @@ pub(super) fn publish_plugin_class_records(index: &mut ResolvedModuleIndex, tabl
         return;
     }
     let host = table.native_plugins.host(table.session.module_name());
+    let implications = host.annotation_implications();
     let mut records = Vec::new();
     for raw in 0..index.declaration_count() {
         let declaration = DeclarationId::from_raw(
@@ -31,7 +35,11 @@ pub(super) fn publish_plugin_class_records(index: &mut ResolvedModuleIndex, tabl
         let class = FrontendDeclaredClass {
             kind: class.kind,
             is_value: class.is_value,
-            applied_annotations: index.declaration_applied_annotations(declaration),
+            applied_annotations: &effective_annotations(
+                table,
+                &implications,
+                index.declaration_applied_annotations(declaration),
+            ),
             superclass: class.superclass,
             properties: &class.properties,
         };
@@ -42,6 +50,36 @@ pub(super) fn publish_plugin_class_records(index: &mut ResolvedModuleIndex, tabl
     for (declaration, record) in records {
         index.publish_serializable_class_elements(declaration, record);
     }
+}
+
+/// A class's applications, followed by those they imply.
+fn effective_annotations(
+    table: &SymbolTable,
+    implications: &[AnnotationImplication],
+    written: &[ResolvedAnnotation],
+) -> Vec<ResolvedAnnotation> {
+    let mut effective = written
+        .iter()
+        .map(|application| application.annotation)
+        .collect::<Vec<_>>();
+    append_implied(implications, &mut effective, |annotation, marker| {
+        annotation_carries(table, annotation, marker)
+    });
+    written
+        .iter()
+        .cloned()
+        .chain(
+            effective
+                .into_iter()
+                .skip(written.len())
+                .map(|annotation| ResolvedAnnotation {
+                    annotation,
+                    arguments: Vec::new(),
+                    facts: Default::default(),
+                    written: None,
+                }),
+        )
+        .collect()
 }
 
 struct DeclaredClass {

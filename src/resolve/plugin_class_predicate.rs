@@ -11,6 +11,25 @@ use crate::types::TypeName;
 
 use super::SymbolTable;
 
+/// Whether the annotation class `annotation`, of this module or a dependency, is annotated
+/// `marker`.
+pub(super) fn annotation_carries(
+    table: &SymbolTable,
+    annotation: TypeName,
+    marker: TypeName,
+) -> bool {
+    if let Some(class) = table.classes.get(&annotation) {
+        return class.annotations.contains(&marker);
+    }
+    crate::symbol_source::SymbolSource::classifier(table.libraries.as_ref(), annotation)
+        .is_some_and(|shape| {
+            shape
+                .annotations
+                .iter()
+                .any(|meta| meta.annotation == marker)
+        })
+}
+
 /// kotlinc's predicate `annotated(names) or metaAnnotated(names, includeItself = true)`, extended to
 /// supertypes. Answers are memoized per classifier; a classifier is marked unmatched while it is
 /// being visited, so a cycle (an annotation annotated with itself) terminates.

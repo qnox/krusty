@@ -95,6 +95,7 @@ pub(in crate::resolve) fn plugin_source_type_universe(
     );
     let generated = plugin_generated_classifiers(
         files,
+        libraries,
         compact_headers,
         compact_local_contexts,
         &universe,
@@ -118,12 +119,14 @@ pub(in crate::resolve) fn plugin_source_type_universe(
 
 pub(in crate::resolve) fn plugin_generated_classifiers(
     files: &[File],
+    libraries: &dyn SemanticPlatform,
     compact_headers: Option<&crate::fir::StreamedHeaderModule>,
     compact_local_contexts: Option<&[PassOneLocalClassContext]>,
     universe: &SourceTypeUniverse,
     plugins: &crate::plugins::PluginHost,
 ) -> GeneratedClassifiers {
     let mut generated = GeneratedClassifiers::default();
+    let mut headers = Vec::new();
     for (source, file) in files.iter().enumerate() {
         let names = &universe.file_class_names[source];
         for &declaration in &file.decls {
@@ -188,39 +191,82 @@ pub(in crate::resolve) fn plugin_generated_classifiers(
                     Some((ordinal, names.classifier_binding(&path).ok()?))
                 })
                 .collect::<Vec<_>>();
-            let mut facts = ClassifierPluginFacts {
-                classifier,
-                companion,
-                kind: frontend_class_kind(flags, is_enum),
-                is_sealed: flags.has(ClassFlags::SEALED),
-                is_abstract: flags.has(ClassFlags::ABSTRACT),
-                annotations,
-                annotation_class_arguments,
-                generated: Vec::new(),
-            };
-            let mut generated_here = Vec::new();
-            plugins.publish_frontend_generated_classifiers(&facts.header(), &mut generated_here);
-            facts.generated = generated_here;
-            if reachable {
-                generated
-                    .reachable
-                    .extend(
-                        facts
-                            .generated
-                            .iter()
-                            .map(|fact| GeneratedSourceClassifier {
-                                source_name: format!("{}.{}", class.name, fact.source_name),
-                                simple_name: fact.source_name.to_string(),
-                                identity: fact.classifier,
-                            }),
-                    );
-            }
-            generated
-                .by_declaration
-                .insert((source, declaration), facts);
+            headers.push((
+                (source, declaration),
+                reachable.then(|| class.name.clone()),
+                ClassifierPluginFacts {
+                    classifier,
+                    companion,
+                    kind: frontend_class_kind(flags, is_enum),
+                    is_sealed: flags.has(ClassFlags::SEALED),
+                    is_abstract: flags.has(ClassFlags::ABSTRACT),
+                    annotations,
+                    annotation_class_arguments,
+                    generated: Vec::new(),
+                },
+            ));
         }
     }
+    add_implied_annotations(&mut headers, libraries, plugins);
+    for (declaration, reachable_name, mut facts) in headers {
+        let mut generated_here = Vec::new();
+        plugins.publish_frontend_generated_classifiers(&facts.header(), &mut generated_here);
+        facts.generated = generated_here;
+        if let Some(name) = reachable_name {
+            generated
+                .reachable
+                .extend(
+                    facts
+                        .generated
+                        .iter()
+                        .map(|fact| GeneratedSourceClassifier {
+                            source_name: format!("{name}.{}", fact.source_name),
+                            simple_name: fact.source_name.to_string(),
+                            identity: fact.classifier,
+                        }),
+                );
+        }
+        generated.by_declaration.insert(declaration, facts);
+    }
     generated
+}
+
+/// Add to each header the annotations its own imply, reading each annotation class from its
+/// header when this module declares it and from its provider otherwise.
+fn add_implied_annotations(
+    headers: &mut [((usize, DeclId), Option<String>, ClassifierPluginFacts)],
+    libraries: &dyn SemanticPlatform,
+    plugins: &crate::plugins::PluginHost,
+) {
+    let implications = plugins.annotation_implications();
+    if implications.is_empty() {
+        return;
+    }
+    let module_annotations = headers
+        .iter()
+        .filter(|(_, _, facts)| facts.kind == crate::libraries::TypeKind::Annotation)
+        .map(|(_, _, facts)| (facts.classifier, facts.annotations.clone()))
+        .collect::<HashMap<_, _>>();
+    for (_, _, facts) in headers {
+        crate::plugins::implied_annotations::append_implied(
+            &implications,
+            &mut facts.annotations,
+            |annotation, marker| {
+                module_annotations.get(&annotation).map_or_else(
+                    || {
+                        crate::symbol_source::SymbolSource::classifier(libraries, annotation)
+                            .is_some_and(|shape| {
+                                shape
+                                    .annotations
+                                    .iter()
+                                    .any(|meta| meta.annotation == marker)
+                            })
+                    },
+                    |meta| meta.contains(&marker),
+                )
+            },
+        );
+    }
 }
 
 /// Whether a written type of some file stopped at a generated name, so the universe has to be built

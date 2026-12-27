@@ -4,11 +4,14 @@ use crate::ir::IrFile;
 use crate::plugins::PluginContext;
 use crate::types::{type_name, TypeName};
 
+use super::meta_serializable::META_SERIALIZABLE_FQ;
+
 /// The meta-annotations that make an annotation class one of them.
-pub(crate) fn serial_info_markers() -> [TypeName; 2] {
+pub(crate) fn serial_info_markers() -> [TypeName; 3] {
     [
         type_name("kotlinx/serialization/SerialInfo"),
         type_name("kotlinx/serialization/InheritableSerialInfo"),
+        type_name(META_SERIALIZABLE_FQ),
     ]
 }
 

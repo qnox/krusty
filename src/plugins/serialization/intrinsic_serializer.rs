@@ -21,7 +21,10 @@ use crate::plugins::{
 use crate::types::{type_name, Ty, TyKind, TypeName};
 
 use super::constructed_standard_serializers::constructed_standard_serializer;
-use super::{kserializer_of, wrap_nullable_serializer, KSERIALIZER_FQ, SERIALIZABLE_FQ};
+use super::{
+    annotation_implications, kserializer_of, wrap_nullable_serializer, KSERIALIZER_FQ,
+    SERIALIZABLE_FQ,
+};
 
 /// The member name the intrinsic's fast path calls.
 pub(super) const ACCESSOR_NAME: &str = "serializer";
@@ -79,7 +82,11 @@ fn general_leaves_supported(
             operands.is_empty()
                 && (super::element_serializer::builtin_element_key(ty).is_some()
                     || ty.kotlin_class_internal().is_some_and(|classifier| {
-                        ctx.has_classifier_annotation(classifier, type_name(SERIALIZABLE_FQ))
+                        ctx.has_classifier_annotation(
+                            classifier,
+                            type_name(SERIALIZABLE_FQ),
+                            &annotation_implications(),
+                        )
                     }))
         }
         PluginSynthesizedOperand::Operation { operands, .. } => operands
@@ -185,7 +192,11 @@ fn accessor(
     // Only a `@Serializable object` serves as its own accessor's receiver; any other classifier's
     // accessor lives on its companion.
     if (call.receiver == classifier
-        && !ctx.has_classifier_annotation(classifier, type_name(SERIALIZABLE_FQ)))
+        && !ctx.has_classifier_annotation(
+            classifier,
+            type_name(SERIALIZABLE_FQ),
+            &annotation_implications(),
+        ))
         || call.selected.suspend
         || !is_serializer_accessor(&call, classifier, parameters.len())
     {

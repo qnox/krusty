@@ -25,6 +25,7 @@ mod enum_serializer;
 mod external_parent;
 mod external_serializer;
 mod intrinsic_serializer;
+mod meta_serializable;
 mod override_edges;
 mod runtime_bindings;
 pub(crate) use deserialization_constructor::deserialization_parameter_ty;
@@ -103,6 +104,7 @@ use annotations::{
 };
 use signatures::generated_serializer_signature;
 
+pub(crate) use meta_serializable::{annotation_implications, classifier_annotations};
 pub(crate) use serial_annotations::external_shapes as external_annotation_shapes;
 pub use serial_info::SerialInfoAnnotationClasses;
 pub(crate) use serial_info::{is_serial_info_marker, serial_info_markers};
@@ -527,7 +529,8 @@ fn serialized_type_spelling(
     ty: Ty,
 ) -> Option<Vec<TypeName>> {
     let classifier = ty.kotlin_class_internal()?;
-    if ctx.has_classifier_annotation(classifier, serializable) {
+    let implications = annotation_implications();
+    if ctx.has_classifier_annotation(classifier, serializable, &implications) {
         return Some(vec![classifier]);
     }
     // Only a constructed standard type whose every argument is itself annotated is planned. A
@@ -545,7 +548,7 @@ fn serialized_type_spelling(
     let mut spelling = vec![classifier];
     for argument in arguments {
         let argument = argument.kotlin_class_internal()?;
-        if !ctx.has_classifier_annotation(argument, serializable) {
+        if !ctx.has_classifier_annotation(argument, serializable, &implications) {
             return None;
         }
         spelling.push(argument);
@@ -1095,6 +1098,12 @@ impl IrPlugin for SerializationPlugin {
         diagnostics: &mut Vec<crate::plugins::FrontendPluginDiagnostic>,
     ) -> Option<crate::plugins::FrontendNamedClassConstruction> {
         custom_serializer_class::select_constructor(ctx, diagnostics)
+    }
+
+    fn annotation_implications(
+        &self,
+    ) -> Vec<crate::plugins::implied_annotations::AnnotationImplication> {
+        annotation_implications().to_vec()
     }
 
     fn plan_frontend_expressions(

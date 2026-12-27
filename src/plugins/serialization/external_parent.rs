@@ -17,6 +17,7 @@ use crate::ir::IrFile;
 use crate::types::{type_name, ClassifierFactSource, SerializableClassElements, Ty, TypeName};
 
 use super::SERIALIZABLE_FQ;
+use crate::plugins::PluginContext;
 
 /// What the provider published for a serializable superclass this file does not declare.
 pub type ExternalSerializableParents = HashMap<TypeName, Option<SerializableClassElements>>;
@@ -25,6 +26,7 @@ pub type ExternalSerializableParents = HashMap<TypeName, Option<SerializableClas
 /// up its chain of serializable superclasses, with the record its provider published for it.
 pub(crate) fn external_serializable_parents(
     ir: &IrFile,
+    ctx: &PluginContext,
     classifiers: &dyn ClassifierFactSource,
 ) -> ExternalSerializableParents {
     let serializable = type_name(SERIALIZABLE_FQ);
@@ -33,16 +35,10 @@ pub(crate) fn external_serializable_parents(
         .iter()
         .map(|class| class.fq_name_id())
         .collect::<HashSet<_>>();
-    let mut pending = ir
-        .classes
-        .iter()
-        .filter(|class| {
-            class
-                .applied_annotations
-                .applications()
-                .any(|annotation| annotation.internal == serializable)
-        })
-        .map(|class| class.superclass)
+    let mut pending = ctx
+        .classes_with(serializable)
+        .into_iter()
+        .map(|class| ir.classes[class as usize].superclass)
         .filter(|superclass| !declared.contains(superclass))
         .collect::<Vec<_>>();
     let mut parents = ExternalSerializableParents::default();
@@ -52,9 +48,8 @@ pub(crate) fn external_serializable_parents(
         }
         // Only a superclass whose serializer the plugin generated contributes elements; one with
         // `@Serializable(with = …)` or none at all is serialized by the subclass alone.
-        let generated = classifiers
-            .classifier_annotations(classifier)
-            .is_some_and(|annotations| {
+        let generated =
+            super::classifier_annotations(classifiers, classifier).is_some_and(|annotations| {
                 annotations.iter().any(|annotation| {
                     annotation.annotation == serializable
                         && !annotation.arguments.iter().any(|(name, _)| name == "with")
