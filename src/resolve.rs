@@ -22328,6 +22328,9 @@ pub(crate) fn binary_result_with(
     }
     Ok(match op {
         BinOp::And | BinOp::Or => {
+            // A condition typed by a parameter bounded by `Boolean` (`T`, `T & Any`) is that
+            // `Boolean`.
+            let (lt, rt) = (lt.range_operand_bound(), rt.range_operand_bound());
             if (lt == Ty::Boolean && matches!(rt, Ty::Boolean | Ty::Nothing))
                 || (rt == Ty::Boolean && lt == Ty::Nothing)
                 || (lt == Ty::Nothing && rt == Ty::Nothing)

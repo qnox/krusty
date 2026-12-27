@@ -1771,6 +1771,8 @@ impl Ty {
         match self.kind() {
             TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => bound.range_operand_bound(),
             TyKind::Captured(_, bounds) => bounds.upper.range_operand_bound(),
+            // `T & Any` is `T`'s bound without its `?`.
+            TyKind::DefinitelyNotNull(inner) => inner.range_operand_bound().non_null(),
             TyKind::PlatformNullable(inner) | TyKind::MutabilityFlexible(inner) => {
                 inner.range_operand_bound()
             }
