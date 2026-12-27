@@ -95,6 +95,7 @@ versioning-tests:
     bash scripts/test-sort-kotlin-versions.sh
     bash scripts/test-reference-toolchain.sh
     bash scripts/test-install-maven.sh
+    bash scripts/test-install-bazelisk.sh
     bash scripts/test-check-intellij-patch.sh
     bash scripts/test-provision-jdks.sh
     bash scripts/test-provision-plugin-jars.sh
@@ -130,6 +131,7 @@ release-tests:
     bash scripts/test-publish-maven-central.sh
     bash scripts/test-check-gradle-wrappers.sh
     bash scripts/test-check-binary-files.sh
+    bash scripts/test-just-without-rust.sh
     bash scripts/test-check-cache-writers.sh
 
 # Run the LSP package without coverage instrumentation.

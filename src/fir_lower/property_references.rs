@@ -22,9 +22,21 @@ pub(super) struct CheckedPropertyReference<'a> {
     pub(super) substitutions: &'a [FirTypeSubstitution],
     pub(super) adaptation: Option<&'a FirReferenceAdaptation>,
     pub(super) reference_ty: Ty,
+    pub(super) origin: crate::fir::OriginId,
 }
 
 impl BodyLowering<'_> {
+    /// The compile-time constant of a source `const val` and its declared type.
+    fn property_constant(
+        &self,
+        property: crate::fir::PropertyId,
+    ) -> Option<(crate::fir::FirConstant, Ty)> {
+        let declaration = self.index.property(property)?.declaration;
+        let constant = self.index.compile_time_constant(declaration)?;
+        let ty = self.index.signature(declaration)?.result.get();
+        Some((crate::fir::library_constant_value(constant), ty))
+    }
+
     /// A property reference used as a function value is a callable reference whose adapter reads
     /// the property, so an inline call splices that read as it splices a function reference.
     pub(super) fn materialize_property_function_reference(
@@ -41,6 +53,7 @@ impl BodyLowering<'_> {
             substitutions,
             adaptation,
             reference_ty,
+            origin,
         } = *checked;
         let TyKind::Fun(reference) = reference_ty.non_null().kind() else {
             return Ok(None);
@@ -193,6 +206,18 @@ impl BodyLowering<'_> {
         };
 
         let read = match target {
+            // A `const val` is its constant whatever value the reference is bound to, as in
+            // kotlinc's reference class, whose `get()` returns the constant.
+            FirPropertyReferenceTarget::Module(target)
+            | FirPropertyReferenceTarget::SpecializedModule {
+                property: target, ..
+            } if self.property_constant(*target).is_some() => {
+                let (constant, ty) = self
+                    .property_constant(*target)
+                    .ok_or(FirLoweringFailure::MissingProperty(*target))?;
+                let constant = super::expression::lower_constant(&constant, ty, origin)?;
+                self.ir.add_expr(IrExpr::Const(constant))
+            }
             FirPropertyReferenceTarget::Module(target) => self.ir.add_expr(IrExpr::Checked(
                 Box::new(IrCheckedOperation::PropertyRead {
                     target: *target,

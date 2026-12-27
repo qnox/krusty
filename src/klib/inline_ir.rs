@@ -417,11 +417,18 @@ pub(super) fn prepared_function(
         .collect::<Vec<_>>();
     // An inline function also owns a prepared copy, signed from the copy's own shape.
     let mut prepared = if inline {
-        let erasures = super::prepared_inline::erasures(&generic.type_params)?;
-        Some(Box::new(PreparedCopy {
-            signature: declarations.prepared(function)?.clone(),
-            erasures,
-        }))
+        // A member of a generic class takes no prepared copy: its class parameters are not remapped
+        // into the synthetic root, and its body is written inside its class. That is decided from
+        // the declaration; every other inline function must have its copy.
+        if dispatch_receiver.is_some() && !enclosing.is_empty() {
+            None
+        } else {
+            let signature = declarations.prepared(function)?;
+            Some(Box::new(PreparedCopy {
+                signature: signature.clone(),
+                erasures: super::prepared_inline::erasures(&generic.type_params)?,
+            }))
+        }
     } else {
         None
     };
