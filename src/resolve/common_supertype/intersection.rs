@@ -1,6 +1,7 @@
 //! Joins that keep several unrelated most-specific common supertypes as an intersection.
 
 use crate::assignable::TypeOracle;
+use crate::fx_hash::{HashMap, HashSet};
 use crate::symbol_source::SymbolSource;
 use crate::types::{Ty, TyKind};
 
@@ -17,22 +18,67 @@ pub(super) fn intersect_parts(
     match parts {
         [] => None,
         [single] => Some(*single),
-        [first, rest @ ..] => {
-            let upper = rest.iter().try_fold(first.non_null(), |upper, part| {
-                super::applied_common_supertype_inner(
-                    source,
-                    oracle,
-                    upper,
-                    part.non_null(),
-                    visiting,
-                )
-            });
-            let upper = upper.filter(|upper| {
-                !matches!(upper.kind(), TyKind::Intersection(_)) && *upper != Ty::obj("kotlin/Any")
-            });
+        parts => {
+            let upper = shared_classifier(source, oracle, parts, visiting);
             Some(Ty::intersection_approximated_to(parts, upper))
         }
     }
+}
+
+/// The one most specific classifier below `Any` that every part is, applied as the parts reach it.
+/// Several unrelated most specific ones give way to the classifiers above them.
+///
+/// It reads each declared hierarchy once. Joining the parts instead would join the intersections
+/// met on the way up again for every level of the hierarchy.
+fn shared_classifier(
+    source: &dyn SymbolSource,
+    oracle: &dyn TypeOracle,
+    parts: &[Ty],
+    visiting: &mut crate::fx_hash::HashSet<(Ty, Ty)>,
+) -> Option<Ty> {
+    let hierarchies = parts
+        .iter()
+        .map(|part| {
+            crate::symbol_resolver::applied_hierarchy(source, part.non_null())
+                .into_iter()
+                .map(|(owner, applied, _)| (owner, applied))
+                .collect::<HashMap<_, _>>()
+        })
+        .collect::<Vec<_>>();
+    let (first, rest) = hierarchies.split_first()?;
+    let any = crate::types::wk::any();
+    let mut common = first
+        .keys()
+        .copied()
+        .filter(|owner| *owner != any && rest.iter().all(|other| other.contains_key(owner)))
+        .map(|owner| {
+            let ancestors = crate::symbol_resolver::applied_hierarchy(source, Ty::obj_name(owner))
+                .into_iter()
+                .skip(1)
+                .map(|(ancestor, _, _)| ancestor)
+                .collect::<HashSet<_>>();
+            (owner, ancestors)
+        })
+        .collect::<HashMap<_, _>>();
+    let owner = loop {
+        let most_specific = common
+            .keys()
+            .copied()
+            .filter(|owner| !common.values().any(|ancestors| ancestors.contains(owner)))
+            .collect::<Vec<_>>();
+        match most_specific.as_slice() {
+            [] => return None,
+            [owner] => break *owner,
+            several => {
+                for owner in several {
+                    common.remove(owner);
+                }
+            }
+        }
+    };
+    rest.iter().try_fold(first[&owner], |joined, other| {
+        super::join_applied_classifier(source, oracle, owner, joined, other[&owner], visiting)
+    })
 }
 
 /// The join when an operand is itself an intersection, `None` when neither operand is one.
