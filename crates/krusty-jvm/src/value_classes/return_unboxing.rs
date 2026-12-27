@@ -3,6 +3,7 @@
 //! of a safe call, a function value's `invoke` through the `FunctionN` `Object` slot) is unboxed.
 
 use super::{unbox_wrap, unbox_wrap_nullable, ReprInputs};
+use krusty::fx_hash::HashSet;
 use krusty::ir::{ExprId, IrExpr, IrFile};
 use krusty::types::TypeName;
 
@@ -12,9 +13,9 @@ use krusty::types::TypeName;
 /// representation adapter. A non-local `return` exits before that call produces a value, so its
 /// own value must cross the same boundary. Checked return depth is the authoritative ownership
 /// fact; walking retained `inline_body` edges follows only templates that execute in this frame.
-pub(super) fn non_local_inline_return_values(ir: &IrFile, body: ExprId) -> Vec<ExprId> {
+fn non_local_inline_return_values(ir: &IrFile, body: ExprId) -> Vec<ExprId> {
     let mut values = Vec::new();
-    let mut seen = krusty::fx_hash::HashSet::default();
+    let mut seen = HashSet::default();
     let mut pending = vec![(body, false)];
     while let Some((expression, in_inline_body)) = pending.pop() {
         if !seen.insert((expression, in_inline_body)) {
@@ -42,17 +43,42 @@ pub(super) fn non_local_inline_return_values(ir: &IrFile, body: ExprId) -> Vec<E
     values
 }
 
+/// Unbox every value `body` hands back as its function's result: each `return` of this frame, a
+/// guard clause as much as the tail, the non-local ones of its inline lambdas, and the tail.
+pub(super) fn unbox_returns(
+    ir: &mut IrFile,
+    body: ExprId,
+    x: TypeName,
+    inputs: ReprInputs<'_>,
+    null_slot: Option<u32>,
+) {
+    let mut returned = non_local_inline_return_values(ir, body);
+    super::reference_returns::collect_returned_values(&ir.exprs, body, &mut returned);
+    // A value one `return` handed back is also the tail when that `return` ends the body, and an
+    // unboxed `kotlin.Result` still reads as one, so each value is adapted once.
+    let mut adapted = HashSet::default();
+    for value in returned {
+        unbox_tail(ir, value, x, inputs, null_slot, &adapted);
+        adapted.insert(value);
+    }
+    unbox_tail(ir, body, x, inputs, null_slot, &adapted);
+}
+
 /// At a function's return tail (recursing `return`/block tails), `unbox-impl` a BOXED `x` so it
 /// matches the erased carrier return: `fun f(): Z = a?.foo()!!` returns the box. `null_slot` is set
 /// for an `X?` return, whose box may be null: it is unboxed through that temporary behind a null
 /// check, as kotlinc's safe `unbox-impl` call (`dup; ifnull`) after temporary elimination.
-pub(super) fn unbox_tail(
+fn unbox_tail(
     ir: &mut IrFile,
     id: ExprId,
     x: TypeName,
     inputs: ReprInputs<'_>,
     null_slot: Option<u32>,
+    adapted: &HashSet<ExprId>,
 ) {
+    if adapted.contains(&id) {
+        return;
+    }
     let boxed = ir.physical_type(id).is_some_and(|ty| {
         ty.non_null()
             .obj_internal()
@@ -62,11 +88,11 @@ pub(super) fn unbox_tail(
         match &ir.exprs[id as usize] {
             IrExpr::Return(Some(v)) | IrExpr::Block { value: Some(v), .. } => {
                 let v = *v;
-                return unbox_tail(ir, v, x, inputs, null_slot);
+                return unbox_tail(ir, v, x, inputs, null_slot, adapted);
             }
             IrExpr::Block { value: None, stmts } => {
                 if let Some(&last) = stmts.last() {
-                    unbox_tail(ir, last, x, inputs, null_slot);
+                    unbox_tail(ir, last, x, inputs, null_slot, adapted);
                 }
                 return;
             }
@@ -82,7 +108,7 @@ pub(super) fn unbox_tail(
             IrExpr::When { branches, .. } => {
                 let targets: Vec<_> = branches.iter().map(|(_, branch)| *branch).collect();
                 for branch in targets {
-                    unbox_tail(ir, branch, x, inputs, null_slot);
+                    unbox_tail(ir, branch, x, inputs, null_slot, adapted);
                 }
                 return;
             }
@@ -147,7 +173,7 @@ mod tests {
             carrier_unboxes: &carrier_unboxes,
         };
 
-        unbox_tail(&mut ir, ret, vc, inputs, None);
+        unbox_returns(&mut ir, ret, vc, inputs, None);
 
         assert!(matches!(ir.expr(when), IrExpr::When { .. }));
         assert!(matches!(ir.expr(unboxed_branch), IrExpr::Block { .. }));
@@ -201,7 +227,7 @@ mod tests {
             carrier_unboxes: &carrier_unboxes,
         };
 
-        unbox_tail(&mut ir, ret, vc, inputs, Some(0));
+        unbox_returns(&mut ir, ret, vc, inputs, Some(0));
 
         assert!(matches!(ir.expr(when), IrExpr::When { .. }));
         assert_eq!(ir.physical_type(when), Some(nullable_string));

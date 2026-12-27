@@ -49,6 +49,35 @@ impl JvmSignatureFormatter<'_> {
         Some((expanded, mode))
     }
 
+    /// Upgrade `Wildcards::Declared` to `Wildcards::DeclaredBoxedValueClass` when a top-level
+    /// parameter or `var` field has a generic value-class type that stays boxed after expansion, so
+    /// its invariant arguments unbox inner value classes like kotlinc's
+    /// `getOptimalModeForSignaturePart`.
+    pub(super) fn boxed_generic_value_class_mode(&self, ty: Ty, wildcards: Wildcards) -> Wildcards {
+        if wildcards != Wildcards::Declared {
+            return wildcards;
+        }
+        let semantic = ty.non_null();
+        let TyKind::Obj(_, arguments) = semantic.kind() else {
+            return wildcards;
+        };
+        if !arguments.is_empty()
+            && self.underlying(semantic).is_some()
+            && self.expanded(ty, &mut HashSet::default()) == Some(ty)
+        {
+            Wildcards::DeclaredBoxedValueClass
+        } else {
+            wildcards
+        }
+    }
+
+    /// Expand a value-class argument appearing in an unboxed generic argument position while
+    /// leaving type parameters (`TyParam`) unexpanded.
+    pub(super) fn unboxed_value_class_argument(&self, ty: Ty) -> Option<Ty> {
+        self.underlying(ty.non_null())?;
+        self.expanded(ty, &mut HashSet::default())
+    }
+
     /// `computeExpandedTypeInner`.
     fn expanded(&self, ty: Ty, visited: &mut HashSet<Visited>) -> Option<Ty> {
         let semantic = ty.non_null();

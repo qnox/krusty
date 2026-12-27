@@ -23,6 +23,9 @@ use crate::metadata::klib_ir::{
 };
 use crate::types::{type_name_child, TypeName};
 
+/// The origin a producer records for a property accessor it generates.
+pub(crate) const DEFAULT_PROPERTY_ACCESSOR: &str = "DEFAULT_PROPERTY_ACCESSOR";
+
 mod body_facts;
 mod direct_member_slots;
 mod inheritance;
@@ -62,10 +65,8 @@ pub struct KlibDeclarationBodies {
     /// The declarations a platform library Kotlin/Native ships declares and krusty's replacement
     /// of it does not, by the replacement's module.
     stock_only: stock_only::StockOnlyDeclarations,
-    /// What common lowering's emitted body of each declaration reaches.
-    lowered_bodies: body_facts::BodyFacts<EmittedBody>,
-    /// The public classifiers each body's type table names.
-    body_type_classifiers: body_facts::BodyFacts<Vec<TypeName>>,
+    /// What the linked libraries answer about each body, dropped when the link changes.
+    facts: body_facts::BodyFactTables,
 }
 
 /// The direct supertypes of the classes a library declares in its metadata alone.
@@ -541,7 +542,7 @@ impl KlibDeclarationBodies {
                 input
                     .metadata_functions
                     .iter()
-                    .any(|signature| input.trees.function(signature).is_some())
+                    .any(|signature| input.trees.declares_function(signature))
             });
         if ambiguous {
             let mut owners = HashMap::<(&str, &KlibIrSignature), usize>::default();
@@ -603,8 +604,7 @@ impl KlibDeclarationBodies {
             signature_links: HashMap::default(),
             link: KlibSignatureLink::DeclaringModule,
             stock_only: stock_only::StockOnlyDeclarations::default(),
-            lowered_bodies: Default::default(),
-            body_type_classifiers: Default::default(),
+            facts: Default::default(),
             dependencies: dependencies
                 .into_iter()
                 .map(|(module, dependencies)| (module, dependencies.into_iter().collect()))
@@ -621,7 +621,7 @@ impl KlibDeclarationBodies {
 
     /// Whether `library` serializes the function `signature` or declares it in its metadata.
     fn defines(&self, library: usize, signature: &KlibIrSignature) -> bool {
-        self.libraries[library].function(signature).is_some()
+        self.libraries[library].declares_function(signature)
             || self.metadata_functions[library].contains(signature)
     }
 
@@ -636,8 +636,7 @@ impl KlibDeclarationBodies {
     pub(crate) fn linked_by(mut self, link: KlibSignatureLink) -> Self {
         self.link = link;
         // A body fact names the declarations its references link to, so none outlives the link.
-        self.lowered_bodies = Default::default();
-        self.body_type_classifiers = Default::default();
+        self.facts = Default::default();
         let Some((order, winner)) = self.signature_link_order() else {
             self.signature_links.clear();
             return self;
@@ -702,11 +701,7 @@ impl KlibDeclarationBodies {
 
     /// Whether `library` serializes `signature` as an inline function.
     fn is_inline_function(&self, library: usize, signature: &KlibIrSignature) -> bool {
-        self.libraries[library]
-            .function(signature)
-            .is_some_and(|(_, function)| {
-                function.base.flags & crate::metadata::function_flags::IS_INLINE != 0
-            })
+        self.libraries[library].is_inline_function(signature) == Some(true)
     }
 
     fn is_bound_to_inline(&self, module: &str, signature: &KlibIrSignature) -> bool {
@@ -1005,7 +1000,9 @@ impl KlibDeclarationBodies {
         let key = KlibIrSignature::Public(signature.clone());
         let mut matches = self.input_order.iter().filter_map(|module| {
             let index = self.owner(module, &key)?;
-            self.libraries[index].function(&key)?;
+            self.libraries[index]
+                .declares_function(&key)
+                .then_some(())?;
             let identity = KlibDependencyCallable {
                 module: module.clone(),
                 declaration: KlibDeclarationSignature::Public(signature.clone()),
@@ -1489,6 +1486,36 @@ impl KlibDeclarationBodies {
         found
     }
 
+    /// Whether `signature` is the getter of a property its class declares `val` with the default
+    /// accessor and no override, in `module` itself. kotlinc smart casts a read of such a property
+    /// after a `null` test, as it does a local `val`, because nothing can change what the getter
+    /// answers; a property another module declares, a `var`, a custom or delegated getter, and an
+    /// overridable property do not qualify.
+    pub(crate) fn module_stable_property_getter(
+        &self,
+        module: &str,
+        signature: &KlibIrSignature,
+    ) -> bool {
+        let Some((arena, class)) = self.module_class_declaring(module, signature) else {
+            return false;
+        };
+        class.members.iter().any(|member| {
+            let KlibIrMember::Property(property) = member else {
+                return false;
+            };
+            let Some(getter) = property.getter.map(|getter| arena.function(getter)) else {
+                return false;
+            };
+            getter.base.symbol.signature == *signature
+                && getter.base.origin == DEFAULT_PROPERTY_ACCESSOR
+                && getter.dispatch_receiver.is_some()
+                && crate::metadata::semantic::declaration_modality(getter.base.flags)
+                    == crate::metadata::semantic::KotlinModality::Final
+                && property.setter.is_none()
+                && property.backing_field.is_some()
+        })
+    }
+
     /// Whether the one public class `signature` serialized for `module` declares an enum's
     /// synthetic `entries` body.
     pub(crate) fn declares_synthetic_enum_entries(
@@ -1756,7 +1783,7 @@ impl KlibDeclarationBodies {
         &self,
         identity: &KlibDependencyCallable,
     ) -> std::sync::Arc<Vec<TypeName>> {
-        self.body_type_classifiers.get_or_derive(identity, || {
+        self.facts.type_classifiers.get_or_derive(identity, || {
             let Some((arena, _)) = self.function(identity) else {
                 return Vec::new();
             };
@@ -1777,7 +1804,9 @@ impl KlibDeclarationBodies {
         identity: &KlibDependencyCallable,
         derive: impl FnOnce() -> Result<EmittedBody, &'static str>,
     ) -> Result<std::sync::Arc<EmittedBody>, &'static str> {
-        self.lowered_bodies.try_get_or_derive(identity, derive)
+        self.facts
+            .lowered_bodies
+            .try_get_or_derive(identity, derive)
     }
 
     /// Exact producer-resolved callees named directly by this function body. Missing and
@@ -2266,7 +2295,7 @@ impl KlibDeclarationBodies {
                         }
                     }
                 }
-                let mut roots = class_arena.class_member_roots(class);
+                let mut roots = class_arena.class_materialization_roots(class);
                 let delegations = class_arena.class_superclass_delegations(class);
                 delegations.iter().for_each(|delegation| {
                     if let KlibIrExprKind::DelegatingConstructorCall(access) =

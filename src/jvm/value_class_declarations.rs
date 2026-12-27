@@ -47,6 +47,34 @@ pub(super) fn from_class_info(class: &ClassInfo) -> Option<ValueClassDeclaration
     })
 }
 
+/// Whether `stub`, a `$default` overload's parameters after any outer receiver, is that overload
+/// of `constructor`, whose implementation takes `real`: the source parameters, `mask_count` masks,
+/// and the marker. The overload takes a defaulted value-class parameter as its box where the
+/// implementation takes the carrier: `class A(x: Id = Id(null))` over `Id(val v: String?)`.
+pub(super) fn default_stub_matches(
+    constructor: &LibraryMember,
+    real: &[Ty],
+    stub: &[Ty],
+    mask_count: usize,
+) -> bool {
+    stub.len() == real.len() + mask_count + 1
+        && stub[real.len()..real.len() + mask_count]
+            .iter()
+            .all(|mask| *mask == Ty::Int)
+        && real
+            .iter()
+            .zip(stub)
+            .enumerate()
+            .all(|(index, (real, stub))| {
+                let defaulted = constructor.call_sig.param_defaults.get(index) == Some(&true);
+                let declared = constructor
+                    .params
+                    .get(index)
+                    .and_then(|ty| ty.obj_internal());
+                real == stub || (defaulted && declared.is_some() && stub.obj_internal() == declared)
+            })
+}
+
 /// Locate the static `$default` realization of a metadata-declared value-class constructor.
 ///
 /// Its Kotlin declaration is still `<init>(source parameters)`, while the JVM emits

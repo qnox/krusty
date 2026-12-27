@@ -397,6 +397,9 @@ fn macro_values(target: NativeTarget, source: &str) -> Vec<String> {
                 }
                 MacroValue::String(text) => format!("{text:?}"),
                 MacroValue::Expression(ty) => format!("expression: {}", declarations.spell(*ty)),
+                MacroValue::Address { value, ty } => {
+                    format!("address {value}: {}", declarations.spell(*ty))
+                }
                 MacroValue::Dereference { function, ty } => {
                     format!("dereference {function}(): {}", declarations.spell(*ty))
                 }

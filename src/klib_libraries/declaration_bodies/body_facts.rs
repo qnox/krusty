@@ -8,6 +8,23 @@ use std::sync::{Arc, RwLock};
 
 use crate::fx_hash::HashMap;
 use crate::libraries::KlibDependencyCallable;
+use crate::types::TypeName;
+
+use super::inheritance::{ClassSiteAnswer, ClassSiteQuestion};
+use super::EmittedBody;
+
+/// Every fact the linked libraries answer, each derived once. A fact names the declarations its
+/// references link to, so none outlives the link policy of the libraries it was derived from.
+#[derive(Default)]
+pub(super) struct BodyFactTables {
+    /// What common lowering's emitted body of each declaration reaches.
+    pub(super) lowered_bodies: BodyFacts<EmittedBody>,
+    /// The public classifiers each body's type table names.
+    pub(super) type_classifiers: BodyFacts<Vec<TypeName>>,
+    /// The class each lookup of the inheritance walk selects, by the question and the module
+    /// asking.
+    pub(super) class_sites: Answers<ClassSiteQuestion, ClassSiteAnswer>,
+}
 
 /// One kind of fact, by the body it describes.
 pub(super) struct BodyFacts<T> {
@@ -61,6 +78,44 @@ impl<T> BodyFacts<T> {
     }
 }
 
+/// The answers of one question over the linked libraries, by the question asked.
+///
+/// The libraries are immutable once linked, so an answer is a function of its question alone and
+/// every member of a class that asks it reads the one derivation.
+pub(super) struct Answers<Q, A> {
+    answers: RwLock<HashMap<Q, A>>,
+}
+
+impl<Q, A> Default for Answers<Q, A> {
+    fn default() -> Self {
+        Self {
+            answers: RwLock::default(),
+        }
+    }
+}
+
+impl<Q: Eq + std::hash::Hash, A: Clone> Answers<Q, A> {
+    /// The answer to `question`, from `derive` on its first request. No lock is held across
+    /// `derive`; when two threads derive one answer at once, both get the one stored first.
+    pub(super) fn get_or_derive(&self, question: Q, derive: impl FnOnce() -> A) -> A {
+        if let Some(answer) = self
+            .answers
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&question)
+        {
+            return answer.clone();
+        }
+        let derived = derive();
+        self.answers
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entry(question)
+            .or_insert(derived)
+            .clone()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -75,6 +130,22 @@ mod tests {
                     .member_function(name, name),
             ),
         }
+    }
+
+    #[test]
+    fn an_answer_is_derived_once_for_each_question() {
+        let answers = Answers::<&str, usize>::default();
+        let mut derivations = 0;
+        let first = answers.get_or_derive("q", || {
+            derivations += 1;
+            1
+        });
+        let again = answers.get_or_derive("q", || {
+            derivations += 1;
+            2
+        });
+        let other = answers.get_or_derive("r", || 3);
+        assert_eq!((first, again, other, derivations), (1, 1, 3, 1));
     }
 
     #[test]
