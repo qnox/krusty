@@ -1893,6 +1893,16 @@ fn native_official_dependency_construction_leaving_defaults_runs_the_default_ent
     );
 }
 
+/// A consumer passes `Unit` for the type parameter of a library interface's member: the argument is
+/// the `Unit` instance in the erased reference slot.
+#[test]
+fn native_official_unit_passed_to_a_generic_interface_member_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/UnitPassedToGenericInterfaceMember.kt"),
+        "UnitPassedToGenericInterfaceMember",
+    );
+}
+
 /// A library body calls an abstract member of an internal class of its own library.
 #[test]
 fn native_official_dependency_calls_an_abstract_member_of_an_internal_class_runs() {
