@@ -264,7 +264,7 @@ impl CraneliftBackend {
         if let Err(error) =
             krusty::backend::property_entries::realize(&mut file.ir, &mut file.dependency_exports)
         {
-            report_decline(&lower::Unsupported::from(error), &file, diags);
+            report_decline(&lower::Unsupported::from(error), file, diags);
             return None;
         }
         krusty::backend::dispatch_entries::realize(&mut file.ir, &file.dependency_exports);
@@ -274,7 +274,7 @@ impl CraneliftBackend {
         ) {
             report_decline(
                 &lower::Unsupported::from(format!("a malformed property access of {target:?}")),
-                &file,
+                file,
                 diags,
             );
             return None;
