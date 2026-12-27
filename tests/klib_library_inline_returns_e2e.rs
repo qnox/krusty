@@ -18,6 +18,8 @@ const IDENTITY_NULL_PROOF_PROGRAM: &str =
     include_str!("box_regressions/multimodule/libraryIdentityNullTestProvesNonNull.kt");
 const OPEN_CLASS_DEFAULTS_PROGRAM: &str =
     include_str!("box_regressions/multimodule/libraryInlineMemberOfOpenClassLeavingDefaults.kt");
+const WHEN_OVER_VALUE_CLASS_PROGRAM: &str =
+    include_str!("box_regressions/multimodule/libraryInlineWhenOverValueClassLambdaResults.kt");
 const FORWARDING_PROGRAM: &str =
     include_str!("box_regressions/multimodule/libraryInlineMemberOfOpenClassForwardingLambdas.kt");
 
@@ -60,6 +62,11 @@ fn an_inline_member_forwarding_lambdas_to_an_open_class_member_expands_from_seri
     library_inline_returns_run(FORWARDING_PROGRAM, &["-Xklib-ir-inliner=disabled"]);
 }
 
+#[test]
+fn a_when_typed_by_a_type_parameter_over_value_class_arms_expands_from_serialized_inline_calls() {
+    library_inline_returns_run(WHEN_OVER_VALUE_CLASS_PROGRAM, &["-Xklib-ir-inliner=disabled"]);
+}
+
 /// Produce the program's library with `producer_arguments`, then compile and run its consumer
 /// against the library's serialized bodies on Native.
 fn library_inline_returns_run(program: &str, producer_arguments: &[&str]) {
@@ -78,12 +85,16 @@ fn library_inline_returns_run(program: &str, producer_arguments: &[&str]) {
     let (_, producer) = library_module
         .split_once("// MODULE: lib\n")
         .expect("the shared program declares a library module");
+    let native = |text: String| {
+        krusty::conformance::prepare_test_source(&text, krusty::conformance::TestTarget::Native)
+    };
     let producer = without_lines(producer, &[]);
     let consumer = without_lines(consumer_module, &["import fixture.*"]);
     common::expect_box_ok_with_stdlib(
         &format!("{producer}\n{consumer}"),
         "LibraryInlineReturnsOracle",
     );
+    let (producer, consumer) = (native(producer), native(consumer));
     let work = common::scratch_dir().expect("allocate library inline return directory");
     let source = work.join("Library.kt");
     std::fs::write(&source, &producer).unwrap();
