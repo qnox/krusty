@@ -412,7 +412,6 @@ compiler/testData/diagnostics/tests/callableReference/adapted/noKFunctionForAdap
 compiler/testData/diagnostics/tests/callableReference/bareType.kt
 compiler/testData/diagnostics/tests/callableReference/bound/controlFlow.kt
 compiler/testData/diagnostics/tests/callableReference/bound/expressionWithNullableType.kt
-compiler/testData/diagnostics/tests/callableReference/bound/functionCallWithoutArguments.kt
 compiler/testData/diagnostics/tests/callableReference/bound/privateToThis.kt
 compiler/testData/diagnostics/tests/callableReference/bound/reservedExpressionSyntax.kt
 compiler/testData/diagnostics/tests/callableReference/bound/reservedExpressionSyntax2.kt
@@ -4905,7 +4904,6 @@ compiler/testData/diagnostics/tests/syntheticExtensions/javaProperties/Bases.kt
 compiler/testData/diagnostics/tests/syntheticExtensions/javaProperties/FalseGetters.kt
 compiler/testData/diagnostics/tests/syntheticExtensions/javaProperties/FalseSetters.kt
 compiler/testData/diagnostics/tests/syntheticExtensions/javaProperties/FullySupportedSyntheticJavaPropertyReference.kt
-compiler/testData/diagnostics/tests/syntheticExtensions/javaProperties/IsNaming.kt
 compiler/testData/diagnostics/tests/syntheticExtensions/javaProperties/JavaOverridesKotlin.kt
 compiler/testData/diagnostics/tests/syntheticExtensions/javaProperties/KotlinOverridesJava.kt
 compiler/testData/diagnostics/tests/syntheticExtensions/javaProperties/KotlinOverridesJava2.kt
