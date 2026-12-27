@@ -306,14 +306,14 @@ impl CodeBuilder {
             return false;
         }
         let pc = self.bytes.len() as u16;
-        self.settle_dead_line(pc, line);
+        self.settle_dead_line(pc);
         self.line_marks.push((pc, line));
         self.line_binds.entry(pc).or_insert(self.next_bind);
         true
     }
 
-    fn settle_dead_line(&mut self, pc: u16, line: u16) {
-        for removed in self.dead_line.settle(&mut self.line_marks, pc, line) {
+    fn settle_dead_line(&mut self, pc: u16) {
+        for removed in self.dead_line.settle(&mut self.line_marks, pc) {
             self.remove_copied_line(removed);
         }
     }
@@ -423,7 +423,7 @@ impl CodeBuilder {
         if !self.lines.mark(line) || begins_dead || self.bytes.len() > u16::MAX as usize {
             return;
         }
-        self.settle_dead_line(pc, line);
+        self.settle_dead_line(pc);
         let index = index.min(self.line_marks.len());
         self.line_marks.insert(index, (pc, line));
         self.dead_line.shifted_after_insert(index);
@@ -466,7 +466,7 @@ impl CodeBuilder {
         if self.bytes.len() > u16::MAX as usize || pc as usize >= self.bytes.len() {
             return;
         }
-        self.settle_dead_line(pc, line);
+        self.settle_dead_line(pc);
         match self.line_marks.last() {
             Some((last_pc, _)) if *last_pc > pc => {}
             Some((last_pc, last_line)) if *last_pc == pc => {
@@ -626,8 +626,8 @@ pub(super) struct DeadLine {
     /// unreachable.
     pending: Vec<u16>,
     /// The entries written for the pending line where reachable code resumed: the first one's
-    /// index in the table, how many there are, their line and the offset code resumed at. They
-    /// are removed again when another line is entered there before any instruction.
+    /// index in the table, how many there are and the offset code resumed at. They are removed
+    /// again when another entry is recorded there before any instruction.
     revived: Option<Revived>,
     /// Resumption offset `(line_marks_index, resume_pc)` for every revived dead line still in
     /// `line_marks`.
@@ -645,7 +645,6 @@ pub(super) struct DeadLine {
 struct Revived {
     index: usize,
     count: usize,
-    line: u16,
     pc: u16,
 }
 
@@ -663,36 +662,22 @@ impl DeadLine {
     /// Reachable code resumes at `pc`: the pending line is written at offset 0 in this place.
     fn revive(&mut self, marks: &mut Vec<(u16, u16)>, pc: u16) {
         self.revived = None;
-        let Some(&line) = self.pending.first() else {
+        if self.pending.is_empty() {
             return;
-        };
+        }
         let index = marks.len();
         let count = self.pending.len();
         for (entry, line) in self.pending.drain(..).enumerate() {
             self.revived_pcs.push((index + entry, pc));
             marks.push((0, line));
         }
-        self.revived = Some(Revived {
-            index,
-            count,
-            line,
-            pc,
-        });
+        self.revived = Some(Revived { index, count, pc });
     }
 
-    /// An entry for `line` is about to be recorded at `pc`. Reached before any instruction, a
-    /// different line removes the revived ones. Returns the table indices removed, last first.
-    fn settle(
-        &mut self,
-        marks: &mut Vec<(u16, u16)>,
-        pc: u16,
-        line: u16,
-    ) -> impl Iterator<Item = usize> {
+    /// An entry is about to be recorded at `pc`. Reached before any instruction, it removes the
+    /// revived ones. Returns the table indices removed, last first.
+    fn settle(&mut self, marks: &mut Vec<(u16, u16)>, pc: u16) -> impl Iterator<Item = usize> {
         let removed = match self.revived.take() {
-            Some(revived) if revived.pc == pc && revived.line == line => {
-                self.revived = Some(revived);
-                0..0
-            }
             Some(revived) if revived.pc == pc && revived.index + revived.count <= marks.len() => {
                 revived.index..revived.index + revived.count
             }
