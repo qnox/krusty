@@ -256,6 +256,9 @@ impl Builder<'_> {
                     .arena
                     .push_expr(Some(ty), KlibIrExprKind::Const(constant)))
             }
+            ExpressionKind::GetInitializerParameter(_) => {
+                Err("a property initialized from a constructor parameter in a function body".into())
+            }
             ExpressionKind::GetValue(id) | ExpressionKind::GetImplicitArgument(id) => {
                 let value = self.value(*id)?;
                 let (symbol, ty) = (value.symbol.clone(), value.ty);

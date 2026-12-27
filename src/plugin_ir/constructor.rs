@@ -1,0 +1,149 @@
+//! A primary constructor as kotlinc's IR keeps it, with the property each `val` or `var` parameter
+//! declares: its initializer is the parameter.
+
+use super::function::{plugin_span, BodyScope};
+use super::Refusal;
+use crate::ast::{ClassDecl, DeclId, PropParam};
+use crate::diag::Span;
+use crate::fir::DeclarationId;
+use crate::types::Visibility as SourceVisibility;
+use krusty_plugin_api::ir::{
+    ConstructorIr, ExpressionIr, ExpressionKind, ParameterIr, PropertyIr, ValueId, Visibility,
+};
+
+/// A primary constructor and its `val`/`var` parameters' properties, in parameter order.
+pub(super) struct PrimaryConstructor {
+    pub(super) constructor: ConstructorIr,
+    pub(super) properties: Vec<(DeclarationId, PropertyIr)>,
+}
+
+/// The primary constructor of `class`, whose checked body `scope` observes. `class_span` is where
+/// kotlinc places the one a class does not declare.
+pub(super) fn encode_primary_constructor(
+    scope: BodyScope<'_, '_>,
+    declaration: DeclId,
+    class: &ClassDecl,
+    class_span: krusty_plugin_api::ir::Span,
+) -> Result<PrimaryConstructor, Refusal> {
+    let observed = scope.observed;
+    let index = observed.index;
+    let name = &class.name;
+    let refuse = |span: Span, what: String| Refusal {
+        source: observed.source,
+        span,
+        what,
+    };
+    let parameters = observed.body.parameters();
+    if parameters.len() != class.props.len() {
+        return Err(refuse(
+            class.span,
+            format!("the primary constructor parameters of `{name}`"),
+        ));
+    }
+    let declared_visibility = if class.singleton {
+        SourceVisibility::Private
+    } else {
+        class.primary_ctor_modifiers.visibility
+    };
+    let mut constructor = ConstructorIr {
+        span: class
+            .primary_constructor_signature_span
+            .map_or(class_span, |span| plugin_span(scope.offsets, span)),
+        visibility: visibility(declared_visibility).ok_or_else(|| {
+            refuse(
+                class.span,
+                format!("the primary constructor visibility of `{name}`"),
+            )
+        })?,
+        parameters: Vec::with_capacity(parameters.len()),
+    };
+    let mut properties = Vec::new();
+    for (ordinal, (parameter, written)) in parameters.iter().zip(&class.props).enumerate() {
+        if let Some(what) = parameter_shape(written) {
+            return Err(refuse(
+                written.span,
+                format!("{what} of the parameter `{}` of `{name}`", written.name),
+            ));
+        }
+        if scope.has_type_annotation(written.declaration_span) {
+            return Err(refuse(
+                written.span,
+                format!("an annotated type in `{}`", written.name),
+            ));
+        }
+        let ty = super::types::identity(parameter.ty.get(), super::types::TypeParameters::NONE)
+            .map_err(|what| refuse(written.span, what))?;
+        // kotlinc starts the parameter, and the property it declares, at `val` or `var`, past the
+        // modifiers; the property's initializer keeps them.
+        let span = plugin_span(
+            scope.offsets,
+            Span::new(written.binding_start, written.declaration_span.hi),
+        );
+        constructor.parameters.push(ParameterIr {
+            span,
+            name: written.name.clone(),
+            ty: ty.clone(),
+        });
+        if !written.is_property {
+            continue;
+        }
+        let property = observed
+            .declarations
+            .constructor_property_declaration(declaration, ordinal as u32)
+            .ok_or_else(|| refuse(written.span, format!("the property `{}`", written.name)))?;
+        let declared = index
+            .declaration_header(property)
+            .map(|header| header.visibility);
+        let property_visibility = declared.and_then(visibility).ok_or_else(|| {
+            refuse(
+                written.span,
+                format!("the visibility {declared:?} of `{}`", written.name),
+            )
+        })?;
+        properties.push((
+            property,
+            PropertyIr {
+                span,
+                accessors: span,
+                name: written.name.clone(),
+                visibility: property_visibility,
+                mutable: written.is_var,
+                ty,
+                initializer: ExpressionIr {
+                    span: plugin_span(scope.offsets, written.declaration_span),
+                    // Slot 0 is the class's `this`; the constructor's parameters follow it.
+                    kind: ExpressionKind::GetInitializerParameter(ValueId(ordinal as u32 + 1)),
+                },
+            },
+        ));
+    }
+    Ok(PrimaryConstructor {
+        constructor,
+        properties,
+    })
+}
+
+fn visibility(visibility: SourceVisibility) -> Option<Visibility> {
+    match visibility {
+        SourceVisibility::Public => Some(Visibility::Public),
+        SourceVisibility::Internal => Some(Visibility::Internal),
+        SourceVisibility::Private => Some(Visibility::Private),
+        SourceVisibility::Protected => Some(Visibility::Protected),
+        _ => None,
+    }
+}
+
+/// What `parameter` has that neither [`ParameterIr`] nor [`PropertyIr`] carries.
+fn parameter_shape(parameter: &PropParam) -> Option<&'static str> {
+    if !parameter.annotations.is_empty() {
+        Some("the annotations")
+    } else if parameter.is_vararg {
+        Some("the `vararg` modifier")
+    } else if parameter.default.is_some() {
+        Some("the default value")
+    } else if parameter.is_override || parameter.has_open_modifier || parameter.is_actual {
+        Some("the modifiers")
+    } else {
+        None
+    }
+}

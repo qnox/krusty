@@ -253,8 +253,27 @@ pub(super) struct BodyEncoder<'a, 'o> {
 }
 
 impl<'a, 'o> BodyEncoder<'a, 'o> {
-    /// An encoder of a body no `this` is a value of, such as a property's initializer.
-    pub(super) fn without_receiver(scope: BodyScope<'a, 'o>) -> Self {
+    /// An encoder of a property's initializer. A class's sees its `this`, then its primary
+    /// constructor's parameters; a top-level one sees neither.
+    pub(super) fn for_initializer(scope: BodyScope<'a, 'o>) -> Self {
+        let mut encoder = Self::without_receiver(scope);
+        if scope.owner_is_class {
+            encoder.has_dispatch_receiver = true;
+            encoder.values.push(ValueSlot::DispatchReceiver);
+            encoder.values.extend(
+                scope
+                    .observed
+                    .body
+                    .parameters()
+                    .iter()
+                    .map(|parameter| ValueSlot::Local(parameter.value)),
+            );
+        }
+        encoder
+    }
+
+    /// An encoder of a body with no values of its own yet.
+    fn without_receiver(scope: BodyScope<'a, 'o>) -> Self {
         Self {
             observed: scope.observed,
             raw_text: scope.raw_text,

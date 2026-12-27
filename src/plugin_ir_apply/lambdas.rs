@@ -223,7 +223,9 @@ fn collect_in_expr(
 ) -> Result<(), String> {
     match &expression.kind {
         ExpressionKind::Constant(_) | ExpressionKind::GetObject(_) => Ok(()),
-        ExpressionKind::GetValue(slot) | ExpressionKind::GetImplicitArgument(slot) => {
+        ExpressionKind::GetValue(slot)
+        | ExpressionKind::GetImplicitArgument(slot)
+        | ExpressionKind::GetInitializerParameter(slot) => {
             if (slot.0 as usize) < outer_len && !captures.contains(&slot.0) {
                 captures.push(slot.0);
             }

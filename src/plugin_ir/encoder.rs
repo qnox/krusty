@@ -5,14 +5,15 @@ use crate::ast::{ClassDecl, ClassInit, ClassKind as AstClassKind, Modality as As
 use crate::compiler::{CheckedBodyObserver, ObservedBody, ObservedDeclarationUnit, ObservedModule};
 use crate::diag::Span;
 use crate::fir::{CallableId, DeclarationId, DeclarationKind, PropertyId, SourceFileId};
-use crate::fx_hash::{HashMap, HashSet};
+use crate::fx_hash::HashMap;
 use crate::types::TypeName;
 use krusty_plugin_api::ir::{
-    ClassIr, ClassKind, ClassName, Classifier, FileIr, FunctionIr, Modality, ModuleIr, PropertyIr,
-    TypeIdentity, Visibility,
+    ClassIr, ClassKind, ClassName, Classifier, ConstructorIr, FileIr, FunctionIr, Modality,
+    ModuleIr, PropertyIr, TypeIdentity, Visibility,
 };
 
 use super::call_spans::CallSpans;
+use super::constructor::encode_primary_constructor;
 use super::function::{encode_function, plugin_span, BodyScope};
 use super::property::encode_property;
 use super::types::package_name;
@@ -71,7 +72,7 @@ pub(crate) struct ModuleIrEncoder<'p> {
     pub(super) positions: HashMap<DeclarationId, ModuleFunctionPosition>,
     /// Each top-level class's `(file, class)` slot by declaration id.
     class_slots: HashMap<DeclarationId, (u32, u32)>,
-    default_primary_constructors: HashSet<DeclarationId>,
+    primary_constructors: HashMap<DeclarationId, (u32, u32)>,
     property_positions: HashMap<DeclarationId, PropertyPosition>,
     refusal: Option<Refusal>,
 }
@@ -95,6 +96,7 @@ struct ClassState {
     declaration: DeclarationId,
     classifier: TypeName,
     header: Option<ClassHeaderData>,
+    constructor: Option<ConstructorIr>,
     functions: Vec<(String, Option<FunctionIr>, Option<CallableId>)>,
     properties: Vec<PropertyState>,
 }
@@ -115,7 +117,7 @@ impl<'p> ModuleIrEncoder<'p> {
             files: Vec::new(),
             positions: HashMap::default(),
             class_slots: HashMap::default(),
-            default_primary_constructors: HashSet::default(),
+            primary_constructors: HashMap::default(),
             property_positions: HashMap::default(),
             refusal: None,
         }
@@ -161,6 +163,7 @@ impl<'p> ModuleIrEncoder<'p> {
                     visibility: header.visibility,
                     modality: header.modality,
                     super_types: header.super_types,
+                    constructor: class.constructor,
                     functions: member_fns,
                     properties: member_properties,
                 });
@@ -263,6 +266,60 @@ impl ModuleIrEncoder<'_> {
     }
 }
 
+impl ModuleIrEncoder<'_> {
+    /// Encodes the constructor the class at `(file, class)` declares or has by default, and the
+    /// properties its parameters declare.
+    fn observe_primary_constructor(&mut self, observed: ObservedBody<'_>, file: u32, class: u32) {
+        let state = &self.files[file as usize];
+        let class_state = &state.classes[class as usize];
+        let class_declaration = class_state.declaration;
+        let header_span = class_state.header.as_ref().map(|header| header.span);
+        let (Some((decl, syntax)), Some(class_span)) = (
+            observed
+                .declarations
+                .class(observed.file, class_declaration),
+            header_span,
+        ) else {
+            self.refuse(Refusal {
+                source: observed.source,
+                span: Span::new(0, 0),
+                what: "a constructor whose enclosing class was not observed".into(),
+            });
+            return;
+        };
+        let calls = CallSpans::new(observed.file);
+        let scope = BodyScope {
+            observed: &observed,
+            raw_text: &state.raw_text,
+            offsets: &state.offsets,
+            calls: &calls,
+            positions: &self.positions,
+            property_positions: &self.property_positions,
+            owner_is_class: true,
+        };
+        match encode_primary_constructor(scope, decl, syntax, class_span) {
+            Ok(primary) => {
+                for (declaration, property) in primary.properties {
+                    let Some(position) = self.property_positions.get(&declaration) else {
+                        self.refuse(Refusal {
+                            source: observed.source,
+                            span: syntax.span,
+                            what: format!("the property `{}`", property.name),
+                        });
+                        return;
+                    };
+                    self.files[file as usize].classes[class as usize].properties
+                        [position.property as usize]
+                        .2 = Some(property);
+                }
+                self.files[file as usize].classes[class as usize].constructor =
+                    Some(primary.constructor);
+            }
+            Err(refusal) => self.refuse(refusal),
+        }
+    }
+}
+
 impl CheckedBodyObserver for ModuleIrEncoder<'_> {
     fn begin_module(&mut self, module: ObservedModule<'_>) {
         for source in module.sources {
@@ -325,6 +382,7 @@ impl CheckedBodyObserver for ModuleIrEncoder<'_> {
                             declaration,
                             classifier: classifier_header.classifier,
                             header: None,
+                            constructor: None,
                             functions: Vec::new(),
                             properties: Vec::new(),
                         });
@@ -391,7 +449,8 @@ impl CheckedBodyObserver for ModuleIrEncoder<'_> {
                     }
                     DeclarationKind::Constructor => {
                         if anchor.sibling == 0 {
-                            self.default_primary_constructors.insert(declaration);
+                            self.primary_constructors
+                                .insert(declaration, (file, class_idx));
                         } else {
                             self.refuse(Refusal {
                                 source: source.id,
@@ -471,10 +530,11 @@ impl CheckedBodyObserver for ModuleIrEncoder<'_> {
             return;
         }
         let declaration = DeclarationId::from_raw(observed.owner.raw());
-        if self.default_primary_constructors.contains(&declaration)
-            && !observed.body.is_default_fragment()
-        {
-            return;
+        if let Some(&(file, class)) = self.primary_constructors.get(&declaration) {
+            if !observed.body.is_default_fragment() {
+                self.observe_primary_constructor(observed, file, class);
+                return;
+            }
         }
         if let Some(&position) = self.property_positions.get(&declaration) {
             self.observe_property(observed, declaration, position);
@@ -571,9 +631,6 @@ fn encode_class_header(
     if !syntax.context_params.is_empty() {
         return Err(refuse(format!("the context parameters of `{name}`")));
     }
-    if !syntax.props.is_empty() {
-        return Err(refuse(format!("the constructor properties of `{name}`")));
-    }
     if syntax
         .init_order
         .iter()
@@ -600,11 +657,6 @@ fn encode_class_header(
     if syntax.base_class.is_some() || !syntax.supertypes.is_empty() {
         return Err(refuse(format!("the supertypes of `{name}`")));
     }
-    if syntax.primary_constructor_parameters_span.is_some() {
-        return Err(refuse(format!(
-            "the primary constructor parameters of `{name}`"
-        )));
-    }
     if syntax
         .primary_ctor_annotations
         .as_ref()
@@ -612,13 +664,6 @@ fn encode_class_header(
     {
         return Err(refuse(format!(
             "the primary constructor annotations of `{name}`"
-        )));
-    }
-    if !syntax.singleton
-        && syntax.primary_ctor_modifiers.visibility != crate::types::Visibility::Public
-    {
-        return Err(refuse(format!(
-            "the primary constructor visibility of `{name}`"
         )));
     }
     let kind = if syntax.singleton && syntax.kind == AstClassKind::Class {

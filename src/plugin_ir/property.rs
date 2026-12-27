@@ -73,7 +73,7 @@ pub(super) fn encode_property(
     });
     let accessors_end = written_type.unwrap_or(syntax.name_span).hi;
     let start = syntax.span.lo;
-    let mut encoder = BodyEncoder::without_receiver(scope);
+    let mut encoder = BodyEncoder::for_initializer(scope);
     let ty = encoder.ty(signature.result.get(), syntax.span)?;
     let initializer = encoder.expression(*value)?;
     Ok(PropertyIr {

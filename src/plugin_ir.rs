@@ -7,6 +7,7 @@
 //! never approximated.
 
 mod call_spans;
+mod constructor;
 mod encoder;
 mod function;
 mod operators;

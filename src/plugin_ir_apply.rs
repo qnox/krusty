@@ -420,6 +420,7 @@ fn verify_class_header(
         || output.visibility != input.visibility
         || output.modality != input.modality
         || output.super_types != input.super_types
+        || output.constructor != input.constructor
         || output.properties != input.properties
     {
         return Err((
@@ -696,6 +697,12 @@ impl BodyDecoder<'_, '_> {
     pub(super) fn expression(&mut self, expression: &ExpressionIr) -> Result<(ExprId, Ty), String> {
         let (expr, ty) = match &expression.kind {
             ExpressionKind::Constant(constant) => self.constant(constant),
+            ExpressionKind::GetInitializerParameter(_) => {
+                return Err(
+                    "plugin IR read a constructor parameter as a property's initializer in a body"
+                        .into(),
+                )
+            }
             ExpressionKind::GetValue(ValueId(slot))
             | ExpressionKind::GetImplicitArgument(ValueId(slot)) => {
                 let Some(local) = self
