@@ -241,11 +241,12 @@ pub(super) fn emit_annotation_impl_class(
                 .collect::<String>()
         );
         let signature = annotation_impl_constructor_signature(ir, env, &members, &desc);
-        // The member `Impl` states its parameters' nullability, as a declared class does.
+        // The member `Impl` states its parameters' nullability, as a declared class does, unless
+        // a value-class member makes its constructor private.
         let parameter_nullability = members
             .iter()
             .map(|(_, jt)| {
-                (c.annotation_impl_is_member && jt.is_reference())
+                (c.annotation_impl_is_member && !hides_constructor && jt.is_reference())
                     .then_some("Lorg/jetbrains/annotations/NotNull;")
             })
             .collect::<Vec<_>>();
@@ -358,7 +359,7 @@ pub(super) fn emit_annotation_impl_class(
                     real_params: &param_tys,
                     defaults,
                     secondary_lines: None,
-                    target_uses_marker_accessor: false,
+                    target_uses_marker_accessor: hides_constructor,
                     deprecated: false,
                     access: 0x1001,
                 },

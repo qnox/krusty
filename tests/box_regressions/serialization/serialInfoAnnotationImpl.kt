@@ -33,6 +33,19 @@ annotation class Leaf(val x: Int = 1)
 @Target(AnnotationTarget.CLASS)
 annotation class Branch(val leaf: Leaf = Leaf())
 
+@OptIn(ExperimentalSerializationApi::class)
+@SerialInfo
+annotation class Named(val name: String = "x")
+
+@OptIn(ExperimentalSerializationApi::class)
+@SerialInfo
+annotation class Holding(val named: Named = Named("q"), val n: Int = 3)
+
+// A value-class member makes the constructor private, so it states no parameter nullability.
+@OptIn(ExperimentalSerializationApi::class)
+@SerialInfo
+annotation class Counted(val count: UInt = 1u, val name: String = "n", val tags: Array<String> = [])
+
 class Outer {
     @OptIn(ExperimentalSerializationApi::class)
     @SerialInfo
@@ -40,4 +53,9 @@ class Outer {
     annotation class Nested
 }
 
-fun box(): String = "OK"
+@OptIn(ExperimentalSerializationApi::class)
+fun box(): String {
+    val nested = Holding().named.name + Branch().leaf.x + Branch(Leaf(2)).leaf.x
+    val wide = "${Counted().count}${Counted(2u).count}${Counted(name = "m").name}"
+    return if (nested == "q12" && wide == "12m") "OK" else "$nested $wide"
+}
