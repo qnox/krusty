@@ -140,15 +140,16 @@ test-lsp:
 
 # rustfmt must be clean (the repo is fully formatted; `just fmt` fixes any drift). The e2e target
 # declares its `tests/*_e2e.rs` modules through a macro, which `cargo fmt` does not follow, so those
-# files are passed to rustfmt directly.
+# files are passed to rustfmt directly. So are the modules build.rs declares for the Native
+# conformance test, which `include!` hides from `cargo fmt`.
 fmt-check:
     cargo fmt --all --check
-    rustfmt --edition 2021 --check tests/*_e2e.rs
+    rustfmt --edition 2021 --check tests/*_e2e.rs tests/kotlin_box_native_conformance/*.rs
 
 # Apply rustfmt across the workspace.
 fmt:
     cargo fmt --all
-    rustfmt --edition 2021 tests/*_e2e.rs
+    rustfmt --edition 2021 tests/*_e2e.rs tests/kotlin_box_native_conformance/*.rs
 
 # Emit current clippy findings as a stable, line-number-independent fingerprint set:
 #   <count><TAB><file><TAB><message>   (one per file+message, so a new occurrence bumps the count)

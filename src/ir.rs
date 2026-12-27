@@ -1253,6 +1253,8 @@ pub struct IrClass {
     /// param→field store.
     pub explicit_param_stores: bool,
     /// Instance methods — `FunId`s into `IrFile.functions` (each with `dispatch_receiver = Some`).
+    /// `IrExpr::MethodCall` names one by position: insert or reorder through
+    /// `IrFile::rearrange_class_methods`, remove through `IrFile::detach_class_method`.
     pub methods: Vec<FunId>,
     /// The members of interfaces a KLIB lowering unit installed that methods of this class
     /// override. Neither end has a declaration identity, so the edge names both functions.
