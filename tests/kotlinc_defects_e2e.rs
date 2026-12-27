@@ -222,6 +222,9 @@ const NULL_CAST_TO_NON_NULL_TYPE_PARAMETER: &str =
 /// `NullablePrimitiveUnboxTraps`: a null `Array<Int?>` element unboxed to `Int`.
 const NULL_ARRAY_ELEMENT_UNBOX: &str = include_str!("kotlinc_defects/nullArrayElementUnbox.kt");
 
+/// `ErasedLibraryReadIsUnchecked`: the lambda parameter of a library inline function.
+const ERASED_LIBRARY_READ: &str = include_str!("kotlinc_defects/erasedLibraryRead.kt");
+
 /// `ReadOnlyCollectionIsNoMutableCollection`: a read-only `listOf` asked whether it is a
 /// `MutableList`.
 const READ_ONLY_LIST_IS_MUTABLE_LIST: &str =
@@ -1000,6 +1003,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             java: &[],
             separate_fragments: false,
             with_defect: Outcome::Rejected,
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
+        Quirk::ErasedLibraryReadIsUnchecked => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm, KotlincPlatform::Native],
+            source: ERASED_LIBRARY_READ,
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Trap,
             fixed: Outcome::Answer("OK".to_string()),
             wasm: None,
             otherwise: &[],
