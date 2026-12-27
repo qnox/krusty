@@ -2958,7 +2958,9 @@ pub(crate) struct ModuleInterfaceNumbers {
 }
 
 /// The function a body is lowered for, spelled for a diagnostic: its declaring class and name as
-/// `` `Owner.name` ``, or a description of the body when no function encloses it.
+/// `` `Owner.name` ``, followed by where that class is declared when it is a local, anonymous or
+/// generated class (`Owner.name` declared in `Outer.run`), or a description of the body when no
+/// function encloses it.
 fn enclosing_function_name(ir: &krusty::ir::IrFile, scope: &krusty::ir::IrEnclosure) -> String {
     use krusty::ir::IrEnclosure;
     let function = match scope {
@@ -2969,16 +2971,30 @@ fn enclosing_function_name(ir: &krusty::ir::IrFile, scope: &krusty::ir::IrEnclos
         _ => return "a body outside any function".to_owned(),
     };
     let function = &ir.functions[function as usize];
-    match function.dispatch_receiver {
-        Some(owner) => format!("`{}.{}`", owner.render(), function.name),
-        None => format!("`{}`", function.name),
+    let Some(owner) = function.dispatch_receiver else {
+        return format!("`{}`", function.name);
+    };
+    let spelled = format!("`{}.{}`", owner.render(), function.name);
+    match ir
+        .classes
+        .iter()
+        .find(|class| class.fq_name == owner)
+        .and_then(|class| class.enclosure.as_ref())
+    {
+        Some(enclosure @ (IrEnclosure::Function(_) | IrEnclosure::Lambda(_))) => {
+            format!(
+                "{spelled} declared in {}",
+                enclosing_function_name(ir, enclosure)
+            )
+        }
+        _ => spelled,
     }
 }
 
 #[cfg(test)]
 mod enclosing_function_tests {
     use super::enclosing_function_name;
-    use krusty::ir::{IrEnclosure, IrFile, IrFunction};
+    use krusty::ir::{IrClass, IrEnclosure, IrFile, IrFunction};
     use krusty::types::{type_name, Ty};
 
     fn function(ir: &mut IrFile, name: &str, owner: Option<&str>) -> u32 {
@@ -3009,6 +3025,20 @@ mod enclosing_function_tests {
         assert_eq!(
             enclosing_function_name(&ir, &IrEnclosure::File),
             "a body outside any function"
+        );
+    }
+
+    #[test]
+    fn a_local_class_member_names_the_function_that_declares_the_class() {
+        let mut ir = IrFile::default();
+        let outer = function(&mut ir, "exchange", Some("pkg/Connection"));
+        let inner = function(&mut ir, "invokeSuspend", Some("pkg/Continuation$1"));
+        let mut continuation = IrClass::synthetic(type_name("pkg/Continuation$1"));
+        continuation.enclosure = Some(IrEnclosure::Function(outer));
+        ir.add_class(continuation);
+        assert_eq!(
+            enclosing_function_name(&ir, &IrEnclosure::Function(inner)),
+            "`pkg/Continuation$1.invokeSuspend` declared in `pkg/Connection.exchange`"
         );
     }
 }
