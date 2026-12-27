@@ -1496,8 +1496,10 @@ fn kotlinc_outcome(platform: KotlincPlatform, defect: &Defect) -> Option<Outcome
             Some(if code != 0 {
                 Outcome::Rejected
             } else {
-                Outcome::Answer(common::kotlinc_box_result_with_classpath(
-                    source, &classpath,
+                Outcome::Answer(common::kotlinc_box_result_with_arguments(
+                    source,
+                    &classpath,
+                    &plugin_arguments(source),
                 ))
             })
         }
