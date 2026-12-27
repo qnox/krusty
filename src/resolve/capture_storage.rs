@@ -247,15 +247,6 @@ impl ConstructorArgumentUses<'_> {
     }
 }
 
-impl ResolvedCtorDelegation {
-    /// The vararg slot whose array an anonymous object's construction site builds and forwards as
-    /// one constructor parameter: from elements, spreads, an array passed by name, or no argument
-    /// at all. A defaulted vararg has no array there.
-    pub(crate) fn packed_vararg(&self) -> Option<usize> {
-        self.vararg.filter(|vararg| !self.omitted.contains(vararg))
-    }
-}
-
 fn is_packed_super_argument(
     file: &File,
     declaration: DeclId,
@@ -271,11 +262,7 @@ fn is_packed_super_argument(
         .base_args
         .iter()
         .position(|candidate| *candidate == argument)
-        .is_some_and(|index| {
-            selected
-                .packed_vararg()
-                .is_some_and(|vararg| selected.argument_slots.get(index) == Some(&vararg))
-        })
+        .is_some_and(|index| selected.packs_argument(index))
 }
 
 pub(super) fn anonymous_body_expressions(

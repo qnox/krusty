@@ -2123,7 +2123,7 @@ impl BodyFirChecker<'_> {
             .zip(argument_slots)
             .filter(|(_, slot)| **slot == vararg)
             .map(|(argument, _)| {
-                // An array passed by name is spread into the vararg, as `*array` is.
+                // A named array passed whole is copied at the construction site, as a spread is.
                 let spread = self.file.is_spread_arg(*argument)
                     || self
                         .info

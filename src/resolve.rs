@@ -121,6 +121,7 @@ mod annotation_host_kind;
 use annotation_bindings::{BoundAnnotation, BoundAnnotations};
 mod anonymous_extension_functions;
 mod anonymous_object_capture;
+mod anonymous_vararg_packing;
 mod backing_field_binding;
 pub(crate) mod dependency_annotation_defaults;
 mod dependency_body_call_edges;

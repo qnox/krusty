@@ -8,6 +8,8 @@ open class Words(val label: String, vararg val words: String) {
     }
 }
 
+open class IntWords(vararg val values: Int)
+
 open class Actions(vararg val actions: () -> String)
 
 var trace = ""
@@ -35,6 +37,11 @@ fun box(): String {
 
     val named = object : Words(label = "n", words = arrayOf("m")) {}
     if (named.joined() != "nm") return "named ${named.joined()}"
+
+    val ints = intArrayOf(1, 2)
+    val intsNamed = object : IntWords(values = ints) {}
+    ints[0] = 9
+    if (intsNamed.values[0] != 1) return "intsNamed ${intsNamed.values[0]}"
 
     val captured = "K"
     val lambdas = object : Actions({ "O" }, { captured }) {}

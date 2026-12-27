@@ -1229,7 +1229,11 @@ fn add_constructor_delegation(
         } else {
             Vec::new()
         };
-        let packed = resolved.packed_vararg().filter(|_| anonymous);
+        let packed = transient.filter(|_| anonymous).and_then(|transient| {
+            matches!(checker.file.decl(transient), Decl::Class(_))
+                .then(|| resolved.packed_vararg())
+                .flatten()
+        });
         let arguments = checker.checked_constructor_arguments_forwarding(
             span,
             ForwardedConstructorArguments {
