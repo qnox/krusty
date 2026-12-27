@@ -382,6 +382,8 @@ bool Kotlin_Worker_parkInternal(int32_t id, int64_t timeout_us, bool process) {
         }
         uint32_t seen = __atomic_load_n(&worker->wake, __ATOMIC_ACQUIRE);
         KThread *released = kt_native_enter();
+        extern uint64_t kt_ctr[];
+        __atomic_add_fetch(&kt_ctr[13], 1, __ATOMIC_RELAXED);
         kt_sys_futex_wait_micros(&worker->wake, seen, wait);
         kt_native_leave(released);
     }
