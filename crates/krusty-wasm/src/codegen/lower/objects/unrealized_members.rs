@@ -192,14 +192,6 @@ impl Body<'_> {
         if !matches!(carrier(value)?, Some(ValType::Ref { .. })) {
             return Ok(None);
         }
-        if value.obj_internal() == Some(super::super::super::super::type_objects::ktype()) {
-            // The runtime object answers every member. Another file's class can implement
-            // `KType`; a box or a function value cannot, so this is not an erased call.
-            self.record_call(member, ty, Receiver::Classes);
-            return Ok(self
-                .ktype_unrealized_class(member)?
-                .map(UnrealizedMember::Class));
-        }
         self.record_call(member, ty, Receiver::Erased);
         let class_elsewhere = self.classifier_declared_elsewhere(value);
         let unprinted = (member == AnyMember::ToString && class_elsewhere.is_none())
