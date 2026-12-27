@@ -923,6 +923,9 @@ struct Body<'a> {
     declared_reads: HashSet<u32>,
     /// The operand already on the stack, whose read takes it as it is.
     emitted_operand: Option<u32>,
+    /// Whether the read being emitted narrows its erased operand without a check, as kotlinc-wasm
+    /// does where the operand is not declared with a type parameter.
+    narrows_unchecked: bool,
     /// The initializer of each variable of the body that nothing assigns again; empty where the
     /// body's variables are not inventoried.
     initializers: HashMap<u32, krusty::ir::ExprId>,
@@ -1008,6 +1011,7 @@ impl<'a> Body<'a> {
             declared,
             declared_reads: HashSet::default(),
             emitted_operand: None,
+            narrows_unchecked: false,
             initializers: HashMap::default(),
             result,
             depth: 0,
@@ -1215,7 +1219,7 @@ impl<'a> Body<'a> {
             // holds. Reading it at its checked type first would unbox a boxed value an erased
             // local holds and box it again: a new reference where kotlinc keeps the same one.
             self.code.local_get(local);
-            return self.coerce_emitted_value(declared, target);
+            return self.coerce_emitted_read(id, declared, target);
         }
         let source_ty = self.completing_type(id)?;
         self.expression(id)?;
@@ -1245,7 +1249,27 @@ impl<'a> Body<'a> {
                 self.ir.expr(id)
             );
         }
-        self.coerce_emitted_value(source, target)
+        self.coerce_emitted_read(id, source, target)
+    }
+
+    /// Convert the value of `operand`, already on the stack, as the read that consumes it.
+    /// While [`krusty::kotlin_version::Quirk::ErasedLibraryReadIsUnchecked`] is reproduced, an operand that is not declared
+    /// with a type parameter narrows without a check, as kotlinc-wasm reads it.
+    fn coerce_emitted_read(
+        &mut self,
+        operand: u32,
+        source: Ty,
+        target: Ty,
+    ) -> Result<(), Unsupported> {
+        let unchecked = self
+            .ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::ErasedLibraryReadIsUnchecked)
+            && !self.ir.operand_is_declared_type_parameter(operand);
+        let outer = std::mem::replace(&mut self.narrows_unchecked, unchecked);
+        let converted = self.coerce_emitted_value(source, target);
+        self.narrows_unchecked = outer;
+        converted
     }
 
     fn is_scalar_carrier(ty: Ty) -> bool {

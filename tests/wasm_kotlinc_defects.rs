@@ -9,6 +9,8 @@
 //! `StringBuilderReversedRangeIsIllegalArgument`, `SuspendFunctionCastChecksSuspendInterface`,
 //! `NullCastToNonNullTypeIsClassCast`, `NullCastToNonNullTypeParameterIsUnchecked`,
 //! `NullablePrimitiveUnboxTraps` (unboxing a null `Array<Int?>` element traps),
+//! `ErasedLibraryReadIsUnchecked` (the lambda parameter of a library inline function reads an
+//! element of another class without a check and traps),
 //! `NullReceiverIsNotChecked` (a call on a `null` receiver
 //! traps), classes initializing after their constructor arguments,
 //! `KlibBoundReferenceHashIncludesBoundValues`,
@@ -118,6 +120,12 @@ const DEFECTS: &[WasmDefect] = &[
     WasmDefect {
         stem: "wasmNullArrayElementUnbox",
         source: include_str!("kotlinc_defects/nullArrayElementUnbox.kt"),
+        observed: Observed::Trap,
+        targets: BOTH,
+    },
+    WasmDefect {
+        stem: "wasmErasedLibraryRead",
+        source: include_str!("kotlinc_defects/erasedLibraryRead.kt"),
         observed: Observed::Trap,
         targets: BOTH,
     },
@@ -615,6 +623,50 @@ fn a_null_array_element_unbox_throws_when_the_defect_is_fixed() {
             lane.run_artifacts(&work, stem, "fixed", source, compiled),
             Outcome::Pass,
             "{} fixed null array-element unbox",
+            target.name()
+        );
+    }
+    std::fs::remove_dir_all(work).unwrap();
+}
+
+#[test]
+fn an_erased_library_read_throws_when_the_defect_is_fixed() {
+    use krusty::features::LangFeatures;
+    use krusty::kotlin_version::{Quirk, QuirkFixes};
+
+    let source = include_str!("kotlinc_defects/erasedLibraryRead.kt");
+    let stem = "wasmErasedLibraryReadFixed";
+    let named = format!(
+        "-Xfix-kotlinc-defects={}",
+        Quirk::ErasedLibraryReadIsUnchecked.name()
+    );
+    let fixes = QuirkFixes::from_argument(&named).unwrap().unwrap();
+    let work = std::env::temp_dir().join(format!("{stem}-{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+    for target in [WasmTarget::Js, WasmTarget::Wasi] {
+        let lane = WasmLane { target };
+        assert!(
+            focused_wasm_lane_available(&lane, stem),
+            "{stem} requires its {} lane",
+            target.name()
+        );
+        let backend = lane.backend("").unwrap();
+        let features = LangFeatures::from_environment().with_fixes(fixes);
+        let inputs = [(stem.to_owned(), source.to_owned())];
+        let compiled = super::box_lane::compile_with_features(
+            &inputs,
+            source,
+            lane.test_target(),
+            &backend,
+            "box",
+            super::DECLINE_PREFIX,
+            &features,
+        )
+        .unwrap_or_else(|error| panic!("{stem} on {} did not compile: {error:?}", target.name()));
+        assert_eq!(
+            lane.run_artifacts(&work, stem, "fixed", source, compiled),
+            Outcome::Pass,
+            "{} fixed erased library read",
             target.name()
         );
     }
