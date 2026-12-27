@@ -102,9 +102,12 @@ pub(super) fn applicable_local_extension_signature_with_bindings(
             .then(|| (signature.clone(), GSigBinds::default()));
     };
     let mut bindings = GSigBinds::default();
-    unify_ty_from_symbols(
-        source,
-        generic.receiver.expect("filtered generic receiver"),
+    let declared_receiver = generic.receiver.expect("filtered generic receiver");
+    unify_ty_from_symbols(source, declared_receiver, receiver, &mut bindings);
+    // A call inside the function's own body passes its own type parameter on as the argument;
+    // general unification ignores that identity pair, but the call still has its type argument.
+    crate::symbol_resolver::member_specialization::preserve_receiver_identity_bindings(
+        declared_receiver,
         receiver,
         &mut bindings,
     );
