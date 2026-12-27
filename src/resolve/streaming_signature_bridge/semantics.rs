@@ -1014,12 +1014,13 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     *selected_alias.borrow_mut() = selected.constructor_alias().cloned();
                 }
                 if selected.kind == crate::libraries::FnKind::Member || selected_constructor.get() {
-                    let (member, publication) = Self::selected_member_publication(
+                    let (member, publication) = CompactSelectedResultPublication::member_call(
                         &selected,
                         result,
                         parameters.clone(),
-                        (arguments, trailing_lambda),
-                        &resolved_type_arguments,
+                        Self::selected_argument_parameters(&selected, arguments, trailing_lambda),
+                        whole_array_arguments(arguments),
+                        resolved_type_arguments.as_slice().into(),
                     );
                     return Some((
                         result,
@@ -3348,13 +3349,15 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             if selected_constructor.get() {
                 *selected_alias.borrow_mut() = selected.constructor_alias().cloned();
             }
-            let (member, extension_parameters, publication) = Self::selected_call_publication(
-                &selected,
-                result,
-                parameters,
-                (arguments, trailing_lambda),
-                &type_arguments,
-            );
+            let (member, extension_parameters, publication) =
+                CompactSelectedResultPublication::selected_call(
+                    &selected,
+                    result,
+                    parameters,
+                    Self::selected_argument_parameters(&selected, arguments, trailing_lambda),
+                    whole_array_arguments(arguments),
+                    type_arguments.as_slice().into(),
+                );
             let publication = projected::settled(captures.as_ref(), publication);
             Some((
                 returned,
