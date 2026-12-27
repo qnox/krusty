@@ -7,9 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use krusty_plugin_api::ir::{
-    BodyIr, CallIr, CallOrigin, CallableIdentity, CallableKind, Callee, ClassName, Classifier,
-    Constant, ExpressionIr, ExpressionKind, FileIr, FunctionIr, ModuleIr, ParameterIr, Span,
-    StatementIr, TypeIdentity, ValueId, VariableIr, Visibility,
+    BodyIr, CallIr, CallOrigin, CallableIdentity, CallableKind, Callee, ClassIr, ClassKind,
+    ClassName, Classifier, Constant, ExpressionIr, ExpressionKind, FileIr, FunctionExpressionIr,
+    FunctionIr, Modality, ModuleIr, ParameterIr, PropertyIr, Span, StatementIr, TypeArgument,
+    TypeIdentity, ValueId, VariableIr, Visibility,
 };
 use krusty_plugin_api::ModuleIrPlugin;
 use krusty_plugin_host::{Host, HostError, HostRuntime, SessionRequest};
@@ -53,6 +54,16 @@ fn holder_path() -> &'static str {
             "{}{}",
             krusty::toolchain::checkout_root(),
             "/crates/krusty-plugin-host/tests/fixtures/setter/Holder.kt"
+        )
+    });
+    &PATH
+}
+fn members_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/Members.kt"
         )
     });
     &PATH
@@ -411,6 +422,7 @@ fn sample() -> ModuleIr {
             package: "sample".into(),
             text: std::fs::read_to_string(sample_path()).unwrap(),
             functions: vec![twice, add, greet],
+            properties: Vec::new(),
             classes: Vec::new(),
         }],
     }
@@ -429,6 +441,122 @@ fn the_host_builds_a_modules_ir_as_kotlinc_builds_it_from_source() {
     assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
     // The dump plugin changes nothing, so the host returns the module it was sent.
     assert_eq!(returned, sample());
+}
+
+/// `tests/fixtures/module_ir/Members.kt` as krusty spells its IR, with kotlinc's offsets.
+fn members() -> ModuleIr {
+    let property = |(start, end): (i32, i32),
+                    accessors_end: i32,
+                    name: &str,
+                    mutable: bool,
+                    ty: &str,
+                    initializer: ExpressionIr| PropertyIr {
+        span: span(start, end),
+        accessors: span(start, accessors_end),
+        name: name.into(),
+        visibility: Visibility::Public,
+        mutable,
+        ty: kotlin(ty, false),
+        initializer,
+    };
+    let string = |start: i32, end: i32, value: &str| {
+        expression(
+            start,
+            end,
+            ExpressionKind::Constant(Constant::String(value.into())),
+        )
+    };
+    let function_of_int = TypeIdentity {
+        classifier: Classifier::Class {
+            class: ClassName {
+                package: "kotlin".into(),
+                classes: vec!["Function0".into()],
+            },
+            arguments: vec![TypeArgument::Invariant(kotlin("Int", false))],
+        },
+        nullable: false,
+        annotations: Vec::new(),
+    };
+    let maker = PropertyIr {
+        span: span(136, 164),
+        accessors: span(136, 156),
+        name: "maker".into(),
+        visibility: Visibility::Public,
+        mutable: false,
+        ty: function_of_int.clone(),
+        initializer: expression(
+            159,
+            164,
+            ExpressionKind::FunctionExpression(Box::new(FunctionExpressionIr {
+                ty: function_of_int,
+                function_span: span(159, 164),
+                parameters: Vec::new(),
+                return_type: kotlin("Int", false),
+                body: BodyIr {
+                    span: span(161, 162),
+                    statements: vec![StatementIr::Expression(expression(
+                        162,
+                        162,
+                        ExpressionKind::Return(Box::new(int(161, 162, 3))),
+                    ))],
+                },
+            })),
+        ),
+    };
+    ModuleIr {
+        files: vec![FileIr {
+            path: members_path().into(),
+            package: "members".into(),
+            text: std::fs::read_to_string(members_path()).unwrap(),
+            functions: Vec::new(),
+            properties: vec![
+                property(
+                    (17, 44),
+                    37,
+                    "greeting",
+                    false,
+                    "String",
+                    string(40, 44, "hi"),
+                ),
+                property((46, 66), 62, "counter", true, "Int", int(65, 66, 1)),
+                maker,
+            ],
+            classes: vec![ClassIr {
+                span: span(68, 134),
+                name: "Holder".into(),
+                kind: ClassKind::Class,
+                visibility: Visibility::Public,
+                modality: Modality::Final,
+                super_types: vec![kotlin("Any", false)],
+                functions: Vec::new(),
+                properties: vec![
+                    property(
+                        (87, 109),
+                        103,
+                        "name",
+                        false,
+                        "String",
+                        string(106, 109, "x"),
+                    ),
+                    property((114, 132), 128, "count", true, "Int", int(131, 132, 2)),
+                ],
+            }],
+        }],
+    }
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn the_host_builds_and_returns_properties_as_kotlinc_builds_them() {
+    let (runtime, _) = runtime();
+    let expected = kotlinc_dump(&runtime, members_path());
+    let out = temporary("host-members-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    let returned = host
+        .generate(&members())
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+    assert_eq!(returned, members());
 }
 
 /// `sample()` as the rewrite plugin leaves it: each Int constant one more, and each function
