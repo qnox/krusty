@@ -1491,6 +1491,8 @@ kt_float Kotlin_math_floorf(kt_float x);
 kt_float Kotlin_math_ceilf(kt_float x);
 kt_double Kotlin_math_round(kt_double x);
 kt_float Kotlin_math_roundf(kt_float x);
+kt_boolean Kotlin_math_Double_signBit(kt_double x);
+kt_boolean Kotlin_math_Float_signBit(kt_float x);
 
 /* `countLeadingZeroBits`: the zero bits above the highest set one; the whole width for zero. */
 kt_int kt_count_leading_zero_bits_int(kt_int value);
