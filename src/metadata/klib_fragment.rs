@@ -255,6 +255,7 @@ mod tests {
                 crate::ir::RetainedAnnotation {
                     retention: crate::types::AnnotationRetention::Binary,
                     annotation: crate::ir::AppliedAnnotation {
+                        source_line: 0,
                         internal: crate::types::type_name("store/Stamp"),
                         written_order: None,
                         values: vec![(

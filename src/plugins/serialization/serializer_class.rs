@@ -461,6 +461,34 @@ pub(super) fn complete(
             nm,
             opt,
         ));
+        for application in annotations::element_serial_info(ctx, ir, element) {
+            init_stmts.push(annotations::push(
+                ir,
+                ctx,
+                &application,
+                &runtime_bindings.push_annotation,
+                annotations::Descriptor {
+                    class: type_name(descriptor_internal),
+                    local: desc_local,
+                    scope: serializer_name,
+                    line: owner_start_line,
+                },
+            ));
+        }
+    }
+    for application in annotations::class_serial_info(ctx, ir, class_id) {
+        init_stmts.push(annotations::push(
+            ir,
+            ctx,
+            &application,
+            &runtime_bindings.push_class_annotation,
+            annotations::Descriptor {
+                class: type_name(descriptor_internal),
+                local: desc_local,
+                scope: serializer_name,
+                line: owner_start_line,
+            },
+        ));
     }
     let this0 = ir.add_expr(IrExpr::GetValue(0));
     let dval = ir.add_expr(IrExpr::GetValue(desc_local));

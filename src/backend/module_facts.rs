@@ -1348,6 +1348,37 @@ impl crate::types::ClassifierFactSource for CheckedBackendClassifiers<'_> {
         BackendClassifierSource::classifier(self, classifier).map(|fact| fact.annotations.to_vec())
     }
 
+    fn annotation_class_shape(
+        &self,
+        classifier: TypeName,
+    ) -> Option<crate::types::AnnotationClassShape> {
+        if self.module.source_declarations.contains_key(&classifier) {
+            return None;
+        }
+        let shape = self.dependencies.classifier(classifier)?;
+        let parameters = shape.annotation_application()?.parameters;
+        let defaults = parameters
+            .names
+            .iter()
+            .map(|name| {
+                shape
+                    .annotation_element_defaults
+                    .iter()
+                    .find(|(element, _)| &**element == name.as_str())
+                    .and_then(|(_, default)| default.value().cloned())
+            })
+            .collect();
+        Some(crate::types::AnnotationClassShape {
+            members: parameters
+                .names
+                .iter()
+                .cloned()
+                .zip(parameters.types.iter().copied())
+                .collect(),
+            defaults,
+        })
+    }
+
     fn classifier_is_object(&self, classifier: TypeName) -> Option<bool> {
         BackendClassifierSource::classifier(self, classifier)
             .map(|fact| fact.kind == crate::libraries::TypeKind::Object)

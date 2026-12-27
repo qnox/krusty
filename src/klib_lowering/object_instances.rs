@@ -18,6 +18,7 @@ pub(super) fn instance_annotations(object: &KlibIrClass) -> DeclarationAnnotatio
     DeclarationAnnotations::new(vec![RetainedAnnotation {
         retention: crate::types::AnnotationRetention::Binary,
         annotation: AppliedAnnotation {
+            source_line: 0,
             internal: thread_local,
             values: Vec::new(),
             written_order: None,

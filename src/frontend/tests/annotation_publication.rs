@@ -273,6 +273,7 @@ fn pass_one_retains_checked_classifier_annotation_values_by_stable_identity() {
             ],
             facts: Default::default(),
             written: Some(Box::new(crate::types::WrittenAnnotation {
+                line: 0,
                 short_name: "Mark".into(),
                 use_site: None,
                 order: [1, 2, 0].into(),
@@ -472,6 +473,7 @@ fn written(
     order: &[u16],
 ) -> Option<Box<crate::types::WrittenAnnotation>> {
     Some(Box::new(crate::types::WrittenAnnotation {
+        line: 0,
         short_name: short_name.into(),
         use_site,
         order: order.into(),

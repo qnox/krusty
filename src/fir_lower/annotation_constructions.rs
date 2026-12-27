@@ -224,6 +224,7 @@ fn element_value_with_bindings(
                 }
             }
             AnnoValue::Annotation(AppliedAnnotation {
+                source_line: 0,
                 written_order: construction
                     .arguments
                     .applied_order(construction.members.len())?,

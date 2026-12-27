@@ -41,6 +41,7 @@ mod property_default;
 mod roles;
 mod runtime_abi;
 mod sealed_serializer;
+mod serial_annotations;
 mod serial_elements;
 mod serial_info;
 mod serialize_body;
@@ -102,8 +103,9 @@ use annotations::{
 };
 use signatures::generated_serializer_signature;
 
-pub(crate) use serial_info::serial_info_markers;
+pub(crate) use serial_annotations::external_shapes as external_annotation_shapes;
 pub use serial_info::SerialInfoAnnotationClasses;
+pub(crate) use serial_info::{is_serial_info_marker, serial_info_markers};
 
 pub const SERIALIZABLE_FQ: &str = "kotlinx/serialization/Serializable";
 pub const KSERIALIZER_FQ: &str = "kotlinx/serialization/KSerializer";
