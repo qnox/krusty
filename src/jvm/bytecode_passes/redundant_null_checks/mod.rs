@@ -134,50 +134,43 @@ pub(crate) fn eliminate(
     owner: &str,
     value_classes: &dyn ValueClasses,
 ) -> Result<bool, AnalyzerError> {
-    let mut working = method.clone();
-    let mut edited = false;
+    let mut original = None;
     loop {
-        let round = run_round(&mut working, owner, value_classes)?;
-        edited |= round.edited;
-        if !round.changes {
-            break;
+        match run_round(method, owner, value_classes, &mut original) {
+            Ok(true) => {}
+            Ok(false) => return Ok(original.is_some()),
+            Err(error) => {
+                if let Some(nodes) = original {
+                    method.nodes = nodes;
+                }
+                return Err(error);
+            }
         }
     }
-    if edited {
-        method.nodes = working.nodes;
-    }
-    Ok(edited)
 }
 
-struct Round {
-    changes: bool,
-    edited: bool,
-}
-
-/// `TransformerPass.run`.
+/// `TransformerPass.run`: whether another round is due. The first edit keeps the list it replaces
+/// in `original`, for a later round that fails.
 fn run_round(
     method: &mut MethodNode,
     owner: &str,
     value_classes: &dyn ValueClasses,
-) -> Result<Round, AnalyzerError> {
+    original: &mut Option<Vec<Node>>,
+) -> Result<bool, AnalyzerError> {
     if !method.instructions().any(is_optimizable) {
-        return Ok(Round {
-            changes: false,
-            edited: false,
-        });
+        return Ok(false);
     }
     let listing = Listing::of(method);
     let known = analyze_nullabilities(&listing, method, owner, value_classes)?;
     let mut rewrite = Rewrite::new(&method.nodes, listing);
     rewrite.apply(&known);
-    let round = Round {
-        changes: rewrite.changes,
-        edited: rewrite.edited,
-    };
-    if round.edited {
-        method.nodes = rewrite.finish();
+    let changes = rewrite.changes;
+    if rewrite.edited {
+        let rewritten = rewrite.finish();
+        let replaced = std::mem::replace(&mut method.nodes, rewritten);
+        original.get_or_insert(replaced);
     }
-    Ok(round)
+    Ok(changes)
 }
 
 /// `analyzeNullabilities`: each check whose operand the analysis knows is `null` or non-null, by
