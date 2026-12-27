@@ -32,6 +32,21 @@ impl BodyLowering<'_, '_, '_> {
         let (Some(left), Some(right)) = (left, right) else {
             return Err("`compareTo` on `Unit`".into());
         };
+        // An integral operand compares in place: `(a > b) - (a < b)`, which is -1, 0 or 1. A
+        // floating-point one keeps the runtime's total order (NaN, signed zero).
+        if !matches!(operand, Ty::Float | Ty::Double) {
+            // `Char` and `Boolean` are unsigned in the machine type; the other integers are signed.
+            let (greater, less) = if matches!(operand, Ty::Char | Ty::Boolean) {
+                (IntCC::UnsignedGreaterThan, IntCC::UnsignedLessThan)
+            } else {
+                (IntCC::SignedGreaterThan, IntCC::SignedLessThan)
+            };
+            let above = self.builder.ins().icmp(greater, left, right);
+            let below = self.builder.ins().icmp(less, left, right);
+            let above = self.builder.ins().uextend(types::I32, above);
+            let below = self.builder.ins().uextend(types::I32, below);
+            return Ok(Some(self.builder.ins().isub(above, below)));
+        }
         self.runtime_call(
             &format!("kt_compare_{suffix}"),
             &[operand, operand],
