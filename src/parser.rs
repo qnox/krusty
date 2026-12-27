@@ -1885,7 +1885,11 @@ impl<'a> Parser<'a> {
         // Always enter the shared optional parser. Besides avoiding a declaration-specific colon
         // branch, this lets enum headers honor the same `NL* ':'` grammar as class, interface, object,
         // companion-object, and anonymous-object headers.
-        let enum_supertypes = self.parse_supertypes().supertypes;
+        let ParsedSupertypes {
+            supertypes: enum_supertypes,
+            interface_delegations,
+            ..
+        } = self.parse_supertypes();
         let mut entries: Vec<AstEnumEntry> = Vec::new();
         let mut methods = Vec::new();
         // Enum body member properties (`enum class C { A; val x = … }`) and their initializer order.
@@ -1992,7 +1996,7 @@ impl<'a> Parser<'a> {
             final_modifier: false,
             inner_of: None,
             supertypes: enum_supertypes,
-            interface_delegations: Vec::new(),
+            interface_delegations,
             base_class: None,
             base_class_span: None,
             base_type_args: Vec::new(),
