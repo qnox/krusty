@@ -502,6 +502,21 @@ pub(crate) fn remap_direct_children(
                     .for_each(|value| *value = map(*value));
                 *value = map(*value);
             }
+            IrCheckedOperation::ForeignStructCall {
+                arguments,
+                argument_writes,
+                result_read,
+                ..
+            } => {
+                arguments.iter_mut().for_each(|value| *value = map(*value));
+                argument_writes
+                    .iter_mut()
+                    .flatten()
+                    .for_each(|value| *value = map(*value));
+                result_read
+                    .iter_mut()
+                    .for_each(|value| *value = map(*value));
+            }
             IrCheckedOperation::ExternalPropertyRead {
                 receiver,
                 arguments,

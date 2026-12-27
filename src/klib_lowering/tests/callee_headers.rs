@@ -1439,6 +1439,7 @@ fn as_box_member(record: &mut crate::backend::BackendCallableFact) {
     record.declaration_owner = Some(crate::types::SemanticCallableOwner::Classifier(classifier));
     record.klib_body_class_contract = Some(crate::libraries::KlibBodyClassContract {
         struct_type: None,
+        struct_layout: None,
         module: "demo".into(),
         signature: box_classifier(),
         classifier,
@@ -1467,6 +1468,7 @@ fn other_box_contract() -> crate::libraries::KlibBodyClassContract {
     let demo_package = ["demo".to_owned()];
     crate::libraries::KlibBodyClassContract {
         struct_type: None,
+        struct_layout: None,
         module: "demo".into(),
         signature: metadata_class_signature(
             MetadataContainer {
