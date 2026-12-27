@@ -1210,8 +1210,13 @@ impl Emitter<'_> {
                     | super::operand_representation::ErasedResult::Coerced { .. }
                     | super::operand_representation::ErasedResult::SharedCell { .. }
                     | super::operand_representation::ErasedResult::SharedCellAssertion
-                    | super::operand_representation::ErasedResult::OverriddenCall { .. }
             )
+        ) || matches!(
+            self.erased_reference_result(operand),
+            // A checked call result is cast to the checked type first, as kotlinc does; only a
+            // call's own unchecked result is cast once, to the type operation's target.
+            Some(super::operand_representation::ErasedResult::OverriddenCall { key, .. })
+                if !matches!(self.ir.expr(key), IrExpr::NotNullAssert { .. })
         ) {
             let physical = self.emit_consumed_operand(operand, code);
             let semantic = self
@@ -1219,6 +1224,19 @@ impl Emitter<'_> {
                 .logical_type(operand)
                 .unwrap_or_else(|| self.value_ty(operand));
             return (physical, semantic);
+        }
+        // A call bound to a wider JVM signature than its provider declared leaves that
+        // signature's result, which the type operation checks or casts itself.
+        if self.transformed_result(operand).is_none() {
+            if let Some(slot) = self.erased_override_result(operand) {
+                let inserted = self.erased_results.insert(operand);
+                self.emit_value(operand, code);
+                if inserted {
+                    self.erased_results.remove(&operand);
+                }
+                let semantic = self.ir.logical_type(operand).unwrap_or(slot);
+                return (slot, semantic);
+            }
         }
         // Any other suspension point the transformer takes leaves its callee's declared result, not
         // the erased result the common IR records.

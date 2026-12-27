@@ -1154,6 +1154,17 @@ fn wasm_official_dependency_library_class_calls_super_of_open_and_final_members(
     );
 }
 
+/// An official producer's library bodies call the members of the unsigned classes, which the
+/// consumer's support unit emits from the stdlib's bodies.
+#[test]
+fn wasm_official_dependency_calls_unsigned_members() {
+    run_against_official_producer_with(
+        include_str!("box_regressions/multimodule/dependencyUnsignedMembers.kt"),
+        "DependencyUnsignedMembers",
+        &["-language-version", "2.2"],
+    );
+}
+
 /// Kotlin/Wasm 2.0.0 writes negated range membership as a negation of positive membership.
 #[test]
 fn wasm_legacy_dependency_negates_a_positive_membership_call() {
@@ -1441,4 +1452,15 @@ fn wasm_library_declares_a_local_suspend_function() {
             target.name()
         );
     }
+}
+
+/// An official producer's body hands a `var` its lambdas share to an inlined call, which the
+/// consumer's expansion binds to a local of its own: that local is the same cell.
+#[test]
+fn wasm_official_dependency_inline_receiver_is_captured_variable() {
+    run_against_official_producer_with(
+        include_str!("box_regressions/multimodule/dependencyInlineReceiverIsCapturedVariable.kt"),
+        "DependencyInlineReceiver",
+        &["-language-version", "2.2"],
+    );
 }
