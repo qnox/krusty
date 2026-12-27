@@ -65,6 +65,15 @@ impl SuspensionPoints {
         });
     }
 
+    /// [`Self::enter_function`] for a local function.
+    pub(super) fn enter_local_function(&mut self, expression_depth: usize, function: &FunDecl) {
+        self.functions.push(CheckedFunction {
+            floor: expression_depth,
+            suspend: function.is_suspend(),
+            receivers: DeclaredReceivers::local(function),
+        });
+    }
+
     /// The context parameters of the enclosing functions, by role and declaration span, innermost
     /// first.
     pub(super) fn declared_context_parameters(&self) -> impl Iterator<Item = &(Span, Span)> {
