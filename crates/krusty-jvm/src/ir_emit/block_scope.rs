@@ -386,6 +386,7 @@ impl Emitter<'_> {
                     )
                 {
                     self.inside_condition = false;
+                    self.inside_folded_elvis_safe_call = false;
                     lambda_frame_open = true;
                 }
                 if normalize_at_frame.is_some_and(|marker| marker.opens_at(self.ir, statement)) {
@@ -1187,15 +1188,17 @@ impl Emitter<'_> {
             .then_some(EnclosingOperandBinding(
                 self.copied_operand_binding,
                 self.inside_condition,
+                self.inside_folded_elvis_safe_call,
             ))
     }
 
     /// Leave a library inline expansion entered by [`Self::enter_external_operand_scope`],
     /// restoring the enclosing operand binding on every exit.
     fn leave_external_operand_scope(&mut self, enclosing: Option<EnclosingOperandBinding>) {
-        if let Some(EnclosingOperandBinding(binding, inside_condition)) = enclosing {
+        if let Some(EnclosingOperandBinding(binding, inside_condition, folded_elvis)) = enclosing {
             self.copied_operand_binding = binding;
             self.inside_condition = inside_condition;
+            self.inside_folded_elvis_safe_call = folded_elvis;
         }
     }
 
@@ -2679,7 +2682,7 @@ pub(super) struct OpenBlock {
 
 /// The same-module operand binding in effect when a library inline expansion began.
 #[derive(Clone, Copy)]
-struct EnclosingOperandBinding(Option<krusty::ir::ExprId>, bool);
+struct EnclosingOperandBinding(Option<krusty::ir::ExprId>, bool, bool);
 
 /// How a block that may be an external inline expansion enters its inlined body.
 #[derive(Clone, Copy, Default)]
