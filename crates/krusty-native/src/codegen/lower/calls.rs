@@ -7,6 +7,7 @@
 mod c_calls;
 mod default_entries;
 mod dependency_exports;
+mod foreign_struct;
 
 use super::*;
 use krusty::backend::class_tables::module_slots::PlanKey;
