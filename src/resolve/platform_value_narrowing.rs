@@ -23,6 +23,15 @@ pub enum PlatformNarrowing {
     Argument,
 }
 
+/// Where a platform value is committed to a declared non-null type, and whether that type is a
+/// supertype of the value's own non-null type. kotlinc narrows such a value to its own type and
+/// leaves the widening to the consumer, which on the JVM writes nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlatformNarrowingSite {
+    pub position: PlatformNarrowing,
+    pub widens_to_expected: bool,
+}
+
 /// The applied and declared types of one selected parameter.
 pub(super) struct ParameterTypeExpectation {
     pub(super) expected: Ty,
@@ -77,7 +86,21 @@ impl Checker<'_> {
             return;
         }
         if expected_type_rejects_null(expected) {
-            self.platform_narrowings.insert(e, position);
+            let own = self.expr_types[e.0 as usize].non_null();
+            let widens_to_expected = own.is_reference()
+                && own != expected.non_null()
+                && crate::symbol_resolver::resolution_subtype(
+                    &self.fed_source(),
+                    own,
+                    expected.non_null(),
+                );
+            self.platform_narrowings.insert(
+                e,
+                PlatformNarrowingSite {
+                    position,
+                    widens_to_expected,
+                },
+            );
         }
     }
 
@@ -137,29 +160,8 @@ impl Checker<'_> {
         receiver: ExprId,
         call: &super::ResolvedCall,
     ) {
-        let (declared, applied) = match call {
-            // A non-generic extension has no generic signature; its selected declaration still
-            // records the receiver it declares.
-            super::ResolvedCall::Extension(extension) => (
-                extension
-                    .callable
-                    .generic_sig
-                    .as_ref()
-                    .and_then(|signature| signature.receiver)
-                    .or(extension.callable.source_receiver),
-                extension.receiver,
-            ),
-            super::ResolvedCall::MemberExtension {
-                generic_sig,
-                extension_receiver,
-                ..
-            } => (
-                generic_sig
-                    .as_ref()
-                    .and_then(|signature| signature.receiver),
-                *extension_receiver,
-            ),
-            _ => return,
+        let Some((declared, applied)) = call.extension_receiver_types() else {
+            return;
         };
         // The receiver an operator convention records is the operand as written; a declared
         // receiver that rejects `null` commits a Java operand to its non-null face.
@@ -280,6 +282,37 @@ impl Checker<'_> {
                     })
             })
             .collect()
+    }
+}
+
+impl super::ResolvedCall {
+    /// The receiver an extension call declares, when its selection records one, and that receiver
+    /// as the call applied it. `None` for a call that is not an extension.
+    pub(super) fn extension_receiver_types(&self) -> Option<(Option<Ty>, Ty)> {
+        match self {
+            // A non-generic extension has no generic signature; its selected declaration still
+            // records the receiver it declares.
+            Self::Extension(extension) => Some((
+                extension
+                    .callable
+                    .generic_sig
+                    .as_ref()
+                    .and_then(|signature| signature.receiver)
+                    .or(extension.callable.source_receiver),
+                extension.receiver,
+            )),
+            Self::MemberExtension {
+                generic_sig,
+                extension_receiver,
+                ..
+            } => Some((
+                generic_sig
+                    .as_ref()
+                    .and_then(|signature| signature.receiver),
+                *extension_receiver,
+            )),
+            _ => None,
+        }
     }
 }
 

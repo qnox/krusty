@@ -311,6 +311,11 @@ pub enum FirIntrinsic {
     PrimitiveArrayNew {
         element: ResolvedTy,
     },
+    /// `enumValueOf<T>(name)` of a reified type parameter, inside the inline function that declares
+    /// it, named by inline specialization the same way.
+    EnumValueOf {
+        classifier: ResolvedTy,
+    },
     /// `enumValues<T>()` of a reified type parameter, inside the inline function that declares it.
     /// Inline specialization names the enum; until then `classifier` is that parameter.
     EnumValues {
