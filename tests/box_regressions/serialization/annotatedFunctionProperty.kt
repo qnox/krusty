@@ -23,6 +23,23 @@ class Spelt(
     @Contextual val labelled: (suspend (Label) -> List<Label>)? = null,
 )
 
+// A type-use `@Contextual` counts wherever the type stands.
+@Serializable
+class Used(
+    val listed: List<@Contextual () -> Int>,
+    val tokens: List<@Contextual Token>,
+    val keyed: Map<String, @Contextual Token?>,
+    val token: @Contextual Token,
+    val function: @Contextual (() -> Int)? = null,
+)
+
+// An uncached element is nullable where its property is.
+@Serializable
+class Uncached<T>(
+    @Contextual val items: List<T>? = null,
+    @Contextual val call: (suspend (T) -> String)? = null,
+)
+
 @Serializable
 class Contextually(
     @Contextual val plain: () -> Int,
@@ -61,6 +78,20 @@ fun box(): String {
     for (i in 0 until spelt.elementsCount) {
         val kind = spelt.getElementDescriptor(i).kind.toString()
         if (kind != "CONTEXTUAL") return "spelt $i $kind"
+    }
+    val used = Used.serializer().descriptor
+    for (i in 0 until used.elementsCount) {
+        val element = used.getElementDescriptor(i)
+        val kind = when (i) {
+            0, 1 -> element.getElementDescriptor(0).kind.toString()
+            2 -> element.getElementDescriptor(1).kind.toString()
+            else -> element.kind.toString()
+        }
+        if (kind != "CONTEXTUAL") return "used $i $kind"
+    }
+    val uncached = Uncached.serializer(String.serializer()).descriptor
+    for (i in 0 until uncached.elementsCount) {
+        if (!uncached.getElementDescriptor(i).isNullable) return "uncached $i not nullable"
     }
     val units = UnitProperties.serializer().descriptor
     val unit = units.getElementDescriptor(0).serialName
