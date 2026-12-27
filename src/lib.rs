@@ -47,6 +47,7 @@ pub mod jvm;
 pub mod klib;
 pub mod klib_libraries;
 pub mod klib_lowering;
+pub mod klib_writer;
 pub use krusty_core::kotlin_version;
 pub mod ksp_round;
 pub use krusty_core::kt_string;

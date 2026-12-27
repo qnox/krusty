@@ -9,7 +9,7 @@
 use std::fmt::Write as _;
 
 use krusty::diag::DiagSink;
-use krusty::klib::backend::KlibBackend;
+use krusty::klib_writer::backend::KlibBackend;
 use krusty::klib::write::KlibPlatform;
 use krusty::klib::KlibArchive;
 use krusty::metadata::semantic::{parse_package_fragment_checked, KotlinPackage, KotlinType};

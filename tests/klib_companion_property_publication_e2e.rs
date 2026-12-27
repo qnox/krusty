@@ -5,7 +5,7 @@ use super::common;
 use krusty::backend::{Artifact, Backend, CheckedIrFile, DependencyMetadata};
 use krusty::compilation_target::CompilationTarget;
 use krusty::diag::DiagSink;
-use krusty::klib::backend::{KlibBackend, KlibModule};
+use krusty::klib_writer::backend::{KlibBackend, KlibModule};
 use krusty::klib::write::KlibPlatform;
 use krusty::klib::KlibArchive;
 use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};

@@ -144,9 +144,9 @@ struct NativeLane {
 fn library_backend(
     target: krusty_native::NativeTarget,
     directive_source: &str,
-) -> Result<krusty::klib::backend::KlibBackend, Outcome> {
+) -> Result<krusty::klib_writer::backend::KlibBackend, Outcome> {
     let features = krusty::features::LangFeatures::from_source_in_environment(directive_source);
-    krusty::klib::backend::KlibBackend::new(
+    krusty::klib_writer::backend::KlibBackend::new(
         krusty::klib::write::KlibPlatform::Native,
         krusty::klib::write::KlibStamp::new(
             krusty::kotlin_version::environment_release(),

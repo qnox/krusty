@@ -47,13 +47,13 @@ impl WasmLane {
     }
 
     /// The KLIB backend that writes this target's module libraries.
-    fn library_backend(&self, directive_source: &str) -> krusty::klib::backend::KlibBackend {
+    fn library_backend(&self, directive_source: &str) -> krusty::klib_writer::backend::KlibBackend {
         let features = krusty::features::LangFeatures::from_source_in_environment(directive_source);
         let platform = match self.target {
             WasmTarget::Js => krusty::klib::write::KlibPlatform::WasmJs,
             WasmTarget::Wasi => krusty::klib::write::KlibPlatform::WasmWasi,
         };
-        krusty::klib::backend::KlibBackend::new(
+        krusty::klib_writer::backend::KlibBackend::new(
             platform,
             krusty::klib::write::KlibStamp::new(
                 krusty::kotlin_version::environment_release(),
