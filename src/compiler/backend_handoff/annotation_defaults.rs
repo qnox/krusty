@@ -17,6 +17,7 @@ struct DefaultOffset {
 
 pub(in crate::compiler) struct SourceAnnotationDefaults {
     values: HashMap<DeclarationId, Box<[DefaultOffset]>>,
+    classes: Vec<(TypeName, DeclarationId)>,
 }
 
 impl SourceAnnotationDefaults {
@@ -47,6 +48,7 @@ impl SourceAnnotationDefaults {
             body.place_copied_debug_lines(&mut line_at);
         }
         let mut values = HashMap::default();
+        let mut classes = Vec::new();
         for callable in index.annotation_constructor_callables() {
             let Some(declaration) = index.callable(callable).map(|header| header.declaration)
             else {
@@ -77,9 +79,16 @@ impl SourceAnnotationDefaults {
             let offsets = offsets.into_boxed_slice();
             if !offsets.is_empty() {
                 values.insert(declaration, offsets);
+                let owner = index
+                    .declaration_anchor(declaration)
+                    .and_then(|anchor| anchor.owner)
+                    .and_then(|owner| index.classifier_header(owner));
+                if let Some(owner) = owner {
+                    classes.push((owner.classifier, declaration));
+                }
             }
         }
-        Self { values }
+        Self { values, classes }
     }
 
     pub(super) fn place_copied_defaults(
@@ -115,10 +124,28 @@ impl SourceAnnotationDefaults {
         }
         // A JVM annotation implementation belongs to its construction file. kotlinc keeps the
         // copied default's offset and interprets it against that file's line table.
-        if !positions.is_empty() {
-            let offsets = Utf16Offsets::new(text);
-            for (value, unit) in positions {
-                ir.set_source_line(value, copied_line(&offsets, unit));
+        if positions.is_empty() && self.classes.is_empty() {
+            return Ok(());
+        }
+        let offsets = Utf16Offsets::new(text);
+        for (value, unit) in positions {
+            ir.set_source_line(value, copied_line(&offsets, unit));
+        }
+        for (class, declaration) in &self.classes {
+            let mut lines = Vec::new();
+            for default in self.values[declaration]
+                .iter()
+                .filter(|default| default.source != source)
+            {
+                if lines.len() <= default.parameter {
+                    lines.resize(default.parameter + 1, None);
+                }
+                lines[default.parameter] = Some(copied_line(&offsets, default.unit));
+            }
+            if !lines.is_empty() {
+                ir.module_constructions
+                    .copied_annotation_default_lines
+                    .insert(*class, lines);
             }
         }
         Ok(())
@@ -181,7 +208,10 @@ mod tests {
             }]
             .into_boxed_slice(),
         );
-        let defaults = SourceAnnotationDefaults { values };
+        let defaults = SourceAnnotationDefaults {
+            values,
+            classes: Vec::new(),
+        };
         let mut ir = IrFile::default();
         construction_with_default(&mut ir, interface, false);
 
@@ -195,6 +225,7 @@ mod tests {
     fn external_construction_without_module_selection_is_allowed() {
         let defaults = SourceAnnotationDefaults {
             values: HashMap::default(),
+            classes: Vec::new(),
         };
         let mut ir = IrFile::default();
         construction_with_default(&mut ir, type_name("dep/Marker"), true);
@@ -219,7 +250,10 @@ mod tests {
             }]
             .into_boxed_slice(),
         );
-        let defaults = SourceAnnotationDefaults { values };
+        let defaults = SourceAnnotationDefaults {
+            values,
+            classes: Vec::new(),
+        };
         let mut ir = IrFile::default();
         let (construction, default_expr) = construction_with_default(&mut ir, interface, false);
         ir.module_constructions
