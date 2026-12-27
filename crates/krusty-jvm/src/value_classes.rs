@@ -715,13 +715,10 @@ pub(crate) fn lower_value_classes(
                     .chain(std::iter::once(&orig_rets[fid]))
                     .any(is_callable_vc_ty)
             {
-                // A computed accessor gained its carrier before the parameters were captured; the
-                // declared signature holds only the source parameters.
-                let carrier = usize::from(realized_members.accessors.contains_key(&(fid as u32)));
                 declared_sigs.push((
                     fid as u32,
                     source_name.clone(),
-                    declared_params[fid][carrier..].to_vec(),
+                    realized_members.source_parameters(fid as u32, &declared_params[fid]),
                     orig_rets[fid],
                 ));
             }
