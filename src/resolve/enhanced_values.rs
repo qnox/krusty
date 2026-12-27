@@ -14,11 +14,13 @@
 //! after typing, so they never take part in selection or inference;
 //! [`super::platform_value_narrowing`] consumes them to decide kotlinc's implicit not-null casts.
 
+mod lambda_inputs;
+
 use super::scope::{NarrowPath, PathRoot};
 use super::{
     Checker, CheckerScope, Local, ReceiverFnValueOrigin, ResolvedCall, ResolvedConstructor,
 };
-use crate::ast::ExprId;
+use crate::ast::{Expr, ExprId};
 use crate::fx_hash::HashMap;
 use crate::libraries::{GenericSig, TypeEnhancement};
 use crate::types::{Ty, TyKind, TypeName};
@@ -35,6 +37,7 @@ pub(super) struct EnhancedLocals {
     /// generic call. The lambda expression owns this handoff; call substitution consumes it from
     /// the function type's result position without reopening the body.
     lambda_results: HashMap<ExprId, TypeEnhancement>,
+    lambda_inputs: lambda_inputs::EnhancedLambdaInputs,
 }
 
 #[derive(Clone)]
@@ -139,6 +142,31 @@ impl Checker<'_> {
             self.enhanced_locals.reads.insert(read, marks);
         } else {
             self.enhanced_locals.reads.remove(&read);
+            let path = NarrowPath::root_only(PathRoot::Value(local.flow_identity));
+            let proven = self.lookup_path_narrowing(scope, &path).is_some();
+            self.record_lambda_input_read(read, local.lexical_declaration, local, proven);
+        }
+    }
+
+    /// A read of a property typed by its class's type parameter may be `null` according to Java
+    /// when the receiver's type argument may (`Box(javaValue()).item`). A getter the provider
+    /// already marks carries its own marks.
+    pub(super) fn record_property_use_warning(&mut self, read: ExprId, property: &ResolvedCall) {
+        let receiver = self.checked_call_receiver(read).map(|receiver| {
+            (
+                self.expr_types[receiver.0 as usize],
+                self.value_enhancement(receiver),
+            )
+        });
+        if self
+            .call_result_enhancement(property, receiver, None)
+            .warns_on_use()
+        {
+            self.enhanced_locals
+                .reads
+                .insert(read, TypeEnhancement::NONE.with_use_warning(true));
+        } else {
+            self.enhanced_locals.reads.remove(&read);
         }
     }
 
@@ -180,8 +208,17 @@ impl Checker<'_> {
         if let Some(marks) = self.enhanced_locals.reads.get(&e) {
             return marks.clone();
         }
+        if let Some(marks) = self.lambda_input_enhancement(e) {
+            return marks;
+        }
         if let Some(result) = self.enhanced_locals.lambda_results.get(&e) {
             return function_result_enhancement(self.expr_types[e.0 as usize], result);
+        }
+        if let Some(marks) = self.branch_value_enhancement(e) {
+            return marks;
+        }
+        if let Expr::Index { array, .. } = self.file.expr(e) {
+            return self.indexed_value_enhancement(e, *array);
         }
         if let Some(constructor) = self.resolved_constructors.get(&e) {
             return self.constructor_result_enhancement(e, constructor);
@@ -218,6 +255,46 @@ impl Checker<'_> {
             .then(|| self.resolved_call_arg_slots.get(&e))
             .flatten();
         self.call_result_enhancement(call, receiver, arguments)
+    }
+
+    /// The marks of `array[...]`: those of the selected `get` on `array`, or of the element where
+    /// the array itself is indexed.
+    fn indexed_value_enhancement(&self, e: ExprId, array: ExprId) -> TypeEnhancement {
+        let receiver = (
+            self.expr_types[array.0 as usize],
+            self.value_enhancement(array),
+        );
+        match self.resolved_calls.get(&e) {
+            Some(call) => self.call_result_enhancement(call, Some(receiver), None),
+            None if receiver.0.non_null().array_elem().is_some() => receiver.1.argument(0).clone(),
+            None => TypeEnhancement::NONE,
+        }
+    }
+
+    /// The marks of a block, `if`, `when` or `try`, `None` for any other expression. Its type is
+    /// the common supertype of what its branches produce, so it may be `null` according to Java
+    /// only where every branch may, a branch that only jumps included. It carries no enhancement
+    /// to guard: each branch value is committed to the expected type on its own. An elvis keeps no
+    /// mark, as in kotlinc.
+    fn branch_value_enhancement(&self, e: ExprId) -> Option<TypeEnhancement> {
+        let branches = match self.file.expr(e) {
+            Expr::Block { trailing, .. } => trailing.iter().copied().collect(),
+            Expr::If {
+                then_branch,
+                else_branch: Some(else_branch),
+                ..
+            } => vec![*then_branch, *else_branch],
+            Expr::When { arms, .. } => arms.iter().map(|arm| arm.body).collect(),
+            Expr::Try { body, catches, .. } => std::iter::once(*body)
+                .chain(catches.iter().map(|catch| catch.body))
+                .collect::<Vec<_>>(),
+            _ => return None,
+        };
+        let warns = !branches.is_empty()
+            && branches
+                .into_iter()
+                .all(|branch| self.value_enhancement(branch).warns_on_use());
+        Some(TypeEnhancement::NONE.with_use_warning(warns))
     }
 
     /// Whether the value passed to `parameter` of the member call `call` is expected at a type
@@ -351,7 +428,7 @@ impl Checker<'_> {
 
     /// Bind the type parameters of `owner` to the marks of the matching type arguments of a
     /// receiver of type `receiver` with `marks`, seen as `owner`.
-    fn bind_class_parameters(
+    pub(super) fn bind_class_parameters(
         &self,
         owner: TypeName,
         receiver: Ty,
@@ -560,8 +637,28 @@ impl Checker<'_> {
         receiver: Option<(Ty, ExprId)>,
         arguments: &[(Ty, ExprId)],
     ) -> Vec<crate::types::TyParamName> {
+        let marks = self.operand_parameter_marks(formals, receiver, arguments);
+        formals
+            .iter()
+            .filter(|formal| {
+                marks
+                    .get(formal.as_str())
+                    .is_some_and(TypeEnhancement::head)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// The marks the values of a call that are not lambdas give the callee's `formals`, before
+    /// its lambdas' own types are known.
+    pub(super) fn operand_parameter_marks(
+        &self,
+        formals: &[crate::types::TyParamName],
+        receiver: Option<(Ty, ExprId)>,
+        arguments: &[(Ty, ExprId)],
+    ) -> HashMap<String, TypeEnhancement> {
         if formals.is_empty() {
-            return Vec::new();
+            return HashMap::default();
         }
         let mut constraints: HashMap<String, Vec<TypeEnhancement>> = HashMap::default();
         let values = receiver.into_iter().chain(arguments.iter().copied());
@@ -576,18 +673,15 @@ impl Checker<'_> {
             let marks = self.value_enhancement(value);
             constrain(self, formals, declared, actual, &marks, &mut constraints);
         }
-        formals
-            .iter()
-            .filter(|formal| {
-                constraints.get(formal.as_str()).is_some_and(|marks| {
-                    marks
-                        .iter()
-                        .skip(1)
-                        .fold(marks[0].clone(), |met, next| met.meet(next))
-                        .head()
-                })
+        constraints
+            .into_iter()
+            .map(|(name, marks)| {
+                let met = marks
+                    .iter()
+                    .skip(1)
+                    .fold(marks[0].clone(), |met, next| met.meet(next));
+                (name, met)
             })
-            .cloned()
             .collect()
     }
 }
