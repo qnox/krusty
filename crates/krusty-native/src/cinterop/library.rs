@@ -30,7 +30,7 @@ use std::path::PathBuf;
 use super::compiler_headers::preprocessor_for;
 use super::declarations::parse_with_macros;
 use super::def_file::{CompilerOptions, DefFile};
-use super::model::Origin;
+use super::model::{Origin, Storage};
 use super::preprocessor::IncludeDir;
 use crate::NativeTarget;
 use callables::{function_stubs, global_property, Definition};
@@ -250,13 +250,15 @@ pub(crate) fn interop_library(request: InteropRequest<'_>) -> Result<KlibWriter,
         if excluded.contains(&*function.name) {
             continue;
         }
-        let definition = function.has_body.then(|| {
-            if &*function.origin.file == MAIN_FILE {
-                Definition::DefFile
-            } else {
-                Definition::Header
-            }
-        });
+        // A body in a header is the compiler's alone only when the function has internal linkage.
+        // An `extern` one (glibc's `extern inline` of `stat`) is still defined by the C library
+        // the program links, which is the symbol a direct call names.
+        let definition = match function.has_body {
+            false => None,
+            true if &*function.origin.file == MAIN_FILE => Some(Definition::DefFile),
+            true if function.storage == Storage::Extern => None,
+            true => Some(Definition::Header),
+        };
         if let Ok(stubs) = function_stubs(&mapper, function, definition) {
             contents.functions.extend(stubs);
         }
