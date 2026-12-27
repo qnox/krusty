@@ -237,9 +237,10 @@ fn add_line_numbers_for_points_on_the_same_line(
     }
 }
 
-/// The line node of a method's first line, written again before its first instruction, repeats
-/// it: a transformed coroutine's table keeps the first only, where a plain function keeps both
-/// (the second is the line of dead code a call that never returns leaves, revived at offset 0).
+/// The line node of a method's first line, written again before its first instruction, is the line
+/// of dead code that kotlinc's `ConstantConditionEliminationMethodTransformer` removes. A transformed
+/// coroutine always has an int comparison and an int constant, so that pass runs over it; a plain
+/// function keeps the row unless it has both (`has_optimizable_conditions`).
 fn drop_repeated_first_line(method: &mut EditableMethod) {
     let mut first = None;
     for id in method.insns.ids() {

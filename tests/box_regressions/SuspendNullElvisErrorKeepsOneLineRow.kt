@@ -20,7 +20,7 @@ fun box(): String {
     suspend { resolveA(M(mapOf("a" to V("OK")))) }.startCoroutine(Continuation(EmptyCoroutineContext) {
         result = it.getOrThrow()
     })
-    return if (result == "OK" && plain() == "OK") "OK" else "fail"
+    return if (result == "OK" && plain() == "OK" && plainConditional() == "OK") "OK" else "fail"
 }
 
 // A plain function keeps both rows of the same shape.
@@ -30,3 +30,13 @@ private fun plainResolve(m: M, key: String): String {
 }
 
 fun plain(): String = plainResolve(M(mapOf("a" to V("OK"))), "a")
+
+// kotlinc drops the line row of the elvis's dead arm once the method has an int comparison and an
+// int constant; without them the row stays.
+private fun plainWithCondition(m: M, key: String): String {
+    val raw = m[key] ?: error("missing: $key")
+    if (raw.asString().isEmpty()) println(1)
+    return raw.asString()
+}
+
+fun plainConditional(): String = plainWithCondition(M(mapOf("a" to V("OK"))), "a")

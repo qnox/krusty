@@ -29,7 +29,10 @@ mod stack_shape;
 pub use assemble::{
     encode_instruction, AssembleError, AssembledCode, AssembledLocal, ConstantSink,
 };
-pub(crate) use dead_lines::{dead_line_resumes, place_dead_lines, split_dead_lines, DeadLineEntry};
+pub(crate) use dead_lines::{
+    dead_line_resumes, drop_repeated_first_line, has_optimizable_conditions, place_dead_lines,
+    split_dead_lines, DeadLineEntry,
+};
 pub use flow::LabelPositions;
 pub(crate) use nodes::InlineLocalRange;
 pub use nodes::{Constant, Handle, Insn, LabelId, LocalVariable, MethodNode, Node, TryCatchBlock};
