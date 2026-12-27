@@ -3741,6 +3741,16 @@ fn a_native_library_references_a_private_nested_class_constructor() {
     );
 }
 
+/// A library body hands an inline lambda to another inline function's retained crossinline
+/// parameter.
+#[test]
+fn native_official_dependency_hands_an_inline_lambda_to_a_crossinline_parameter() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyHandsAnInlineLambdaToACrossinlineParameter.kt"),
+        "DependencyBodyHandsAnInlineLambdaToACrossinlineParameter",
+    );
+}
+
 /// `Nothing::class` has no instance to read a descriptor from, but Kotlin/Native still answers a
 /// class literal of it: equal to itself and distinct from other classes. The program is the
 /// portable regression every backend runs, which the JVM oracle checks first.

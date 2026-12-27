@@ -1,6 +1,6 @@
 //! One instance field of an IR class and its declaration facts.
 
-use super::{IrConst, IrfFlags};
+use super::{ExprId, IrConst, IrExpr, IrFile, IrfFlags};
 use crate::types::Ty;
 
 /// One instance field of an [`super::IrClass`]. Groups what were parallel `Vec`s keyed by field index, so a
@@ -80,5 +80,21 @@ impl IrField {
     pub fn with_is_private(mut self, on: bool) -> Self {
         self.flags = self.flags.with_is_private(on);
         self
+    }
+}
+
+impl IrFile {
+    /// The element type of the holder a local declaration initializes from this expression.
+    /// A read of a declared capture field yields the holder itself, just as allocation does.
+    /// Reading the element instead requires a separate `RefGet`.
+    pub fn shared_cell_initializer_element(&self, initializer: ExprId) -> Option<Ty> {
+        match self.expr(initializer) {
+            IrExpr::RefNew { elem, .. } => Some(*elem),
+            IrExpr::GetField { class, index, .. } => self
+                .shared_class_capture_fields
+                .get(&(*class, *index))
+                .copied(),
+            _ => None,
+        }
     }
 }
