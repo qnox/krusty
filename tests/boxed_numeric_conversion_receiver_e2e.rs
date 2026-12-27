@@ -12,3 +12,12 @@ fn numeric_conversion_of_a_boxed_receiver_matches_kotlinc() {
         &["BoxedNumericConversionKt"],
     );
 }
+
+#[test]
+fn numeric_conversion_of_a_held_java_wrapper_matches_kotlinc() {
+    common::assert_classes_identical_to_kotlinc(
+        "BoxedNumericConversionJavaWrapper",
+        include_str!("box_regressions/boxedNumericConversionJavaWrapper.kt"),
+        &["BoxedNumericConversionJavaWrapperKt", "Held"],
+    );
+}
