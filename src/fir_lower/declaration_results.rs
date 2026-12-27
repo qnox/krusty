@@ -5,6 +5,7 @@
 //! checker selected for it, and leaves what it costs to the target.
 
 use super::BodyLowering;
+use crate::fir::{FirExprId, FirExprKind};
 use crate::ir::{ExprId, IrExpr, IrTypeOp};
 use crate::types::{Ty, TyKind};
 
@@ -76,7 +77,29 @@ impl BodyLowering<'_> {
                 .with_leaves_number_read(suspends),
         );
         self.ir.declaration_result_coercions.insert(coercion);
+        if let Some(declared) = declared {
+            self.declared_results.insert(coercion, declared);
+        }
         coercion
+    }
+
+    /// The property read beneath `lowered` at its declared type, when only a smart cast gave the
+    /// read `operand` another type. A written cast requires no narrowed operand, so kotlinc casts
+    /// the declared value. A declaration that mentions a type parameter keeps its substitution.
+    pub(super) fn declared_cast_operand(
+        &self,
+        operand: FirExprId,
+        lowered: ExprId,
+    ) -> Option<(ExprId, Ty)> {
+        let read = matches!(
+            self.body.expr(operand)?.kind,
+            FirExprKind::PropertyRead { .. }
+        );
+        let declared = *self.declared_results.get(&lowered)?;
+        let IrExpr::TypeOp { arg, .. } = self.ir.expr(lowered) else {
+            return None;
+        };
+        (read && !declared.mentions_ty_param()).then_some((*arg, declared))
     }
 
     /// A property read has no call to carry the declaration's result type, so the read carries
