@@ -184,6 +184,18 @@ kt_int kt_builtin_hash_code(KRef self) {
         const unsigned char *bytes = (const unsigned char *)self->as.string.bytes;
         kt_int length = self->as.string.byte_length;
         kt_int at = 0;
+        /* A string's text never changes, so its hash is kept once computed. The slot is the `cursor`
+           of `KString`, which only a lookup on NON-ASCII text uses (see `kt_string_get`), so an
+           ASCII string, whose unit count equals its byte count, has it free. Zero means not
+           computed yet; a stored value sets bit 32, so a hash of zero is still told apart. */
+        KString *string = (KString *)self;
+        bool ascii = length < INT32_MAX && self->as.string.units_plus_one == length + 1;
+        if (ascii) {
+            uint64_t cached = __atomic_load_n(&string->cursor, __ATOMIC_RELAXED);
+            if (cached != 0) {
+                return (kt_int)(uint32_t)cached;
+            }
+        }
         /* ASCII is one unit per byte, so the leading run needs no decoding. Eight bytes at a time
            the hash is `h * 31^8 + sum(b[k] * 31^(7 - k))`, whose eight products do not wait for
            one another the way a byte-by-byte `31 * h + b` chain does. */
@@ -203,6 +215,7 @@ kt_int kt_builtin_hash_code(KRef self) {
             hash = 31u * hash + bytes[at];
             at++;
         }
+        bool all_ascii = at == length;
         while (at < length) {
             uint32_t lead = bytes[at];
             uint32_t code_point;
@@ -231,6 +244,14 @@ kt_int kt_builtin_hash_code(KRef self) {
             } else {
                 hash = 31u * hash + code_point;
             }
+        }
+        if (all_ascii && length < INT32_MAX && !ascii) {
+            /* Every byte was ASCII, which is what the unit count says too. */
+            self->as.string.units_plus_one = length + 1;
+            ascii = true;
+        }
+        if (ascii) {
+            __atomic_store_n(&string->cursor, ((uint64_t)1 << 32) | hash, __ATOMIC_RELAXED);
         }
         return (kt_int)hash;
     }
