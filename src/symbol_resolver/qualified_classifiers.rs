@@ -40,6 +40,17 @@ pub(crate) enum ClassifierRootMode {
     ExpressionQualifier,
 }
 
+impl ClassifierMiss {
+    /// The segment a miss stopped at; a path that failed without naming one stopped at its first
+    /// segment.
+    pub(crate) fn unresolved_segment(miss: Option<Self>, spelling: &str) -> UnresolvedSegment {
+        match miss {
+            Some(Self::Unresolved(segment)) => segment,
+            _ => UnresolvedSegment::new(spelling, 0),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum ClassifierPathPrefix {
     Package(TypeName),

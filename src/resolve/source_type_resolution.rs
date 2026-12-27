@@ -460,7 +460,10 @@ pub(super) fn ty_of_ref_with(
             // The signature pass reports an ambiguous classifier with its candidates.
             Some(ClassifierBindingError::Ambiguous(_)) => {}
             Some(ClassifierBindingError::Unresolved(segment)) => {
-                diags.report_error(reference.span, unresolved_type_reference(&segment.name));
+                diags.report_error(
+                    classes.type_segment_span(reference.span, segment.index),
+                    unresolved_type_reference(&segment.name),
+                );
             }
             None => {
                 diags.report_error(reference.span, unresolved_type_reference(&reference.name));
