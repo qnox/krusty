@@ -23,6 +23,7 @@ fn captured_formals_do_not_make_a_fixed_constructor_generic() {
         );
         declaration.own_type_parameter_count = own_type_parameter_count;
         let candidate = CtorDelegationCandidate {
+            visible: true,
             target: ResolvedCtorDelegationTarget::Super {
                 owner,
                 params: vec![Ty::Int],
