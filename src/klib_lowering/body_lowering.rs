@@ -279,6 +279,13 @@ pub(super) trait CallLinker {
         Ok(Vec::new())
     }
 
+    /// The positions among `callee`'s operands of the boolean arguments its declared contract
+    /// promises are true once the call returns normally (`returns() implies value`, as `require`
+    /// declares). A linker that knows no contract proves none.
+    fn true_after_return(&self, _callee: &KlibPublicIdSignature) -> Lowered<Vec<usize>> {
+        Ok(Vec::new())
+    }
+
     /// Whether the serialized declaration of `member`, a function or a property accessor, carries
     /// a body. A function this unit declares gets its body only when its queued entry is lowered,
     /// so the declaration, not the lowered function, proves a member concrete. A linker that
