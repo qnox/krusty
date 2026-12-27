@@ -221,7 +221,8 @@ impl Emitter<'_> {
                         arm: u32,
                         after_diverging: bool,
                         code: &mut CodeBuilder| {
-            let materializes_unit = selector_to_unit && arm == selector;
+            let is_selector = arm == selector;
+            let materializes_unit = selector_to_unit && is_selector;
             if emission.is_stmt || materializes_unit {
                 // A discarded value is never materialized: its implicit conversion (boxing into the
                 // safe call's nullable result) is not written, and a discarded constant is nothing
@@ -261,7 +262,25 @@ impl Emitter<'_> {
                         );
                     }
                     IrExpr::UnitInstance => {}
-                    _ => emitter.emit(arm, code),
+                    _ => {
+                        emitter.emit(arm, code);
+                        // The safe call's nullable result is materialized for the join even when
+                        // nothing reads it: an inlined selector's `Unit` resumes the call's line
+                        // there, after the frame's `nop`.
+                        if is_selector && emitter.ir.logical_type(arm) == Some(Ty::Unit) {
+                            let line = matches!(emitter.ir.expr(arm), IrExpr::Block { .. })
+                                .then(|| emitter.ir.source_line(arm))
+                                .flatten()
+                                .filter(|_| {
+                                    crate::line_numbers::realizes_inlined_call(emitter.ir, arm)
+                                });
+                            if let (Some(line), false) = (line, emitter.discarding_diverges(arm)) {
+                                let line = emitter.mapped_expression_line(arm, line);
+                                code.forget_line();
+                                code.mark_line(line);
+                            }
+                        }
+                    }
                 }
                 let diverges = emitter.discarding_diverges(arm);
                 if materializes_unit && !diverges {
@@ -272,7 +291,23 @@ impl Emitter<'_> {
                 }
                 diverges
             } else {
+                // A safe call's nullable result is materialized for the join: an inlined
+                // selector's `Unit` resumes the call's line first.
+                let mut yielded = arm;
+                while let IrExpr::TypeOp {
+                    op: IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } = emitter.ir.expr(yielded)
+                {
+                    yielded = *arg;
+                }
+                let caller_arm = std::mem::replace(
+                    &mut emitter.operand_lines.unit_value_arm,
+                    is_selector.then_some(yielded),
+                );
                 emitter.emit_value(arm, code);
+                emitter.operand_lines.unit_value_arm = caller_arm;
                 emitter.adapt_physical_operand_for(
                     arm,
                     emitter.value_ty(arm),

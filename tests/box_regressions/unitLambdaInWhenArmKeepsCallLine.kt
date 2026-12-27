@@ -41,6 +41,17 @@ fun inSamLambda(output: java.io.OutputStream, bytes: ByteArray): Runnable =
         output.use { it.write(bytes) }
     }
 
+// A safe call's nullable result is materialized for its join, so the call's line resumes before the
+// `Unit` of an inlined selector even where the safe call is a statement.
+fun safeLetInWhen(item: String?, sink: MutableList<String>, flag: Boolean) {
+    for (round in 0..1) {
+        when {
+            flag -> item?.let { sink.add(it); sink.add("$round") }
+            else -> sink.add("else")
+        }
+    }
+}
+
 fun box(): String {
     if (returned(true) != Unit || returned(false) != "x") return "returned"
     if (declared(true) != Unit || declared(false) != "x") return "declared"
@@ -52,5 +63,8 @@ fun box(): String {
     inWhenStatement(again, byteArrayOf(2), true)
     inSamLambda(again, byteArrayOf(3)).run()
     if (again.size() != 3) return "variants"
+    val seen = mutableListOf<String>()
+    safeLetInWhen("a", seen, true)
+    if (seen != listOf("a", "0", "a", "1")) return "safeLetInWhen"
     return "OK"
 }
