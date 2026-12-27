@@ -27,6 +27,14 @@ fn wasm_official_dependency_constructor_roots_allocate_and_rebind() {
 }
 
 #[test]
+fn wasm_official_dependency_nested_generic_inline_tries_leave_no_stray_value() {
+    run_against_official_producer(
+        include_str!("box_regressions/multimodule/dependencyBodyNestsGenericInlineTries.kt"),
+        "NestedGenericInlineTries",
+    );
+}
+
+#[test]
 fn wasm_official_dependency_array_initializers_run_once_per_element() {
     run_against_official_producer(
         include_str!("box_regressions/multimodule/dependencyArrayInitialization.kt"),
