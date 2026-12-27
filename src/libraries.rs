@@ -371,6 +371,11 @@ pub struct LibraryMember {
     pub default_values: Vec<Option<DefaultValue>>,
     /// Opaque default-argument bridge coupled to this selected declaration.
     pub default_realization: Option<Box<DefaultCallRealization>>,
+    /// The constructor fills its own omitted arguments: a dependency constructor whose defaults
+    /// belong to its declaring module, where that module's compilation realizes them as one entry
+    /// taking every operand and a mask of the omitted ones. See
+    /// [`LibraryCallable::defaults_from_declaration`].
+    pub defaults_from_declaration: bool,
     /// Exact nonvirtual target when the declaration's own entry point is not callable directly: a
     /// constructor behind a public marker accessor, or a `super` call to a legacy interface body
     /// that lives on a receiver-first static holder. Ordinary calls still dispatch as declared.
@@ -912,6 +917,7 @@ impl LibraryMember {
             return_value_status: None,
             default_values: Vec::new(),
             default_realization: None,
+            defaults_from_declaration: false,
             nonvirtual_realization: None,
             declared_ret: None,
             result_alias: None,
@@ -978,6 +984,10 @@ pub struct LibraryCallable {
     /// semantics from their physical target spelling.
     pub declaration_owner: Option<SemanticCallableOwner>,
     pub owner: TypeName,
+    /// The public multifile facade named by `owner`'s own Kotlin metadata, when `owner` is a
+    /// package-private multifile part that only an inliner can read. A reference to the function
+    /// reflects on this facade, as kotlinc does. `None` when `owner` is the owner a call names.
+    pub multifile_facade: Option<TypeName>,
     /// Kotlin/source name used for selection.
     pub name: String,
     /// Target method/field spelling when it differs from [`Self::name`]. Backends consume this only

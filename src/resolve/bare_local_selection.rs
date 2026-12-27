@@ -1,15 +1,13 @@
-//! The lexical-local rungs of an unqualified call: local functions and members first, then the
-//! local extensions on each implicit receiver, walked through the shared tower.
+//! The lexical-local candidates of an unqualified call. Local functions and lexical members are
+//! their own levels ahead of every implicit receiver. A local extension is not: it belongs to the
+//! implicit receiver it extends, behind that receiver's members and ahead of its other extensions,
+//! so the receiver walk asks for it one receiver at a time.
 
 use super::*;
 
 pub(super) enum BareLocalSelection {
     None,
     Direct(Box<LexicalCallable>),
-    Extension {
-        receiver: ImplicitReceiver,
-        selected: Box<SelectedLocalExtension>,
-    },
     Ambiguous,
 }
 
@@ -48,20 +46,13 @@ pub(super) fn choose_local_extension(
     LocalExtensionSelection::Selected(Box::new(selected))
 }
 
-/// What a bare-local candidate selects when it wins: the callable itself, or a local extension
-/// on one implicit receiver.
-enum BareLocalPick {
-    Direct(Box<LexicalCallable>),
-    Extension {
-        receiver: ImplicitReceiver,
-        selected: Box<SelectedLocalExtension>,
-    },
-}
-
 /// The best fit of a bare-local level; several equal fits are ambiguous.
 fn choose_bare_local(
     applicable: Vec<(
-        (local_call_applicability::LocalCallRank, BareLocalPick),
+        (
+            local_call_applicability::LocalCallRank,
+            Box<LexicalCallable>,
+        ),
         LexicalCallableOrigin,
     )>,
 ) -> BareLocalSelection {
@@ -74,16 +65,11 @@ fn choose_bare_local(
         .into_iter()
         .filter(|((rank, _), _)| *rank == best)
         .map(|((_, pick), _)| pick);
-    let pick = best.next().expect("non-empty best set");
+    let selected = best.next().expect("non-empty best set");
     if best.next().is_some() {
         return BareLocalSelection::Ambiguous;
     }
-    match pick {
-        BareLocalPick::Direct(selected) => BareLocalSelection::Direct(selected),
-        BareLocalPick::Extension { receiver, selected } => {
-            BareLocalSelection::Extension { receiver, selected }
-        }
-    }
+    BareLocalSelection::Direct(selected)
 }
 
 impl Checker<'_> {
@@ -200,7 +186,7 @@ impl Checker<'_> {
                             scope,
                             &scored.signature.params[..context_count],
                         )
-                        .map(|_| (scored.rank, BareLocalPick::Direct(Box::new(candidate.clone()))))
+                        .map(|_| (scored.rank, Box::new(candidate.clone())))
                         .ok_or(candidate_applicability::ApplicabilityLevel::Inapplicable)
                     })
                     .map_err(|level| candidate_applicability::Inapplicable { level, detail: () });
@@ -212,38 +198,6 @@ impl Checker<'_> {
             if let Some(applicable) = tower.level(direct) {
                 return choose_bare_local(applicable);
             }
-
-            for receiver in self.implicit_receivers(scope) {
-                let extensions = self
-                    .rank_local_extensions_in_rung(
-                        scope,
-                        rung,
-                        LocalExtensionSelectionRequest {
-                            receiver: receiver.ty,
-                            args,
-                            arg_tys,
-                            argument_names,
-                            trailing_lambda,
-                            supplied_type_arguments: None,
-                        },
-                    )
-                    .into_iter()
-                    .map(|ranked| candidate_applicability::RankedCandidate {
-                        candidate: LexicalCallableOrigin::Local(ranked.candidate),
-                        applicability: ranked.applicability.map(|(rank, selected)| {
-                            (
-                                rank,
-                                BareLocalPick::Extension {
-                                    receiver,
-                                    selected: Box::new(selected),
-                                },
-                            )
-                        }),
-                    });
-                if let Some(applicable) = tower.level(extensions) {
-                    return choose_bare_local(applicable);
-                }
-            }
         }
         crate::trace_compiler!(
             "resolve",
@@ -253,5 +207,127 @@ impl Checker<'_> {
                 .map(|group| (group.level, group.candidates.len()))
         );
         BareLocalSelection::None
+    }
+
+    /// Whether a lexical declaration of `name` claims a bare call before any implicit receiver: a
+    /// value it can invoke, a local function without a receiver, or a lexical member. A local
+    /// extension claims nothing on its own.
+    pub(super) fn lexical_callable_precedes_receivers(
+        &self,
+        scope: &CheckerScope<'_>,
+        name: &str,
+        arguments: &[ExprId],
+    ) -> bool {
+        (self.local_value_claims_call(scope, name)
+            && self.local_function_value_accepts_literal_arguments(scope, name, arguments))
+            || self
+                .lookup_lexical_callable_overload_rungs(scope, name)
+                .iter()
+                .flatten()
+                .any(|candidate| !self.is_local_extension(candidate))
+    }
+
+    pub(super) fn is_local_extension(&self, candidate: &LexicalCallable) -> bool {
+        matches!(candidate.origin, LexicalCallableOrigin::Local(statement)
+            if matches!(self.file.stmt(statement), Stmt::LocalFun(function) if function.receiver.is_some()))
+    }
+
+    /// The local-extension level of one implicit receiver in a bare call's receiver walk: the
+    /// nearest block whose extensions apply to `implicit`. `None` leaves the call to the levels
+    /// that follow.
+    pub(super) fn implicit_local_extension_call(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        CallArgs {
+            call,
+            args,
+            arg_tys,
+        }: CallArgs<'_>,
+        (callee, name): (ExprId, &str),
+        implicit: ImplicitReceiver,
+    ) -> Option<Ty> {
+        let argument_names = self.file.call_arg_names.get(&call.0).cloned();
+        let trailing_lambda = self.file.call_has_trailing_lambda.contains(&call.0);
+        let selection = self.select_local_extension_candidate(
+            scope,
+            name,
+            LocalExtensionSelectionRequest {
+                receiver: implicit.ty,
+                args,
+                arg_tys,
+                argument_names: argument_names.as_deref(),
+                trailing_lambda,
+                supplied_type_arguments: self
+                    .file
+                    .call_type_args
+                    .get(&call.0)
+                    .map(|syntax| syntax.arguments.len())
+                    .filter(|count| *count > 0),
+            },
+        );
+        let SelectedLocalExtension {
+            statement,
+            signature,
+            context_args,
+            bindings,
+        } = match selection {
+            LocalExtensionSelection::None => return None,
+            LocalExtensionSelection::Ambiguous => {
+                if !self.call_already_has_argument_diagnostic(call, args) {
+                    self.diags
+                        .error(self.span(call), INAPPLICABLE_OVERLOAD_PREFIX.to_string());
+                }
+                return Some(Ty::Error);
+            }
+            LocalExtensionSelection::Selected(selected) => *selected,
+        };
+        let type_arguments =
+            local_call_applicability::bound_local_type_arguments(&signature, &bindings);
+        let context_count = signature.context_count.min(signature.params.len());
+        let Some(slots) = self.check_local_call_arguments(
+            scope,
+            call,
+            LocalArguments {
+                args,
+                names: argument_names.as_deref(),
+                trailing_lambda,
+            },
+            &signature,
+            context_count,
+            name,
+        ) else {
+            return Some(signature.ret);
+        };
+        if argument_names.is_some() || trailing_lambda || slots.contains(&None) {
+            let Some(value_defaults) = self.require_value_parameter_defaults(
+                call,
+                &signature.param_defaults,
+                context_count,
+                slots.len(),
+            ) else {
+                return Some(Ty::Error);
+            };
+            if !self.commit_selected_argument_slots(call, slots, value_defaults) {
+                return Some(Ty::Error);
+            }
+        }
+        self.clear_retained_member_extension_rejection(call);
+        self.implicit_receiver_selections
+            .insert(callee, self.implicit_receiver_selection(implicit));
+        self.mark_extension_receiver_used(call, implicit);
+        self.mark_context_extension_receiver_used(scope, call, &context_args);
+        let ret = signature.ret;
+        self.mark_local_function_call(
+            call,
+            ResolvedLocalFunctionCall {
+                stmt_id: statement,
+                sig: signature,
+                provided_arg_count: args.len(),
+                context_args,
+                receiver: Some(callee),
+                type_arguments,
+            },
+        );
+        Some(ret)
     }
 }

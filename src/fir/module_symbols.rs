@@ -824,6 +824,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             name: name.to_owned(),
             physical_name: None,
             reflection_name: Some(name.to_owned()),
+            multifile_facade: None,
             compiler_intrinsic: None,
             semantic_role: None,
             property_accessor_role: None,

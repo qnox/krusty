@@ -71,6 +71,7 @@ impl BodyFirChecker<'_> {
             );
         }
         body.set_header_line(function.sig_line);
+        body.set_parameter_lines(&function.param_lines);
         body.set_debug_name(function.name.clone());
         body.set_type_parameters(self.local_function_type_parameters(function)?);
         if let Some(site) = self.file.local_function_lifting_sites.get(&statement) {

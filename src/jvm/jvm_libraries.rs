@@ -75,6 +75,7 @@ mod static_properties;
 mod synthetic_properties;
 mod type_safe_builtin_overrides;
 pub mod unsigned_intrinsics;
+pub(super) use static_properties::JvmStaticField;
 use static_properties::StaticAccessor;
 use synthetic_properties::{accessor_property_name, paired_setter_name, AccessorInventory};
 
@@ -149,22 +150,6 @@ pub struct JvmLibraries {
     java_package_nullness: java_nullness_scope::JavaPackageNullness,
     jsr305: crate::jvm::jsr305::Jsr305Settings,
     qualified_java_classes: java_type_qualifiers::QualifiedJavaClasses,
-}
-
-/// JVM-only description of a classfile field used to realize an already-normalized Kotlin
-/// property or compile-time constant. This physical record never crosses `SemanticPlatform`.
-#[derive(Clone, Debug)]
-pub(super) struct JvmStaticField {
-    pub(super) external_identity: Option<crate::fir::ExternalCallableId>,
-    pub(super) owner: TypeName,
-    pub(super) name: String,
-    pub(super) descriptor: String,
-    pub(super) ty: Ty,
-    pub(super) constant: Option<crate::libraries::LibraryConst>,
-    pub(super) visibility: Visibility,
-    pub(super) is_final: bool,
-    /// API-normalized availability from the exact metadata field declaration, when one exists.
-    pub(super) deprecated_hidden: bool,
 }
 
 impl JvmLibraries {
@@ -487,6 +472,7 @@ impl JvmLibraries {
                 // Selected by its Kotlin name, which reflection names (see the extension path).
                 reflection_name: Some(source_name.clone()),
                 physical_name: (c.name != source_name).then(|| c.name.clone()),
+                multifile_facade: c.facade,
                 ..LibraryCallable::library(
                     c.owner,
                     source_name,
@@ -2194,11 +2180,11 @@ impl JvmLibraries {
                 enum_entries_accessor,
                 named_parameter_lists,
                 annotations: ci.annotations.clone(),
-                // JLS default: an annotation declaration without `@Retention` has CLASS retention.
-                // Normalize that provider fact here so common checking never branches on declaration
-                // origin or tries to interpret an absent classfile attribute.
+                // Only a Java `@interface` can omit `@Retention`, and kotlinc treats that one as
+                // RUNTIME, unlike Java. Normalize the provider fact here so common checking never
+                // branches on declaration origin or interprets an absent classfile attribute.
                 retention: ci.retention.clone().or_else(|| {
-                    (kind == crate::libraries::TypeKind::Annotation).then(|| "CLASS".to_string())
+                    (kind == crate::libraries::TypeKind::Annotation).then(|| "RUNTIME".to_string())
                 }),
                 // The declared `@Target`, normalized to the three sites a PROPERTY application can
                 // take. A KOTLIN annotation states its own set (`kotlin.annotation.Target`, the only
@@ -2777,6 +2763,7 @@ impl JvmLibraries {
                     field.descriptor.clone(),
                 );
                 getter.physical_name = getter_physical_name;
+                self.mark_instance_field_read(&mut getter, field, &ci);
                 getter.external_identity = Some(self.cp.intern_external_callable(
                     &getter,
                     super::classpath::ExternalCallableKind::InstanceFieldRead,
