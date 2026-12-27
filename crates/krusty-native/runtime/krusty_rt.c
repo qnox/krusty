@@ -516,7 +516,8 @@ kt_boolean kt_units_next(KUnits *units, kt_char *out) {
 #define KT_DEFAULT_LIBRARY_QUIRKS                                          \
     (KT_LIBRARY_STRING_ORDER_IS_SIGN |                                     \
      KT_LIBRARY_BUILDER_REVERSED_RANGE_IS_ILLEGAL_ARGUMENT |                \
-     KT_LIBRARY_REFERENCE_EQUALITY_ASKS_RECEIVER)
+     KT_LIBRARY_REFERENCE_EQUALITY_ASKS_RECEIVER |                          \
+     KT_LIBRARY_ENCODES_LONE_SURROGATE_AS_REPLACEMENT)
 #endif
 static kt_int kt_library_quirks = KT_DEFAULT_LIBRARY_QUIRKS;
 
@@ -1618,6 +1619,24 @@ void kt_string_builder_set_length(KRef self, kt_int length) {
     kt_builder_text_replaced(builder);
 }
 
+/* `sb[index] = value`: the UTF-16 unit at `index` replaced. An index outside `0 until length`
+   raises with the builder unchanged. The tail is cut and put back as `deleteAt` does, so a unit
+   written over half of a pair leaves the other half as the lone unit it becomes. */
+void kt_string_builder_set(KRef self, kt_int index, kt_char value) {
+    kt_int units = kt_string_length(self);
+    if (index < 0 || index >= units) {
+        kt_index_out_of_bounds(index, units);
+        return;
+    }
+    KRef tail = kt_string_substring_from(self, index + 1);
+    kt_string_builder_set_length(self, index);
+    char encoded[3];
+    kt_int width = kt_render_char(value, encoded);
+    kt_string_builder_reserve(self, width);
+    kt_string_builder_append_bytes(self, encoded, width);
+    (void)kt_string_builder_append(self, tail);
+}
+
 /* Whether `bytes` is the three-byte encoding of a surrogate code unit, and which half: `ED A0..AF`
    starts a HIGH (leading) one, `ED B0..BF` a LOW (trailing) one. */
 static kt_boolean kt_is_encoded_surrogate(const char *bytes, unsigned char second_high_bits) {
@@ -1715,10 +1734,38 @@ static void kt_string_builder_append_bytes(KRef self, const char *bytes, kt_int 
     kt_builder_units_grew(builder, appended_units);
 }
 
+/* A boxed number or character appended to a builder: its text is rendered into a buffer on the stack
+   and copied in, with no string or scratch array in between. Answers false for any other value,
+   which `kt_string_builder_append` renders through its own `toString`. The renderings are the ones
+   `kt_render` makes, so the text is what the generic path would have appended. */
+static bool kt_string_builder_append_scalar(KRef self, KRef value) {
+    if (value == NULL) {
+        return false;
+    }
+    const KType *type = value->header.type;
+    char buffer[24];
+    kt_int length;
+    if (type == &kt_type_int) {
+        length = kt_render_long(value->as.int_value, buffer);
+    } else if (type == &kt_type_long) {
+        length = kt_render_long(value->as.long_value, buffer);
+    } else if (type == &kt_type_char) {
+        length = kt_render_char(value->as.char_value, buffer);
+    } else {
+        return false;
+    }
+    kt_string_builder_reserve(self, length);
+    kt_string_builder_append_bytes(self, buffer, length);
+    return true;
+}
+
 KRef kt_string_builder_append(KRef self, KRef value) {
     /* The rendering goes through `kt_to_string` rather than `kt_render`, because a value whose type
        overrides `toString` must answer with ITS text and only the vtable knows that. It allocates,
        and the result is held in a local across the reserve below so the collector sees the root. */
+    if (kt_string_builder_append_scalar(self, value)) {
+        return self;
+    }
     KRef text = kt_to_string(value);
     /* An override that THREW came back with the exception pending and no string: the append stops
        there, leaving the builder as it was, and the caller finds the exception. */

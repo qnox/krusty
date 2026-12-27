@@ -108,11 +108,13 @@ pub fn run_live(
         }
         command.env("JAVA_OPTS", options.trim_start());
     }
-    let output = command
-        .args(args)
-        .args(paths)
-        .output()
-        .expect("run the reference compiler");
+    command.args(args).args(paths);
+    let output = krusty_test_support::live_reference::run_reference(
+        &mut command,
+        "reference-klib",
+        krusty_test_support::live_reference::Weight::Light,
+    )
+    .expect("run the reference compiler");
     Some((
         Reference {
             status: output.status.code().unwrap_or(-1),
