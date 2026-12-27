@@ -88,6 +88,43 @@ impl Checker<'_> {
         (exposes_selected && accessible && !delegated).then_some(declared)
     }
 
+    /// The members the receiver's declared type exposes beside a smart cast to `narrowed`. kotlinc
+    /// collects a stable smart-cast receiver's members from the scope of the expression before the
+    /// cast as well as from the cast type's, so `set: Set<Any?>` cast to `Set<Long>` still
+    /// offers `Set<Any?>.contains(Any?)`. A member the narrowed type exposes as the same
+    /// declaration with the same parameters is that one candidate, read at the narrowed type.
+    pub(super) fn declared_members_beside_smart_cast(
+        &self,
+        scope: &CheckerScope<'_>,
+        tower_rung: &MemberCallTowerRung,
+        narrowed: Ty,
+        name: &str,
+        narrowed_members: &[crate::libraries::FunctionInfo],
+    ) -> Option<(Ty, Vec<crate::libraries::FunctionInfo>)> {
+        let declared = match (tower_rung.receiver, tower_rung.explicit_receiver) {
+            (Some(receiver), _) => receiver.declared_ty,
+            (None, Some(receiver)) => self.smart_cast_declared_receiver(scope, receiver)?,
+            (None, None) => return None,
+        };
+        if declared == narrowed || declared.is_nullable() || declared.mentions_error() {
+            return None;
+        }
+        let members = self
+            .stable_receiver_callables(declared, name)
+            .functions()
+            .iter()
+            .filter(|candidate| {
+                candidate.kind == crate::libraries::FnKind::Member
+                    && !narrowed_members.iter().any(|exposed| {
+                        crate::symbol_resolver::same_callable_declaration(exposed, candidate)
+                            && exposed.semantic_params() == candidate.semantic_params()
+                    })
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        (!members.is_empty()).then_some((declared, members))
+    }
+
     /// The type an explicit receiver read had before the smart cast that narrowed it.
     fn smart_cast_declared_receiver(
         &self,

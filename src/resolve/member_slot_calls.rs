@@ -52,6 +52,16 @@ impl Checker<'_> {
                 }
             }
         }
+        let declared_beside_cast = self.declared_members_beside_smart_cast(
+            scope,
+            &tower_rung,
+            rt,
+            name,
+            &member_overloads,
+        );
+        if let Some((_, members)) = &declared_beside_cast {
+            member_overloads.extend(members.iter().cloned());
+        }
         let mut extension_overloads = callables
             .functions()
             .iter()
@@ -276,7 +286,19 @@ impl Checker<'_> {
             }
         };
 
-        let unnarrowed = self.unnarrowed_member_receiver(scope, &tower_rung, rt, &selected);
+        let from_declared_type = declared_beside_cast
+            .as_ref()
+            .and_then(|(declared, members)| {
+                members
+                    .iter()
+                    .any(|member| {
+                        crate::symbol_resolver::same_callable_declaration(member, &selected)
+                            && member.semantic_params() == selected.semantic_params()
+                    })
+                    .then_some(*declared)
+            });
+        let unnarrowed = from_declared_type
+            .or_else(|| self.unnarrowed_member_receiver(scope, &tower_rung, rt, &selected));
         match unnarrowed {
             Some(declared) => self.unnarrowed_reads.dispatch_calls.insert(call, declared),
             None => self.unnarrowed_reads.dispatch_calls.remove(&call),
