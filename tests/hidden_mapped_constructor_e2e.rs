@@ -2,7 +2,7 @@
 //! names on a mapped builtin, so `String(bytes)` is the `kotlin.text` function, which decodes as
 //! UTF-8, while `java.lang.String(bytes)` is still the Java constructor.
 
-mod common;
+use super::common;
 
 const SOURCE: &str = r#"
 fun decoded(o: java.io.ByteArrayOutputStream): String = String(o.toByteArray())
