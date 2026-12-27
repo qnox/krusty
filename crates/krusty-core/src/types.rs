@@ -2263,6 +2263,9 @@ pub struct AnnotationSemanticFacts {
 pub struct AnnotationClassShape {
     pub members: Vec<(String, Ty)>,
     pub defaults: Vec<Option<AnnotationValue>>,
+    /// The provider's identity of the class's constructor, as the raw dependency callable id a
+    /// construction of it targets.
+    pub constructor: Option<u32>,
 }
 
 pub trait ClassifierFactSource {
