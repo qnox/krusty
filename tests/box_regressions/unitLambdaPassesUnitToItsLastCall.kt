@@ -14,6 +14,8 @@ fun <T> nullable(action: () -> T): T? = gen(action)
 
 fun <T> seeded(seed: T, action: () -> T): T = gen(action)
 
+fun <T> either(first: () -> T, second: () -> T): T = gen(first).also { second() }
+
 fun <T : Any> tapped(action: () -> T, tap: (T) -> Unit): T = gen(action).also(tap)
 
 fun unit(action: () -> Unit) = action()
@@ -48,6 +50,12 @@ fun check(flag: Boolean, x: String?): String {
     if (observed { unit { chars { s() } } } != "s") return "bound excludes Unit"
     if (observed { unit { nullable { s() } } } != "s") return "nullable result"
     if (observed { unit { seeded("a") { s() } } } != "s") return "value argument"
+    val typed: () -> String = { "t" }
+    if (observed { unit { either({ s() }, typed) } } != "s") return "function value argument"
+    if (observed { unit { either(::s) { s() } } } != "s") return "reference argument"
+    if (observed { unit { either({ s() }, fun(): String = "t") } } != "s") return "anonymous fun"
+    if (observed { unit { either({ s() }) { s() } } } != Unit) return "two lambdas"
+    if (observed { unit { either(second = { s() }, first = { s() }) } } != Unit) return "named"
     if (observed { unit { gen<String> { s() } } } != "s") return "type argument"
     if (observed { unit { try { gen { s() } } finally { } } } != "s") return "try"
     if (observed { unit { gen { s() }; Unit } } != "s") return "statement"

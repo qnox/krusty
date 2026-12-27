@@ -87,17 +87,35 @@ impl Checker<'_> {
                 .get(&argument.0)
                 .is_some_and(|types| types.iter().any(Option::is_some))
         });
+        // The parameter each argument was bound to, as the selected call committed it.
+        let Some(commitment) = self.resolved_call_arg_slots.get(&call) else {
+            return false;
+        };
+        // Only a lambda literal is analyzed after the call takes `Unit`. A function value, a
+        // reference or an anonymous function is typed already and constrains the formal itself.
+        let postponed = |index: usize| {
+            commitment
+                .argument_bindings
+                .iter()
+                .filter(|binding| binding.parameter == index)
+                .all(|binding| {
+                    matches!(self.file.expr(binding.argument), Expr::Lambda { .. })
+                        && !self.file.anon_fun_lambdas.contains(&binding.argument.0)
+                })
+        };
         let mut lambda_result = false;
-        for &parameter in &signature.params {
-            match parameter.kind() {
-                TyKind::Fun(function)
-                    if !(states_inputs && function.params.iter().any(|&ty| mentions(ty))) =>
-                {
-                    lambda_result |= mentions(function.ret);
-                }
-                _ if mentions(parameter) => return false,
-                _ => {}
+        for (index, &parameter) in signature.params.iter().enumerate() {
+            if !mentions(parameter) {
+                continue;
             }
+            let TyKind::Fun(function) = parameter.kind() else {
+                return false;
+            };
+            let stated_input = states_inputs && function.params.iter().any(|&ty| mentions(ty));
+            if stated_input || !postponed(index) {
+                return false;
+            }
+            lambda_result |= mentions(function.ret);
         }
         lambda_result
             && !signature.receiver.is_some_and(mentions)
