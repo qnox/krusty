@@ -241,9 +241,20 @@ fn labelled_insn(insn: &I, labels: &[LabelId]) -> Insn {
 }
 
 #[test]
-fn a_return_before_the_null_target_keeps_kotlincs_dead_nop_as_its_fall_through() {
+fn a_return_before_a_safe_calls_null_target_folds_for_the_throw_kotlinc_writes_after_it() {
+    // An inlined selector that returns has the type `Nothing`, so kotlinc writes the dead
+    // `KotlinNothingValueException` throw and the `goto` that ends it in front of the null target.
     let insns = [aload(0), jump(IFNULL, 4), aload(0), op(ARETURN), op(RETURN)];
-    assert_eq!(Code::new(&insns).run(), None);
+    let code = Code::new(&insns);
+    let expected = code.insns(&[
+        aload(0),
+        op(DUP),
+        jump(IFNULL, 4),
+        op(ARETURN),
+        op(POP),
+        op(RETURN),
+    ]);
+    assert_eq!(code.run(), Some(expected));
 }
 
 #[test]
