@@ -1110,9 +1110,11 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::NanResultFoldedToConstant
         | Quirk::StableDelegateCastReceiversAreInlined
         | Quirk::KlibReferenceAdapterParametersHaveAdapterOrigin
+        | Quirk::InlineReferenceTargetOpensItsOwnFrame
         | Quirk::NanOperandFoldedToConstant
         // A Native runtime detail has its program in `runtime_detail`.
-        | Quirk::SingleElementListIsArrayList => None,
+        | Quirk::SingleElementListIsArrayList
+        | Quirk::NativeUnboxedScalarIsReboxed => None,
     }
 }
 
@@ -1132,6 +1134,11 @@ fn runtime_detail(quirk: Quirk) -> Option<RuntimeDetail> {
             source: include_str!("kotlinc_native_runtime/singleElementListIsArrayList.kt"),
             kotlinc_native: "grew to 2; grew to 2",
             krusty: "read-only; read-only",
+        }),
+        Quirk::NativeUnboxedScalarIsReboxed => Some(RuntimeDetail {
+            source: include_str!("kotlinc_native_runtime/unboxedScalarIsReboxed.kt"),
+            kotlinc_native: "new box; new box",
+            krusty: "same box; same box",
         }),
         _ => None,
     }
@@ -1275,6 +1282,30 @@ fn krusty_reproduces_each_defect_by_default() {
             if let Some(outcome) = krusty_outcome(platform, &defect, &[]) {
                 assert_eq!(outcome, reference, "{quirk:?} on {platform:?}");
             }
+        }
+    }
+}
+
+/// On Kotlin/Native a compilation follows the language by default: every defect and platform
+/// behavior is fixed, and only `-Xkotlinc-compatible` reproduces kotlinc-native's program.
+#[test]
+fn krusty_native_fixes_each_defect_by_default() {
+    let release = ReferenceProfile::of_release(environment_release());
+    for (quirk, defect, _) in defects() {
+        if !quirk.platforms().contains(&KotlincPlatform::Native) {
+            continue;
+        }
+        let expected = defect.outcome_after_fix(|remaining| {
+            release.has(remaining)
+                && !matches!(
+                    remaining.kind(),
+                    QuirkKind::Defect | QuirkKind::PlatformBehavior
+                )
+        });
+        if let Some((outcome, _)) =
+            native_outcome_and_diagnostics(defect.source, fragment_compilation(&defect), &[], false)
+        {
+            assert_eq!(outcome, expected, "{quirk:?} on Native by default");
         }
     }
 }
@@ -1962,6 +1993,18 @@ fn krusty_native_outcome_and_diagnostics(
     compilation: common::FragmentCompilation,
     arguments: &[&str],
 ) -> Option<(Outcome, String)> {
+    native_outcome_and_diagnostics(source, compilation, arguments, true)
+}
+
+/// A Native compilation of `source` under `arguments`, which reproduces kotlinc-native when
+/// `compatible`, and otherwise follows the language by default.
+fn native_outcome_and_diagnostics(
+    source: &str,
+    compilation: common::FragmentCompilation,
+    arguments: &[&str],
+    compatible: bool,
+) -> Option<(Outcome, String)> {
+    let compatibility = compatible.then_some(krusty::kotlin_version::KOTLINC_COMPATIBLE);
     let target = krusty_native::NativeTarget::host()?;
     if !krusty_native::can_link(target) {
         return None;
@@ -1971,6 +2014,7 @@ fn krusty_native_outcome_and_diagnostics(
     let outcome = program.map(|program| {
         let result = std::process::Command::new(common::krusty_binary())
             .arg("kotlinc-native")
+            .args(compatibility)
             .args(language_arguments(source))
             .args(common::kotlin_native_directive_arguments(source))
             .args(arguments)
