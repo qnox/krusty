@@ -14000,7 +14000,7 @@ impl<'a> Checker<'a> {
     fn check_local_fun(&mut self, scope: &CheckerScope<'_>, f: &FunDecl, stmt_id: StmtId) {
         let enclosing_return_frame = self.lambda_returns.enter_function(f);
         self.suspension_points
-            .enter_function(self.expectation_frames.len(), f);
+            .enter_local_function(self.expectation_frames.len(), f);
         let enclosing_execution = self.local_function_execution.replace(stmt_id);
         self.local_function_receivers
             .extend(f.receiver.as_ref().map(|receiver| receiver.span));
