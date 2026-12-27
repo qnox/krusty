@@ -3,9 +3,10 @@
 //! Every declaration the applied hierarchy declares under a name joins the slot of a declaration it
 //! is override-equivalent to there, and the classifier's own declaration joins the slot of each
 //! inherited declaration whose inputs it overrides. Names that keep more than one slot are
-//! published, as well as a slot holding a hidden renamed Java method and a single inherited
-//! fake-override slot merging unrelated sibling supertype declarations so JVM call-site
-//! realization can select the first supertype's descriptor in preorder.
+//! published, as well as a single inherited fake-override slot merging unrelated sibling supertype
+//! declarations so JVM call-site realization can select the first supertype's descriptor in
+//! preorder, and a slot holding a hidden renamed Java method: any other single slot is one member
+//! on every target.
 
 use super::{
     applied_parameters_with_receiver, declarations_by_target, declared_functions, function_target,

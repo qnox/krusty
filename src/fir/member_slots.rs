@@ -1,6 +1,6 @@
 //! The member function slots of a source classifier, for each name whose declarations fall into
-//! more than one slot, include a hidden renamed Java method, or merge unrelated sibling supertypes
-//! into one inherited fake override.
+//! more than one slot, merge unrelated sibling supertypes into one inherited fake override, or
+//! include a hidden renamed Java method.
 //!
 //! A classifier's function members are its own declarations and, for every inherited declaration
 //! none of them overrides, one fake override that stands for each inherited declaration it merges.
@@ -69,18 +69,18 @@ impl ResolvedModuleIndex {
         );
         for family in &families {
             assert!(
-                (family.slots.len() > 1
-                    || family
-                        .slots
-                        .iter()
-                        .flatten()
-                        .any(|function| function.hidden_renamed)
-                    || family
-                        .slots
-                        .iter()
-                        .any(|slot| slot.len() > 1 && !slot[0].declared_by_classifier))
-                    && family.slots.iter().all(|slot| !slot.is_empty()),
-                "a published function name holds several non-empty slots, a hidden renamed one or a merged inherited fake override"
+                family.slots.iter().all(|slot| !slot.is_empty())
+                    && (family.slots.len() > 1
+                        || family
+                            .slots
+                            .iter()
+                            .any(|slot| slot.len() > 1 && !slot[0].declared_by_classifier)
+                        || family
+                            .slots
+                            .iter()
+                            .flatten()
+                            .any(|function| function.hidden_renamed)),
+                "a published function name holds several non-empty slots, a merged inherited fake override, or a hidden renamed one"
             );
             for function in family.slots.iter().flatten() {
                 assert_eq!(
