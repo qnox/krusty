@@ -1,3 +1,5 @@
+// TARGET_BACKEND: JVM
+// PLATFORM-SPECIFIC: checks the CHECKCAST the JVM writes over a Java method's array result.
 // A Java method's array result, asserted not null, is cast to the erasure of what receives it: a
 // declared array of a wider element type, or a generic `Array<out T>` parameter (`Object[]`).
 inline fun <T> count(prefix: Int, items: Array<out T>): Int = prefix + items.size
@@ -14,6 +16,31 @@ fun parts(text: java.lang.String): Int {
 
 fun widened(text: java.lang.String): Array<out CharSequence> = text.split(",")
 
+// A smart cast from one array type to another writes no cast before `arraylength`.
+fun reassigned(text: java.lang.String): Int {
+    var items: Array<out Any> = text.split(",")
+    items = text.split("b")
+    return items.size
+}
+
+fun assignedLater(text: java.lang.String): Int {
+    val items: Array<out Any>
+    items = text.split(",")
+    return items.size
+}
+
+fun replaced(text: java.lang.String): Any {
+    var items: Array<out Any> = arrayOf(1)
+    items = text.split(",")
+    return items[0]
+}
+
+fun writtenCast(items: Array<out Any>): Int {
+    @Suppress("UNCHECKED_CAST")
+    items as Array<String>
+    return items.size + items[0].length
+}
+
 fun box(): String {
     @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
     val text = java.lang.String("a,bb,ccc")
@@ -24,5 +51,9 @@ fun box(): String {
     val local: Array<out CharSequence> = text.split(",")
     if (local.size != 3) return "local"
     if (widened(text).size != 3) return "returned"
+    if (reassigned(text) != 3) return "reassigned"
+    if (assignedLater(text) != 3) return "assigned later"
+    if (replaced(text) != "a") return "replaced"
+    if (writtenCast(arrayOf("ab", "c")) != 4) return "written cast"
     return "OK"
 }
