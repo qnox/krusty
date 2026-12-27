@@ -150,8 +150,6 @@ compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/contexts
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/contractsOnOfs.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/defaultValuesForParameters.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/extensions.kt
-compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/intersectionReturnType.kt
-compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/irrelevantReturnType.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/nonCompanionMember.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/suspendMismatches.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/topLevel.kt
@@ -226,7 +224,6 @@ compiler/testData/diagnostics/tests/controlFlowAnalysis/uninitializedQualifiedEn
 compiler/testData/diagnostics/tests/controlStructures/catchInnerClassesOfGenerics.kt
 compiler/testData/diagnostics/tests/controlStructures/catchReifiedTypeForbidden.kt
 compiler/testData/diagnostics/tests/controlStructures/catchingLocalClassesCapturingTypeParameters.kt
-compiler/testData/diagnostics/tests/controlStructures/ifWhenToAnyComplexExpressions.kt
 compiler/testData/diagnostics/tests/controlStructures/returnFromLambdaInDefaultArgument.kt
 compiler/testData/diagnostics/tests/coroutines/callableReference/invokeOutideSuspend.kt
 compiler/testData/diagnostics/tests/crashOnPlusAssignInBuildList.kt

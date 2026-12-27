@@ -157,6 +157,15 @@ impl ClassWriter {
         }
     }
 
+    /// The class constants the class's own code maps, which nothing else only copied.
+    pub(super) fn mapped_class_names(&self) -> Vec<String> {
+        self.cp
+            .class_names()
+            .into_iter()
+            .filter(|name| self.names_class(name))
+            .collect()
+    }
+
     /// Declare an inlined lambda's parameter of `descriptor`. The lambda's body is the caller's own
     /// code even where the parameter is bound beside instructions copied from the inline function,
     /// so kotlinc's type mapper maps the parameter's type whether or not the binding is a copy.

@@ -12,6 +12,7 @@ pub fn library_quirks(profile: ReferenceProfile) -> i64 {
             Quirk::NativeEncodesALoneSurrogateAsTheReplacementCharacter,
             16,
         ),
+        (Quirk::ArrayListAddAllAsksItsArgumentsSize, 32),
         (Quirk::NativeListKeepsBoxedInts, 64),
     ];
     let ranges = i64::from(profile.at_least(KotlinVersion::V2_5_0)) * 8;

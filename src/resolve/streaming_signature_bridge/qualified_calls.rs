@@ -6,6 +6,10 @@
 
 use super::postponed_argument_mapping::CallExpectationMatch;
 use super::*;
+use crate::resolve::selected_result_aliases::SelectionInputs;
+use crate::resolve::selected_result_publication::{
+    whole_array_arguments, CompactSelectedResultPublication, SelectedSignature,
+};
 
 impl ProductionSignatureSemantics<'_> {
     fn qualified_package(
@@ -59,12 +63,17 @@ impl ProductionSignatureSemantics<'_> {
     pub(super) fn select_qualified_package_call(
         &self,
         scope: crate::fir::SignatureScope,
+        origin: crate::fir::OriginId,
         spelling: &str,
-        arguments: &[crate::fir::ResolvedSigCallArgument<'_>],
-        type_arguments: &[crate::fir::ResolvedTy],
-        trailing_lambda: bool,
+        call: &super::classifier_associated::AssociatedSignatureArguments<'_, '_>,
         demand: &mut crate::fir::SignatureDemand<'_>,
     ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
+        let super::classifier_associated::AssociatedSignatureArguments {
+            arguments,
+            type_arguments,
+            trailing_lambda,
+            ..
+        } = *call;
         let (qualifier, name) = spelling.rsplit_once('.').ok_or_else(Self::failure)?;
         self.with_qualified_package_resolver(scope, qualifier, |package, resolver| {
         let candidates = self.implicit_context_candidates(
@@ -99,11 +108,19 @@ impl ProductionSignatureSemantics<'_> {
                 &type_arguments,
             )
             .ok_or_else(Self::failure)?;
+        let publication = CompactSelectedResultPublication::callable(
+            &callable,
+            SelectedSignature::of_call(&selected, &callable),
+            Self::selected_argument_parameters(&selected, arguments, trailing_lambda),
+            whole_array_arguments(arguments),
+            type_arguments.as_slice().into(),
+        );
+        let inputs = SelectionInputs::new(None, &selected_argument_types);
         if let Some(source) = selected.source_key {
             if let Some(signature) =
                 self.demanded_source_signature(selected.stable_declaration, demand)?
             {
-                return self.apply_demanded_source_callable(
+                let result = self.apply_demanded_source_callable(
                     scope,
                     source,
                     super::demanded_source_call::DemandedSourceCall::with_mapped_arguments(
@@ -113,9 +130,18 @@ impl ProductionSignatureSemantics<'_> {
                         &type_arguments,
                         None,
                     ),
+                )?;
+                self.record_source_selected_publication(
+                    origin,
+                    publication,
+                    &signature,
+                    result,
+                    inputs,
                 );
+                return Ok(result);
             }
         }
+        self.record_selected_result_publication(origin, publication, inputs);
         crate::trace_compiler!(
             "signature",
             "qualified package call selected spelling={spelling} package={:?} result={:?}",

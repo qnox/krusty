@@ -40,6 +40,8 @@ mod inline_argument_tests;
 
 mod factory_adaptation;
 mod inline_scope;
+mod plugin_copies;
+pub(crate) use plugin_copies::{LambdaRealization, LambdaTarget};
 
 /// The declaration implementation at the root of a chain of call-site specializations.
 pub(super) fn specialization_source(ir: &IrFile, mut function: FunId) -> FunId {
@@ -81,7 +83,7 @@ pub(crate) struct RealizedLambdaLiteralSite {
 /// Exact implementation identities retained across closure-class realization. Reification may
 /// normalize these bodies, but not unrelated member methods capturing the same generic parameter.
 #[derive(Default)]
-pub(super) struct LambdaMethods {
+pub(crate) struct LambdaMethods {
     functions: krusty::fx_hash::HashSet<FunId>,
     realized_literal_sites: Vec<RealizedLambdaLiteralSite>,
 }
@@ -347,6 +349,12 @@ pub(super) fn suspend_site_requires_reification(ir: &IrFile, fid: FunId, site: &
 }
 
 impl LambdaMethods {
+    fn extend(&mut self, other: LambdaMethods) {
+        self.functions.extend(other.functions);
+        self.realized_literal_sites
+            .extend(other.realized_literal_sites);
+    }
+
     fn collect(ir: &IrFile) -> Self {
         let mut functions = ir
             .lambda_origins
@@ -777,15 +785,22 @@ pub(super) fn attach_function_delegates(
 /// A lambda of a shape this step does not realize is recorded instead, so emitting it as an
 /// `invokedynamic`, which cannot link, is an error rather than a silent fallback. A lambda an inline
 /// call's splice consumes is recorded too: the splice emits no value for it.
-pub(super) fn realize(
+fn realize(
     ir: &mut IrFile,
-    classifiers: &dyn krusty::types::ClassifierFactSource,
-    facade: &str,
-    delegates: &super::local_delegate_closures::Requirements,
-    current_source: krusty::ir::IrModuleSource,
-    modes: crate::ir_emit::LambdaModes,
-    fun_interface_delegates: super::function_references::FunInterfaceDelegates,
+    target: LambdaTarget<'_>,
+    inputs: plugin_copies::LambdaInputs<'_>,
 ) -> Result<LambdaMethods, ()> {
+    let LambdaTarget {
+        classifiers,
+        facade,
+        modes,
+    } = target;
+    let plugin_copies::LambdaInputs {
+        delegates,
+        current_source,
+        fun_interface_delegates,
+        waiting,
+    } = inputs;
     // Under `indy` a lambda is a class only where the runtime factory cannot build it; under
     // `class` every Kotlin function lambda is one, extending `kotlin.jvm.internal.Lambda`.
     let class_lambdas = modes.lambdas == crate::ir_emit::LambdaMode::Class;
@@ -805,6 +820,7 @@ pub(super) fn realize(
             _ => None,
         })
         .collect::<Vec<_>>();
+    lambdas.retain(|implementation| !waiting.contains(implementation));
     lambdas.sort_unstable();
     lambdas.dedup();
     let inline_default_classes = inline_default_class_contexts(ir, &lambdas);
@@ -1388,11 +1404,14 @@ fn captures(ir: &IrFile, fid: FunId, body: ExprId, site: &Site) -> Option<Vec<Ca
                 krusty::ir::IrLambdaCapture::ConstructorReceiver { owner, parameter }
             } else {
                 match identity.role {
-                    IrParameterRole::CapturedValue { .. } => krusty::ir::IrLambdaCapture::Value {
-                        source_name: identity.source_name.as_deref()?.into(),
-                        inlined: identity.provenance
-                            == krusty::ir::IrParameterProvenance::InlinedCapture,
-                    },
+                    IrParameterRole::CapturedValue { capture, .. } => {
+                        krusty::ir::IrLambdaCapture::Value {
+                            source_name: identity.source_name.as_deref()?.into(),
+                            inlined: identity.provenance
+                                == krusty::ir::IrParameterProvenance::InlinedCapture,
+                            crossinline: capture.crossinline_parameter.is_some(),
+                        }
+                    }
                     IrParameterRole::CapturedReceiver { ordinal } => {
                         parameter_info.captured_receivers.get(ordinal as usize)?;
                         krusty::ir::IrLambdaCapture::Receiver(ordinal)
@@ -1402,6 +1421,7 @@ fn captures(ir: &IrFile, fid: FunId, body: ExprId, site: &Site) -> Option<Vec<Ca
                     ) => krusty::ir::IrLambdaCapture::Value {
                         source_name: format!("tmp{ordinal}").into(),
                         inlined: false,
+                        crossinline: false,
                     },
                     _ => return None,
                 }
