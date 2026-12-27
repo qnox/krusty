@@ -353,10 +353,12 @@ fn admit<'a, 'b>(
                     }
                 }
             }
-            // A nested class, a companion object included, is a class of its own. An enum
+            // A nested class, a companion object included, is a class of its own, and a nested
+            // type alias is a name only: neither initializes the class. An enum
             // class's entries are its instances, which the entries' own authentication reads.
             KlibIrMember::Field(_)
             | KlibIrMember::Class(_)
+            | KlibIrMember::TypeAlias(_)
             | KlibIrMember::AnonymousInitializer { .. } => {}
             KlibIrMember::EnumEntry(_) if kind == TypeKind::Enum => {}
             _ => return Ok(None),
@@ -683,6 +685,9 @@ pub(super) struct OwnDelegation<'a, 'b> {
     /// The delegation's arguments, in the target constructor's parameter order; none for each
     /// parameter it leaves to its default.
     pub(super) arguments: Vec<Option<KlibIrExprId>>,
+    /// The temporaries that evaluate the delegation's arguments, which the compiler introduces
+    /// for named or reordered ones, before the call.
+    pub(super) prefix: &'b [KlibIrStatement],
     /// The statements the constructor runs after the delegation.
     pub(super) statements: &'b [KlibIrStatement],
 }
@@ -790,10 +795,6 @@ fn own_delegation_from<'a, 'b>(
     let Some(target_signature) = constructor_of_same_class(access, own_signature) else {
         return Ok(None);
     };
-    // Temporaries that evaluate the delegation's arguments keep the boundary.
-    if !prefix.is_empty() {
-        return Ok(None);
-    }
     let target = KlibDependencyCallable {
         module: contract.module.clone(),
         declaration: KlibDeclarationSignature::Public(target_signature.clone()),
@@ -879,6 +880,7 @@ fn own_delegation_from<'a, 'b>(
         target,
         target_selected,
         arguments,
+        prefix,
         statements,
     }))
 }
@@ -1104,17 +1106,15 @@ fn initialization_callees(
 }
 
 /// The expressions a constructor that delegates to another constructor of its own class runs:
-/// its parameter defaults, the delegation's arguments, and its own statements.
+/// its parameter defaults, the delegation's arguments, the temporaries the call's arguments are
+/// evaluated into, and its own statements.
 fn own_delegation_roots(delegation: &OwnDelegation<'_, '_>) -> Vec<KlibIrExprId> {
+    let arena = delegation.header.arena;
     parameter_defaults(delegation.header.function)
         .into_iter()
         .chain(delegation.arguments.iter().flatten().copied())
-        .chain(
-            delegation
-                .header
-                .arena
-                .statement_expression_roots(delegation.statements),
-        )
+        .chain(arena.statement_expression_roots(delegation.prefix))
+        .chain(arena.statement_expression_roots(delegation.statements))
         .collect()
 }
 

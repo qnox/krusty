@@ -174,10 +174,16 @@ impl Checker<'_> {
             // A formal reached only through an input projection has no lower/equality
             // evidence. The nested producer contributes Kotlin's most-specific bottom
             // solution here; its readable upper is a bound, not a concrete outer binding.
+            // An expected result is evidence of its own: the bottom must not displace it.
             for formal in nested_constraints.upper_only {
-                inferred_nested
-                    .entry(crate::types::TyParamName::new(&formal))
-                    .or_insert(Ty::Nothing);
+                let formal = crate::types::TyParamName::new(&formal);
+                if context
+                    .expected_result_bindings
+                    .is_some_and(|result| result.contains_key(formal.as_str()))
+                {
+                    continue;
+                }
+                inferred_nested.entry(formal).or_insert(Ty::Nothing);
             }
             // The producer's result is a lower bound for a bare outer variable.
             if open_formal.is_some() || result_formal.is_some() {

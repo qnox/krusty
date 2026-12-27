@@ -398,7 +398,7 @@ use parameter_defaults::{DeclaredParameter, DefaultParameterChecks, ParameterDef
 mod platform_value_narrowing;
 mod value_classes;
 use platform_value_narrowing::ParameterTypeExpectation;
-pub use platform_value_narrowing::PlatformNarrowing;
+pub use platform_value_narrowing::{PlatformNarrowing, PlatformNarrowingSite};
 mod plugin_class_checks;
 mod plugin_class_predicate;
 mod plugin_expression_annotations;
@@ -1549,7 +1549,7 @@ pub struct TypeInfo {
     /// the non-null world, not later in unrelated code that trusted the declaration. This records the
     /// SEMANTIC narrowing only; which expression shapes carry a runtime guard, and what its failure
     /// says, is lowering's decision (a call result names its callee, a plain value read has no name).
-    pub platform_narrowings: HashMap<ExprId, PlatformNarrowing>,
+    pub platform_narrowings: HashMap<ExprId, PlatformNarrowingSite>,
     /// Calls whose value carries kotlinc's `EnhancedNullability` (see `enhanced_values`).
     pub enhanced_values: crate::fx_hash::HashSet<ExprId>,
     /// The calls each interface delegation's forwarders make on the delegate value, keyed by that
@@ -23779,7 +23779,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         }
     };
     c.approximate_selected_call_results();
-    c.report_java_nullable_arguments();
+    c.report_java_nullability();
     let callable_reference_realized_types = c.callable_reference_realized_types();
     let Checker {
         selected_external_members: _,
@@ -24911,7 +24911,7 @@ struct Checker<'a> {
         HashMap<ExprId, Vec<(usize, crate::libraries::DefaultValue)>>,
     resolved_whole_array_vararg_args: crate::fx_hash::HashSet<ExprId>,
     /// See [`TypeInfo::platform_narrowings`].
-    platform_narrowings: HashMap<ExprId, PlatformNarrowing>,
+    platform_narrowings: HashMap<ExprId, PlatformNarrowingSite>,
     enhanced_locals: enhanced_values::EnhancedLocals,
     flexible_values: declaration_publication::FlexibleValues,
     /// See [`TypeInfo::interface_delegate_calls`].
@@ -37907,7 +37907,7 @@ impl<'a> Checker<'a> {
                     return self.set(e, answered);
                 }
                 crate::trace_compiler!("resolve", "name read {n} origin={:?}", l.origin);
-                self.record_enhanced_local_read(e, &l);
+                self.record_enhanced_local_read(scope, e, &l);
                 if let Some(function) = l.callable_reference_type {
                     // A value bound to a callable reference keeps the reference's exact function
                     // shape beside its nominal reflection type; invoking the read consumes it.

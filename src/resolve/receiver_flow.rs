@@ -319,7 +319,11 @@ impl Checker<'_> {
         ty: Ty,
     ) {
         if let (PathRoot::Value(identity), true) = (&path.root, path.segments.is_empty()) {
-            if let Some((name, _)) = self.visible_flow_value(scope, *identity) {
+            if let Some((name, local)) = self.visible_flow_value(scope, *identity) {
+                if ty.is_platform_nullable() && local.ty == ty {
+                    self.record_path_narrowing(scope, path.clone(), ty);
+                    return;
+                }
                 crate::trace_compiler!("smartcast", "root narrowing shadows lexical value {name}");
                 self.declare_narrowing_shadow(scope, &name, ty);
                 scope.clear_local_flow_fact(&name);
