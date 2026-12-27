@@ -39226,7 +39226,21 @@ impl<'a> Checker<'a> {
         // A callable reference in a (possibly nullable) function-typed context is the adapted value
         // selected above. Its reflection classifier stays the natural standalone type, but must not
         // replace the contextual function type after overload/default/vararg adaptation succeeded.
-        if expected.is_some_and(|expected| expected.non_null().is_fun()) && !misfit {
+        // An unadapted function reference is the reflective object itself, so it keeps that type.
+        let unadapted = matches!(
+            self.expr_lowers.get(&e),
+            Some(
+                ExprLowering::CallableReference {
+                    target: CallableReferenceTarget::Classifier(_)
+                        | CallableReferenceTarget::Extension { .. }
+                        | CallableReferenceTarget::Member { .. },
+                    ..
+                } | ExprLowering::TopLevelFunctionRef(_)
+            )
+        ) && function_type.is_some_and(
+            |function| matches!(function.non_null().kind(), TyKind::Fun(shape) if !shape.suspend),
+        );
+        if expected.is_some_and(|expected| expected.non_null().is_fun()) && !misfit && !unadapted {
             return self.set(e, function_type.unwrap_or(nominal));
         }
         if let Some(reflect) = function_type
