@@ -579,6 +579,28 @@ fn first_stage_inlining_copies_the_checked_extension_receiver_from_a_dependency(
 }
 
 #[test]
+fn a_postfix_update_in_an_inline_body_is_serialized_with_the_function() {
+    let program = include_str!("box_regressions/multimodule/libraryInlinePostfixIncrement.kt");
+    let (files, main_source) = program_sources(program);
+    let work = scratch("klib-inline-postfix-update");
+    let library = write_library(&work, &files);
+    let serialized = functions(&dump_ir(&library), &["forever", "countedDown"]);
+    for name in ["forever", "countedDown"] {
+        assert!(
+            serialized.contains(&format!("FUN name:{name} ")),
+            "{name} is serialized: {serialized}"
+        );
+    }
+    assert_eq!(
+        serialized.matches("VAR IR_TEMPORARY_VARIABLE name:").count(),
+        2,
+        "{serialized}"
+    );
+    expect_native_program(&library, &main_source);
+    std::fs::remove_dir_all(work).expect("remove the consumer directory");
+}
+
+#[test]
 fn klib_inline_copies_keep_separate_temporary_sequences() {
     let (files, _) = program_sources(include_str!(
         "box_regressions/multimodule/libraryInlineTemporaryScopes.kt"
