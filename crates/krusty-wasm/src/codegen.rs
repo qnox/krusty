@@ -148,7 +148,7 @@ impl WasmBackend {
         lower::FileInput {
             module_facts: file.classifiers.module(),
             ir: &file.ir,
-            properties: &properties,
+            properties,
             callables: &file.callables,
             classifiers: &file.classifiers,
             array_range_checks: self.array_range_checks.unwrap_or_else(|| {
