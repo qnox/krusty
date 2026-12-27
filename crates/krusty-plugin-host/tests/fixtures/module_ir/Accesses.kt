@@ -16,6 +16,6 @@ class Holder {
     fun next(): Int {
         count = count + counter
         this.count = count + 1
-        return count
+        return this.count
     }
 }
