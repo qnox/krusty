@@ -1004,7 +1004,7 @@ fn property_bridges(
                     .unwrap_or_else(|| source_getter.clone())
             }
             krusty::fir::ResolvedPropertyOverrideTarget::External(target) => {
-                external_method_name(callables, target)?
+                external_function_name(ir, callables, target)?
             }
         };
         let target_getter = if let Some(function) = edge.implementation_getter {
@@ -1017,7 +1017,7 @@ fn property_bridges(
                         .unwrap_or_else(|| source_getter.clone())
                 }
                 Some(krusty::fir::ResolvedPropertyOverrideTarget::External(target)) => {
-                    external_method_name(callables, target)?
+                    external_function_name(ir, callables, target)?
                 }
                 None => return Err(SkipReason::Bridges),
             }
