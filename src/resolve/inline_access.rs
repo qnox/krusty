@@ -288,6 +288,30 @@ impl Checker<'_> {
         );
     }
 
+    /// kotlinc does not yet support a class declared inside an `inline` body, nor the member
+    /// functions of that class. The class report spans its `class` or `interface` keyword, which
+    /// starts the declaration's span; each member function is reported like a local function.
+    pub(super) fn reject_local_class_in_inline_body(&mut self, class: &ClassDecl) {
+        if !self.in_inline_body() {
+            return;
+        }
+        let keyword_len = match class.kind {
+            ClassKind::Class => "class".len(),
+            ClassKind::Interface => "interface".len(),
+            ClassKind::Enum | ClassKind::Annotation => return,
+        };
+        self.diags.report_error(
+            Span {
+                lo: class.span.lo,
+                hi: class.span.lo + keyword_len as u32,
+            },
+            crate::diagnostic_wording::local_class_in_inline(),
+        );
+        for method in &class.methods {
+            self.reject_local_function_in_inline_body(method);
+        }
+    }
+
     pub(super) fn in_effective_public_api_inline(&self) -> bool {
         self.inline_access.effective_public_api_depth > 0
     }

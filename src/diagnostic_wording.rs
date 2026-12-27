@@ -274,6 +274,14 @@ pub(crate) fn local_function_in_inline() -> NamedMessage {
     }
 }
 
+/// `NOT_YET_SUPPORTED_IN_INLINE` for a class declared inside an `inline` body.
+pub(crate) fn local_class_in_inline() -> NamedMessage {
+    NamedMessage {
+        name: names::NOT_YET_SUPPORTED_IN_INLINE,
+        message: "Local classes are not yet supported in inline functions.".to_owned(),
+    }
+}
+
 /// `INAPPLICABLE_JVM_FIELD`. Kotlin 2.5 quotes annotation names and rewords some reasons.
 pub(crate) fn inapplicable_jvm_field(
     reference: ReferenceProfile,

@@ -12992,6 +12992,7 @@ impl<'a> Checker<'a> {
                     return;
                 };
                 let cl = cl.clone();
+                self.reject_local_class_in_inline_body(&cl);
                 if !self.signature_defaults_only || self.signature_default_expression_depth != 0 {
                     self.checked_local_class_declarations.insert(d);
                 }
