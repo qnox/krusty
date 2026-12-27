@@ -212,6 +212,12 @@ fn class_symbol_family(base: &str) -> [String; 9] {
     ]
 }
 
+/// The symbol an object's instance slot is linked under, from the symbol of the entry that
+/// answers its instance.
+pub(super) fn singleton_slot_symbol(entry: &str) -> String {
+    format!("{entry}__slot")
+}
+
 /// One step of initializing a class, as another file of the module reaches it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ClassActivationEntry {
