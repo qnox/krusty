@@ -7,7 +7,7 @@ annotation class Kept
 @Retention(AnnotationRetention.BINARY)
 annotation class Recorded
 
-@JvmInline
+OPTIONAL_JVM_INLINE_ANNOTATION
 value class Count(val value: Int)
 
 class Holder {

@@ -9,9 +9,10 @@ const PROGRAM: &str =
 
 #[test]
 fn value_class_constructor_accessors_carry_parameter_annotations_like_kotlinc() {
+    let source = PROGRAM.replace("OPTIONAL_JVM_INLINE_ANNOTATION", "@JvmInline");
     common::assert_classes_identical_to_kotlinc(
         "valueClassSecondaryConstructorParameterAnnotations",
-        PROGRAM,
+        &source,
         &["Holder", "Outer$Entry"],
     );
 }
