@@ -47,7 +47,13 @@ pub(super) fn classifier_from_imports<S: SymbolSource + ?Sized>(
     levels: &[crate::symbol_resolver::ClassifierImportLevel],
     source: &S,
 ) -> InheritedNestedClassifier {
-    match imported_classifier_selection(name, explicit, levels, source) {
+    match imported_classifier_selection(
+        name,
+        explicit,
+        levels,
+        source,
+        super::classifier_binding::QualifiedRoot::Committed,
+    ) {
         crate::symbol_resolver::CandidateSelectionWithTies::Selected(classifier) => {
             InheritedNestedClassifier::Found(classifier)
         }
@@ -93,30 +99,37 @@ pub(crate) fn explicit_classifier_selection<S: SymbolSource + ?Sized>(
 }
 
 /// The classifier the imports bind `name` to: an explicit import, else the nearest import level
-/// that has any candidate, keeping every candidate of an ambiguous level.
+/// that has any candidate. Under [`QualifiedRoot::CallTarget`] and [`QualifiedRoot::ReceiverRoot`],
+/// an ambiguous import level yields to lower levels (such as default imports); other positions stop
+/// on the first ambiguous level and keep its tied candidates.
 pub(super) fn imported_classifier_selection<S: SymbolSource + ?Sized>(
     name: &str,
     explicit: &HashMap<String, Vec<String>>,
     levels: &[crate::symbol_resolver::ClassifierImportLevel],
     source: &S,
+    mode: super::classifier_binding::QualifiedRoot,
 ) -> crate::symbol_resolver::CandidateSelectionWithTies<TypeName> {
     use crate::symbol_resolver::CandidateSelectionWithTies;
     // Imports share syntax but not namespaces. An explicit import of a callable named `Foo` must
     // not erase a same-file classifier `Foo`, nor an explicit class import of the same name; only
     // the imports whose path resolves to a classifier are classifier candidates, and two distinct
     // classifiers under one name are an ambiguity.
+    let mut first_ambiguous: Option<Vec<TypeName>> = None;
     let candidates =
         explicit_classifier_selection(name, explicit.get(name).map(Vec::as_slice), source);
     match candidates.as_slice() {
         [] => {}
         [candidate] => return CandidateSelectionWithTies::Selected(candidate.classifier),
         _ => {
-            return CandidateSelectionWithTies::Ambiguous(
-                candidates
-                    .into_iter()
-                    .map(|candidate| candidate.classifier)
-                    .collect(),
-            )
+            let tied: Vec<TypeName> = candidates
+                .into_iter()
+                .map(|candidate| candidate.classifier)
+                .collect();
+            if mode.skips_ambiguous_rung() {
+                first_ambiguous.get_or_insert(tied);
+            } else {
+                return CandidateSelectionWithTies::Ambiguous(tied);
+            }
         }
     }
     for level in levels {
@@ -125,14 +138,24 @@ pub(super) fn imported_classifier_selection<S: SymbolSource + ?Sized>(
         match hits.as_slice() {
             [] => continue,
             [classifier] => return CandidateSelectionWithTies::Selected(*classifier),
-            _ => return CandidateSelectionWithTies::Ambiguous(hits),
+            _ => {
+                if mode.skips_ambiguous_rung() {
+                    first_ambiguous.get_or_insert(hits);
+                } else {
+                    return CandidateSelectionWithTies::Ambiguous(hits);
+                }
+            }
         }
     }
-    CandidateSelectionWithTies::None
+    match first_ambiguous {
+        Some(tied) => CandidateSelectionWithTies::Ambiguous(tied),
+        None => CandidateSelectionWithTies::None,
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::classifier_binding::QualifiedRoot;
     use super::*;
     use crate::types::Ty;
 
@@ -154,9 +177,14 @@ mod tests {
             .any(|name| internal.matches(name))
         {
             Some(std::sync::Arc::new(import_test_classifier(None)))
-        } else if ["alias_a/Thing", "alias_b/Thing"]
-            .iter()
-            .any(|name| internal.matches(name))
+        } else if [
+            "alias_a/Thing",
+            "alias_b/Thing",
+            "dalias_a/Thing",
+            "dalias_b/Thing",
+        ]
+        .iter()
+        .any(|name| internal.matches(name))
         {
             Some(std::sync::Arc::new(import_test_classifier(Some(
                 crate::types::type_name("target/Thing"),
@@ -210,21 +238,44 @@ mod tests {
             let internal = match namespace {
                 crate::symbol_source::SymbolNamespace::Package(package)
                     if name == "Thing"
-                        && ["fallback", "distinct_a", "distinct_b", "alias_a", "alias_b"]
-                            .iter()
-                            .any(|known| package.matches(known)) =>
+                        && [
+                            "fallback",
+                            "distinct_a",
+                            "distinct_b",
+                            "alias_a",
+                            "alias_b",
+                            "dalias_a",
+                            "dalias_b",
+                        ]
+                        .iter()
+                        .any(|known| package.matches(known)) =>
                 {
                     Some(crate::types::type_name_child(package, name))
                 }
                 _ => None,
             };
             let classifier = internal.and_then(import_classifier);
+            let declaration = internal.and_then(|id| {
+                if id.matches("dalias_a/Thing") || id.matches("dalias_b/Thing") {
+                    Some(crate::libraries::ClassifierDeclaration::TypeAlias(
+                        crate::libraries::AliasExpansion {
+                            identity: id,
+                            declaration_name: None,
+                            formals: Vec::new(),
+                            expansion: Ty::obj("target/Thing"),
+                            expansion_spelling: crate::spelling::Spelled::default(),
+                            target: crate::types::type_name("target/Thing"),
+                        },
+                    ))
+                } else {
+                    classifier
+                        .as_ref()
+                        .map(|_| crate::libraries::ClassifierDeclaration::Ordinary(id))
+                }
+            });
             std::sync::Arc::new(crate::libraries::ResolvedSymbols {
                 builtin_classifier: false,
-                classifier_declaration: classifier
-                    .as_ref()
-                    .and(internal)
-                    .map(crate::libraries::ClassifierDeclaration::Ordinary),
+                classifier_declaration: declaration,
                 classifier_name: internal.map(|internal| {
                     classifier
                         .as_ref()
@@ -287,5 +338,123 @@ mod tests {
             &ClassifierImportSource,
         );
         assert_eq!(resolved, InheritedNestedClassifier::Ambiguous);
+    }
+
+    #[test]
+    fn call_classifier_import_selection_skips_ambiguous_star_levels() {
+        let distinct_star_then_fallback = vec![
+            vec![
+                crate::types::type_name("distinct_a"),
+                crate::types::type_name("distinct_b"),
+            ]
+            .into(),
+            vec![crate::types::type_name("fallback")].into(),
+        ];
+        match imported_classifier_selection(
+            "Thing",
+            &HashMap::default(),
+            &distinct_star_then_fallback,
+            &ClassifierImportSource,
+            QualifiedRoot::Committed,
+        ) {
+            crate::symbol_resolver::CandidateSelectionWithTies::Ambiguous(candidates) => {
+                assert_eq!(
+                    candidates,
+                    vec![
+                        crate::types::type_name("distinct_a/Thing"),
+                        crate::types::type_name("distinct_b/Thing"),
+                    ]
+                );
+            }
+            _ => panic!("expected ambiguous type-position classifier selection"),
+        }
+        match imported_classifier_selection(
+            "Thing",
+            &HashMap::default(),
+            &distinct_star_then_fallback,
+            &ClassifierImportSource,
+            QualifiedRoot::CallTarget,
+        ) {
+            crate::symbol_resolver::CandidateSelectionWithTies::Selected(classifier) => {
+                assert_eq!(classifier, crate::types::type_name("fallback/Thing"));
+            }
+            _ => panic!("expected fallback classifier selection in call position"),
+        }
+
+        let distinct_aliases_then_fallback = vec![
+            vec![
+                crate::types::type_name("dalias_a"),
+                crate::types::type_name("dalias_b"),
+            ]
+            .into(),
+            vec![crate::types::type_name("fallback")].into(),
+        ];
+        match imported_classifier_selection(
+            "Thing",
+            &HashMap::default(),
+            &distinct_aliases_then_fallback,
+            &ClassifierImportSource,
+            QualifiedRoot::Committed,
+        ) {
+            crate::symbol_resolver::CandidateSelectionWithTies::Ambiguous(candidates) => {
+                assert_eq!(
+                    candidates,
+                    vec![
+                        crate::types::type_name("target/Thing"),
+                        crate::types::type_name("target/Thing"),
+                    ]
+                );
+            }
+            _ => panic!("expected ambiguous type-position typealias selection"),
+        }
+        match imported_classifier_selection(
+            "Thing",
+            &HashMap::default(),
+            &distinct_aliases_then_fallback,
+            &ClassifierImportSource,
+            QualifiedRoot::CallTarget,
+        ) {
+            crate::symbol_resolver::CandidateSelectionWithTies::Selected(classifier) => {
+                assert_eq!(classifier, crate::types::type_name("fallback/Thing"));
+            }
+            _ => panic!("expected fallback classifier selection beneath ambiguous typealiases"),
+        }
+
+        match imported_classifier_selection(
+            "Thing",
+            &HashMap::default(),
+            &distinct_star_then_fallback,
+            &ClassifierImportSource,
+            QualifiedRoot::ReceiverRoot,
+        ) {
+            crate::symbol_resolver::CandidateSelectionWithTies::Selected(classifier) => {
+                assert_eq!(classifier, crate::types::type_name("fallback/Thing"));
+            }
+            _ => panic!("expected fallback classifier selection for receiver root"),
+        }
+
+        let distinct_star_only = vec![vec![
+            crate::types::type_name("distinct_a"),
+            crate::types::type_name("distinct_b"),
+        ]
+        .into()];
+        match imported_classifier_selection(
+            "Thing",
+            &HashMap::default(),
+            &distinct_star_only,
+            &ClassifierImportSource,
+            QualifiedRoot::ReceiverRoot,
+        ) {
+            crate::symbol_resolver::CandidateSelectionWithTies::Ambiguous(candidates) => {
+                assert_eq!(
+                    candidates,
+                    vec![
+                        crate::types::type_name("distinct_a/Thing"),
+                        crate::types::type_name("distinct_b/Thing"),
+                    ]
+                );
+            }
+            _ => panic!("expected tied ambiguity when no lower rung matches"),
+        }
     }
 }

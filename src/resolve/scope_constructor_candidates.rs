@@ -127,7 +127,7 @@ impl Checker<'_> {
         name: &str,
     ) -> Vec<crate::libraries::FunctionInfo> {
         let crate::symbol_resolver::CandidateSelection::Selected(selected) =
-            self.resolver().scoped_classifier_in_scope(name)
+            self.resolver().scoped_call_classifier_in_scope(name)
         else {
             return Vec::new();
         };
