@@ -10,6 +10,7 @@ use crate::metadata::semantic::{AnnotationArgument, KotlinAccessorModifiers};
 use crate::types::{type_name, AnnotationValue};
 
 const MEMBER_AT: &str = "kotlinx/cinterop/internal/CStruct$MemberAt";
+const ARRAY_MEMBER_AT: &str = "kotlinx/cinterop/internal/CStruct$ArrayMemberAt";
 
 /// The member an accessor of a Native interop library's struct class reads or writes in place.
 /// `None` for any accessor without that application.
@@ -20,11 +21,12 @@ pub(super) fn authenticate(
     if !native_interop_library {
         return None;
     }
-    let identity = type_name(MEMBER_AT);
+    let member = type_name(MEMBER_AT);
+    let array = type_name(ARRAY_MEMBER_AT);
     let mut applications = accessor
         .annotation_applications
         .iter()
-        .filter(|application| application.identity == identity);
+        .filter(|application| application.identity == member || application.identity == array);
     let application = applications
         .next()
         .filter(|_| applications.next().is_none())?;
@@ -32,7 +34,12 @@ pub(super) fn authenticate(
         [(parameter, AnnotationArgument::Value(AnnotationValue::Long(offset)))]
             if parameter == "offset" =>
         {
-            u64::try_from(*offset).ok().map(CStructMember::new)
+            let offset = u64::try_from(*offset).ok()?;
+            Some(if application.identity == array {
+                CStructMember::array(offset)
+            } else {
+                CStructMember::new(offset)
+            })
         }
         _ => None,
     }
@@ -68,6 +75,20 @@ mod tests {
             AnnotationValue::Long(12),
         ))]);
         assert_eq!(authenticate(true, &exact), Some(CStructMember::new(12)));
+    }
+
+    #[test]
+    fn an_interop_accessor_with_one_array_member_at_offset_publishes_an_array_member() {
+        let array = accessor(vec![AnnotationApplication {
+            identity: type_name(ARRAY_MEMBER_AT),
+            arguments: vec![(
+                "offset".to_owned(),
+                AnnotationArgument::Value(AnnotationValue::Long(19)),
+            )],
+        }]);
+        let member = authenticate(true, &array).expect("an array member");
+        assert_eq!((member.offset(), member.is_array()), (19, true));
+        assert_eq!(authenticate(false, &array), None);
     }
 
     #[test]

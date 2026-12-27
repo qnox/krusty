@@ -391,3 +391,310 @@ char *fgets(char *into, int size, KFile *file) {
     into[length] = '\0';
     return into;
 }
+
+/* ---- formatted output ---------------------------------------------------------------------------
+
+   The `printf` family over one formatter. It writes each piece through a sink, so a stream, a
+   buffer cut at a size (`snprintf`) and the count a call returns are the same code. Integers, characters, strings,
+   pointers and `%%` follow glibc, with its flags, width, precision (also `*`) and length modifiers
+   `hh h l ll z j t`. A floating-point conversion or a conversion this does not know fails the call
+   with -1 and `EINVAL` before writing the piece, as glibc does for a malformed one. */
+
+size_t strlen(const char *text);
+
+typedef struct {
+    KFile *file;
+    char *buffer;
+    size_t capacity;
+    size_t written;
+    bool failed;
+} KSink;
+
+static void kt_sink_put(KSink *sink, const char *bytes, size_t length) {
+    if (length == 0) {
+        return;
+    }
+    if (sink->file != NULL) {
+        if (fwrite(bytes, 1, length, sink->file) != length) {
+            sink->failed = true;
+        }
+    } else if (sink->buffer != NULL && sink->written < sink->capacity) {
+        size_t room = sink->capacity - sink->written;
+        memcpy(sink->buffer + sink->written, bytes, length < room ? length : room);
+    }
+    sink->written += length;
+}
+
+static void kt_sink_pad(KSink *sink, char byte, long count) {
+    for (; count > 0; count--) {
+        kt_sink_put(sink, &byte, 1);
+    }
+}
+
+typedef struct {
+    bool left;
+    bool plus;
+    bool space;
+    bool alternate;
+    bool zero;
+    long width;
+    long precision;
+} KConversion;
+
+/* `digits` already holds the number's digits; write sign, prefix, zeros and padding around them. */
+static void kt_format_number(KSink *sink, const KConversion *conversion, const char *sign,
+                             const char *prefix, const char *digits, size_t length) {
+    long zeros = conversion->precision > (long)length ? conversion->precision - (long)length : 0;
+    if (conversion->precision < 0 && conversion->zero && !conversion->left) {
+        long fixed = (long)(strlen(sign) + strlen(prefix) + length);
+        zeros = conversion->width > fixed ? conversion->width - fixed : 0;
+    }
+    long total = (long)(strlen(sign) + strlen(prefix) + length) + zeros;
+    long padding = conversion->width > total ? conversion->width - total : 0;
+    if (!conversion->left) {
+        kt_sink_pad(sink, ' ', padding);
+    }
+    kt_sink_put(sink, sign, strlen(sign));
+    kt_sink_put(sink, prefix, strlen(prefix));
+    kt_sink_pad(sink, '0', zeros);
+    kt_sink_put(sink, digits, length);
+    if (conversion->left) {
+        kt_sink_pad(sink, ' ', padding);
+    }
+}
+
+static int kt_vformat(KSink *sink, const char *format, va_list arguments) {
+    for (const char *at = format; *at != '\0';) {
+        if (*at != '%') {
+            const char *start = at;
+            while (*at != '\0' && *at != '%') {
+                at++;
+            }
+            kt_sink_put(sink, start, (size_t)(at - start));
+            continue;
+        }
+        at++;
+        KConversion conversion = {.precision = -1};
+        for (bool flags = true; flags;) {
+            switch (*at) {
+            case '-': conversion.left = true; at++; break;
+            case '+': conversion.plus = true; at++; break;
+            case ' ': conversion.space = true; at++; break;
+            case '#': conversion.alternate = true; at++; break;
+            case '0': conversion.zero = true; at++; break;
+            default: flags = false;
+            }
+        }
+        if (*at == '*') {
+            int width = va_arg(arguments, int);
+            if (width < 0) {
+                conversion.left = true;
+                width = -width;
+            }
+            conversion.width = width;
+            at++;
+        } else {
+            while (*at >= '0' && *at <= '9') {
+                conversion.width = conversion.width * 10 + (*at++ - '0');
+            }
+        }
+        if (*at == '.') {
+            at++;
+            conversion.precision = 0;
+            if (*at == '*') {
+                int precision = va_arg(arguments, int);
+                conversion.precision = precision < 0 ? -1 : precision;
+                at++;
+            } else {
+                while (*at >= '0' && *at <= '9') {
+                    conversion.precision = conversion.precision * 10 + (*at++ - '0');
+                }
+            }
+        }
+        int size = 0; /* -2 hh, -1 h, 0 int, 1 long, 2 long long (also z, j, t) */
+        for (bool modifiers = true; modifiers;) {
+            switch (*at) {
+            case 'h': size = size == -1 ? -2 : -1; at++; break;
+            case 'l': size = size == 1 ? 2 : 1; at++; break;
+            case 'z': case 'j': case 't': size = 2; at++; break;
+            default: modifiers = false;
+            }
+        }
+        char digits[72];
+        char specifier = *at;
+        if (specifier == '\0') {
+            *__errno_location() = KT_EINVAL;
+            return -1;
+        }
+        at++;
+        switch (specifier) {
+        case '%':
+            kt_sink_put(sink, "%", 1);
+            break;
+        case 'c': {
+            char byte = (char)va_arg(arguments, int);
+            long padding = conversion.width > 1 ? conversion.width - 1 : 0;
+            if (!conversion.left) {
+                kt_sink_pad(sink, ' ', padding);
+            }
+            kt_sink_put(sink, &byte, 1);
+            if (conversion.left) {
+                kt_sink_pad(sink, ' ', padding);
+            }
+            break;
+        }
+        case 's': {
+            const char *text = va_arg(arguments, const char *);
+            if (text == NULL) {
+                text = "(null)";
+                if (conversion.precision >= 0 && conversion.precision < 6) {
+                    text = "";
+                }
+            }
+            size_t length = 0;
+            while (text[length] != '\0' && (conversion.precision < 0 || (long)length < conversion.precision)) {
+                length++;
+            }
+            long padding = conversion.width > (long)length ? conversion.width - (long)length : 0;
+            if (!conversion.left) {
+                kt_sink_pad(sink, ' ', padding);
+            }
+            kt_sink_put(sink, text, length);
+            if (conversion.left) {
+                kt_sink_pad(sink, ' ', padding);
+            }
+            break;
+        }
+        case 'd':
+        case 'i': {
+            long long value = size >= 2   ? va_arg(arguments, long long)
+                              : size == 1 ? va_arg(arguments, long)
+                                          : va_arg(arguments, int);
+            if (size == -1) {
+                value = (short)value;
+            } else if (size == -2) {
+                value = (signed char)value;
+            }
+            unsigned long long magnitude =
+                value < 0 ? 0ull - (unsigned long long)value : (unsigned long long)value;
+            size_t length = 0;
+            if (magnitude != 0 || conversion.precision != 0) {
+                do {
+                    digits[sizeof digits - 1 - length++] = (char)('0' + magnitude % 10);
+                    magnitude /= 10;
+                } while (magnitude != 0);
+            }
+            kt_format_number(sink, &conversion,
+                             value < 0 ? "-" : conversion.plus ? "+" : conversion.space ? " " : "",
+                             "", digits + sizeof digits - length, length);
+            break;
+        }
+        case 'u':
+        case 'x':
+        case 'X':
+        case 'o':
+        case 'p': {
+            unsigned long long value;
+            if (specifier == 'p') {
+                value = (unsigned long long)(size_t)va_arg(arguments, void *);
+            } else {
+                value = size >= 2   ? va_arg(arguments, unsigned long long)
+                        : size == 1 ? va_arg(arguments, unsigned long)
+                                    : va_arg(arguments, unsigned int);
+                if (size == -1) {
+                    value = (unsigned short)value;
+                } else if (size == -2) {
+                    value = (unsigned char)value;
+                }
+            }
+            unsigned base = specifier == 'u' ? 10 : specifier == 'o' ? 8 : 16;
+            const char *alphabet = specifier == 'X' ? "0123456789ABCDEF" : "0123456789abcdef";
+            size_t length = 0;
+            if (specifier == 'p' && value == 0) {
+                kt_format_number(sink, &conversion, "", "", "(nil)", 5);
+                break;
+            }
+            if (value != 0 || conversion.precision != 0) {
+                do {
+                    digits[sizeof digits - 1 - length++] = alphabet[value % base];
+                    value /= base;
+                } while (value != 0);
+            }
+            const char *prefix = "";
+            bool nonzero = length > 0 && digits[sizeof digits - length] != '0';
+            if (specifier == 'p' || (conversion.alternate && specifier == 'x' && nonzero)) {
+                prefix = "0x";
+            } else if (conversion.alternate && specifier == 'X' && nonzero) {
+                prefix = "0X";
+            }
+            if (conversion.alternate && specifier == 'o' && (length == 0 || digits[sizeof digits - length] != '0')) {
+                digits[sizeof digits - 1 - length++] = '0';
+            }
+            kt_format_number(sink, &conversion, "", prefix, digits + sizeof digits - length, length);
+            break;
+        }
+        default:
+            *__errno_location() = KT_EINVAL;
+            return -1;
+        }
+        if (sink->failed) {
+            return -1;
+        }
+    }
+    return (int)sink->written;
+}
+
+int vsnprintf(char *into, size_t size, const char *format, va_list arguments) {
+    KSink sink = {.buffer = into, .capacity = size > 0 ? size - 1 : 0};
+    int count = kt_vformat(&sink, format, arguments);
+    if (size > 0 && into != NULL) {
+        into[sink.written < sink.capacity ? sink.written : sink.capacity] = '\0';
+    }
+    return count;
+}
+
+int snprintf(char *into, size_t size, const char *format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    int count = vsnprintf(into, size, format, arguments);
+    va_end(arguments);
+    return count;
+}
+
+int vsprintf(char *into, const char *format, va_list arguments) {
+    KSink sink = {.buffer = into, .capacity = (size_t)-1};
+    int count = kt_vformat(&sink, format, arguments);
+    into[sink.written] = '\0';
+    return count;
+}
+
+int sprintf(char *into, const char *format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    int count = vsprintf(into, format, arguments);
+    va_end(arguments);
+    return count;
+}
+
+int vfprintf(KFile *file, const char *format, va_list arguments) {
+    KSink sink = {.file = file};
+    return kt_vformat(&sink, format, arguments);
+}
+
+int fprintf(KFile *file, const char *format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    int count = vfprintf(file, format, arguments);
+    va_end(arguments);
+    return count;
+}
+
+int vprintf(const char *format, va_list arguments) { return vfprintf(stdout, format, arguments); }
+
+int printf(const char *format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    int count = vfprintf(stdout, format, arguments);
+    va_end(arguments);
+    return count;
+}

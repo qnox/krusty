@@ -6,8 +6,9 @@ use std::sync::OnceLock;
 
 use krusty_plugin_api::ir::ClassName;
 use krusty_plugin_host::{
-    provision_artifact, ArtifactPin, ClassHeader, ClassKind, ClassStatus, Curl, Environment,
-    FunctionHeader, Host, HostError, HostRuntime, LoadedPlugin, Modality,
+    provision_artifact, ArtifactPin, ClassHeader, ClassKind, ClassStatus, Curl, Environment, Host,
+    HostError, HostRuntime, LoadedPlugin, MemberHeader, MemberKind, MemberStatus, Modality,
+    ModuleHeaders, TopLevelHeader, Visibility,
 };
 use sha2::{Digest, Sha256};
 
@@ -640,6 +641,38 @@ fn demo(name: &str) -> ClassName {
     }
 }
 
+fn function(name: &str) -> MemberHeader {
+    MemberHeader {
+        kind: MemberKind::Function,
+        name: name.into(),
+        visibility: Visibility::Public,
+        modality: None,
+        is_override: false,
+        annotations: vec![],
+    }
+}
+
+fn property(name: &str) -> MemberHeader {
+    MemberHeader {
+        kind: MemberKind::Val,
+        ..function(name)
+    }
+}
+
+fn status(modality: Option<Modality>, is_override: bool) -> MemberStatus {
+    MemberStatus {
+        modality,
+        is_override,
+    }
+}
+
+fn classes(classes: &[ClassHeader]) -> ModuleHeaders {
+    ModuleHeaders {
+        classes: classes.to_vec(),
+        callables: vec![],
+    }
+}
+
 fn header(
     name: &str,
     kind: ClassKind,
@@ -650,16 +683,11 @@ fn header(
     ClassHeader {
         name: demo(name),
         kind,
+        visibility: Visibility::Public,
         modality: None,
         annotations: annotations.iter().map(|name| demo(name)).collect(),
         supertypes: supertypes.iter().map(|name| demo(name)).collect(),
-        functions: functions
-            .iter()
-            .map(|name| FunctionHeader {
-                name: (*name).into(),
-                modality: None,
-            })
-            .collect(),
+        members: functions.iter().map(|name| function(name)).collect(),
     }
 }
 
@@ -673,37 +701,39 @@ fn all_open_opens_the_classes_krusty_resolved_through_the_hosted_fir_session() {
         &["plugin:org.jetbrains.kotlin.allopen:annotation=demo.Open".into()],
     )
     .unwrap();
+    let mut opened = header("Service", ClassKind::Class, &["Open"], &[], &["run"]);
+    opened.members.push(property("size"));
     let headers = [
         header("Open", ClassKind::Annotation, &[], &[], &[]),
-        header("Service", ClassKind::Class, &["Open"], &[], &["run"]),
+        opened,
         header("Child", ClassKind::Class, &[], &["Service"], &[]),
         header("Plain", ClassKind::Class, &[], &[], &[]),
         header("OpenInterface", ClassKind::Interface, &["Open"], &[], &[]),
     ];
     let open = Some(Modality::Open);
-    let statuses = host.fir_statuses(&headers).unwrap();
+    let statuses = host.fir_statuses(&classes(&headers)).unwrap().classes;
     assert_eq!(
         statuses,
         [
             ClassStatus {
                 modality: None,
-                functions: vec![]
+                members: vec![]
             },
             ClassStatus {
                 modality: open,
-                functions: vec![open]
+                members: vec![status(open, false), status(open, false)]
             },
             ClassStatus {
                 modality: open,
-                functions: vec![]
+                members: vec![]
             },
             ClassStatus {
                 modality: None,
-                functions: vec![]
+                members: vec![]
             },
             ClassStatus {
                 modality: None,
-                functions: vec![]
+                members: vec![]
             },
         ]
     );
@@ -733,7 +763,7 @@ fn all_open_follows_a_nested_meta_annotation_by_its_resolved_identity() {
         nested,
         service,
     ];
-    let statuses = host.fir_statuses(&headers).unwrap();
+    let statuses = host.fir_statuses(&classes(&headers)).unwrap().classes;
     assert_eq!(statuses[3].modality, Some(Modality::Open));
 }
 
@@ -758,9 +788,9 @@ fn all_open_gets_the_outer_class_of_a_nested_class_as_its_containing_class() {
         inner,
     ];
     let open = Some(Modality::Open);
-    let statuses = host.fir_statuses(&headers).unwrap();
+    let statuses = host.fir_statuses(&classes(&headers)).unwrap().classes;
     assert_eq!(statuses[2].modality, open);
-    assert_eq!(statuses[2].functions, vec![open]);
+    assert_eq!(statuses[2].members, vec![status(open, false)]);
 }
 
 #[test]
@@ -780,10 +810,193 @@ fn a_nested_class_whose_outer_class_was_not_sent_is_refused_by_name() {
     };
     let headers = [header("Open", ClassKind::Annotation, &[], &[], &[]), inner];
     assert_eq!(
-        host.fir_statuses(&headers).unwrap_err(),
+        host.fir_statuses(&classes(&headers)).unwrap_err(),
         HostError::Plugin {
             message:
                 "the class demo/Outer.Inner is nested in demo/Outer, which krusty did not send"
+                    .into()
+        }
+    );
+}
+
+/// A plugin whose status transformer makes every property and constructor annotated `demo.Override`
+/// an `override`, a function annotated `demo.Open` `open`, and one annotated `demo.Hide` private.
+const OVERRIDING_PLUGIN: &str = r#"@file:OptIn(org.jetbrains.kotlin.compiler.plugin.ExperimentalCompilerApi::class)
+package fixture
+
+import org.jetbrains.kotlin.compiler.plugin.CompilerPluginRegistrar
+import org.jetbrains.kotlin.config.CompilerConfiguration
+import org.jetbrains.kotlin.descriptors.Modality
+import org.jetbrains.kotlin.descriptors.Visibilities
+import org.jetbrains.kotlin.fir.FirSession
+import org.jetbrains.kotlin.fir.declarations.FirConstructor
+import org.jetbrains.kotlin.fir.declarations.FirNamedFunction
+import org.jetbrains.kotlin.fir.declarations.FirDeclaration
+import org.jetbrains.kotlin.fir.declarations.FirDeclarationStatus
+import org.jetbrains.kotlin.fir.declarations.FirProperty
+import org.jetbrains.kotlin.fir.declarations.FirRegularClass
+import org.jetbrains.kotlin.fir.declarations.impl.FirDeclarationStatusImpl
+import org.jetbrains.kotlin.fir.extensions.FirDeclarationPredicateRegistrar
+import org.jetbrains.kotlin.fir.extensions.FirExtensionRegistrar
+import org.jetbrains.kotlin.fir.extensions.FirExtensionRegistrarAdapter
+import org.jetbrains.kotlin.fir.extensions.FirStatusTransformerExtension
+import org.jetbrains.kotlin.fir.extensions.predicate.DeclarationPredicate
+import org.jetbrains.kotlin.fir.extensions.predicateBasedProvider
+import org.jetbrains.kotlin.fir.symbols.impl.FirClassLikeSymbol
+import org.jetbrains.kotlin.name.FqName
+
+private val OVERRIDE = DeclarationPredicate.create { annotated(FqName("demo.Override")) }
+private val OPEN = DeclarationPredicate.create { annotated(FqName("demo.Open")) }
+private val HIDE = DeclarationPredicate.create { annotated(FqName("demo.Hide")) }
+
+class Overriding(session: FirSession) : FirStatusTransformerExtension(session) {
+    override fun FirDeclarationPredicateRegistrar.registerPredicates() {
+        register(OVERRIDE, OPEN, HIDE)
+    }
+
+    override fun needTransformStatus(declaration: FirDeclaration): Boolean =
+        declaration !is FirRegularClass && listOf(OVERRIDE, OPEN, HIDE).any {
+            session.predicateBasedProvider.matches(it, declaration)
+        }
+
+    override fun transformStatus(
+        status: FirDeclarationStatus,
+        function: FirNamedFunction,
+        containingClass: FirClassLikeSymbol<*>?,
+        isLocal: Boolean,
+    ): FirDeclarationStatus = when {
+        session.predicateBasedProvider.matches(HIDE, function) ->
+            FirDeclarationStatusImpl(Visibilities.Private, status.modality)
+        session.predicateBasedProvider.matches(OPEN, function) ->
+            FirDeclarationStatusImpl(status.visibility, Modality.OPEN)
+        else -> status
+    }
+
+    override fun transformStatus(
+        status: FirDeclarationStatus,
+        constructor: FirConstructor,
+        containingClass: FirClassLikeSymbol<*>?,
+        isLocal: Boolean,
+    ): FirDeclarationStatus = (status as FirDeclarationStatusImpl).apply { isOverride = true }
+
+    override fun transformStatus(
+        status: FirDeclarationStatus,
+        property: FirProperty,
+        containingClass: FirClassLikeSymbol<*>?,
+        isLocal: Boolean,
+    ): FirDeclarationStatus = (status as FirDeclarationStatusImpl).apply { isOverride = true }
+}
+
+class OverridingFir : FirExtensionRegistrar() {
+    override fun ExtensionRegistrarContext.configurePlugin() {
+        +::Overriding
+    }
+}
+
+class OverridingRegistrar : CompilerPluginRegistrar() {
+    override val pluginId: String = "fixture.overriding"
+    override val supportsK2: Boolean = true
+    override fun ExtensionStorage.registerExtensions(configuration: CompilerConfiguration) {
+        FirExtensionRegistrarAdapter.registerExtension(OverridingFir())
+    }
+}
+"#;
+
+fn overriding_host(name: &str) -> (Host, ScratchCache) {
+    let (runtime, env) = runtime();
+    let scratch = ScratchCache::new(name);
+    let classes = scratch.0.join("classes");
+    let services = classes.join("META-INF/services");
+    std::fs::create_dir_all(&services).unwrap();
+    std::fs::write(
+        services.join("org.jetbrains.kotlin.compiler.plugin.CompilerPluginRegistrar"),
+        "fixture.OverridingRegistrar\n",
+    )
+    .unwrap();
+    let source = scratch.0.join("Overriding.kt");
+    std::fs::write(&source, OVERRIDING_PLUGIN).unwrap();
+    kotlinc(
+        &runtime,
+        &runtime.compiler_classpath,
+        &classes,
+        &[&source],
+        &[],
+    );
+
+    let mut host = start(&runtime, &env);
+    host.load(&[classes.to_string_lossy().into_owned()], &[])
+        .unwrap();
+    (host, scratch)
+}
+
+fn annotated(mut member: MemberHeader, annotation: &str) -> MemberHeader {
+    member.annotations = vec![demo(annotation)];
+    member
+}
+
+fn top_level(callable: MemberHeader) -> TopLevelHeader {
+    TopLevelHeader {
+        package: "demo".into(),
+        callable,
+    }
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn a_status_transformer_reaches_members_constructors_and_top_level_callables() {
+    let (mut host, _scratch) = overriding_host("overriding");
+    let constructor = MemberHeader {
+        kind: MemberKind::PrimaryConstructor,
+        ..function("")
+    };
+    let mut service = header("Service", ClassKind::Class, &[], &[], &[]);
+    service.members = vec![
+        annotated(property("size"), "Override"),
+        property("name"),
+        // The fixture leaves a function marked only `Override` alone.
+        annotated(function("run"), "Override"),
+        annotated(constructor, "Override"),
+    ];
+    let statuses = host
+        .fir_statuses(&ModuleHeaders {
+            classes: vec![service],
+            callables: vec![
+                top_level(annotated(function("opened"), "Open")),
+                top_level(function("plain")),
+            ],
+        })
+        .unwrap();
+    assert_eq!(
+        statuses.classes,
+        [ClassStatus {
+            modality: None,
+            members: vec![
+                status(None, true),
+                status(None, false),
+                status(None, false),
+                status(None, true),
+            ]
+        }]
+    );
+    assert_eq!(
+        statuses.callables,
+        [status(Some(Modality::Open), false), status(None, false)]
+    );
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn a_status_change_krusty_cannot_apply_is_refused_by_name() {
+    let (mut host, _scratch) = overriding_host("hiding");
+    let hidden = ModuleHeaders {
+        classes: vec![],
+        callables: vec![top_level(annotated(function("secret"), "Hide"))],
+    };
+    assert_eq!(
+        host.fir_statuses(&hidden).unwrap_err(),
+        HostError::Plugin {
+            message:
+                "the plugin changed `visibility` of demo.secret, which krusty does not apply yet"
                     .into()
         }
     );

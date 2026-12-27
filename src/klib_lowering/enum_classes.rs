@@ -213,6 +213,7 @@ pub(super) fn kotlin_enum_delegation(
         SuperclassCall {
             constructor: identity,
             arguments: Vec::new(),
+            temporaries: Vec::new(),
             owner: kotlin_enum,
             params: Vec::new(),
             materialized: false,

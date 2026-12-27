@@ -17,6 +17,8 @@ pub(super) struct CastFacts {
     pub(super) erased: Option<Ty>,
     /// The operand's type and the target erase to one classifier.
     pub(super) same_erased_upper_bound: bool,
+    /// The type flow proved the cast: nothing remains to ask the object.
+    pub(super) flow_proven: bool,
 }
 use krusty::ir::TypeCheckRole;
 use krusty::types::TypeName;
@@ -172,6 +174,12 @@ impl<'a> FileLowering<'a> {
             .is_some_and(super::classifier_shapes::is_number)
         {
             return self.import_data("kt_type_number").map(Some);
+        }
+        if let Some(symbol) = target
+            .obj_internal()
+            .and_then(super::classifier_shapes::runtime_provided_descriptor)
+        {
+            return self.import_data(symbol).map(Some);
         }
         if let Some(descriptor) = self.declared_class_descriptor(target) {
             return Ok(Some(descriptor));
@@ -619,6 +627,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let CastFacts {
             erased,
             same_erased_upper_bound,
+            flow_proven,
         } = facts;
         match op {
             IrTypeOp::InstanceOf | IrTypeOp::NotInstanceOf => {
@@ -633,6 +642,16 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     return self.language_instance_check(op, arg, settled);
                 }
                 let Some(descriptor) = self.instance_check_descriptor(tested)? else {
+                    // A library object the program never emitted has no instance to test, as
+                    // for a `catch` of one: `is` answers `false` (`null` only for `is X?`).
+                    if self.file.is_unmaterialized_library_object(tested) {
+                        let settled = if tested.is_nullable() {
+                            Settled::Null
+                        } else {
+                            Settled::Never
+                        };
+                        return self.language_instance_check(op, arg, settled);
+                    }
                     return Err(declined!(
                         "an `is` check against `{}`",
                         type_name_of(type_operand)
@@ -671,6 +690,20 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             // to anything else is a representation change, and the coercion is its whole
             // realization.
             IrTypeOp::Cast | IrTypeOp::CastNonNull => {
+                // A cast the type flow proved (a smart cast after `is` or a null test) cannot fail,
+                // so no descriptor test or null test is emitted; the value only changes
+                // representation. kotlinc-native checks nothing at these casts either.
+                if flow_proven
+                    && self.carrier(type_operand) == Carrier::Ref
+                    && self
+                        .physical_type(arg)
+                        .is_some_and(|source| self.carrier(source) == Carrier::Ref)
+                {
+                    let Some(object) = self.receiver(arg)? else {
+                        return Ok(None);
+                    };
+                    return self.checked_object(Some(object), type_operand);
+                }
                 // A cast the checker planned as erasing to its operand's classifier changes only
                 // type arguments or nullability. Where that classifier is a value class carried as
                 // its value (`CPointer<*>?` to `CPointer<T>`), the arguments are erased, so no

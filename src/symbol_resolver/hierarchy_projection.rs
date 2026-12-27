@@ -138,6 +138,39 @@ pub(crate) fn superclass_chain(source: &dyn SymbolSource, root: TypeName) -> Vec
     )
 }
 
+/// The type a cast target denotes when it resolves to a generic classifier with no arguments
+/// (`g as? Auto`): it takes them from the operand's type, as a type test does. `Gen<*>` casts to
+/// `Auto<*>`, `Gen<String>` to `Auto<String>`. The decision is made on the resolved target, so an
+/// alias with a fixed application stays as written and a type parameter or any other target is
+/// already complete, and its operand is never asked for. The operand's type arguments are read,
+/// not written: a capture among them is the projection it was made from.
+pub(crate) fn bare_cast_target<E>(
+    source: &dyn SymbolSource,
+    target: Ty,
+    operand: impl FnOnce() -> Result<Ty, E>,
+) -> Result<Ty, E> {
+    let classifier = target.non_null();
+    let takes_arguments = classifier.type_args().is_empty()
+        && !classifier.is_ty_param()
+        && classifier
+            .kotlin_class_internal()
+            .and_then(|name| source.classifier(name))
+            .is_some_and(|declaration| !declaration.type_params.is_empty());
+    if !takes_arguments {
+        return Ok(target);
+    }
+    let operand = operand()?.approximate_captures();
+    if operand.contains_error() {
+        return Ok(target);
+    }
+    let applied = apply_subtype_arguments_from_supertype(source, classifier, operand.non_null());
+    Ok(if target.is_nullable() {
+        Ty::nullable(applied)
+    } else {
+        applied
+    })
+}
+
 /// Apply a runtime subtype named without source arguments to the generic arguments already known on
 /// one of its supertypes. A typealias can expand that bare spelling to a star-applied semantic type,
 /// so callers decide from syntax whether contextual recovery is allowed; this operation derives the

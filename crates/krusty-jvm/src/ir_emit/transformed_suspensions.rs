@@ -39,6 +39,9 @@ pub(super) struct TransformedSuspensions {
     /// Points a body kept for inlining writes without markers: invokes of an inline lambda
     /// parameter, which the inlining caller replaces with the lambda's body.
     inlined: HashSet<ExprId>,
+    /// Suspension calls whose `$$forInline` body was spliced rather than invoked, so they emitted
+    /// no `BeforeSuspend` marker and must not emit a trailing `AfterSuspend` or `unbox_on_resume`.
+    spliced: HashSet<ExprId>,
     /// The local declaration's initializer being emitted, while it is emitted: kotlinc's
     /// `visitVariable` marks the initializer's line before casting its value.
     initializer: DeclaredInitializer,
@@ -593,11 +596,13 @@ impl Emitter<'_> {
             code.bind(end);
         }
         if self.is_marked(e) {
-            self.emit_suspend_marker(SuspendMarker::AfterSuspend, code);
-            if let Some(&(value_class, carrier)) =
-                self.transformed_suspensions.resumed_boxes.get(&e)
-            {
-                self.unbox_on_resume(value_class, carrier, code);
+            if !self.transformed_suspensions.spliced.contains(&e) {
+                self.emit_suspend_marker(SuspendMarker::AfterSuspend, code);
+                if let Some(&(value_class, carrier)) =
+                    self.transformed_suspensions.resumed_boxes.get(&e)
+                {
+                    self.unbox_on_resume(value_class, carrier, code);
+                }
             }
             if !self.is_spliced_inline_call(e) {
                 code.inline_call_marker(false);
@@ -701,6 +706,7 @@ impl Emitter<'_> {
             fake_continuations: machine.fake_continuations.iter().copied().collect(),
             bound_continuations: HashSet::default(),
             inlined: HashSet::default(),
+            spliced: HashSet::default(),
             initializer: DeclaredInitializer::default(),
             placed_lambda: false,
             inline_lambda_frames: None,
@@ -877,6 +883,12 @@ impl Emitter<'_> {
     /// [`Self::leave_inlined_invokes_unmarked`].
     pub(super) fn borrows_caller_continuation(&self) -> bool {
         self.transformed_suspensions.kept_for_inlining
+    }
+
+    /// Record that call `e` was spliced in place rather than emitted as a real invoke, so it
+    /// opened no `BeforeSuspend` marker and must not emit a trailing `AfterSuspend`.
+    pub(super) fn note_spliced_suspension_call(&mut self, e: ExprId) {
+        self.transformed_suspensions.spliced.insert(e);
     }
 
     /// Whether suspension point `e` is written between its markers.

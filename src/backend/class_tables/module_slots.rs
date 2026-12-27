@@ -737,10 +737,11 @@ impl Planner<'_> {
                     slot,
                     edge.declared_type,
                     edge.implementation_type,
+                    // A member extension's receiver is an operand like any other.
                     super::accessor_operands(
                         &edge.declared_contexts,
                         &edge.implementation_contexts,
-                        None,
+                        edge.declared_receiver.zip(edge.implementation_receiver),
                     ),
                 )),
                 // A `val` overridden by a `var` adds a setter the base never had.

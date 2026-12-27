@@ -226,11 +226,25 @@ pub(super) fn load_package_property(
         compiled,
     )?;
     loaded.module = module.map(str::to_owned);
-    loaded.getter_dereference = super::direct_c_calls::authenticate_dereference(
+    loaded.getter_dereference = match super::direct_c_calls::authenticate_dereference(
         package,
         native_interop_library,
         &loaded.declaration,
-    )?;
+    )? {
+        Some(function) => Some(function),
+        None => match super::direct_c_calls::authenticate_global(
+            package,
+            native_interop_library,
+            &loaded.declaration,
+        )? {
+            Some(function) => Some(function),
+            None => super::direct_c_calls::authenticate_address(
+                package,
+                native_interop_library,
+                &loaded.declaration,
+            )?,
+        },
+    };
     Ok(loaded)
 }
 

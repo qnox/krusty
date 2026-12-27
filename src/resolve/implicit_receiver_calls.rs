@@ -114,14 +114,9 @@ impl Checker<'_> {
         };
         if rung.selection.is_none() {
             if member_mapping_failure.is_none() {
-                member_mapping_failure = self
-                    .unanimous_callable_mapping_failure(
-                        scope,
-                        call,
-                        args,
-                        &type_args,
-                        &rung.overloads,
-                    )
+                member_mapping_failure = rung
+                    .mapping
+                    .unanimous_failure()
                     .map(|(failure, candidate)| MemberMappingFailure { failure, candidate });
             }
             if !rejected_candidates.is_empty() {

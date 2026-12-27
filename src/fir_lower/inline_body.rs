@@ -24,8 +24,16 @@ pub(super) fn first_body_line(ir: &crate::ir::IrFile, body: ExprId) -> Option<u3
             return (line != 0).then_some(line);
         }
         expression = match ir.expr(expression).clone() {
-            IrExpr::Block { stmts, value } => stmts.first().copied().or(value)?,
+            // A value inline-return frame opens on its result declaration, which has no line of
+            // its own: the body's first line is the frame loop's.
+            IrExpr::Block { stmts, value } => stmts
+                .iter()
+                .copied()
+                .find(|statement| !is_frame_result_declaration(ir, *statement))
+                .or(value)?,
             IrExpr::TypeOp { arg, .. } => arg,
+            // The frame loop stores the body's result into the frame's result slot.
+            IrExpr::SetValue { value, .. } => value,
             // A unit or value inline-return frame is a `while` around the body. The frame has
             // no line of its own; the first line is still the body's.
             IrExpr::While { body, label, .. }
@@ -38,6 +46,12 @@ pub(super) fn first_body_line(ir: &crate::ir::IrFile, body: ExprId) -> Option<u3
             _ => return None,
         };
     }
+}
+
+/// Whether `statement` declares the result slot of a value inline-return frame.
+fn is_frame_result_declaration(ir: &crate::ir::IrFile, statement: ExprId) -> bool {
+    matches!(ir.expr(statement), IrExpr::Variable { .. })
+        && ir.inline_return_frames.contains_key(&statement)
 }
 
 /// The closing-brace line of a lambda whose body is only its implicit `Unit` return. kotlinc marks

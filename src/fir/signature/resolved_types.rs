@@ -35,6 +35,11 @@ impl ResolvedTy {
     pub const fn get(self) -> Ty {
         self.0
     }
+
+    /// The types of a run of published types.
+    pub fn types(published: &[Self]) -> Vec<Ty> {
+        published.iter().map(|ty| ty.0).collect()
+    }
 }
 
 /// Expansion of a published type alias. [`ResolvedTy`] rejects a type that mentions an error, so
