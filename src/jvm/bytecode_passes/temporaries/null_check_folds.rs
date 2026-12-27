@@ -387,7 +387,16 @@ fn kotlinc_could_rewrite(
         target,
         generated_receiver || dead_code_removed || op == IFNULL,
     ) else {
-        return body.protected_bound_at(target);
+        // A protected range's bound at the target may be a rewrite kotlinc makes, but its matcher
+        // still needs the reload to follow the check: an instruction in between (the `nop` that
+        // opens a try body) ends the match.
+        let reloaded = if op == IFNONNULL {
+            body.insn_at(target)
+        } else {
+            body.next_insn(jump)
+        };
+        return body.protected_bound_at(target)
+            && reloaded.is_some_and(|at| reload(body, Some(at), slot).is_some());
     };
     if op == IFNULL
         && preserved_boundary_intervenes(body, start, target, preserved_unreachable_labels)
