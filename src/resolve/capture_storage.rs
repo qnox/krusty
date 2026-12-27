@@ -215,7 +215,6 @@ pub(super) enum ConstructorArgumentUses<'a> {
         expressions: &'a HashMap<ExprId, ExprLowering>,
         types: &'a [Ty],
         delegations: &'a HashMap<DeclId, ResolvedCtorDelegation>,
-        whole_arrays: &'a crate::fx_hash::HashSet<ExprId>,
     },
 }
 
@@ -241,15 +240,19 @@ impl ConstructorArgumentUses<'_> {
 
     /// Whether the construction site packs this argument into the superclass vararg array.
     fn packs_argument(self, file: &File, declaration: DeclId, argument: ExprId) -> bool {
-        let Self::Checked {
-            delegations,
-            whole_arrays,
-            ..
-        } = self
-        else {
+        let Self::Checked { delegations, .. } = self else {
             return false;
         };
-        is_packed_super_argument(file, declaration, argument, delegations, whole_arrays)
+        is_packed_super_argument(file, declaration, argument, delegations)
+    }
+}
+
+impl ResolvedCtorDelegation {
+    /// The vararg slot whose array an anonymous object's construction site builds and forwards as
+    /// one constructor parameter: from elements, spreads, an array passed by name, or no argument
+    /// at all. A defaulted vararg has no array there.
+    pub(crate) fn packed_vararg(&self) -> Option<usize> {
+        self.vararg.filter(|vararg| !self.omitted.contains(vararg))
     }
 }
 
@@ -258,7 +261,6 @@ fn is_packed_super_argument(
     declaration: DeclId,
     argument: ExprId,
     delegations: &HashMap<DeclId, ResolvedCtorDelegation>,
-    whole_arrays: &crate::fx_hash::HashSet<ExprId>,
 ) -> bool {
     let (Some(selected), Decl::Class(class)) =
         (delegations.get(&declaration), file.decl(declaration))
@@ -269,7 +271,11 @@ fn is_packed_super_argument(
         .base_args
         .iter()
         .position(|candidate| *candidate == argument)
-        .is_some_and(|index| selected.packs_argument(index, &class.base_args, whole_arrays))
+        .is_some_and(|index| {
+            selected
+                .packed_vararg()
+                .is_some_and(|vararg| selected.argument_slots.get(index) == Some(&vararg))
+        })
 }
 
 pub(super) fn anonymous_body_expressions(
@@ -1021,7 +1027,6 @@ impl Checker<'_> {
             declaration,
             argument,
             &self.resolved_primary_ctor_delegations,
-            &self.resolved_whole_array_vararg_args,
         ) {
             return AnonymousSuperDisposition::Forward;
         }

@@ -89,7 +89,6 @@ fn anonymous_lambda_it_binding_uses_selected_value_parameter_shape() {
         let mut expressions = HashMap::default();
         expressions.insert(lambda, ExprLowering::Lambda(LambdaInfo::default()));
         let delegations = HashMap::default();
-        let whole_arrays = crate::fx_hash::HashSet::default();
         assert!(anonymous_class_uses_name(
             &file,
             class,
@@ -116,7 +115,6 @@ fn anonymous_lambda_it_binding_uses_selected_value_parameter_shape() {
                 expressions: &expressions,
                 types: &types,
                 delegations: &delegations,
-                whole_arrays: &whole_arrays,
             };
             assert_eq!(
                 anonymous_class_uses_name(&file, class, &[], "it", false, uses),

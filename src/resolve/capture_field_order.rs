@@ -310,7 +310,6 @@ impl super::Checker<'_> {
                                 expressions: &self.expr_lowers,
                                 types: &self.expr_types,
                                 delegations: &self.resolved_primary_ctor_delegations,
-                                whole_arrays: &self.resolved_whole_array_vararg_args,
                             },
                         forwarded: Some(forwarded),
                     },

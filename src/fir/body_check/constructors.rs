@@ -780,15 +780,13 @@ impl BodyFirChecker<'_> {
                     let parameter = u32::try_from(parameter).map_err(|_| {
                         self.failure(Some(span), BodyCheckFailureKind::UnsupportedCallShape)
                     })?;
-                    // A forwarded array passed whole is the vararg parameter itself.
                     let forwarded = forwarded.contains(argument);
                     let value = if forwarded {
                         self.forwarded_super_argument(*argument, parameter_ty, parameter)?
                     } else {
                         self.expression(*argument)?
                     };
-                    if forwarded || Some(parameter as usize) != vararg {
-                        saw_vararg |= Some(parameter as usize) == vararg;
+                    if Some(parameter as usize) != vararg {
                         let target = self.resolved_type(span, parameter_ty)?;
                         return Ok(FirCallArgument::Expression {
                             parameter,
@@ -1231,15 +1229,7 @@ fn add_constructor_delegation(
         } else {
             Vec::new()
         };
-        let packed = transient.filter(|_| anonymous).and_then(|transient| {
-            let Decl::Class(source) = checker.file.decl(transient) else {
-                return None;
-            };
-            resolved.packed_vararg(
-                &source.base_args,
-                &checker.info.resolved_whole_array_vararg_args,
-            )
-        });
+        let packed = resolved.packed_vararg().filter(|_| anonymous);
         let arguments = checker.checked_constructor_arguments_forwarding(
             span,
             ForwardedConstructorArguments {

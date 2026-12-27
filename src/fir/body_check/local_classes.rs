@@ -2010,10 +2010,7 @@ impl BodyFirChecker<'_> {
                     resolved.argument_slots.clone(),
                     resolved.argument_types.clone(),
                     resolved
-                        .packed_vararg(
-                            &class.base_args,
-                            &self.info.resolved_whole_array_vararg_args,
-                        )
+                        .packed_vararg()
                         .and_then(|slot| Some((slot, *resolved.target.params().get(slot)?))),
                 )
             });
@@ -2126,7 +2123,12 @@ impl BodyFirChecker<'_> {
             .zip(argument_slots)
             .filter(|(_, slot)| **slot == vararg)
             .map(|(argument, _)| {
-                let spread = self.file.is_spread_arg(*argument);
+                // An array passed by name is spread into the vararg, as `*array` is.
+                let spread = self.file.is_spread_arg(*argument)
+                    || self
+                        .info
+                        .resolved_whole_array_vararg_args
+                        .contains(argument);
                 let expected = if spread {
                     array
                 } else {

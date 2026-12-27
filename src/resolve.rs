@@ -1897,35 +1897,6 @@ pub struct ResolvedCtorDelegation {
     low_priority: bool,
 }
 
-impl ResolvedCtorDelegation {
-    /// The vararg slot whose array an anonymous object's construction site builds and forwards as
-    /// one constructor parameter: its elements, spreads, or the empty array of no argument at all.
-    /// A named array passed whole is that argument itself, and a defaulted vararg has no array.
-    pub(crate) fn packed_vararg(
-        &self,
-        arguments: &[ExprId],
-        whole_arrays: &crate::fx_hash::HashSet<ExprId>,
-    ) -> Option<usize> {
-        let vararg = self.vararg?;
-        let whole = arguments
-            .iter()
-            .zip(&self.argument_slots)
-            .any(|(argument, slot)| *slot == vararg && whole_arrays.contains(argument));
-        (!whole && !self.omitted.contains(&vararg)).then_some(vararg)
-    }
-
-    /// Whether the source argument at `index` is one element or spread of a packed vararg.
-    pub(crate) fn packs_argument(
-        &self,
-        index: usize,
-        arguments: &[ExprId],
-        whole_arrays: &crate::fx_hash::HashSet<ExprId>,
-    ) -> bool {
-        self.packed_vararg(arguments, whole_arrays)
-            .is_some_and(|vararg| self.argument_slots.get(index) == Some(&vararg))
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum ConstructorParameterConstraint {
     /// The declared parameter has a concrete type and is checked normally.
