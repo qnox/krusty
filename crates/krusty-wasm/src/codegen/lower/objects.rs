@@ -2619,9 +2619,11 @@ impl Body<'_> {
         &mut self,
         class: ClassId,
         ordinal: u32,
-        external: Option<krusty::fir::ExternalCallableId>,
+        external: Option<&krusty::ir::IrExternalConstructorTarget>,
+        selected_frame: &[Ty],
     ) -> Result<(u32, Vec<Ty>), Unsupported> {
-        if let Some(external) = external {
+        if let Some(target) = external {
+            let (external, default_entry) = (target.declaration, target.default_entry);
             let parent = self.ir.classes[class as usize].superclass;
             let fact = self
                 .callables
@@ -2641,7 +2643,7 @@ impl Body<'_> {
                 .ok_or("a selected superclass initializer without its canonical identity")?;
             let (owner, function, signature) = self
                 .laid_out_classes
-                .published_initializer(identity, self.module)?
+                .published_initializer(identity, default_entry, self.module)?
                 .ok_or("a selected superclass initializer without its published constructor")?;
             if self
                 .classifiers
@@ -2654,11 +2656,23 @@ impl Body<'_> {
                     "a selected superclass initializer with a different producer class".into(),
                 );
             }
-            let parameters = fact
+            let mut parameters = fact
                 .declared_params
                 .as_deref()
                 .unwrap_or(&fact.params)
                 .to_vec();
+            // A default-argument entry takes the constructor's whole frame, then one `Int` mask
+            // word per 32 of its parameters.
+            if default_entry {
+                let masks = krusty::backend::default_arguments::mask_words(parameters.len());
+                parameters.extend(std::iter::repeat_n(Ty::Int, masks));
+            }
+            // The enclosing instance of an inner superclass leads the frame, ahead of the declared
+            // parameters; the delegation selects it with them.
+            let enclosing = selected_frame
+                .get(..target.prefix as usize)
+                .ok_or("a selected superclass initializer without its enclosing instance")?;
+            parameters.splice(0..0, enclosing.iter().copied());
             if !super::super::laid_out_classes::constructor_frame_matches(
                 self.module,
                 &parameters,
@@ -2766,8 +2780,8 @@ impl Body<'_> {
                     declaration.super_ctor.ordinal,
                     self.ir
                         .external_super_constructors
-                        .get(&declaration.fq_name_id())
-                        .map(|edge| edge.declaration),
+                        .get(&declaration.fq_name_id()),
+                    &declaration.super_ctor_params,
                 )?;
                 self.delegate(constructor, &params, 0, &declaration.super_args)?;
             }
@@ -2876,13 +2890,14 @@ impl Body<'_> {
                         let (constructor, params) = self.laid_out_constructor(
                             class,
                             target.ordinal,
-                            self.ir
-                                .external_secondary_super_constructors
-                                .get(&(
-                                    declaration.fq_name_id(),
-                                    u32::try_from(ordinal).expect("a constructor ordinal fits u32"),
-                                ))
-                                .map(|edge| edge.declaration),
+                            self.ir.external_secondary_super_constructors.get(&(
+                                declaration.fq_name_id(),
+                                u32::try_from(ordinal).expect("a constructor ordinal fits u32"),
+                            )),
+                            match &secondary.delegate {
+                                CtorDelegateTarget::Super { target_params, .. } => target_params,
+                                _ => &[],
+                            },
                         )?;
                         self.delegate(constructor, &params, 0, &secondary.delegate_args)?;
                     }
