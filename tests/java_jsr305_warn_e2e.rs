@@ -316,3 +316,131 @@ fn a_recently_nullable_result_is_reported() {
     let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
     assert_warns_like_kotlinc(kotlin, &classpath, &[], &expected);
 }
+
+/// The same result committed to a type that rejects `null` is a mismatch, until data flow proves
+/// it is not `null`.
+#[test]
+fn a_possibly_null_result_passed_where_null_is_rejected_is_reported() {
+    let classpath = compile_java(&[
+        (
+            "lib/MaybeResults.java",
+            "package lib;\n\
+             import java.lang.annotation.*;\n\
+             @javax.annotation.Nonnull(when = javax.annotation.meta.When.MAYBE)\n\
+             @javax.annotation.meta.TypeQualifierDefault(ElementType.METHOD)\n\
+             @Retention(RetentionPolicy.RUNTIME)\n\
+             public @interface MaybeResults {}\n",
+        ),
+        (
+            "lib/Api.java",
+            "package lib;\n\
+             import java.util.List;\n\
+             public class Api {\n\
+             \x20   @MaybeResults public String text() { return null; }\n\
+             \x20   @MaybeResults public List<String> all() { return null; }\n\
+             \x20   public static void save(String s) {}\n\
+             }\n",
+        ),
+    ]);
+    let kotlin = "import lib.Api\n\
+        \n\
+        fun take(value: String) {}\n\
+        fun takeAny(value: String?) {}\n\
+        fun <T> same(value: T) {}\n\
+        \n\
+        fun use(api: Api, flag: Boolean) {\n\
+        \x20   val a: String = api.text()\n\
+        \x20   val b: Any = api.text()\n\
+        \x20   val c: String? = api.text()\n\
+        \x20   take(api.text())\n\
+        \x20   takeAny(api.text())\n\
+        \x20   same(api.text())\n\
+        \x20   val d: List<String> = api.all()\n\
+        \x20   var e = \"\"\n\
+        \x20   e = api.text()\n\
+        \x20   val f: String = if (flag) api.text() else \"\"\n\
+        \x20   val g = api.text()\n\
+        \x20   take(g)\n\
+        \x20   if (g != null) take(g)\n\
+        \x20   take(api.text() ?: \"\")\n\
+        \x20   take(api.text()!!)\n\
+        \x20   val h: String = if (flag) api.text() else api.text()\n\
+        \x20   val i: String = run { api.text() }\n\
+        \x20   val j: String = (api.text())\n\
+        }\n\
+        \n\
+        fun block(api: Api): String {\n\
+        \x20   return api.text()\n\
+        }\n\
+        \n\
+        fun expression(api: Api): String = api.text()\n";
+    let expected = [
+        mismatch("8:21", "String?", "String"),
+        mismatch("9:18", "String?", "Any"),
+        mismatch("11:10", "String?", "String"),
+        mismatch("14:27", "(Mutable)List<String!>?", "List<String>"),
+        mismatch("16:9", "String?", "String"),
+        mismatch("19:10", "String?", "String"),
+        mismatch("24:21", "String?", "String"),
+        mismatch("25:22", "String?", "String"),
+        mismatch("29:12", "String?", "String"),
+        mismatch("32:36", "String?", "String"),
+    ];
+    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+    assert_warns_like_kotlinc(kotlin, &classpath, &[], &expected);
+    assert_warns_like_kotlinc(kotlin, &classpath, &["-Xjsr305=ignore"], &[]);
+}
+
+/// An operator convention, a loop or a property write that selects an extension declared on a
+/// nullable receiver is safe on a possibly-null result; `in` reports its container.
+#[test]
+fn a_possibly_null_result_reaching_a_nullable_receiver_convention_is_not_reported() {
+    let classpath = compile_java(&[
+        (
+            "lib/MaybeResults.java",
+            "package lib;\n\
+             import java.lang.annotation.*;\n\
+             @javax.annotation.Nonnull(when = javax.annotation.meta.When.MAYBE)\n\
+             @javax.annotation.meta.TypeQualifierDefault(ElementType.METHOD)\n\
+             @Retention(RetentionPolicy.RUNTIME)\n\
+             public @interface MaybeResults {}\n",
+        ),
+        (
+            "lib/Api.java",
+            "package lib;\n\
+             import java.util.List;\n\
+             public class Api {\n\
+             \x20   @MaybeResults public Api self() { return null; }\n\
+             \x20   @MaybeResults public List<String> all() { return null; }\n\
+             }\n",
+        ),
+    ]);
+    let kotlin = "import lib.Api\n\
+        \n\
+        fun keep(value: Any?) {}\n\
+        operator fun Api?.plus(n: Int) = n\n\
+        operator fun Api?.unaryMinus() = 1\n\
+        operator fun Api?.get(n: Int) = n\n\
+        operator fun Api?.set(n: Int, value: Int) {}\n\
+        operator fun Api?.iterator() = listOf(1).iterator()\n\
+        operator fun Api?.compareTo(n: Int) = n\n\
+        operator fun Api?.contains(n: Int) = true\n\
+        var Api?.mark: Int\n\
+        \x20   get() = 0\n\
+        \x20   set(value) {}\n\
+        \n\
+        fun use(api: Api) {\n\
+        \x20   keep(api.self() + 1)\n\
+        \x20   keep(-api.self())\n\
+        \x20   keep(api.self()[0])\n\
+        \x20   api.self()[0] = 1\n\
+        \x20   for (item in api.self()) keep(item)\n\
+        \x20   keep(api.self() < 1)\n\
+        \x20   keep(1 in api.self())\n\
+        \x20   api.self().mark = 1\n\
+        \x20   keep(api.self().mark)\n\
+        \x20   keep(\"a\" in api.all())\n\
+        }\n";
+    let expected = unsafe_receiver("25:17", "(Mutable)List<String!>?");
+    assert_warns_like_kotlinc(kotlin, &classpath, &[], &[&expected]);
+}
