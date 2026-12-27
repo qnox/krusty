@@ -390,10 +390,24 @@ pub(in super::super) fn expand_calls_from(
 fn lambdas_of_inline_bodies(ir: &IrFile) -> HashSet<FunId> {
     let mut created = HashSet::default();
     let mut seen = HashSet::default();
+    // A default of an inline function's parameter is copied into each call that omits it, and the
+    // lambda it writes is the one implementation they all expand.
     let mut pending: Vec<ExprId> = ir
         .inline_only_fns
         .iter()
-        .filter_map(|function| ir.functions.get(*function as usize)?.body)
+        .flat_map(|function| {
+            let body = ir
+                .functions
+                .get(*function as usize)
+                .and_then(|function| function.body);
+            let defaults = ir
+                .param_defaults(*function)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .copied();
+            body.into_iter().chain(defaults)
+        })
         .collect();
     while let Some(expression) = pending.pop() {
         if !seen.insert(expression) {
@@ -865,6 +879,8 @@ impl Expansion {
             value: Some(value),
         };
         ir.inline_regions.insert(site);
+        // The site is no longer a call: the suspensions of the expanded body are its own points.
+        ir.suspend_calls.remove(&site);
         let mut copies = spliced.copies.into_values().collect::<Vec<_>>();
         copies.sort_unstable();
         for copy in copies {

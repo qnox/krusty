@@ -35,6 +35,24 @@ fun replaced(text: java.lang.String): Any {
     return items[0]
 }
 
+// An inline function takes the variable at its declared type: no cast of the array, and each
+// element is cast as it is read.
+fun iterated(text: java.lang.String): Int {
+    var items: Array<out Any> = arrayOf(1)
+    items = text.split(",")
+    var total = 0
+    items.forEach { total += 1 }
+    return total
+}
+
+fun iteratedKotlin(source: Array<String>): Int {
+    var items: Array<out Any> = arrayOf(1)
+    items = source
+    var total = 0
+    items.forEach { total += 1 }
+    return total
+}
+
 fun writtenCast(items: Array<out Any>): Int {
     @Suppress("UNCHECKED_CAST")
     items as Array<String>
@@ -54,6 +72,8 @@ fun box(): String {
     if (reassigned(text) != 3) return "reassigned"
     if (assignedLater(text) != 3) return "assigned later"
     if (replaced(text) != "a") return "replaced"
+    if (iterated(text) != 3) return "iterated"
+    if (iteratedKotlin(arrayOf("a", "b")) != 2) return "iterated Kotlin"
     if (writtenCast(arrayOf("ab", "c")) != 4) return "written cast"
     return "OK"
 }

@@ -838,6 +838,11 @@ impl Emitter<'_> {
             let source = self.emit_consumed_operand(arg, code);
             return (source, source);
         }
+        if !self.is_elvis_safe_call_selector(arg) {
+            if let Some(source) = self.emit_erased_invocation_box(arg, type_operand, code) {
+                return (source, source);
+            }
+        }
         // A reference target reads an erased result narrowed to a scalar as the callee returned
         // it: kotlinc coerces the `Object` slot straight to the consumer and never unboxes it.
         match self.erased_scalar_result(arg) {
