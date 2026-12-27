@@ -70,11 +70,13 @@ impl<'a> VisibleTypeAliases<'a> {
         }
     }
 
-    /// Fully expand `target`, the right-hand side of `declaration`. `expands` leaves the uses of
-    /// an alias it rejects in place. `spellings` records each rewritten occurrence as written.
+    /// Fully expand `target`, the right-hand side of `declaration`, whose type parameters are
+    /// `formals`. Each alias's own type parameters shadow the aliases of the same name in its
+    /// right-hand side. `expands` leaves the uses of an alias it rejects in place. `spellings` records each rewritten occurrence as written.
     pub(crate) fn expand(
         &self,
         declaration: TypeName,
+        formals: &[String],
         target: &TypeRef,
         expands: &dyn Fn(&VisibleTypeAlias) -> bool,
         spellings: &mut HashMap<Span, TypeRef>,
@@ -87,7 +89,7 @@ impl<'a> VisibleTypeAliases<'a> {
             recursion: None,
         };
         let mut expanded = target.clone();
-        walk.expand(&mut expanded);
+        walk.expand(&mut expanded, formals);
         match walk.recursion {
             Some(recursion) => Err(recursion),
             None => Ok(expanded),
@@ -105,18 +107,22 @@ struct Walk<'a, 'w> {
 }
 
 impl Walk<'_, '_> {
-    fn expand(&mut self, ty: &mut TypeRef) {
+    /// `parameters` are the type parameters in scope where `ty` is written.
+    fn expand(&mut self, ty: &mut TypeRef, parameters: &[String]) {
         // Nothing more to learn once the declaration itself is known to be recursive.
         if self.recursion == Some(TypeAliasRecursion::OfDeclaration) {
             return;
         }
         if ty.fun_params.is_empty() && ty.name != "<fun>" {
-            let alias = self.aliases.by_spelling.get(ty.name.as_str()).copied();
+            let is_parameter = ty.targs.is_empty() && parameters.contains(&ty.name);
+            let alias = (!is_parameter)
+                .then(|| self.aliases.by_spelling.get(ty.name.as_str()).copied())
+                .flatten();
             if let Some(alias) =
                 alias.filter(|alias| ty.targs.len() == alias.formals.len() && (self.expands)(alias))
             {
                 for argument in &mut ty.targs {
-                    self.expand(argument);
+                    self.expand(argument, parameters);
                 }
                 if self.inside.contains(&alias.declaration) {
                     if self.inside[0] == alias.declaration {
@@ -138,7 +144,12 @@ impl Walk<'_, '_> {
                 // The spelling this rewrite is about to destroy — its name and AS-SPELLED type
                 // arguments — kept for `@Metadata`'s `Type.abbreviated_type` (`File::alias_spellings`).
                 let spelled = ty.clone();
+                // The right-hand side is expanded where it is written, under the alias's own type
+                // parameters, and only then receives the use's arguments.
                 let mut expanded = alias.target.clone();
+                self.inside.push(alias.declaration);
+                self.expand(&mut expanded, &alias.formals);
+                self.inside.pop();
                 if !alias.formals.is_empty() {
                     substitute_type_alias_parameters(&mut expanded, &alias.formals, &ty.targs);
                 }
@@ -149,9 +160,6 @@ impl Walk<'_, '_> {
                     ty.out_projection() || out_projection,
                 );
                 ty.span = span;
-                self.inside.push(alias.declaration);
-                self.expand(ty);
-                self.inside.pop();
                 // AFTER the recursive expansion, so an alias chain records the OUTERMOST spelling:
                 // `typealias Chain = Cargo` used as `Chain` writes `Chain`, as kotlinc does.
                 self.spellings.insert(span, spelled);
@@ -159,13 +167,13 @@ impl Walk<'_, '_> {
             }
         }
         if let Some(argument) = &mut ty.arg {
-            self.expand(argument);
+            self.expand(argument, parameters);
         }
         for argument in &mut ty.targs {
-            self.expand(argument);
+            self.expand(argument, parameters);
         }
         for parameter in &mut ty.fun_params {
-            self.expand(parameter);
+            self.expand(parameter, parameters);
         }
     }
 }

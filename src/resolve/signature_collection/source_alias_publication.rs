@@ -137,6 +137,7 @@ pub(in crate::resolve) fn publish_source_alias(
     // including the ones already found to be recursive.
     if let Err(recursion) = visible.expand(
         alias.identity,
+        alias.formals,
         alias.target,
         &|_| true,
         &mut crate::fx_hash::HashMap::default(),
@@ -164,6 +165,7 @@ pub(in crate::resolve) fn publish_source_alias(
     };
     let Ok(expanded_target) = visible.expand(
         alias.identity,
+        alias.formals,
         alias.target,
         &expands,
         &mut target_spellings,

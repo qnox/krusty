@@ -541,7 +541,11 @@ fn a_recursive_typealias_is_reported_like_kotlinc() {
              typealias F2 = (F1) -> Int\n\
              typealias F3 = (F1) -> Int\n\
              typealias Reaches = A\n\
-             fun use(a: A, reaches: Reaches) {}\n",
+             fun use(a: A, reaches: Reaches) {}\n\
+             typealias Box<T> = List<T>\n\
+             typealias T = Box<String>\n\
+             typealias Twice<T> = Box<Box<T>>\n\
+             fun shadowed(t: T, twice: Twice<T>): Int = t.size + twice.size\n",
         )],
         &[],
     );
