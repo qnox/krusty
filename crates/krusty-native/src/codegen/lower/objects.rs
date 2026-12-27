@@ -338,7 +338,16 @@ impl<'a> FileLowering<'a> {
                 )?);
             }
             let singleton = if self.ir.classes[class as usize].is_object {
-                let slot = self.declare_local_data(&format!("kt_singleton_{base}"), true)?;
+                let slot = match self
+                    .singleton_slot_exports
+                    .get(&self.ir.classes[class as usize].fq_name)
+                {
+                    Some(symbol) => self
+                        .module
+                        .declare_data(symbol, Linkage::Export, true, false)
+                        .map_err(|error| declined!("declaring `{symbol}` ({error})"))?,
+                    None => self.declare_local_data(&format!("kt_singleton_{base}"), true)?,
+                };
                 let getter =
                     self.declare_local_function(&format!("kt_singleton_{base}_get"), &[], any())?;
                 Some((slot, getter))
@@ -2814,21 +2823,53 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             let instance = krusty::backend::instance_links::InstanceEntry::Object(classifier);
             if let Some(symbol) = self.file.dependency_instances.get(&instance) {
                 let id = self.file.import(symbol, &[], Ty::obj_name(classifier))?;
-                let func_ref = self.func_ref(id);
-                let call = self.emit_call(func_ref, &[])?;
-                return Ok(Some(self.builder.inst_results(call)[0]));
+                let slot = self
+                    .file
+                    .import_data(&super::super::super::symbols::singleton_slot_symbol(symbol))?;
+                return Ok(Some(self.published_or_get(slot, id)?));
             }
         }
         let class = self.file.class_of(classifier, "the object")?;
-        let Some((_, getter)) = self.file.classes[class as usize].singleton else {
+        let Some((slot, getter)) = self.file.classes[class as usize].singleton else {
             return Err(declined!(
                 "a singleton value of `{}`, which is not an object declaration",
                 classifier.render()
             ));
         };
+        // A published instance is what the getter answers, whatever else it would check first: a
+        // failed construction clears the slot, so only an absent one needs the getter. A
+        // `ThreadLocal` object keeps its instances elsewhere and always asks.
+        let per_thread = self.file.ir.classes[class as usize]
+            .applied_annotations
+            .declares(krusty::types::wk::thread_local());
+        if per_thread {
+            let func_ref = self.func_ref(getter);
+            let call = self.emit_call(func_ref, &[])?;
+            return Ok(Some(self.builder.inst_results(call)[0]));
+        }
+        Ok(Some(self.published_or_get(slot, getter)?))
+    }
+
+    /// The instance in `slot`, else what `getter` answers.
+    fn published_or_get(&mut self, slot: DataId, getter: FuncId) -> Result<Value, Unsupported> {
+        let address = self.data_address(slot);
+        let current = self.builder.ins().load(types::I64, trusted(), address, 0);
+        let absent = self.is_null(current);
+        let ask = self.builder.create_block();
+        let done = self.builder.create_block();
+        self.builder.append_block_param(done, types::I64);
+        self.builder
+            .ins()
+            .brif(absent, ask, &[], done, &[current.into()]);
+        self.continue_in(ask);
         let func_ref = self.func_ref(getter);
         let call = self.emit_call(func_ref, &[])?;
-        Ok(Some(self.builder.inst_results(call)[0]))
+        let instance = self.builder.inst_results(call)[0];
+        if !self.terminated {
+            self.builder.ins().jump(done, &[instance.into()]);
+        }
+        self.continue_in(done);
+        Ok(self.builder.block_params(done)[0])
     }
 }
 

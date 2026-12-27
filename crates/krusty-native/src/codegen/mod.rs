@@ -572,6 +572,20 @@ impl CraneliftBackend {
                 return None;
             }
         };
+        // The slot of an object another file reads is linked under the name of the entry that
+        // answers it, which the declaring and the reading file both derive from the one link.
+        let singleton_slot_exports: krusty::fx_hash::HashMap<krusty::types::TypeName, String> =
+            file.dependency_exports
+                .instance_entries()
+                .iter()
+                .zip(instances.iter())
+                .filter_map(|((instance, _), (_, symbol))| match instance {
+                    krusty::backend::instance_links::InstanceEntry::Object(classifier) => {
+                        Some((*classifier, crate::symbols::singleton_slot_symbol(symbol)))
+                    }
+                    _ => None,
+                })
+                .collect();
         for (entry, symbol) in instances {
             let signature = match krusty::backend::DependencyFunctionSignature::from_ir(
                 &file.ir, entry, None,
@@ -946,6 +960,7 @@ impl Backend for CraneliftBackend {
                 dependency_symbols: &state.dependency_symbols,
                 dependency_default_entries: &state.dependency_default_entries,
                 dependency_instances: &instance_reads,
+                singleton_slot_exports: &singleton_slot_exports,
                 dependency_interface_numbers: &mut dependency_interface_numbers,
                 unimplementable_interface_members: &mut state.unimplementable_interface_members,
                 program_declarations: &mut state.program_declarations,
