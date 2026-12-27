@@ -12,7 +12,10 @@ use super::conditional_branch::terminal_value_expressions;
 use super::selected_argument_commitment::{
     indexed_operator_argument_parameters, CalleeDeclaration,
 };
-use super::{Checker, ExprLowering, ResolvedCall, StmtLowering, SyntheticOperatorCall};
+use super::{
+    CallableReferenceTarget, Checker, ExprLowering, ResolvedCall, StmtLowering,
+    SyntheticOperatorCall,
+};
 use crate::ast::{BinOp, Expr, ExprId, Stmt, StmtId};
 use crate::diag::Span;
 use crate::fx_hash::HashMap;
@@ -336,6 +339,13 @@ impl Checker<'_> {
                 Expr::Unary { operand, .. } => {
                     uses.insert(operand.0, ReceiverUse::Expression(used));
                 }
+                // A class literal selects nothing on its receiver.
+                Expr::CallableRef {
+                    receiver: Some(receiver),
+                    name,
+                } if name != "class" => {
+                    uses.insert(receiver.0, ReceiverUse::Expression(used));
+                }
                 Expr::Binary { op, lhs, .. }
                     if !matches!(
                         op,
@@ -415,15 +425,35 @@ impl Checker<'_> {
     /// Whether the selection `used` makes on its receiver is an extension declared on a receiver
     /// that accepts `null`.
     fn receiver_use_admits_null(&self, used: ReceiverUse) -> bool {
+        // Written type arguments fix what the receiver accepts; an inferred one follows the value.
+        let written = matches!(used, ReceiverUse::Expression(used)
+            if self.has_checked_explicit_type_arguments(used));
         let call_receiver = |call: &ResolvedCall| {
             call.extension_receiver_types()
-                .map(|(declared, applied)| declared.unwrap_or(applied))
+                .map(|(declared, applied)| match declared {
+                    Some(declared) if !written => declared,
+                    _ => applied,
+                })
         };
         let declared = match used {
             ReceiverUse::Expression(used) => match self.resolved_calls.get(&used) {
                 Some(call) => call_receiver(call),
                 None => match self.expr_lowers.get(&used) {
                     Some(ExprLowering::ExtensionPropertyGet { access }) => access.property.receiver,
+                    Some(
+                        ExprLowering::CallableReference {
+                            target: CallableReferenceTarget::Extension { callable, .. },
+                            ..
+                        }
+                        | ExprLowering::AdaptedCallableReference {
+                            target: CallableReferenceTarget::Extension { callable, .. },
+                            ..
+                        },
+                    ) => callable
+                        .generic_sig
+                        .as_ref()
+                        .and_then(|signature| signature.receiver)
+                        .or(callable.source_receiver),
                     Some(ExprLowering::MemberExtensionPropertyRead { receiver, .. }) => {
                         Some(*receiver)
                     }
