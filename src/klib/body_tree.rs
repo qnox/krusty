@@ -654,6 +654,9 @@ struct Translation<'a> {
     next_lambda: u32,
     next_inline_block: u32,
     active_inline_functions: HashSet<(bool, crate::ir::FunId)>,
+    /// The declarations of the old value a postfix `++` or `--` expression keeps: checked lowering
+    /// declares them like a source local, and they have no source name.
+    postfix_temporaries: HashSet<ExprId>,
 }
 
 /// The values one common-IR function body reads by slot.
@@ -699,6 +702,7 @@ impl<'a> Translation<'a> {
             next_lambda: 0,
             next_inline_block: 0,
             active_inline_functions: HashSet::default(),
+            postfix_temporaries: HashSet::default(),
         }
     }
 }
@@ -740,7 +744,9 @@ impl Translation<'_> {
                 }
                 _ => *ty,
             };
-            let name = if *named {
+            let name = if self.postfix_temporaries.contains(&statement) {
+                VariableName::Temporary(None)
+            } else if *named {
                 VariableName::Source(self.scope.ir.value_names.get(&statement)?.clone())
             } else if self.scope.ir.elvis_temporaries.contains_key(&statement) {
                 VariableName::Temporary(Some("elvis_lhs"))
@@ -755,7 +761,7 @@ impl Translation<'_> {
                 ty,
                 mutable,
                 initializer,
-                origin: if *named {
+                origin: if *named && !self.postfix_temporaries.contains(&statement) {
                     "DEFINED"
                 } else {
                     "IR_TEMPORARY_VARIABLE"
@@ -887,6 +893,9 @@ impl Translation<'_> {
                 }
             }
             IrExpr::Block { stmts, value } => {
+                if ir.postfix_updates.contains(&expression) {
+                    self.postfix_temporaries.extend(stmts.first().copied());
+                }
                 let mut statements = self.statements(stmts)?;
                 let ty = match value {
                     // A statement block's `Unit` result is the block's own.

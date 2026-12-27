@@ -7,13 +7,14 @@ pub(super) struct Case {
 }
 
 /// A library's reified inline function whose body the library serializes no template for (its
-/// `for` loop). The declaration has no legal direct call, so a target that expands dependency
+/// local delegated property). The declaration has no legal direct call, so a target that expands dependency
 /// inline bodies in IR must reject the consumer rather than call it.
 pub(super) const DECLINED_REQUIRED_INLINE_BODY: Case = Case {
     stem: "multimoduleDeclinedRequiredInlineBody",
     source: "// MODULE: lib\n\
              inline fun <reified T> countOf(value: Any, times: Int): Int {\n\
-             \x20   var count = 0\n\
+             \x20   val offset by lazy { 0 }\n\
+             \x20   var count = offset\n\
              \x20   for (index in 0 until times) if (value is T) count++\n\
              \x20   return count\n\
              }\n\
