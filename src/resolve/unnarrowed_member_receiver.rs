@@ -102,8 +102,19 @@ impl Checker<'_> {
         narrowed_members: &[crate::libraries::FunctionInfo],
     ) -> Option<(Ty, Vec<crate::libraries::FunctionInfo>)> {
         let declared = match (tower_rung.receiver, tower_rung.explicit_receiver) {
-            (Some(receiver), _) => receiver.declared_ty,
-            (None, Some(receiver)) => self.smart_cast_declared_receiver(scope, receiver)?,
+            (Some(receiver), _) => {
+                let path = NarrowPath::root_only(PathRoot::Receiver(receiver.identity));
+                self.path_has_narrowing_fact(scope, &path).then_some(())?;
+                receiver.declared_ty
+            }
+            (None, Some(receiver)) => {
+                // Only a value a flow fact narrowed has an expression before the cast: a read
+                // whose type merely differs from its declaration (a lambda parameter typed by a
+                // captured intersection) is not a smart cast.
+                let path = self.flow_read_path(receiver)?;
+                self.path_has_narrowing_fact(scope, &path).then_some(())?;
+                self.smart_cast_declared_receiver(scope, receiver)?
+            }
             (None, None) => return None,
         };
         if declared == narrowed || declared.is_nullable() || declared.mentions_error() {
@@ -138,6 +149,19 @@ impl Checker<'_> {
             })
             .collect::<Vec<_>>();
         (!members.is_empty()).then_some((declared, members))
+    }
+
+    /// Whether a flow fact, not just the read's own type, narrowed the value on `path`.
+    fn path_has_narrowing_fact(&self, scope: &CheckerScope<'_>, path: &NarrowPath) -> bool {
+        if !self.lookup_intersection_narrowing(scope, path).is_empty() {
+            return true;
+        }
+        match (&path.root, path.segments.is_empty()) {
+            (PathRoot::Value(identity), true) => self
+                .visible_flow_value(scope, *identity)
+                .is_some_and(|(name, _)| self.local_narrowing(scope, &name).is_some()),
+            _ => self.lookup_path_narrowing(scope, path).is_some(),
+        }
     }
 
     /// The type an explicit receiver read had before the smart cast that narrowed it.
