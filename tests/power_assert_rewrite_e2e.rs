@@ -295,6 +295,36 @@ fun either(a: Int, b: Int) {
     require(a == 2 || b == 1)
 }
 
+fun checked(value: Any, other: Any) {
+    require(value is String)
+    require(value !is Int)
+    require((other as String).length > 2)
+}
+
+fun mutable(value: Any) {
+    require((value as MutableList<*>).size > 0)
+}
+
+fun narrowed(value: Any) {
+    require(value is String && value.length > 2)
+}
+
+fun narrowedCast(value: Any) {
+    require(value is String && (value as String).length > 2)
+}
+
+class Holder(val count: Int) {
+    fun doubled(): Int = count * 2
+}
+
+fun Holder.positive() {
+    require(count > 0)
+}
+
+fun Holder.large() {
+    require(doubled() > 2 && this.count > 1)
+}
+
 fun worded(count: Int) {
     require(count == 3) { "count was $count" }
 }
