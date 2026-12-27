@@ -801,6 +801,7 @@ impl Checker<'_> {
                 checker.check_bodyless_property_bounds(scope, bp, declaration);
                 return;
             }
+            checker.check_inline_property_context_parameters(scope, bp);
             let property_suppression_depth = checker.push_property_declaration_policies(
                 scope,
                 &bp.annotations,
