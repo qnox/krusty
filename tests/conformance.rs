@@ -78,6 +78,8 @@ mod mock_runtime_support;
 mod native_dependency_body_conversions;
 #[path = "native_dependency_delegated_property_setter.rs"]
 mod native_dependency_delegated_property_setter;
+#[path = "native_dependency_file_private_class_properties.rs"]
+mod native_dependency_file_private_class_properties;
 #[path = "native_dependency_suspend_value_when_in_try.rs"]
 mod native_dependency_suspend_value_when_in_try;
 #[path = "plugin_box_corpus.rs"]
