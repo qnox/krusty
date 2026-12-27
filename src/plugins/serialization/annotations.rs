@@ -227,6 +227,72 @@ pub(super) fn generated_serializer_annotations() -> DeclarationAnnotations {
     }])
 }
 
+/// The serial-info applications on the property behind `element`, in source order. An element
+/// inherited from a superclass compiled apart from this file publishes none.
+pub(super) fn element_serial_info(
+    ctx: &PluginContext,
+    ir: &IrFile,
+    element: &WireElement,
+) -> Vec<AppliedAnnotation> {
+    let ElementDeclaration::Property(class) = element.declared else {
+        return Vec::new();
+    };
+    ctx.property_applications(ir, class, &element.name)
+        .filter(|application| ctx.is_serial_info_annotation(application.internal))
+        .cloned()
+        .collect()
+}
+
+/// The serial-info applications on the class itself, in source order.
+pub(super) fn class_serial_info(
+    ctx: &PluginContext,
+    ir: &IrFile,
+    class_id: ClassId,
+) -> Vec<AppliedAnnotation> {
+    ir.classes[class_id as usize]
+        .applied_annotations
+        .applications()
+        .filter(|application| ctx.is_serial_info_annotation(application.internal))
+        .cloned()
+        .collect()
+}
+
+/// The descriptor being populated: its class, the local holding it, and the class whose code
+/// populates it.
+pub(super) struct Descriptor {
+    pub(super) class: TypeName,
+    pub(super) local: u32,
+    pub(super) scope: TypeName,
+    /// The line the descriptor's initialization is attributed to.
+    pub(super) line: u32,
+}
+
+/// Push the instance `application` states onto `descriptor`. An instance this compilation cannot
+/// construct is left as a plugin residual: dropping it would change the descriptor.
+pub(super) fn push(
+    ir: &mut IrFile,
+    ctx: &PluginContext,
+    application: &AppliedAnnotation,
+    push: &BoundRuntimeFunction,
+    descriptor: Descriptor,
+) -> ExprId {
+    let Some(annotation) =
+        super::serial_annotations::instance(ir, ctx, application, descriptor.scope)
+    else {
+        return ir.add_expr(IrExpr::PluginPlaceholder {
+            plugin: "serialization",
+            kind: "serial-info-annotation",
+            exprs: Vec::new(),
+            data: vec![application.internal],
+            types: Vec::new(),
+        });
+    };
+    let receiver = ir.add_expr(IrExpr::GetValue(descriptor.local));
+    let call = SerializationRuntime::push_call(ir, push, descriptor.class, receiver, annotation);
+    ir.set_source_line(call, descriptor.line);
+    call
+}
+
 #[cfg(test)]
 mod tests {
     use super::{class_serial_name, write_self_annotations};
@@ -343,70 +409,4 @@ mod tests {
             Some("demo.pkg.<get-prop>.LocalInGetter")
         );
     }
-}
-
-/// The serial-info applications on the property behind `element`, in source order. An element
-/// inherited from a superclass compiled apart from this file publishes none.
-pub(super) fn element_serial_info(
-    ctx: &PluginContext,
-    ir: &IrFile,
-    element: &WireElement,
-) -> Vec<AppliedAnnotation> {
-    let ElementDeclaration::Property(class) = element.declared else {
-        return Vec::new();
-    };
-    ctx.property_applications(ir, class, &element.name)
-        .filter(|application| ctx.is_serial_info_annotation(application.internal))
-        .cloned()
-        .collect()
-}
-
-/// The serial-info applications on the class itself, in source order.
-pub(super) fn class_serial_info(
-    ctx: &PluginContext,
-    ir: &IrFile,
-    class_id: ClassId,
-) -> Vec<AppliedAnnotation> {
-    ir.classes[class_id as usize]
-        .applied_annotations
-        .applications()
-        .filter(|application| ctx.is_serial_info_annotation(application.internal))
-        .cloned()
-        .collect()
-}
-
-/// The descriptor being populated: its class, the local holding it, and the class whose code
-/// populates it.
-pub(super) struct Descriptor {
-    pub(super) class: TypeName,
-    pub(super) local: u32,
-    pub(super) scope: TypeName,
-    /// The line the descriptor's initialization is attributed to.
-    pub(super) line: u32,
-}
-
-/// Push the instance `application` states onto `descriptor`. An instance this compilation cannot
-/// construct is left as a plugin residual: dropping it would change the descriptor.
-pub(super) fn push(
-    ir: &mut IrFile,
-    ctx: &PluginContext,
-    application: &AppliedAnnotation,
-    push: &BoundRuntimeFunction,
-    descriptor: Descriptor,
-) -> ExprId {
-    let Some(annotation) =
-        super::serial_annotations::instance(ir, ctx, application, descriptor.scope)
-    else {
-        return ir.add_expr(IrExpr::PluginPlaceholder {
-            plugin: "serialization",
-            kind: "serial-info-annotation",
-            exprs: Vec::new(),
-            data: vec![application.internal],
-            types: Vec::new(),
-        });
-    };
-    let receiver = ir.add_expr(IrExpr::GetValue(descriptor.local));
-    let call = SerializationRuntime::push_call(ir, push, descriptor.class, receiver, annotation);
-    ir.set_source_line(call, descriptor.line);
-    call
 }
