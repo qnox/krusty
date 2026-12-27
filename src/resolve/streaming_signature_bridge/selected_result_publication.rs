@@ -31,6 +31,64 @@ impl ProductionSignatureSemantics<'_> {
         .unwrap_or(result)
     }
 
+    /// The member `selected` as the selection instantiated it, with the publication of the call
+    /// whose source `call` arguments it took.
+    pub(super) fn selected_member_publication(
+        selected: &crate::libraries::FunctionInfo,
+        result: Ty,
+        parameters: Vec<Ty>,
+        call: (&[crate::fir::ResolvedSigCallArgument<'_>], bool),
+        type_arguments: &[Ty],
+    ) -> (
+        crate::libraries::LibraryMember,
+        CompactSelectedResultPublication,
+    ) {
+        let (arguments, trailing_lambda) = call;
+        CompactSelectedResultPublication::member_call(
+            selected,
+            result,
+            parameters,
+            Self::selected_argument_parameters(selected, arguments, trailing_lambda),
+            whole_array_arguments(arguments),
+            type_arguments.into(),
+        )
+    }
+
+    /// The publication of a call `selected` through a receiver: a member or constructor as the
+    /// selection instantiated it, else an extension with its instantiated `parameters`.
+    pub(super) fn selected_call_publication(
+        selected: &crate::libraries::FunctionInfo,
+        result: Ty,
+        parameters: Vec<Ty>,
+        call: (&[crate::fir::ResolvedSigCallArgument<'_>], bool),
+        type_arguments: &[Ty],
+    ) -> (
+        Option<crate::libraries::LibraryMember>,
+        Option<Vec<Ty>>,
+        CompactSelectedResultPublication,
+    ) {
+        if selected.kind == crate::libraries::FnKind::Member || selected.constructor.is_some() {
+            let (member, publication) = Self::selected_member_publication(
+                selected,
+                result,
+                parameters,
+                call,
+                type_arguments,
+            );
+            return (Some(member), None, publication);
+        }
+        let (arguments, trailing_lambda) = call;
+        let publication = CompactSelectedResultPublication::extension(
+            selected,
+            result,
+            &parameters,
+            Self::selected_argument_parameters(selected, arguments, trailing_lambda),
+            whole_array_arguments(arguments),
+            type_arguments.into(),
+        );
+        (None, Some(parameters), publication)
+    }
+
     pub(super) fn forget_selected_result_publication(&self, origin: crate::fir::OriginId) {
         self.selected_calls.forget_publication(origin);
         self.selected_aliases.record(origin, None);
