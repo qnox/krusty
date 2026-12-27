@@ -10,6 +10,7 @@
 use super::cinterop::link_facts;
 use super::linker::{runtime_weak_symbols, ImportLibrary, ProgramLinkError};
 use super::platform_libraries::{self, PlatformLibraries, PlatformLibraryMismatch};
+use crate::interop_stubs::BitcodeStubs;
 use crate::NativeTarget;
 use krusty::klib_libraries::{
     KlibLibraries, KlibLibrariesOpenError, KlibLibraryInput, KlibSignatureLink, OpenedKlibLibraries,
@@ -26,6 +27,7 @@ pub struct NativeKlibInputs {
     imports: Vec<ImportLibrary>,
     /// Each opened archive's path and its manifest's `unique_name`, read from the same snapshot.
     modules: Vec<(PathBuf, String)>,
+    stubs: BitcodeStubs,
 }
 
 /// How a program compiled under `profile` links a signature several of its libraries declare: as
@@ -96,6 +98,8 @@ impl NativeKlibInputs {
         verify(&opened)?;
         let imports = interop_link_libraries(&opened, target)
             .map_err(|error| NativeKlibInputsOpenError::Link(Box::new(error)))?;
+        let stubs = interop_bitcode(&opened, target)
+            .map_err(|error| NativeKlibInputsOpenError::Link(Box::new(error)))?;
         let modules = opened
             .input_modules()
             .map(|(path, module)| (path.to_path_buf(), module.to_owned()))
@@ -112,6 +116,7 @@ impl NativeKlibInputs {
             libraries,
             imports,
             modules,
+            stubs,
         })
     }
 
@@ -197,6 +202,12 @@ impl NativeKlibInputs {
     /// Transfer the common semantic provider and frozen Native linker inputs together.
     pub fn into_parts(self) -> (KlibLibraries, Vec<ImportLibrary>) {
         (self.libraries, self.imports)
+    }
+
+    /// The C helpers the interop libraries carry as bitcode, for the link of a program built
+    /// against them.
+    pub fn bitcode_stubs(&self) -> BitcodeStubs {
+        self.stubs.clone()
     }
 
     /// The common semantic provider decoded from this input snapshot.
@@ -296,6 +307,34 @@ fn interop_link_libraries(
         libraries.extend(link_facts::decode(&facts, &what)?);
     }
     Ok(libraries)
+}
+
+/// The `cstubs.bc` of every interop library made for `target`: the code behind its stub-mode
+/// declarations. A library without one links none.
+fn interop_bitcode(
+    opened: &OpenedKlibLibraries<'_>,
+    target: NativeTarget,
+) -> Result<BitcodeStubs, ProgramLinkError> {
+    let mut modules = Vec::new();
+    if let Some(konan_target) = target.konan_name() {
+        let entry = format!("default/targets/{konan_target}/native/cstubs.bc");
+        for (path, archive) in opened.archives() {
+            let unreadable = |error: krusty::klib::KlibError| {
+                ProgramLinkError::InvalidLibrary(error.to_string())
+            };
+            let manifest = archive.manifest().map_err(unreadable)?;
+            if manifest.get("interop") != Some("true")
+                || archive.entries().binary_search(&entry).is_err()
+            {
+                continue;
+            }
+            modules.push((
+                path.display().to_string(),
+                archive.read(&entry).map_err(unreadable)?,
+            ));
+        }
+    }
+    Ok(BitcodeStubs::new(target, modules))
 }
 
 #[cfg(test)]

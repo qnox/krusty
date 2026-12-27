@@ -250,6 +250,7 @@ pub fn compile_native(
                 .collect::<Result<Vec<_>, _>>()?,
         ))
     };
+    let stubs = opened.bitcode_stubs();
     let (libraries, imports) = opened.into_parts();
     let libraries = libraries.with_api_version(options.api_version);
 
@@ -356,11 +357,15 @@ pub fn compile_native(
         });
     }
 
-    let objects = artifacts
+    let mut objects = artifacts
         .iter()
         .filter(|(name, _)| name.ends_with(".o"))
         .map(|(_, bytes)| bytes.as_slice())
         .collect::<Vec<_>>();
+    let helper_objects = stubs
+        .objects_for(&objects)
+        .map_err(|error| failed(format!("link: {error}")))?;
+    objects.extend(helper_objects.iter().map(Vec::as_slice));
     let image = crate::linker::link_program_with_libraries(&objects, &imports, options.target)
         .map_err(|error| failed(format!("link: {error}")))?;
     let written =
