@@ -112,6 +112,11 @@ fn realize_expressions(
             continue;
         }
         let expression = u32::try_from(index).expect("too many common IR expressions");
+        // An annotation construction names no JVM constructor: it is retargeted to a generated
+        // implementation once the plugins have added their own constructions.
+        if ir.annotation_constructions.contains_key(&expression) {
+            continue;
+        }
         realized_calls.push(expression);
         let (defaults, default_prefix_count) = match &ir.exprs[index] {
             IrExpr::New {

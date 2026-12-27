@@ -22,6 +22,9 @@ pub(super) fn implementation_interface(ir: &IrFile, implementation: TypeName) ->
 /// A freshly allocated annotation still has its generated implementation as its stack type.
 /// Reads from declared variables and results of other expressions retain their own slot types.
 pub(super) fn construction_interface(ir: &IrFile, expression: ExprId) -> Option<TypeName> {
+    if let Some(construction) = ir.annotation_constructions.get(&expression) {
+        return Some(construction.interface);
+    }
     let IrExpr::New { internal, .. } = ir.expr(expression) else {
         return None;
     };
