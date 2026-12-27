@@ -12,3 +12,15 @@ fn native_official_library_char_sequence_is_read_through_the_interface() {
         "DependencyCharSequenceClassReadThroughTheInterface",
     );
 }
+
+/// Each class of a library is read through the interface it implements: its text, order, walk,
+/// size, element and entries are the class's own.
+#[test]
+fn native_official_library_classes_are_read_through_their_interfaces() {
+    run_native_against_official_producer(
+        include_str!(
+            "../box_regressions/multimodule/DependencyClassesReadThroughTheirInterfaces.kt"
+        ),
+        "DependencyClassesReadThroughTheirInterfaces",
+    );
+}

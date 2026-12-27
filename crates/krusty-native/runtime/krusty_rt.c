@@ -839,6 +839,14 @@ static KRef kt_string_cut(KRef self, kt_int from, kt_boolean from_split, kt_int 
    before it reads the answer, and a slice cut from bounds that were refused would be text of
    negative length. */
 KRef kt_string_substring(KRef self, kt_int start, kt_int end) {
+    /* A `CharSequence` the program or a library implements holds no bytes: its text is read as the
+       answers of its own `length` and `get`. */
+    if (self != NULL && KT_WALK(self->header.type, walk_length) != NULL) {
+        self = kt_string_builder_with_text(self);
+        if (self == NULL) {
+            return NULL;
+        }
+    }
     /* Kotlin/Native's type, as `kt_text_index_out_of_bounds` has it, and the JVM's wording,
        `Range [-1, 2) out of bounds for length 3`. */
     kt_int length = kt_string_length(self);
@@ -887,6 +895,9 @@ KRef kt_string_substring_from(KRef self, kt_int start) {
 /* `s.isEmpty()` and `s.isNotEmpty()`. No walk is needed and none would help: a text has zero
    UTF-16 units exactly when it has zero bytes, since every encoding is at least one byte long. */
 kt_boolean kt_string_is_empty(KRef self) {
+    if (self != NULL && KT_WALK(self->header.type, walk_length) != NULL) {
+        return KT_WALK(self->header.type, walk_length)(self) == 0;
+    }
     kt_int byte_length = 0;
     (void)kt_text_of(self, &byte_length);
     return byte_length == 0;
