@@ -11,7 +11,7 @@ use crate::fir::{
 };
 use crate::fx_hash::HashSet;
 use crate::ir::{ExprId, FunId, IrCheckedArgument, IrExpr, SameModuleInlining};
-use crate::types::TyKind;
+use crate::types::{InlineExpansionMode, TyKind};
 
 #[cfg(test)]
 mod tests;
@@ -30,8 +30,8 @@ pub(in super::super) enum InlineCallRoute {
 pub(in super::super) enum ExpansionReason {
     /// The backend expands every same-module inline call in IR.
     BackendExpandsInIr,
-    /// The callee is a suspend function. Such a function's template is expanded in IR at its call
-    /// sites.
+    /// The callee is a suspend function, whose template is expanded in IR at its call sites, or
+    /// the call hands a literal that such an expansion has to bind a caller's literal into.
     SuspendCallee,
     /// The call omits an argument that has a default.
     DefaultArguments,
@@ -107,8 +107,79 @@ impl BodyLowering<'_> {
             else {
                 return false;
             };
-            (marked_body || self.operand_suspends(body)) && !self.ir.record_lambda_exit(body)
+            (marked_body || self.operand_suspends(body))
+                && !self.ir.record_lambda_exit(body)
+                && !self.binds_into_a_caller_expansion(value)
         })
+    }
+
+    /// Whether `argument`, a literal written in the inline function being lowered, reads one of
+    /// that function's inline parameters while callers expand the function in IR. The expansion
+    /// puts the caller's literal where the parameter is read, which a compiled body cannot do: it
+    /// would keep the literal as a function object. A literal that regenerates a `crossinline`
+    /// suspend lambda is bound by the compiled body's inliner instead.
+    fn binds_into_a_caller_expansion(&self, argument: ExprId) -> bool {
+        let Some(function) = self.inline_declaration.and_then(|inline| {
+            if !self
+                .index
+                .declaration_header(inline.declaration)?
+                .flags
+                .has(DeclarationFlags::SUSPEND)
+            {
+                return None;
+            }
+            let callable = self.index.callable_for_declaration(inline.declaration)?;
+            self.ir
+                .checked_callable_functions
+                .get(&callable.id)
+                .copied()
+        }) else {
+            return false;
+        };
+        // A private one is only ever inlined from its compiled body.
+        if self.ir.method_visibility(function).is_private() {
+            return false;
+        }
+        let IrExpr::Lambda { captures, .. } = self.ir.expr(argument) else {
+            return false;
+        };
+        let Some(shape) = self.ir.functions.get(function as usize) else {
+            return false;
+        };
+        let first = u32::from(shape.dispatch_receiver.is_some() && !shape.is_static);
+        let Some(modes) = self.ir.inline_expansion_modes(function) else {
+            return false;
+        };
+        captures.iter().any(|&capture| {
+            matches!(self.ir.expr(capture), IrExpr::GetValue(value)
+                if value.checked_sub(first).and_then(|position| modes.get(position as usize))
+                    == Some(&InlineExpansionMode::Splice))
+        }) && !self.regenerates_crossinline_parameter(argument)
+    }
+
+    /// Whether `argument`, a literal written in the inline function being lowered, hands one of
+    /// that function's `crossinline` parameters to a suspend lambda, directly or through the
+    /// lambdas written around it. kotlinc regenerates such a lambda around the literal a call
+    /// binds to the parameter, so a call taking `argument` is inlined from the callee's compiled
+    /// body as in any suspend caller, and the calls it holds are kept with it. A parameter the
+    /// literal only invokes in its own frame is inlined with the literal and needs no regeneration.
+    fn regenerates_crossinline_parameter(&self, argument: ExprId) -> bool {
+        let Some(function) = self.inline_declaration.and_then(|inline| {
+            let callable = self.index.callable_for_declaration(inline.declaration)?;
+            self.ir
+                .checked_callable_functions
+                .get(&callable.id)
+                .copied()
+        }) else {
+            return false;
+        };
+        let crossinline: HashSet<u32> = self
+            .ir
+            .crossinline_parameter_values(function)
+            .into_iter()
+            .collect();
+        !crossinline.is_empty()
+            && retains_in_suspend_lambda(self.ir, argument, &crossinline, &mut HashSet::default())
     }
 
     fn compiled_body_exclusion(
@@ -120,6 +191,13 @@ impl BodyLowering<'_> {
     ) -> Option<ExpansionReason> {
         if self.ir.same_module_inlining() != SameModuleInlining::CompiledBodies {
             return Some(ExpansionReason::BackendExpandsInIr);
+        }
+        if inline_lambdas
+            .iter()
+            .flatten()
+            .any(|&lambda| self.binds_into_a_caller_expansion(lambda))
+        {
+            return Some(ExpansionReason::SuspendCallee);
         }
         if has_defaults {
             return Some(ExpansionReason::DefaultArguments);

@@ -908,6 +908,7 @@ impl Emitter<'_> {
             .map_err(|_| "an inline lambda's code is too long")?;
         let caller_machine = placed_machine
             .map(|(machine, completion)| self.arm_placed_suspend_lambda(machine, completion));
+        let unmarked_invokes = self.leave_captured_invokes_unmarked(inline_body, &captures);
         let caller_type_parameters = self.type_parameter_function.replace(impl_fn);
         let caller_body_scope = std::mem::replace(
             &mut self.lambda_body_scope,
@@ -966,6 +967,7 @@ impl Emitter<'_> {
         let body_scope_locals =
             std::mem::replace(&mut self.lambda_body_scope, caller_body_scope).into_closed();
         self.type_parameter_function = caller_type_parameters;
+        self.restore_inlined_invokes(unmarked_invokes);
         if let Some(caller_machine) = caller_machine {
             self.disarm_placed_suspend_lambda(caller_machine);
         }

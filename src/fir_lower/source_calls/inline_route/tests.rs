@@ -117,6 +117,23 @@ fn calls_in_a_suspend_inline_function_take_compiled_bodies() {
     assert_eq!((compiled, expanded), (vec!["outer", "run"], vec!["run"]));
 }
 
+const SUSPEND_INLINE_FORWARDER: &str = r#"inline fun <R> answer(block: () -> R): R = block()
+
+suspend inline fun read(crossinline block: suspend () -> Int): Int = answer { block() }
+
+suspend fun copy(): Int = read { 3 }
+"#;
+
+// Callers expand a suspend inline function in IR, which puts their literal where the parameter is
+// read. A compiled body would keep it as a function object, so the call that captures the
+// parameter is expanded with the function.
+#[test]
+fn a_literal_reading_an_inline_parameter_of_a_suspend_inline_function_stays_expanded() {
+    let ir = lowered_for_compiled_bodies(SUSPEND_INLINE_FORWARDER);
+    let (compiled, _) = routed_bodies(&ir);
+    assert_eq!(compiled, Vec::<&str>::new());
+}
+
 const INLINE_PARAMETER_LITERALS: &str = r#"inline fun inner(g: () -> Unit) { g() }
 
 inline fun forwards(f: () -> Unit) { inner { f() } }
