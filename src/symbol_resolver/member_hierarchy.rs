@@ -1218,6 +1218,15 @@ fn record_overridden_declarations(functions: &mut FunctionSet, edges: &OverrideE
         })
         .collect::<Vec<_>>();
     for (implementation, overridden) in functions.overloads.iter_mut().zip(recorded) {
+        // kotlinc calls a declaration that is, or overrides, one of its erased collection
+        // signatures through that erased signature, so a call asserts none of its arguments.
+        let own = function_declaration_identity(implementation);
+        if std::iter::once(&own)
+            .chain(overridden.iter())
+            .any(crate::jvm::mapped_builtin_declarations::declaration_erases_collection_argument)
+        {
+            implementation.call_sig.erased_params = vec![true; own.params.len()].into();
+        }
         implementation.callable.overridden_declarations = overridden;
     }
 }

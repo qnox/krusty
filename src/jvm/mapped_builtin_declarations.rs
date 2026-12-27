@@ -202,7 +202,42 @@ pub struct OverriddenSignature<'a> {
 pub fn type_safe_override_realization(
     declaration: OverriddenSignature<'_>,
 ) -> Option<crate::libraries::OverriddenCallRealization> {
-    if declaration.receiver.is_some() {
+    let (descriptor, _) = type_safe_declaration_policy(declaration)?;
+    Some(crate::libraries::OverriddenCallRealization {
+        kind: crate::libraries::OverriddenCallKind::Function,
+        declaration_owner: declaration.owner,
+        physical_name: declaration.name.to_string(),
+        descriptor,
+    })
+}
+
+/// Whether this declaration is one of kotlinc's erased collection signatures
+/// (`ERASED_COLLECTION_PARAMETER_SIGNATURES`) or overrides one: the call passes its one argument as
+/// the JVM `Object` it is declared as, so no call asserts it. The declaration is authenticated by
+/// its complete declared signature, the same way a bridge is.
+pub fn declaration_erases_collection_argument(
+    declaration: &crate::types::OverriddenDeclaration,
+) -> bool {
+    type_safe_declaration_policy(OverriddenSignature {
+        owner: declaration.owner,
+        name: &declaration.name,
+        receiver: declaration.receiver,
+        parameters: &declaration.params,
+        result: declaration.ret,
+    })
+    .is_some_and(|(_, policy)| policy.erases_argument)
+}
+
+/// The erased descriptor and policy row of the type-safe collection declaration `declaration`
+/// names. A member extension never names a collection declaration.
+fn type_safe_declaration_policy(
+    declaration: OverriddenSignature<'_>,
+) -> Option<(String, CollectionBridgePolicy)> {
+    if declaration.receiver.is_some()
+        || !collection_bridge_policies().iter().any(|row| {
+            row.declaration_owner == declaration.owner && row.source_name == declaration.name
+        })
+    {
         return None;
     }
     let parameters = declaration
@@ -214,18 +249,13 @@ pub fn type_safe_override_realization(
         &parameters,
         crate::jvm::bridge_erasure::bridge_erasure(declaration.result),
     );
-    collection_bridge_policy_for_declaration(
+    let policy = collection_bridge_policy_for_declaration(
         declaration.owner,
         declaration.name,
         &descriptor,
         MappedBuiltinMemberKind::Function,
     )?;
-    Some(crate::libraries::OverriddenCallRealization {
-        kind: crate::libraries::OverriddenCallKind::Function,
-        declaration_owner: declaration.owner,
-        physical_name: declaration.name.to_string(),
-        descriptor,
-    })
+    Some((descriptor, policy))
 }
 
 /// How kotlinc writes the generic signature of one exact Kotlin collection declaration's

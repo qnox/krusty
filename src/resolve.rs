@@ -487,8 +487,8 @@ mod selected_result_aliases;
 mod selected_result_publication;
 pub(crate) use selected_argument_commitment::SelectedArgumentCommitment;
 use selected_argument_commitment::{
-    indexed_operator_argument_parameters, indexed_operator_argument_slots, CalleeDeclaration,
-    CalleeSignature, SelectedArgumentBinding, SelectedParameters,
+    indexed_operator_argument_slots, CalleeDeclaration, CalleeSignature, SelectedArgumentBinding,
+    SelectedParameters,
 };
 mod erased_overload_keys;
 mod signature_collection;
@@ -32747,44 +32747,6 @@ impl<'a> Checker<'a> {
                 self.expect_call_arg(scope, *p, args[i], *a);
             }
         }
-    }
-
-    fn expect_indexed_operator_params(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        params: &[Ty],
-        vararg_index: Option<usize>,
-        set: bool,
-        args: &[ExprId],
-        arg_tys: &[Ty],
-        erased: crate::libraries::ParamFlags,
-    ) -> bool {
-        let Some(parameters) =
-            indexed_operator_argument_parameters(params, vararg_index, arg_tys.len(), set)
-        else {
-            return false;
-        };
-        for (source, parameter) in parameters.into_iter().enumerate() {
-            let declared = params[parameter];
-            let expected = if vararg_index == Some(parameter) {
-                declared.array_read_elem().unwrap_or(declared)
-            } else {
-                declared
-            };
-            // A parameter the platform passes erased asserts no argument.
-            self.expect_call_arg_labeled(
-                scope,
-                ParameterTypeExpectation {
-                    enhanced: erased.get(parameter).copied().unwrap_or(false),
-                    ..ParameterTypeExpectation::new(expected, expected)
-                },
-                args[source],
-                arg_tys[source],
-                false,
-                None,
-            );
-        }
-        true
     }
 
     /// Commit the expected type supplied by the selected declaration. Candidate probing is allowed
