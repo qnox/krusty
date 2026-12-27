@@ -34,12 +34,6 @@ fn generate_native_conformance_modules() -> Result<(), String> {
         .file_name()
         .and_then(|name| name.to_str())
         .expect("a directory name");
-    if source.contains(&format!("\"{directory_name}/")) {
-        return Err(format!(
-            "{NATIVE_CONFORMANCE_FILE}: a module of {NATIVE_CONFORMANCE_MODULES}/ is declared by \
-             hand; build.rs declares every file of that directory, so delete the `#[path]` and `mod` lines"
-        ));
-    }
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let mut names = Vec::new();
     let entries = std::fs::read_dir(directory)
@@ -53,7 +47,10 @@ fn generate_native_conformance_modules() -> Result<(), String> {
                 .file_stem()
                 .and_then(|stem| stem.to_str())
                 .ok_or_else(|| format!("{}: not a module name", path.display()))?;
-            names.push(name.to_string());
+            // A module the test file declares itself stays as declared, so it compiles once.
+            if !source.contains(&format!("\"{directory_name}/{name}.rs\"")) {
+                names.push(name.to_string());
+            }
         }
     }
     names.sort();
