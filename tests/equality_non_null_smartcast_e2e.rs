@@ -54,3 +54,37 @@ fun u(s: String) { if (s === top) top.length }
     );
     common::assert_error_blocks_match_kotlinc(&sources, &reference_args);
 }
+
+/// An identity comparison with another parameterization of the operand's own class keeps the
+/// operand's type arguments first, so a generic call still infers them.
+#[test]
+fn an_identity_proof_of_another_parameterization_keeps_the_declared_arguments() {
+    const SRC: &str = "\
+interface Slice<V>
+interface A
+interface B : A
+interface C : A
+fun <Y> bar(w: Slice<Y>): Y? = null
+fun <T> id(x: T): T = x
+fun take(a: Slice<A>) {}
+fun <X> direct(s: Slice<X>, o: Slice<A>): X? { if (s === o) return bar(s); return null }
+fun <X> nested(s: Slice<X>, o: Slice<A>): X? { if (s === o) return id(bar(s)); return null }
+fun <X> either(s: Slice<X>, b: Slice<B>, c: Slice<C>): X? {
+    if (s === b || s === c) return bar(s)
+    return null
+}
+fun <X> proven(s: Slice<X>, o: Slice<A>) {
+    if (s === o) {
+        take(s)
+        val t: Slice<A> = s
+    }
+}
+";
+    let sources = [("Main.kt", SRC)];
+    let reference_args = common::language_directives::kotlinc_args(SRC);
+    assert_eq!(
+        common::reference_error_blocks(&sources, &reference_args),
+        Vec::<String>::new()
+    );
+    common::assert_error_blocks_match_kotlinc(&sources, &reference_args);
+}

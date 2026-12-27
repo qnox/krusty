@@ -83,12 +83,19 @@ impl Checker<'_> {
             if joined.iter().any(|(seen, _)| seen == path) {
                 continue;
             }
+            // The declared type an alternative restates beside its proof is no proof of its own.
+            let declared = StablePathRead::new(self)
+                .declared_ty(scope, path)
+                .map(Ty::non_null);
             let proven = |alternative: &Vec<FlowNarrowing>| {
-                let types = alternative
+                let mut types = alternative
                     .iter()
                     .filter(|(candidate, _)| candidate == path)
                     .map(|&(_, ty)| ty)
                     .collect::<Vec<_>>();
+                if types.len() > 1 {
+                    types.retain(|&ty| Some(ty) != declared);
+                }
                 match types.as_slice() {
                     [] => None,
                     [ty] => Some(*ty),
@@ -318,6 +325,17 @@ impl Checker<'_> {
         }
     }
 
+    /// `first` and `second` apply one classifier to arguments that make neither a subtype of the
+    /// other.
+    fn parameterizes_apart(&self, first: Ty, second: Ty) -> bool {
+        let (first, second) = (first.non_null(), second.non_null());
+        first
+            .obj_internal()
+            .is_some_and(|classifier| second.obj_internal() == Some(classifier))
+            && !self.receiver_is_assignable(first, second)
+            && !self.receiver_is_assignable(second, first)
+    }
+
     /// `lhs === rhs` also makes both operands one value, so an operand has the other operand's
     /// type too. Two operands that may both be null prove nothing this way. An operand that can't
     /// smart-cast records the proof, so the use that needed it reports why.
@@ -356,7 +374,14 @@ impl Checker<'_> {
             }
             let site = self.span(operand);
             if self.is_proof_stable_or_decline(scope, &path, proven, declined, site) {
-                out.push((path, proven));
+                out.push((path.clone(), proven));
+                // Another, unrelated parameterization of the operand's own classifier comes after
+                // it, as kotlinc orders the intersection: inference takes the operand's own type
+                // arguments, and the proof stays a constituent for the uses that need it. The
+                // last proof applied is the one a read sees.
+                if self.parameterizes_apart(own_ty, proven) {
+                    out.push((path, own_ty.non_null()));
+                }
             } else if self.unstable_property_read_ty(scope, &path, site).is_some() {
                 declined.push(DeclinedFlowNarrowing::Property {
                     path,
