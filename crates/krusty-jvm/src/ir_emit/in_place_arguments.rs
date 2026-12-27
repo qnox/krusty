@@ -304,142 +304,6 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{arguments_movable, EmittedShape};
-    use krusty::ir::{IrBinOp, IrExpr, IrFile, IrTypeOp};
-    use krusty::types::type_name;
-
-    /// Every construction, invoke and equality is plain: only the operator's own emission is in
-    /// question.
-    struct Plain;
-
-    impl EmittedShape for Plain {
-        fn plain_construction(&self, _: u32) -> bool {
-            true
-        }
-        fn plain_invoke(&self, _: u32) -> bool {
-            true
-        }
-        fn plain_equality(&self, _: u32) -> bool {
-            true
-        }
-        fn plain_type_operation(&self, _: u32) -> bool {
-            true
-        }
-        fn plain_function_invocation(&self, _: u32) -> bool {
-            true
-        }
-    }
-
-    fn operator(op: IrBinOp) -> (IrFile, u32) {
-        let mut ir = IrFile::default();
-        let lhs = ir.add_expr(IrExpr::GetValue(0));
-        let rhs = ir.add_expr(IrExpr::GetValue(1));
-        let expression = ir.add_expr(IrExpr::primitive_bin_op(op, lhs, rhs));
-        (ir, expression)
-    }
-
-    /// Eager `And`/`Or` (range membership, a suspend dispatch) stores its left operand in value
-    /// position, so the call keeps its stored arguments. The bitwise `and` stores nothing.
-    #[test]
-    fn an_eager_boolean_connective_keeps_the_stored_path() {
-        for op in [IrBinOp::And, IrBinOp::Or] {
-            let (ir, expression) = operator(op);
-            assert!(!arguments_movable(&ir, &[expression], &Plain), "{op:?}");
-        }
-        let (ir, expression) = operator(IrBinOp::BitAnd);
-        assert!(arguments_movable(&ir, &[expression], &Plain));
-    }
-
-    /// Reified type operations and class markers only store locals if their own operand does,
-    /// so `@InlineOnly` arguments like `x is T` stay in place for constant-condition folding.
-    #[test]
-    fn reified_type_operations_and_class_markers_keep_operand_movability() {
-        let mut ir = IrFile::default();
-        let param = ir.add_expr(IrExpr::GetValue(0));
-        let is_t = ir.add_expr(IrExpr::ReifiedTypeOp {
-            op: IrTypeOp::InstanceOf,
-            arg: param,
-            name: "T".to_string(),
-            erased: type_name("kotlin/Any"),
-        });
-        let class_marker = ir.add_expr(IrExpr::ReifiedClassMarker {
-            name: "T".to_string(),
-            erased: type_name("kotlin/Any"),
-            kclass: true,
-        });
-        assert!(arguments_movable(&ir, &[is_t, class_marker], &Plain));
-
-        let (mut unmovable, and_expr) = operator(IrBinOp::And);
-        let is_t_over_and = unmovable.add_expr(IrExpr::ReifiedTypeOp {
-            op: IrTypeOp::InstanceOf,
-            arg: and_expr,
-            name: "T".to_string(),
-            erased: type_name("kotlin/Any"),
-        });
-        assert!(!arguments_movable(&unmovable, &[is_t_over_and], &Plain));
-    }
-
-    #[test]
-    fn shared_cell_lateinit_enum_singleton_class_const_and_new_array_stay_in_place() {
-        let mut ir = IrFile::default();
-        let holder = ir.add_expr(IrExpr::GetValue(0));
-        let ref_get = ir.add_expr(IrExpr::RefGet {
-            holder,
-            elem: krusty::types::Ty::Int,
-        });
-        let lateinit_check = ir.add_expr(IrExpr::LateinitCheck {
-            operand: holder,
-            name: "s".to_string(),
-        });
-        let enum_entry = ir.add_expr(IrExpr::EnumEntry {
-            classifier: type_name("E"),
-            name: "A".into(),
-            self_receiver: None,
-        });
-        let singleton = ir.add_expr(IrExpr::SingletonValue {
-            classifier: type_name("Obj"),
-        });
-        let static_instance = ir.add_expr(IrExpr::StaticInstance {
-            owner: 0,
-            ty: 0,
-            field: "INSTANCE",
-        });
-        let class_const = ir.add_expr(IrExpr::ClassConst {
-            internal: Some(type_name("java/lang/String")),
-        });
-        let new_array = ir.add_expr(IrExpr::NewArray {
-            array_type: krusty::types::Ty::Int,
-            size: holder,
-        });
-        assert!(arguments_movable(
-            &ir,
-            &[
-                ref_get,
-                lateinit_check,
-                enum_entry,
-                singleton,
-                static_instance,
-                class_const,
-                new_array,
-            ],
-            &Plain,
-        ));
-
-        let (mut unmovable, and_expr) = operator(IrBinOp::And);
-        let new_array_over_and = unmovable.add_expr(IrExpr::NewArray {
-            array_type: krusty::types::Ty::Int,
-            size: and_expr,
-        });
-        assert!(!arguments_movable(
-            &unmovable,
-            &[new_array_over_and],
-            &Plain
-        ));
-    }
-}
-
 impl Emitter<'_> {
     /// Whether kotlinc skips its in-place argument transformation for the unit holding `call`: the
     /// method being emitted, or the body of one lambda an inline call expands (each body is its own
@@ -584,5 +448,141 @@ impl Emitter<'_> {
             && args.iter().enumerate().any(|(index, &argument)| {
                 self.inline_argument_omits_line(call, 0, index, true, argument)
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{arguments_movable, EmittedShape};
+    use krusty::ir::{IrBinOp, IrExpr, IrFile, IrTypeOp};
+    use krusty::types::type_name;
+
+    /// Every construction, invoke and equality is plain: only the operator's own emission is in
+    /// question.
+    struct Plain;
+
+    impl EmittedShape for Plain {
+        fn plain_construction(&self, _: u32) -> bool {
+            true
+        }
+        fn plain_invoke(&self, _: u32) -> bool {
+            true
+        }
+        fn plain_equality(&self, _: u32) -> bool {
+            true
+        }
+        fn plain_type_operation(&self, _: u32) -> bool {
+            true
+        }
+        fn plain_function_invocation(&self, _: u32) -> bool {
+            true
+        }
+    }
+
+    fn operator(op: IrBinOp) -> (IrFile, u32) {
+        let mut ir = IrFile::default();
+        let lhs = ir.add_expr(IrExpr::GetValue(0));
+        let rhs = ir.add_expr(IrExpr::GetValue(1));
+        let expression = ir.add_expr(IrExpr::primitive_bin_op(op, lhs, rhs));
+        (ir, expression)
+    }
+
+    /// Eager `And`/`Or` (range membership, a suspend dispatch) stores its left operand in value
+    /// position, so the call keeps its stored arguments. The bitwise `and` stores nothing.
+    #[test]
+    fn an_eager_boolean_connective_keeps_the_stored_path() {
+        for op in [IrBinOp::And, IrBinOp::Or] {
+            let (ir, expression) = operator(op);
+            assert!(!arguments_movable(&ir, &[expression], &Plain), "{op:?}");
+        }
+        let (ir, expression) = operator(IrBinOp::BitAnd);
+        assert!(arguments_movable(&ir, &[expression], &Plain));
+    }
+
+    /// Reified type operations and class markers only store locals if their own operand does,
+    /// so `@InlineOnly` arguments like `x is T` stay in place for constant-condition folding.
+    #[test]
+    fn reified_type_operations_and_class_markers_keep_operand_movability() {
+        let mut ir = IrFile::default();
+        let param = ir.add_expr(IrExpr::GetValue(0));
+        let is_t = ir.add_expr(IrExpr::ReifiedTypeOp {
+            op: IrTypeOp::InstanceOf,
+            arg: param,
+            name: "T".to_string(),
+            erased: type_name("kotlin/Any"),
+        });
+        let class_marker = ir.add_expr(IrExpr::ReifiedClassMarker {
+            name: "T".to_string(),
+            erased: type_name("kotlin/Any"),
+            kclass: true,
+        });
+        assert!(arguments_movable(&ir, &[is_t, class_marker], &Plain));
+
+        let (mut unmovable, and_expr) = operator(IrBinOp::And);
+        let is_t_over_and = unmovable.add_expr(IrExpr::ReifiedTypeOp {
+            op: IrTypeOp::InstanceOf,
+            arg: and_expr,
+            name: "T".to_string(),
+            erased: type_name("kotlin/Any"),
+        });
+        assert!(!arguments_movable(&unmovable, &[is_t_over_and], &Plain));
+    }
+
+    #[test]
+    fn shared_cell_lateinit_enum_singleton_class_const_and_new_array_stay_in_place() {
+        let mut ir = IrFile::default();
+        let holder = ir.add_expr(IrExpr::GetValue(0));
+        let ref_get = ir.add_expr(IrExpr::RefGet {
+            holder,
+            elem: krusty::types::Ty::Int,
+        });
+        let lateinit_check = ir.add_expr(IrExpr::LateinitCheck {
+            operand: holder,
+            name: "s".to_string(),
+        });
+        let enum_entry = ir.add_expr(IrExpr::EnumEntry {
+            classifier: type_name("E"),
+            name: "A".into(),
+            self_receiver: None,
+        });
+        let singleton = ir.add_expr(IrExpr::SingletonValue {
+            classifier: type_name("Obj"),
+        });
+        let static_instance = ir.add_expr(IrExpr::StaticInstance {
+            owner: 0,
+            ty: 0,
+            field: "INSTANCE",
+        });
+        let class_const = ir.add_expr(IrExpr::ClassConst {
+            internal: Some(type_name("java/lang/String")),
+        });
+        let new_array = ir.add_expr(IrExpr::NewArray {
+            array_type: krusty::types::Ty::Int,
+            size: holder,
+        });
+        assert!(arguments_movable(
+            &ir,
+            &[
+                ref_get,
+                lateinit_check,
+                enum_entry,
+                singleton,
+                static_instance,
+                class_const,
+                new_array,
+            ],
+            &Plain,
+        ));
+
+        let (mut unmovable, and_expr) = operator(IrBinOp::And);
+        let new_array_over_and = unmovable.add_expr(IrExpr::NewArray {
+            array_type: krusty::types::Ty::Int,
+            size: and_expr,
+        });
+        assert!(!arguments_movable(
+            &unmovable,
+            &[new_array_over_and],
+            &Plain
+        ));
     }
 }
