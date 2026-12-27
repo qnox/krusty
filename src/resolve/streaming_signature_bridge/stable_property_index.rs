@@ -7,7 +7,7 @@
 
 use crate::fx_hash::HashMap;
 
-use crate::fir::DeclarationId;
+use crate::fir::{DeclarationId, DeclarationKind, DeclarationStub};
 use crate::types::{Ty, TypeName};
 
 use super::{semantic_classifier_self, SymbolTable};
@@ -183,6 +183,42 @@ impl StableMemberIndex {
         self.properties
             .get(&declaration)
             .map(|property| (property.parameters.clone(), property.ty, property.receiver))
+    }
+
+    /// The resolved annotation classes `stub` states, when signature collection recorded them.
+    pub(super) fn declared<'a>(
+        &'a self,
+        table: &'a SymbolTable,
+        headers: &crate::fir::StreamedHeaderModule,
+        classifier_types: &HashMap<DeclarationId, TypeName>,
+        stub: &DeclarationStub,
+    ) -> Option<&'a [TypeName]> {
+        match stub.kind {
+            DeclarationKind::Function => {
+                super::stable_function_signature(table, headers, classifier_types, stub.id)
+                    .map(|(signature, _)| signature.annotations.as_slice())
+            }
+            DeclarationKind::Property => self.property_annotations(stub.id),
+            DeclarationKind::Constructor => self.constructor_annotations(stub.id),
+            DeclarationKind::Classifier => classifier_types
+                .get(&stub.id)
+                .and_then(|name| table.class_with_declaration(*name, stub.id))
+                .map(|class| class.annotations.as_slice()),
+            _ => None,
+        }
+    }
+
+    /// [`Self::declared`] as an owned list, empty where none was recorded.
+    pub(super) fn stated(
+        &self,
+        table: &SymbolTable,
+        headers: &crate::fir::StreamedHeaderModule,
+        classifier_types: &HashMap<DeclarationId, TypeName>,
+        stub: &DeclarationStub,
+    ) -> Vec<TypeName> {
+        self.declared(table, headers, classifier_types, stub)
+            .unwrap_or_default()
+            .to_vec()
     }
 
     pub(super) fn property_annotations(&self, declaration: DeclarationId) -> Option<&[TypeName]> {
