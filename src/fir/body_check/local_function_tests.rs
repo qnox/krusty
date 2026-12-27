@@ -1330,8 +1330,8 @@ fn lambda_expression_annotations_are_the_annotations_of_its_lifted_function() {
          annotation class RT(val value: String)\n\
          fun hold(block: () -> Unit) {}\n\
          fun outer() {\n\
-             hold @RT(\"trailing\") { }\n\
-             hold(@RT(\"parenthesized\") { })\n\
+             hold(@RT(\"first\") { })\n\
+             val stored = @RT(\"second\") { }\n\
              hold { }\n\
          }\n",
         "outer",
