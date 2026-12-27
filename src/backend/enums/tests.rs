@@ -238,6 +238,85 @@ fn every_use_of_an_enum_of_this_file_is_realized() {
     );
 }
 
+#[test]
+fn a_read_of_a_constant_calls_the_initializer_only_while_the_enum_is_not_built() {
+    let ir = lowered(colors());
+    let flag = ir
+        .statics
+        .iter()
+        .position(|slot| slot.name == "Color$initialized")
+        .expect("the enum has its flag") as u32;
+    let initializer = function(&ir, "Color$initEntries");
+    let reads: Vec<ExprId> = (0..ir.exprs.len() as ExprId)
+        .filter(|&id| match ir.expr(id) {
+            IrExpr::Block {
+                stmts,
+                value: Some(read),
+            } => {
+                matches!(ir.expr(*read), IrExpr::GetStatic(_))
+                    && stmts.len() == 1
+                    && matches!(ir.expr(stmts[0]), IrExpr::When { .. })
+            }
+            _ => false,
+        })
+        .collect();
+    let [read] = reads[..] else {
+        panic!("one read of a constant: {reads:?}");
+    };
+    let IrExpr::Block { stmts, .. } = ir.expr(read) else {
+        unreachable!("filtered above");
+    };
+    let IrExpr::When { branches, .. } = ir.expr(stmts[0]) else {
+        unreachable!("filtered above");
+    };
+    let [(Some(condition), build)] = &branches[..] else {
+        panic!("one branch: {branches:?}");
+    };
+    let IrExpr::Equality { lhs, rhs, .. } = ir.expr(*condition) else {
+        panic!("the branch tests the flag");
+    };
+    assert!(matches!(ir.expr(*lhs), IrExpr::GetStatic(slot) if *slot == flag));
+    assert!(matches!(
+        ir.expr(*rhs),
+        IrExpr::Const(IrConst::Boolean(false))
+    ));
+    assert!(calls_initializer(&ir, *build, initializer));
+}
+
+#[test]
+fn an_enum_that_checks_for_a_failed_initialization_is_still_read_through_its_flag() {
+    // The failure check runs before the flag is consulted, so only a call can reach it; a read that
+    // finds the enum built needs no call, because a constant or a static that throws clears the flag.
+    let mut ir = colors();
+    let color = ir.class_id_by_name(type_name("Color")).expect("Color");
+    ir.classes[color as usize].activation.native.on_static_use =
+        vec![crate::ir::IrClassActivationStep::OwnStatics(type_name(
+            "Color",
+        ))]
+        .into();
+    let ir = lowered(ir);
+    let initializer = function(&ir, "Color$initEntries");
+    let IrExpr::Block { stmts, .. } = ir.expr(body(&ir, initializer)) else {
+        panic!("the initializer is a block");
+    };
+    assert!(matches!(
+        ir.expr(stmts[0]),
+        IrExpr::RunClassActivation(steps)
+            if matches!(&steps[..], [crate::ir::IrClassActivationStep::CheckFailure(_)])
+    ));
+    let guarded = (0..ir.exprs.len() as ExprId).any(|id| match ir.expr(id) {
+        IrExpr::Block {
+            stmts,
+            value: Some(read),
+        } => {
+            matches!(ir.expr(*read), IrExpr::GetStatic(_))
+                && matches!(&stmts[..], [only] if matches!(ir.expr(*only), IrExpr::When { .. }))
+        }
+        _ => false,
+    });
+    assert!(guarded, "the read tests the flag before it calls");
+}
+
 /// The constants an initializer's build constructs, in order: each one's published slot, name,
 /// ordinal and construction.
 fn constructed(ir: &IrFile, build: &[ExprId]) -> Vec<(u32, String, u32, ExprId)> {
@@ -528,7 +607,13 @@ fn a_constant_read_builds_the_enum_and_reads_its_slot() {
     else {
         panic!("the read is realized in place: {:?}", ir.expr(dark_read));
     };
-    assert!(calls_initializer(&ir, stmts[0], initializer));
+    // The call is made only while the enum is not built.
+    let IrExpr::When { branches, .. } = ir.expr(stmts[0]) else {
+        panic!("the read tests the enum's flag first");
+    };
+    assert!(
+        matches!(&branches[..], [(Some(_), build)] if calls_initializer(&ir, *build, initializer))
+    );
     let (build, ..) = initializer_parts(&ir, initializer);
     let dark = constructed(&ir, &build)
         .iter()
