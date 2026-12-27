@@ -79,7 +79,7 @@ impl BodyLowering<'_, '_, '_> {
     /// dispatch would be dead code reached once and abandoned. None of these three can throw:
     /// `kt_pending_exception` and `kt_clear_pending` touch one word, and `kt_is_instance` walks a
     /// descriptor chain.
-    fn runtime_call_unchecked(
+    pub(super) fn runtime_call_unchecked(
         &mut self,
         symbol: &str,
         params: &[Ty],
@@ -90,6 +90,29 @@ impl BodyLowering<'_, '_, '_> {
         let func_ref = self.func_ref(id);
         let call = self.builder.ins().call(func_ref, arguments);
         Ok(self.builder.inst_results(call).first().copied())
+    }
+
+    /// Write the base storage of a `Throwable` under construction, then capture the stack it was
+    /// made on, where Kotlin/Native's `Throwable` takes it. BOTH fields are written, the `null`
+    /// cause included: an unwritten field is whatever the allocation left there, and the
+    /// collector traces this one.
+    pub(super) fn write_throwable_base(
+        &mut self,
+        this: Value,
+        message: Value,
+        cause: Value,
+    ) -> Result<(), Unsupported> {
+        self.builder.ins().store(
+            trusted(),
+            message,
+            this,
+            model::EXTERNAL_BASE_FIELD_OFFSET as i32,
+        );
+        self.builder
+            .ins()
+            .store(trusted(), cause, this, model::THROWABLE_CAUSE_OFFSET as i32);
+        self.runtime_call_unchecked("kt_throwable_capture_stack", &[any()], Ty::Unit, &[this])?;
+        Ok(())
     }
 
     /// Wrap the original cause still pending on an initializer's exception path.
