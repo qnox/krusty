@@ -15,7 +15,7 @@ const MODULE: &str = "preview";
 pub(super) fn open_libraries(
     stdlib: Archive,
     dependencies: Vec<Archive>,
-) -> Result<KlibLibraries, wasm_bindgen::JsError> {
+) -> Result<KlibLibraries, krusty::klib_libraries::KlibLibrariesOpenError> {
     let stdlib = KlibLibraryInput::platform_stdlib(stdlib.name.into(), KlibStdlibSemantics::Wasm)
         .with_archive_bytes(stdlib.bytes.into());
     let inputs = std::iter::once(stdlib)
@@ -27,7 +27,7 @@ pub(super) fn open_libraries(
     let link = krusty_wasm::signature_link(
         LangFeatures::for_release_default(KotlinVersion::newest()).reference(),
     );
-    KlibLibraries::open_linked(&inputs, link).map_err(Into::into)
+    KlibLibraries::open_linked(&inputs, link)
 }
 
 pub(super) fn compile(
