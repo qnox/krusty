@@ -1895,26 +1895,6 @@ pub(super) fn cross_class_backing_field_accessor_shape(
     ))
 }
 
-pub(super) fn cross_class_backing_field_method(
-    cw: &mut ClassWriter,
-    ir: &IrFile,
-    run: &EmitRun,
-    facade: &str,
-    plan: &StaticAccessorPlan,
-    reader: Option<StaticOwner>,
-    access: BackingFieldAccess,
-) -> Option<u16> {
-    let (owner, shape) = cross_class_backing_field_accessor_shape(ir, run, plan, reader, access)?;
-    Some(static_methodref(
-        cw,
-        ir,
-        facade,
-        owner,
-        &shape.name,
-        &shape.descriptor,
-    ))
-}
-
 /// The accessors one static owner declares.
 struct Accessor<'a> {
     ir: &'a IrFile,

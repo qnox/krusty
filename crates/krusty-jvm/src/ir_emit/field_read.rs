@@ -84,13 +84,11 @@ impl Emitter<'_> {
         let reader = (!self.export_private_calls)
             .then_some(self.static_owner)
             .flatten();
-        let method = {
+        let accessor = {
             let planned = self.run.static_accessor_plan.borrow();
-            static_accessors::cross_class_backing_field_method(
-                self.cw,
+            static_accessors::cross_class_backing_field_accessor_shape(
                 self.ir,
                 self.run,
-                &self.facade,
                 &planned,
                 reader,
                 static_accessors::BackingFieldAccess {
@@ -100,9 +98,18 @@ impl Emitter<'_> {
                 },
             )
         };
-        if let Some(method) = method {
+        if let Some((accessor_owner, shape)) = accessor {
             let baseline = code.stack_height();
             self.emit_value(receiver, code);
+            // Named where it is invoked, as kotlinc names it after the receiver's own constants.
+            let method = static_accessors::static_methodref(
+                self.cw,
+                self.ir,
+                &self.facade,
+                accessor_owner,
+                &shape.name,
+                &shape.descriptor,
+            );
             code.invokestatic(method, 1, slot_words(field_ty) as i32);
             self.record_property_read_realization(
                 expression,
