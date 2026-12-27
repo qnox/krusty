@@ -139,9 +139,7 @@ impl ProductionSignatureSemantics<'_> {
                     .strip_prefix("this@")
                     .is_some_and(|label| self.enclosing_enum_entry_receiver(scope, label).is_some())
                 {
-                    if let Some(declaration) =
-                        enum_entries::entry_property(self.headers, scope, name)
-                    {
+                    if let Some(declaration) = enum_entries::entry_property(self, scope, name) {
                         return demand(declaration).map(SelectedValue::declared);
                     }
                 }
@@ -318,7 +316,7 @@ impl ProductionSignatureSemantics<'_> {
         if let Some(capture) = self.enclosing_capture_type(scope, spelling) {
             return Self::resolved(capture).map(SelectedValue::plain);
         }
-        if let Some(declaration) = enum_entries::entry_property(self.headers, scope, spelling) {
+        if let Some(declaration) = enum_entries::entry_property(self, scope, spelling) {
             return demand(declaration).map(SelectedValue::declared);
         }
         for rung in self.implicit_rungs(scope) {

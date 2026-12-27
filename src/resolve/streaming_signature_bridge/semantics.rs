@@ -2942,7 +2942,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         }
         if self.enclosing_constructor_parameter(scope, root).is_some()
             || self.enclosing_capture_type(scope, root).is_some()
-            || enum_entries::entry_property(self.headers, scope, root).is_some()
+            || enum_entries::entry_property(self, scope, root).is_some()
         {
             return Ok(true);
         }
@@ -2986,7 +2986,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         if root == "this"
             || self.enclosing_constructor_parameter(scope, root).is_some()
             || self.enclosing_capture_type(scope, root).is_some()
-            || enum_entries::entry_property(self.headers, scope, root).is_some()
+            || enum_entries::entry_property(self, scope, root).is_some()
         {
             return Ok(true);
         }

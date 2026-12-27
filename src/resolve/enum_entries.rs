@@ -1,18 +1,20 @@
+use super::streaming_signature_bridge::ProductionSignatureSemantics;
 use super::{
-    accessor_bodies, backing_field_binding, class_internal, enclosing_enum_entry_context,
-    enum_entry_member_signature, enum_entry_method_owner, lexical_context_receiver,
-    lexical_receiver_declaration, signature_from_resolved_function, type_name,
-    type_name_nested_child, Checker, CheckerModuleSymbols, CheckerScope, ClassCapturePlan,
-    ClassSig, CtorDelegationCall, EnumEntryStorage, ExprLowering, Ns, PlatformNarrowing,
-    ReceiverDeclarationRole, ResolvedConstructor, ResolvedCtorDelegation,
+    accessor_bodies, applied_symbol_hierarchy, backing_field_binding, class_internal,
+    enclosing_enum_entry_context, enum_entry_member_signature, enum_entry_method_owner,
+    lexical_context_receiver, lexical_receiver_declaration, signature_from_resolved_function,
+    type_name, type_name_nested_child, Checker, CheckerModuleSymbols, CheckerScope,
+    ClassCapturePlan, ClassSig, CtorDelegationCall, EnumEntryStorage, ExprLowering, Ns,
+    PlatformNarrowing, ReceiverDeclarationRole, ResolvedConstructor, ResolvedCtorDelegation,
     ResolvedCtorDelegationTarget, ResolvedEnumEntry, ScopeBinding, ScopeKind, ScopedProperty,
-    SourceConstructorSelection, TParams,
+    SourceConstructorSelection, SymbolTable, TParams,
 };
 use crate::ast::{
     AstEnumEntry, ClassDecl, ClassInit, Decl, DeclId, ExprId, FunBody, FunDecl, PropDecl,
 };
 use crate::fir::{DeclarationId, DeclarationKind, SignatureScope, StreamedHeaderModule};
 use crate::symbol_resolver::ScopedValue;
+use crate::symbol_source::SymbolSource;
 use crate::types::{Ty, TypeName};
 
 /// Whether a header declaration is an enum entry, which owns its body's members and has no
@@ -35,6 +37,43 @@ pub(super) fn enclosing_entry(
     .find(|&declaration| is_enum_entry(headers, declaration))
 }
 
+/// The enclosing enum entry, when nothing nearer than it declares a property `spelling`: a
+/// classifier declared in the entry body is its own implicit receiver, and its members, inherited
+/// ones included, hide the entry's.
+fn entry_declaring_scope(
+    headers: &StreamedHeaderModule,
+    table: &SymbolTable,
+    scope: SignatureScope,
+    spelling: &str,
+) -> Option<DeclarationId> {
+    let entry = enclosing_entry(headers, scope.owner)?;
+    let module = crate::module_symbols::ModuleSymbols::for_file(table, scope.source.raw());
+    let source = crate::symbol_source::CompositeSource::new(vec![
+        &module as &dyn SymbolSource,
+        &*table.libraries as &dyn SymbolSource,
+    ]);
+    let hidden = std::iter::successors(Some(scope.owner), |&declaration| {
+        headers.declarations.anchor(declaration)?.owner
+    })
+    .take_while(|&declaration| declaration != entry)
+    .filter_map(|declaration| {
+        table
+            .classes
+            .values()
+            .find(|class| class.stable_declaration == Some(declaration))
+    })
+    .any(|class| {
+        applied_symbol_hierarchy(&source, Ty::obj_name(class.internal))
+            .into_iter()
+            .any(|(owner, ..)| {
+                source
+                    .classifier_for_hierarchy(owner)
+                    .is_some_and(|owner| owner.declared_callables.contains_key(spelling))
+            })
+    });
+    (!hidden).then_some(entry)
+}
+
 /// Stable declaration selected by an enum-entry property's own member scope.
 ///
 /// Entry-body properties belong to the anonymous entry subclass rather than the parent enum's
@@ -42,11 +81,12 @@ pub(super) fn enclosing_entry(
 /// edge directly and demands the selected declaration, preserving lazy dependencies such as
 /// `override val value = value3` without retaining the entry AST.
 pub(super) fn entry_property(
-    headers: &StreamedHeaderModule,
+    semantics: &ProductionSignatureSemantics<'_>,
     scope: SignatureScope,
     spelling: &str,
 ) -> Option<DeclarationId> {
-    let entry = enclosing_entry(headers, scope.owner)?;
+    let headers = semantics.headers;
+    let entry = entry_declaring_scope(headers, semantics.table, scope, spelling)?;
     headers.owned_stubs(entry).find_map(|stub| {
         (stub.kind == DeclarationKind::Property
             && stub
