@@ -433,13 +433,11 @@ impl SymbolSource for KlibLibraries {
     }
 
     fn bind_klib_body_references(&self, identity: &crate::libraries::KlibDependencyCallable) {
-        self.references.bind(
-            &identity.module,
-            self.bodies
-                .tree_references(identity)
-                .into_iter()
-                .chain(self.inline_bodies.tree_references(identity)),
-        );
+        for bodies in [&self.bodies, &self.inline_bodies] {
+            if let Some((arena, _)) = bodies.function(identity) {
+                self.references.bind_tree(&identity.module, arena);
+            }
+        }
     }
 
     fn classifier_declaration_name(
