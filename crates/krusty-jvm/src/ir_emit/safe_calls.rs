@@ -19,6 +19,13 @@ pub(super) struct SafeCallChainState {
     members: HashSet<u32>,
     /// The receiver temporaries that share a stable binding's slot instead of holding one.
     aliased_receivers: HashSet<u32>,
+    /// The temporary a safe-call guard's selector result is stored in, keyed by that guard:
+    /// kotlinc declares it before the selector is evaluated, so the selector's own temporaries sit
+    /// above it.
+    selector_result_holds: HashMap<u32, (u32, Ty)>,
+    /// The declarations of the temporaries of the later links of folded elvis chains, found on
+    /// first use.
+    elvis_chain_links: std::cell::OnceCell<HashSet<u32>>,
 }
 
 impl SafeCallChainState {
@@ -62,6 +69,18 @@ impl SafeCallChainState {
 
     pub(super) fn is_aliased_receiver(&self, temporary: u32) -> bool {
         self.aliased_receivers.contains(&temporary)
+    }
+
+    pub(super) fn hold_selector_result(&mut self, guard: u32, temporary: u32, ty: Ty) {
+        self.selector_result_holds.insert(guard, (temporary, ty));
+    }
+
+    pub(super) fn take_selector_result_hold(&mut self, guard: u32) -> Option<(u32, Ty)> {
+        self.selector_result_holds.remove(&guard)
+    }
+
+    pub(super) fn elvis_chain_links(&self, find: impl FnOnce() -> HashSet<u32>) -> &HashSet<u32> {
+        self.elvis_chain_links.get_or_init(find)
     }
 
     pub(super) fn mark_member(&mut self, block: u32) {
