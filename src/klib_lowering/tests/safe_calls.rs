@@ -804,6 +804,44 @@ fn mutable_guard_with_a_store(read_first: bool) -> Demo {
     )
 }
 
+/// `var a = p; if (a == null) false else { [a = null;] !a }` over a `Boolean?` parameter `p`.
+fn mutable_else_of_its_null_test(store_first: bool) -> Demo {
+    demo(
+        &[("f", &[T::NullableBoolean], T::Boolean)],
+        move |_, body| {
+            let input = body.param(0);
+            let (declaration, symbol) = body.var(T::NullableBoolean, input);
+            let tested = body.get(&symbol, T::NullableBoolean);
+            let is_null = null_test(body, tested);
+            let absent = body.boolean(false);
+            let read = body.get(&symbol, T::NullableBoolean);
+            let narrowed = body.builtin(not(), vec![read], None);
+            let mut statements = Vec::new();
+            if store_first {
+                let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+                statements.push(body.set(&symbol, null));
+            }
+            statements.push(KlibIrStatement::Expression(narrowed));
+            let present = body.block(statements, T::Boolean);
+            let guard = body.when_("IF", vec![(is_null, absent)], present, T::Boolean);
+            Some(vec![declaration, body.ret(guard)])
+        },
+    )
+}
+
+#[test]
+fn a_mutable_local_is_proven_in_the_else_of_its_null_test_until_its_first_store() {
+    let mut unit = DependencyBodyUnit::default();
+    mutable_else_of_its_null_test(false)
+        .lower(&mut unit, "f", &[])
+        .expect("nothing stores to the local before the read");
+    validated(unit.ir());
+    assert_eq!(
+        mutable_else_of_its_null_test(true).declined("f", &[]),
+        "the KLIB body of `demo.f` (it converts a value implicitly)"
+    );
+}
+
 #[test]
 fn a_mutable_local_stays_proven_in_a_branch_until_its_first_store() {
     let mut unit = DependencyBodyUnit::default();

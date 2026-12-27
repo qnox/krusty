@@ -311,6 +311,11 @@ pub enum FirIntrinsic {
     PrimitiveArrayNew {
         element: ResolvedTy,
     },
+    /// `enumValueOf<T>(name)` of a reified type parameter, inside the inline function that declares
+    /// it, named by inline specialization the same way.
+    EnumValueOf {
+        classifier: ResolvedTy,
+    },
     /// `enumValues<T>()` of a reified type parameter, inside the inline function that declares it.
     /// Inline specialization names the enum; until then `classifier` is that parameter.
     EnumValues {
@@ -2577,6 +2582,20 @@ impl FirBody {
 
     pub(crate) fn expr_mut(&mut self, id: FirExprId) -> Option<&mut FirExpr> {
         self.expressions.get_mut(id.raw() as usize)
+    }
+
+    /// The superclass operands this anonymous constructor takes from its construction site. Each
+    /// one is a constructor parameter that no source value names.
+    pub(crate) fn forwarded_super_argument_count(&self) -> u32 {
+        let slots = self
+            .expressions
+            .iter()
+            .filter_map(|expression| match expression.kind {
+                FirExprKind::ForwardedSuperArgument { slot } => Some(slot),
+                _ => None,
+            });
+        let distinct = slots.collect::<std::collections::BTreeSet<_>>();
+        u32::try_from(distinct.len()).expect("too many forwarded super arguments")
     }
 
     pub fn expression_count(&self) -> usize {
