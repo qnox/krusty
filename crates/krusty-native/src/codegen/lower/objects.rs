@@ -625,7 +625,7 @@ impl<'a> FileLowering<'a> {
                 self.define_singleton_getter(class)?;
             }
         }
-        Ok(())
+        self.define_associated_object_rows()
     }
 
     /// The Kotlin-facing qualified name of a class: what its default `toString` prints and what a
