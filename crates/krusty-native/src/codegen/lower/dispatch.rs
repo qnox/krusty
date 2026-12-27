@@ -297,7 +297,14 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         receiver: u32,
         args: &[u32],
     ) -> Result<Option<Value>, Unsupported> {
-        if let Some(class) = self.file.ir.class_id_by_name(owner) {
+        // Every member of a value class is final: a call on its static type reaches the member
+        // itself, and its receiver may be a runtime view, which carries no table of this class to
+        // dispatch through.
+        let class = self.file.ir.class_id_by_name(owner);
+        if class.is_some_and(|class| self.file.ir.classes[class as usize].is_value) {
+            return self.direct_method_call(function, receiver, args);
+        }
+        if let Some(class) = class {
             if let Some(realized) =
                 self.class_or_runtime_member(class, class, function, receiver, args)
             {
@@ -307,7 +314,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         if self.file.model.is_direct(function) {
             return self.direct_method_call(function, receiver, args);
         }
-        let Some(class) = self.file.ir.class_id_by_name(owner) else {
+        let Some(class) = class else {
             // No class of this file realizes the owner, so no table numbers the member: it is an
             // interface default the unit emitted for the `super` calls that name it, which run it
             // without dispatch.
@@ -320,11 +327,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             ));
         };
         // A member the class's table does not dispatch is a direct call, as in a call through the
-        // class itself. So is every member of a value class, which is final: a call on its static
-        // type reaches the member itself, and its receiver may be a runtime view, which carries no
-        // table of this class to dispatch through.
+        // class itself.
         if self.file.model.is_direct(function)
-            || self.file.ir.classes[class as usize].is_value
             || !self.file.ir.classes[class as usize]
                 .methods
                 .contains(&function)
