@@ -13,10 +13,10 @@ use krusty::jvm::type_intrinsics::{
 use krusty::kotlin_version::Quirk;
 use krusty::types::{stored_value_ty, Ty};
 
+use super::scalar_coercion::{numeric_unbox_source, unbox_number_then_convert};
 use super::{
     box_prim_free, emit_num_conv, implicit_reference_coercion, ir_ty_to_jvm, load,
-    numeric_unbox_source, semantic_scalar_adapter, unbox_number_then_convert, unbox_prim_from,
-    unbox_prim_from_descriptor, Emitter,
+    semantic_scalar_adapter, unbox_prim_from, unbox_prim_from_descriptor, Emitter,
 };
 
 /// How a non-null cast (`as T`) checks its operand for null before its `checkcast`.
@@ -875,6 +875,15 @@ impl Emitter<'_> {
         }
     }
 
+    /// Whether `arg` is the operand of a numeric conversion call the checker recorded
+    /// (`IrBuiltinCallKind::NumericConversion`), as opposed to an operand an operator widens.
+    fn is_numeric_conversion_operand(&self, arg: ExprId) -> bool {
+        self.ir.builtin_calls.iter().any(|(&conversion, call)| {
+            call.kind == krusty::ir::IrBuiltinCallKind::NumericConversion
+                && matches!(self.ir.expr(conversion), IrExpr::TypeOp { arg: operand, .. } if *operand == arg)
+        })
+    }
+
     pub(super) fn emit_implicit_coercion(
         &mut self,
         arg: ExprId,
@@ -928,7 +937,7 @@ impl Emitter<'_> {
                 .ir
                 .logical_type(arg)
                 .and_then(|logical| numeric_unbox_source(logical, adapter))
-                .filter(|_| physical_arg.is_reference());
+                .filter(|_| physical_arg.is_reference() && self.is_numeric_conversion_operand(arg));
             if let Some(source) = converted_source {
                 unbox_number_then_convert(self.cw, code, physical_arg, source, adapter);
             } else if checked_platform_value {

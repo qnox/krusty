@@ -283,9 +283,8 @@ pub use must_inline_lambdas::mark_must_inline_lambdas;
 use must_inline_lambdas::splice_called_impls;
 use property_reference_values::{box_property_reference_value, value_class_boundary_conversion};
 use scalar_coercion::{
-    box_prim_free, emit_num_conv, native_unsigned_impl_target, numeric_unbox_source,
-    semantic_scalar_adapter, unbox_number_then_convert, unbox_prim, unbox_prim_from,
-    unbox_prim_from_descriptor, wrapper_owner_primitive,
+    box_prim_free, emit_num_conv, native_unsigned_impl_target, semantic_scalar_adapter, unbox_prim,
+    unbox_prim_from, unbox_prim_from_descriptor, wrapper_owner_primitive,
 };
 use secondary_constructor::SecondaryConstructorEmitter;
 use storage_kind::{

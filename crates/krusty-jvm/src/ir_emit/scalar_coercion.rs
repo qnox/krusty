@@ -148,8 +148,19 @@ pub(super) fn unbox_number_then_convert(
     source: Ty,
     target: Ty,
 ) {
+    // A value already held as its own wrapper answers its own accessor (`Integer.intValue`).
+    let descriptor = type_descriptor(from);
+    let held_wrapper = descriptor
+        .strip_prefix('L')
+        .and_then(|name| name.strip_suffix(';'))
+        .and_then(wrapper_owner_primitive);
+    if held_wrapper == Some(source) {
+        unbox_prim_from(cw, code, from, source);
+        emit_num_conv(source, target, code);
+        return;
+    }
     let accessor = required_unbox_accessor(source);
-    if type_descriptor(from) != "Ljava/lang/Number;" {
+    if descriptor != "Ljava/lang/Number;" {
         let class = cw.class_ref("java/lang/Number");
         code.checkcast(class);
     }
