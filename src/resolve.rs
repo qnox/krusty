@@ -61,7 +61,9 @@ use symbol_table::{
     TopLevelPropertySelection, VisibilitySuppressions,
 };
 pub use symbol_table::{ExtPropSig, ResolvedPropertyAccess, SourcePropertySig, SymbolTable};
-pub(crate) use symbol_table::{MissingContextParameter, PassTwoSymbols, PluginRuntimeInventory};
+pub(crate) use symbol_table::{
+    MissingContextParameter, MissingContextParameters, PassTwoSymbols, PluginRuntimeInventory,
+};
 mod class_signature;
 use callable_signature::extract_ctor_default;
 pub use callable_signature::{
@@ -4006,7 +4008,7 @@ fn member_extension_function_shapes_in(
 /// file enables explicit context arguments and how to select implicit ones — so signature solving
 /// uses it without constructing a `Checker`.
 pub(crate) type ContextArgumentSelector<'s> =
-    dyn Fn(&[Ty]) -> Result<Vec<(ResolvedContextArgument, Ty)>, MissingContextParameter> + 's;
+    dyn Fn(&[Ty]) -> Result<Vec<(ResolvedContextArgument, Ty)>, MissingContextParameters> + 's;
 
 fn contextual_call_shape_with(
     explicit_context_arguments: bool,
@@ -4015,12 +4017,12 @@ fn contextual_call_shape_with(
     call_sig: &CallSig,
     context_count: usize,
     arg_names: Option<&[Option<String>]>,
-) -> Result<ContextualCallShape, MissingContextParameter> {
+) -> Result<ContextualCallShape, MissingContextParameters> {
     if context_count > semantic_params.len() {
-        return Err(MissingContextParameter {
+        return Err(MissingContextParameters(vec![MissingContextParameter {
             index: semantic_params.len(),
             ty: Ty::Error,
-        });
+        }]));
     }
     let explicitly_named = |parameter: usize| {
         explicit_context_arguments
@@ -4042,10 +4044,7 @@ fn contextual_call_shape_with(
             .map(|&parameter| semantic_params[parameter])
             .collect::<Vec<_>>(),
     )
-    .map_err(|missing| MissingContextParameter {
-        index: implicit_indices[missing.index],
-        ty: missing.ty,
-    })?;
+    .map_err(|missing| missing.reindexed(&implicit_indices))?;
     let mut context_sources = vec![None; context_count];
     let mut context_actual_types = vec![None; context_count];
     for (parameter, (source, actual)) in implicit_indices.into_iter().zip(implicit_args) {
@@ -5261,9 +5260,10 @@ impl<'a> Checker<'a> {
         let property = match selection {
             TopLevelPropertySelection::Selected(property) => property,
             TopLevelPropertySelection::MissingContext(missing, names) => {
-                self.no_context_argument(
+                self.no_context_arguments(
                     self.member_name_span(expression, name),
-                    missing.display(&names),
+                    &missing,
+                    &names,
                 );
                 return Some(Ty::Error);
             }
@@ -5450,7 +5450,7 @@ impl<'a> Checker<'a> {
         call_sig: &CallSig,
         context_count: usize,
         arg_names: Option<&[Option<String>]>,
-    ) -> Result<ContextualCallShape, MissingContextParameter> {
+    ) -> Result<ContextualCallShape, MissingContextParameters> {
         contextual_call_shape_with(
             self.file.language.explicit_context_arguments,
             &|parameters| self.select_context_arguments_with_types(scope, parameters),
@@ -13361,7 +13361,7 @@ impl<'a> Checker<'a> {
                     format!("overload resolution ambiguity for property '{name}'"),
                 ),
                 PropertyWriteSelection::MissingContext(missing, names) => {
-                    self.no_context_argument(target_span, missing.display(&names))
+                    self.no_context_arguments(target_span, &missing, &names)
                 }
                 PropertyWriteSelection::AccessorAmbiguous(candidates) => {
                     self.report_accessor_ambiguity(target_span, candidates)
@@ -32760,10 +32760,10 @@ impl<'a> Checker<'a> {
     fn report_missing_context_parameter(
         &mut self,
         call: ExprId,
-        missing: MissingContextParameter,
+        missing: MissingContextParameters,
         names: &[String],
     ) -> Ty {
-        self.no_context_argument(self.call_callee_name_span(call), missing.display(names));
+        self.no_context_arguments(self.call_callee_name_span(call), &missing, names);
         Ty::Error
     }
 
@@ -38198,7 +38198,7 @@ impl<'a> Checker<'a> {
                             Ty::Error
                         }
                         TopLevelPropertySelection::MissingContext(missing, names) => {
-                            self.no_context_argument(self.span(e), missing.display(&names));
+                            self.no_context_arguments(self.span(e), &missing, &names);
                             Ty::Error
                         }
                         TopLevelPropertySelection::None => {
