@@ -218,7 +218,7 @@ fn construction(
         Constructor::Declared => {
             ir.construction_targets
                 .insert(expression, IrConstructorTarget::UNRESTRICTED_PRIMARY);
-            select_module_constructor(ir, expression, shape.interface);
+            record_module_constructor(ir, expression, shape.interface);
         }
         Constructor::Dependency(Some(identity)) => {
             ir.target_dependency_constructor(expression, identity);
@@ -231,7 +231,7 @@ fn construction(
 
 /// Record the constructor a construction of another file's class selects, as a source
 /// construction of it does.
-fn select_module_constructor(ir: &mut IrFile, site: ExprId, annotation: TypeName) {
+fn record_module_constructor(ir: &mut IrFile, site: ExprId, annotation: TypeName) {
     let constructor = ir
         .module_constructions
         .records
