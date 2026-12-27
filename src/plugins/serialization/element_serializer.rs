@@ -1144,7 +1144,7 @@ mod tests {
         assert_eq!(expression, 3);
         assert_eq!(ir.exprs.len(), 4);
         assert!(matches!(
-            ir.expr(2),
+            ir.expr(1),
             IrExpr::PluginPlaceholder {
                 plugin: "serialization",
                 kind: "object-serial-info-annotations",
