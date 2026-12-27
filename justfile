@@ -49,7 +49,7 @@ ci: lint coverage-gate
 lint: lint-tests fmt-check legacy-baseline-check clippy-baseline-check
 
 # The scripts' own tests, split from `lint` so scripts/smoke.sh can run them beside the checks.
-lint-tests: attribution-tests smoke-selection-tests build-lock-tests smoke-provision-tests versioning-tests runner-profile-tests memory-workers-tests rustc-without-pipelining-tests quiet-test-binary-tests release-tests legacy-ratchet-tests reference-cache-tests superseded-cache-tests outcome-set-merge-tests kotlinc-cache-tests clippy-findings-tests target-hygiene-tests
+lint-tests: attribution-tests smoke-selection-tests build-lock-tests smoke-provision-tests versioning-tests runner-profile-tests memory-workers-tests rustc-without-pipelining-tests rustc-memory-admission-tests quiet-test-binary-tests release-tests legacy-ratchet-tests reference-cache-tests superseded-cache-tests outcome-set-merge-tests kotlinc-cache-tests clippy-findings-tests target-hygiene-tests
 
 # The harness's target-dir hygiene: pruning of old incremental sessions.
 target-hygiene-tests:
@@ -113,6 +113,10 @@ memory-workers-tests:
 # The rustc wrapper that holds a crate's dependents until it has finished, against a stand-in rustc.
 rustc-without-pipelining-tests:
     bash scripts/test-rustc-without-pipelining.sh
+
+# The wrapper that holds a compile back until its memory fits, with stand-in compilers.
+rustc-memory-admission-tests:
+    bash scripts/test-rustc-memory-admission.sh
 
 # A test binary's CI log: progress while it runs, every failure in full, no passing-test lines.
 quiet-test-binary-tests:

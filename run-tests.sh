@@ -20,6 +20,7 @@ cd "$(dirname "$0")"
 source "$(dirname "$0")/scripts/test-deadline.sh"
 source "$(dirname "$0")/scripts/libtest-shards.sh"
 source "$(dirname "$0")/scripts/target-hygiene.sh"
+source "$(dirname "$0")/scripts/rustc-memory-budget.sh"
 
 # `gate` is a Cargo profile, not a target dir; and cargo never prunes `target/` itself. Refuse the
 # `--target-dir target/gate` mistake and drop orphan codegen objects before the first build.
@@ -27,6 +28,9 @@ target_root="${CARGO_TARGET_DIR:-$PWD/target}"
 [[ "$target_root" = /* ]] || target_root="$PWD/$target_root"
 target_hygiene_reject_profile_dir "$target_root"
 target_hygiene_prune "$target_root"
+
+# One rustc here peaks at 13 GiB; no other compile may start beside one that leaves no room.
+budget_rustc_memory
 
 # Frontend/corpus diagnosis is part of the test workflow, not a separate release-build path. Keep it
 # behind this harness so it receives the same provisioned Kotlin version and global deadline as the
