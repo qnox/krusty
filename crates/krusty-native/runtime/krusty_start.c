@@ -159,7 +159,7 @@ static KRef kt_string_decoded(const char *bytes, size_t length) {
             at += bad;
         }
     }
-    return kt_string_of((KRef)storage, out, (kt_int)decoded);
+    return kt_string_utf8(out, (kt_int)decoded);
 }
 
 /* `ByteArray.decodeToString` for the range `start until start + size`, which the standard library has

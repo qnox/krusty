@@ -5,19 +5,19 @@
 
    The two operands are stand-in string headers declaring lengths no heap here could hold, with no
    text behind them: the guard has to come before either payload is read, or the driver faults on
-   the NULL bytes instead of ending with the runtime's message. The test requires the runtime's
+   the missing bytes instead of ending with the runtime's message. The test requires the runtime's
    abort; reaching the end of this driver fails it. */
 #include "driver_support.h"
 
 void kt_program_entry(void) {
     DRIVER_BEGIN();
-    static DriverValue left = {
+    static DriverString left = {
         .header = {.type = &kt_type_string},
-        .as.string = {.storage = NULL, .bytes = NULL, .byte_length = 0x7FFFFFF0},
+        .byte_length = 0x7FFFFFF0,
     };
-    static DriverValue right = {
+    static DriverString right = {
         .header = {.type = &kt_type_string},
-        .as.string = {.storage = NULL, .bytes = NULL, .byte_length = 0x7FFFFFF0},
+        .byte_length = 0x7FFFFFF0,
     };
     KRef joined = kt_string_plus((KRef)&left, (KRef)&right);
     (void)joined;
