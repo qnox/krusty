@@ -1017,7 +1017,7 @@ fn property_bridges(
                         .unwrap_or_else(|| source_getter.clone())
                 }
                 Some(krusty::fir::ResolvedPropertyOverrideTarget::External(target)) => {
-                    external_function_name(ir, callables, target)?
+                    external_method_name(callables, target)?
                 }
                 None => return Err(SkipReason::Bridges),
             }
