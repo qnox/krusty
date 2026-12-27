@@ -1110,6 +1110,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::NanResultFoldedToConstant
         | Quirk::StableDelegateCastReceiversAreInlined
         | Quirk::KlibReferenceAdapterParametersHaveAdapterOrigin
+        | Quirk::InlineReferenceTargetOpensItsOwnFrame
         | Quirk::NanOperandFoldedToConstant
         // A Native runtime detail has its program in `runtime_detail`.
         | Quirk::SingleElementListIsArrayList

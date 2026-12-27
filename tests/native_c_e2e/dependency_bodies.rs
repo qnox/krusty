@@ -100,6 +100,154 @@ fun box(): String {
 }
 ";
 
+const LIBC_PRODUCER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+package lib
+
+import kotlinx.cinterop.*
+import platform.posix.*
+
+fun filesAndNames(): String {
+    if (access(\"/\", F_OK) != 0) return \"access of a directory\"
+    if (access(\"/krusty-missing\", F_OK) != -1 || errno != ENOENT) return \"access of a missing path: $errno\"
+    val directory = \"/tmp/krusty_libc_${getpid()}\"
+    if (mkdir(directory, 493u) != 0) return \"mkdir: $errno\"
+    val from = \"$directory/from\"
+    val to = \"$directory/to\"
+    val descriptor = open(from, O_WRONLY or O_CREAT, 420)
+    if (descriptor < 0) return \"open: $errno\"
+    close(descriptor)
+    for (suffix in listOf(\"/\", \"/.\", \"/..\", \"/../from\")) {
+        if (realpath(from + suffix, null) != null || errno != ENOTDIR) return \"realpath through a file with $suffix: $errno\"
+    }
+    if (rename(from, to) != 0) return \"rename: $errno\"
+    if (access(from, F_OK) == 0) return \"the old name remains\"
+    if (access(to, R_OK or W_OK) != 0) return \"the new name\"
+    if (remove(to) != 0) return \"remove of a file: $errno\"
+    if (remove(directory) != 0) return \"remove of a directory: $errno\"
+    if (access(directory, F_OK) == 0) return \"the directory remains\"
+    val resolved = realpath(\"/usr/../tmp/./\", null) ?: return \"realpath: $errno\"
+    val text = resolved.toKString()
+    free(resolved)
+    if (text != \"/tmp\") return \"realpath gave $text\"
+    if (realpath(\"/krusty-missing/x\", null) != null || errno != ENOENT) return \"realpath of a missing path: $errno\"
+    if (rename(\"/krusty-missing\", \"/krusty-other\") != -1 || errno != ENOENT) return \"rename of a missing path\"
+    return \"OK\"
+}
+
+fun timeAndMemory(): String = memScoped {
+    val moment = alloc<time_tVar>()
+    val fields = alloc<tm>()
+    val seen = StringBuilder()
+    for (seconds in longArrayOf(1_000_000_000L, -1L, 951_782_400L, 0L, 4_102_444_800L)) {
+        moment.value = seconds
+        if (gmtime_r(moment.ptr, fields.ptr) == null) return@memScoped \"gmtime_r: $errno\"
+        seen.append(\"${fields.tm_year + 1900}-${fields.tm_mon + 1}-${fields.tm_mday} ${fields.tm_hour}:${fields.tm_min}:${fields.tm_sec} w${fields.tm_wday} y${fields.tm_yday};\")
+    }
+    val block = malloc(100u)?.reinterpret<ByteVar>() ?: return@memScoped \"malloc\"
+    for (index in 0 until 100) block[index] = index.toByte()
+    val grown = realloc(block, 5000u)?.reinterpret<ByteVar>() ?: return@memScoped \"realloc\"
+    for (index in 0 until 100) if (grown[index] != index.toByte()) return@memScoped \"realloc lost byte $index\"
+    free(grown)
+    val zeroed = calloc(64u, 8u)?.reinterpret<ByteVar>() ?: return@memScoped \"calloc\"
+    for (index in 0 until 512) if (zeroed[index] != 0.toByte()) return@memScoped \"calloc byte $index\"
+    free(zeroed)
+    val pause = alloc<timespec>()
+    pause.tv_sec = 0
+    pause.tv_nsec = 1_000_000
+    if (pselect(0, null, null, null, pause.ptr, null) != 0) return@memScoped \"pselect: $errno\"
+    if (pause.tv_sec != 0L || pause.tv_nsec != 1_000_000L) return@memScoped \"pselect changed its timeout\"
+    seen.toString()
+}
+";
+
+const LIBC_CONSUMER: &str = "\
+import lib.filesAndNames
+import lib.timeAndMemory
+
+fun box(): String {
+    val files = filesAndNames()
+    if (files != \"OK\") return files
+    val timeAndMemory = timeAndMemory()
+    return if (timeAndMemory == \"2001-9-9 1:46:40 w0 y251;1969-12-31 23:59:59 w3 y364;2000-2-29 0:0:0 w2 y59;1970-1-1 0:0:0 w4 y0;2100-1-1 0:0:0 w5 y0;\") \"OK\" else timeAndMemory
+}
+";
+
+const RESOLVER_PRODUCER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+package lib
+
+import kotlinx.cinterop.*
+import platform.posix.*
+
+fun describe(host: String?, service: String?, flags: Int, family: Int, socktype: Int): String = memScoped {
+    val hints = alloc<addrinfo>()
+    hints.ai_flags = flags
+    hints.ai_family = family
+    hints.ai_socktype = socktype
+    hints.ai_protocol = 0
+    val found = alloc<CPointerVar<addrinfo>>()
+    val status = getaddrinfo(host, service, hints.ptr, found.ptr)
+    if (status != 0) return@memScoped \"error $status\"
+    val text = StringBuilder()
+    var entry = found.value
+    while (entry != null) {
+        val info = entry.pointed
+        val address = info.ai_addr!!
+        fun bytesOf(pointer: CPointer<*>, count: Int): String {
+            val bytes = pointer.reinterpret<ByteVar>()
+            return (0 until count).joinToString(\".\") { (bytes[it].toInt() and 0xFF).toString(16) }
+        }
+        var rendered = \"\"
+        val port: Int
+        if (info.ai_family == AF_INET) {
+            val v4 = address.reinterpret<sockaddr_in>().pointed
+            rendered = bytesOf(v4.sin_addr.ptr, 4)
+            port = ((v4.sin_port.toInt() and 0xFF) shl 8) or ((v4.sin_port.toInt() shr 8) and 0xFF)
+        } else {
+            val v6 = address.reinterpret<sockaddr_in6>().pointed
+            rendered = bytesOf(v6.sin6_addr.ptr, 16)
+            port = ((v6.sin6_port.toInt() and 0xFF) shl 8) or ((v6.sin6_port.toInt() shr 8) and 0xFF)
+        }
+        text.append(\"${info.ai_family}/${info.ai_socktype}/${info.ai_protocol}/${info.ai_addrlen} $rendered:$port ${info.ai_canonname?.toKString()};\")
+        entry = info.ai_next
+    }
+    freeaddrinfo(found.value)
+    text.toString()
+}
+
+fun resolved(): String {
+    val rows = ArrayList<String>()
+    rows += describe(\"127.0.0.1\", \"80\", 0, 0, 0)
+    rows += describe(\"::1\", \"8080\", 0, 0, SOCK_STREAM)
+    rows += describe(\"localhost\", \"8080\", 0, AF_INET, SOCK_STREAM)
+    rows += describe(\"localhost\", \"http\", AI_CANONNAME, AF_INET, SOCK_STREAM)
+    rows += describe(null, \"9000\", AI_PASSIVE, 0, SOCK_STREAM)
+    rows += describe(null, \"9000\", 0, 0, SOCK_STREAM)
+    rows += describe(null, \"9000\", AI_PASSIVE, AF_INET, SOCK_DGRAM)
+    rows += describe(\"192.168.1.5\", \"80\", AI_V4MAPPED, AF_INET6, SOCK_STREAM)
+    rows += describe(\"192.168.1.5\", \"80\", 0, AF_INET6, SOCK_STREAM)
+    rows += describe(\"192.168.1.5\", \"80\", AI_NUMERICHOST or AI_CANONNAME, 0, SOCK_STREAM)
+    rows += describe(\"localhost\", \"80\", AI_NUMERICHOST, 0, 0)
+    rows += describe(\"127.0.0.1\", \"no-such-service\", 0, 0, SOCK_STREAM)
+    rows += describe(\"127.0.0.1\", \"80\", AI_NUMERICSERV, 0, SOCK_STREAM)
+    rows += describe(\"127.0.0.1\", \"http\", AI_NUMERICSERV, 0, SOCK_STREAM)
+    rows += describe(\"127.0.0.1\", null, 0, 0, SOCK_DGRAM)
+    rows += describe(null, null, 0, 0, 0)
+    rows += describe(\"127.0.0.1\", \"80\", 0, 99, 0)
+    rows += describe(\"127.0.0.1\", \"80\", 0, 0, 77)
+    rows += describe(\"127.0.0.1\", \"80\", 0x4000, 0, 0)
+    rows += describe(\"a\".repeat(260) + \".invalid\", \"80\", 0, 0, SOCK_STREAM)
+    return rows.joinToString(\"\\n\")
+}
+";
+
+const RESOLVER_CONSUMER: &str = "\
+import lib.resolved
+
+fun box(): String = resolved().replace(\"\\n\", \"|\")
+";
+
 const C_STRING_PRODUCER: &str = "\
 @file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
 package lib
@@ -1368,6 +1516,18 @@ fn run_against_official_library_with_carried_posix(
     consumer_source: &str,
     message: &str,
 ) {
+    run_against_official_output(producer_source, consumer_source, Some("OK"), message);
+}
+
+/// As [`run_against_official_library_with_carried_posix`], but the consumer's `box()` result is
+/// whatever the Kotlin/Native distribution's own run of the same program prints: the oracle, not a
+/// literal. `expected` pins that result too when the program has one known answer.
+fn run_against_official_output(
+    producer_source: &str,
+    consumer_source: &str,
+    expected: Option<&str>,
+    message: &str,
+) {
     let Some(target) = host() else { return };
     let Some(stdlib) = stdlib() else {
         return require("the Native stdlib KLIB");
@@ -1378,10 +1538,11 @@ fn run_against_official_library_with_carried_posix(
     let scratch = Scratch::new();
     let oracle = scratch.0.join("oracle");
     std::fs::create_dir_all(&oracle).expect("create the oracle directory");
-    assert_eq!(
-        official_program_output(&oracle, producer_source, consumer_source),
-        "OK\n"
-    );
+    let official = official_program_output(&oracle, producer_source, consumer_source);
+    let official = official.strip_suffix('\n').unwrap_or(&official).to_string();
+    if let Some(expected) = expected {
+        assert_eq!(official, expected, "the official program's own answer");
+    }
     let producer = scratch.0.join("producer");
     std::fs::create_dir_all(&producer).expect("create the producer directory");
     let library = official_library(&producer, producer_source, &[])
@@ -1408,9 +1569,28 @@ fn run_against_official_library_with_carried_posix(
     .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
     assert_eq!(
         run_static(target, &scratch.0, &objects),
-        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        format!("{}{official}", krusty_native::BOX_RESULT_FRAME),
         "{}",
         message
+    );
+}
+
+#[test]
+fn a_library_body_calls_the_c_librarys_files_time_and_memory_functions_served_by_the_runtime() {
+    run_against_official_library_with_carried_posix(
+        LIBC_PRODUCER,
+        LIBC_CONSUMER,
+        "access, rename, remove, realpath, gmtime_r, the malloc family and pselect match glibc",
+    );
+}
+
+#[test]
+fn a_library_body_resolves_addresses_and_services_as_the_c_library_does() {
+    run_against_official_output(
+        RESOLVER_PRODUCER,
+        RESOLVER_CONSUMER,
+        None,
+        "getaddrinfo answers numeric hosts, /etc/hosts, services and every error as glibc does",
     );
 }
 

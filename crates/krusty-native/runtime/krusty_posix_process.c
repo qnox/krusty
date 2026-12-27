@@ -265,6 +265,58 @@ long time(long *into) {
     return now[0];
 }
 
+/* `gmtime_r`: glibc's 64-bit `struct tm` is nine ints, then the offset east of UTC and the zone
+   name, which for `gmtime_r` are 0 and "GMT". The date comes from the day count by the civil
+   calendar's 400-year cycle; a year that does not fit an int is EOVERFLOW. */
+typedef struct {
+    int seconds, minutes, hours, day, month, year, weekday, yearday, daylight;
+    long offset;
+    const char *zone;
+} KTm;
+
+void *gmtime_r(const long *when, void *result) {
+    KTm *tm = (KTm *)result;
+    long seconds = *when;
+    long days = seconds / 86400;
+    long left = seconds % 86400;
+    if (left < 0) {
+        left += 86400;
+        days--;
+    }
+    long shifted = days + 719468; /* days since 0000-03-01 */
+    long era = (shifted >= 0 ? shifted : shifted - 146096) / 146097;
+    long day_of_era = shifted - era * 146097;
+    long year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36524 - day_of_era / 146096) / 365;
+    long year = year_of_era + era * 400;
+    long day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    long month_index = (5 * day_of_year + 2) / 153;
+    long day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    long month = month_index < 10 ? month_index + 3 : month_index - 9;
+    if (month <= 2) {
+        year++;
+    }
+    if (year - 1900 > 2147483647L || year - 1900 < -2147483648L) {
+        *__errno_location() = KT_EOVERFLOW;
+        return NULL;
+    }
+    int leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    static const int before_month[12] = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
+    long weekday = (days + 4) % 7; /* 1970-01-01 was a Thursday */
+    tm->seconds = (int)(left % 60);
+    tm->minutes = (int)(left / 60 % 60);
+    tm->hours = (int)(left / 3600);
+    tm->day = (int)day;
+    tm->month = (int)month - 1;
+    tm->year = (int)(year - 1900);
+    tm->weekday = (int)(weekday < 0 ? weekday + 7 : weekday);
+    tm->yearday = before_month[month - 1] + (int)day - 1 + (leap && month > 2 ? 1 : 0);
+    tm->daylight = 0;
+    tm->offset = 0;
+    tm->zone = "GMT";
+    return tm;
+}
+
 /* `struct timeval`: seconds and microseconds. The time zone argument is obsolete; glibc ignores
    it too. */
 int gettimeofday(long *time, void *zone) {
