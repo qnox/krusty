@@ -92,7 +92,6 @@ casts/mutableCollections/reifiedAsWithMutable.kt
 casts/mutableCollections/weirdMutableCasts.kt
 classes/comanionObjectFieldVsClassField.kt
 classes/kt1247.kt
-classes/kt2224.kt
 classes/kt471.kt
 classes/kt5347.kt
 classes/kt723.kt
@@ -105,10 +104,6 @@ closures/captureInSuperConstructorCall/outerCapturedInInlineLambda.kt
 closures/captureInSuperConstructorCall/outerCapturedInInlineLambda2.kt
 closures/capturedVarsOptimization/kt45446.kt
 closures/enclosingThis.kt
-closures/kt11634.kt
-closures/kt11634_2.kt
-closures/kt11634_3.kt
-closures/kt11634_4.kt
 closures/kt4137.kt
 closures/kt47894_inlineFunWithObjectWithNothing.kt
 closures/subclosuresWithinInitializers.kt
@@ -272,16 +267,12 @@ delegatedProperty/provideDelegate/kt39588.kt
 delegatedProperty/referenceEnclosingClassFieldInReceiver2.kt
 delegatedProperty/useKPropertyLater.kt
 delegatedProperty/valByMapDelegatedProperty.kt
-delegation/delegatedAnonymousObject_noParametersOnDelegate.kt
 delegation/delegatedAnonymousObject_someParametersOnDelegate.kt
 delegation/delegationToIntersectionType.kt
 delegation/delegationToIntersectionType3.kt
-delegation/genericFunctionInGenericInterface.kt
 delegation/genericProperty.kt
-delegation/hiddenSuperOverrideIn1.0.kt
 delegation/kt30102_comparable.kt
 delegation/smartCastedDelegation.kt
-devirtualization/anonymousObject.kt
 diagnostics/functions/tailRecursion/checkStackDepth.kt
 diagnostics/functions/tailRecursion/kt47084_lambdaInDefaultArgument.kt
 diagnostics/functions/tailRecursion/labeledThisReferences.kt
@@ -547,7 +538,6 @@ regressions/LocalIntersectionArgument.kt
 regressions/LocalIntersectionListOf.kt
 regressions/NullableFunctionValueSuspendConversion.kt
 regressions/ReceiverLifetimeContrast.kt
-regressions/anonymousInterfaceDelegateOperands.kt
 regressions/anyMembersOfLibraryDeclarations.kt
 regressions/arrayElementWriteOrder.kt
 regressions/arrayFactoriesAreOrdinaryCalls.kt
@@ -575,7 +565,6 @@ regressions/inlineDefaultLambdaCapturedByClosure.kt
 regressions/inlineDefaultStubRun.kt
 regressions/inlineLibraryFunctionReference.kt
 regressions/inlinePropertyReferenceIdentity.kt
-regressions/interfaceDelegateCaptureLifetimes.kt
 regressions/interfaceDelegationForwardsHiddenDeprecatedMembers.kt
 regressions/intersectionArgumentFixedByInvariantSibling.kt
 regressions/invisibleJavaFieldYieldsToExtensionProperty.kt

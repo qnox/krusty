@@ -1417,6 +1417,16 @@ impl<'w, 'c> FirstUses<'w, 'c> {
         }) {
             uses.nested.push((0, Closure::Superclass(superclass)));
         }
+        // The constructor evaluates each delegate expression after its superclass call.
+        let delegates = class
+            .interface_delegations
+            .iter()
+            .map(|delegation| delegation.value)
+            .collect::<Vec<_>>();
+        if !delegates.is_empty() {
+            uses.nested
+                .push((0, constructor_code(declaration, delegates, namespace)));
+        }
         for method in &class.methods {
             let roots = callable_roots(&method.params, &method.body);
             uses.nested.push((method.span.lo, Closure::Callable(roots)));

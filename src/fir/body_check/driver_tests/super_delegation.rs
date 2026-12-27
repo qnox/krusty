@@ -589,7 +589,6 @@ fn nested_anonymous_super_lambda_captures_its_callers_receiver() {
             object.captures.is_empty(),
             "no anonymous storage: {object:?}"
         );
-        assert!(object.delegate_arguments.is_empty());
     }
     let (outer_body, outer) = objects
         .iter()
