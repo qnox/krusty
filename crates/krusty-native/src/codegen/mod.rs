@@ -26,7 +26,10 @@ mod ktype_arguments;
 #[cfg(feature = "test-support")]
 pub use driver_entries::DriverEntry;
 mod lower;
+mod planned_unit;
 mod reference_identity;
+
+use planned_unit::PlannedUnit;
 
 use reference_identity::ReferenceDeclaration;
 
@@ -713,31 +716,6 @@ impl CraneliftBackend {
     }
 }
 
-/// What planning one unit decided, which lowering the same unit consumes read-only.
-struct PlannedUnit {
-    properties: krusty::fx_hash::HashMap<
-        krusty::ir::ExprId,
-        super::dependency_references::DependencyProperty,
-    >,
-    value_classes: krusty::backend::value_classes::ValueClassInventory,
-    dependency_exports: std::collections::BTreeMap<krusty::ir::FunId, DependencyExportDefinition>,
-    instance_reads:
-        krusty::fx_hash::HashMap<krusty::backend::instance_links::InstanceEntry, String>,
-    dependency_interface_numbers: lower::ModuleInterfaceNumbers,
-    class_model: super::classes::ClassModel,
-    class_slots: krusty::fx_hash::HashMap<
-        krusty::ir::ClassId,
-        krusty::backend::class_tables::module_slots::PublishedClassSlots,
-    >,
-    extended: krusty::fx_hash::HashSet<krusty::ir::ClassId>,
-    /// The module's slot plan while the units this one selects are lowered, which replace the
-    /// state's; `Some` where the plan was made ahead of the unit's lowering.
-    parked_slot_plan: Option<(
-        String,
-        krusty::backend::class_tables::module_slots::ModuleSlotPlan,
-    )>,
-}
-
 impl Backend for CraneliftBackend {
     type State = CodegenModule;
 
@@ -846,6 +824,11 @@ impl Backend for CraneliftBackend {
         diags: &mut DiagSink,
     ) {
         if file.kind != krusty::backend::CheckedIrUnitKind::DependencySupport {
+            return;
+        }
+        // A class extending one that a unit this one selects lays out has no tables to plan until
+        // that unit is lowered: this unit is planned when it is lowered.
+        if super::classes::extends_a_class_not_laid_out(&file.ir, &state.laid_out) {
             return;
         }
         if let Some(mut plan) = self.plan_unit(file, state, diags) {
