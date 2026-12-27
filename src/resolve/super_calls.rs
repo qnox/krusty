@@ -206,7 +206,12 @@ impl Checker<'_> {
                 .rev()
                 .filter_map(|(index, (_, _, is_class, _))| is_class.then_some(index));
             let nearest = classes.next();
-            let constructing = self.this_unavailable.then(|| classes.next()).flatten();
+            // Each anonymous object under construction has its label pushed already: skip all of
+            // them, so nested constructor arguments reach the same enclosing class.
+            let constructing = self
+                .this_unavailable
+                .then(|| classes.nth(self.constructor_receiver_frames.len().max(1) - 1))
+                .flatten();
             constructing.or(nearest).or_else(|| {
                 scope.this_ty().and_then(|ty| {
                     self.this_labels

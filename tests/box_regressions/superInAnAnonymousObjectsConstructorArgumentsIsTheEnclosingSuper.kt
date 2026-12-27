@@ -1,5 +1,9 @@
 open class Holder(val text: String)
 
+open class Chain(val t: String) {
+    open fun name(): String = "chain"
+}
+
 open class Base {
     open fun name(): String = "base"
     open val tag: String get() = "tag"
@@ -10,6 +14,7 @@ class Outer : Base() {
     override val tag: String get() = "other"
     fun viaCall(): Holder = object : Holder(super.name()) {}
     fun viaProperty(): Holder = object : Holder(super.tag) {}
+    fun twoLevels(): Chain = object : Chain(object : Chain(super.name()) {}.t) {}
 }
 
 fun nested(): Holder {
@@ -22,6 +27,6 @@ fun nested(): Holder {
 }
 
 fun box(): String {
-    val result = Outer().viaCall().text + Outer().viaProperty().text + nested().text
-    return if (result == "basetagbase") "OK" else result
+    val result = Outer().viaCall().text + Outer().viaProperty().text + nested().text + Outer().twoLevels().t
+    return if (result == "basetagbasebase") "OK" else result
 }
