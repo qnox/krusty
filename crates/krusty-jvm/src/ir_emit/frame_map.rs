@@ -247,7 +247,7 @@ impl FrameMap {
         // inliner gives an inlined return's result its slot past the lambda's own locals and the
         // optimizer folds its store away, so the locals left below must stay reusable.
         if on_empty_stack && self.size > entry.slot {
-            let slot = self.size;
+            let slot = self.clear_of_floating(self.size, entry.words);
             self.max = self.max.max(slot + entry.words);
             self.peak = self.peak.max(slot + entry.words);
             self.floating.push(DeferredEntry { slot, ..entry });
@@ -255,7 +255,7 @@ impl FrameMap {
         }
         // Otherwise it is entered above every still-live value: FrameMap is a stack allocator and
         // must not fabricate a hole below a newer entry.
-        let slot = self.size.max(entry.slot);
+        let slot = self.clear_of_floating(self.size.max(entry.slot), entry.words);
         self.entries.push(Entry {
             id: entry.id,
             occupant: Occupant::Key(entry.key),
@@ -412,6 +412,18 @@ impl FrameMap {
         self.record_growth();
     }
 
+    /// The first slot at or above `slot` where `words` slots overlap no floating local.
+    fn clear_of_floating(&self, mut slot: u16, words: u16) -> u16 {
+        while let Some(floating) = self
+            .floating
+            .iter()
+            .find(|f| slot < f.slot + f.words && f.slot < slot + words)
+        {
+            slot = floating.slot + floating.words;
+        }
+        slot
+    }
+
     fn push(&mut self, occupant: Occupant, ty: Ty) -> (u32, u16) {
         self.push_with_peak(occupant, ty, true)
     }
@@ -420,15 +432,7 @@ impl FrameMap {
         let id = self.next_id;
         self.next_id += 1;
         let words = slot_words(ty);
-        let mut slot = self.size;
-        // Step over a floating local the new one would overlap.
-        while let Some(floating) = self
-            .floating
-            .iter()
-            .find(|f| slot < f.slot + f.words && f.slot < slot + words)
-        {
-            slot = floating.slot + floating.words;
-        }
+        let slot = self.clear_of_floating(self.size, words);
         self.entries.push(Entry {
             id,
             occupant,
@@ -548,6 +552,18 @@ mod tests {
         assert_eq!(frame.enter(FrameKey::Value(3), Ty::Int), 1);
         assert_eq!(frame.enter(FrameKey::Value(4), Ty::Int), 3);
         assert_eq!(frame.max(), 4);
+    }
+
+    #[test]
+    fn a_second_deferred_result_steps_over_a_floating_one() {
+        let mut frame = FrameMap::default();
+        let long = FrameKey::Value(0);
+        let second = FrameKey::Value(3);
+        assert_eq!(frame.enter_deferred(long, Ty::Long), 0);
+        assert_eq!(frame.enter(FrameKey::Value(1), Ty::Int), 0);
+        assert_eq!(frame.activate_deferred(long, true), 1);
+        assert_eq!(frame.enter_deferred(second, Ty::Int), 1);
+        assert_eq!(frame.activate_deferred(second, true), 3);
     }
 
     #[test]
