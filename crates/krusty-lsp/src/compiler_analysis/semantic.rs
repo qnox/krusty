@@ -1035,10 +1035,10 @@ impl<'a> SemanticClassifier<'a> {
                         0
                     },
             );
-            for method in &entry.methods {
+            for method in self.file.enum_entry_methods(entry) {
                 self.mark_function(method, true, false, false);
             }
-            for property in &entry.props {
+            for property in self.file.enum_entry_properties(entry) {
                 let _ = self.mark_property(property, false);
             }
         }

@@ -897,14 +897,6 @@ fn has_signature_defaults(file: &File) -> bool {
                         .iter()
                         .any(|parameter| parameter.default.is_some())
                 })
-                || class.enum_entries.iter().any(|entry| {
-                    entry.methods.iter().any(|method| {
-                        method
-                            .params
-                            .iter()
-                            .any(|parameter| parameter.default.is_some())
-                    })
-                })
         }
     })
 }

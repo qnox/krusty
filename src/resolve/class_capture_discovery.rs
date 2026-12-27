@@ -32,7 +32,7 @@ impl ClassCapturePlan {
                 class
                     .enum_entries
                     .iter()
-                    .flat_map(|entry| entry.methods.iter()),
+                    .flat_map(|entry| file.enum_entry_methods(entry).iter()),
             )
             .collect::<Vec<_>>();
         let mut method_targets = crate::fx_hash::HashSet::default();

@@ -153,24 +153,6 @@ impl HeaderVisibilitySuppressionArena {
                             &property.annotation_args,
                         );
                     }
-                    for entry in &class.enum_entries {
-                        for function in &entry.methods {
-                            record(
-                                function.span,
-                                DeclarationKind::Function,
-                                &function.annotations,
-                                &function.annotation_args,
-                            );
-                        }
-                        for property in &entry.props {
-                            record(
-                                property.span,
-                                DeclarationKind::Property,
-                                &property.annotations,
-                                &property.annotation_args,
-                            );
-                        }
-                    }
                 }
             }
         }

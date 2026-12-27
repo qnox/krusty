@@ -28,16 +28,7 @@ fn function_at_anchor(file: &File, range: Span) -> Option<&FunDecl> {
         .iter()
         .find_map(|declaration| match declaration {
             Decl::Fun(function) if function.span == range => Some(function),
-            Decl::Class(class) => class
-                .methods
-                .iter()
-                .chain(
-                    class
-                        .enum_entries
-                        .iter()
-                        .flat_map(|entry| entry.methods.iter()),
-                )
-                .find(|function| function.span == range),
+            Decl::Class(class) => class.methods.iter().find(|function| function.span == range),
             Decl::Fun(_) | Decl::Property(_) => None,
         })
 }
@@ -50,12 +41,6 @@ fn property_at_anchor(file: &File, range: Span) -> Option<&PropDecl> {
             Decl::Class(class) => class
                 .body_props
                 .iter()
-                .chain(
-                    class
-                        .enum_entries
-                        .iter()
-                        .flat_map(|entry| entry.props.iter()),
-                )
                 .find(|property| property.span == range),
             Decl::Fun(_) | Decl::Property(_) => None,
         })

@@ -1559,8 +1559,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                                     .iter()
                                     .find(|entry| entry.name == entry_name)
                             }) {
-                                for property in entry
-                                    .props
+                                for property in file.enum_entry_properties(entry)
                                     .iter()
                                     .filter(|property| property.span.lo < c.span.lo)
                                 {

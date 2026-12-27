@@ -352,21 +352,34 @@ pub(in crate::resolve) fn resolve_class_body_annotation_references(
     }
 }
 
-fn enum_entry_expression_roots(
-    entry: &crate::ast::AstEnumEntry,
-) -> impl Iterator<Item = ExprId> + '_ {
+fn enum_entry_expression_roots<'a>(
+    file: &'a File,
+    entry: &'a crate::ast::AstEnumEntry,
+) -> impl Iterator<Item = ExprId> + 'a {
     entry
         .annotation_args
         .iter()
         .flatten()
         .copied()
         .chain(entry.args.iter().copied())
-        .chain(entry.methods.iter().flat_map(fun_expression_roots))
-        .chain(entry.props.iter().flat_map(property_expression_roots))
-        .chain(entry.init_order.iter().filter_map(|step| match step {
-            ClassInit::Block(body) => Some(*body),
-            ClassInit::PropInit(_) => None,
-        }))
+        .chain(
+            file.enum_entry_methods(entry)
+                .iter()
+                .flat_map(fun_expression_roots),
+        )
+        .chain(
+            file.enum_entry_properties(entry)
+                .iter()
+                .flat_map(property_expression_roots),
+        )
+        .chain(
+            file.enum_entry_init_order(entry)
+                .iter()
+                .filter_map(|step| match step {
+                    ClassInit::Block(body) => Some(*body),
+                    ClassInit::PropInit(_) => None,
+                }),
+        )
 }
 
 /// Resolve every local function reachable below the supplied expression roots. Local classes are
@@ -484,7 +497,7 @@ pub(in crate::resolve) fn resolve_declaration_type_parameter_annotation_inventor
         let entry_roots = class
             .enum_entries
             .iter()
-            .flat_map(enum_entry_expression_roots)
+            .flat_map(|entry| enum_entry_expression_roots(file, entry))
             .collect::<crate::fx_hash::HashSet<_>>();
         roots.retain(|root| !entry_roots.contains(root));
     }
@@ -525,11 +538,15 @@ pub(in crate::resolve) fn resolve_enum_entry_type_parameter_annotation_inventory
         &HashMap::from_iter([(entry_owner, 0)]),
         &mut entry_class_names,
     );
-    for declaration_start in entry
-        .methods
+    for declaration_start in file
+        .enum_entry_methods(entry)
         .iter()
         .map(|function| function.signature_span.lo)
-        .chain(entry.props.iter().map(|property| property.span.lo))
+        .chain(
+            file.enum_entry_properties(entry)
+                .iter()
+                .map(|property| property.span.lo),
+        )
     {
         resolve_declaration_type_parameter_annotations(
             file,
@@ -543,7 +560,7 @@ pub(in crate::resolve) fn resolve_enum_entry_type_parameter_annotation_inventory
     if include_local_bodies {
         resolve_local_type_parameter_annotation_inventory(
             file,
-            enum_entry_expression_roots(entry),
+            enum_entry_expression_roots(file, entry),
             &entry_class_names,
             resolved,
             resolution,

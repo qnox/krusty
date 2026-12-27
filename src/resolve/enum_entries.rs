@@ -184,7 +184,7 @@ impl Checker<'_> {
             &entry.name,
         );
         let entry_tparams = TParams::default();
-        for (method_index, method) in entry.methods.iter().enumerate() {
+        for (method_index, method) in self.file.enum_entry_methods(entry).iter().enumerate() {
             let (source_member, stable_declaration) = self.enum_entry_method_declaration(
                 owner_declaration,
                 entry_index,
@@ -317,8 +317,8 @@ impl Checker<'_> {
         if entry_selected {
             return true;
         }
-        entry
-            .methods
+        self.file
+            .enum_entry_methods(entry)
             .iter()
             .enumerate()
             .any(|(method_index, method)| {
@@ -330,8 +330,9 @@ impl Checker<'_> {
                     default_owned_class,
                 )
             })
-            || entry
-                .props
+            || self
+                .file
+                .enum_entry_properties(entry)
                 .iter()
                 .enumerate()
                 .any(|(property_index, property)| {
@@ -355,8 +356,9 @@ impl Checker<'_> {
                         default_owned_class,
                     )
                 })
-            || entry
-                .init_order
+            || self
+                .file
+                .enum_entry_init_order(entry)
                 .iter()
                 .enumerate()
                 .any(|(step_index, step)| match step {
@@ -393,11 +395,14 @@ impl Checker<'_> {
             method_check_index,
         } = context;
         for (entry_index, entry) in cl.enum_entries.iter().enumerate() {
-            if entry.methods.is_empty() && entry.props.is_empty() && entry.init_order.is_empty() {
+            if self.file.enum_entry_methods(entry).is_empty()
+                && self.file.enum_entry_properties(entry).is_empty()
+                && self.file.enum_entry_init_order(entry).is_empty()
+            {
                 continue;
             }
             if !self.enum_entry_has_selected_work(d, entry_index, entry, default_owned_class) {
-                *method_check_index += entry.methods.len();
+                *method_check_index += self.file.enum_entry_methods(entry).len();
                 continue;
             }
             self.with_scoped_capture_identities(|checker| {
@@ -460,7 +465,8 @@ impl Checker<'_> {
                     &entry.name,
                 );
                 let entry_tparams = class_tparams.clone();
-                for (method_index, method) in entry.methods.iter().enumerate() {
+                for (method_index, method) in self.file.enum_entry_methods(entry).iter().enumerate()
+                {
                     let (source_member, stable_declaration) =
                         checker.enum_entry_method_declaration(d, entry_index, method_index, method);
                     let allow_body_fallback = (!checker.signature_defaults_only
@@ -495,7 +501,7 @@ impl Checker<'_> {
                         .selected_body_declarations
                         .as_ref()
                         .is_none_or(|selected| selected.contains(&entry.span));
-                for (field, bp) in entry.props.iter().enumerate() {
+                for (field, bp) in self.file.enum_entry_properties(entry).iter().enumerate() {
                     let Some((entry_decl, prop_decl)) = checker.enum_entry_property_declaration(
                         d,
                         entry_index as u32,
@@ -756,7 +762,7 @@ impl Checker<'_> {
                     }
                     checker.this_extension_receiver = previous_extension_receiver;
                 }
-                for (entry_method, bm) in entry.methods.iter().enumerate() {
+                for (entry_method, bm) in self.file.enum_entry_methods(entry).iter().enumerate() {
                     let (source_member, stable_declaration) =
                         checker.enum_entry_method_declaration(d, entry_index, entry_method, bm);
                     let selected = checker.enum_entry_method_is_selected(
@@ -782,8 +788,9 @@ impl Checker<'_> {
                     );
                     *method_check_index += 1;
                 }
-                let selected_inits = entry
-                    .init_order
+                let selected_inits = self
+                    .file
+                    .enum_entry_init_order(entry)
                     .iter()
                     .enumerate()
                     .filter_map(|(step_index, step)| match step {
@@ -807,8 +814,12 @@ impl Checker<'_> {
                     // then shadow just those storage bindings in the init scope with their one-time
                     // assignment capability.
                     let entry_init_scope = entry_scope.child(ScopeKind::Block);
-                    for (field, property) in
-                        entry.props.iter().enumerate().filter(|(_, property)| {
+                    for (field, property) in self
+                        .file
+                        .enum_entry_properties(entry)
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, property)| {
                             !property.is_var
                                 && property.init.is_none()
                                 && (property.getter.is_none() || property.getter_reads_field)

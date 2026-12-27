@@ -236,8 +236,8 @@ enum class EntryChoice {
         })
         .expect("local function");
     let choice = class("Choice");
-    let entry = choice.enum_entries[0]
-        .methods
+    let entry = file
+        .enum_entry_methods(&choice.enum_entries[0])
         .iter()
         .find(|method| method.name == "entry")
         .expect("enum-entry function");
@@ -267,8 +267,8 @@ enum class EntryChoice {
                 if class.name.ends_with("EntryChoice.ENTRY.localOwner.Local.Mark")
         )
     }));
-    let entry_local = entry_choice.enum_entries[0]
-        .methods
+    let entry_local = file
+        .enum_entry_methods(&entry_choice.enum_entries[0])
         .iter()
         .find(|method| method.name == "entryLocal")
         .expect("entry-local nested annotation method");

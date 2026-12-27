@@ -544,9 +544,9 @@ impl Inventor<'_> {
         for entry in &class.enum_entries {
             // An entry with a body is an instance of its own class, whose constructor passes the
             // arguments on: they are numbered in that class's chain, not the enum's.
-            let has_body = !entry.methods.is_empty()
-                || !entry.props.is_empty()
-                || !entry.init_order.is_empty();
+            let has_body = !self.file.enum_entry_methods(entry).is_empty()
+                || !self.file.enum_entry_properties(entry).is_empty()
+                || !self.file.enum_entry_init_order(entry).is_empty();
             let entry_chain = if has_body {
                 chain.named(&entry.name)
             } else {
@@ -560,8 +560,12 @@ impl Inventor<'_> {
             }
             let entry_chain = entry_chain.inside(EnumEntry(entry.name.clone()));
             if has_body {
-                self.initializers(&entry.init_order, &entry.props, &entry_chain);
-                for method in &entry.methods {
+                self.initializers(
+                    self.file.enum_entry_init_order(entry),
+                    self.file.enum_entry_properties(entry),
+                    &entry_chain,
+                );
+                for method in self.file.enum_entry_methods(entry) {
                     self.function(method, &entry_chain, None);
                 }
             }

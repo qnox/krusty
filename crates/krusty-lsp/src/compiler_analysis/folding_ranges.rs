@@ -628,12 +628,6 @@ fn append_class_function_ranges(
         .methods
         .iter()
         .chain(companion.into_iter().flat_map(|class| &class.methods))
-        .chain(
-            class
-                .enum_entries
-                .iter()
-                .flat_map(|entry| entry.methods.iter()),
-        )
     {
         append_function_range(
             source,

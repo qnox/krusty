@@ -1014,10 +1014,8 @@ impl ActiveSourceDeclarations {
                 class,
                 entry,
                 index,
-            } => class_decl(file, class)?
-                .enum_entries
-                .get(entry as usize)?
-                .methods
+            } => file
+                .enum_entry_methods(class_decl(file, class)?.enum_entries.get(entry as usize)?)
                 .get(index as usize),
             _ => None,
         }
@@ -1110,10 +1108,8 @@ impl ActiveSourceDeclarations {
                 class,
                 entry,
                 index,
-            } => match class_decl(file, class)?
-                .enum_entries
-                .get(entry as usize)?
-                .init_order
+            } => match file
+                .enum_entry_init_order(class_decl(file, class)?.enum_entries.get(entry as usize)?)
                 .get(index as usize)?
             {
                 ClassInit::Block(expression) => Some(*expression),
@@ -1588,10 +1584,8 @@ fn property_ref(file: &File, property: ActivePropertyRef) -> Option<&PropDecl> {
             class,
             entry,
             index,
-        } => class_decl(file, class)?
-            .enum_entries
-            .get(entry as usize)?
-            .props
+        } => file
+            .enum_entry_properties(class_decl(file, class)?.enum_entries.get(entry as usize)?)
             .get(index as usize),
         ActivePropertyRef::ConstructorParameter { .. } => None,
     }

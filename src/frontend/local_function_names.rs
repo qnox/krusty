@@ -228,9 +228,9 @@ impl Walker<'_> {
             );
         }
         for entry in &class.enum_entries {
-            let has_body = !entry.methods.is_empty()
-                || !entry.props.is_empty()
-                || !entry.init_order.is_empty();
+            let has_body = !self.file.enum_entry_methods(entry).is_empty()
+                || !self.file.enum_entry_properties(entry).is_empty()
+                || !self.file.enum_entry_init_order(entry).is_empty();
             // An entry with a body is its own class, whose constructor evaluates the entry's
             // arguments, so kotlinc numbers them there, ahead of the entry's initializers.
             if has_body {
@@ -239,8 +239,12 @@ impl Walker<'_> {
                 for argument in &entry.args {
                     self.expr(*argument, &entry_initializer);
                 }
-                self.initializers(&entry.init_order, &entry.props, &entry_owner);
-                for method in &entry.methods {
+                self.initializers(
+                    self.file.enum_entry_init_order(entry),
+                    self.file.enum_entry_properties(entry),
+                    &entry_owner,
+                );
+                for method in self.file.enum_entry_methods(entry) {
                     self.function(method, &entry_owner);
                 }
             } else {
