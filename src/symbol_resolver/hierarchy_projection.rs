@@ -45,6 +45,7 @@ pub(crate) fn supports_member_lookup(receiver: Ty) -> bool {
             | TyKind::Obj(..)
             | TyKind::TyParam(..)
             | TyKind::Var(..)
+            | TyKind::DefinitelyNotNull(_)
             | TyKind::Fun(..)
             | TyKind::Intersection(_)
     )

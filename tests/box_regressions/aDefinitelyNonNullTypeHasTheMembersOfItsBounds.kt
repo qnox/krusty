@@ -26,18 +26,29 @@ fun <T : Map<Int, Int>?> lookup(x: T & Any) = x[1]
 
 fun <T> hashed(v: T & Any) = v.hashCode() + 1
 
+fun <T> hashCodeOf(v: T & Any) = v.hashCode()
+
+fun <T> textOf(v: T & Any) = v.toString()
+
+fun <T> same(v: T & Any, w: T & Any) = v.equals(w)
+
+val seven: () -> Int = { 7 }
+
 fun box(): String {
     val results = listOf(
         less<String>("a", "b"),
         plus<Int?>(1),
         greater<Int?>(2),
         iterate<List<Int>?>(listOf(1, 2)),
-        call<(() -> Int)?> { 7 },
+        call<(() -> Int)?>(seven),
         both<Boolean?>(true),
         either<Boolean?>(false),
         destructure<Pair<Int, Int>?>(Pair(3, 4)),
         lookup<Map<Int, Int>?>(mapOf(1 to 9)),
         hashed<Int?>(4),
+        hashCodeOf<Int?>(6),
+        textOf<Int?>(8),
+        same<String?>("a", "a"),
     ).joinToString(",")
-    return if (results == "true,2,true,5,7,false,true,7,9,5") "OK" else results
+    return if (results == "true,2,true,5,7,false,true,7,9,5,6,8,true") "OK" else results
 }

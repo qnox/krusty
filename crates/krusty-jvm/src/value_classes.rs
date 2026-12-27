@@ -876,6 +876,12 @@ pub(crate) fn lower_value_classes(
                         jvm_tys(std::slice::from_ref(parameter)).into_iter().next()
                     })
                     .is_some_and(|parameter| is_ref(&parameter));
+                // `T & Any` is physically its parameter's boxed bound, even `Integer` for
+                // `T : Int?`, which `is_ref` reads as the primitive it wraps.
+                let definitely_non_null = source_index
+                    .and_then(|index| orig_params[fid].get(index))
+                    .is_some_and(|t| matches!(t.kind(), TyKind::DefinitelyNotNull(_)));
+                let physical_is_ref = physical_is_ref || definitely_non_null;
                 if chk.is_some() && (!physical_is_ref || declared_drops_guard) {
                     *chk = None;
                 }
