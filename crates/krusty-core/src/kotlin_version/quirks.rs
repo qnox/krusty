@@ -1688,12 +1688,20 @@ mod tests {
                 assert!(released.under(asked.union(fixed)).has(quirk), "{argument}");
             }
         }
+        let known = Quirk::ALL
+            .iter()
+            .filter(|quirk| quirk.kind() == QuirkKind::NativeRuntime)
+            .map(|quirk| quirk.name())
+            .collect::<Vec<_>>()
+            .join(", ");
         assert_eq!(
             QuirkFixes::from_argument("-Xkotlinc-native-runtime=NullReceiverIsNotChecked")
                 .unwrap()
                 .unwrap_err(),
-            "-Xkotlinc-native-runtime does not know the quirk 'NullReceiverIsNotChecked'; it \
-             reproduces: SingleElementListIsArrayList"
+            format!(
+                "-Xkotlinc-native-runtime does not know the quirk 'NullReceiverIsNotChecked'; it \
+                 reproduces: {known}"
+            )
         );
         assert!(
             QuirkFixes::from_argument(&format!("{FIX_KOTLINC_DEFECTS}={}", quirk.name()))
