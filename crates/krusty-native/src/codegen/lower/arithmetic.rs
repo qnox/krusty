@@ -773,19 +773,19 @@ impl BodyLowering<'_, '_, '_> {
             IrBinOp::Div | IrBinOp::Rem => {
                 let check = zero_divisor.ok_or("an integral operator without its divisor check")?;
                 self.emit_zero_divisor_check(right, check)?;
-                let (name, kotlin) = if ty == types::I64 {
-                    ("long", Ty::Long)
+                // `MIN_VALUE / -1` overflows the machine divide. Kotlin wraps it to `MIN_VALUE`
+                // (and the remainder to 0), so a divisor of -1 is swapped for 1 and the quotient
+                // is negated instead: no branch, no call.
+                let minus_one = self.builder.ins().icmp_imm_s(IntCC::Equal, right, -1);
+                let one = self.builder.ins().iconst(ty, 1);
+                let divisor = self.builder.ins().select(minus_one, one, right);
+                if op == IrBinOp::Div {
+                    let quotient = self.builder.ins().sdiv(left, divisor);
+                    let negated = self.builder.ins().ineg(left);
+                    self.builder.ins().select(minus_one, negated, quotient)
                 } else {
-                    ("int", Ty::Int)
-                };
-                let helper = if op == IrBinOp::Div { "div" } else { "rem" };
-                let result = self.runtime_call(
-                    &format!("kt_{helper}_{name}_nonzero"),
-                    &[kotlin, kotlin],
-                    kotlin,
-                    &[left, right],
-                )?;
-                result.expect("division returns a value")
+                    self.builder.ins().srem(left, divisor)
+                }
             }
             IrBinOp::BitAnd | IrBinOp::And => self.builder.ins().band(left, right),
             IrBinOp::BitOr | IrBinOp::Or => self.builder.ins().bor(left, right),

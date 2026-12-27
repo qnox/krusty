@@ -178,6 +178,14 @@ impl BodyLowering<'_, '_, '_> {
             .get_or_insert_with(|| self.builder.create_block())
     }
 
+    /// The exception in flight, or null: the same load the check after a call makes, instead of a
+    /// call to the runtime for it.
+    pub(super) fn pending_exception(&mut self) -> Result<Value, Unsupported> {
+        let slot = self.file.import_data("kt_pending")?;
+        let address = self.data_address(slot);
+        Ok(self.builder.ins().load(types::I64, trusted(), address, 0))
+    }
+
     /// The check after a call: if the callee left an exception pending, go where it goes.
     ///
     /// Emitted after EVERY call, because which callees can throw is not a question this backend
@@ -323,9 +331,7 @@ impl BodyLowering<'_, '_, '_> {
         cleanup: u32,
         handlers_at_entry: usize,
     ) -> Result<(), Unsupported> {
-        let saved = self
-            .runtime_call_unchecked("kt_pending_exception", &[], any(), &[])?
-            .expect("the pending exception is a reference");
+        let saved = self.pending_exception()?;
         self.runtime_call_unchecked("kt_clear_pending", &[], Ty::Unit, &[])?;
 
         // Not popped from `finallys`: this runs AFTER the `try` left that stack, so the block is no
@@ -338,9 +344,7 @@ impl BodyLowering<'_, '_, '_> {
         }
 
         // Did the `finally` raise one of its own? Then it wins and the saved one is gone.
-        let replaced = self
-            .runtime_call_unchecked("kt_pending_exception", &[], any(), &[])?
-            .expect("the pending exception is a reference");
+        let replaced = self.pending_exception()?;
         let resume = self.builder.create_block();
         let carry_on = self.builder.create_block();
         self.builder
@@ -543,9 +547,7 @@ impl BodyLowering<'_, '_, '_> {
 
         self.continue_in(dispatch);
         self.builder.seal_block(dispatch);
-        let thrown = self
-            .runtime_call_unchecked("kt_pending_exception", &[], any(), &[])?
-            .expect("the pending exception is a reference");
+        let thrown = self.pending_exception()?;
         let matched = self
             .runtime_call_unchecked(
                 "kt_is_instance",
@@ -648,9 +650,7 @@ impl BodyLowering<'_, '_, '_> {
         // edge into it exists by now.
         self.continue_in(dispatch);
         self.builder.seal_block(dispatch);
-        let thrown = self
-            .runtime_call_unchecked("kt_pending_exception", &[], any(), &[])?
-            .expect("the pending exception is a reference");
+        let thrown = self.pending_exception()?;
         for catch in catches {
             // A reified catch keeps its semantic type parameter in common IR. Native runtime
             // dispatch, like the JVM exception table, tests that parameter's declaration bound.
