@@ -1,5 +1,6 @@
 package krusty.pluginhost
 
+import java.io.DataOutputStream
 import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.descriptors.DescriptorVisibility
@@ -8,8 +9,9 @@ import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.IrStatement
 import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrConstructor
-import org.jetbrains.kotlin.ir.declarations.IrDeclarationParent
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin
+import org.jetbrains.kotlin.ir.declarations.IrDeclarationParent
+import org.jetbrains.kotlin.ir.declarations.IrField
 import org.jetbrains.kotlin.ir.declarations.IrFile
 import org.jetbrains.kotlin.ir.declarations.IrFunction
 import org.jetbrains.kotlin.ir.declarations.IrPackageFragment
@@ -26,10 +28,12 @@ import org.jetbrains.kotlin.ir.expressions.IrConstKind
 import org.jetbrains.kotlin.ir.expressions.IrDelegatingConstructorCall
 import org.jetbrains.kotlin.ir.expressions.IrExpression
 import org.jetbrains.kotlin.ir.expressions.IrFunctionExpression
+import org.jetbrains.kotlin.ir.expressions.IrGetField
 import org.jetbrains.kotlin.ir.expressions.IrGetObjectValue
 import org.jetbrains.kotlin.ir.expressions.IrGetValue
 import org.jetbrains.kotlin.ir.expressions.IrInstanceInitializerCall
 import org.jetbrains.kotlin.ir.expressions.IrReturn
+import org.jetbrains.kotlin.ir.expressions.IrSetField
 import org.jetbrains.kotlin.ir.expressions.IrSetValue
 import org.jetbrains.kotlin.ir.expressions.IrStatementOrigin
 import org.jetbrains.kotlin.ir.expressions.IrStringConcatenation
@@ -38,19 +42,19 @@ import org.jetbrains.kotlin.ir.expressions.IrTry
 import org.jetbrains.kotlin.ir.expressions.IrWhen
 import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
 import org.jetbrains.kotlin.ir.symbols.IrTypeParameterSymbol
-import org.jetbrains.kotlin.ir.types.SimpleTypeNullability
 import org.jetbrains.kotlin.ir.types.IrSimpleType
 import org.jetbrains.kotlin.ir.types.IrStarProjection
 import org.jetbrains.kotlin.ir.types.IrType
 import org.jetbrains.kotlin.ir.types.IrTypeArgument
 import org.jetbrains.kotlin.ir.types.IrTypeProjection
+import org.jetbrains.kotlin.ir.types.SimpleTypeNullability
 import org.jetbrains.kotlin.ir.types.isMarkedNullable
+import org.jetbrains.kotlin.ir.types.isUnit
 import org.jetbrains.kotlin.ir.util.classId
 import org.jetbrains.kotlin.ir.util.parentClassOrNull
 import org.jetbrains.kotlin.ir.util.render
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.types.Variance
-import java.io.DataOutputStream
 
 /**
  * Writes the module the loaded plugins left, in the framing [ModuleBuilder] reads
@@ -231,11 +235,22 @@ internal class ModuleWriter(
         if (property.modality != expectedModality) throw uncovered(property, "a ${property.modality} property")
         val field = property.backingField ?: throw uncovered(property, "a property without a backing field")
         if (field.annotations.isNotEmpty()) throw uncovered(field, "an annotated backing field")
+        if (field.name != property.name ||
+            field.origin != IrDeclarationOrigin.PROPERTY_BACKING_FIELD ||
+            field.visibility != DescriptorVisibilities.PRIVATE ||
+            field.isFinal == property.isVar ||
+            field.isStatic != (ownerClass == null)
+        ) {
+            throw uncovered(field, "a backing field other than the default one")
+        }
         for (accessor in listOfNotNull(property.getter, property.setter)) {
             if (accessor.origin != IrDeclarationOrigin.DEFAULT_PROPERTY_ACCESSOR ||
                 accessor.visibility != property.visibility ||
+                accessor.modality != property.modality ||
+                accessor.isInline ||
                 accessor.annotations.isNotEmpty() ||
-                accessor.overriddenSymbols.isNotEmpty()
+                accessor.overriddenSymbols.isNotEmpty() ||
+                !hasDefaultBody(accessor, field, accessor === property.getter, ownerClass)
             ) {
                 throw uncovered(accessor, "an accessor other than the default one")
             }
@@ -257,6 +272,41 @@ internal class ModuleWriter(
         writeBoolean(property.isVar)
         writeType(field.type, getter)
         writeExpression(initializer, getter, mutableListOf())
+    }
+
+    /**
+     * Whether [accessor] has the parameters fir2ir gives a default accessor over [field] and does
+     * nothing but read or write it: the body is not sent, so any other one would be lost.
+     */
+    private fun hasDefaultBody(
+        accessor: IrSimpleFunction,
+        field: IrField,
+        isGetter: Boolean,
+        ownerClass: IrClass?,
+    ): Boolean {
+        val receivers = accessor.parameters.filter { it.kind == IrParameterKind.DispatchReceiver }
+        val values = accessor.parameters.filter { it.kind == IrParameterKind.Regular }
+        if (accessor.parameters.size != receivers.size + values.size) return false
+        if (receivers.size != (if (ownerClass == null) 0 else 1)) return false
+        if (accessor.typeParameters.isNotEmpty()) return false
+        if (values.any { it.defaultValue != null || it.annotations.isNotEmpty() }) return false
+        fun isReceiver(expression: IrExpression?) =
+            if (ownerClass == null) expression == null
+            else (expression as? IrGetValue)?.symbol == receivers.single().symbol
+        val statement = (accessor.body as? IrBlockBody)?.statements?.singleOrNull() ?: return false
+        if (isGetter) {
+            if (values.isNotEmpty() || accessor.returnType != field.type) return false
+            if (statement !is IrReturn || statement.returnTargetSymbol != accessor.symbol) return false
+            val read = statement.value as? IrGetField ?: return false
+            return read.symbol == field.symbol && read.superQualifierSymbol == null && isReceiver(read.receiver)
+        }
+        val value = values.singleOrNull() ?: return false
+        if (value.type != field.type || !accessor.returnType.isUnit()) return false
+        val write = statement as? IrSetField ?: return false
+        return write.symbol == field.symbol &&
+            write.superQualifierSymbol == null &&
+            isReceiver(write.receiver) &&
+            (write.value as? IrGetValue)?.symbol == value.symbol
     }
 
     private fun DataOutputStream.writeVisibility(at: IrElement, visibility: DescriptorVisibility) {

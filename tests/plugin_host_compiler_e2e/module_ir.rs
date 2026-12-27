@@ -776,15 +776,35 @@ fn a_string_with_an_unpaired_surrogate_a_plugin_adds_refuses_the_module() {
     );
 }
 
+/// A default accessor's body is not sent, so one a plugin changes is refused rather than returned
+/// as the plain field read or write.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn an_accessor_body_a_plugin_changes_refuses_the_module() {
+    assert_eq!(
+        rewrite_refusal_of("getter", &members()),
+        "a plugin produced an accessor other than the default one, which krusty's plugin IR does not cover yet: FUN DEFAULT_PROPERTY_ACCESSOR name:<get-greeting> visibility:public modality:FINAL <> () returnType:kotlin.String"
+    );
+    assert_eq!(
+        rewrite_refusal_of("setter", &members()),
+        "a plugin produced an accessor other than the default one, which krusty's plugin IR does not cover yet: FUN DEFAULT_PROPERTY_ACCESSOR name:<set-counter> visibility:public modality:FINAL <> (<set-?>:kotlin.Int) returnType:kotlin.Unit"
+    );
+}
+
 /// The message the host refuses the sample's module with under the rewrite plugin in `mode`.
 fn rewrite_refusal(mode: &str) -> String {
+    rewrite_refusal_of(mode, &sample())
+}
+
+/// The message the host refuses `module` with under the rewrite plugin in `mode`.
+fn rewrite_refusal_of(mode: &str, module: &ModuleIr) -> String {
     let (runtime, _) = runtime();
     let mut host = host_with(
         &runtime,
         &[rewrite_plugin(&runtime)],
         &[format!("plugin:fixture.rewrite:mode={mode}")],
     );
-    match host.generate(&sample()).unwrap_err() {
+    match host.generate(module).unwrap_err() {
         HostError::Plugin { message } => message,
         other => panic!("mode={mode}: {other:?}"),
     }
