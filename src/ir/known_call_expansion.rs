@@ -49,7 +49,8 @@ impl IrFile {
                     continue;
                 };
                 let target = &self.functions[function as usize];
-                if operands.len() != target.params.len() + usize::from(target.dispatch_receiver.is_some())
+                if operands.len()
+                    != target.params.len() + usize::from(target.dispatch_receiver.is_some())
                 {
                     continue;
                 }
@@ -102,9 +103,10 @@ impl IrFile {
                 Callee::Local {
                     function,
                     type_arguments,
-                } if type_arguments.is_empty() => {
-                    Some((function, dispatch_receiver.into_iter().chain(args).collect()))
-                }
+                } if type_arguments.is_empty() => Some((
+                    function,
+                    dispatch_receiver.into_iter().chain(args).collect(),
+                )),
                 _ => None,
             },
             IrExpr::MethodCall {
@@ -125,7 +127,10 @@ impl IrFile {
                 }
                 let function = *declaration.methods.get(index as usize)?;
                 let supplied: Option<Vec<ExprId>> = args.into_iter().collect();
-                Some((function, std::iter::once(receiver).chain(supplied?).collect()))
+                Some((
+                    function,
+                    std::iter::once(receiver).chain(supplied?).collect(),
+                ))
             }
             _ => None,
         }
