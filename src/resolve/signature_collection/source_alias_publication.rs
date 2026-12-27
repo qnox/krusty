@@ -231,15 +231,26 @@ fn alias_target(identity: TypeName, expansion: Ty) -> Result<TypeName, ()> {
 /// Publish one alias header. A right-hand side that does not resolve is still published, with
 /// the alias's own identity as its target and a [`Ty::Error`](Ty::Error) expansion, and the
 /// failure stands so the right-hand side diagnostic is kept.
+///
+/// `collected` has read every source alias. One it found recursive has no expansion, although its
+/// own right-hand side resolves one step at a time.
 pub(in crate::resolve) fn publish_alias_header(
     index: &mut crate::fir::ResolvedModuleIndex,
     declaration: crate::fir::DeclarationId,
     identity: TypeName,
     declaration_name: crate::types::ClassifierDeclarationName,
+    collected: &SymbolTable,
     resolved: Result<Ty, crate::fir::DiagnosticId>,
 ) -> Result<(), ()> {
     let (target, expansion) = match resolved {
-        Ok(expansion) => (alias_target(identity, expansion)?, expansion),
+        Ok(resolved) => {
+            let failed = collected
+                .source_alias_expansions
+                .get(&identity)
+                .is_some_and(|alias| alias.expansion.mentions_error());
+            let expansion = if failed { Ty::Error } else { resolved };
+            (alias_target(identity, expansion)?, expansion)
+        }
         Err(_) => (identity, Ty::Error),
     };
     index

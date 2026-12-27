@@ -1,7 +1,6 @@
 //! Authoritative publication of stable source type-alias headers.
 
 use super::*;
-use crate::types::Ty;
 
 /// Publish every independent source alias in inventory order. A rejected alias remains a failed
 /// stable declaration, but does not own or truncate any later alias's semantic publication.
@@ -97,28 +96,13 @@ fn publish_type_alias(
         owner: stub.id,
         source: stub.source,
     };
-    // Signature collection has read every source alias. One it found recursive has no expansion,
-    // although its own right-hand side resolves one step at a time.
-    let collected_as_error = semantics
-        .table
-        .source_alias_expansions
-        .get(&identity)
-        .is_some_and(|collected| collected.expansion.mentions_error());
-    let resolved = semantics
-        .resolve_explicit_header_type(scope, syntax)
-        .map(|expansion| {
-            if collected_as_error {
-                Ty::Error
-            } else {
-                expansion
-            }
-        });
     crate::resolve::signature_collection::publish_alias_header(
         index,
         stub.id,
         identity,
         declaration_name,
-        resolved,
+        semantics.table,
+        semantics.resolve_explicit_header_type(scope, syntax),
     )
 }
 
