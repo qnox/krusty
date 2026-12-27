@@ -2180,11 +2180,11 @@ impl JvmLibraries {
                 enum_entries_accessor,
                 named_parameter_lists,
                 annotations: ci.annotations.clone(),
-                // JLS default: an annotation declaration without `@Retention` has CLASS retention.
-                // Normalize that provider fact here so common checking never branches on declaration
-                // origin or tries to interpret an absent classfile attribute.
+                // Only a Java `@interface` can omit `@Retention`, and kotlinc treats that one as
+                // RUNTIME, unlike Java. Normalize the provider fact here so common checking never
+                // branches on declaration origin or interprets an absent classfile attribute.
                 retention: ci.retention.clone().or_else(|| {
-                    (kind == crate::libraries::TypeKind::Annotation).then(|| "CLASS".to_string())
+                    (kind == crate::libraries::TypeKind::Annotation).then(|| "RUNTIME".to_string())
                 }),
                 // The declared `@Target`, normalized to the three sites a PROPERTY application can
                 // take. A KOTLIN annotation states its own set (`kotlin.annotation.Target`, the only

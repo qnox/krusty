@@ -2138,6 +2138,7 @@ impl<'a> Parser<'a> {
             annotation_args,
             decl_line: 0,
             sig_line: 0,
+            param_lines: Vec::new(),
             body_lines: crate::ast::FunBodyLines::default(),
         }
     }
