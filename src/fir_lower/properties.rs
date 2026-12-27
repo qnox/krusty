@@ -2010,6 +2010,15 @@ fn merge_class_initialization(
             }
         }
         steps.sort_by_key(|(order, _)| *order);
+        if ir.classes[class_id as usize].has_primary_ctor {
+            separate_initializer_step_values(
+                ir,
+                class_id,
+                primary_header
+                    .into_iter()
+                    .chain(steps.iter().map(|(_, step)| *step)),
+            )?;
+        }
         let initialization = ir.add_expr(IrExpr::Block {
             stmts: primary_header
                 .into_iter()
@@ -2069,6 +2078,38 @@ fn merge_class_initialization(
     Ok(())
 }
 
+/// The steps of a primary constructor's initialization (the header, each property initializer and
+/// each `init` block) are lowered one by one, so each numbers its own locals from the first value
+/// above the constructor's parameters. They then run as one function body, where a slot is declared
+/// once with one type: a step whose local reuses a slot an earlier step declared with another type
+/// moves its locals above every earlier one. Steps that never disagree keep their numbering.
+fn separate_initializer_step_values(
+    ir: &mut IrFile,
+    class_id: crate::ir::ClassId,
+    steps: impl Iterator<Item = ExprId>,
+) -> Result<(), FirFileLoweringFailure> {
+    let class = &ir.classes[class_id as usize];
+    let prefix = u32::try_from(class.ctor_args.len())
+        .map_err(|_| FirFileLoweringFailure::ValueIdentityOverflow)?
+        .max(class.ctor_param_count);
+    let mut declared: HashMap<u32, Ty> = HashMap::default();
+    for step in steps {
+        let locals = ir.declared_value_slot_types(step);
+        let conflicts = locals
+            .iter()
+            .any(|(slot, ty)| declared.get(slot).is_some_and(|earlier| earlier != ty));
+        let locals = if conflicts {
+            let highest = declared.keys().copied().max().unwrap_or(prefix).max(prefix);
+            rebase_initializer_values(ir, step, prefix, highest - prefix)?;
+            ir.declared_value_slot_types(step)
+        } else {
+            locals
+        };
+        declared.extend(locals);
+    }
+    Ok(())
+}
+
 /// Body-local value identities restart in each streamed FIR unit. Once a class initializer is
 /// composed into a secondary constructor, reserve the constructor's parameter prefix (`this` stays
 /// value 0) and move every initializer-local identity above it. A read of the constructor prefix
@@ -2083,16 +2124,8 @@ fn rebase_initializer_values(
     if offset == 0 {
         return Ok(());
     }
-    let mut seen = crate::fx_hash::HashSet::default();
-    let mut pending = vec![root];
-    let mut expressions = Vec::new();
-    while let Some(expression) = pending.pop() {
-        if !seen.insert(expression) {
-            continue;
-        }
-        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
-        expressions.push(expression);
-    }
+    // A nested lambda's captures read this namespace; its `inline_body` numbers its own slots.
+    let expressions = crate::ir::value_namespace_expressions(ir, root);
     let rebase = |value: &mut u32| -> Result<(), FirFileLoweringFailure> {
         if *value > prefix {
             *value = value

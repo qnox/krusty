@@ -609,6 +609,7 @@ KRef kt_mutable_list_copy_of(KRef elements);
 kt_boolean kt_mutable_list_add(KRef self, KRef value);
 void kt_mutable_list_add_at(KRef self, kt_int index, KRef value);
 void kt_mutable_list_ensure_capacity(KRef self, kt_int minimum);
+void kt_mutable_list_trim_to_size(KRef self);
 /* Answers the element that was there, as Kotlin's `set` does. */
 KRef kt_mutable_list_set(KRef self, kt_int index, KRef value);
 KRef kt_mutable_list_remove_at(KRef self, kt_int index);
@@ -967,6 +968,8 @@ enum {
     KT_LIBRARY_REFERENCE_EQUALITY_ASKS_RECEIVER = 4,
     /* The integral ranges inherit progression equality and hashing from Kotlin 2.5. */
     KT_LIBRARY_RANGES_USE_PROGRESSION_MEMBERS = 8,
+    /* `Quirk::NativeEncodesALoneSurrogateAsTheReplacementCharacter`. */
+    KT_LIBRARY_ENCODES_LONE_SURROGATE_AS_REPLACEMENT = 16,
 };
 
 /* The library behaviours `kt_runtime_library_quirks` set. */
@@ -1076,6 +1079,10 @@ KRef kt_string_builder_delete_at(KRef self, kt_int index);
 
 /* `sb.setLength(n)`, by UTF-16 unit as Kotlin counts: shorter truncates, longer pads with NUL. */
 void kt_string_builder_set_length(KRef self, kt_int length);
+
+/* `sb[index] = value`: the UTF-16 unit at `index` replaced; an index outside `0 until length`
+   raises with the builder unchanged. */
+void kt_string_builder_set(KRef self, kt_int index, kt_char value);
 KRef kt_string_builder_reverse(KRef self);
 
 /* Whether a value is one, for the entry points that serve both shapes. */
