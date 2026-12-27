@@ -186,7 +186,8 @@ import lib.Ids\n\
 object Held : Ids\n\
 ";
 
-const PROPERTY_PROGRAM: &str = include_str!("box_regressions/genericExtensionPropertyForwarders.kt");
+const PROPERTY_PROGRAM: &str =
+    include_str!("box_regressions/genericExtensionPropertyForwarders.kt");
 
 #[test]
 fn a_generic_extension_property_forwarder_declares_the_property_type_parameters() {
