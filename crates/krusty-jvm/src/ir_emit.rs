@@ -144,7 +144,7 @@ mod lambda_body_scope;
 mod lambda_class;
 pub(super) mod lambda_class_names;
 mod lambda_implementation_placement;
-mod lambda_rescue;
+mod lambda_liveness;
 pub(crate) use lambda_implementation_placement::reparent_lambda_impls;
 mod lambda_class_lookup;
 mod local_updates;
@@ -940,56 +940,9 @@ fn emit_all_with_class_meta_impl(
         ..opts.clone()
     };
     env.access_plan.members.install(env.run);
-    let lambda_rescue::DiscoveredLambdas {
-        first,
-        used,
-        rescued,
-        machines_to_build,
-    } = lambda_rescue::discover_rescued_lambdas(ir, env.run, || {
+    lambda_liveness::emit_live(ir, env.run, || {
         emit_pass(ir, facade, env, metadata, opts, class_meta)
-    })?;
-    // Dead = a lambda impl that no emitted closure references. Discovery emits facade and class code,
-    // so this applies equally to helpers owned by a class: a lambda spliced into a constructor or
-    // accessor must not leave a dead `$lambda` method behind. NB single iteration: an indy inside a
-    // dead lambda still marks its inner lambda used, so a nested-dead chain keeps the inner method —
-    // rare, and conservative.
-    // An anonymous function's impl is reached by an `invokestatic` the SPLICE emits, never by an
-    // `invokedynamic` — discovery would otherwise read it as dead and drop the method the splice calls.
-    let spliced_as_a_call = splice_called_impls(ir);
-    let function_reference_targets: krusty::fx_hash::HashSet<u32> = ir
-        .classes
-        .iter()
-        .filter_map(|class| class.func_ref.as_ref())
-        .filter_map(|reference| function_reference_target(ir, reference))
-        .collect();
-    let dead: krusty::fx_hash::HashSet<u32> = ir
-        .lambda_own_params_from
-        .keys()
-        .filter(|&&fid| {
-            !used.contains(&fid)
-                && !spliced_as_a_call.contains(&fid)
-                && !function_reference_targets.contains(&fid)
-                && !ir.inline_only_fns.contains(&fid)
-                && ir
-                    .functions
-                    .get(fid as usize)
-                    .is_some_and(|f| f.dispatch_receiver.is_none())
-        })
-        .copied()
-        .collect();
-    // A coroutine machine the emission owns is built on the second pass, from what the first one
-    // learned about the post-splice frame: those functions need the re-emit whether or not any
-    // lambda turned out dead.
-    if dead.is_empty() && !machines_to_build {
-        return Some(first);
-    }
-    drop(first);
-    env.run.dead_lambdas.borrow_mut().clone_from(&dead);
-    env.run.rescued_lambdas.borrow_mut().clone_from(&rescued);
-    // Final pass: re-emit without the dead impls, with rescued must-inline impls kept (deterministic
-    // — identical decisions, minus the dead methods, plus the rescued ones; the facade itself drops
-    // when the dead impls were its only members).
-    emit_pass(ir, facade, env, metadata, opts, class_meta)
+    })
 }
 
 fn emit_pass(
