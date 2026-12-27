@@ -405,9 +405,94 @@ impl Backend for CraneliftBackend {
                     .is_some()
             })
             .collect();
-        file.ir.expand_known_calls(&not_allocatable);
+        if std::env::var_os("KRUSTY_NO_EXPAND").is_none() {
+            file.ir.expand_known_calls(&not_allocatable);
+        }
+        if let Ok(name) = std::env::var("KRUSTY_DUMP_FN") {
+            for (index, function) in file.ir.functions.iter().enumerate() {
+                if function.name == name {
+                    let mut out = String::new();
+                    fn walk(ir: &krusty::ir::IrFile, e: krusty::ir::ExprId, depth: usize, out: &mut String) {
+                        let text = format!("{:?}", ir.expr(e));
+                        let head: String = text.chars().take(110).collect();
+                        out.push_str(&format!("{}{} #{} {}\n", "  ".repeat(depth), "", e, head));
+                        krusty::ir::for_each_child(&ir.exprs, e, &mut |c| walk(ir, c, depth + 1, out));
+                    }
+                    if let Some(body) = function.body {
+                        walk(&file.ir, body, 0, &mut out);
+                    }
+                    std::fs::write(format!("/tmp/dump-{}-{}.txt", name, index), out).ok();
+                }
+            }
+        }
+        if std::env::var_os("KRUSTY_COUNT_LISTS").is_some() {
+            use krusty::ir::{Callee, IrExpr};
+            let mut total = 0usize;
+            let mut local = 0usize;
+            let mut by_id: std::collections::BTreeMap<String, usize> = Default::default();
+            let mut per_fn: Vec<(usize, usize, String)> = Vec::new();
+            for function in file.ir.functions.iter() {
+                let Some(body) = function.body else { continue };
+                let mut parents: std::collections::HashMap<u32, Vec<u32>> = Default::default();
+                let mut reads: std::collections::HashMap<u32, Vec<u32>> = Default::default();
+                let mut lists: Vec<(u32, u32)> = Vec::new();
+                let mut reassigned: std::collections::HashSet<u32> = Default::default();
+                let mut seen = std::collections::HashSet::new();
+                let mut pending = vec![body];
+                while let Some(p) = pending.pop() {
+                    if !seen.insert(p) { continue; }
+                    match file.ir.expr(p) {
+                        IrExpr::Variable { index, init: Some(init), .. } => {
+                            if let IrExpr::New { internal, .. } = file.ir.expr(*init) {
+                                if internal.render() == "kotlin/collections/ArrayList" { lists.push((*index, *init)); }
+                            }
+                        }
+                        IrExpr::SetValue { var, .. } => { reassigned.insert(*var); }
+                        _ => {}
+                    }
+                    krusty::ir::for_each_child(&file.ir.exprs, p, &mut |c| {
+                        if let IrExpr::GetValue(slot) = file.ir.expr(c) { reads.entry(*slot).or_default().push(c); }
+                        parents.entry(c).or_default().push(p);
+                        pending.push(c);
+                    });
+                }
+                let (mut t, mut l) = (0, 0);
+                for (slot, _) in &lists {
+                    t += 1;
+                    let mut ok = !reassigned.contains(slot);
+                    let mut ids: Vec<String> = Vec::new();
+                    let mut work: Vec<u32> = reads.get(slot).cloned().unwrap_or_default();
+                    let mut guard = 0;
+                    while let Some(node) = work.pop() {
+                        guard += 1; if guard > 200 { ok = false; break; }
+                        for &par in parents.get(&node).into_iter().flatten() {
+                            match file.ir.expr(par) {
+                                IrExpr::TypeOp { .. } => work.push(par),
+                                IrExpr::Block { value: Some(v), .. } if *v == node => work.push(par),
+                                IrExpr::Variable { index, .. } => {
+                                    if reassigned.contains(index) { ok = false; }
+                                    work.extend(reads.get(index).cloned().unwrap_or_default());
+                                }
+                                IrExpr::Call { callee, dispatch_receiver: Some(r), args } if *r == node && !args.contains(&node) => {
+                                    if let Callee::External { target, .. } = &**callee { ids.push(format!("{:?}", target)); } else { ok = false; }
+                                }
+                                _ => { ok = false; }
+                            }
+                        }
+                    }
+                    if ok { l += 1; for id in ids { *by_id.entry(id).or_default() += 1; } }
+                }
+                total += t; local += l;
+                if t > 0 { per_fn.push((t, l, function.name.clone())); }
+            }
+            eprintln!("LISTS total {total} local {local}");
+            for (t, l, n) in per_fn { eprintln!("LISTFN {t} {l} {n}"); }
+            for (id, n) in by_id { eprintln!("LISTID {id} {n}"); }
+        }
         // An object a function only reads and writes through its fields becomes locals.
-        file.ir.replace_allocations_by_fields();
+        if std::env::var_os("KRUSTY_NO_EXPAND").is_none() {
+            file.ir.replace_allocations_by_fields();
+        }
         // Every body now says which accesses it makes; record how each function uses its
         // parameters for the lowering to read.
         file.ir.compute_function_flows();

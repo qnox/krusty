@@ -341,7 +341,21 @@ KRef kt_list_of(KRef elements) {
     return (KRef)list;
 }
 
-KRef kt_list_empty(void) { return kt_list_of(kt_array_new(&kt_type_array, 0)); }
+/* The storage of every list with nothing in it. A zero-length array holds nothing to write and no
+   list shows its storage, so lists share one instead of each allocating its own: a growing list
+   replaces its storage on the first `add` (`kt_mutable_list_reserve`), never writes into this. The
+   slot is registered as a root before the array is allocated, as `kt_string_literal` does. */
+static KRef kt_empty_elements;
+
+static KRef kt_shared_empty_elements(void) {
+    if (kt_empty_elements == NULL) {
+        kt_gc_add_global_root((void **)&kt_empty_elements);
+        kt_empty_elements = kt_array_new(&kt_type_array, 0);
+    }
+    return kt_empty_elements;
+}
+
+KRef kt_list_empty(void) { return kt_list_of(kt_shared_empty_elements()); }
 
 /* `E.entries` over `values`, an array the caller made for it alone and never writes again. */
 KRef kt_enum_entries_of(KRef values) {
@@ -569,7 +583,32 @@ kt_boolean kt_list_contains(KRef list, KRef value) { return kt_list_index_of(lis
 
 KRef kt_mutable_list_new(void) {
     KMutableList *list = (KMutableList *)kt_gc_allocate(&kt_type_mutable_list, sizeof(KMutableList));
-    list->elements = kt_array_new(&kt_type_array, 0);
+    list->elements = kt_shared_empty_elements();
+    list->size = 0;
+    list->modifications = 0;
+    return (KRef)list;
+}
+
+/* A list whose whole life is one function, built in that function's frame: the list, and the
+   four-slot array its first four elements go into. `buffer` is zeroed storage of
+   `KT_FRAME_LIST_BYTES` the caller's frame owns. The collector reads the frame word by word, so
+   what the slots hold stays alive, and it never resolves a pointer into a frame to a heap object.
+   Growing past four elements replaces the array with a heap one as any list does; nothing ever
+   writes the frame's array to the heap or the other way round. */
+#define KT_FRAME_LIST_SLOTS 4
+#define KT_FRAME_LIST_ARRAY_AT ((sizeof(KMutableList) + 15u) & ~(size_t)15u)
+_Static_assert(KT_FRAME_LIST_ARRAY_AT + sizeof(KArray) + KT_FRAME_LIST_SLOTS * sizeof(KRef) <=
+                   KT_FRAME_LIST_BYTES,
+               "a frame list must fit the storage the compiler reserves for it");
+
+KRef kt_mutable_list_new_in_frame(void *buffer) {
+    memset(buffer, 0, KT_FRAME_LIST_BYTES);
+    KMutableList *list = (KMutableList *)buffer;
+    KArray *array = (KArray *)((char *)buffer + KT_FRAME_LIST_ARRAY_AT);
+    array->header.type = &kt_type_array;
+    array->length = KT_FRAME_LIST_SLOTS;
+    list->header.type = &kt_type_mutable_list;
+    list->elements = (KRef)array;
     list->size = 0;
     list->modifications = 0;
     return (KRef)list;

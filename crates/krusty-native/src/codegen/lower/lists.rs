@@ -435,6 +435,9 @@ pub(super) struct MemberOperands<'a> {
     pub(super) ret: Ty,
 }
 
+/// The bytes of frame a list built there needs: `KT_FRAME_LIST_BYTES` of the runtime.
+const FRAME_LIST_BYTES: u32 = 128;
+
 impl BodyLowering<'_, '_, '_> {
     /// Realize the selected provider's storage plan, never a callable spelling or substituted
     /// physical parameter. Packed mutable storage copies the array; readonly storage wraps it.
@@ -456,6 +459,21 @@ impl BodyLowering<'_, '_, '_> {
             (ListStorageConstruction::MutablePacked, [elements]) => self.mutable_list_of(*elements),
             _ => Err("a list storage construction with malformed operands".into()),
         }
+    }
+
+    /// An empty growable list built in this frame: the list and its first four element slots in
+    /// `KT_FRAME_LIST_BYTES` the runtime initializes (`kt_mutable_list_new_in_frame`).
+    pub(super) fn frame_list(&mut self) -> Result<Option<Value>, Unsupported> {
+        let slot = self
+            .builder
+            .create_sized_stack_slot(super::StackSlotData::new(
+                super::StackSlotKind::ExplicitSlot,
+                FRAME_LIST_BYTES,
+                4,
+            ));
+        let frame = self.builder.ins().stack_addr(super::types::I64, slot, 0);
+        let any = || Ty::obj("kotlin/Any");
+        self.runtime_call("kt_mutable_list_new_in_frame", &[any()], any(), &[frame])
     }
 
     /// `mutableListOf(a, b, c)`: a growable list holding a COPY of the vararg array's elements.

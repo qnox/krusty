@@ -753,6 +753,8 @@ typedef struct {
 #define KT_SITE_SLOTS (1u << 18)
 static KtAllocSite kt_alloc_sites[KT_SITE_SLOTS];
 
+int kt_alloc_profile_on;
+
 static inline void kt_profile_allocation(const KType *type, uint32_t size, void **frame) {
     void *chain[KT_SITE_DEPTH] = {0};
     uint64_t hash = (uint64_t)(uintptr_t)type * 0x9E3779B97F4A7C15ull;
@@ -820,7 +822,9 @@ void kt_alloc_profile_dump(void) {
 }
 
 void *kt_gc_allocate(const KType *type, uint32_t size) {
-    kt_profile_allocation(type, size, (void **)__builtin_frame_address(0));
+    if (__builtin_expect(kt_alloc_profile_on, 0)) {
+        kt_profile_allocation(type, size, (void **)__builtin_frame_address(0));
+    }
     if (size <= kt_size_classes[KT_CLASS_COUNT - 1] &&
         kt_allocated_since_collect < kt_next_collect_at) {
         uint32_t class_index =

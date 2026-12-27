@@ -1013,6 +1013,7 @@ impl<'a> FileLowering<'a> {
                     scope: krusty::ir::IrEnclosure::File,
                     frame_objects: krusty::fx_hash::HashMap::default(),
                     frame_iterators: krusty::fx_hash::HashSet::default(),
+                    frame_lists: krusty::fx_hash::HashSet::default(),
                     frame_iterator_site: false,
                     frame_fields: krusty::fx_hash::HashMap::default(),
                     enum_base: None,
@@ -1147,6 +1148,11 @@ impl<'a> FileLowering<'a> {
                     &report_source,
                 );
                 lowering.frame_iterators = lowering.frame_iterator_calls(&locals);
+                if !lowering.file.ir.suspend_funs.contains(&(index as u32))
+                    && std::env::var_os("KRUSTY_NO_FRAME_LISTS").is_none()
+                {
+                    lowering.frame_lists = lowering.frame_list_constructions(body, &locals);
+                }
                 lowering.statement(body)
             },
         );
@@ -1266,6 +1272,9 @@ struct BodyLowering<'a, 'b, 'c> {
     frame_objects: krusty::fx_hash::HashMap<u32, u32>,
     /// The `iterator()` calls whose iterator may live in this frame; see `frame_objects`.
     frame_iterators: krusty::fx_hash::HashSet<u32>,
+    /// The constructions of an empty `ArrayList` that are built in this frame; see
+    /// `frame_objects::frame_lists`.
+    frame_lists: krusty::fx_hash::HashSet<u32>,
     /// Whether the interface call being lowered is an `iterator()` call of `frame_iterators`: the
     /// runtime arm of that call builds its iterator in the frame, the arm of a program's own class
     /// answers through its stub as before.
@@ -2207,6 +2216,10 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 default_prefix_count,
                 ..
             } => {
+                // An empty `ArrayList` the function keeps to itself is built in its frame.
+                if self.frame_lists.contains(&id) {
+                    return self.frame_list();
+                }
                 if let Some(constructed) = external_target.and_then(|target| {
                     self.dependency_construction(
                         target,

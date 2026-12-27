@@ -621,6 +621,8 @@ extern const KType kt_type_mutable_list;
 
 kt_boolean kt_is_mutable_list(KRef value);
 KRef kt_mutable_list_new(void);
+#define KT_FRAME_LIST_BYTES 128
+KRef kt_mutable_list_new_in_frame(void *buffer);
 KRef kt_mutable_list_with_capacity(kt_int capacity);
 /* `ArrayList.build()`: the list a `buildList` block filled. */
 KRef kt_mutable_list_build(KRef self);

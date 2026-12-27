@@ -9,6 +9,8 @@
 //! The analysis is one walk over the body and decides only from the IR the lowering already has:
 //! which local each construction initializes, and the node that reads each use of that local.
 
+mod frame_lists;
+
 use super::*;
 use krusty::fx_hash::{HashMap, HashSet};
 use krusty::ir::{ClassId, ExprId};

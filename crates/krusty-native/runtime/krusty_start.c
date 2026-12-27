@@ -4,6 +4,15 @@
 
 void kt_program_entry(void);
 void kt_alloc_profile_dump(void);
+extern int kt_alloc_profile_on;
+static void kt_detect_profile(char **envp) {
+    for (char **e = envp; e != NULL && *e != NULL; e++) {
+        const char *want = "KRUSTY_ALLOC_PROFILE=";
+        const char *at = *e;
+        while (*want != 0 && *at == *want) { at++; want++; }
+        if (*want == 0) { kt_alloc_profile_on = 1; }
+    }
+}
 
 /* The startup ABI supplies a NUL-terminated UTF-8 argument vector and environment. */
 static kt_int kt_argc;
@@ -15,6 +24,7 @@ __attribute__((noreturn)) static void kt_run_program(kt_int argc, char **argv, c
     kt_argc = argc;
     kt_argv = argv;
     kt_envp = envp;
+    kt_detect_profile(envp);
     kt_os_thread_begin();
     kt_program_entry();
     kt_sys_exit(0);
@@ -40,9 +50,12 @@ __attribute__((noreturn, used)) void kt_process_start(long *initial_stack) {
     kt_argc = (kt_int)initial_stack[0];
     kt_argv = (char **)(initial_stack + 1);
     kt_envp = kt_argv + kt_argc + 1;
+    kt_detect_profile(kt_envp);
     kt_os_thread_begin();
     kt_program_entry();
-    kt_alloc_profile_dump();
+    if (kt_alloc_profile_on) {
+        kt_alloc_profile_dump();
+    }
     kt_sys_exit(0);
 }
 
