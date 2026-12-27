@@ -20,5 +20,13 @@ fun box(): String {
     suspend { resolveA(M(mapOf("a" to V("OK")))) }.startCoroutine(Continuation(EmptyCoroutineContext) {
         result = it.getOrThrow()
     })
-    return result
+    return if (result == "OK" && plain() == "OK") "OK" else "fail"
 }
+
+// A plain function keeps both rows of the same shape.
+private fun plainResolve(m: M, key: String): String {
+    val raw = m[key] ?: error("missing: $key")
+    return raw.asString()
+}
+
+fun plain(): String = plainResolve(M(mapOf("a" to V("OK"))), "a")
