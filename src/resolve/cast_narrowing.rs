@@ -52,7 +52,17 @@ impl Checker<'_> {
         .map(Box::new);
         // A written cast requires no narrowed operand, so kotlinc casts a smart-cast property
         // at its declared type, and the cast is planned against that type.
-        let declared_operand = self.declared_property_operand(scope, e, operand);
+        // A value the narrowing makes a value class of the target's class is the one exception:
+        // kotlinc keeps that narrowed value and writes no cast at all.
+        let narrowed_value_class_of_target = self.ty_is_value_class(operand)
+            && crate::symbol_resolver::resolution_subtype(
+                &self.fed_source(),
+                operand.non_null(),
+                target.non_null(),
+            );
+        let declared_operand = self
+            .declared_property_operand(scope, e, operand)
+            .filter(|_| !narrowed_value_class_of_target);
         let operand = declared_operand.unwrap_or(operand);
         let erased = self.runtime_cast_erasure(scope, target, safe_cast);
         let same_erased_upper_bound =

@@ -1,3 +1,6 @@
+@JvmInline value class V(val x: Int)
+class Q(val v: Any, val w: V?, val u: UInt?)
+
 open class B
 class C : B()
 class P(val arg: Any, val n: Int?)
@@ -11,6 +14,9 @@ fun nonNull(a: P): Int { if (a.n != null) return a.n as Int; return 0 }
 fun repeated(a: P): Int { val x = a.arg as Int; return a.arg as Int }
 fun added(a: P): Int { var s = 0; s += a.arg as Int; return s }
 fun summed(a: P): Int { var s = 0; s = s + (a.arg as Int); return s }
+fun valueFromAny(q: Q): V { if (q.v is V) return q.v as V; return V(1) }
+fun valueFromNullable(q: Q): V { if (q.w != null) return q.w as V; return V(1) }
+fun unsignedFromNullable(q: Q): UInt { if (q.u != null) return q.u as UInt; return 0u }
 
 fun box(): String {
     val number = P(1, 2)
@@ -24,5 +30,9 @@ fun box(): String {
     if (repeated(number) != 1) return "repeated"
     if (added(number) != 1) return "added"
     if (summed(number) != 1) return "summed"
+    val values = Q(V(2), V(3), 4u)
+    if (valueFromAny(values).x != 2) return "valueFromAny"
+    if (valueFromNullable(values).x != 3) return "valueFromNullable"
+    if (unsignedFromNullable(values) != 4u) return "unsignedFromNullable"
     return "OK"
 }
