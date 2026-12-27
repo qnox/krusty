@@ -34,6 +34,7 @@ mod equality;
 mod exceptions;
 mod expression_types;
 mod frame_objects;
+mod generated_property_reads;
 mod intrinsic_operations;
 use arithmetic::scalar_bound;
 use carrier::{box_suffix, machine_carrier, scalar_suffix, Carrier};
@@ -50,6 +51,7 @@ pub(super) use classifier_shapes::represents_dependency_classifier;
 pub(super) use lists::realizes_dependency_getter;
 mod local_delegates;
 mod maps;
+mod member_calls;
 mod module_abi;
 mod native_pointers;
 mod nominal_descriptors;
@@ -60,6 +62,7 @@ mod references;
 mod reified_templates;
 mod representation;
 mod scope;
+mod static_c_function;
 mod statics;
 mod strings;
 mod struct_members;
@@ -355,12 +358,14 @@ pub fn lower_file(
         dependency_bridges: 0,
         statics: Vec::new(),
         file_init: None,
+        file_init_flag: None,
         class_statics: class_statics::FileClassStatics::plan(ir)?,
         file_initialization: krusty::backend::file_initialization::FileInitializationPlan::new(ir),
         lambdas: HashMap::default(),
         local_delegate_helpers: HashMap::default(),
         reference_identities: HashMap::default(),
         holders: HashMap::default(),
+        static_c_entries: HashMap::default(),
         references: HashMap::default(),
         reference_ordinals: 0,
         dependency_properties,
@@ -617,6 +622,10 @@ struct FileLowering<'a> {
     /// `kt_fileinit_<source>`, declared before any body so a body that touches one of the file's
     /// top-level properties can run the file's initialization first.
     file_init: Option<FuncId>,
+    /// The byte `kt_fileinit_<source>` keeps its state in: 0 before it ran, 1 once it started (running
+    /// or done), 2 once it failed. Declared with the function so a body of this file can skip the
+    /// call while the state is 1, which is every access after the first.
+    file_init_flag: Option<DataId>,
     /// Which statics wait for their class, and each class's emitted initializer.
     class_statics: class_statics::FileClassStatics,
     /// Which accesses initialize this file, and whether the program's start does.
@@ -627,6 +636,8 @@ struct FileLowering<'a> {
     local_delegate_helpers: HashMap<(u32, bool), FuncId>,
     /// The holder type for a captured `var` of each carrier, by the carrier's spelling.
     holders: HashMap<String, DataId>,
+    /// The C-callable entry of each implementation function a `staticCFunction` wraps.
+    static_c_entries: HashMap<u32, FuncId>,
     /// The emitted pieces of each property reference, by the expression that creates it.
     references: HashMap<u32, references::ReferenceSite>,
     /// How many `kt_prop_<n>` reference types have been named, so each name is drawn once.
@@ -2242,6 +2253,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 if let IrCheckedOperation::ExternalPropertyRead {
                     target,
                     receiver: Some(receiver),
+                    result,
                     ..
                 } = &**checked_op
                     && self.type_of_member_of(*target).is_some() =>
@@ -2249,7 +2261,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 let member = self
                     .type_of_member_of(*target)
                     .expect("checked by the guard");
-                self.type_of_member(member, *target, *receiver)
+                self.type_of_member(member, *target, *receiver, *result)
             }
             // `e.message`: the one field a runtime `Throwable` carries.
             IrExpr::Checked(ref checked_op)
@@ -2494,6 +2506,12 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     None,
                 )
             }
+            IrExpr::PropertyRead {
+                receiver: Some(receiver),
+                owner,
+                declaration: Some(declaration),
+                ..
+            } => self.generated_property_read(owner, declaration, receiver),
             IrExpr::Checked(ref checked_op)
                 if let IrCheckedOperation::PropertyReference { .. } = &**checked_op =>
             {

@@ -122,12 +122,14 @@ class Compare(unittest.TestCase):
             '',
             "Each project's own JVM tests run after each build, on the classes it compiled. Only a test that passed on",
             "kotlinc's classes is compared. A test task runs on *krusty's classes only* when krusty built every",
-            'compilation it runs; the other tasks also run classes kotlinc compiled.',
+            'compilation it runs; the other tasks also run classes kotlinc compiled. The compile tasks and classes',
+            "columns say how much of the tested code is krusty's: the first number is krusty's, the second what it",
+            'left to kotlinc.',
             '',
-            "| Project | Test builds (kotlinc / krusty exit) | Passing on krusty's classes, all tasks | Fail | Skipped |"
-            " Not run | Passing, tasks on krusty's classes only |",
-            '| --- | --- | ---: | ---: | ---: | ---: | ---: |',
-            '| p | 0 / 1 | 2 / 5 (40.0%) | 1 | 1 | 1 | 1 / 4 (25.0%) in 1 / 3 tasks |',
+            "| Project | Test builds (kotlinc / krusty exit) | Compile tasks, krusty / kotlinc | Classes, krusty / kotlinc |"
+            " Passing on krusty's classes, all tasks | Fail | Skipped | Not run | Passing, tasks on krusty's classes only |",
+            '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
+            '| p | 0 / 1 | 2 / 1 | 2 / 1 | 2 / 5 (40.0%) | 1 | 1 | 1 | 1 / 4 (25.0%) in 1 / 3 tasks |',
             '',
             "**Total** over 1 project: 2 / 5 (40.0%) passing on krusty's classes, 1 failing, 1 skipped, 1 not run; "
             "1 / 4 (25.0%) in 1 / 3 tasks on krusty's classes only.",
@@ -290,7 +292,7 @@ class RunScript(unittest.TestCase):
             kotlinc=dict(changed=1, examples=['build/classes/A.class']),
             krusty=dict(changed=1, examples=['build/classes/A.class']))))
         # Nothing the test builds ran is counted.
-        self.assertEqual(text[text.index('## Project tests'):text.index('## Build cost')].splitlines()[6:], [
+        self.assertEqual(text[text.index('## Project tests'):text.index('## Build cost')].splitlines()[8:], [
             'Tests not compared, each with the reason its test builds cannot be compared:',
             '',
             '- **p** (test builds 0 / 0): the kotlinc test build changed 1 measured output files; '
@@ -326,7 +328,7 @@ class Inventory(unittest.TestCase):
                                   check=True, capture_output=True, text=True).stdout
         self.assertEqual(project['tests'], dict(exit=dict(kotlinc=1, krusty=1),
                                                 unavailable=dict(kotlinc=dict(inventory='missing'))))
-        self.assertEqual(text[text.index('## Project tests'):text.index('## Build cost')].splitlines()[6:], [
+        self.assertEqual(text[text.index('## Project tests'):text.index('## Build cost')].splitlines()[8:], [
             'Tests not compared, each with the reason its test builds cannot be compared:',
             '',
             '- **p** (test builds 1 / 1): the kotlinc test build listed no test task '

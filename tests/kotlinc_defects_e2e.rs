@@ -20,6 +20,10 @@
 //! requires them to give what kotlinc-wasm gives. It also pins kotlinc-wasm's answer for a
 //! `// MODULE:` graph, whose program it links from kotlinc-wasm's own KLIBs. No krusty entry
 //! point compiles Kotlin/Wasm under a fix flag yet.
+//!
+//! A Native runtime detail ([`QuirkKind::NativeRuntime`]) is the other way round: kotlinc-native
+//! has it, krusty's runtime leaves it out by default, and `-Xkotlinc-native-runtime` reproduces
+//! it. Each has a program in `tests/kotlinc_native_runtime/`.
 
 use std::path::Path;
 
@@ -222,6 +226,10 @@ const NULL_ARRAY_ELEMENT_UNBOX: &str = include_str!("kotlinc_defects/nullArrayEl
 /// `MutableList`.
 const READ_ONLY_LIST_IS_MUTABLE_LIST: &str =
     include_str!("kotlinc_defects/readOnlyListIsMutableList.kt");
+
+/// Every write a `MutableList` has, tried on read-only lists that pass `is MutableList`.
+const READ_ONLY_LIST_REFUSES_WRITES: &str =
+    include_str!("kotlinc_defects/readOnlyListRefusesWrites.kt");
 
 /// `FunctionReferenceEqualityAsksItsReceiver`: a bound reference compared with itself, over a
 /// receiver that is equal to nothing.
@@ -476,6 +484,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::NativeEncodesALoneSurrogateAsTheReplacementCharacter => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            source: include_str!("kotlinc_defects/stringEncodeLoneSurrogate.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("97,-17,-65,-67,98".to_string()),
+            fixed: Outcome::Answer("97,63,98".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::WasmIntegerDivisionByZeroHasPlatformMessage => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: INTEGER_DIVISION_BY_ZERO_MESSAGE,
@@ -538,6 +556,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         }),
         // The JVM classfile comparison in char_code_inline_line_e2e checks this debug attribute.
         Quirk::FoldedInlineCallDropsLineBoundary => None,
+        Quirk::ProjectedFunInterfaceReferenceNotFused => None,
         Quirk::ContextArgumentEvaluatedBeforeExtensionReceiver => Some(Defect {
             fixed_on: &[],
             source: CONTEXT_ARGUMENT_ORDER,
@@ -935,6 +954,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::NullableBoxedValueClassCastToSupertypeKeepsNull => Some(Defect {
+            fixed_on: &[],
+            source: include_str!("kotlinc_defects/nullableBoxedValueClassCastToSupertype.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("accepted".to_string()),
+            fixed: Outcome::Answer("null pointer".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::NativeEqualityReceiverIsNotChecked => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: include_str!("kotlinc_defects/nonNullEqualityOfNull.kt"),
@@ -1081,7 +1110,88 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::NanResultFoldedToConstant
         | Quirk::StableDelegateCastReceiversAreInlined
         | Quirk::KlibReferenceAdapterParametersHaveAdapterOrigin
-        | Quirk::NanOperandFoldedToConstant => None,
+        | Quirk::NanOperandFoldedToConstant
+        // A Native runtime detail has its program in `runtime_detail`.
+        | Quirk::SingleElementListIsArrayList => None,
+    }
+}
+
+/// A program that observes a detail of kotlinc-native's runtime which krusty's Native runtime
+/// leaves out by default ([`QuirkKind::NativeRuntime`]).
+struct RuntimeDetail {
+    source: &'static str,
+    /// `box()`'s answer from kotlinc-native, and from krusty under `-Xkotlinc-native-runtime`.
+    kotlinc_native: &'static str,
+    /// `box()`'s answer from krusty by default.
+    krusty: &'static str,
+}
+
+fn runtime_detail(quirk: Quirk) -> Option<RuntimeDetail> {
+    match quirk {
+        Quirk::SingleElementListIsArrayList => Some(RuntimeDetail {
+            source: include_str!("kotlinc_native_runtime/singleElementListIsArrayList.kt"),
+            kotlinc_native: "grew to 2; grew to 2",
+            krusty: "read-only; read-only",
+        }),
+        _ => None,
+    }
+}
+
+#[test]
+fn every_native_runtime_detail_and_only_one_has_a_program() {
+    for &quirk in Quirk::ALL {
+        assert_eq!(
+            runtime_detail(quirk).is_some(),
+            quirk.kind() == QuirkKind::NativeRuntime,
+            "{quirk:?}"
+        );
+        if quirk.kind() == QuirkKind::NativeRuntime {
+            assert_eq!(quirk.platforms(), [KotlincPlatform::Native], "{quirk:?}");
+        }
+    }
+}
+
+/// kotlinc-native has each runtime detail, krusty leaves it out by default and under the defect
+/// flag, and `-Xkotlinc-native-runtime`, alone or naming the quirk, reproduces it.
+#[test]
+fn krusty_reproduces_a_native_runtime_detail_only_when_asked() {
+    let release = environment_release();
+    for &quirk in Quirk::ALL {
+        let Some(detail) = runtime_detail(quirk) else {
+            continue;
+        };
+        let asked = ReferenceProfile::new(
+            release,
+            krusty::kotlin_version::QuirkFixes::all(QuirkKind::NativeRuntime),
+        );
+        let (kotlinc_native, krusty) = if asked.has(quirk) {
+            (detail.kotlinc_native, detail.krusty)
+        } else {
+            // A release without the detail agrees with krusty in every mode.
+            (detail.krusty, detail.krusty)
+        };
+        if let Some(answer) = common::kotlin_native_box(detail.source) {
+            assert_eq!(answer, kotlinc_native, "{quirk:?} kotlinc-native {release}");
+        }
+        let together = common::FragmentCompilation::Together;
+        let reproduce = QuirkKind::NativeRuntime
+            .reproduce_argument()
+            .expect("the kind has a flag");
+        let named = format!("{reproduce}={}", quirk.name());
+        for (arguments, expected) in [
+            (&[][..], krusty),
+            (&[reproduce][..], kotlinc_native),
+            (&[named.as_str()][..], kotlinc_native),
+            (&["-Xfix-kotlinc-defects"][..], krusty),
+        ] {
+            if let Some(outcome) = krusty_native_outcome(detail.source, together, arguments) {
+                assert_eq!(
+                    outcome,
+                    Outcome::Answer(expected.to_owned()),
+                    "{quirk:?} {arguments:?}"
+                );
+            }
+        }
     }
 }
 
@@ -1107,7 +1217,10 @@ fn every_fixable_quirk_and_only_one_has_a_program() {
     for &quirk in Quirk::ALL {
         assert_eq!(
             defect(quirk).is_some(),
-            quirk.kind() != QuirkKind::Output,
+            matches!(
+                quirk.kind(),
+                QuirkKind::Defect | QuirkKind::PlatformBehavior
+            ),
             "{quirk:?}"
         );
     }
@@ -1222,6 +1335,47 @@ fn a_null_array_element_unbox_throws_a_catchable_npe_on_the_jvm() {
             Some(fixed.clone()),
             "{flag}"
         );
+    }
+}
+
+/// Where a program asks for the JVM's `is MutableList` answer, a read-only list of the Native
+/// runtime passes the check, and every write it then receives throws
+/// `UnsupportedOperationException` and leaves the list as it was, as the JVM's read-only lists do.
+/// Without the flag the list is no `MutableList` and no write reaches it.
+#[test]
+fn a_read_only_list_that_passes_the_jvms_check_refuses_every_write() {
+    let writes = Defect {
+        fixed_on: &[KotlincPlatform::Jvm],
+        source: READ_ONLY_LIST_REFUSES_WRITES,
+        separate_fragments: false,
+        java: &[],
+        with_defect: Outcome::Answer("read-only".to_string()),
+        fixed: Outcome::Answer("refused".to_string()),
+        wasm: None,
+        otherwise: &[],
+    };
+    if let Some(outcome) = kotlinc_outcome(KotlincPlatform::Jvm, &writes) {
+        assert_eq!(outcome, writes.fixed, "kotlinc on the JVM");
+    }
+    assert_eq!(
+        krusty_outcome(KotlincPlatform::Jvm, &writes, &[]),
+        Some(writes.fixed.clone())
+    );
+    let behavior = QuirkKind::PlatformBehavior
+        .fix_argument()
+        .expect("the kind has a flag");
+    let named = format!(
+        "{behavior}={}",
+        Quirk::ReadOnlyCollectionIsNoMutableCollection.name()
+    );
+    for (arguments, expected) in [
+        (&[][..], &writes.with_defect),
+        (&[behavior][..], &writes.fixed),
+        (&[named.as_str()][..], &writes.fixed),
+    ] {
+        if let Some(outcome) = krusty_outcome(KotlincPlatform::Native, &writes, arguments) {
+            assert_eq!(&outcome, expected, "{arguments:?}");
+        }
     }
 }
 
@@ -1385,6 +1539,16 @@ fn compilation_target(platform: KotlincPlatform) -> CompilationTarget {
     }
 }
 
+/// Whether `line` opens with a Kotlin exception's name and a colon: `kotlin.IllegalStateException:`,
+/// or the bare `ClassCastException:` Node prints when the runtime throws while it builds the
+/// JavaScript error of a cast failure (kotlinc-wasm 2.4 on wasm-js).
+fn names_an_uncaught_kotlin_exception(line: &str) -> bool {
+    let Some((name, _)) = line.split_once(':') else {
+        return false;
+    };
+    name.ends_with("Exception") && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '.')
+}
+
 fn kotlinc_wasm_outcome(target: CompilationTarget, source: &str) -> Option<Outcome> {
     let work = common::scratch_dir().expect("allocate the Kotlin/Wasm fixture");
     let paths = if source.contains("// FILE:") {
@@ -1426,9 +1590,7 @@ fn kotlinc_wasm_outcome(target: CompilationTarget, source: &str) -> Option<Outco
         // as the JavaScript error the runtime made of it.
         Err(error)
             if error.contains("WebAssembly.Exception")
-                || error
-                    .lines()
-                    .any(|line| line.starts_with("kotlin.") && line.contains("Exception:")) =>
+                || error.lines().any(names_an_uncaught_kotlin_exception) =>
         {
             Outcome::Uncaught
         }
@@ -1743,11 +1905,11 @@ fn invoke_call_on_equal_extension_properties_reports_every_ambiguity_under_the_f
         headers,
         [
             "Main.kt:13:16: error: cannot infer type for type parameter 'R'. Specify it explicitly.",
-            "Main.kt:13:26: error: overload resolution ambiguity for extension property 'edge'",
+            "Main.kt:13:26: error: overload resolution ambiguity between candidates:",
             "Main.kt:13:33: error: unresolved reference 'it'.",
             "Main.kt:14:23: error: overload resolution ambiguity for member 'edge'",
             "Main.kt:15:17: error: cannot infer type for type parameter 'R'. Specify it explicitly.",
-            "Main.kt:15:27: error: overload resolution ambiguity for extension property 'edge'",
+            "Main.kt:15:27: error: overload resolution ambiguity between candidates:",
         ],
         "{diagnostics}"
     );
