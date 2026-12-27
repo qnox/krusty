@@ -515,7 +515,9 @@ pub(in crate::resolve) use type_spellings::{spelling_of_ref, spelling_of_ref_wit
 mod singleton_receivers;
 pub use singleton_receivers::SingletonValue;
 mod anonymous_capture_remap;
+mod constructor_property_writes;
 mod constructor_receiver_frames;
+use constructor_property_writes::InitializedProperty;
 mod lexical_receivers;
 mod primary_constructor_arguments;
 mod source_constructors;
@@ -9943,7 +9945,13 @@ impl<'a> Checker<'a> {
                 } else {
                     None
                 };
-                let adapted_outer = has_callable_ref_argument
+                let local_extension_lambda = has_lambda_argument
+                    && self
+                        .lookup_lexical_callable_overload_rungs(scope, &fname)
+                        .iter()
+                        .flatten()
+                        .any(|candidate| self.is_local_extension(candidate));
+                let adapted_outer = (has_callable_ref_argument || local_extension_lambda)
                     .then(|| {
                         self.select_callable_ref_outer_signature(
                             scope,
@@ -9958,7 +9966,7 @@ impl<'a> Checker<'a> {
                                     .call_has_trailing_lambda
                                     .contains(&call.0),
                             },
-                            expected,
+                            (expected, !has_callable_ref_argument),
                         )
                     })
                     .flatten();
@@ -13479,24 +13487,14 @@ impl<'a> Checker<'a> {
                 receiver_identity, ..
             }) = scoped.map(|binding| binding.origin)
             {
-                // Initializing a `val` in `init` is a stable write: later reads through the same
-                // dispatch receiver see the assigned value's type (`func = {}; func()`).
                 if enum_entry_property.is_none() {
-                    let path = NarrowPath::root_only(scope::PathRoot::Receiver(receiver_identity))
-                        .then(scope::PathProperty {
-                            owner,
-                            name: name.clone(),
-                            ty,
-                            stability: scope::PropertyPathStability::Stable,
-                        });
-                    if let Some(implications) = self.value_implications(scope, value, ty) {
-                        scope.record_value_implications(path.clone(), implications);
-                    }
-                    if let Some(narrowed) =
-                        self.assignment_narrowing(&name, ty, vt, self.span(value))
-                    {
-                        self.record_path_narrowing(scope, path, narrowed);
-                    }
+                    let initialized = InitializedProperty {
+                        receiver_identity,
+                        owner,
+                        name: &name,
+                        ty,
+                    };
+                    self.record_initialized_property(scope, initialized, value, vt);
                 }
                 if let Some(selected) = self
                     .implicit_receivers(scope)
@@ -13689,30 +13687,6 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-    }
-
-    fn is_deferred_constructor_property_write(
-        &self,
-        scope: &CheckerScope<'_>,
-        receiver: ExprId,
-        name: &str,
-        owner: TypeName,
-    ) -> bool {
-        matches!(self.file.expr(receiver), Expr::Name(this) if this == "this")
-            && scope.ancestors().any(|rung| {
-                rung.own_binding(name, Ns::Value)
-                    .and_then(|binding| binding.value())
-                    .is_some_and(|local| {
-                        local.is_var
-                            && matches!(
-                                local.origin,
-                                ReceiverFnValueOrigin::DispatchProperty {
-                                    owner: binding_owner,
-                                    ..
-                                } if binding_owner == owner
-                            )
-                    })
-            })
     }
 
     fn stmt_assign_member(
@@ -38606,12 +38580,9 @@ impl<'a> Checker<'a> {
                         .strip_prefix("super<")
                         .and_then(|tail| tail.split('>').next());
                     let record_use = dispatch_receiver.singleton.is_none();
-                    if let Some(target) = self.select_super_property_accessor(
-                        dispatch_receiver,
-                        qualifier,
-                        &name,
-                        false,
-                    ) {
+                    if let Some(target) =
+                        self.read_super_property(e, dispatch_receiver, qualifier, &name)
+                    {
                         self.report_shadowed_member(target.shadowing_kotlin_property, &name, e);
                         let ret = target.ret;
                         if record_use {
@@ -38620,8 +38591,6 @@ impl<'a> Checker<'a> {
                         self.resolved_super_calls.insert(e, target);
                         return self.set(e, ret);
                     }
-                    self.diags
-                        .error(self.span(e), format!("unresolved super property '{name}'"));
                     return self.set(e, Ty::Error);
                 }
             }
