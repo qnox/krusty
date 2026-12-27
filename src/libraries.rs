@@ -40,6 +40,7 @@ pub(crate) mod intrinsic_const_numeric;
 pub(crate) mod intrinsic_const_string;
 mod klib_body_accessor;
 mod klib_body_class;
+mod klib_compiled_function;
 mod linear_memory;
 mod member_flags;
 mod member_handle;
@@ -76,8 +77,8 @@ pub(crate) use call_realization::KlibBodyCallableShape;
 pub use call_realization::KlibBodyCompanionReceiver;
 pub use call_realization::{
     CFunctionAbi, CStructMember, DefaultCallRealization, DirectCFunction, ExternalCallableKind,
-    ExternalCallableRealization, ExternalPropertyRealization, KlibBodyCallable,
-    KlibDeclarationSignature, KlibDependencyCallable, NonvirtualCallRealization,
+    ExternalCallableRealization, ExternalDeclarationOrder, ExternalPropertyRealization,
+    KlibBodyCallable, KlibDeclarationSignature, KlibDependencyCallable, NonvirtualCallRealization,
     OverriddenCallKind, OverriddenCallRealization,
 };
 pub use call_sig::{map_call_sig_args, required_arity, COMPOSABLE_ANNOTATION};
@@ -116,6 +117,7 @@ pub use dependency_callable_signature::DependencyCallableSignature;
 pub use inline_kind::InlineKind;
 pub use klib_body_accessor::DependencyGetterSignature;
 pub(crate) use klib_body_accessor::{KlibAccessorRole, KlibBodyAccessor};
+pub use klib_compiled_function::KlibCompiledFunctionParameters;
 pub use krusty_core::enhanced_nullability::{EnhancedResult, TypeEnhancement};
 pub use param_flags::ParamFlags;
 pub use physical_parameter_plan::PhysicalParameterSlot;
@@ -153,15 +155,14 @@ pub(crate) use core_builtins::add_core_builtin_declarations;
 pub use generic_signature::{GenericReturnPolicy, GenericSig};
 pub use inline_body::{
     InlineBodyCall, InlineBodyCallReceiver, InlineBodyDefault, InlineBodyFrame, InlineBodyPlan,
-    InlineBodyRecovery, InlineBodySource, InlineBodyValue, InlineCollectionAppend,
-    InlineCollectionCapacity, InlineCollectionLocalNames, InlineIterationIndex,
-    InlineIterationTraversal,
+    InlineBodySource, InlineBodyValue, InlineCollectionAppend, InlineCollectionCapacity,
+    InlineCollectionLocalNames, InlineIterationIndex, InlineIterationTraversal,
 };
 #[cfg(test)]
 pub(crate) use klib_body_class::test_fixture as klib_body_class_fixture;
 pub(crate) use klib_body_class::{
-    c_struct_var_type, CStructVarType, KlibBodyClassContract, KlibBodyClassParameters,
-    KlibClassStorage, KlibStoredField, STRUCT_TYPE,
+    c_struct_var_type, CStructVarType, CompiledConstructorEntry, KlibBodyClassContract,
+    KlibBodyClassParameters, KlibClassStorage, KlibStoredField, STRUCT_TYPE,
 };
 pub use linear_memory::LinearMemoryOperation;
 pub use member_flags::LmFlags;
@@ -370,6 +371,11 @@ pub struct LibraryMember {
     pub default_values: Vec<Option<DefaultValue>>,
     /// Opaque default-argument bridge coupled to this selected declaration.
     pub default_realization: Option<Box<DefaultCallRealization>>,
+    /// The constructor fills its own omitted arguments: a dependency constructor whose defaults
+    /// belong to its declaring module, where that module's compilation realizes them as one entry
+    /// taking every operand and a mask of the omitted ones. See
+    /// [`LibraryCallable::defaults_from_declaration`].
+    pub defaults_from_declaration: bool,
     /// Exact nonvirtual target when the declaration's own entry point is not callable directly: a
     /// constructor behind a public marker accessor, or a `super` call to a legacy interface body
     /// that lives on a receiver-first static holder. Ordinary calls still dispatch as declared.
@@ -819,6 +825,18 @@ pub trait SemanticPlatform: crate::symbol_source::SymbolSource + Send + Sync {
         PropertySet::default()
     }
 
+    /// The writable face of a read-only synthetic accessor `property` seen through a Kotlin
+    /// receiver whose scope declares the paired setter. Targets without accessor-property interop
+    /// return nothing.
+    fn kotlin_receiver_synthetic_setter(
+        &self,
+        _source: &dyn crate::symbol_source::SymbolSource,
+        _receiver: Ty,
+        _property: &PropertyInfo,
+    ) -> Option<PropertyInfo> {
+        None
+    }
+
     /// Resolve a built-in type's SIMPLE name (`List`, `Map`, `Comparable`) to its front-end internal
     /// name, when the local type-reference resolver has no classpath/import context. The source owns
     /// this because built-in identity may come from compiled library metadata.
@@ -899,6 +917,7 @@ impl LibraryMember {
             return_value_status: None,
             default_values: Vec::new(),
             default_realization: None,
+            defaults_from_declaration: false,
             nonvirtual_realization: None,
             declared_ret: None,
             result_alias: None,
@@ -965,6 +984,10 @@ pub struct LibraryCallable {
     /// semantics from their physical target spelling.
     pub declaration_owner: Option<SemanticCallableOwner>,
     pub owner: TypeName,
+    /// The public multifile facade named by `owner`'s own Kotlin metadata, when `owner` is a
+    /// package-private multifile part that only an inliner can read. A reference to the function
+    /// reflects on this facade, as kotlinc does. `None` when `owner` is the owner a call names.
+    pub multifile_facade: Option<TypeName>,
     /// Kotlin/source name used for selection.
     pub name: String,
     /// Target method/field spelling when it differs from [`Self::name`]. Backends consume this only
@@ -1243,6 +1266,9 @@ pub struct CallSig {
     pub enhanced_params: ParamFlags,
     /// Per logical parameter, whether its Java declaration enhances its head to non-null.
     pub java_declared_nonnull_params: ParamFlags,
+    /// Per logical parameter, whether its Java declaration asks for a warning when a nullable
+    /// value is passed, while the type stays flexible.
+    pub java_warning_nonnull_params: ParamFlags,
     /// Java signature enhancement of the declared result's nullability.
     pub result_enhancement: ResultEnhancement,
     /// Minimum arguments a caller must supply (params beyond this have defaults). 0 by default.
@@ -1650,6 +1676,11 @@ pub struct FnFlags {
     /// The declaration remains available to override matching but is absent from ordinary call
     /// resolution because it is `@Deprecated(level = HIDDEN)`.
     pub deprecated_hidden: bool,
+    /// A Java method a builtin's rename covers (`remove(int)` for `removeAt`, `charAt` for `get`),
+    /// kept only as a hidden declaration because its class also declares the builtin's Kotlin name.
+    /// The declaration still overrides the builtin and occupies its own JVM signature, so a Kotlin
+    /// override of the Kotlin name collides with it.
+    pub hidden_renamed: bool,
     /// See [`LibraryMember::inherited_by_delegation`].
     pub inherited_by_delegation: bool,
     /// See [`LibraryMember::is_signature_polymorphic`].

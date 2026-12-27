@@ -1953,17 +1953,11 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                         };
                         if compact_headers.is_some() {
                             let flags = property_header.flags;
-                            validate_member_property_shape(
+                            validate_member_property_header_shape(
                                 property_header.span,
                                 owner_is_interface,
                                 property_header.getter_declared,
-                                flags.has(crate::fir::DeclarationFlags::CUSTOM_GETTER),
-                                flags.has(crate::fir::DeclarationFlags::HAS_INITIALIZER),
-                                flags.has(crate::fir::DeclarationFlags::DELEGATED),
-                                flags.has(crate::fir::DeclarationFlags::LATEINIT),
-                                flags.has(crate::fir::DeclarationFlags::ABSTRACT),
-                                flags.has(crate::fir::DeclarationFlags::EXTERNAL),
-                                flags.has(crate::fir::DeclarationFlags::EXPECT),
+                                flags,
                                 diags,
                             );
                             validate_context_property_shape(
@@ -2807,13 +2801,10 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             Some(internal) => internal,
                             None => {
                                 if !compact_local_header {
-                                    let segment = class_names.unresolved_segment(s);
-                                    diags.report_error(
-                                        // An unresolved supertype is diagnosed at its own source span.
+                                    class_names.report_unresolved_supertype(
+                                        diags,
                                         supertype_reference_span(&classifier_header, c.span, s),
-                                        crate::diagnostic_wording::unresolved_type_reference(
-                                            segment,
-                                        ),
+                                        s,
                                     );
                                 }
                                 s.to_string()

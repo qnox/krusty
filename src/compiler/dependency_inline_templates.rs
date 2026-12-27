@@ -59,6 +59,11 @@ impl DependencyInlineTemplates for KlibInlineTemplates {
         }
         let bodies = self.platform.klib_dependency_body_facts()?;
         let selected = realization.klib_body_callable()?;
+        // Checked source calls carry the source operand frame. Only a call that has already gone
+        // through its producer plugin's call lowering can expand the compiled template.
+        if selected.compiled_parameters().is_some() {
+            return None;
+        }
         let checked = crate::resolve::for_checked_klib_bodies(
             self.platform.as_ref(),
             bodies.bodies(),
@@ -141,8 +146,9 @@ pub(super) fn compiler_implemented(
                         crate::libraries::DependencyCallableSignature::native_c_integer_conversion,
                     )
                     .is_some()
-                || realization
-                    .declaration_owner
-                    .is_some_and(|owner| plugins.replaces_dependency_calls_of(owner))
+                || realization.declaration_owner.is_some_and(|owner| {
+                    plugins.replaces_dependency_calls_of(owner)
+                        || plugins.replaces_dependency_function(owner, &realization.callable.name)
+                })
         })
 }

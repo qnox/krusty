@@ -426,6 +426,11 @@ impl Body<'_> {
         if self.ir.classes[class as usize].is_value {
             return self.direct_method_call(class, function, receiver, args);
         }
+        // No class extends a final one, so its member with a body is the function that runs.
+        // The table read it replaces trapped on a null receiver, and so does this call.
+        if self.ir.is_final_class_member(class, function) {
+            return self.final_class_member_call(class, function, receiver, args);
+        }
         let tables = &self.file_classes()?.tables;
         // A private interface member reaches no implementor's table: it is the member itself
         // that runs.
@@ -485,6 +490,31 @@ impl Body<'_> {
         for (parameter, &arg) in args.iter().enumerate() {
             self.function_argument(function, parameter as u32, arg)?;
         }
+        let function = self.emitted_function(function)?;
+        self.code.call(function);
+        Ok(())
+    }
+
+    /// `receiver.function(args)` where `function` is the only implementation the call can reach.
+    /// The receiver is checked for null after the arguments are evaluated, where the table read
+    /// of a dispatched call checks it.
+    fn final_class_member_call(
+        &mut self,
+        class: ClassId,
+        function: FunId,
+        receiver: u32,
+        args: &[u32],
+    ) -> Result<(), Unsupported> {
+        if self.ir.functions[function as usize].params.len() != args.len() {
+            return Err("a call whose arguments do not match its parameters".into());
+        }
+        let this = self.local(REFERENCE);
+        self.value(receiver, self.object_type(class))?;
+        self.code.local_tee(this);
+        for (parameter, &arg) in args.iter().enumerate() {
+            self.function_argument(function, parameter as u32, arg)?;
+        }
+        self.code.local_get(this).ref_as_non_null().drop_();
         let function = self.emitted_function(function)?;
         self.code.call(function);
         Ok(())
@@ -1921,6 +1951,11 @@ impl Body<'_> {
             return Ok(());
         }
         match tested.kind() {
+            // `Nothing` has no instance: `is Nothing` never holds, and `is Nothing?` holds only
+            // for null, which is what a test against the bottom heap type answers.
+            TyKind::Nothing => {
+                self.code.ref_test(nullable, HeapType::None);
+            }
             TyKind::STRING => {
                 self.code.ref_test(nullable, STRING_HEAP);
             }
@@ -2584,9 +2619,11 @@ impl Body<'_> {
         &mut self,
         class: ClassId,
         ordinal: u32,
-        external: Option<krusty::fir::ExternalCallableId>,
+        external: Option<&krusty::ir::IrExternalConstructorTarget>,
+        selected_frame: &[Ty],
     ) -> Result<(u32, Vec<Ty>), Unsupported> {
-        if let Some(external) = external {
+        if let Some(target) = external {
+            let (external, default_entry) = (target.declaration, target.default_entry);
             let parent = self.ir.classes[class as usize].superclass;
             let fact = self
                 .callables
@@ -2606,7 +2643,7 @@ impl Body<'_> {
                 .ok_or("a selected superclass initializer without its canonical identity")?;
             let (owner, function, signature) = self
                 .laid_out_classes
-                .published_initializer(identity, self.module)?
+                .published_initializer(identity, default_entry, self.module)?
                 .ok_or("a selected superclass initializer without its published constructor")?;
             if self
                 .classifiers
@@ -2619,11 +2656,23 @@ impl Body<'_> {
                     "a selected superclass initializer with a different producer class".into(),
                 );
             }
-            let parameters = fact
+            let mut parameters = fact
                 .declared_params
                 .as_deref()
                 .unwrap_or(&fact.params)
                 .to_vec();
+            // A default-argument entry takes the constructor's whole frame, then one `Int` mask
+            // word per 32 of its parameters.
+            if default_entry {
+                let masks = krusty::backend::default_arguments::mask_words(parameters.len());
+                parameters.extend(std::iter::repeat_n(Ty::Int, masks));
+            }
+            // The enclosing instance of an inner superclass leads the frame, ahead of the declared
+            // parameters; the delegation selects it with them.
+            let enclosing = selected_frame
+                .get(..target.prefix as usize)
+                .ok_or("a selected superclass initializer without its enclosing instance")?;
+            parameters.splice(0..0, enclosing.iter().copied());
             if !super::super::laid_out_classes::constructor_frame_matches(
                 self.module,
                 &parameters,
@@ -2731,8 +2780,8 @@ impl Body<'_> {
                     declaration.super_ctor.ordinal,
                     self.ir
                         .external_super_constructors
-                        .get(&declaration.fq_name_id())
-                        .map(|edge| edge.declaration),
+                        .get(&declaration.fq_name_id()),
+                    &declaration.super_ctor_params,
                 )?;
                 self.delegate(constructor, &params, 0, &declaration.super_args)?;
             }
@@ -2841,13 +2890,14 @@ impl Body<'_> {
                         let (constructor, params) = self.laid_out_constructor(
                             class,
                             target.ordinal,
-                            self.ir
-                                .external_secondary_super_constructors
-                                .get(&(
-                                    declaration.fq_name_id(),
-                                    u32::try_from(ordinal).expect("a constructor ordinal fits u32"),
-                                ))
-                                .map(|edge| edge.declaration),
+                            self.ir.external_secondary_super_constructors.get(&(
+                                declaration.fq_name_id(),
+                                u32::try_from(ordinal).expect("a constructor ordinal fits u32"),
+                            )),
+                            match &secondary.delegate {
+                                CtorDelegateTarget::Super { target_params, .. } => target_params,
+                                _ => &[],
+                            },
                         )?;
                         self.delegate(constructor, &params, 0, &secondary.delegate_args)?;
                     }

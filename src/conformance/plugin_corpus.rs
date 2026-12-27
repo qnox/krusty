@@ -279,6 +279,44 @@ pub struct KlibRuntime {
     pub version: String,
 }
 
+/// The suffix a runtime artifact carries for `target`; `Ok(None)` for the targets without a KLIB
+/// form (JVM and JS).
+fn klib_target_suffix(
+    target: crate::compilation_target::CompilationTarget,
+) -> Result<Option<String>, String> {
+    use crate::compilation_target::CompilationTarget;
+    Ok(Some(match target {
+        CompilationTarget::Native => crate::native_target::NativeTarget::host()
+            .and_then(|host| host.konan_name())
+            .map(|konan| konan.replace('_', ""))
+            .ok_or_else(|| "this host has no Kotlin/Native target".to_string())?,
+        CompilationTarget::WasmJs => "wasm-js".to_string(),
+        CompilationTarget::WasmWasi => "wasm-wasi".to_string(),
+        CompilationTarget::Jvm | CompilationTarget::Js => return Ok(None),
+    }))
+}
+
+impl KlibRuntime {
+    /// This runtime's KLIB for the target named by `suffix`, downloaded when it is not cached.
+    fn fetch(&self, suffix: &str) -> Result<PathBuf, String> {
+        let artifact = format!("{}-{suffix}", self.artifact);
+        match self.repository {
+            KlibRepository::MavenCentral => crate::toolchain::fetch_maven_artifact_or_reason(
+                &self.group,
+                &artifact,
+                &self.version,
+                "klib",
+            ),
+            KlibRepository::Google => crate::toolchain::fetch_google_maven_artifact_or_reason(
+                &self.group,
+                &artifact,
+                &self.version,
+                "klib",
+            ),
+        }
+    }
+}
+
 impl KlibRuntime {
     fn parse(text: &str) -> Result<Self, String> {
         let malformed = || {
@@ -448,40 +486,37 @@ impl PluginCorpus {
         &self,
         target: crate::compilation_target::CompilationTarget,
     ) -> Result<Vec<PathBuf>, String> {
-        use crate::compilation_target::CompilationTarget;
-        let suffix = match target {
-            CompilationTarget::Native => crate::native_target::NativeTarget::host()
-                .and_then(|host| host.konan_name())
-                .map(|konan| konan.replace('_', ""))
-                .ok_or_else(|| "this host has no Kotlin/Native target".to_string())?,
-            CompilationTarget::WasmJs => "wasm-js".to_string(),
-            CompilationTarget::WasmWasi => "wasm-wasi".to_string(),
-            CompilationTarget::Jvm | CompilationTarget::Js => return Ok(Vec::new()),
+        let Some(suffix) = klib_target_suffix(target)? else {
+            return Ok(Vec::new());
         };
         self.klib_runtime
             .iter()
-            .map(|runtime| {
-                let artifact = format!("{}-{suffix}", runtime.artifact);
-                match runtime.repository {
-                    KlibRepository::MavenCentral => {
-                        crate::toolchain::fetch_maven_artifact_or_reason(
-                            &runtime.group,
-                            &artifact,
-                            &runtime.version,
-                            "klib",
-                        )
-                    }
-                    KlibRepository::Google => {
-                        crate::toolchain::fetch_google_maven_artifact_or_reason(
-                            &runtime.group,
-                            &artifact,
-                            &runtime.version,
-                            "klib",
-                        )
-                    }
-                }
-            })
+            .map(|runtime| runtime.fetch(&suffix))
             .collect()
+    }
+
+    /// The one runtime KLIB of the pinned artifact `artifact` for `target`, provisioned on first
+    /// use, without provisioning the corpus's other runtimes; `Ok(None)` for the targets without a
+    /// KLIB form (JVM and JS). `Err` says why it could not be provisioned, and also when the
+    /// corpus pins no such artifact.
+    pub fn klib_runtime_library(
+        &self,
+        target: crate::compilation_target::CompilationTarget,
+        artifact: &str,
+    ) -> Result<Option<PathBuf>, String> {
+        let runtime = self
+            .klib_runtime
+            .iter()
+            .find(|runtime| runtime.artifact == artifact)
+            .ok_or_else(|| {
+                format!(
+                    "the {} corpus pins no `{artifact}` runtime KLIB",
+                    self.plugin
+                )
+            })?;
+        klib_target_suffix(target)?
+            .map(|suffix| runtime.fetch(&suffix))
+            .transpose()
     }
 
     /// The reference jar of the runtime artifact `artifact` the corpus pins.
@@ -775,6 +810,20 @@ mod tests {
                 ("org.jetbrains.kotlinx", "kotlinx-coroutines-core"),
                 ("org.jetbrains.kotlinx", "atomicfu"),
             ]
+        );
+    }
+
+    #[test]
+    fn one_pinned_klib_runtime_is_selected_without_provisioning_the_others() {
+        let corpus = named("compose");
+        assert_eq!(
+            corpus.klib_runtime_library(CompilationTarget::Jvm, "runtime"),
+            Ok(None),
+            "the JVM has no KLIB form"
+        );
+        assert_eq!(
+            corpus.klib_runtime_library(CompilationTarget::WasmJs, "no-such-runtime"),
+            Err("the compose corpus pins no `no-such-runtime` runtime KLIB".to_string())
         );
     }
 

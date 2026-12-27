@@ -251,6 +251,28 @@ pub(super) fn declarations(
     }
     while let Some((identity, member_class)) = next_pending(&mut state, &mut visited) {
         if !visited.insert(identity.clone()) {
+            // A private member is emitted once, with the first class that reached it. Another
+            // class that calls it from outside its declaring class still needs that class
+            // declared for the call.
+            if let Some(caller) = member_class {
+                let unprovided = platform
+                    .external_callable_by_dependency(&identity)
+                    .is_none()
+                    && !externals.contains_key(&identity);
+                if let Some(declaring) = unprovided
+                    .then(|| private_member_class(platform, bodies, &identity, caller.clone()))
+                    .flatten()
+                    .filter(|declaring| declaring.classifier != caller.classifier)
+                {
+                    if !state
+                        .private_member_classes
+                        .iter()
+                        .any(|known| known.classifier == declaring.classifier)
+                    {
+                        state.private_member_classes.push(declaring);
+                    }
+                }
+            }
             continue;
         }
         // A constructor or member of an external class private to its file is the host's own: it
@@ -398,8 +420,15 @@ pub(super) fn declarations(
             // A private class's constructor delegates to a public superclass constructor, which
             // no call of its body names.
             state.pending.extend(
-                crate::klib_lowering::delegated_superclass_constructor(bodies, &identity)
+                crate::klib_lowering::delegated_constructor_chain(bodies, &identity)
+                    .into_iter()
                     .map(|superclass| (superclass, None)),
+            );
+            // A member of a class private to its library is lowered with the class's constructors.
+            state.pending.extend(
+                crate::klib_lowering::declaring_class_constructors(bodies, &identity)
+                    .into_iter()
+                    .map(|constructor| (constructor, None)),
             );
             read_values(
                 platform,
@@ -649,6 +678,11 @@ pub(super) fn declarations(
         let callable = facts
             .target_callable(&identity, bodies, capabilities.target_realizes_callable)
             .map_err(|reason| format!("an invalid target declaration: {reason:?}"))?;
+        // Body lowering realizes a read of `coroutineContext` as the context intrinsic, so the
+        // getter's own body (it throws) is neither emitted nor a dependency.
+        let coroutine_context = facts
+            .coroutine_context(&identity)
+            .map_err(|reason| format!("an invalid coroutine context declaration: {reason:?}"))?;
         let getter = !externals.contains_key(&identity)
             && primitive.is_none()
             && target.is_none()
@@ -709,6 +743,7 @@ pub(super) fn declarations(
             && target.is_none()
             && !callable
             && !getter
+            && !coroutine_context
             && intrinsics.get(&identity).is_none()
             && bodies.function_has_body(&identity) == Some(true);
         if requires_ordinary
@@ -1462,8 +1497,9 @@ pub(super) fn ordinary_roots<'a>(
         .chain(source.ir.external_secondary_super_constructors.values())
         .map(|target| target.declaration)
         .collect::<Vec<_>>();
-    delegations.sort_unstable_by_key(|target| target.raw());
-    delegations.dedup();
+    let mut distinct = std::collections::HashSet::new();
+    delegations.retain(|&target| distinct.insert(target));
+    delegations.sort_by_cached_key(|&target| source.callables.declaration_order_of(target));
     for target in delegations {
         let Some(selected) = source
             .callables
@@ -1505,8 +1541,9 @@ pub(super) fn ordinary_roots<'a>(
     let mut defaults = emitted_inherited_default_targets(&source.ir)
         .chain(emitted_super_default_targets(&source.ir))
         .collect::<Vec<_>>();
-    defaults.sort_unstable_by_key(|target| target.raw());
-    defaults.dedup();
+    let mut distinct = std::collections::HashSet::new();
+    defaults.retain(|&target| distinct.insert(target));
+    defaults.sort_by_cached_key(|&target| source.callables.declaration_order_of(target));
     for target in defaults {
         let frozen = source
             .callables
@@ -1564,8 +1601,8 @@ fn is_materialized_class_member(
 }
 
 /// The initialization edges of the object `class`, when its admitted initialization materializes
-/// it. Its private primary constructor has no provider declaration: the object's own members
-/// carry its class, and only its declaration creates its instance.
+/// it. The object's own members carry its class, and only its declaration creates its instance
+/// through its exact primary constructor.
 fn declared_instances_initialization(
     platform: &dyn SemanticPlatform,
     bodies: &KlibDeclarationBodies,

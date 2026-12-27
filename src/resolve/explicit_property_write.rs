@@ -9,6 +9,7 @@
 //! constraint on a postponed builder call belongs to the extension's selection: a shadowed
 //! `B<String>.p` must not fix `T` when the member `B<T>.p` wins the write.
 
+use super::constructor_property_writes::InitializedProperty;
 use super::*;
 use crate::types::TyKind;
 
@@ -44,7 +45,7 @@ enum ExplicitPropertyWrite {
     MemberExtension(Box<MemberExtensionProperty>),
     MemberExtensionAmbiguous,
     Extension(Box<crate::libraries::PropertyInfo>),
-    ExtensionAmbiguous,
+    ExtensionAmbiguous(Vec<crate::libraries::PropertyInfo>),
     None,
 }
 
@@ -59,7 +60,7 @@ impl ExplicitPropertyWrite {
             Self::ReadOnlyMember(ty) => Some(*ty),
             Self::MemberExtension(property) => Some(property.ty),
             Self::Extension(property) => Some(property.ty),
-            Self::MemberExtensionAmbiguous | Self::ExtensionAmbiguous | Self::None => None,
+            Self::MemberExtensionAmbiguous | Self::ExtensionAmbiguous(_) | Self::None => None,
         }
     }
 }
@@ -142,7 +143,9 @@ impl Checker<'_> {
         match resolver.select_extension_property_for_write(rt, name) {
             Ok(Some(property)) => ExplicitPropertyWrite::Extension(Box::new(property)),
             Ok(None) => ExplicitPropertyWrite::None,
-            Err(_) => ExplicitPropertyWrite::ExtensionAmbiguous,
+            Err(crate::symbol_resolver::AmbiguousExtensionProperty(candidates)) => {
+                ExplicitPropertyWrite::ExtensionAmbiguous(candidates)
+            }
         }
     }
 
@@ -167,7 +170,7 @@ impl Checker<'_> {
                 ExplicitPropertyWrite::MemberExtension(_) => "member extension",
                 ExplicitPropertyWrite::MemberExtensionAmbiguous => "ambiguous member extension",
                 ExplicitPropertyWrite::Extension(_) => "extension",
-                ExplicitPropertyWrite::ExtensionAmbiguous => "ambiguous extension",
+                ExplicitPropertyWrite::ExtensionAmbiguous(_) => "ambiguous extension",
                 ExplicitPropertyWrite::None => "none",
             },
         );
@@ -242,9 +245,9 @@ impl Checker<'_> {
             ExplicitPropertyWrite::Extension(property) => {
                 self.write_extension_property(scope, &site, *property);
             }
-            ExplicitPropertyWrite::ExtensionAmbiguous => self.diags.error(
-                span,
-                format!("overload resolution ambiguity for extension property '{name}'"),
+            ExplicitPropertyWrite::ExtensionAmbiguous(candidates) => self.diags.report_error(
+                self.assignment_member_name_span(s, name),
+                Self::ambiguous_properties_message(&candidates),
             ),
             ExplicitPropertyWrite::None
                 if crate::assignable::can_be_null(self, rt)
@@ -297,8 +300,10 @@ impl Checker<'_> {
         // binding. Explicit `this.p = …` must consume the same binding as bare `p = …`; looking
         // only at the class declaration here incorrectly turns the initialization into a
         // reassignment.
-        let deferred_constructor_write = !is_var
-            && self.is_deferred_constructor_property_write(scope, site.receiver, site.name, owner);
+        let initialized_through = (!is_var)
+            .then(|| self.deferred_constructor_receiver(scope, site.receiver, site.name, owner))
+            .flatten();
+        let deferred_constructor_write = initialized_through.is_some();
         if !is_var && !deferred_constructor_write {
             self.report_val_reassignment(target_span);
         } else if let Some(visibility) = setter_visibility {
@@ -312,6 +317,15 @@ impl Checker<'_> {
             self.value_diagnostic_span(site.value, site.value_ty),
             "assignment",
         );
+        if let Some(receiver_identity) = initialized_through {
+            let initialized = InitializedProperty {
+                receiver_identity,
+                owner,
+                name: site.name,
+                ty,
+            };
+            self.record_initialized_property(scope, initialized, site.value, site.value_ty);
+        }
         if is_var || deferred_constructor_write {
             // A body-local property with context parameters takes the values this site selects
             // for them, exactly as its read does.
@@ -334,10 +348,7 @@ impl Checker<'_> {
                     return;
                 }
                 Some(Err(_)) => {
-                    self.diags.error(
-                        target_span,
-                        format!("No context argument for '{}' found.", site.name),
-                    );
+                    self.no_context_argument(target_span, site.name);
                     return;
                 }
             };
@@ -458,10 +469,7 @@ impl Checker<'_> {
                 .get(..property.context_count)
                 .and_then(|context_types| self.select_context_arguments(scope, context_types))
             else {
-                self.diags.error(
-                    target_span,
-                    format!("No context argument for '{}' found.", site.name),
-                );
+                self.no_context_argument(target_span, site.name);
                 return;
             };
             context_args
@@ -495,8 +503,12 @@ impl Checker<'_> {
             interface,
         } = site;
         let target_span = self.assignment_target_span(stmt);
-        let deferred_constructor_write = property.setter.is_none()
-            && self.is_deferred_constructor_property_write(scope, receiver, &name, owner);
+        let initialized_through = property
+            .setter
+            .is_none()
+            .then(|| self.deferred_constructor_receiver(scope, receiver, &name, owner))
+            .flatten();
+        let deferred_constructor_write = initialized_through.is_some();
         if property.setter.is_none() && !deferred_constructor_write {
             if !self.try_overloaded_assignment(scope, stmt, property.ty, value) {
                 self.report_val_reassignment(target_span);
@@ -511,17 +523,11 @@ impl Checker<'_> {
                 .as_ref()
                 .expect("a non-deferred writable property has a setter");
             let Some(context_types) = setter.params.get(..property.context_count) else {
-                self.diags.error(
-                    target_span,
-                    format!("No context argument for '{name}' found."),
-                );
+                self.no_context_argument(target_span, name);
                 return;
             };
             let Some(context_args) = self.select_context_arguments(scope, context_types) else {
-                self.diags.error(
-                    target_span,
-                    format!("No context argument for '{name}' found."),
-                );
+                self.no_context_argument(target_span, name);
                 return;
             };
             context_args
@@ -574,6 +580,15 @@ impl Checker<'_> {
             self.value_diagnostic_span(value, value_ty),
             "assignment",
         );
+        if let Some(receiver_identity) = initialized_through {
+            let initialized = InitializedProperty {
+                receiver_identity,
+                owner,
+                name: &name,
+                ty: property.ty,
+            };
+            self.record_initialized_property(scope, initialized, value, value_ty);
+        }
         self.stmt_lowers.insert(
             stmt,
             StmtLowering::MemberPropertyWrite {

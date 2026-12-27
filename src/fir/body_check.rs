@@ -44,6 +44,7 @@ mod enum_entries;
 mod enum_reflection;
 mod failure;
 mod for_each;
+mod implicit_receivers;
 mod inline_body_plan;
 #[cfg(test)]
 mod invoke_tests;
@@ -259,6 +260,7 @@ struct CheckedBodyRoot {
     span: Span,
     expression: Option<ExprId>,
     property_storage_type: Option<ResolvedTy>,
+    explicit_value_target: bool,
     value_target: Option<ResolvedTy>,
 }
 
@@ -339,6 +341,7 @@ fn check_expression_body_with_parameters_in_session(
             })?,
             expression: Some(root),
             property_storage_type: None,
+            explicit_value_target: false,
             value_target: None,
         },
         CheckedBodySignature {
@@ -369,6 +372,7 @@ fn check_body_unit_with_parameters_and_defaults(
         span: root_span,
         expression: root,
         property_storage_type,
+        explicit_value_target,
         value_target: root_value_target,
     } = body_root;
     let CheckedBodySignature {
@@ -449,7 +453,7 @@ fn check_body_unit_with_parameters_and_defaults(
         });
         let expression = match root_value_target {
             Some(_) if named_unit_function_effect => checker.expression(root)?,
-            Some(target) => checker.value_at_selected_boundary(root, target)?,
+            Some(target) => checker.root_value_at_boundary(root, target, explicit_value_target)?,
             None => checker.expression(root)?,
         };
         let statement = checker.body.add_statement(FirStatement {
@@ -502,7 +506,7 @@ fn bind_parameters_and_check_defaults(
             .is_some_and(|default| default.parameter == ordinal)
         {
             let default = defaults.next().expect("peeked constructor default");
-            let value = checker.value_at_selected_boundary(default.expression, parameter.ty)?;
+            let value = checker.value_at_coerced_boundary(default.expression, parameter.ty)?;
             let origin = checker.expression_origin(default.expression)?;
             checker.body.add_default_value(FirDefaultValue {
                 origin,
@@ -1159,7 +1163,7 @@ impl BodyFirChecker<'_> {
             .expr_span(expression)
             .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
         let target = self.resolved_type(span, Ty::Boolean)?;
-        self.value_at_selected_boundary(expression, target)
+        self.value_at_coerced_boundary(expression, target)
     }
 
     fn range_operation(kind: RangeKind) -> FirRangeOperation {
@@ -1606,10 +1610,9 @@ impl BodyFirChecker<'_> {
                                     self.concatenation_operand(*source, value)
                                 }
                             }
-                            TemplatePart::Str(value) => {
-                                let origin = self
-                                    .origins
-                                    .synthetic(cause, SyntheticOriginKind::StringTemplateLiteral);
+                            TemplatePart::Str(value, chunk, _) => {
+                                // kotlinc builds the constant at its text's own offsets.
+                                let origin = self.origins.source(self.source, *chunk);
                                 self.body.add_expr(FirExpr {
                                     origin,
                                     ty: ResolvedTy::new(Ty::String)
@@ -1663,11 +1666,13 @@ impl BodyFirChecker<'_> {
                             erased,
                             trusts_smart_cast,
                             same_erased_upper_bound,
+                            statically_satisfied,
                             parameter_names,
                         }) => FirCastPlan {
                             erased: *erased,
                             trusts_smart_cast: *trusts_smart_cast,
                             same_erased_upper_bound: *same_erased_upper_bound,
+                            statically_satisfied: *statically_satisfied,
                             parameter_names: parameter_names
                                 .as_deref()
                                 .cloned()
@@ -2350,8 +2355,14 @@ impl BodyFirChecker<'_> {
                     return Err(self.failure(None, BodyCheckFailureKind::MissingSourceSpan));
                 };
                 let local_ty = self.resolved_type(type_span, local_ty)?;
-                let conversion =
-                    self.selected_value_conversion(*init, initializer, local_ty, origin)?;
+                let conversion = self.selected_boundary_conversion(
+                    *init,
+                    initializer,
+                    local_ty,
+                    origin,
+                    ty.is_some(),
+                    false,
+                )?;
                 FirStatementKind::Local {
                     target: self.bind_variable(name, local_ty, *is_var, false),
                     ty: local_ty,
@@ -2390,12 +2401,7 @@ impl BodyFirChecker<'_> {
                         self.file.stmt_spans.get(statement.0 as usize).copied(),
                         object.as_ref(),
                     )?;
-                    FirExprKind::BackingFieldWrite {
-                        target,
-                        dispatch_receiver,
-                        value: self.expression(*value)?,
-                        conversion: None,
-                    }
+                    self.backing_field_write_kind(target, dispatch_receiver, *value, origin)?
                 } else if let Some(binding) = self.lexical_binding(name) {
                     match binding {
                         outer_values::LexicalBinding::LocalDelegate(delegate)
@@ -2407,14 +2413,13 @@ impl BodyFirChecker<'_> {
                             binding,
                         } => self.delegated_write(statement, enclosing_depth, *binding, *value)?,
                         outer_values::LexicalBinding::Local(binding) => {
-                            let checked = self.expression(*value)?;
                             let cause = self.expression_origin(*value)?;
+                            let (checked, conversion) =
+                                self.checked_assigned_value(*value, binding.ty, cause)?;
                             FirExprKind::ValueWrite {
                                 target: binding.value,
                                 value: checked,
-                                conversion: self.selected_value_conversion(
-                                    *value, checked, binding.ty, cause,
-                                )?,
+                                conversion,
                             }
                         }
                         outer_values::LexicalBinding::OuterValue {
@@ -2428,15 +2433,14 @@ impl BodyFirChecker<'_> {
                                 binding,
                                 name,
                             );
-                            let checked = self.expression(*value)?;
                             let cause = self.expression_origin(*value)?;
+                            let (checked, conversion) =
+                                self.checked_assigned_value(*value, binding.ty, cause)?;
                             FirExprKind::CapturedValueWrite {
                                 enclosing_depth,
                                 source: binding.value,
                                 value: checked,
-                                conversion: self.selected_value_conversion(
-                                    *value, checked, binding.ty, cause,
-                                )?,
+                                conversion,
                             }
                         }
                         outer_values::LexicalBinding::ClassValue(binding) => {
@@ -2448,8 +2452,11 @@ impl BodyFirChecker<'_> {
                                     ),
                                 ));
                             }
-                            let value = self.expression(*value)?;
-                            self.class_storage_shared_write_kind(binding, origin, value, None)?
+                            let (checked, conversion) =
+                                self.checked_assigned_value(*value, binding.ty, origin)?;
+                            self.class_storage_shared_write_kind(
+                                binding, origin, checked, conversion,
+                            )?
                         }
                     }
                 } else if let Some(StmtLowering::DeferredPropertyWrite {
@@ -2483,13 +2490,8 @@ impl BodyFirChecker<'_> {
                             .signature(header.declaration)
                             .map(|signature| signature.result)
                             .ok_or_else(missing_target)?;
-                        let checked_value = self.expression(*value)?;
-                        let conversion = self.selected_value_conversion(
-                            *value,
-                            checked_value,
-                            value_target,
-                            origin,
-                        )?;
+                        let (checked_value, conversion) =
+                            self.checked_assigned_value(*value, value_target, origin)?;
                         FirExprKind::PropertyWrite {
                             target: FirPropertyTarget::of_module(target),
                             dispatch_receiver,
@@ -2501,12 +2503,7 @@ impl BodyFirChecker<'_> {
                             delegated_forwarder: None,
                         }
                     } else {
-                        FirExprKind::BackingFieldWrite {
-                            target,
-                            dispatch_receiver,
-                            value: self.expression(*value)?,
-                            conversion: None,
-                        }
+                        self.backing_field_write_kind(target, dispatch_receiver, *value, origin)?
                     }
                 } else if let Some(property) =
                     self.source_property_write(statement, None, *value)?

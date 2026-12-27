@@ -1,0 +1,47 @@
+# Restores the newest generation of a generation-keyed cache (`<prefix><run id>-<run attempt>`),
+# and looks again when that restore finds nothing.
+#
+# A restore takes the newest generation by prefix. The queue's delta merge
+# (.github/workflows/kotlinc-cache.yml) saves a newer generation and then deletes the older ones, so
+# a job that matched an older generation just before the delete can lose its blob mid-download:
+# actions/cache reports "The specified blob does not exist" and carries on as a miss, and the row
+# then recompiles every reference with kotlinc. The newer generation exists by then, so a second
+# lookup finds it. A genuine miss costs the second lookup and nothing else.
+name: restore a generation-keyed cache
+description: actions/cache/restore, repeated once when the first lookup restored nothing
+inputs:
+  path:
+    description: directory the cache holds
+    required: true
+  key:
+    description: primary key, ending in the run id and attempt
+    required: true
+  restore-keys:
+    description: prefixes to fall back to, newest generation first
+    required: true
+outputs:
+  cache-hit:
+    description: true when the primary key matched exactly
+    value: ${{ steps.again.outputs.cache-hit || steps.first.outputs.cache-hit }}
+  cache-matched-key:
+    description: the key that was restored, empty when nothing was
+    value: ${{ steps.again.outputs.cache-matched-key || steps.first.outputs.cache-matched-key }}
+  cache-primary-key:
+    description: the key a save of this cache uses
+    value: ${{ steps.first.outputs.cache-primary-key }}
+runs:
+  using: composite
+  steps:
+    - id: first
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ inputs.path }}
+        key: ${{ inputs.key }}
+        restore-keys: ${{ inputs.restore-keys }}
+    - id: again
+      if: steps.first.outputs.cache-matched-key == ''
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ inputs.path }}
+        key: ${{ inputs.key }}
+        restore-keys: ${{ inputs.restore-keys }}

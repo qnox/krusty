@@ -708,10 +708,15 @@ impl FileLowering<'_> {
                             identity,
                             DependencyImplementation::Bridge {
                                 target: BridgeEntry::Function(function),
-                                declared: (edge.declared_parameters.clone(), edge.declared_result),
-                                implemented: (
-                                    edge.implementation_parameters.clone(),
+                                declared: carried_signature(
+                                    &edge.declared_parameters,
+                                    edge.declared_result,
+                                    edge.suspend,
+                                ),
+                                implemented: carried_signature(
+                                    &edge.implementation_parameters,
                                     edge.implementation_result,
+                                    edge.suspend,
                                 ),
                                 checks,
                             },
@@ -732,10 +737,15 @@ impl FileLowering<'_> {
                 } else {
                     DependencyImplementation::Bridge {
                         target: BridgeEntry::Slot(slot),
-                        declared: (edge.declared_parameters.clone(), edge.declared_result),
-                        implemented: (
-                            edge.implementation_parameters.clone(),
+                        declared: carried_signature(
+                            &edge.declared_parameters,
+                            edge.declared_result,
+                            edge.suspend,
+                        ),
+                        implemented: carried_signature(
+                            &edge.implementation_parameters,
                             edge.implementation_result,
+                            edge.suspend,
                         ),
                         checks,
                     }
@@ -928,4 +938,12 @@ fn push_padded(contents: &mut Vec<u8>, bytes: &[u8]) {
         contents.len() + (padded(bytes.len() as u64) as usize - bytes.len()),
         0,
     );
+}
+
+/// The parameters and result a bridge of an override carries: those of a `suspend` member end with
+/// its continuation, which the checked edge's own parameters leave out.
+fn carried_signature(parameters: &[Ty], result: Ty, suspend: bool) -> (Vec<Ty>, Ty) {
+    let (parameters, result) =
+        krusty::backend::class_tables::module_slots::carried(parameters, result, suspend);
+    (parameters.into_vec(), result)
 }

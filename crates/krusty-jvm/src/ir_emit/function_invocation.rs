@@ -67,7 +67,7 @@ impl Emitter<'_> {
                 temps.push(self.spill_operand(arg, ty, code));
             }
             load(temps[0].1, temps[0].0, code);
-            self.cast_receiver_to_invocation_interface(func, &iface, code);
+            self.cast_receiver_to_invocation_interface(receiver_type, &iface, code);
             let argument_array = high_arity
                 .then(|| self.enter_high_arity_argument_array(e, n, argument_array_type, code));
             for (i, &(slot, t, _)) in temps[1..].iter().enumerate() {
@@ -88,8 +88,11 @@ impl Emitter<'_> {
             }
             self.release_operand_spills(&temps);
         } else {
-            self.emit_value(func, code);
-            self.cast_receiver_to_invocation_interface(func, &iface, code);
+            // The invocation narrows its receiver itself: an erased generic result stays erased
+            // for that one cast, as kotlinc casts it to the interface and not first to the
+            // receiver's own type.
+            let stacked = self.emit_consumed_operand(func, code);
+            self.cast_receiver_to_invocation_interface(stacked, &iface, code);
             let argument_array = high_arity
                 .then(|| self.enter_high_arity_argument_array(e, n, argument_array_type, code));
             for (i, &arg) in args.iter().enumerate() {
@@ -169,12 +172,12 @@ impl Emitter<'_> {
     /// `checkcast` to it first.
     fn cast_receiver_to_invocation_interface(
         &mut self,
-        func: u32,
+        stacked: Ty,
         interface: &str,
         code: &mut CodeBuilder,
     ) {
         let interface_identity = krusty::types::type_name(interface);
-        let realized = ir_ty_to_jvm(&self.value_ty(func));
+        let realized = ir_ty_to_jvm(&stacked);
         let already_interface = matches!(
             realized.non_null().kind(),
             TyKind::Obj(name, _) if name == interface_identity

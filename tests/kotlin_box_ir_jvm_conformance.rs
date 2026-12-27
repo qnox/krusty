@@ -139,7 +139,7 @@ fn discover_box_dir() -> PathBuf {
 
     let out = Command::new("just")
         .arg("box-corpus")
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .current_dir(krusty::toolchain::checkout_root())
         .output()
         .unwrap_or_else(|e| {
             panic!("failed to provision Kotlin box corpus via `just box-corpus`: {e}")
@@ -469,8 +469,8 @@ fn setup_runner(java_home: &str, _work: &Path) -> PathBuf {
     for b in runner_src.bytes() {
         hash = (hash ^ b as u64).wrapping_mul(0x100000001b3);
     }
-    let runner_dir =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("target/box_runner_{hash:016x}"));
+    let runner_dir = Path::new(krusty::toolchain::checkout_root())
+        .join(format!("target/box_runner_{hash:016x}"));
     if runner_dir.join("BoxRunner.class").is_file() {
         return runner_dir; // already compiled
     }
@@ -563,7 +563,7 @@ fn write_flamegraph(guard: &pprof::ProfilerGuard<'_>) {
 
     // Drop any SVG an earlier run left behind before doing anything that can bail out, so a run that
     // writes no flamegraph cannot leave a stale one to be read as this run's profile.
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/flamegraph.svg");
+    let path = Path::new(krusty::toolchain::checkout_root()).join("target/flamegraph.svg");
     let _ = std::fs::remove_file(&path);
 
     let report = match guard.report().build_unresolved() {
@@ -843,7 +843,7 @@ fn local_operator_receiver_assertions_are_byte_identical() {
 
 #[test]
 fn java_explicit_primitive_type_argument_box_is_byte_identical() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let path = Path::new(krusty::toolchain::checkout_root())
         .join("tests/box_regressions/javaExplicitPrimitiveTypeArgument.kt");
     let source = fs::read_to_string(&path).expect("read the owned box");
     let source =
@@ -873,7 +873,7 @@ fn java_explicit_primitive_type_argument_box_is_byte_identical() {
 /// on the parameter, so both a `String?` and `null` satisfy `Optional<String>`.
 #[test]
 fn java_optional_of_nullable_box_is_byte_identical() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let path = Path::new(krusty::toolchain::checkout_root())
         .join("tests/box_regressions/javaOptionalOfNullable.kt");
     let source = fs::read_to_string(&path).expect("read the owned box");
     let source =
@@ -900,7 +900,7 @@ fn java_optional_of_nullable_box_is_byte_identical() {
 /// receives that value.
 #[test]
 fn java_sam_nullable_parameter_box_is_byte_identical() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let path = Path::new(krusty::toolchain::checkout_root())
         .join("tests/box_regressions/javaSamNullableParameter.kt");
     let source = fs::read_to_string(&path).expect("read the owned box");
     let source =
@@ -927,7 +927,7 @@ fn java_sam_nullable_parameter_box_is_byte_identical() {
 /// type of its own, so the call is not `CompletableFuture<Nothing?>`.
 #[test]
 fn java_null_argument_expected_type_box_is_byte_identical() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let path = Path::new(krusty::toolchain::checkout_root())
         .join("tests/box_regressions/javaNullArgumentExpectedType.kt");
     let source = fs::read_to_string(&path).expect("read the owned box");
     let source =
@@ -1283,6 +1283,11 @@ fn compose_library_lambda_parameters_are_byte_identical_to_kotlinc() {
 }
 
 #[test]
+fn compose_overloaded_recomposition_lambdas_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("overloadedRecompositionLambdas");
+}
+
+#[test]
 fn compose_lambdas_in_plain_functions_are_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("lambdasInPlainFunctions");
 }
@@ -1368,7 +1373,7 @@ fn compose_generic_field_stability_is_byte_identical_to_kotlinc() {
 }
 
 fn assert_compose_fixture_matches_kotlinc(stem: &str) {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let path = Path::new(krusty::toolchain::checkout_root())
         .join("tests/fixtures/compose")
         .join(format!("{stem}.kt"));
     let source = fs::read_to_string(&path).expect("read the Compose fixture");
@@ -2326,7 +2331,7 @@ fn kotlin_codegen_box_conformance() {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        let path = std::path::Path::new(krusty::toolchain::checkout_root())
             .join("target/ir_conformance_trend.csv");
         let new = !path.exists();
         if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -2352,8 +2357,8 @@ fn kotlin_codegen_box_conformance() {
         let mut diffs = byte_diffs.into_inner().unwrap();
         diffs.sort_by_key(|(path, _)| path.clone());
         let (mut identical, mut divergent, mut ref_fail) = (0usize, 0, 0);
-        let report_path =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/byte_diff_report.txt");
+        let report_path = std::path::Path::new(krusty::toolchain::checkout_root())
+            .join("target/byte_diff_report.txt");
         let mut report = String::new();
         for (file, d) in &diffs {
             let (tag, why) = match d {

@@ -25,9 +25,6 @@ collectionStubs/abstractStubSignatures/iterable.kt
 collectionStubs/abstractStubSignatures/specializedGenericMap.kt
 collectionStubs/abstractStubSignatures/stringGenericMap.kt
 collectionStubs/abstractStubSignatures/stringGenericMutableMap.kt
-collectionStubs/collectionByDelegation.kt
-collectionStubs/collectionByDelegation2.kt
-collectionStubs/collectionByDelegation3.kt
 collectionStubs/extendingAbstractCollection.kt
 collectionStubs/inheritingFromAbstractMutableList.kt
 collectionStubs/intArrayList.kt
@@ -94,7 +91,6 @@ jvm8/defaults/enable/specialization/primitiveAndNullable.kt
 jvmOverloadsExternal.kt
 jvmStatic/jvmStaticExternal.kt
 kt45853.kt
-localFunctions/inInitBlock.kt
 main/multifileSuspend.kt
 main/suspendMain.kt
 multifileClasses/jvmSynthetic.kt

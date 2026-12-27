@@ -65,7 +65,7 @@ pub(super) fn enclosing(
     index: &crate::fir::ResolvedModuleIndex,
     declaration: crate::fir::DeclarationId,
 ) -> crate::types::TyParamBindings {
-    let mut visible = crate::fx_hash::HashMap::default();
+    let mut visible = crate::types::TyParamBindings::default();
     let mut scope = declaration;
     while let Some(header) = index.declaration_header(scope) {
         let Some(current) = header.owner else {

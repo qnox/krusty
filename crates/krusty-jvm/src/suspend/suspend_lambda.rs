@@ -29,6 +29,7 @@ use krusty::ir::{
 };
 use krusty::types::{type_name, Ty, TyKind, TypeName};
 
+mod captured_copies;
 #[cfg(test)]
 mod constructor_prefix_tests;
 
@@ -149,6 +150,24 @@ pub(super) fn route(
             };
         }
     }
+    // A shared holder or a `crossinline` capture is read through its own value, not copied.
+    let captured_types: Vec<Option<Ty>> = captures
+        .iter()
+        .enumerate()
+        .map(|(index, capture)| {
+            let shared = ir
+                .shared_capture_parameters
+                .contains_key(&(fid, index as u32));
+            (!shared && !capture.crossinline).then_some(capture.ty)
+        })
+        .collect();
+    captured_copies::copy_captures_for_inline_expansions(
+        ir,
+        body,
+        class,
+        &captured_types,
+        first_parameter + parameters.len() as u32,
+    );
     // The lambda is its own continuation: `coroutineContext` reads `this`'s context.
     super::intrinsic_probes::bind_own_continuation(
         ir,
@@ -425,11 +444,30 @@ fn layout(
     }
     let mut counts: Vec<(String, usize)> = Vec::new();
     let mut parameters = Vec::new();
+    // An anonymous context parameter is spelled as kotlinc labels it (`$context-Box`), numbered
+    // when its label repeats within the lambda's own parameters.
+    let mut context_labels = crate::anonymous_context_labels::disambiguated(
+        identities
+            .iter()
+            .enumerate()
+            .skip(own_from)
+            .map(|(parameter, identity)| {
+                matches!(
+                    identity.role,
+                    IrParameterRole::AnonymousContextParameter { .. }
+                )
+                .then_some(function.params[parameter])
+            })
+            .collect(),
+    )
+    .into_iter();
     for (parameter, identity) in identities.iter().enumerate().skip(own_from) {
         let ty = function.params[parameter];
         let receiver = identity.role == IrParameterRole::ExtensionReceiver;
+        let context_label = context_labels.next().flatten();
         let name = match (&identity.source_name, receiver) {
             (Some(name), _) => Some(name.clone()),
+            (None, false) if context_label.is_some() => context_label,
             (None, true) => Some(crate::parameter_names::lambda_receiver(
                 ir.lambda_origins
                     .get(&fid)

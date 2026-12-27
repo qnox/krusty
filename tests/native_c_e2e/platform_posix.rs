@@ -52,7 +52,7 @@ fun box(): String = if (stockOnly() == 7) \"OK\" else \"wrong\"
 ";
 
 fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/native_cinterop")
+    Path::new(krusty::toolchain::checkout_root()).join("tests/fixtures/native_cinterop")
 }
 
 /// The host target, when it can link a Native program and Kotlin/Native and its stdlib KLIB are

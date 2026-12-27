@@ -12,7 +12,10 @@ use super::bytecode_analysis::{entry_locals, VerificationType};
 use super::{ClassWriter, Const};
 use crate::jvm::bytecode_passes::{
     coroutines::{
-        markers::{is_restore_stack_in_try_catch_marker, is_save_stack_before_try_marker},
+        markers::{
+            is_after_inline_marker, is_before_inline_marker, is_restore_stack_in_try_catch_marker,
+            is_save_stack_before_try_marker,
+        },
         process_uninitialized_stores,
     },
     descriptors,
@@ -133,7 +136,10 @@ impl ClassWriter {
             MethodNode::read(access, &emitted.name, &emitted.descriptor, &emitted.body).ok()?;
         let mut changed = false;
         if node.nodes.iter().any(|entry| {
-            is_save_stack_before_try_marker(entry) || is_restore_stack_in_try_catch_marker(entry)
+            is_before_inline_marker(entry)
+                || is_after_inline_marker(entry)
+                || is_save_stack_before_try_marker(entry)
+                || is_restore_stack_in_try_catch_marker(entry)
         }) {
             let mut editable = EditableMethod::new(node);
             fix_stack(&mut editable, &self.internal_name).ok()?;

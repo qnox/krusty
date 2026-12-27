@@ -44,26 +44,21 @@ impl IrFile {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IrDebugLocalProvenance {
     /// A named binding introduced by a lambda's destructured parameter.
-    DestructuredParameterComponent {
-        depth: u32,
-    },
+    DestructuredParameterComponent { depth: u32 },
     InlineValue {
         role: IrInlineLocalRole,
         depth: u32,
+        callee: Option<FunId>,
     },
     /// Receiver parameter of a source lambda whose body was spliced at an inline call site. The
     /// stable function identity leads to [`IrLambdaOrigin`]; no generated method name crosses the
     /// common-IR boundary.
-    InlineLambdaReceiver {
-        implementation: FunId,
-    },
+    InlineLambdaReceiver { implementation: FunId },
     /// A value parameter of a source lambda spliced at an inline call site, bound from the call's
     /// operand. kotlinc keeps the parameter's source spelling (`it` stays `it` — the `$iv` suffix
     /// is for the inlined callable's OWN locals); `depth` counts the enclosing expansions the
     /// splice was cloned into, each of which adds one suffix, as a lambda frame marker's does.
-    InlineLambdaParameter {
-        depth: u32,
-    },
+    InlineLambdaParameter { depth: u32 },
     /// An unnamed context parameter bound by a spliced lambda's invocation.
     InlineLambdaContextParameter {
         implementation: FunId,
@@ -73,24 +68,19 @@ pub enum IrDebugLocalProvenance {
     /// A spliced suspend lambda's continuation parameter, bound from the continuation its
     /// invocation passes. It has no source spelling; `depth` counts enclosing expansions as an
     /// [`Self::InlineLambdaParameter`]'s does.
-    InlineLambdaContinuation {
-        depth: u32,
-    },
+    InlineLambdaContinuation { depth: u32 },
     /// Invocation parameter of a callable reference consumed directly by an inline call. The
     /// ordinal is semantic provenance; each backend owns the physical `pN`-style spelling.
-    InlineCallableReferenceParameter {
-        ordinal: u32,
-    },
+    InlineCallableReferenceParameter { ordinal: u32 },
     /// The inline-depth marker an inline function's expansion opens with, after its operands are
-    /// bound. The retained source name is the expanded callable's. It never grows with nesting: a
+    /// bound. `callee` names the expanded function in common IR when available (`None` for an
+    /// external inline expansion with no local declaration). It never grows with nesting: a
     /// debugger reads it as the name of the frame it opens, wherever that frame was cloned to.
-    FunctionFrameMarker,
+    FunctionFrameMarker { callee: Option<FunId> },
     /// The inline-depth marker a property accessor's expansion opens with. It is a
     /// [`Self::FunctionFrameMarker`] whose frame is named by the accessor's own JVM name, which a
     /// written `@JvmName` selects; common lowering records only which accessor was expanded.
-    AccessorFrameMarker {
-        accessor: FunId,
-    },
+    AccessorFrameMarker { accessor: FunId },
     /// A statement with no code that stands where an omitted-default call's `$default` stub
     /// branch for a SUPPLIED parameter was: the branch's code is gone with the supplied value, but
     /// the line it restated after the inline call its default makes stays in the stub's line table.
@@ -103,15 +93,15 @@ pub enum IrDebugLocalProvenance {
     /// lambda is code of its own class, so its parameter is a local of the frame, declared after
     /// the marker, not an operand bound before it. `depth` counts enclosing expansions as an
     /// [`Self::InlineLambdaParameter`]'s does.
-    DefaultLambdaParameter {
-        depth: u32,
-    },
+    DefaultLambdaParameter { depth: u32 },
     /// The inline-depth marker a spliced lambda body opens with, after its parameters are bound.
-    /// The retained source name is the inline callable the lambda was passed to; `implementation`
-    /// leads to the lambda's [`IrLambdaOrigin`]. `depth` counts the enclosing expansions the
-    /// splice was cloned into, as an ordinary inline value's does. `default_entry` records that the
-    /// call ran the callable's default entry, which kotlinc names its frames after.
+    /// The retained source name is the inline callable the lambda was passed to, and `callee`
+    /// identifies its local IR declaration when available; `implementation` leads to the lambda's
+    /// [`IrLambdaOrigin`]. `depth` counts the enclosing expansions the splice was cloned into, as
+    /// an ordinary inline value's does. `default_entry` records that the call ran the callable's
+    /// default entry, which kotlinc names its frames after.
     LambdaFrameMarker {
+        callee: Option<FunId>,
         implementation: FunId,
         depth: u32,
         default_entry: bool,
@@ -121,7 +111,20 @@ pub enum IrDebugLocalProvenance {
 impl IrDebugLocalProvenance {
     pub fn inline_value(role: IrInlineLocalRole, depth: u32) -> Self {
         debug_assert!(depth > 0, "an inline expansion depth is one-based");
-        Self::InlineValue { role, depth }
+        Self::InlineValue {
+            role,
+            depth,
+            callee: None,
+        }
+    }
+
+    pub fn inline_value_for(role: IrInlineLocalRole, depth: u32, callee: FunId) -> Self {
+        debug_assert!(depth > 0, "an inline expansion depth is one-based");
+        Self::InlineValue {
+            role,
+            depth,
+            callee: Some(callee),
+        }
     }
 
     pub fn nested_inline(self) -> Self {
@@ -131,15 +134,22 @@ impl IrDebugLocalProvenance {
                     depth: depth.saturating_add(1),
                 }
             }
-            Self::InlineValue { role, depth } => Self::InlineValue {
+            Self::InlineValue {
+                role,
+                depth,
+                callee,
+            } => Self::InlineValue {
                 role,
                 depth: depth.saturating_add(1),
+                callee,
             },
             Self::LambdaFrameMarker {
+                callee,
                 implementation,
                 depth,
                 default_entry,
             } => Self::LambdaFrameMarker {
+                callee,
                 implementation,
                 depth: depth.saturating_add(1),
                 default_entry,
@@ -166,7 +176,7 @@ impl IrDebugLocalProvenance {
             | Self::InlineCallableReferenceParameter { .. }
             | Self::DeadDefaultBranch
             | Self::DefaultLambdaBranch
-            | Self::FunctionFrameMarker
+            | Self::FunctionFrameMarker { .. }
             | Self::AccessorFrameMarker { .. } => self,
         }
     }
@@ -176,7 +186,7 @@ impl IrDebugLocalProvenance {
     pub fn is_inline_marker(self) -> bool {
         matches!(
             self,
-            Self::FunctionFrameMarker
+            Self::FunctionFrameMarker { .. }
                 | Self::AccessorFrameMarker { .. }
                 | Self::LambdaFrameMarker { .. }
         )

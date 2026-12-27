@@ -257,15 +257,22 @@ pub(crate) fn realize_lifted_declaration_paths(ir: &mut IrFile) {
     // using their paths for nested declarations and callable references.
     local_classes
         .sort_by_key(|(class, _, _)| ir.declaration_paths.get(class).map_or(0, String::len));
+    let class_enclosures = ir
+        .classes
+        .iter()
+        .map(|class| (class.fq_name, class.enclosure))
+        .collect::<HashMap<_, _>>();
     let references =
         ir.callable_reference_provenance
             .iter()
             .filter_map(|(expression, provenance)| {
-                Some((
-                    *ir.callable_reference_names.get(expression)?,
-                    provenance,
-                    ir.callable_reference_enclosures.get(expression).copied(),
-                ))
+                let name = *ir.callable_reference_names.get(expression)?;
+                let enclosure = ir
+                    .callable_reference_enclosures
+                    .get(expression)
+                    .copied()
+                    .or_else(|| class_enclosures.get(&name).copied().flatten());
+                Some((name, provenance, enclosure))
             });
     let mut updated = HashMap::<TypeName, String>::default();
     for (class, provenance, enclosure) in local_classes.into_iter().chain(references) {
@@ -331,31 +338,84 @@ struct LiftedParent<'a> {
     retains_parent: bool,
 }
 
+/// The lowered IR function name `kotlinc`'s `ClassCodegen` uses when ordering `InnerClasses`
+/// through `declaration_paths`: value-class mangling and `$suspendImpl` apply, whereas `@JvmName`
+/// and internal module mangling do not.
+pub(super) fn ir_declaration_function_name(ir: &IrFile, function: krusty::ir::FunId) -> &str {
+    if matches!(
+        crate::module_calls::applied_jvm_name(ir.function_annotations.get(&function)),
+        Ok(Some(_))
+    ) {
+        return ir
+            .facts(function)
+            .source_name
+            .as_deref()
+            .unwrap_or_else(|| ir.name_before_part_suffix(function));
+    }
+    ir.name_before_part_suffix(function)
+}
+
+fn realized_enclosing_function_name(
+    ir: &IrFile,
+    mut enclosure: Option<IrEnclosure>,
+) -> (Option<(&str, LiftedParent<'_>)>, bool) {
+    while let Some(IrEnclosure::Lambda(function)) = enclosure {
+        enclosure = ir.lambda_written_in(function);
+    }
+    let in_default_wrapper = matches!(enclosure, Some(IrEnclosure::DefaultFunction(_)));
+    let Some(IrEnclosure::Function(function) | IrEnclosure::DefaultFunction(function)) = enclosure
+    else {
+        return (None, in_default_wrapper);
+    };
+    if let Some((_, site)) = ir.lifted_functions.get(&function) {
+        let named = site
+            .path
+            .last()
+            .and_then(|step| step.name.as_deref())
+            .zip(ir.lifted_names.get(&function))
+            .map(|(written, lifted)| {
+                (
+                    written,
+                    LiftedParent {
+                        name: lifted,
+                        retains_parent: false,
+                    },
+                )
+            });
+        return (named, in_default_wrapper);
+    }
+    if ir.lambda_origins.contains_key(&function) {
+        return (None, in_default_wrapper);
+    }
+    let named = ir
+        .facts(function)
+        .source_name
+        .as_deref()
+        .and_then(|written| {
+            let realized = ir_declaration_function_name(ir, function);
+            (realized != written || in_default_wrapper).then_some((
+                written,
+                LiftedParent {
+                    name: realized,
+                    retains_parent: true,
+                },
+            ))
+        });
+    (named, in_default_wrapper)
+}
+
 /// A lifted function is an immediate member of its class. An inline lambda keeps its enclosing
 /// declaration even after it receives a lifted name. Immediate lambdas whose class was inlined
 /// away leave no `<anonymous>` owner in kotlinc's qualified name. Default-argument declarations
-/// belong to the `$default` stub rather than the body function.
+/// belong to the `$default` stub rather than the body function, and value-class mangling and
+/// `$suspendImpl` apply to enclosing function segments as in kotlinc's lowered IR.
 fn realized_parents(
     ir: &IrFile,
     source: &[EnclosingDeclaration],
     enclosure: Option<IrEnclosure>,
     lambdas: Vec<LambdaParent<'_>>,
 ) -> Option<Vec<EnclosingDeclaration>> {
-    let mut named = None;
-    let mut unwrapped = enclosure;
-    while let Some(IrEnclosure::Lambda(function)) = unwrapped {
-        unwrapped = ir.lambda_written_in(function);
-    }
-    let in_default_wrapper = matches!(unwrapped, Some(IrEnclosure::DefaultFunction(_)));
-    if let Some(IrEnclosure::Function(function) | IrEnclosure::DefaultFunction(function)) =
-        unwrapped
-    {
-        if let Some((_, site)) = ir.lifted_functions.get(&function) {
-            if let Some(written) = site.path.last().and_then(|step| step.name.as_deref()) {
-                named = ir.lifted_names.get(&function).map(|name| (written, name));
-            }
-        }
-    }
+    let (mut named, mut apply_default_suffix) = realized_enclosing_function_name(ir, enclosure);
     let lambda_count = source
         .iter()
         .filter(|parent| **parent == EnclosingDeclaration::Lambda)
@@ -363,7 +423,6 @@ fn realized_parents(
     let mut lambdas = (lambda_count == lambdas.len()).then(|| lambdas.into_iter());
     let mut parents = Vec::new();
     let mut changed = false;
-    let mut apply_default_suffix = in_default_wrapper;
     for declaration in source.iter().rev() {
         let mut matched_elided_lambda = false;
         let parent = match declaration {
@@ -378,10 +437,7 @@ fn realized_parents(
             EnclosingDeclaration::Function(written) => named
                 .take()
                 .filter(|(name, _)| *name == written)
-                .map(|(_, name)| LiftedParent {
-                    name,
-                    retains_parent: false,
-                }),
+                .map(|(_, parent)| parent),
             _ => None,
         };
         if matched_elided_lambda {
@@ -697,6 +753,168 @@ mod tests {
         assert_eq!(
             ir.declaration_paths[&nested_in_noinline],
             "demo.MainKt.box$lambda$1.Local"
+        );
+    }
+
+    #[test]
+    fn realized_function_names_update_mangled_suspend_impl_default_and_preserve_jvm_name() {
+        let mut ir = IrFile::default();
+        let owner_name = type_name("sample/Host");
+        let owner = ir.add_class(IrClass::synthetic(owner_name));
+
+        let add_fn = |ir: &mut IrFile, realized_name: &str, source_name: &str| {
+            let fid = ir.add_fun(IrFunction {
+                name: realized_name.to_string(),
+                params: Vec::new(),
+                ret: Ty::Unit,
+                body: None,
+                is_static: false,
+                dispatch_receiver: Some(owner_name),
+                param_checks: Vec::new(),
+            });
+            ir.facts_mut(fid).source_name = Some(source_name.to_string());
+            fid
+        };
+
+        let mangled_fn = add_fn(&mut ir, "obj-oo-pyAE", "obj");
+        let suspend_impl_fn = add_fn(&mut ir, "f-iN4I1gs$suspendImpl", "f");
+        let jvm_named_fn = add_fn(&mut ir, "aaaNamed", "zzzSource");
+        ir.function_annotations.insert(
+            jvm_named_fn,
+            krusty::ir::DeclarationAnnotations::new(vec![krusty::ir::RetainedAnnotation {
+                retention: krusty::ir::AnnoRetention::Binary,
+                annotation: krusty::ir::AppliedAnnotation {
+                    internal: krusty::types::wk::jvm_name(),
+                    values: vec![(
+                        "name".to_string(),
+                        krusty::ir::AnnoValue::Const(krusty::ir::IrConst::String(
+                            "aaaNamed".into(),
+                        )),
+                    )],
+                    written_order: None,
+                },
+                facts: Default::default(),
+            }]),
+        );
+        let defaulted_mangled_fn = add_fn(&mut ir, "wrap-svB_Fmo", "wrap");
+        // A lambda implementation records its enclosing callable in `source_name` while its own
+        // IR name is `invoke`; it must not replace its enclosing declaration name with `invoke`.
+        let lambda_fn = add_fn(&mut ir, "invoke", "outer");
+        ir.lambda_origins.insert(
+            lambda_fn,
+            krusty::ir::IrLambdaOrigin {
+                identity: 0,
+                lexical_owner: Some(owner_name),
+                enclosing_name: "outer".to_string(),
+                binding_name: None,
+                ordinal: 0,
+                implementation_name: "outer".to_string(),
+                implementation_ordinal: 0,
+                receiver_parameter: None,
+                label: None,
+                form: krusty::ir::IrLambdaForm::Literal,
+                explicit_suspend: false,
+                restricted_receiver: false,
+                class_provenance: None,
+            },
+        );
+
+        let mangled_obj = type_name("sample/Host$obj$1");
+        let suspend_obj = type_name("sample/Host$f$2");
+        let jvm_named_obj = type_name("sample/Host$zzzSource$1");
+        let default_mangled_ref = type_name("sample/Host$wrap$1");
+        let lambda_inner_obj = type_name("sample/Host$outer$1$1");
+
+        for (class_name, segments, parent_fn, enclosure, initial_path) in [
+            (
+                mangled_obj,
+                vec!["obj".to_string()],
+                "obj",
+                IrEnclosure::Function(mangled_fn),
+                "sample.Host.obj.<no name provided>",
+            ),
+            (
+                suspend_obj,
+                vec!["f".to_string()],
+                "f",
+                IrEnclosure::Function(suspend_impl_fn),
+                "sample.Host.f.<no name provided>",
+            ),
+            (
+                jvm_named_obj,
+                vec!["zzzSource".to_string()],
+                "zzzSource",
+                IrEnclosure::Function(jvm_named_fn),
+                "sample.Host.zzzSource.<no name provided>",
+            ),
+            (
+                lambda_inner_obj,
+                vec!["outer".to_string()],
+                "outer",
+                IrEnclosure::Function(lambda_fn),
+                "sample.Host.outer.<no name provided>",
+            ),
+        ] {
+            let mut cls = IrClass::synthetic(class_name);
+            cls.enclosure = Some(enclosure);
+            let id = ir.add_class(cls);
+            ir.local_class_name_provenance.insert(
+                id,
+                IrLocalClassNameProvenance {
+                    source: source_root(),
+                    lexical_owner: Some(IrLocalClassOwner::Class(owner)),
+                    segments: segments.into_boxed_slice(),
+                    ordinal: Some(1),
+                    parents: Box::new([EnclosingDeclaration::Function(parent_fn.to_string())]),
+                },
+            );
+            ir.declaration_paths
+                .insert(class_name, initial_path.to_string());
+        }
+
+        let default_expr = ir.add_expr(IrExpr::UnitInstance);
+        ir.callable_reference_provenance.insert(
+            default_expr,
+            IrLocalClassNameProvenance {
+                source: source_root(),
+                lexical_owner: Some(IrLocalClassOwner::Class(owner)),
+                segments: Box::new(["wrap".to_string()]),
+                ordinal: Some(1),
+                parents: Box::new([EnclosingDeclaration::Function("wrap".to_string())]),
+            },
+        );
+        ir.callable_reference_names
+            .insert(default_expr, default_mangled_ref);
+        ir.callable_reference_enclosures.insert(
+            default_expr,
+            IrEnclosure::DefaultFunction(defaulted_mangled_fn),
+        );
+        ir.declaration_paths.insert(
+            default_mangled_ref,
+            "sample.Host.wrap.<no name provided>".to_string(),
+        );
+
+        realize_lifted_declaration_paths(&mut ir);
+
+        assert_eq!(
+            ir.declaration_paths[&mangled_obj],
+            "sample.Host.obj-oo-pyAE.<no name provided>"
+        );
+        assert_eq!(
+            ir.declaration_paths[&suspend_obj],
+            "sample.Host.f-iN4I1gs$suspendImpl.<no name provided>"
+        );
+        assert_eq!(
+            ir.declaration_paths[&jvm_named_obj],
+            "sample.Host.zzzSource.<no name provided>"
+        );
+        assert_eq!(
+            ir.declaration_paths[&default_mangled_ref],
+            "sample.Host.wrap-svB_Fmo$default.<no name provided>"
+        );
+        assert_eq!(
+            ir.declaration_paths[&lambda_inner_obj],
+            "sample.Host.outer.<no name provided>"
         );
     }
 }

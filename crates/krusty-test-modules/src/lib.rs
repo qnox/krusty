@@ -55,7 +55,7 @@ pub fn declare_test_modules(input: TokenStream) -> TokenStream {
             &file[..file.len() - ".rs".len()]
         ));
     }
-    out.push_str(&currency_test(&tests_dir, &suffix, &files));
+    out.push_str(&currency_test(&suffix, &files));
     out.parse()
         .expect("generated module declarations are valid Rust")
 }
@@ -95,13 +95,28 @@ fn suffixed_child<'a>(source: &'a str, suffix: &str) -> Option<&'a str> {
 }
 
 /// A test that lists `dir` again when it runs and compares it with the modules compiled in.
-fn currency_test(dir: &Path, suffix: &str, files: &[String]) -> String {
+/// The test that the declared modules are the files the directory holds now. The directory is found
+/// when the test runs, from the working directory and then the executable: a binary built on one
+/// machine and run on another would otherwise look for the build machine's path.
+fn currency_test(suffix: &str, files: &[String]) -> String {
+    let marker = files.first().map_or("", String::as_str);
     format!(
         r#"
 #[test]
 fn declared_test_modules_match_the_tests_directory() {{
     const COMPILED: &[&str] = &{files:?};
-    let dir = ::std::path::Path::new({dir:?});
+    let holds_tests = |root: &::std::path::Path| root.join("tests").join({marker:?}).exists();
+    let from_directory = ::std::env::current_dir().ok().and_then(|here| {{
+        here.ancestors().find(|root| holds_tests(root)).map(|root| root.to_path_buf())
+    }});
+    let root = from_directory
+        .or_else(|| {{
+            let exe = ::std::env::current_exe().ok()?;
+            exe.ancestors().find(|root| holds_tests(root)).map(|root| root.to_path_buf())
+        }})
+        .expect("a checkout holding the tests directory");
+    let dir = root.join("tests");
+    let dir = dir.as_path();
     let mut present: ::std::vec::Vec<::std::string::String> = ::std::fs::read_dir(dir)
         .expect("list the tests directory")
         .map(|entry| entry.expect("read a tests directory entry"))
@@ -119,7 +134,6 @@ fn declared_test_modules_match_the_tests_directory() {{
     );
 }}
 "#,
-        dir = dir.to_string_lossy(),
     )
 }
 

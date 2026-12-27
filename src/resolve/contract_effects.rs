@@ -272,7 +272,7 @@ impl Checker<'_> {
         if formals.is_empty() {
             return ty;
         }
-        let mut binds: crate::types::TyParamBindings = crate::fx_hash::HashMap::default();
+        let mut binds: crate::types::TyParamBindings = Default::default();
         if let Some(targs) = self.selected_call_type_arguments(call) {
             for (name, t) in formals.iter().zip(targs.iter()) {
                 if let Some(t) = t {

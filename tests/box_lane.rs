@@ -298,7 +298,8 @@ fn directive_plugins(
 ) -> DirectivePlugins {
     use krusty::compilation_target::CompilationTarget;
     use krusty::plugins::cli::{
-        PluginConfig, PluginOption, ATOMICFU_PLUGIN_ID, COMPOSE_PLUGIN_ID, SERIALIZATION_PLUGIN_ID,
+        PluginConfig, PluginOption, ATOMICFU_PLUGIN_ID, COMPOSE_PLUGIN_ID, POWER_ASSERT_PLUGIN_ID,
+        SERIALIZATION_PLUGIN_ID,
     };
     use krusty::plugins::registry::{Activation, PluginRegistry};
     if matches!(target, CompilationTarget::Jvm | CompilationTarget::Js) {
@@ -342,7 +343,9 @@ fn directive_plugins(
         classpath: &[],
         module_name: "box",
         codegen_host: false,
-        module_ir_host: true,
+        // The Power-Assert cases are krusty's rewrite's; its plugin jar's own run under a host is
+        // `plugin_host_compiler_e2e`'s.
+        module_ir_host: !config.configures(POWER_ASSERT_PLUGIN_ID),
         reproduced_releases: &reproduced_releases,
     });
     let errors = resolved
@@ -356,11 +359,12 @@ fn directive_plugins(
     }
     for corpus in &corpora {
         match corpus.plugin.as_str() {
-            "atomicfu" | "serialization" | "compose" => {
+            "atomicfu" | "serialization" | "compose" | "powerassert" => {
                 let id = match corpus.plugin.as_str() {
                     "atomicfu" => ATOMICFU_PLUGIN_ID,
                     "serialization" => SERIALIZATION_PLUGIN_ID,
                     "compose" => COMPOSE_PLUGIN_ID,
+                    "powerassert" => POWER_ASSERT_PLUGIN_ID,
                     _ => unreachable!(),
                 };
                 assert!(
@@ -368,12 +372,6 @@ fn directive_plugins(
                     "the {} compiler plugin ({id}) was not activated: {:?}",
                     corpus.plugin,
                     resolved.native.plugin_ids()
-                );
-            }
-            "powerassert" => {
-                assert!(
-                    !resolved.hosted_jars.is_empty(),
-                    "the powerassert compiler plugin was not scheduled for module-IR hosting"
                 );
             }
             other => panic!("no plugin id is known for the {other} corpus"),
@@ -1522,8 +1520,8 @@ fn checked_outcome(file: &Path, result: &Outcome) -> Result<box_ratchet::Outcome
 
 #[test]
 fn an_owned_fixture_for_other_backends_is_outside_the_lane() {
-    let owned =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/box_regressions/multimodule/example.kt");
+    let owned = Path::new(krusty::toolchain::checkout_root())
+        .join("tests/box_regressions/multimodule/example.kt");
     let targeted = Outcome::SourceExcluded(TARGETED_AT_ANOTHER_BACKEND);
     assert!(outside_lane(&owned, &targeted));
     assert!(!outside_lane(&owned, &Outcome::SourceExcluded("muted")));
@@ -1533,7 +1531,7 @@ fn an_owned_fixture_for_other_backends_is_outside_the_lane() {
 
 #[test]
 fn cases_outside_the_lane_leave_the_scan_and_the_score() {
-    let regressions = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/box_regressions");
+    let regressions = Path::new(krusty::toolchain::checkout_root()).join("tests/box_regressions");
     let jvm_only = regressions.join("inlineScopes/a.kt");
     let jvm_only_too = regressions.join("inlineScopes/b.kt");
     let portable = regressions.join("portable.kt");
@@ -1563,8 +1561,8 @@ fn cases_outside_the_lane_leave_the_scan_and_the_score() {
 
 #[test]
 fn owned_fatal_outcomes_cannot_be_blessed_as_box_failures() {
-    let file =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/box_regressions/multimodule/example.kt");
+    let file = Path::new(krusty::toolchain::checkout_root())
+        .join("tests/box_regressions/multimodule/example.kt");
     for result in [
         Outcome::Harness("missing executable".into()),
         Outcome::CompilerPanic("panic".into()),

@@ -2,8 +2,14 @@
 # Print how many test workers this host can run side by side: one per CPU, but no more than its
 # memory holds at the given peak footprint per worker, and at least one.
 #
-# Usage: memory-workers.sh <MiB per worker> [MiB reserved for shared processes and host]
+# Usage: memory-workers.sh [--available] <MiB per worker> [MiB reserved for shared processes and host]
 #        memory-workers.sh --total-mib     (the memory the workers share: MemTotal or the container's limit)
+#
+# `--available` budgets what the machine has free right now (MemAvailable, never more than the
+# total above) instead of its total, for a host that other processes share: a sandbox whose
+# 16 GiB several agents' builds and test runs draw on at once has far less than 16 GiB for the
+# build that starts next. It is a snapshot taken when the script runs, so a caller asks again
+# before each heavy stage.
 #
 # A worker's footprint is measured, not guessed: the product e2e suite peaked at 6.5 GB above an
 # idle host with four test threads (about 1.6 GiB a thread: the test process's in-process compiles,
@@ -19,6 +25,11 @@
 # MEMORY_WORKERS_ROOT replaces / for /proc and /sys reads, so the tests can stand in a machine.
 set -euo pipefail
 
+available_only=0
+if [ "${1:-}" = --available ]; then
+  available_only=1
+  shift
+fi
 total_only=0
 if [ "${1:-}" = --total-mib ] && [ "$#" -eq 1 ]; then
   total_only=1
@@ -55,6 +66,13 @@ for limit_file in "$root/sys/fs/cgroup/memory.max" "$root/sys/fs/cgroup/memory/m
   [ "$limit_mib" -ge "$mem_mib" ] || mem_mib=$limit_mib
   break
 done
+if [ "$available_only" = 1 ]; then
+  avail_kib=$(awk '$1 == "MemAvailable:" { print $2; exit }' "$root/proc/meminfo" 2>/dev/null || true)
+  if [ -n "$avail_kib" ]; then
+    avail_mib=$((avail_kib / 1024))
+    [ "$avail_mib" -ge "$mem_mib" ] || mem_mib=$avail_mib
+  fi
+fi
 if [ "$total_only" = 1 ]; then
   echo "$mem_mib"
   exit 0

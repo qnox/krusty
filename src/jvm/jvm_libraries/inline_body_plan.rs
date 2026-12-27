@@ -202,6 +202,8 @@ fn body_line_at(body: &crate::jvm::classreader::MethodCode, pc: usize) -> Option
 /// body narrows each element to it.
 pub(super) struct RecognizedElement {
     pub(super) name: Option<Box<str>>,
+    pub(super) index_counter: Option<Box<str>>,
+    pub(super) array_locals: Option<(crate::types::Ty, crate::types::Ty)>,
     pub(super) ty: Option<crate::types::Ty>,
 }
 
@@ -222,6 +224,14 @@ fn recognized_body_source(
     let close_line = body_line_at(body, *offsets.get(close)?)?;
     let (file, path, invoke_line) = resolve_body_line(body, invoke_line)?;
     let (_, _, close_line) = resolve_body_line(body, close_line)?;
+    // An indexed template declares its counter (`iconst_0; istore`) right before the loop.
+    let index_counter_line = match element.index_counter {
+        Some(_) => {
+            let line = body_line_at(body, *offsets.get(loop_start.checked_sub(2)?)?)?;
+            Some(resolve_body_line(body, line)?.2)
+        }
+        None => None,
+    };
     let iterator_store_line = match iterator_store {
         Some(store) => {
             let pc = *offsets.get(store)?;
@@ -238,6 +248,9 @@ fn recognized_body_source(
         invoke_line,
         close_line,
         element: element.name,
+        index_counter: element.index_counter,
+        index_counter_line,
+        array_locals: element.array_locals,
         element_ty: element.ty,
         iterator_store_line,
     })
@@ -281,10 +294,7 @@ impl JvmLibraries {
         match plan {
             InlineBodyPlan::ReifiedTypeTest { .. } => {}
             InlineBodyPlan::InvokeLambda {
-                prologue,
-                cleanup,
-                recovery,
-                ..
+                prologue, cleanup, ..
             } => {
                 for call in prologue.iter_mut().chain(cleanup) {
                     let kind = match call.receiver {
@@ -293,18 +303,6 @@ impl JvmLibraries {
                         None => FnKind::TopLevel,
                     };
                     self.register_external_inline_dependency_callable(&mut call.callable, kind);
-                }
-                if let Some(recovery) = recovery {
-                    let owner = recovery
-                        .constructor
-                        .owner
-                        .expect("inline recovery constructor must name its classifier");
-                    recovery.constructor.external_identity = None;
-                    self.register_external_constructor(owner, &mut recovery.constructor);
-                    self.register_external_inline_dependency_callable(
-                        &mut recovery.failure.callable,
-                        FnKind::TopLevel,
-                    );
                 }
             }
             InlineBodyPlan::Iteration {
@@ -478,28 +476,6 @@ impl JvmLibraries {
             callable.params.get(lambda_parameter).copied().map(Ty::kind),
             Some(TyKind::Fun(lambda)) if lambda.params.len() == invoke_argument_slots.len()
         );
-        if semantic_lambda_matches {
-            if let Some(decoded) = recovery::decode(
-                &instructions,
-                &body.source_cp,
-                &offsets,
-                &body.handlers,
-                *invoke,
-                lambda_slot,
-                invoke_argument_slots,
-                parameter_slots,
-            ) {
-                return recovery::normalize(
-                    self,
-                    callable,
-                    decoded,
-                    lambda_parameter,
-                    invoke_argument_slots,
-                    parameter_slots,
-                    decode_unavailable,
-                );
-            }
-        }
         if exact_operands
             && exact_prelude
             && semantic_lambda_matches
@@ -518,7 +494,6 @@ impl JvmLibraries {
                     prologue: Vec::new(),
                     cleanup: Vec::new(),
                     cause: None,
-                    recovery: None,
                     defaults: Vec::new(),
                     result: return_parameter.map(InlineBodyValue::Parameter),
                 });
@@ -591,7 +566,6 @@ impl JvmLibraries {
                     cause: Some(Ty::nullable(Ty::obj(
                         crate::jvm::jvm_class_map::to_kotlin_internal(caught),
                     ))),
-                    recovery: None,
                     defaults: Vec::new(),
                     result: None,
                 });
@@ -655,7 +629,6 @@ mod tests {
             prologue,
             cleanup,
             cause,
-            recovery: None,
             defaults,
             result: None,
             ..
@@ -782,7 +755,6 @@ mod tests {
             prologue,
             cleanup,
             cause: None,
-            recovery: None,
             defaults,
             result: None,
             ..

@@ -21,12 +21,13 @@ pub use mangling::{
     DeclarationContainer, ManglingError, Placement, PropertyShape, SignatureType,
     TypeParameterShape, TypeView,
 };
+pub(crate) use metadata_declarations::compiled_property_setter_signature;
 pub use metadata_declarations::{
-    compiled_function_signature, constructor_signature, enum_class_member_signatures,
-    member_property_accessor_signature, member_signature, metadata_class_signature,
-    metadata_enum_entry_signature, package_function_signature, package_property_accessor_signature,
-    package_property_signature, CompiledSignatureTypes, EnumClassMemberSignatures,
-    MetadataAccessor, MetadataClass, MetadataContainer,
+    compiled_constructor_signature, compiled_function_signature, constructor_signature,
+    enum_class_member_signatures, member_property_accessor_signature, member_signature,
+    metadata_class_signature, metadata_enum_entry_signature, package_function_signature,
+    package_property_accessor_signature, package_property_signature, CompiledSignatureTypes,
+    EnumClassMemberSignatures, MetadataAccessor, MetadataClass, MetadataContainer,
 };
 pub use signature_tree::SignatureTree;
 
@@ -35,7 +36,7 @@ pub use signature_tree::SignatureTree;
 const NATIVE_INTEROP_LIBRARY_MASK: u64 = 0b100;
 
 /// One exact qualified path in a public KLIB signature.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct KlibNamePath {
     /// Shared, so the many references a body makes to one declaration do not each copy its path.
     segments: std::sync::Arc<[String]>,
@@ -69,7 +70,7 @@ pub(crate) struct KlibDeclarationPath {
 ///
 /// Both qualified paths, the member id, and the semantic mask participate in equality and hashing.
 /// A member-id collision therefore cannot alias two declarations with different exact paths.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct KlibPublicIdSignature {
     package: KlibNamePath,
     declaration: KlibNamePath,
@@ -283,7 +284,7 @@ impl KlibPublicIdSignature {
 
 /// Kotlin's `AccessorIdSignature`: a getter or setter of a public property, named by the
 /// property's identity, the accessor's name (`<get-size>`) and the accessor's own member id.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct KlibAccessorIdSignature {
     property: KlibPublicIdSignature,
     name: std::sync::Arc<str>,
@@ -349,7 +350,7 @@ impl KlibAccessorIdSignature {
 /// A function, property, or class carries its public signature; a property accessor carries the
 /// accessor signature nested in its property's. This is the join key between a selected metadata
 /// declaration and its decoded IR body; it is never derived from a declaration spelling.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum KlibDeclarationSignature {
     Public(KlibPublicIdSignature),
     Accessor(KlibAccessorIdSignature),

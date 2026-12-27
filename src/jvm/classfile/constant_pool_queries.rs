@@ -249,7 +249,30 @@ impl ClassWriter {
         builder: &super::CodeBuilder,
     ) -> Option<MethodNode> {
         let pool = PoolLookup::new(&self.cp, &self.bootstrap_methods);
-        let mut node = MethodNode::read_code(access, name, desc, code, &pool).ok()?;
+        // A line dead code put in effect, which reachable code resumed under, is written at offset
+        // 0 in the place kotlinc's dead-code pass removed its label: it is no row of the code's
+        // first instruction, so the node keeps it as a dead line.
+        let same_code = code.code == builder.bytes;
+        let (lines, dead_lines) = if same_code
+            && code.dead_lines.is_empty()
+            && !builder.has_copied_line_starts(code.lines)
+        {
+            crate::jvm::method_node::split_dead_lines(code.lines, |index| {
+                builder.revived_dead_line_pc(index)
+            })
+        } else {
+            (code.lines.to_vec(), Vec::new())
+        };
+        let split = CodeAttribute {
+            lines: &lines,
+            dead_lines: if dead_lines.is_empty() {
+                code.dead_lines
+            } else {
+                &dead_lines
+            },
+            ..*code
+        };
+        let mut node = MethodNode::read_code(access, name, desc, &split, &pool).ok()?;
         if code.code == builder.bytes && builder.has_copied_line_starts(code.lines) {
             builder.restore_copied_line_starts(&mut node, true)?;
         }

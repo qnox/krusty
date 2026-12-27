@@ -12,23 +12,13 @@
 //! one module plus one entry in the set it belongs to.
 
 mod collection_literal;
-mod jvm_static;
 mod redeclaration;
 mod tailrec;
 
-pub(in crate::resolve) use crate::checker_registry::{Position, Reporter, SourceSpans};
+pub(in crate::resolve) use crate::checker_registry::{
+    FunctionHost, FunctionSubject, Position, Reporter, SourceSpans,
+};
 use crate::compilation_target::CompilationTarget;
-
-/// The declaration that holds a function, as far as the host-dependent checks are concerned.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::resolve) enum FunctionHost {
-    NamedObject,
-    Companion {
-        of_interface: bool,
-    },
-    /// Top level, a local scope, an anonymous object, an enum entry, or an ordinary classifier.
-    Elsewhere,
-}
 
 /// What a declaration can conflict with: declarations of different spaces never do, even when they
 /// share a name.
@@ -38,6 +28,10 @@ pub(in crate::resolve) enum ConflictSpace {
     LocalVariables,
     /// The value parameters of one parameter list.
     ValueParameters,
+    /// The type parameters of one declaration.
+    TypeParameters,
+    /// The entries of one enum class.
+    EnumEntries,
 }
 
 /// One declaration of a conflicting group.
@@ -52,6 +46,16 @@ pub(in crate::resolve) struct GroupedDeclaration {
 /// always holds at least two.
 pub(in crate::resolve) struct ConflictGroup {
     pub(in crate::resolve) declarations: Vec<GroupedDeclaration>,
+    pub(in crate::resolve) listing: GroupListing,
+}
+
+/// What a member's message lists of its group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::resolve) enum GroupListing {
+    /// Every member, the one reported included.
+    EveryMember,
+    /// The other members of the group only.
+    OtherMembers,
 }
 
 /// A member of a class, as the class-level checks see it.
@@ -67,14 +71,6 @@ pub(in crate::resolve) struct ClassSubject {
     /// Whether the class's members can be overridden: it is open, abstract or an interface.
     pub(in crate::resolve) members_overridable: bool,
     pub(in crate::resolve) members: Vec<MemberSubject>,
-}
-
-/// A resolved function declaration.
-pub(in crate::resolve) struct FunctionSubject {
-    pub(in crate::resolve) spans: SourceSpans,
-    pub(in crate::resolve) host: FunctionHost,
-    pub(in crate::resolve) is_override: bool,
-    pub(in crate::resolve) is_public: bool,
 }
 
 /// What a typed expression is, as far as the expression checks go.
@@ -115,7 +111,7 @@ const COMMON_CHECKS: CheckSet = CheckSet {
 /// Checks only a JVM compilation runs.
 const JVM_CHECKS: CheckSet = CheckSet {
     class: &[],
-    function: &[jvm_static::check],
+    function: crate::jvm::declaration_checks::FUNCTION_CHECKS,
     expression: &[],
     group: &[],
 };

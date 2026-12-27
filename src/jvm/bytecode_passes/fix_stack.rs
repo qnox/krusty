@@ -282,8 +282,15 @@ fn reserved_first_local(method: &EditableMethod, opening: NodeId, words: u16) ->
 
 /// `FixStackMethodTransformer.transform`, for the inline-call markers.
 pub(crate) fn fix_stack(method: &mut EditableMethod, owner: &str) -> Result<(), FixStackError> {
+    let existing: std::collections::HashSet<NodeId> = method.insns.ids().into_iter().collect();
     normalize_inline_stacks(method, owner)?;
-    super::spliced_locals::sort_after_fix_stack(method);
+    let saved: std::collections::HashSet<NodeId> = method
+        .insns
+        .ids()
+        .into_iter()
+        .filter(|id| !existing.contains(id))
+        .collect();
+    super::spliced_locals::sort_after_fix_stack(method, &saved);
     Ok(())
 }
 
@@ -409,6 +416,26 @@ fn normalize_inline_stacks(method: &mut EditableMethod, owner: &str) -> Result<(
             let live_marker = frames_hook.spilled[index].is_some();
             if values.contains(&FixStackValue::Uninitialized) {
                 return Err(FixStackError::UninitializedValue(index));
+            }
+            let after = pairs
+                .iter()
+                .find(|(before, _)| *before == id)
+                .map(|(_, after)| *after)
+                .expect("every opening marker was paired");
+            let after_reachable = frames.get(method.insns.index_of(after)).is_some();
+            if live_marker && !values.is_empty() && !after_reachable {
+                live.push((
+                    id,
+                    SavedStack {
+                        values: Vec::new(),
+                        first_local: 0,
+                    },
+                ));
+                actions.push(Box::new(move |method| {
+                    method.insns.insert_before(id, pops(&values));
+                    method.insns.remove(id);
+                }));
+                continue;
             }
             let words = values.iter().map(|value| value.size() as u16).sum::<u16>();
             let first_local = if has_reserved_inline_locals(&node) {
@@ -554,6 +581,14 @@ fn stores(saved: &SavedStack) -> Vec<Node> {
         }));
     }
     stores
+}
+
+fn pops(values: &[FixStackValue]) -> Vec<Node> {
+    values
+        .iter()
+        .rev()
+        .map(|value| Node::Insn(Insn::Op(if value.size() == 2 { POP2 } else { POP })))
+        .collect()
 }
 
 fn loads(saved: &SavedStack) -> Vec<Node> {
@@ -965,5 +1000,56 @@ mod tests {
             })
             .collect();
         assert_eq!(save_slots, vec![2, 3, 5, 4]);
+    }
+
+    #[test]
+    fn unreachable_after_inline_pops_saved_stack_without_allocating_locals() {
+        let mut method = MethodNode::new(0x0008, "f", "()I");
+        method.max_locals = 1;
+        let loop_head = method.new_label();
+        method.nodes = vec![
+            Node::Insn(Insn::Op(ICONST_1)),
+            Node::Insn(Insn::Op(LCONST_0)),
+            Node::Insn(Insn::Op(ICONST_2)),
+            marker("beforeInlineCall"),
+            Node::Label(loop_head),
+            Node::Insn(Insn::Op(ICONST_3)),
+            Node::Insn(Insn::Op(IRETURN)),
+            Node::Insn(Insn::Jump {
+                op: GOTO,
+                target: loop_head,
+            }),
+            marker("afterInlineCall"),
+            Node::Insn(Insn::Op(POP)),
+            Node::Insn(Insn::Op(POP2)),
+            Node::Insn(Insn::Op(IRETURN)),
+        ];
+        let mut editable = EditableMethod::new(method);
+
+        fix_stack(&mut editable, "T").expect("dead afterInlineCall pops the saved stack");
+        let finished = editable.finish();
+
+        assert_eq!(finished.max_locals, 1);
+        assert_eq!(
+            finished.nodes,
+            vec![
+                Node::Insn(Insn::Op(ICONST_1)),
+                Node::Insn(Insn::Op(LCONST_0)),
+                Node::Insn(Insn::Op(ICONST_2)),
+                Node::Insn(Insn::Op(POP)),
+                Node::Insn(Insn::Op(POP2)),
+                Node::Insn(Insn::Op(POP)),
+                Node::Label(loop_head),
+                Node::Insn(Insn::Op(ICONST_3)),
+                Node::Insn(Insn::Op(IRETURN)),
+                Node::Insn(Insn::Jump {
+                    op: GOTO,
+                    target: loop_head,
+                }),
+                Node::Insn(Insn::Op(POP)),
+                Node::Insn(Insn::Op(POP2)),
+                Node::Insn(Insn::Op(IRETURN)),
+            ]
+        );
     }
 }

@@ -686,7 +686,30 @@ impl Checker<'_> {
         self.lambda_arguments_have_open_result(args, argument)
     }
 
-    fn lambda_arguments_have_open_result(&self, arguments: &[ExprId], solution: Ty) -> bool {
+    /// Whether `solution`, recorded for a call taking `arguments`, is only the completion of an
+    /// unconstrained producer returned from one of its lambdas (`run { m() }` records `R :=
+    /// Nothing` for `fun <T> m(): T`). The producer's variable is still open, so the result is a
+    /// dependency a discarded tail's `Unit` can still solve, not evidence.
+    pub(super) fn lambda_result_completes_unconstrained_producer(
+        &self,
+        arguments: &[ExprId],
+        solution: Ty,
+    ) -> bool {
+        self.lambda_terminal_values(arguments)
+            .into_iter()
+            .any(|call| {
+                self.unbound_call_result_signature(call)
+                    .is_some_and(|signature| {
+                        solution
+                            == crate::symbol_resolver::instantiate_unconstrained_result(
+                                &signature,
+                                self.expr_types[call.0 as usize],
+                            )
+                    })
+            })
+    }
+
+    fn lambda_terminal_values(&self, arguments: &[ExprId]) -> Vec<ExprId> {
         let mut values = Vec::new();
         for argument in arguments {
             if let Expr::Lambda { body, .. } = self.file.expr(*argument) {
@@ -698,6 +721,11 @@ impl Checker<'_> {
                 );
             }
         }
+        values
+    }
+
+    fn lambda_arguments_have_open_result(&self, arguments: &[ExprId], solution: Ty) -> bool {
+        let values = self.lambda_terminal_values(arguments);
         values.into_iter().any(|call| {
             self.unbound_call_result_signature(call)
                 .is_some_and(|signature| {
@@ -811,44 +839,8 @@ impl Checker<'_> {
                 if !is_lambda && !is_callable_reference {
                     continue;
                 }
-                let selected_parameter = site.selected_shape.and_then(|shape| {
-                    let declared = *shape.argument_parameters.get(argument_index)?;
-                    let has_receiver = shape
-                        .receivers
-                        .as_ref()
-                        .and_then(|receivers| receivers.get(argument_index))
-                        .copied()
-                        .flatten()
-                        .is_some();
-                    let inline = shape.inlines_argument(argument_index).unwrap_or(false);
-                    Some((
-                        declared,
-                        has_receiver,
-                        inline,
-                        shape.generic_formals.as_slice(),
-                    ))
-                });
-                let known_parameter = || {
-                    let signature = site.known_signature?;
-                    let generic = signature.generic_sig.as_ref()?;
-                    let parameter = site
-                        .parameter_by_argument
-                        .and_then(|parameters| parameters.get(argument_index))
-                        .copied()
-                        .unwrap_or(argument_index);
-                    Some((
-                        *generic.params.get(parameter)?,
-                        signature
-                            .lambda_recv
-                            .get(parameter)
-                            .copied()
-                            .unwrap_or(false),
-                        signature.inlines_lambda_for(parameter),
-                        generic.formals.as_slice(),
-                    ))
-                };
                 let Some((declared, has_receiver, inline, result_formals)) =
-                    selected_parameter.or_else(known_parameter)
+                    site.function_parameter(argument_index)
                 else {
                     continue;
                 };
@@ -941,6 +933,7 @@ impl Checker<'_> {
                 }
             }
         }
+        self.recheck_lambdas_with_open_results(&site, argument_types, known_bindings, constraints);
         prior_solutions
     }
 

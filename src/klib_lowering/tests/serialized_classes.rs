@@ -171,6 +171,84 @@ fn a_serialized_singleton_has_a_contract_under_the_defined_origin() {
     assert_eq!(contract.module, "demo");
 }
 
+/// The constructor of a plugin's singleton is public (Compose's `ComposableSingletons` objects
+/// are), so the object's declared-instances constructor is authenticated by taking no value, not
+/// by being private.
+#[test]
+fn a_plugin_singleton_with_a_public_constructor_authenticates_as_its_instance_constructor() {
+    use crate::metadata::klib_ir::tree::{
+        KlibIrArena, KlibIrBody, KlibIrClass, KlibIrFunction, KlibIrMember, KlibIrNullability,
+        KlibIrType,
+    };
+
+    let class_symbol = KlibPublicIdSignature::classifier(type_name("demo/Singletons"));
+    let mut arena = KlibIrArena::default();
+    let result = arena.push_type(KlibIrType::Simple {
+        classifier: public_symbol(KlibIrSymbolKind::Class, class_symbol.clone()),
+        nullability: KlibIrNullability::NotSpecified,
+        arguments: Vec::new(),
+        annotations: Vec::new(),
+        abbreviation: None,
+    });
+    let constructor = arena.push_function(KlibIrFunction {
+        base: crate::metadata::klib_ir::tree::KlibIrDeclarationBase {
+            // Public.
+            flags: 3 << 1,
+            ..base(public_symbol(
+                KlibIrSymbolKind::Constructor,
+                demo_package::operator(&["demo"], Some("Singletons"), "<init>", &[]).0,
+            ))
+        },
+        name: "<init>".into(),
+        constructor: true,
+        type_parameters: Vec::new(),
+        dispatch_receiver: None,
+        context_parameters: Vec::new(),
+        extension_receiver: None,
+        regular_parameters: Vec::new(),
+        return_type: result,
+        overridden: Vec::new(),
+        companion_extension_class: None,
+        prepared_inline_file: None,
+        body: Some(KlibIrBody::Block(Vec::new())),
+    });
+    let mut declaration = base(public_symbol(KlibIrSymbolKind::Class, class_symbol.clone()));
+    declaration.flags = 5 << 6;
+    let class = arena.push_class(KlibIrClass {
+        base: declaration,
+        name: "Singletons".to_owned(),
+        this_receiver: None,
+        type_parameters: Vec::new(),
+        supertypes: Vec::new(),
+        members: vec![KlibIrMember::Function(constructor)],
+        value_class_representation: None,
+        sealed_subclasses: Vec::new(),
+    });
+    let demo = demo_package::demo_with(
+        &[],
+        vec![KlibIrDeclarationTree {
+            arena,
+            declaration: KlibIrMember::Class(class),
+        }],
+        |_, _| None,
+    );
+    let contract = crate::klib_lowering::serialized_class_contract(
+        &demo.bodies,
+        "demo",
+        &class_symbol,
+        type_name("demo/Singletons"),
+    )
+    .expect("the serialized singleton's contract");
+    let header = crate::klib_lowering::class_headers::authenticate_declared_instances_constructor(
+        &contract,
+        &demo.bodies,
+    );
+    assert!(
+        matches!(header, Ok(Some(_))),
+        "a public constructor taking no value is the object's instance constructor"
+    );
+}
+
 /// A member is unpublished when it is private or internal, or a member of an internal class. A
 /// public member of a public class is published, so a provider records it; the walk freezes what a
 /// provider records and leaves out only an unpublished member that has no record.

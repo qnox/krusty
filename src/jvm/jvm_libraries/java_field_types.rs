@@ -45,6 +45,17 @@ impl JvmLibraries {
         erased: Ty,
         class: &ClassInfo,
     ) -> Ty {
+        // The caller's class is as it was read; its qualifiers may come from its containers.
+        let declaring = self.cp.find_name(class.this_class);
+        let qualified = declaring.map(|class| self.java_qualified_class(class));
+        let field = qualified
+            .as_deref()
+            .and_then(|class| {
+                class.fields.iter().find(|candidate| {
+                    candidate.name == field.name && candidate.descriptor == field.descriptor
+                })
+            })
+            .unwrap_or(field);
         let parsed = field.signature.as_deref().and_then(|signature| {
             parse_declared_field_gsig(
                 signature,

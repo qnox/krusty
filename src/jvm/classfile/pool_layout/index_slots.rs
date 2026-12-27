@@ -46,6 +46,25 @@ impl Part {
     pub(super) const ASM_ORDER: [Part; 4] = [Part::Catch, Part::Operand, Part::Local, Part::Frame];
 }
 
+/// Trailing class attributes whose ASM visit order differs from their serialized attribute order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LateClassVisit {
+    EnclosingMethod,
+    InnerClasses,
+    SourceFile,
+    SourceMapAnnotation,
+}
+
+impl LateClassVisit {
+    /// Every late class visit stage, in the order ASM visits them.
+    pub(super) const ASM_ORDER: [LateClassVisit; 4] = [
+        LateClassVisit::EnclosingMethod,
+        LateClassVisit::InnerClasses,
+        LateClassVisit::SourceFile,
+        LateClassVisit::SourceMapAnnotation,
+    ];
+}
+
 /// What holds an index slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Holder {
@@ -53,6 +72,8 @@ pub(super) enum Holder {
     EarlyClass,
     /// The class, a field, a method's header, or an attribute's contents outside `Code`.
     Class,
+    /// A trailing class attribute whose ASM visit order differs from its serialized attribute order.
+    LateClass(LateClassVisit),
     /// An attribute's name, which the writer interns when it writes the attribute.
     AttributeName,
     /// A method's `Code` attribute name: the observable visit boundary before its body, even when
@@ -63,6 +84,16 @@ pub(super) enum Holder {
     /// A `MethodParameters` name of the method at this position: ASM interns it in
     /// `visitParameter`, which a transformed method's node replays after the transformer ran.
     Parameter(usize),
+}
+
+impl Holder {
+    /// Whether `self` is a header or class slot whose fresh entries update header/named bounds.
+    pub(super) fn is_header_or_class(self) -> bool {
+        matches!(
+            self,
+            Holder::Class | Holder::LateClass(_) | Holder::Parameter(_)
+        )
+    }
 }
 
 /// An index slot outside the pool.
@@ -126,9 +157,24 @@ impl ClassSlots {
                     .chain(method.iter().filter(is_code_attribute))
                     .chain(Part::ASM_ORDER.into_iter().flat_map(code_part))
             });
-        let late_class = slots[self.methods_end..]
+        let trailing = &slots[self.methods_end..];
+        let late_class = trailing
             .iter()
-            .filter(|slot| !matches!(slot.holder, Holder::EarlyClass));
+            .filter(|slot| matches!(slot.holder, Holder::Class))
+            .chain(
+                LateClassVisit::ASM_ORDER
+                    .into_iter()
+                    .flat_map(move |stage| {
+                        trailing.iter().filter(
+                            move |slot| matches!(slot.holder, Holder::LateClass(at) if at == stage),
+                        )
+                    }),
+            )
+            .chain(
+                trailing
+                    .iter()
+                    .filter(|slot| matches!(slot.holder, Holder::AttributeName)),
+            );
         slots[..self.fields.start]
             .iter()
             .chain(self.early_class_slots())
@@ -371,12 +417,6 @@ impl Reader<'_> {
             if self.at != end {
                 return Err(Unread::AttributeLength(name));
             }
-            if matches!((name.as_str(), scope), ("SourceFile", Scope::Class)) {
-                // ASM visits the filename before it writes the attribute name. Keep the
-                // physical offsets and order these two slots by their constant-pool uses.
-                let count = self.slots.len();
-                self.slots.swap(count - 2, count - 1);
-            }
         }
         Ok(())
     }
@@ -401,8 +441,11 @@ impl Reader<'_> {
                 self.index(Holder::EarlyClass)?;
             }
             ("PermittedSubclasses", Scope::Class) => self.indices(Holder::EarlyClass)?,
+            ("SourceFile", Scope::Class) => {
+                self.index(Holder::LateClass(LateClassVisit::SourceFile))?;
+            }
             ("ConstantValue" | "Signature", Scope::Member | Scope::Method(_))
-            | ("SourceFile" | "NestHost", Scope::Class) => {
+            | ("NestHost", Scope::Class) => {
                 self.index(class)?;
             }
             ("Exceptions", Scope::Method(_)) | ("NestMembers", Scope::Class) => {
@@ -411,15 +454,17 @@ impl Reader<'_> {
             ("InnerClasses", Scope::Class) => {
                 self.inner_class_rows = Some(self.at);
                 for _ in 0..self.u2()? {
-                    self.index(class)?;
-                    self.index(class)?;
-                    self.index(class)?;
+                    let holder = Holder::LateClass(LateClassVisit::InnerClasses);
+                    self.index(holder)?;
+                    self.index(holder)?;
+                    self.index(holder)?;
                     self.skip(2)?;
                 }
             }
             ("EnclosingMethod", Scope::Class) => {
-                self.index(class)?;
-                self.index(class)?;
+                let holder = Holder::LateClass(LateClassVisit::EnclosingMethod);
+                self.index(holder)?;
+                self.index(holder)?;
             }
             ("BootstrapMethods", Scope::Class) => {
                 for _ in 0..self.u2()? {
@@ -436,21 +481,24 @@ impl Reader<'_> {
                     self.skip(2)?;
                 }
             }
+            ("RuntimeInvisibleAnnotations", Scope::Class) => {
+                self.class_invisible_annotations()?;
+            }
             ("RuntimeVisibleAnnotations" | "RuntimeInvisibleAnnotations", _) => {
-                self.annotations()?;
+                self.annotations(class)?;
             }
             (
                 "RuntimeVisibleParameterAnnotations" | "RuntimeInvisibleParameterAnnotations",
                 Scope::Method(_),
             ) => {
                 for _ in 0..self.u1()? {
-                    self.annotations()?;
+                    self.annotations(class)?;
                 }
             }
-            ("AnnotationDefault", Scope::Method(_)) => self.element()?,
+            ("AnnotationDefault", Scope::Method(_)) => self.element(class)?,
             ("RuntimeVisibleTypeAnnotations" | "RuntimeInvisibleTypeAnnotations", _) => {
                 for _ in 0..self.u2()? {
-                    self.type_annotation()?;
+                    self.type_annotation(class)?;
                 }
             }
             ("Record", Scope::Class) => {
@@ -542,35 +590,62 @@ impl Reader<'_> {
         Ok(())
     }
 
-    fn annotations(&mut self) -> Result<(), Unread> {
+    fn class_invisible_annotations(&mut self) -> Result<(), Unread> {
         for _ in 0..self.u2()? {
-            self.annotation()?;
+            let at = self.at;
+            let type_index = self.u2()?;
+            let holder =
+                if self.utf8(type_index) == Some("Lkotlin/jvm/internal/SourceDebugExtension;") {
+                    Holder::LateClass(LateClassVisit::SourceMapAnnotation)
+                } else {
+                    Holder::Class
+                };
+            if type_index != 0 {
+                self.slots.push(Slot {
+                    at,
+                    narrow: false,
+                    index: type_index,
+                    holder,
+                });
+            }
+            self.annotation_elements(holder)?;
         }
         Ok(())
     }
 
-    fn annotation(&mut self) -> Result<(), Unread> {
-        self.index(Holder::Class)?;
+    fn annotations(&mut self, holder: Holder) -> Result<(), Unread> {
         for _ in 0..self.u2()? {
-            self.index(Holder::Class)?;
-            self.element()?;
+            self.annotation(holder)?;
         }
         Ok(())
     }
 
-    fn element(&mut self) -> Result<(), Unread> {
+    fn annotation(&mut self, holder: Holder) -> Result<(), Unread> {
+        self.index(holder)?;
+        self.annotation_elements(holder)
+    }
+
+    fn annotation_elements(&mut self, holder: Holder) -> Result<(), Unread> {
+        for _ in 0..self.u2()? {
+            self.index(holder)?;
+            self.element(holder)?;
+        }
+        Ok(())
+    }
+
+    fn element(&mut self, holder: Holder) -> Result<(), Unread> {
         match self.u1()? {
             b'B' | b'C' | b'D' | b'F' | b'I' | b'J' | b'S' | b'Z' | b's' | b'c' => {
-                self.index(Holder::Class)?;
+                self.index(holder)?;
             }
             b'e' => {
-                self.index(Holder::Class)?;
-                self.index(Holder::Class)?;
+                self.index(holder)?;
+                self.index(holder)?;
             }
-            b'@' => self.annotation()?,
+            b'@' => self.annotation(holder)?,
             b'[' => {
                 for _ in 0..self.u2()? {
-                    self.element()?;
+                    self.element(holder)?;
                 }
             }
             tag => return Err(Unread::UnknownElementTag(tag)),
@@ -578,7 +653,7 @@ impl Reader<'_> {
         Ok(())
     }
 
-    fn type_annotation(&mut self) -> Result<(), Unread> {
+    fn type_annotation(&mut self, holder: Holder) -> Result<(), Unread> {
         let target = self.u1()?;
         match target {
             0x00 | 0x01 | 0x16 => self.skip(1)?,
@@ -594,7 +669,7 @@ impl Reader<'_> {
         }
         let path = self.u1()?;
         self.skip(usize::from(path) * 2)?;
-        self.annotation()
+        self.annotation(holder)
     }
 }
 
@@ -685,6 +760,64 @@ mod tests {
         assert!(
             desc_idx < sig_idx && sig_idx < box_idx,
             "expected descriptor ({desc_idx}) < signature ({sig_idx}) < box ({box_idx})"
+        );
+    }
+
+    #[test]
+    fn visit_order_matches_asm_trailing_class_attribute_order() {
+        let mut writer = ClassWriter::new("T", "java/lang/Object");
+        writer.set_source_file(Some("T.kt".to_string()));
+        writer.start_inline_origin_source_map(1);
+        writer.add_inner_class(crate::jvm::classfile::InnerClassSpec {
+            inner: "T$Nested".to_string(),
+            outer: Some("T".to_string()),
+            name: Some("Nested".to_string()),
+            access: ACC_PUBLIC | ACC_STATIC,
+        });
+        writer.set_enclosure("Outer", Some(("run", "()V")));
+        writer.set_kotlin_metadata(
+            2,
+            crate::jvm::classfile::MetadataStamp {
+                version: [2, 5, 0],
+                pre_release: false,
+            },
+            48,
+            &["d1".to_string()],
+            &["d2".to_string()],
+        );
+        let bytes = writer.finish();
+        let slots = read(&bytes).expect("class reads");
+        assert_eq!(slots.visit_order().count(), slots.slots.len());
+
+        let visit_pos = |utf8: &str| {
+            let target = utf8_pool_index(&slots, &bytes, utf8);
+            slots
+                .visit_order()
+                .enumerate()
+                .find_map(|(pos, slot)| {
+                    let direct = slot.index == target;
+                    let component = slots
+                        .entries
+                        .get(usize::from(slot.index))
+                        .and_then(|entry| entry.as_ref())
+                        .is_some_and(|entry| entry.components.iter().any(|&(_, c)| c == target));
+                    (direct || component).then_some(pos)
+                })
+                .unwrap_or_else(|| panic!("utf8 {utf8:?} not visited in visit_order"))
+        };
+        let meta = visit_pos("Lkotlin/Metadata;");
+        let enclosing = visit_pos("run");
+        let inner = visit_pos("Nested");
+        let source_value = visit_pos("T.kt");
+        let source_map = visit_pos("Lkotlin/jvm/internal/SourceDebugExtension;");
+        let source_attr = visit_pos("SourceFile");
+        assert!(
+            meta < enclosing
+                && enclosing < inner
+                && inner < source_value
+                && source_value < source_map
+                && source_map < source_attr,
+            "unexpected visit order: meta={meta}, enclosing={enclosing}, inner={inner}, source_value={source_value}, source_map={source_map}, source_attr={source_attr}"
         );
     }
 }

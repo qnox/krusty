@@ -65,7 +65,7 @@ fn posix_def_linker_options_name_the_target_c_library_and_its_program_stays_stat
         .arg("cinterop")
         .arg("-def")
         .arg(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
+            Path::new(krusty::toolchain::checkout_root())
                 .join("tests/fixtures/native_cinterop/posix_linker_options.def"),
         )
         .arg("-Xccall-mode")

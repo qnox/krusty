@@ -232,8 +232,8 @@ fn setup_kotlinc_server(java_home: &str, compiler_jar: &Path) -> Option<PathBuf>
     {
         hash = (hash ^ b as u64).wrapping_mul(0x100000001b3);
     }
-    let dir =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("target/kotlinc_server_{hash:016x}"));
+    let dir = Path::new(krusty::toolchain::checkout_root())
+        .join(format!("target/kotlinc_server_{hash:016x}"));
     let class = dir.join("KotlincServer.class");
     if class.is_file() {
         return Some(dir);
@@ -496,13 +496,13 @@ fn compiler_jar_for_release(release: &str) -> Option<PathBuf> {
 }
 
 fn cached_compiler_jar(release: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+    Path::new(krusty::toolchain::checkout_root()).join(format!(
         "target/cache/kotlinc/{release}/kotlinc/lib/kotlin-compiler.jar"
     ))
 }
 
 fn kotlinc_cache_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("target/cache/kotlinc")
+    Path::new(krusty::toolchain::checkout_root()).join("target/cache/kotlinc")
 }
 
 fn distribution_is_complete(release: &str) -> bool {
@@ -517,6 +517,77 @@ fn build_identity(lib: &Path) -> Option<String> {
     byte_dump::cacheable_build_identity(line)
 }
 
+/// How long one run of the provisioning script may take. A run may wait for the lock while another
+/// process downloads (its curl retries for up to 300 s after a 30 s connect) and then download
+/// itself, so the limit is above both. A run past it is stuck, and a stuck run holds a test (and
+/// the runner) until the suite's own deadline, with nothing to say what it waited for.
+const PROVISIONING_LIMIT: std::time::Duration = std::time::Duration::from_secs(900);
+
+/// `command`'s output, or an error naming what it printed so far if it runs past `limit`.
+///
+/// The command runs in a process group of its own and the whole group is killed on timeout: the
+/// script runs `flock`, `curl` and `unzip` below it, and any of them that outlived a kill of the
+/// direct child would keep the output pipes open.
+fn output_within(
+    command: &mut Command,
+    limit: std::time::Duration,
+) -> std::io::Result<std::process::Output> {
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+    let mut child = command
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let drain = |stream: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut stream) = stream {
+                let _ = stream.read_to_end(&mut bytes);
+            }
+            bytes
+        })
+    };
+    let stdout = drain(
+        child
+            .stdout
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>),
+    );
+    let stderr = drain(
+        child
+            .stderr
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>),
+    );
+    let deadline = std::time::Instant::now() + limit;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = Command::new("kill")
+                .args(["-KILL", "--", &format!("-{}", child.id())])
+                .status();
+            let _ = child.kill();
+            let _ = child.wait();
+            let printed = String::from_utf8_lossy(&stderr.join().unwrap_or_default()).into_owned();
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("the script ran past {limit:?}; it had printed: {printed}"),
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    Ok(std::process::Output {
+        status,
+        stdout: stdout.join().unwrap_or_default(),
+        stderr: stderr.join().unwrap_or_default(),
+    })
+}
+
 fn provision_kotlinc(release: &str) -> Option<PathBuf> {
     provision_distribution(&kotlinc_cache_root().join(release), release, None)
 }
@@ -525,11 +596,15 @@ fn provision_kotlinc(release: &str) -> Option<PathBuf> {
 /// writer of that cache (the `just kotlinc` recipe calls it too). `url` replaces the release
 /// archive's address.
 fn provision_distribution(dest: &Path, release: &str, url: Option<&str>) -> Option<PathBuf> {
-    let mut script =
-        Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/provision-kotlinc.sh"));
+    let mut script = Command::new(
+        Path::new(krusty::toolchain::checkout_root()).join("scripts/provision-kotlinc.sh"),
+    );
     script.arg(release).arg(dest);
     script.args(url);
-    let provisioned = script.output().ok()?.status.success();
+    let provisioned = output_within(&mut script, PROVISIONING_LIMIT)
+        .ok()?
+        .status
+        .success();
     (provisioned && krusty::toolchain::kotlinc_distribution_complete(&dest.join("kotlinc")))
         .then(|| dest.join("kotlinc/lib/kotlin-compiler.jar"))
 }
@@ -919,13 +994,22 @@ mod provisioning_tests {
                 }
                 sightings
             });
+            // The reader polls until told to stop, and the scope waits for it, so a provisioner that
+            // fails must stop it too: otherwise a broken setup holds the runner until its deadline.
+            struct StopReader<'a>(&'a std::sync::atomic::AtomicBool);
+            impl Drop for StopReader<'_> {
+                fn drop(&mut self) {
+                    self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+            let _stop = StopReader(&done);
             let provisioners: Vec<_> = (0..4)
                 .map(|_| scope.spawn(|| provision_distribution(&dest, "9.9.8", Some(&url))))
                 .collect();
             for provisioner in provisioners {
                 assert!(provisioner.join().expect("provisioner").is_some());
             }
-            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            drop(_stop);
             reader
                 .join()
                 .expect("the reader never saw a partial payload");
@@ -958,6 +1042,24 @@ mod provisioning_tests {
             "lib/kotlin-compiler.jar"
         );
         let _ = std::fs::remove_dir_all(&work);
+    }
+
+    // A run that outlives the limit is killed with everything it started: a background process of
+    // the script keeps the output pipes open, so killing only the script would leave the wait stuck.
+    #[test]
+    fn a_run_past_the_limit_is_killed_with_the_processes_it_started() {
+        let started = std::time::Instant::now();
+        let mut script = Command::new("sh");
+        script.args(["-c", "sleep 60 & echo started >&2; sleep 60"]);
+        let error = super::output_within(&mut script, std::time::Duration::from_secs(1))
+            .expect_err("the run is past its limit");
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        assert!(error.to_string().contains("started"), "{error}");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "the wait outlived the killed script: {:?}",
+            started.elapsed()
+        );
     }
 
     // A host without `flock` takes the lock through Python, which must still hold it while the
@@ -1023,21 +1125,33 @@ mod provisioning_tests {
                     let _ = stream.write_all(&body);
                 }
             });
+            // A provisioner that fails or times out panics before the accept loop is woken below,
+            // and the scope waits for that loop; waking it on unwind lets the failure surface.
+            struct WakeServer<'a>(&'a AtomicUsize, std::net::SocketAddr);
+            impl Drop for WakeServer<'_> {
+                fn drop(&mut self) {
+                    self.0.store(usize::MAX / 2, Ordering::SeqCst);
+                    let _ = std::net::TcpStream::connect(self.1)
+                        .and_then(|mut stream| stream.write_all(b"x"));
+                }
+            }
+            let _wake = WakeServer(&requests, address);
             let provisioners: Vec<_> = (0..4)
                 .map(|_| {
                     scope.spawn(|| {
-                        Command::new(
-                            Path::new(env!("CARGO_MANIFEST_DIR"))
+                        let mut script = Command::new(
+                            Path::new(krusty::toolchain::checkout_root())
                                 .join("scripts/provision-kotlinc.sh"),
-                        )
-                        .args(["9.9.7"])
-                        .arg(&dest)
-                        .arg(&served_url)
-                        .env("PATH", &tools)
-                        .env("NO_PROXY", "127.0.0.1")
-                        .env("no_proxy", "127.0.0.1")
-                        .output()
-                        .expect("run the provisioning script")
+                        );
+                        script
+                            .args(["9.9.7"])
+                            .arg(&dest)
+                            .arg(&served_url)
+                            .env("PATH", &tools)
+                            .env("NO_PROXY", "127.0.0.1")
+                            .env("no_proxy", "127.0.0.1");
+                        super::output_within(&mut script, super::PROVISIONING_LIMIT)
+                            .expect("run the provisioning script")
                     })
                 })
                 .collect();

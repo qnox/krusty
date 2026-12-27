@@ -213,8 +213,8 @@ fn serializable_class_round_trips_through_real_runtime() {
         return;
     };
     let cp = format!("{}:{}:{}", core.display(), json.display(), std.display());
-    let src =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/serialization/SerBox.kt");
+    let src = PathBuf::from(krusty::toolchain::checkout_root())
+        .join("tests/fixtures/serialization/SerBox.kt");
     let out = std::env::temp_dir().join(format!("krusty_ser_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&out);
     std::fs::create_dir_all(&out).unwrap();
@@ -248,7 +248,7 @@ fn manual_serializer_blockers_are_still_present() {
         return;
     };
     let cp = format!("{}:{}:{}", core.display(), json.display(), std.display());
-    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    let src = PathBuf::from(krusty::toolchain::checkout_root())
         .join("tests/fixtures/serialization/ManualSerializer.kt");
     let bin = krusty_binary();
     if !bin.exists() {

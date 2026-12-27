@@ -200,11 +200,25 @@ impl BodyFirChecker<'_> {
                     enclosing_depth,
                     binding,
                 }) => self.delegated_read(expression, enclosing_depth, *binding)?,
-                Some(outer_values::LexicalBinding::Local(binding)) => self.body.add_expr(FirExpr {
-                    origin: origin_id,
-                    ty: binding.ty,
-                    kind: FirExprKind::ValueRead(binding.value),
-                }),
+                Some(outer_values::LexicalBinding::Local(binding)) => {
+                    // The checker selected the nearest binding of this name that holds a function
+                    // value; a nearer one that cannot be called (`val designer = Designer()`
+                    // beside the parameter `designer: Designer.() -> Unit`) does not hide it.
+                    let binding = if binding.ty.get().is_fun() {
+                        binding
+                    } else {
+                        self.lexical_binding_sources(&name)
+                            .find(|(depth, candidate)| {
+                                depth.is_none() && candidate.ty.get().is_fun()
+                            })
+                            .map_or(binding, |(_, candidate)| candidate)
+                    };
+                    self.body.add_expr(FirExpr {
+                        origin: origin_id,
+                        ty: binding.ty,
+                        kind: FirExprKind::ValueRead(binding.value),
+                    })
+                }
                 Some(outer_values::LexicalBinding::OuterValue {
                     enclosing_depth,
                     binding,

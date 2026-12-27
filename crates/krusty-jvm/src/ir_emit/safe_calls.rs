@@ -335,13 +335,12 @@ impl Emitter<'_> {
     /// kotlinc writes the line of a folded safe-call chain's innermost selector before the chain's
     /// own marks, and again at the chain's shared null exit (the `null` of that innermost guard).
     /// This marks the first on entry to the outermost block of a chain of two or more safe calls.
+    /// A chain an elvis folds starts on its outermost selector's line instead.
     pub(super) fn mark_safe_call_chain_start(&mut self, block: u32, code: &mut CodeBuilder) {
         if !self.ir.safe_calls.contains(&block) || self.safe_call_chains.is_member(block) {
             return;
         }
-        if self.safe_call_chain_is_elvis_operand(block) {
-            return;
-        }
+        let elvis_operand = self.safe_call_chain_is_elvis_operand(block);
         let mut members = Vec::new();
         let mut current = block;
         let mut innermost = None;
@@ -355,7 +354,14 @@ impl Emitter<'_> {
             return;
         }
         self.safe_call_chains.mark_members(members);
-        if let Some(line) = innermost.and_then(|null| self.expression_start_line(null, code)) {
+        // An elvis folds the chain into its own marks: the chain starts on the line of its
+        // outermost selector, and the innermost one marks after its receiver as in any chain.
+        let start = if elvis_operand {
+            Some(block)
+        } else {
+            innermost
+        };
+        if let Some(line) = start.and_then(|start| self.expression_start_line(start, code)) {
             code.mark_line(line);
         }
     }

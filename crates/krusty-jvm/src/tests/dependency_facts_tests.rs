@@ -656,7 +656,7 @@ fn every_nonordinary_carrier_of_a_dependency_callable_is_frozen() {
     let frozen = callables
         .iter()
         .map(|(identity, _)| *identity)
-        .collect::<std::collections::BTreeSet<_>>();
+        .collect::<std::collections::HashSet<_>>();
     let mut sources = carriers
         .iter()
         .map(|(source, _)| *source)
@@ -818,6 +818,7 @@ fn selected_singletons_are_frozen_per_call_edge_not_on_the_provider_base_record(
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
             synthetic_parameters: Default::default(),
+            klib_compiled_function_parameters: None,
             target_scheme: None,
         },
     };
@@ -1007,6 +1008,7 @@ fn a_plugin_added_dependency_super_call_is_frozen_once() {
         default_parameters: Default::default(),
         composable_parameters: Default::default(),
         synthetic_parameters: Default::default(),
+        klib_compiled_function_parameters: None,
         target_scheme: None,
     };
     let queries = std::cell::Cell::new(0);

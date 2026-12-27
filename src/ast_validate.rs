@@ -287,7 +287,7 @@ impl File {
                     self,
                     parts.iter().filter_map(|part| match part {
                         TemplatePart::Expr(id) => Some(*id),
-                        TemplatePart::Str(_) => None,
+                        TemplatePart::Str(..) => None,
                     }),
                     &label,
                 )?,

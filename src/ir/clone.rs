@@ -186,11 +186,13 @@ fn give_copied_lambdas_their_own_identity(
                 }
             }),
             Some(IrDebugLocalProvenance::LambdaFrameMarker {
+                callee,
                 implementation,
                 depth,
                 default_entry,
             }) => own.get(&implementation).map(|&implementation| {
                 IrDebugLocalProvenance::LambdaFrameMarker {
+                    callee,
                     implementation,
                     depth,
                     default_entry,

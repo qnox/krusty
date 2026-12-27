@@ -70,6 +70,26 @@ expect tiny 2048 1 5632
 expect wide 2048 5 5632
 expect unknown 2048 6 5632
 
+# --available budgets the free memory, never more than the total: 16 GiB with 9.7 GiB free at 2048
+# MiB a worker and 2048 reserved is three, and a 4 GiB container with more than that free is two.
+machine busy 4 16357892
+printf 'MemTotal:       16357892 kB\nMemAvailable:    9961472 kB\n' > "$fixture/busy/proc/meminfo"
+machine idle 4 16357892
+printf 'MemTotal:       16357892 kB\nMemAvailable:   15990000 kB\n' > "$fixture/idle/proc/meminfo"
+mkdir -p "$fixture/idle/sys/fs/cgroup"
+echo 4294967296 > "$fixture/idle/sys/fs/cgroup/memory.max"
+machine nofigure 4 16357892
+actual=$(MEMORY_WORKERS_ROOT=$fixture/busy bash "$repo/scripts/memory-workers.sh" --available 2048 2048)
+[[ $actual == 3 ]] || { echo "FAIL --available on a busy host: expected 3, got $actual" >&2; failures=$((failures + 1)); }
+actual=$(MEMORY_WORKERS_ROOT=$fixture/busy bash "$repo/scripts/memory-workers.sh" 2048 2048)
+[[ $actual == 4 ]] || { echo "FAIL the total on a busy host is unchanged: expected 4, got $actual" >&2; failures=$((failures + 1)); }
+actual=$(MEMORY_WORKERS_ROOT=$fixture/idle bash "$repo/scripts/memory-workers.sh" --available 2048)
+[[ $actual == 2 ]] || { echo "FAIL --available under a container limit: expected 2, got $actual" >&2; failures=$((failures + 1)); }
+actual=$(MEMORY_WORKERS_ROOT=$fixture/nofigure bash "$repo/scripts/memory-workers.sh" --available 2048)
+[[ $actual == 4 ]] || { echo "FAIL --available without a MemAvailable figure falls back to the total: expected 4, got $actual" >&2; failures=$((failures + 1)); }
+actual=$(MEMORY_WORKERS_ROOT=$fixture/busy bash "$repo/scripts/memory-workers.sh" --available --total-mib)
+[[ $actual == 9728 ]] || { echo "FAIL --available --total-mib: expected 9728, got $actual" >&2; failures=$((failures + 1)); }
+
 total=$(MEMORY_WORKERS_ROOT=$fixture/capped bash "$repo/scripts/memory-workers.sh" --total-mib)
 if [[ $total != 4096 ]]; then
     echo "FAIL --total-mib of a 4 GiB container: expected 4096, got $total" >&2

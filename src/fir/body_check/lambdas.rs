@@ -250,6 +250,11 @@ impl BodyFirChecker<'_> {
                 .add_parameter(FirValueParameter::bound(target_origin, value, ty));
         }
         let roles = self.file.lambda_parameter_roles.get(&expression.0);
+        let enhanced_inputs = match self.info.expr_lowers.get(&expression) {
+            Some(crate::resolve::ExprLowering::Lambda(info)) => info.enhanced_inputs,
+            _ => 0,
+        };
+        let first_value = context_count + receiver_count;
         for (ordinal, (name, ty)) in parameter_names
             .into_iter()
             .zip(value_parameters.iter().copied())
@@ -262,6 +267,8 @@ impl BodyFirChecker<'_> {
                 origin: target_origin,
                 value,
                 ty,
+                enhanced: u32::try_from(first_value + ordinal)
+                    .is_ok_and(|input| input < 32 && enhanced_inputs >> input & 1 == 1),
                 name: match role {
                     None | Some(crate::ast::LambdaParameterRole::Named) => {
                         FirValueParameterName::Bound
@@ -278,7 +285,7 @@ impl BodyFirChecker<'_> {
         // function result on the FIR node. In particular, an effect-only block (`{ while (…) {} }`)
         // has source type `Unit`; when selected as `() -> Any?`, lowering must materialize the Unit
         // value before returning it instead of treating the effect-only root as an Object value.
-        let result = nested.value_at_selected_boundary(root, result_type)?;
+        let result = nested.lambda_result_at_coerced_boundary(root, result_type)?;
         let result_origin = nested.expression_origin(root)?;
         let statement = nested.body.add_statement(FirStatement {
             origin: result_origin,

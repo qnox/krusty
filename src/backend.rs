@@ -22,6 +22,7 @@ mod dependency_inline_bodies;
 mod dependency_metadata;
 pub mod fragment_actualization;
 pub mod kotlinc_crashes;
+pub mod number_reads;
 pub(crate) use constructor_initializers::initializer_declarations;
 pub use constructor_initializers::ConstructorInitializerDeclaration;
 mod dependency_signature;
@@ -31,6 +32,7 @@ pub mod enums;
 pub(crate) mod function_value_conversions;
 pub mod instance_links;
 pub mod interface_identity;
+pub mod ktype_objects;
 pub mod local_properties;
 mod module_facts;
 pub mod module_links;
@@ -223,6 +225,9 @@ pub struct CommonIrPreparation {
     /// ([`property_reference_values::realize`]) instead of leaving it to the target's own
     /// reference objects.
     pub property_reference_values: bool,
+    /// Realize the read of a number out of an erased generic result as a `Number` conversion
+    /// call ([`number_reads::realize`]) instead of leaving it to the target's own box reads.
+    pub number_reads: number_reads::NumberReads,
     /// The target's own rewrite of the calls it realizes itself, run once the common lowerings
     /// above have bound each call's type arguments: Native reads `kotlinx.cinterop.typeOf<T>()`
     /// as the companion of `T`. It runs ahead of the emission closure because the dependency
@@ -237,6 +242,8 @@ pub enum CommonIrPreparationError {
     Suspend(coroutines::ContinuationDecline),
     /// A compiler-owned preparation invariant failed after source-shape validation.
     Invariant(String),
+    /// The target cannot lower a construct of the program, named for its capability decline.
+    Decline(String),
 }
 
 /// A target's lowering of checked files. One backend lowers the files of a module from several
@@ -281,6 +288,10 @@ pub trait Backend: Sync {
             CommonIrPreparationError::Suspend(declined) => diags.error(
                 crate::diag::Span::new(0, 0),
                 self.capability_decline(declined.construct()),
+            ),
+            CommonIrPreparationError::Decline(construct) => diags.error(
+                crate::diag::Span::new(0, 0),
+                self.capability_decline(construct),
             ),
             CommonIrPreparationError::Invariant(error) => diags.internal_error(
                 crate::diag::Span::new(0, 0),

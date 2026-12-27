@@ -59,6 +59,9 @@ const PRIVATE_CLASS_PARAMETER: &str = include_str!(
 );
 const RANGE_VALUE: &str =
     include_str!("box_regressions/multimodule/DependencyBodyReturnsARangeValue.kt");
+
+const LITERAL_RETURNS: &str =
+    include_str!("box_regressions/multimodule/DependencyConstructorLiteralReturns.kt");
 const FIELDS: &str = include_str!("box_regressions/multimodule/atomicfuDependencyFields.kt");
 const LOOP: &str = include_str!("box_regressions/multimodule/atomicfuDependencyLoop.kt");
 const DELEGATED: &str =
@@ -224,6 +227,11 @@ fn a_dependency_property_delegated_to_an_atomic_runs() {
 #[test]
 fn a_dependency_property_delegated_to_an_atomic_runs_in_an_uninlined_producer() {
     unplugged_consumer_runs(DELEGATED, &["-Xklib-ir-inliner=disabled"]);
+}
+
+#[test]
+fn a_dependency_constructor_literal_returns_early() {
+    atomicfu_consumer_runs(LITERAL_RETURNS, &[]);
 }
 
 #[test]
@@ -585,4 +593,19 @@ const LITERAL_OBJECT: &str =
 #[test]
 fn a_dependency_constructor_literal_reads_a_library_object() {
     atomicfu_consumer_runs(LITERAL_OBJECT, &[]);
+}
+
+const LOCAL_SUSPEND_FUNCTION: &str =
+    include_str!("box_regressions/multimodule/DependencyBodyDeclaresALocalSuspendFunction.kt");
+
+/// A library body declares a local suspend function that captures a variable and suspends.
+#[test]
+fn a_dependency_body_declares_a_local_suspend_function() {
+    atomicfu_consumer_runs(LOCAL_SUSPEND_FUNCTION, &[]);
+}
+
+/// The same, from a producer whose inline functions are kept uninlined.
+#[test]
+fn an_uninlined_dependency_body_declares_a_local_suspend_function() {
+    atomicfu_consumer_runs(LOCAL_SUSPEND_FUNCTION, &["-Xklib-ir-inliner=disabled"]);
 }

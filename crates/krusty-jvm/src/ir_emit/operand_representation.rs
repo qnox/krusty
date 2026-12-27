@@ -135,6 +135,43 @@ impl Emitter<'_> {
         value
     }
 
+    /// Whether the consumer of `expression`, which converts it to `expected`, narrows the value
+    /// from the erased slot the call leaves instead of from the type the call is read at.
+    pub(super) fn consumer_narrows_erased_result(
+        &self,
+        expression: krusty::ir::ExprId,
+        expected: Ty,
+    ) -> bool {
+        matches!(
+            self.erased_reference_result(expression),
+            Some(
+                ErasedResult::Invocation
+                    | ErasedResult::Suspension
+                    | ErasedResult::CopiedSuspension { .. }
+                    | ErasedResult::SharedCell { .. }
+                    | ErasedResult::SharedCellAssertion
+                    | ErasedResult::OverriddenCall { .. }
+            )
+        ) || matches!(
+            self.erased_reference_result(expression),
+            Some(ErasedResult::Coerced { call, slot })
+                if !jvm_is_erased_top(ir_ty_to_jvm(&slot))
+                    || self.retains_declaration_result_slot(expression, call, slot)
+        ) || matches!(
+            self.erased_reference_result(expression),
+            Some(ErasedResult::BlockValue {
+                inner: ErasedBlockValue::Invocation | ErasedBlockValue::OverriddenCall { .. },
+                ..
+            })
+        ) || matches!(
+            self.erased_reference_result(expression),
+            Some(ErasedResult::BlockValue {
+                inner: ErasedBlockValue::Coerced { slot },
+                ..
+            }) if jvm_is_erased_top(ir_ty_to_jvm(&slot)) && ir_ty_to_jvm(&expected).is_reference()
+        )
+    }
+
     /// Emit `expression` and materialize it at the consumer's declared type.
     pub(super) fn emit_value_as(
         &mut self,
@@ -147,33 +184,7 @@ impl Emitter<'_> {
         // bound needs narrowing; eagerly emitting the coercion can cast `Comparable` to `String`
         // and then back to `Comparable` for a function that returns the bound itself.
         let mut distributed = false;
-        let source = if matches!(
-            self.erased_reference_result(expression),
-            Some(
-                ErasedResult::Invocation
-                    | ErasedResult::Suspension
-                    | ErasedResult::CopiedSuspension { .. }
-                    | ErasedResult::SharedCell { .. }
-                    | ErasedResult::SharedCellAssertion
-            )
-        ) || matches!(
-            self.erased_reference_result(expression),
-            Some(ErasedResult::Coerced { call, slot })
-                if !jvm_is_erased_top(ir_ty_to_jvm(&slot))
-                    || self.retains_declaration_result_slot(expression, call, slot)
-        ) || matches!(
-            self.erased_reference_result(expression),
-            Some(ErasedResult::BlockValue {
-                inner: ErasedBlockValue::Invocation,
-                ..
-            })
-        ) || matches!(
-            self.erased_reference_result(expression),
-            Some(ErasedResult::BlockValue {
-                inner: ErasedBlockValue::Coerced { slot },
-                ..
-            }) if jvm_is_erased_top(ir_ty_to_jvm(&slot)) && ir_ty_to_jvm(&expected).is_reference()
-        ) {
+        let source = if self.consumer_narrows_erased_result(expression, expected) {
             self.emit_consumed_operand(expression, code)
         } else {
             distributed = self.emit_value_distributing(expression, expected, code);
@@ -331,7 +342,12 @@ impl Emitter<'_> {
             }
             Some(ErasedResult::OverriddenCall { key, slot }) => {
                 let inserted = self.erased_results.insert(key);
-                self.emit_value(expression, code);
+                if key == expression || !matches!(self.ir.expr(key), IrExpr::NotNullAssert { .. }) {
+                    self.emit_value(expression, code);
+                } else {
+                    // The coercion over a checked result is the consumer's to make.
+                    self.emit_deferred_coercion(expression, key, code);
+                }
                 if inserted {
                     self.erased_results.remove(&key);
                 }
@@ -362,7 +378,14 @@ impl Emitter<'_> {
         code: &mut CodeBuilder,
     ) {
         self.mark_value_expression_start(coercion, code);
+        // The consumer reads the slot an overridden-call realization leaves, so the call itself
+        // does not narrow it.
+        let leaves_realized_slot =
+            self.erased_override_result(producer).is_some() && self.erased_results.insert(producer);
         self.emit_value(producer, code);
+        if leaves_realized_slot {
+            self.erased_results.remove(&producer);
+        }
         if !code.is_dead() && self.operand_lines.omitted_evaluated_result_end != Some(coercion) {
             if let Some(line) = self.ir.evaluated_result_end_line(coercion) {
                 self.mark_expression_line(coercion, line, code);
@@ -439,7 +462,8 @@ impl Emitter<'_> {
                 type_operand,
                 ..
             } => {
-                // `!!` gives its non-null result a coercion of its own over the nullable one. Over
+                // `!!` gives its non-null result a coercion of its own over the nullable one, and a
+                // non-null value reaching a nullable slot gets one over the non-null one. Over
                 // a call-result boundary that keeps one JVM representation, that boundary's erased
                 // result is what reaches the consumer. A coercion that unboxes (`Int?` to `int`)
                 // or changes a value class's carrier is a representation the consumer needs.
@@ -450,12 +474,37 @@ impl Emitter<'_> {
                     ..
                 } = self.ir.expr(*arg)
                 {
-                    if nullable.is_nullable()
-                        && nullable.non_null() == *type_operand
+                    if ((nullable.is_nullable() && nullable.non_null() == *type_operand)
+                        || (type_operand.is_nullable() && type_operand.non_null() == *nullable))
                         && ir_ty_to_jvm(nullable) == ir_ty_to_jvm(type_operand)
                         && self.is_call_result_boundary(*arg, *checked)
                     {
                         return self.erased_reference_result(*arg);
+                    }
+                }
+                // A checked call result stays in the slot its check read.
+                if matches!(self.ir.expr(*arg), IrExpr::NotNullAssert { .. }) {
+                    if let Some(ErasedResult::OverriddenCall { key, slot }) =
+                        self.erased_reference_result(*arg)
+                    {
+                        return narrows(slot, *type_operand)
+                            .then_some(ErasedResult::OverriddenCall { key, slot });
+                    }
+                }
+                // A coercion that keeps the representation of the coercion beneath it (a platform
+                // type's view as its non-null form) changes nothing the JVM sees either.
+                if let IrExpr::TypeOp {
+                    op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                    type_operand: beneath,
+                    ..
+                } = self.ir.expr(*arg)
+                {
+                    if ir_ty_to_jvm(beneath) == ir_ty_to_jvm(type_operand)
+                        && ir_ty_to_jvm(type_operand).is_reference()
+                    {
+                        if let Some(result) = self.erased_reference_result(*arg) {
+                            return Some(result);
+                        }
                     }
                 }
                 // A coercion to `Object` over another coercion (a suspend function's result slot
@@ -498,6 +547,9 @@ impl Emitter<'_> {
                 // Any other narrower slot is a smart cast (`p.type` proven `Ref.Cls`), which this
                 // coercion itself checks. A slot the coercion rebuilds rather than narrows (an
                 // annotation's stored `Class` read as `KClass`) is a representation, not a bound.
+                // A call bound to a wider JVM signature than the provider declared (a class's
+                // `get(Object)` bridge over its typed `get(String)`) leaves that signature's
+                // result.
                 let slot = self
                     .erased_override_result(*arg)
                     .or_else(|| self.ir.physical_type(*arg))
@@ -511,6 +563,20 @@ impl Emitter<'_> {
                 }
                 narrows(slot, *type_operand).then_some(ErasedResult::Coerced { call: *arg, slot })
             }
+            // `!!` checks a call's erased result in the slot that holds it; a consumer that needs
+            // a narrower type casts the checked value, as it casts the call's own result.
+            IrExpr::NotNullAssert { operand, .. } => match self.erased_reference_result(*operand) {
+                Some(ErasedResult::Coerced { slot, .. }) => Some(ErasedResult::OverriddenCall {
+                    key: expression,
+                    slot,
+                }),
+                // A mutable captured variable's checked read stays in the cell's `Object` slot.
+                _ => matches!(
+                    self.ir.expr(*operand),
+                    krusty::ir::IrExpr::RefGet { elem, .. } if narrows_object(*elem)
+                )
+                .then_some(ErasedResult::SharedCellAssertion),
+            },
             krusty::ir::IrExpr::InvokeFunction { ret, .. } => {
                 (!matches!(*ret, Ty::Unit | Ty::Nothing)
                     && narrows(Ty::obj("java/lang/Object"), *ret))
@@ -521,14 +587,6 @@ impl Emitter<'_> {
                     holder: *holder,
                     elem: *elem,
                 })
-            }
-            krusty::ir::IrExpr::NotNullAssert { operand, .. }
-                if matches!(
-                    self.ir.expr(*operand),
-                    krusty::ir::IrExpr::RefGet { elem, .. } if narrows_object(*elem)
-                ) =>
-            {
-                Some(ErasedResult::SharedCellAssertion)
             }
             _ => {
                 if self.boxed_call_result(expression).is_none() {
@@ -986,7 +1044,13 @@ impl Emitter<'_> {
         match self.reference_coercion(source, target) {
             ReferenceCoercion::Unchanged => {}
             ReferenceCoercion::Cast(internal) => {
-                let class = self.cw.class_ref(&internal);
+                // kotlinc's `StackValue.coerce` boxes the target as an ASM type without its type
+                // mapper, so a nested class only this cast names gets no `InnerClasses` row.
+                let class = if self.inline_only_operand_cast {
+                    self.cw.type_operand_class_ref(&internal)
+                } else {
+                    self.cw.class_ref(&internal)
+                };
                 code.checkcast(class);
             }
             ReferenceCoercion::Carried => self.narrow_on_stack(source, target, code),

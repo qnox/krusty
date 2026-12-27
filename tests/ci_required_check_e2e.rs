@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 const AGGREGATE: &str = "ci-and-conformance";
 
 fn workflow() -> String {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = PathBuf::from(krusty::toolchain::checkout_root());
     fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("read ci workflow")
 }
 

@@ -430,6 +430,8 @@ pub(super) fn try_checked_source_set_function_body_rewriting(
             span: file.expr_span(root).expect("function body span"),
             expression: Some(root),
             property_storage_type: None,
+            explicit_value_target: matches!(function.body, FunBody::Expr(_))
+                && function.ret.is_some(),
             value_target: matches!(function.body, FunBody::Expr(_)).then_some(signature.result),
         },
         CheckedBodySignature {

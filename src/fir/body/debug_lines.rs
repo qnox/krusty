@@ -218,13 +218,19 @@ impl FirBody {
             .zip(&self.debug_lines.expressions)
             .enumerate()
         {
-            if let Some(span) = written_span(expression.origin) {
+            if let Ok((Some(span), implicit_receiver)) =
+                resolve_origin_span(expression.origin, source, origins)
+            {
                 let offsets = [
                     (lines.start != 0).then_some(span.lo),
                     (lines.source != 0).then(|| {
-                        file.expression_at_span(span).map_or(span.lo, |raw| {
-                            file.expression_source_span(crate::ast::ExprId(raw)).lo
-                        })
+                        if implicit_receiver {
+                            span.lo
+                        } else {
+                            file.expression_at_span(span).map_or(span.lo, |raw| {
+                                file.expression_source_span(crate::ast::ExprId(raw)).lo
+                            })
+                        }
                     }),
                     (lines.end != 0).then_some(span.hi),
                 ];
@@ -344,26 +350,6 @@ impl FirBody {
         origins: &OriginStore,
     ) {
         self.debug_lines.source_line_count = file.source_line_count;
-        // `Err` for a positionless origin, which no line may begin at.
-        let source_span = |origin| {
-            let mut current = origin;
-            loop {
-                match origins.get(current) {
-                    None => return Ok(None),
-                    Some(Origin::Source { file, span }) => {
-                        return Ok((file == source).then_some(span))
-                    }
-                    Some(Origin::Synthetic {
-                        kind:
-                            SyntheticOriginKind::ContextArgument
-                            | SyntheticOriginKind::ScriptReceiver
-                            | SyntheticOriginKind::DelegateNullThisRef,
-                        ..
-                    }) => return Err(()),
-                    Some(Origin::Synthetic { cause, .. }) => current = cause,
-                }
-            }
-        };
         self.debug_lines.destructure_entries.clear();
         let mut destructure_spans: crate::fx_hash::HashMap<Span, (u32, u32)> =
             crate::fx_hash::HashMap::default();
@@ -371,7 +357,10 @@ impl FirBody {
             let FirStatementKind::Destructure { entries, .. } = &statement.kind else {
                 continue;
             };
-            let Some(stmt_span) = source_span(statement.origin).ok().flatten() else {
+            let Some(stmt_span) = resolve_origin_span(statement.origin, source, origins)
+                .ok()
+                .and_then(|(span, _)| span)
+            else {
                 continue;
             };
             let Some(raw) = file.statement_at_span(stmt_span) else {
@@ -393,7 +382,9 @@ impl FirBody {
                     FirDestructureEntry::Binding { origin, .. }
                     | FirDestructureEntry::Ignored { origin, .. } => origin,
                 };
-                let binding_span = source_span(binding_origin).ok().flatten();
+                let binding_span = resolve_origin_span(binding_origin, source, origins)
+                    .ok()
+                    .and_then(|(span, _)| span);
                 if ast_entry.entry_line != 0 {
                     destructure_spans.insert(
                         ast_entry.entry_span,
@@ -422,36 +413,58 @@ impl FirBody {
         self.debug_lines.expressions = self
             .expressions
             .iter()
-            .map(|expression| match source_span(expression.origin) {
-                Ok(span) => span
-                    .and_then(|span| {
-                        expression_lines(file, span).or_else(|| {
-                            destructure_spans.get(&span).map(|&(start, source)| {
-                                FirExpressionDebugLines {
-                                    start,
-                                    source,
-                                    end: source,
-                                    start_offset: span.lo,
-                                    selector_offset: None,
-                                    positionless: false,
-                                }
+            .map(
+                |expression| match resolve_origin_span(expression.origin, source, origins) {
+                    Ok((span, implicit_receiver)) => {
+                        let mut resolved = span
+                            .and_then(|span| {
+                                expression_lines(file, span)
+                                    .or_else(|| {
+                                        file.template_piece_line_at_span(span).map(|line| {
+                                            FirExpressionDebugLines {
+                                                start: line,
+                                                source: line,
+                                                end: line,
+                                                start_offset: span.lo,
+                                                selector_offset: None,
+                                                positionless: false,
+                                            }
+                                        })
+                                    })
+                                    .or_else(|| {
+                                        destructure_spans.get(&span).map(|&(start, source)| {
+                                            FirExpressionDebugLines {
+                                                start,
+                                                source,
+                                                end: source,
+                                                start_offset: span.lo,
+                                                selector_offset: None,
+                                                positionless: false,
+                                            }
+                                        })
+                                    })
                             })
-                        })
-                    })
-                    .unwrap_or_default(),
-                Err(()) => FirExpressionDebugLines {
-                    positionless: true,
-                    ..FirExpressionDebugLines::default()
+                            .unwrap_or_default();
+                        if implicit_receiver && resolved.start != 0 {
+                            resolved.source = resolved.start;
+                            resolved.selector_offset = None;
+                        }
+                        resolved
+                    }
+                    Err(()) => FirExpressionDebugLines {
+                        positionless: true,
+                        ..FirExpressionDebugLines::default()
+                    },
                 },
-            })
+            )
             .collect();
         self.debug_lines.statements = self
             .statements
             .iter()
             .map(|statement| {
-                source_span(statement.origin)
+                resolve_origin_span(statement.origin, source, origins)
                     .ok()
-                    .flatten()
+                    .and_then(|(span, _)| span)
                     .and_then(|span| statement_lines(file, span))
                     .unwrap_or_default()
             })
@@ -469,5 +482,99 @@ impl FirBody {
         for body in &mut self.inline_nested_declaration_bodies {
             body.attach_debug_lines(source, file, origins);
         }
+    }
+}
+
+/// Resolves `origin` to its written source span in `source`, reporting `Err(())` for positionless
+/// origins and tracking whether traversal passed through `SyntheticOriginKind::ImplicitReceiver`.
+fn resolve_origin_span(
+    origin: OriginId,
+    source: SourceFileId,
+    origins: &OriginStore,
+) -> Result<(Option<Span>, bool), ()> {
+    let mut current = origin;
+    let mut implicit_receiver = false;
+    loop {
+        match origins.get(current) {
+            None => return Ok((None, implicit_receiver)),
+            Some(Origin::Source { file, span }) => {
+                return Ok(((file == source).then_some(span), implicit_receiver));
+            }
+            Some(Origin::Synthetic {
+                kind:
+                    SyntheticOriginKind::ContextArgument
+                    | SyntheticOriginKind::ScriptReceiver
+                    | SyntheticOriginKind::DelegateNullThisRef,
+                ..
+            }) => return Err(()),
+            Some(Origin::Synthetic { cause, kind }) => {
+                implicit_receiver |= kind == SyntheticOriginKind::ImplicitReceiver;
+                current = cause;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn implicit_receiver_marks_call_start_line_while_explicit_keeps_selector() {
+        let src = "fun f(x: String) =\n    x\n        .trim()\n";
+        let mut diags = crate::diag::DiagSink::new();
+        let tokens = crate::lexer::lex(src, &mut diags);
+        let file = crate::parser::parse(src, &tokens, &mut diags);
+        assert!(
+            diags.diags.is_empty(),
+            "parse diagnostics: {:?}",
+            diags.diags
+        );
+
+        let call_start = src.find("x\n").unwrap() as u32;
+        let call_end = src.rfind(')').unwrap() as u32 + 1;
+        let call_span = Span::new(call_start, call_end);
+        assert!(file.expression_at_span(call_span).is_some());
+
+        let source = SourceFileId::from_raw(0);
+        let mut origins = OriginStore::default();
+        let explicit_origin = origins.source(source, call_span);
+        let implicit_origin =
+            origins.synthetic(explicit_origin, SyntheticOriginKind::ImplicitReceiver);
+        let context_origin =
+            origins.synthetic(explicit_origin, SyntheticOriginKind::ContextArgument);
+
+        let unit = ResolvedTy::new(crate::types::Ty::Unit).unwrap();
+        let mut body = FirBody::new(BodyOwnerId::from_raw(0));
+        let explicit = body.add_expr(FirExpr {
+            origin: explicit_origin,
+            ty: unit,
+            kind: FirExprKind::Constant(FirConstant::Null),
+        });
+        let implicit = body.add_expr(FirExpr {
+            origin: implicit_origin,
+            ty: unit,
+            kind: FirExprKind::Constant(FirConstant::Null),
+        });
+        let context = body.add_expr(FirExpr {
+            origin: context_origin,
+            ty: unit,
+            kind: FirExprKind::Constant(FirConstant::Null),
+        });
+
+        body.attach_debug_lines(source, &file, &origins);
+
+        let explicit_lines = body.expression_debug_lines(explicit);
+        assert_eq!((explicit_lines.start, explicit_lines.source), (2, 3));
+        assert!(explicit_lines.selector_offset.is_some());
+        assert!(!explicit_lines.positionless);
+
+        let implicit_lines = body.expression_debug_lines(implicit);
+        assert_eq!((implicit_lines.start, implicit_lines.source), (2, 2));
+        assert_eq!(implicit_lines.selector_offset, None);
+        assert!(!implicit_lines.positionless);
+
+        let context_lines = body.expression_debug_lines(context);
+        assert!(context_lines.positionless);
     }
 }

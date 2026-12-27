@@ -69,7 +69,7 @@ pub(super) fn normalize(
     owned_type_parameters: &[IrTypeParameter],
 ) {
     splice_return_blocks(ir, body);
-    demote_diverging_tail(ir, body);
+    demote_unobserved_tail(ir, body, &function_result);
     // Every function's declared result, before the continuation pass gave a suspend one `Any?`.
     let orig_rets = (0..ir.functions.len() as u32)
         .map(|callee| {
@@ -115,16 +115,21 @@ pub(super) fn normalize(
 }
 
 /// A body's terminal `when` or `try` that always returns or throws completes the function by
-/// itself, so it is the last statement of the body and is normalized like any other: its branches'
-/// suspensions are hoisted and its arms are split at the suspension points.
-fn demote_diverging_tail(ir: &mut IrFile, body: ExprId) {
+/// itself, and so does a tail typed `Nothing` (a `try` around a loop that never ends) and any tail
+/// value of a function that returns `Nothing`, whose value no one observes. Each is the last
+/// statement of the body and is normalized like any other: its branches' suspensions are hoisted
+/// and its arms are split at the suspension points.
+fn demote_unobserved_tail(ir: &mut IrFile, body: ExprId, function_result: &Ty) {
     let IrExpr::Block {
         value: Some(value), ..
     } = ir.exprs[body as usize]
     else {
         return;
     };
-    if stmt_diverges(ir, value) {
+    if *function_result == Ty::Nothing
+        || stmt_diverges(ir, value)
+        || ir.logical_type(value) == Some(Ty::Nothing)
+    {
         demote_block_value_to_statement(ir, body);
     }
 }
@@ -133,6 +138,31 @@ fn demote_diverging_tail(ir: &mut IrFile, body: ExprId) {
 mod tests {
     use super::*;
     use crate::types::{wk, TypeVariance};
+
+    /// A body ending in a `try ... finally` that never completes (typed `Nothing`) is a statement
+    /// block: its value is never produced, so the machine splits it like any other statement.
+    #[test]
+    fn a_nothing_typed_tail_is_demoted_to_a_statement() {
+        let mut ir = IrFile::default();
+        let attempt = ir.add_expr(IrExpr::Const(crate::ir::IrConst::Null));
+        let cleanup = ir.add_expr(IrExpr::Const(crate::ir::IrConst::Null));
+        let tail = ir.add_expr(IrExpr::Try {
+            body: attempt,
+            catches: Vec::new(),
+            finally: Some(cleanup),
+            result: Ty::Unit,
+        });
+        ir.set_logical_type(tail, Ty::Nothing);
+        let body = ir.add_expr(IrExpr::Block {
+            stmts: Vec::new(),
+            value: Some(tail),
+        });
+        demote_unobserved_tail(&mut ir, body, &Ty::Unit);
+        assert!(matches!(
+            &ir.exprs[body as usize],
+            IrExpr::Block { stmts, value: None } if stmts == &[tail]
+        ));
+    }
 
     fn formal(semantic_name: &str, bounds: Vec<(Ty, bool)>) -> IrTypeParameter {
         let erased_upper_bound = crate::ir::erased_upper_bound(&bounds);

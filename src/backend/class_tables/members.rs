@@ -200,13 +200,20 @@ pub fn function_key(ir: &IrFile, owner: ClassId, fid: FunId) -> SlotKey {
     property_accessor_key(ir, owner, fid).unwrap_or(SlotKey::Function(fid))
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct PropertyOverrideSlot {
     pub(crate) target: ResolvedPropertyOverrideTarget,
     pub(crate) declared: Ty,
     pub(crate) implemented: Ty,
+    /// The operands between the dispatch receiver and the value, as the base declares them and as
+    /// the override takes them: the context parameters, then a member extension's receiver.
+    pub(crate) operands: Vec<(Ty, Ty)>,
     pub(crate) interface: bool,
 }
+
+/// The slot an overridden class property owns, the type its base declares, and the operands the
+/// base's accessors take, each as the base declares it and as the override takes it.
+pub(crate) type OverriddenPropertySlot = (u32, Ty, Vec<(Ty, Ty)>);
 
 pub(crate) type PropertyOverrideSlots =
     HashMap<IrPropertyImplementation, Vec<PropertyOverrideSlot>>;
@@ -249,7 +256,7 @@ pub(crate) fn overridden_property_slot(
     implementation: IrPropertyImplementation,
     setter: bool,
     class_name: &str,
-) -> Result<Option<(u32, Ty)>, Unsupported> {
+) -> Result<Option<OverriddenPropertySlot>, Unsupported> {
     // Only a CLASS base owns a slot to replace. An interface base owns a number in the program-wide
     // interface region instead, and that is pointed at this property afterwards rather than
     // replaced here.
@@ -275,7 +282,7 @@ pub(crate) fn overridden_property_slot(
     slots
         .get(&key)
         .copied()
-        .map(|slot| (slot, overridden.declared))
+        .map(|slot| (slot, overridden.declared, overridden.operands.clone()))
         .map(Some)
         .ok_or_else(|| {
             format!(
@@ -404,6 +411,11 @@ pub(crate) fn overridden_properties(
             target: edge.overridden,
             declared: edge.declared_type,
             implemented: edge.implementation_type,
+            operands: super::accessor_operands(
+                &edge.declared_contexts,
+                &edge.implementation_contexts,
+                edge.declared_receiver.zip(edge.implementation_receiver),
+            ),
             interface: edge.overridden_is_interface,
         };
         let targets = map.entry(edge.implementation).or_default();

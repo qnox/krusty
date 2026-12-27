@@ -435,7 +435,6 @@ pub(super) fn site(ir: &IrFile, fid: FunId) -> Option<Site> {
     let inline_declaration = (reachable_lambdas(ir, fid, true).len() > 1)
         .then(|| inline_scope::InlineScopes::new(ir).inline_scope(ir, fid))
         .flatten()
-        .filter(|scope| !scope.foreign)
         .map(|scope| scope.node);
     site_in_roots(ir, fid, true, inline_declaration, None).filter(|site| {
         matches!(
@@ -1389,11 +1388,14 @@ fn captures(ir: &IrFile, fid: FunId, body: ExprId, site: &Site) -> Option<Vec<Ca
                 krusty::ir::IrLambdaCapture::ConstructorReceiver { owner, parameter }
             } else {
                 match identity.role {
-                    IrParameterRole::CapturedValue { .. } => krusty::ir::IrLambdaCapture::Value {
-                        source_name: identity.source_name.as_deref()?.into(),
-                        inlined: identity.provenance
-                            == krusty::ir::IrParameterProvenance::InlinedCapture,
-                    },
+                    IrParameterRole::CapturedValue { capture, .. } => {
+                        krusty::ir::IrLambdaCapture::Value {
+                            source_name: identity.source_name.as_deref()?.into(),
+                            inlined: identity.provenance
+                                == krusty::ir::IrParameterProvenance::InlinedCapture,
+                            crossinline: capture.crossinline_parameter.is_some(),
+                        }
+                    }
                     IrParameterRole::CapturedReceiver { ordinal } => {
                         parameter_info.captured_receivers.get(ordinal as usize)?;
                         krusty::ir::IrLambdaCapture::Receiver(ordinal)
@@ -1403,6 +1405,7 @@ fn captures(ir: &IrFile, fid: FunId, body: ExprId, site: &Site) -> Option<Vec<Ca
                     ) => krusty::ir::IrLambdaCapture::Value {
                         source_name: format!("tmp{ordinal}").into(),
                         inlined: false,
+                        crossinline: false,
                     },
                     _ => return None,
                 }

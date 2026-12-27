@@ -64,7 +64,7 @@ fn mirror(dir: &Path) -> PathBuf {
 
 fn provision(cache: &Path, releases: &Path) -> Output {
     Command::new("bash")
-        .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/kotlin-native.sh"))
+        .arg(PathBuf::from(krusty::toolchain::checkout_root()).join("scripts/kotlin-native.sh"))
         .arg(VERSION)
         .arg(cache)
         .env(

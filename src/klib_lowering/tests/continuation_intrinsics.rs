@@ -1,11 +1,13 @@
 //! Kotlin/Wasm's `getContinuation` and `suspendOrReturn` are recognized by their exact
 //! declaration, and no other declaration is taken for them.
 
-use super::super::continuation_intrinsics::{authenticate, ContinuationIntrinsic};
+use super::super::continuation_intrinsics::{
+    authenticate, is_coroutine_context, ContinuationIntrinsic,
+};
 use super::demo_package::operator;
 use crate::fir::ResolvedParameterIdentity;
 use crate::libraries::{
-    ExternalCallableKind, GenericSig, KlibBodyCallable, KlibBodyCallableShape,
+    CompilerIntrinsic, ExternalCallableKind, GenericSig, KlibBodyCallable, KlibBodyCallableShape,
     KlibBodyDeclarationModifiers, KlibDeclarationSignature, KlibDependencyCallable,
 };
 use crate::metadata::semantic::KotlinModality;
@@ -35,6 +37,7 @@ struct Declaration {
     params: Vec<Ty>,
     ret: Ty,
     formals: usize,
+    intrinsic: Option<CompilerIntrinsic>,
 }
 
 impl Declaration {
@@ -48,6 +51,18 @@ impl Declaration {
             params: Vec::new(),
             ret: continuation(formal()),
             formals: 1,
+            intrinsic: None,
+        }
+    }
+
+    fn coroutine_context() -> Self {
+        Self {
+            package: "kotlin/coroutines",
+            name: "coroutineContext",
+            ret: Ty::obj("kotlin/coroutines/CoroutineContext"),
+            formals: 0,
+            intrinsic: Some(CompilerIntrinsic::CoroutineContext),
+            ..Self::current()
         }
     }
 
@@ -61,7 +76,7 @@ impl Declaration {
         }
     }
 
-    fn authenticated(&self) -> Option<ContinuationIntrinsic> {
+    fn with_callable<R>(&self, check: impl FnOnce(KlibBodyCallable<'_>) -> R) -> R {
         let package = self.package.split('/').collect::<Vec<_>>();
         let identity = KlibDependencyCallable {
             module: "kotlin".to_owned(),
@@ -87,6 +102,7 @@ impl Declaration {
                 accessor: None,
                 contract: None,
                 name: self.name,
+                compiled_parameters: None,
                 kind: self.kind,
                 visibility: crate::types::Visibility::Public,
                 semantic_role: None,
@@ -100,7 +116,7 @@ impl Declaration {
                 type_parameters: &[],
                 reified_type_parameter_ordinals: &[],
                 inline_modifiers: &[],
-                compiler_intrinsic: None,
+                compiler_intrinsic: self.intrinsic,
                 range_construction: None,
                 declaration_modifiers: Some(KlibBodyDeclarationModifiers {
                     is_inline: self.inline,
@@ -119,9 +135,15 @@ impl Declaration {
             Some(&identity),
         )
         .expect("a signed declaration");
-        authenticate(callable)
-            .expect("a recognized declaration has a valid contract")
-            .map(|call| call.operation)
+        check(callable)
+    }
+
+    fn authenticated(&self) -> Option<ContinuationIntrinsic> {
+        self.with_callable(|callable| {
+            authenticate(callable)
+                .expect("a recognized declaration has a valid contract")
+                .map(|call| call.operation)
+        })
     }
 }
 
@@ -169,4 +191,40 @@ fn another_declaration_is_not_taken_for_a_continuation_intrinsic() {
         None,
         "a concrete suspendOrReturn result"
     );
+}
+
+#[test]
+fn the_coroutine_context_getter_is_recognized_by_its_authenticated_intrinsic() {
+    assert_eq!(
+        Declaration::coroutine_context().with_callable(is_coroutine_context),
+        Ok(true)
+    );
+    assert_eq!(
+        Declaration {
+            intrinsic: None,
+            ..Declaration::coroutine_context()
+        }
+        .with_callable(is_coroutine_context),
+        Ok(false),
+        "a getter that is not the intrinsic"
+    );
+}
+
+#[test]
+fn the_coroutine_context_intrinsic_declines_another_call_shape() {
+    for (what, change) in [
+        (
+            "a member",
+            (|d| d.kind = ExternalCallableKind::Member) as fn(&mut Declaration),
+        ),
+        ("a parameter", |d| d.params = vec![any()]),
+        ("another result", |d| d.ret = any()),
+    ] {
+        let mut declaration = Declaration::coroutine_context();
+        change(&mut declaration);
+        assert!(
+            declaration.with_callable(is_coroutine_context).is_err(),
+            "{what}"
+        );
+    }
 }

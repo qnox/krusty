@@ -675,3 +675,43 @@ fn an_external_array_size_leaf_keeps_its_authenticated_property_read() {
         .expect("ordinary target intrinsics are not property accessors")
         .is_none());
 }
+
+#[test]
+fn an_unsigned_carrier_conversion_authenticates_as_the_common_conversion() {
+    let Some(root) = distribution_root() else {
+        return;
+    };
+    let libraries = stdlib(&root);
+    for (owner, name) in [
+        ("kotlin/UInt", "toInt"),
+        ("kotlin/ULong", "toLong"),
+        ("kotlin/UByte", "toByte"),
+        ("kotlin/UShort", "toShort"),
+    ] {
+        let class = libraries
+            .classifier(type_name(owner))
+            .expect("stdlib class");
+        let target = class.declared_callables[name].functions()[0]
+            .callable
+            .external_identity
+            .expect("provider identity");
+        let provider = libraries
+            .external_callable(target)
+            .expect("exact declaration");
+        let selected = provider.klib_body_callable().unwrap();
+        assert_eq!(
+            selected.compiler_intrinsic(),
+            Some(CompilerIntrinsic::NumericConversion),
+            "{owner}.{name}"
+        );
+        let proof =
+            super::super::primitive_calls::authenticate(selected, libraries.declaration_bodies())
+                .unwrap_or_else(|reason| panic!("{owner}.{name}: {reason:?}"))
+                .unwrap_or_else(|| panic!("{owner}.{name} authenticates as no common primitive"));
+        assert_eq!(
+            proof.operation,
+            super::super::primitive_calls::CommonPrimitive::Conversion,
+            "{owner}.{name}"
+        );
+    }
+}

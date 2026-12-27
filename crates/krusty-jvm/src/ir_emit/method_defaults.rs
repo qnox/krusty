@@ -485,6 +485,29 @@ pub(super) fn signature_line(ir: &IrFile, fid: u32) -> Option<u32> {
     ir.function_position(fid).header_line()
 }
 
+/// Whether `expression` is, beneath the coercions and bottom value that carry it, a call of an
+/// inline function whose compiled body the backend splices.
+fn is_spliced_inline_call(ir: &IrFile, mut expression: ExprId) -> bool {
+    loop {
+        match ir.expr(expression) {
+            IrExpr::TypeOp {
+                op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } => expression = *arg,
+            IrExpr::BottomValue { producer, .. } => expression = *producer,
+            IrExpr::Call { callee, .. } => {
+                return matches!(
+                    **callee,
+                    krusty::ir::Callee::Static { inline, .. }
+                        if inline != krusty::libraries::InlineKind::None
+                );
+            }
+            _ => return false,
+        }
+    }
+}
+
 pub(super) fn emit_default_param_overwrites(
     emitter: &mut Emitter<'_>,
     code: &mut CodeBuilder,
@@ -535,6 +558,11 @@ pub(super) fn emit_default_param_overwrites(
             }
             store(ty, slot, code);
             code.bind(skip);
+            // kotlinc forgets its last line after an inlined body (`markLineNumberAfterInlineIfNeeded`),
+            // so the stub's next mark is written even on the line the inlined default ran under.
+            if is_spliced_inline_call(emitter.ir, *expression) {
+                code.forget_line();
+            }
         }
     }
 }
@@ -1075,6 +1103,14 @@ impl Emitter<'_> {
             match arg {
                 Some(a) => {
                     let source = self.emit_operand_at_slot(*a, stub_params[i], code);
+                    // kotlinc converts each supplied reference argument to the stub parameter's
+                    // class, so a value of a narrower class is cast to it.
+                    if !boxed.contains_key(&i)
+                        && source.is_reference()
+                        && stub_params[i].is_reference()
+                    {
+                        self.coerce_reference_on_stack(source, stub_params[i], code);
+                    }
                     if let Some(vc) = boxed.get(&i) {
                         emit_box_impl(self.ir, self.cw, vc, code);
                     }

@@ -39,12 +39,15 @@ use crate::types::{Ty, TypeName};
 mod class_construction;
 pub(super) use class_construction::OUTER_INSTANCE_FIELD;
 mod constructor_linking;
+mod declared_parameters;
 mod default_forwarders;
+use declared_parameters::{parameter_defaults, parameter_vararg};
 mod enum_materialization;
 mod fake_overrides;
 mod file_private_functions;
 mod host_imports;
 mod inherited_defaults;
+mod intrinsic_lookups;
 mod js_externals;
 #[cfg(test)]
 pub(crate) use fake_overrides::derive_emitted_body;
@@ -53,7 +56,6 @@ pub(crate) use fake_overrides::emitted_body;
 mod initializer_capability_tests;
 pub(super) mod inline_functions;
 mod local_class;
-mod local_secondaries;
 mod member_accessors;
 mod metadata_functions;
 mod outside_members;
@@ -1190,17 +1192,14 @@ impl<'s> CallLinker for Linker<'_, 's> {
         Option<super::continuation_intrinsics::ContinuationIntrinsicCall>,
         KlibBodyDeclineReason,
     > {
-        let identity = match self
-            .sources
-            .bodies
-            .linked_origin(&self.active_module, signature)
-        {
-            KlibCalleeOrigin::Exact(identity) => identity,
-            // An intrinsic is a positive fact about one exact declaration; the call's own
-            // linking reports the canonical producer-origin ambiguity.
-            KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => return Ok(None),
-        };
-        self.sources.callees.continuation_intrinsic(&identity)
+        self.selected_continuation_intrinsic(signature)
+    }
+
+    fn coroutine_context(
+        &self,
+        signature: &KlibDeclarationSignature,
+    ) -> Result<bool, KlibBodyDeclineReason> {
+        self.selected_coroutine_context(signature)
     }
 
     fn unintercepted_suspension(
@@ -1208,19 +1207,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
         signature: &KlibDeclarationSignature,
     ) -> Result<Option<super::body_lowering::UninterceptedSuspensionCall>, KlibBodyDeclineReason>
     {
-        let identity = match self
-            .sources
-            .bodies
-            .linked_origin(&self.active_module, signature)
-        {
-            KlibCalleeOrigin::Exact(identity) => identity,
-            // An intrinsic is a positive fact about one exact declaration; the call's own
-            // linking reports the canonical producer-origin ambiguity.
-            KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => return Ok(None),
-        };
-        self.sources
-            .callees
-            .unintercepted_suspension(&identity, self.sources.bodies)
+        self.selected_unintercepted_suspension(signature)
     }
 
     fn sam_declaration(
@@ -1383,6 +1370,12 @@ impl<'s> CallLinker for Linker<'_, 's> {
                 .module_inherited_file_private_function(&self.active_module, callee)
                 .is_some()
             || self.unpublished_internal_function(callee).is_some())
+    }
+
+    fn reads_stable_property(&self, callee: &KlibIrSignature) -> bool {
+        self.sources
+            .bodies
+            .module_stable_property_getter(&self.active_module, callee)
     }
 
     fn link_local_object(
@@ -1597,6 +1590,21 @@ impl<'s> CallLinker for Linker<'_, 's> {
         )
     }
 
+    fn classifier_parameter_variance(
+        &self,
+        owner: TypeName,
+        index: usize,
+    ) -> crate::types::TypeVariance {
+        crate::assignable::TypeOracle::type_param_variance(
+            &super::same_library_class::MaterializedClassModel {
+                classes: self.local_classes,
+                public: self.sources.callees.class_type_oracle(),
+            },
+            owner,
+            index,
+        )
+    }
+
     fn link_constructor(
         &mut self,
         ir: &mut IrFile,
@@ -1731,6 +1739,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
             if let Some(record) = super::same_library_class::declared_override(
                 identity,
                 self.sources.declarations,
+                self.sources.bodies,
                 supertypes,
                 property,
                 &|sub, owner| self.applied_supertype(sub, owner),
@@ -1923,6 +1932,17 @@ impl<'s> CallLinker for Linker<'_, 's> {
         let identity = self.callee_identity(callee)?;
         Ok(match self.sources.callees.get(&identity) {
             Some(KlibCalleeFact::Selected([selected, ..])) => selected.non_null_after_return(),
+            _ => Vec::new(),
+        })
+    }
+
+    fn true_after_return(
+        &self,
+        callee: &KlibPublicIdSignature,
+    ) -> Result<Vec<usize>, KlibBodyDeclineReason> {
+        let identity = self.callee_identity(callee)?;
+        Ok(match self.sources.callees.get(&identity) {
+            Some(KlibCalleeFact::Selected([selected, ..])) => selected.true_after_return(),
             _ => Vec::new(),
         })
     }
@@ -2650,18 +2670,12 @@ impl<'s> Linker<'_, 's> {
             return Ok(declared);
         }
         let statements = block_statements(function)?;
-        // A suspend member of a generic materialized class builds a continuation frame that declares
-        // the class's formals, so the class publishes its signature as an installed class does.
-        if header.suspends() {
-            if let Some(member) = &value_member {
-                self.publish_continuation_owner(
-                    ir,
-                    &identity.module,
-                    ir.classes[member.class as usize].fq_name_id(),
-                    header.type_parameters(),
-                )?;
-            }
-        }
+        self.publish_suspend_member_owner(
+            ir,
+            &identity.module,
+            &header,
+            (value_member.as_ref(), selected),
+        )?;
         let declared = declare_function(ir, &header);
         // The runtime calls a function the library exports to it back through that symbol.
         if let Some(symbol) = crate::klib_libraries::runtime_export_symbol(arena, function) {
@@ -2843,29 +2857,6 @@ fn selected_callable_for_header_purpose<'callable>(
             )
         })
     })
-}
-
-/// The position of `declaration`'s vararg parameter among the parameters its lowered function
-/// declares, in the order [`parameter_defaults`] lists them.
-fn parameter_vararg(declaration: &KlibIrFunction) -> Option<usize> {
-    declaration
-        .context_parameters
-        .iter()
-        .chain(&declaration.extension_receiver)
-        .chain(&declaration.regular_parameters)
-        .position(|parameter| parameter.vararg_element_type.is_some())
-}
-
-/// Whether each value parameter of `declaration`, in the order its lowered function declares
-/// them, has a serialized default a call may leave it to.
-fn parameter_defaults(declaration: &KlibIrFunction) -> Vec<bool> {
-    declaration
-        .context_parameters
-        .iter()
-        .chain(&declaration.extension_receiver)
-        .chain(&declaration.regular_parameters)
-        .map(|parameter| parameter.default_value.is_some())
-        .collect()
 }
 
 impl Linker<'_, '_> {

@@ -19,8 +19,21 @@ use super::scope::{NarrowPath, PathRoot};
 use super::stable_path::StablePathRead;
 use super::{Checker, CheckerScope, ExprId, MemberCallTowerRung, Ty};
 use crate::fir::ResolvedDelegatedMember;
+use crate::fx_hash::HashMap;
 use crate::symbol_source::SymbolSource;
 use crate::types::TypeName;
+
+/// What the checker recorded about reads kept at their declared type instead of the smart-cast one.
+#[derive(Default)]
+pub(super) struct UnnarrowedReads {
+    /// The declared type a read, call or access keeps as its dispatch receiver or argument.
+    pub(super) dispatch_calls: HashMap<ExprId, Ty>,
+    /// The type a conditional's branches have when each is read narrowed, for a conditional whose
+    /// branches are read at their declared type: what a variable it is assigned to is smart cast to.
+    conditional_flow_types: HashMap<ExprId, Ty>,
+    /// The narrowed type of a branch read at its declared type.
+    branch_flow_types: HashMap<ExprId, Ty>,
+}
 
 impl Checker<'_> {
     /// The receiver's declared type when it exposes exactly the member `selected` was selected
@@ -81,7 +94,7 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         receiver: ExprId,
     ) -> Option<Ty> {
-        let path = self.expr_access_path(receiver)?;
+        let path = self.flow_read_path(receiver)?;
         match (&path.root, path.segments.is_empty()) {
             (PathRoot::Receiver(identity), true) => self
                 .implicit_receivers(scope)
@@ -176,6 +189,95 @@ impl Checker<'_> {
         }
     }
 
+    /// The declared type of a smart-cast stable value that is the branch of a conditional whose
+    /// expectation a declaration's result gave (a return type): kotlinc reads such
+    /// a branch at its declared type when the expectation accepts it, where a call argument keeps
+    /// the branch's smart cast.
+    pub(super) fn declared_branch_read(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        branch: ExprId,
+        actual: Ty,
+        expected: Ty,
+    ) -> Option<Ty> {
+        let declared_conditional = self.expectation_frames.last().is_some_and(|frame| {
+            frame.is_declared()
+                && matches!(
+                    self.file.expr(frame.expression()),
+                    crate::ast::Expr::If { .. } | crate::ast::Expr::When { .. }
+                )
+        });
+        // A scalar smart cast is read as the scalar: the conditional joins its arms as that
+        // primitive and boxes once, where a declared read would join them as the reference.
+        if !declared_conditional
+            || !actual.is_reference()
+            || self.unnarrowed_read_path(branch, false).is_none()
+        {
+            return None;
+        }
+        self.record_unnarrowed_argument(scope, branch, actual, expected);
+        self.unnarrowed_reads.dispatch_calls.get(&branch).copied()
+    }
+
+    /// Keep `narrowed`, the type `branch` has before it is read at its declared type.
+    pub(super) fn record_branch_flow_type(&mut self, branch: ExprId, narrowed: Ty) {
+        self.unnarrowed_reads
+            .branch_flow_types
+            .insert(branch, narrowed);
+    }
+
+    /// Record the type `conditional` has when its `branches` are read narrowed, when any of them
+    /// is read at its declared type: kotlinc types the conditional by its branches' own types,
+    /// whatever type each is read at, so a variable assigned the conditional is smart cast to it.
+    pub(super) fn record_conditional_flow_type(
+        &mut self,
+        conditional: ExprId,
+        branches: impl IntoIterator<Item = (ExprId, Ty)>,
+    ) {
+        let mut any = false;
+        let mut joined: Option<Ty> = None;
+        for (branch, ty) in branches {
+            let flow = self
+                .unnarrowed_reads
+                .branch_flow_types
+                .get(&branch)
+                .copied();
+            any |= flow.is_some();
+            let flow = flow.unwrap_or(ty);
+            joined = match joined {
+                None => Some(flow),
+                Some(previous) => {
+                    super::conditional_branch::common_value_supertype(self, previous, flow)
+                }
+            };
+            if joined.is_none() {
+                return;
+            }
+        }
+        if let (true, Some(joined)) = (any, joined) {
+            self.unnarrowed_reads
+                .conditional_flow_types
+                .insert(conditional, joined);
+        }
+    }
+
+    /// The type a variable assigned `value` is smart cast to: the conditional's own flow type where
+    /// [`Self::record_conditional_flow_type`] kept one, else `value`'s recorded type for `expected`.
+    pub(super) fn recorded_assigned_value_type(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        value: ExprId,
+        value_ty: Ty,
+        expected: Ty,
+    ) -> Ty {
+        let recorded = self.recorded_expression_type_for_expected(scope, value, value_ty, expected);
+        self.unnarrowed_reads
+            .conditional_flow_types
+            .get(&value)
+            .copied()
+            .unwrap_or(recorded)
+    }
+
     /// The type the value a `return` hands to its function has at that boundary. A smart-cast
     /// stable value is read at its declared type when the function's result type already accepts
     /// it, as a call argument is: kotlinc narrows it only where its consumer needs the narrower
@@ -257,8 +359,8 @@ impl Checker<'_> {
     /// expression's record is its receiver's.
     fn record_unnarrowed_read(&mut self, read: ExprId, declared: Option<Ty>) {
         match declared {
-            Some(declared) => self.unnarrowed_dispatch_calls.insert(read, declared),
-            None => self.unnarrowed_dispatch_calls.remove(&read),
+            Some(declared) => self.unnarrowed_reads.dispatch_calls.insert(read, declared),
+            None => self.unnarrowed_reads.dispatch_calls.remove(&read),
         };
     }
 
@@ -316,8 +418,11 @@ impl Checker<'_> {
                 self.unnarrowed_property_receiver(declared, narrowed, name, write)
             });
         match declared {
-            Some(declared) => self.unnarrowed_dispatch_calls.insert(access, declared),
-            None => self.unnarrowed_dispatch_calls.remove(&access),
+            Some(declared) => self
+                .unnarrowed_reads
+                .dispatch_calls
+                .insert(access, declared),
+            None => self.unnarrowed_reads.dispatch_calls.remove(&access),
         };
         declared
     }
@@ -358,7 +463,9 @@ impl Checker<'_> {
                     && left.getter.descriptor == right.getter.descriptor
             }
         };
-        let visibility = if write {
+        // A `val` initialized through `this` has no setter: its write is judged as its read is.
+        let setter = left.setter.as_deref().filter(|_| write);
+        let visibility = if setter.is_some() {
             left.setter_visibility
         } else {
             left.visibility
@@ -369,11 +476,7 @@ impl Checker<'_> {
             declared,
             left.getter.external_identity,
         );
-        let accessor = if write {
-            left.setter.as_deref()?
-        } else {
-            &left.getter
-        };
+        let accessor = setter.unwrap_or(&left.getter);
         (same_declaration
             && accessible
             && !self.java_accessor_override(declared, narrowed, accessor)

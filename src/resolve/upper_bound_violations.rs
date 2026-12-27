@@ -250,6 +250,11 @@ pub(super) struct UpperBoundViolationState {
     alias_declaration: bool,
     /// The outer written type supplying fallback source for synthesized nested alias arguments.
     written_source: Option<Span>,
+    /// The references being resolved are the erased view of a declaration that is also resolved
+    /// with its own type-parameter identities. The semantic view checks the bounds; the erased
+    /// one reads a bounded parameter as its bound, which no argument of the written type needs
+    /// to satisfy.
+    erased_view: bool,
 }
 
 impl Checker<'_> {
@@ -271,7 +276,9 @@ impl Checker<'_> {
     /// Check the written arguments of `reference`, which the checker resolved to the classifier
     /// application `resolved`. Arguments nested in `reference` are applications of their own.
     pub(super) fn check_type_reference_bounds(&mut self, reference: &TypeRef, resolved: Ty) {
-        if self.upper_bound_violations.unchecked_reference == Some(reference.span) {
+        if self.upper_bound_violations.erased_view
+            || self.upper_bound_violations.unchecked_reference == Some(reference.span)
+        {
             return;
         }
         self.check_written_application_bounds(&reference.targs, resolved);
@@ -316,6 +323,50 @@ impl Checker<'_> {
         for (_, bound) in bounds {
             self.check_callable_type_parameter_bound(scope, bound);
         }
+    }
+
+    /// Run `resolve` over the erased view of a declaration. When `checked_apart`, its semantic
+    /// view is resolved and checked separately, so this one reports no bound violation.
+    pub(super) fn with_physical_view<R>(
+        &mut self,
+        checked_apart: bool,
+        resolve: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let previous = self.upper_bound_violations.erased_view;
+        self.upper_bound_violations.erased_view = previous || checked_apart;
+        let result = resolve(self);
+        self.upper_bound_violations.erased_view = previous;
+        result
+    }
+
+    /// The erased parameter and receiver types of a local function's lifted callable. With type
+    /// parameters the semantic view resolves and checks the same references.
+    pub(super) fn erased_local_signature(
+        &mut self,
+        annotations: &CheckerScope<'_>,
+        erased: &CheckerScope<'_>,
+        function: &crate::ast::FunDecl,
+    ) -> (Vec<Ty>, Option<Ty>) {
+        self.with_physical_view(!function.type_params.is_empty(), |checker| {
+            let params = checker.local_parameter_types(annotations, erased, &function.params);
+            let receiver = function
+                .receiver
+                .as_ref()
+                .map(|receiver| checker.type_ref_ty(erased, receiver));
+            (params, receiver)
+        })
+    }
+
+    /// The erased declared result type of a local function.
+    pub(super) fn erased_local_return(
+        &mut self,
+        erased: &CheckerScope<'_>,
+        function: &crate::ast::FunDecl,
+        written: &TypeRef,
+    ) -> Ty {
+        self.with_physical_view(!function.type_params.is_empty(), |checker| {
+            checker.type_ref_ty(erased, written)
+        })
     }
 
     /// Run `resolve` with the outermost application of `reference` exempt from the bound check.

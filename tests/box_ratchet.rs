@@ -90,7 +90,7 @@ pub fn not_applicable_path(platform: Platform, version: KotlinVersion) -> PathBu
 
 /// The directory the repository-wide inventories live under.
 fn tests_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests")
+    Path::new(krusty::toolchain::checkout_root()).join("tests")
 }
 
 /// The file `version` reads under `tests/<directory>/<lane>/`: its own, or its predecessor's. A

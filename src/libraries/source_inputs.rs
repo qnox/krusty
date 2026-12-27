@@ -105,7 +105,10 @@ mod tests {
         let parameter = Ty::ty_param("input-owner:T", Ty::nullable(Ty::obj("kotlin/Any")));
         let receiver = Ty::obj_args("sample/Bucket", &[parameter]);
         let mut function = member(vec![parameter, Ty::array(parameter)], receiver);
-        let bindings = HashMap::from_iter([("input-owner:T".into(), Ty::out_projection(Ty::Int))]);
+        let bindings = crate::types::TyParamBindings::from_iter([(
+            "input-owner:T".into(),
+            Ty::out_projection(Ty::Int),
+        )]);
         crate::symbol_resolver::specialize_member_function(
             &EmptySymbolSource,
             Ty::obj_args("sample/Bucket", &[Ty::out_projection(Ty::Int)]),
@@ -121,7 +124,10 @@ mod tests {
         assert_eq!(retained.signature.params, [parameter, Ty::array(parameter)]);
         assert_eq!(retained.receiver_bindings, bindings);
         let original = retained.signature.clone();
-        let next = HashMap::from_iter([("input-owner:T".into(), Ty::out_projection(Ty::String))]);
+        let next = crate::types::TyParamBindings::from_iter([(
+            "input-owner:T".into(),
+            Ty::out_projection(Ty::String),
+        )]);
         crate::symbol_resolver::specialize_member_function(
             &EmptySymbolSource,
             Ty::obj_args("sample/Bucket", &[Ty::out_projection(Ty::String)]),
@@ -146,7 +152,10 @@ mod tests {
             .unwrap()
             .formals
             .push("input-method:T".into());
-        let bindings = HashMap::from_iter([("input-method:T".into(), Ty::out_projection(Ty::Int))]);
+        let bindings = crate::types::TyParamBindings::from_iter([(
+            "input-method:T".into(),
+            Ty::out_projection(Ty::Int),
+        )]);
         crate::symbol_resolver::specialize_member_function(
             &EmptySymbolSource,
             Ty::obj("sample/Bucket"),
@@ -177,7 +186,7 @@ mod tests {
         method.formal_bounds.push(vec![]);
         let method_formals = method.formals.clone();
         let method_bounds = method.formal_bounds.clone();
-        let bindings = HashMap::from_iter([
+        let bindings = crate::types::TyParamBindings::from_iter([
             ("owner:A".into(), Ty::out_projection(number)),
             ("owner:B".into(), Ty::star_projection(first)),
         ]);
@@ -215,8 +224,10 @@ mod tests {
         let continuation = Ty::obj_args_name(crate::types::wk::continuation(), &[Ty::Int]);
         let mut function = member(vec![parameter, continuation], Ty::obj("sample/Bucket"));
         function.flags.suspend = true;
-        let bindings =
-            HashMap::from_iter([("suspend-owner:T".into(), Ty::out_projection(Ty::String))]);
+        let bindings = crate::types::TyParamBindings::from_iter([(
+            "suspend-owner:T".into(),
+            Ty::out_projection(Ty::String),
+        )]);
         crate::symbol_resolver::specialize_member_function(
             &EmptySymbolSource,
             Ty::obj("sample/Bucket"),

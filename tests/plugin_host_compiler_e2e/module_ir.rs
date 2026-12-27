@@ -17,46 +17,106 @@ use krusty_plugin_host::{Host, HostError, HostRuntime, SessionRequest};
 use super::{power_assert_support, support};
 use support::{kotlinc, runtime, start};
 
-const CALLS: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/crates/krusty-plugin-host/tests/fixtures/module_ir/Calls.kt"
-);
-const PROPERTIES: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/crates/krusty-plugin-host/tests/fixtures/module_ir/Properties.kt"
-);
-const WRITES: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/crates/krusty-plugin-host/tests/fixtures/module_ir/Writes.kt"
-);
-const HOLDER: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/crates/krusty-plugin-host/tests/fixtures/setter/Holder.kt"
-);
-const SAMPLE: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/crates/krusty-plugin-host/tests/fixtures/module_ir/Sample.kt"
-);
-const POWER_ASSERT_SOURCE: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/crates/krusty-plugin-host/tests/fixtures/module_ir/PowerAssert.kt"
-);
-const CLASS_AND_OBJECT_SOURCE: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/crates/krusty-plugin-host/tests/fixtures/module_ir/ClassAndObject.kt"
-);
-const POWER_ASSERT_CLASS_SOURCE: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/crates/krusty-plugin-host/tests/fixtures/module_ir/PowerAssertClass.kt"
-);
-const ARITHMETIC_SOURCE: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/crates/krusty-plugin-host/tests/fixtures/module_ir/Arithmetic.kt"
-);
-const POWER_ASSERT_ARITHMETIC_SOURCE: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/crates/krusty-plugin-host/tests/fixtures/module_ir/PowerAssertArithmetic.kt"
-);
+fn calls_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/Calls.kt"
+        )
+    });
+    &PATH
+}
+fn properties_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/Properties.kt"
+        )
+    });
+    &PATH
+}
+fn writes_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/Writes.kt"
+        )
+    });
+    &PATH
+}
+fn holder_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/setter/Holder.kt"
+        )
+    });
+    &PATH
+}
+fn sample_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/Sample.kt"
+        )
+    });
+    &PATH
+}
+fn power_assert_source_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/PowerAssert.kt"
+        )
+    });
+    &PATH
+}
+fn class_and_object_source_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/ClassAndObject.kt"
+        )
+    });
+    &PATH
+}
+fn power_assert_class_source_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/PowerAssertClass.kt"
+        )
+    });
+    &PATH
+}
+fn arithmetic_source_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/Arithmetic.kt"
+        )
+    });
+    &PATH
+}
+fn power_assert_arithmetic_source_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/PowerAssertArithmetic.kt"
+        )
+    });
+    &PATH
+}
 
 fn stdlib(runtime: &HostRuntime) -> PathBuf {
     runtime
@@ -100,7 +160,7 @@ fn rewrite_plugin(runtime: &HostRuntime) -> PathBuf {
 fn fixture_plugin(runtime: &HostRuntime, name: &str, source: &str, prefix: &str) -> PathBuf {
     let plugin = temporary(&format!("{name}-plugin"));
     let _ = std::fs::remove_dir_all(&plugin);
-    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let source = Path::new(krusty::toolchain::checkout_root())
         .join("crates/krusty-plugin-host/tests/fixtures")
         .join(source);
     kotlinc(
@@ -347,9 +407,9 @@ fn sample() -> ModuleIr {
     };
     ModuleIr {
         files: vec![FileIr {
-            path: SAMPLE.into(),
+            path: sample_path().into(),
             package: "sample".into(),
-            text: std::fs::read_to_string(SAMPLE).unwrap(),
+            text: std::fs::read_to_string(sample_path()).unwrap(),
             functions: vec![twice, add, greet],
             classes: Vec::new(),
         }],
@@ -360,7 +420,7 @@ fn sample() -> ModuleIr {
 #[ignore = "downloads kotlin-compiler-embeddable"]
 fn the_host_builds_a_modules_ir_as_kotlinc_builds_it_from_source() {
     let (runtime, _) = runtime();
-    let expected = kotlinc_dump(&runtime, SAMPLE);
+    let expected = kotlinc_dump(&runtime, sample_path());
     let out = temporary("host-dump.txt");
     let mut host = host_with_dump(&runtime, &out);
     let returned = host
@@ -659,9 +719,9 @@ fn krusty_ir_at(
 #[ignore = "downloads kotlin-compiler-embeddable"]
 fn krusty_builds_the_ir_kotlinc_builds_from_source() {
     let (runtime, _) = runtime();
-    let module = krusty_ir(&runtime, SAMPLE);
+    let module = krusty_ir(&runtime, sample_path());
     assert_eq!(module, sample());
-    let expected = kotlinc_dump(&runtime, SAMPLE);
+    let expected = kotlinc_dump(&runtime, sample_path());
     let out = temporary("krusty-dump.txt");
     let mut host = host_with_dump(&runtime, &out);
     host.generate(&module)
@@ -675,8 +735,8 @@ fn krusty_builds_the_ir_kotlinc_builds_from_source() {
 #[ignore = "downloads kotlin-compiler-embeddable"]
 fn krusty_builds_the_ir_of_calls_and_constants_as_kotlinc_does() {
     let (runtime, _) = runtime();
-    let module = krusty_ir(&runtime, CALLS);
-    let expected = kotlinc_dump(&runtime, CALLS);
+    let module = krusty_ir(&runtime, calls_path());
+    let expected = kotlinc_dump(&runtime, calls_path());
     let out = temporary("krusty-calls-dump.txt");
     let mut host = host_with_dump(&runtime, &out);
     host.generate(&module)
@@ -689,8 +749,8 @@ fn krusty_builds_the_ir_of_calls_and_constants_as_kotlinc_does() {
 #[ignore = "downloads kotlin-compiler-embeddable"]
 fn krusty_builds_the_ir_of_a_dependency_property_read_as_kotlinc_does() {
     let (runtime, _) = runtime();
-    let module = krusty_ir(&runtime, PROPERTIES);
-    let expected = kotlinc_dump(&runtime, PROPERTIES);
+    let module = krusty_ir(&runtime, properties_path());
+    let expected = kotlinc_dump(&runtime, properties_path());
     let out = temporary("krusty-properties-dump.txt");
     let mut host = host_with_dump(&runtime, &out);
     host.generate(&module)
@@ -710,12 +770,12 @@ fn krusty_builds_the_ir_of_dependency_property_writes_as_kotlinc_does() {
         &runtime,
         &[stdlib(&runtime)],
         &library,
-        &[Path::new(HOLDER)],
+        &[Path::new(holder_path())],
         &[],
     );
     let libraries = [library];
-    let module = krusty_ir_over(&runtime, WRITES, &libraries);
-    let expected = kotlinc_dump_over(&runtime, WRITES, &libraries);
+    let module = krusty_ir_over(&runtime, writes_path(), &libraries);
+    let expected = kotlinc_dump_over(&runtime, writes_path(), &libraries);
     let out = temporary("krusty-writes-dump.txt");
     let mut host = host_with_libraries(
         &runtime,
@@ -734,7 +794,7 @@ fn krusty_builds_the_ir_of_dependency_property_writes_as_kotlinc_does() {
 #[ignore = "downloads kotlin-compiler-embeddable"]
 fn krusty_measures_a_file_with_carriage_returns_as_kotlinc_reads_it() {
     let (runtime, _) = runtime();
-    let text = std::fs::read_to_string(CALLS)
+    let text = std::fs::read_to_string(calls_path())
         .unwrap()
         .replace('\n', "\r\n")
         .replacen("\r\n", "\r", 3);
@@ -808,7 +868,7 @@ fn a_module_is_built_only_in_an_open_session() {
 #[ignore = "downloads kotlin-compiler-embeddable"]
 fn a_module_whose_paths_do_not_name_every_source_is_refused() {
     let (runtime, _) = runtime();
-    let (module, diags) = krusty_ir_at(&runtime, SAMPLE, &[], &[]);
+    let (module, diags) = krusty_ir_at(&runtime, sample_path(), &[], &[]);
     assert_eq!(module, None);
     let diagnostics: Vec<(u32, u32, u32, &str)> = diags
         .diags
@@ -989,11 +1049,11 @@ fn arc_classpath(stdlib: &Path, jdk: &Path) -> std::sync::Arc<krusty::jvm::class
 #[ignore = "downloads kotlin-compiler-embeddable"]
 fn krusty_encodes_power_assert_ir_as_kotlinc_does() {
     let (runtime, _) = runtime();
-    let expected = kotlinc_dump(&runtime, POWER_ASSERT_SOURCE);
+    let expected = kotlinc_dump(&runtime, power_assert_source_path());
     let (module, diags) = krusty_ir_at(
         &runtime,
-        POWER_ASSERT_SOURCE,
-        &[POWER_ASSERT_SOURCE.to_string()],
+        power_assert_source_path(),
+        &[power_assert_source_path().to_string()],
         &[],
     );
     assert!(!diags.has_errors(), "{:#?}", diags.diags);
@@ -1009,7 +1069,7 @@ fn krusty_encodes_power_assert_ir_as_kotlinc_does() {
 #[ignore = "downloads kotlin-compiler-embeddable and power-assert"]
 fn the_real_power_assert_plugin_matches_kotlinc_on_jvm_and_wasm() {
     verify_real_power_assert_on_jvm_and_wasm(
-        POWER_ASSERT_SOURCE,
+        power_assert_source_path(),
         "PowerAssert",
         "powerassert.PowerAssertKt",
         &["\nrequire(a == b)\n", "\nmyAssert(a == b)\n"],
@@ -1021,11 +1081,11 @@ fn the_real_power_assert_plugin_matches_kotlinc_on_jvm_and_wasm() {
 #[ignore = "downloads kotlin-compiler-embeddable"]
 fn krusty_builds_the_ir_of_classes_and_objects_as_kotlinc_does() {
     let (runtime, _) = runtime();
-    let expected = kotlinc_dump(&runtime, CLASS_AND_OBJECT_SOURCE);
+    let expected = kotlinc_dump(&runtime, class_and_object_source_path());
     let (module, diags) = krusty_ir_at(
         &runtime,
-        CLASS_AND_OBJECT_SOURCE,
-        &[CLASS_AND_OBJECT_SOURCE.to_string()],
+        class_and_object_source_path(),
+        &[class_and_object_source_path().to_string()],
         &[],
     );
     assert!(!diags.has_errors(), "{:#?}", diags.diags);
@@ -1041,7 +1101,7 @@ fn krusty_builds_the_ir_of_classes_and_objects_as_kotlinc_does() {
 #[ignore = "downloads kotlin-compiler-embeddable and power-assert"]
 fn the_real_power_assert_plugin_rewrites_class_and_object_members_on_jvm_and_wasm() {
     verify_real_power_assert_on_jvm_and_wasm(
-        POWER_ASSERT_CLASS_SOURCE,
+        power_assert_class_source_path(),
         "PowerAssertClass",
         "powerassert.PowerAssertClassKt",
         &[
@@ -1056,11 +1116,11 @@ fn the_real_power_assert_plugin_rewrites_class_and_object_members_on_jvm_and_was
 #[ignore = "downloads kotlin-compiler-embeddable"]
 fn krusty_builds_the_ir_of_arithmetic_and_unary_as_kotlinc_does() {
     let (runtime, _) = runtime();
-    let expected = kotlinc_dump(&runtime, ARITHMETIC_SOURCE);
+    let expected = kotlinc_dump(&runtime, arithmetic_source_path());
     let (module, diags) = krusty_ir_at(
         &runtime,
-        ARITHMETIC_SOURCE,
-        &[ARITHMETIC_SOURCE.to_string()],
+        arithmetic_source_path(),
+        &[arithmetic_source_path().to_string()],
         &[],
     );
     assert!(!diags.has_errors(), "{:#?}", diags.diags);
@@ -1076,7 +1136,7 @@ fn krusty_builds_the_ir_of_arithmetic_and_unary_as_kotlinc_does() {
 #[ignore = "downloads kotlin-compiler-embeddable and power-assert"]
 fn the_real_power_assert_plugin_rewrites_arithmetic_and_unary_on_jvm_and_wasm() {
     verify_real_power_assert_on_jvm_and_wasm(
-        POWER_ASSERT_ARITHMETIC_SOURCE,
+        power_assert_arithmetic_source_path(),
         "PowerAssertArithmetic",
         "powerassert.PowerAssertArithmeticKt",
         &[

@@ -97,7 +97,45 @@ private fun publish(
         entry.use { it.copyTo(out) }
     }
     staged.setExecutable(true)
+    // The compiler reads its platform libraries from `platform-libraries/` beside the executable.
+    // They land first, so an executable that exists is never missing them.
+    for ((name, content) in platformLibraryFiles(bytes, windows)) {
+        val library = File(directory, name)
+        library.parentFile.mkdirs()
+        val part = File(library.path + ".part")
+        part.writeBytes(content)
+        Files.move(part.toPath(), library.toPath(), StandardCopyOption.ATOMIC_MOVE)
+    }
     Files.move(staged.toPath(), executable.toPath(), StandardCopyOption.ATOMIC_MOVE)
+}
+
+private const val PLATFORM_LIBRARIES = "platform-libraries/"
+
+/** The regular files of the archive's `platform-libraries/` directory, by their path in it. */
+private fun platformLibraryFiles(bytes: ByteArray, windows: Boolean): List<Pair<String, ByteArray>> {
+    val files = mutableListOf<Pair<String, ByteArray>>()
+    if (windows) {
+        val zip = ZipInputStream(bytes.inputStream())
+        while (true) {
+            val entry = zip.nextEntry ?: break
+            if (!entry.isDirectory && entry.name.startsWith(PLATFORM_LIBRARIES)) files += entry.name to zip.readBytes()
+        }
+        return files
+    }
+    val tar = GZIPInputStream(bytes.inputStream()).readBytes()
+    var offset = 0
+    while (offset + 512 <= tar.size && tar[offset].toInt() != 0) {
+        val header = tar.copyOfRange(offset, offset + 512)
+        val entryName = String(header, 0, 100).trimEnd('\u0000').removePrefix("./")
+        val size = String(header, 124, 12).trim('\u0000', ' ').toLong(8).toInt()
+        val type = header[156].toInt().toChar()
+        val data = offset + 512
+        if (entryName.startsWith(PLATFORM_LIBRARIES) && (type == '0' || type == '\u0000')) {
+            files += entryName to tar.copyOfRange(data, data + size)
+        }
+        offset = data + (size + 511) / 512 * 512
+    }
+    return files
 }
 
 internal fun hostTriple(): String {
