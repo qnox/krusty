@@ -2,28 +2,31 @@
 // A constructor taking a value class is named in metadata by its marker accessor, except a private
 // one and a sealed class's, which record the erased constructor.
 @JvmInline
-value class Tag(val text: String)
+value class Code(val value: Int)
 
-sealed class Primary(val tag: Tag)
+sealed class Primary(val code: Code)
 
 sealed class Secondary {
-    var text = ""
+    var total = 0
 
-    constructor(tag: Tag) {
-        text = tag.text
+    constructor(code: Code) {
+        total = code.value
     }
 }
 
 class Hidden(var text: String) {
-    private constructor(tag: Tag) : this(tag.text)
+    private constructor(code: Code) : this(if (code.value == 1) "K" else "fail")
 
     companion object {
-        fun of(text: String): Hidden = Hidden(Tag(text))
+        fun of(value: Int): Hidden = Hidden(Code(value))
     }
 }
 
-class FromPrimary : Primary(Tag("O"))
+class FromPrimary : Primary(Code(2))
 
-class FromSecondary : Secondary(Tag(""))
+class FromSecondary : Secondary(Code(3))
 
-fun box(): String = FromPrimary().tag.text + FromSecondary().text + Hidden.of("K").text
+fun box(): String {
+    val total = FromPrimary().code.value + FromSecondary().total
+    return if (total == 5) "O" + Hidden.of(1).text else "fail"
+}
