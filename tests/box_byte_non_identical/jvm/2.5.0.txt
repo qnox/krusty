@@ -101,7 +101,6 @@ closures/enclosingThis.kt
 closures/kt47894_inlineFunWithObjectWithNothing.kt
 closures/subclosuresWithinInitializers.kt
 collections/addCollectionStubWithCovariantOverride.kt
-collections/inheritFromAbstractMutableListInt.kt
 collections/internalRemove.kt
 companionBlocksAndExtensions/callableReferences_extensions.kt
 companionBlocksAndExtensions/constProperties.kt
