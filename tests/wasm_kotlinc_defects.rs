@@ -197,6 +197,33 @@ fn suspend_conversion_of_a_null_type_parameter_function_follows_the_release() {
     }
 }
 
+/// Constructing a value class initializes its companion object from Kotlin 2.5; 2.4 runs no
+/// constructor for the value, so the companion starts at its first use.
+#[test]
+fn value_class_construction_initializes_its_companion_from_2_5() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion, ReleaseRecords};
+
+    let observed = *ReleaseRecords::new(&[
+        (KotlinVersion::V2_4_21, Observed::Answer("abcde4f5g6h")),
+        (KotlinVersion::V2_5_0, Observed::Answer("a1b2c3d4ef5g6h")),
+    ])
+    .get(environment_release())
+    .expect("the selected Kotlin release has a recorded value class companion outcome");
+    let defect = WasmDefect {
+        stem: "wasmValueClassCompanion",
+        source: Box::leak(
+            include_str!("kotlinc_defects/wasmValueClassCompanion.kt")
+                .replace("OPTIONAL_JVM_INLINE_ANNOTATION\n", "")
+                .into_boxed_str(),
+        ),
+        observed,
+        targets: BOTH,
+    };
+    for &target in defect.targets {
+        reproduces(&defect, target);
+    }
+}
+
 /// A callable reference converted in place to a fun interface compares its bound contexts from Kotlin 2.5.
 #[test]
 fn fused_fun_interface_conversion_equality_follows_the_release() {

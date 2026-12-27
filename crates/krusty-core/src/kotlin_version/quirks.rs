@@ -857,6 +857,15 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [WasmJs, WasmWasi],
     }
+    /// Kotlin/Wasm 2.4 does not initialize a value class's companion object when it constructs
+    /// the value: no constructor runs for it. The companion initializes at its first use, as
+    /// from 2.5, and the JVM initializes it with the construction.
+    WasmValueClassConstructionSkipsItsCompanion {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [WasmJs, WasmWasi],
+    }
     /// Kotlin/Native and Kotlin/Wasm call hashCode on bound values and include the results in a
     /// callable reference's hash. JVM callable references hash the declaration alone.
     KlibBoundReferenceHashIncludesBoundValues {

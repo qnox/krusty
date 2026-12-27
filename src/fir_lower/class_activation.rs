@@ -80,9 +80,13 @@ pub(super) fn record(index: &ResolvedModuleIndex, ir: &mut IrFile) {
                 class.fq_name,
                 &native_steps,
             ),
-            wasm: wasm_triggers(profile, class.fq_name, &steps, |owner| {
-                has_class_static_initializers(index, owner)
-            }),
+            wasm: wasm_triggers(
+                profile,
+                class.fq_name,
+                &steps,
+                |owner| has_class_static_initializers(index, owner),
+                is_value_class(index, class.fq_name),
+            ),
             native_steps: native_steps.into_boxed_slice(),
             steps: steps.into_boxed_slice(),
         };
@@ -160,6 +164,7 @@ fn wasm_triggers(
     class: TypeName,
     steps: &[IrClassActivationStep],
     has_initializers: impl Fn(TypeName) -> bool,
+    value_class: bool,
 ) -> IrActivationTriggers {
     if !profile.has(Quirk::WasmClassInitializesInItsConstructor) {
         return language_triggers(class, steps);
@@ -167,6 +172,9 @@ fn wasm_triggers(
     if profile.at_least(KotlinVersion::V2_5_0) {
         return hierarchy_on_constructor_entry(class, steps);
     }
+    // No constructor runs for a value class, so its construction initializes nothing.
+    let constructs_initialize =
+        !(value_class && profile.has(Quirk::WasmValueClassConstructionSkipsItsCompanion));
     let (with_statics, companions): (Vec<_>, Vec<_>) =
         steps.iter().copied().partition(|&step| match step {
             IrClassActivationStep::Companion(owner) => has_initializers(owner),
@@ -177,7 +185,11 @@ fn wasm_triggers(
         });
     IrActivationTriggers {
         before_arguments: Box::default(),
-        on_constructor_entry: with_statics.iter().chain(&companions).copied().collect(),
+        on_constructor_entry: if constructs_initialize {
+            with_statics.iter().chain(&companions).copied().collect()
+        } else {
+            Box::default()
+        },
         on_static_use: with_statics.into_boxed_slice(),
         before_companion: Box::default(),
     }
@@ -220,6 +232,15 @@ fn waits_for_its_class(index: &ResolvedModuleIndex, ir: &IrFile, position: usize
                 && records_default_block_storage(index, owner)
         }
     }
+}
+
+/// Whether `class` is a value class.
+fn is_value_class(index: &ResolvedModuleIndex, class: TypeName) -> bool {
+    index
+        .classifier_declaration(class)
+        .is_some_and(|declaration| {
+            flags(index, declaration).has(DeclarationFlags::VALUE | DeclarationFlags::VALUE_KEYWORD)
+        })
 }
 
 /// Classes, interfaces, and enums have a static phase. Object and value-class storage participates
@@ -505,9 +526,13 @@ mod tests {
         class: TypeName,
         steps: &[IrClassActivationStep],
     ) -> IrActivationTriggers {
-        wasm_triggers(profile, class, steps, |owner| {
-            steps.contains(&OwnStatics(owner))
-        })
+        wasm_triggers(
+            profile,
+            class,
+            steps,
+            |owner| steps.contains(&OwnStatics(owner)),
+            false,
+        )
     }
 
     #[test]

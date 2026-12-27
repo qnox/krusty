@@ -2902,7 +2902,10 @@ impl Body<'_> {
     fn initialize_own_companion(&mut self, class: ClassId) -> Result<(), Unsupported> {
         let declaration = &self.ir.classes[class as usize];
         let step = krusty::ir::IrClassActivationStep::Companion(declaration.fq_name);
-        if declaration.activation.steps.contains(&step) {
+        let triggers = &declaration.activation.wasm;
+        if triggers.before_arguments.contains(&step)
+            || triggers.on_constructor_entry.contains(&step)
+        {
             self.initialize_companion(class)?;
         }
         Ok(())

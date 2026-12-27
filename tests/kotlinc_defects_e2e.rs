@@ -92,6 +92,24 @@ struct WasmShowing {
     through: Quirk,
 }
 
+/// `source` for the JVM, where a value class carries `@JvmInline`.
+fn with_jvm_inline(source: &'static str) -> &'static str {
+    Box::leak(
+        source
+            .replace("OPTIONAL_JVM_INLINE_ANNOTATION", "@JvmInline")
+            .into_boxed_str(),
+    )
+}
+
+/// `source` for a platform without `@JvmInline`.
+fn without_jvm_inline(source: &'static str) -> &'static str {
+    Box::leak(
+        source
+            .replace("OPTIONAL_JVM_INLINE_ANNOTATION\n", "")
+            .into_boxed_str(),
+    )
+}
+
 /// KT-90169: `arr.let(::countG)` passes `arr` itself, an `Array<String>`, to the vararg.
 const VARARG_REFERENCE: &str = "fun <E> countG(vararg xs: E): Int = xs.size\n\
     fun box(): String { val arr = arrayOf(\"a\", \"b\"); return \"\" + arr.let(::countG) }\n";
@@ -650,6 +668,23 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             with_defect: Outcome::Answer("C".to_string()),
             fixed: Outcome::Answer("IC".to_string()),
             wasm: None,
+            otherwise: &[],
+        }),
+        Quirk::WasmValueClassConstructionSkipsItsCompanion => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm],
+            // A value class needs `@JvmInline` on the JVM only.
+            source: with_jvm_inline(include_str!("kotlinc_defects/wasmValueClassCompanion.kt")),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("abcde4f5g6h".to_string()),
+            fixed: Outcome::Answer("a1b2c3d4ef5g6h".to_string()),
+            wasm: Some(WasmShowing {
+                source: without_jvm_inline(include_str!(
+                    "kotlinc_defects/wasmValueClassCompanion.kt"
+                )),
+                with_defect: Outcome::Answer("abcde4f5g6h".to_string()),
+                through: Quirk::WasmValueClassConstructionSkipsItsCompanion,
+            }),
             otherwise: &[],
         }),
         Quirk::WasmReentersSingletonConstruction => Some(Defect {
