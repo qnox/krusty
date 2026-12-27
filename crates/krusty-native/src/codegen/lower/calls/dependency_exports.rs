@@ -463,7 +463,11 @@ impl BodyLowering<'_, '_, '_> {
                 let mut supplied = arguments.into_iter();
                 // A member's receiver leads the operands and a suspend declaration's continuation
                 // ends them; the masks number the parameters between.
-                let receiver_operands = call.unmasked_receiver_operands();
+                // A forwarder's entry numbers its receiver among the masked operands.
+                let receiver_operands = match provider.export.forwards_receiver {
+                    true => 0,
+                    false => call.unmasked_receiver_operands(),
+                };
                 let parameters = declared.len() - receiver_operands - usize::from(coroutine);
                 let masks = krusty::backend::default_arguments::omission_masks(
                     parameters,

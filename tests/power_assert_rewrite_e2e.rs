@@ -337,6 +337,13 @@ fun chosen(n: Int) {
     require(when { n > 0 -> n > 1; else -> n < -1 })
 }
 
+fun contained(n: Int, known: List<Int>, text: String) {
+    require(n in known)
+    require(n !in known)
+    require(!(n in known))
+    require("a" in text)
+}
+
 fun worded(count: Int) {
     require(count == 3) { "count was $count" }
 }
