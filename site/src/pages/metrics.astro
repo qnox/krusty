@@ -417,12 +417,12 @@ const slot = plotW / Math.max(1, runs.length - 1);
       <div class="section-head">
         <p class="eyebrow">Compiler plugins</p>
         <h2>Plugin tests</h2>
-        <p>Each plugin's box tests from JetBrains' Kotlin repository, compiled by krusty's built-in implementation of the plugin and by <code>kotlinc</code> with the real one{newest && <> (Kotlin {newest.version})</>}. A case passes when it behaves as <code>kotlinc</code>'s build does, or, for Compose's code-generation cases, when its classes are identical. Cases <code>kotlinc</code> itself cannot run here are left out.</p>
+        <p>Each plugin's box tests from JetBrains' Kotlin repository, compiled by krusty's built-in implementation of the plugin and by <code>kotlinc</code> with the real one{newest && <> (Kotlin {newest.version})</>}. A case counts only when krusty's classes are byte-identical to <code>kotlinc</code>'s. Cases <code>kotlinc</code> itself cannot run here are left out.</p>
       </div>
       {pluginResults ? (
         <div class="table-scroll">
           <table class="table-compact">
-            <thead><tr><th>Plugin</th><th class="num">Built-in implementation</th><th class="num">Byte-identical</th></tr></thead>
+            <thead><tr><th>Plugin</th><th class="num">Built-in implementation: byte-identical</th></tr></thead>
             <tbody>
               {PLUGINS.map(([id, name]) => {
                 const r = pluginResult(id, "rewrite");
@@ -430,11 +430,8 @@ const slot = plotW / Math.max(1, runs.length - 1);
                   <tr>
                     <td>{name}</td>
                     {r ? (
-                      <>
-                        <td class="num">{pct(r.passed, r.applicable)}<div class="sub">{share(r.passed, r.applicable)} cases</div></td>
-                        <td class="num">{pct(r.identical, r.applicable)}<div class="sub">{share(r.identical, r.applicable)} cases</div></td>
-                      </>
-                    ) : <td colspan="2" class="na">not measured yet</td>}
+                      <td class="num">{pct(r.identical, r.applicable)}<div class="sub">{share(r.identical, r.applicable)} cases</div></td>
+                    ) : <td class="na">not measured yet</td>}
                   </tr>
                 );
               })}
