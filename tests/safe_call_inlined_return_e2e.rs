@@ -2,7 +2,9 @@
 //! stack (`dup; ifnull`), as kotlinc does.
 //!
 //! kotlinc's code generator follows a `return` with a `nop`, which defeats that fold, but its
-//! inliner deletes the one in a copied lambda body with the other unreachable code.
+//! inliner deletes the one in a copied lambda body with the other unreachable code. Where the
+//! inline body tests the lambda's result (`takeIf`, `takeUnless`), the test stays behind the return
+//! and the receiver keeps its temporary.
 
 use super::common;
 use super::common::{compare_with_kotlinc_plugin, method_instructions};
@@ -26,6 +28,9 @@ fn a_returning_lambda_leaves_the_safe_call_receiver_on_the_stack() {
         "String letReturn(",
         "String runReturn(",
         "void letReturnUnit(",
+        "int takeIfReturn(",
+        "int takeUnlessReturn(",
+        "int takeIfResult(",
     ] {
         let reference = method_instructions(&built.reference, member);
         assert!(!reference.is_empty(), "{member} not found");
