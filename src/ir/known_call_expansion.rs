@@ -42,26 +42,14 @@ impl IrFile {
                     }
                     continue;
                 }
-                let IrExpr::Call {
-                    callee,
-                    dispatch_receiver: None,
-                    args,
-                } = self.expr(site).clone()
-                else {
-                    continue;
-                };
-                let Callee::Local {
-                    function,
-                    type_arguments,
-                } = *callee
-                else {
+                let Some((function, operands)) = self.known_target(site) else {
                     continue;
                 };
                 let Some(&inner) = candidates.get(&function) else {
                     continue;
                 };
-                if !type_arguments.is_empty()
-                    || args.len() != self.functions[function as usize].params.len()
+                let target = &self.functions[function as usize];
+                if operands.len() != target.params.len() + usize::from(target.dispatch_receiver.is_some())
                 {
                     continue;
                 }
@@ -71,7 +59,7 @@ impl IrFile {
                     InlineBodySplice {
                         function,
                         body: inner,
-                        operands: args.into_iter().map(InlineOperand::Value).collect(),
+                        operands: operands.into_iter().map(InlineOperand::Value).collect(),
                         bindings: &no_bindings,
                         reified_bindings: &no_bindings,
                         statement,
@@ -99,6 +87,48 @@ impl IrFile {
             }
         }
         expanded
+    }
+
+    /// The function a call or member call names exactly, and its operands in the order the function
+    /// takes them (the dispatch receiver first). A call by `Callee::Local` is direct by
+    /// construction; a member call is direct when its class is final, so no other body can answer it.
+    fn known_target(&self, site: ExprId) -> Option<(u32, Vec<ExprId>)> {
+        match self.expr(site).clone() {
+            IrExpr::Call {
+                callee,
+                dispatch_receiver,
+                args,
+            } => match *callee {
+                Callee::Local {
+                    function,
+                    type_arguments,
+                } if type_arguments.is_empty() => {
+                    Some((function, dispatch_receiver.into_iter().chain(args).collect()))
+                }
+                _ => None,
+            },
+            IrExpr::MethodCall {
+                class,
+                index,
+                receiver,
+                args,
+                type_arguments,
+            } if type_arguments.is_empty() => {
+                let declaration = &self.classes[class as usize];
+                let exact = !(declaration.is_open
+                    || declaration.is_abstract
+                    || declaration.is_sealed
+                    || declaration.is_interface
+                    || declaration.is_enum);
+                if !exact {
+                    return None;
+                }
+                let function = *declaration.methods.get(index as usize)?;
+                let supplied: Option<Vec<ExprId>> = args.into_iter().collect();
+                Some((function, std::iter::once(receiver).chain(supplied?).collect()))
+            }
+            _ => None,
+        }
     }
 
     /// Expand the construction at `site` into an allocation without its constructor followed by the
@@ -262,7 +292,7 @@ impl IrFile {
             let Some(body) = function.body else {
                 continue;
             };
-            if suspend.contains(&(index as u32)) || function.dispatch_receiver.is_some() {
+            if suspend.contains(&(index as u32)) {
                 continue;
             }
             let mut nodes = HashSet::default();
@@ -296,7 +326,12 @@ impl IrFile {
         crate::inline_expansion::mark_subtree(self, body, &mut nodes);
         let mut sites: Vec<ExprId> = nodes
             .into_iter()
-            .filter(|&node| matches!(self.expr(node), IrExpr::Call { .. } | IrExpr::New { .. }))
+            .filter(|&node| {
+                matches!(
+                    self.expr(node),
+                    IrExpr::Call { .. } | IrExpr::New { .. } | IrExpr::MethodCall { .. }
+                )
+            })
             .collect();
         sites.sort_unstable();
         sites
