@@ -733,6 +733,7 @@ mod tests {
             krusty::ir::DeclarationAnnotations::new(vec![krusty::ir::RetainedAnnotation {
                 retention: krusty::ir::AnnoRetention::Binary,
                 annotation: krusty::ir::AppliedAnnotation {
+                    source_line: 0,
                     internal: krusty::types::wk::jvm_name(),
                     values: vec![(
                         "name".into(),
@@ -888,6 +889,7 @@ mod tests {
             krusty::ir::DeclarationAnnotations::new(vec![krusty::ir::RetainedAnnotation {
                 retention: krusty::ir::AnnoRetention::Binary,
                 annotation: krusty::ir::AppliedAnnotation {
+                    source_line: 0,
                     internal: krusty::types::wk::jvm_name(),
                     values: vec![(
                         "name".into(),

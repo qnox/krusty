@@ -1141,6 +1141,7 @@ mod tests {
             DeclarationAnnotations::new(vec![RetainedAnnotation {
                 retention: AnnoRetention::Runtime,
                 annotation: AppliedAnnotation {
+                    source_line: 0,
                     internal: type_name("kotlin/jvm/JvmStatic"),
                     values: Vec::new(),
                     written_order: None,
