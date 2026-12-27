@@ -1236,6 +1236,11 @@ pub(super) struct PendingFinally {
 }
 
 impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
+    /// The function this body is being lowered for; see [`enclosing_function_name`].
+    fn lowered_function(&self) -> String {
+        enclosing_function_name(&self.file.ir, &self.scope)
+    }
+
     /// How a semantic type is carried in this file; see [`FileLowering::carrier`].
     fn carrier(&self, ty: Ty) -> Carrier {
         self.file.carrier(ty)
@@ -1591,7 +1596,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     return Ok(());
                 }
                 let Some(&(variable, ty)) = self.values.get(&var) else {
-                    return Err("an assignment to an undeclared local".into());
+                    return Err(format!(
+                        "an assignment to the undeclared local {var} in {}",
+                        self.lowered_function()
+                    )
+                    .into());
                 };
                 let value = self.coerce(value, ty)?;
                 if self.terminated {
@@ -2004,7 +2013,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     return Ok(None);
                 }
                 let Some(&(variable, _)) = self.values.get(&slot) else {
-                    return Err("a read of an undeclared local".into());
+                    return Err(format!(
+                        "a read of the undeclared local {slot} in {}",
+                        self.lowered_function()
+                    )
+                    .into());
                 };
                 Ok(Some(self.builder.use_var(variable)))
             }
@@ -2942,4 +2955,60 @@ pub(crate) struct ModuleInterfaceNumbers {
     pub(crate) extended: krusty::backend::class_tables::module_interfaces::ExtendedNumbers,
     /// The number of each dependency interface member a file calls, by its interface identity.
     pub(crate) dependency: HashMap<Vec<u8>, u32>,
+}
+
+/// The function a body is lowered for, spelled for a diagnostic: its declaring class and name as
+/// `` `Owner.name` ``, or a description of the body when no function encloses it.
+fn enclosing_function_name(ir: &krusty::ir::IrFile, scope: &krusty::ir::IrEnclosure) -> String {
+    use krusty::ir::IrEnclosure;
+    let function = match scope {
+        IrEnclosure::Function(function)
+        | IrEnclosure::DefaultFunction(function)
+        | IrEnclosure::Lambda(function)
+        | IrEnclosure::VersionWrapper { function, .. } => *function,
+        _ => return "a body outside any function".to_owned(),
+    };
+    let function = &ir.functions[function as usize];
+    match function.dispatch_receiver {
+        Some(owner) => format!("`{}.{}`", owner.render(), function.name),
+        None => format!("`{}`", function.name),
+    }
+}
+
+#[cfg(test)]
+mod enclosing_function_tests {
+    use super::enclosing_function_name;
+    use krusty::ir::{IrEnclosure, IrFile, IrFunction};
+    use krusty::types::{type_name, Ty};
+
+    fn function(ir: &mut IrFile, name: &str, owner: Option<&str>) -> u32 {
+        ir.add_fun(IrFunction {
+            name: name.to_string(),
+            params: Vec::new(),
+            ret: Ty::Unit,
+            body: None,
+            is_static: owner.is_none(),
+            dispatch_receiver: owner.map(type_name),
+            param_checks: Vec::new(),
+        })
+    }
+
+    #[test]
+    fn a_member_is_named_with_its_class_and_a_top_level_function_alone() {
+        let mut ir = IrFile::default();
+        let member = function(&mut ir, "invokeSuspend", Some("pkg/Continuation$1"));
+        let top_level = function(&mut ir, "run", None);
+        assert_eq!(
+            enclosing_function_name(&ir, &IrEnclosure::Function(member)),
+            "`pkg/Continuation$1.invokeSuspend`"
+        );
+        assert_eq!(
+            enclosing_function_name(&ir, &IrEnclosure::Function(top_level)),
+            "`run`"
+        );
+        assert_eq!(
+            enclosing_function_name(&ir, &IrEnclosure::File),
+            "a body outside any function"
+        );
+    }
 }
