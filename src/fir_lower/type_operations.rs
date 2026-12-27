@@ -8,6 +8,16 @@ use super::{BodyLowering, FirLoweringFailure};
 
 use crate::ir::admits_null_at_runtime;
 
+/// What a run-time type operation names for `target`: `T & Any` is tested through `T`'s compact
+/// non-null face, which a reified `T`'s substitution and marker read.
+fn runtime_type_operand(target: Ty) -> Ty {
+    match target.kind() {
+        TyKind::DefinitelyNotNull(parameter) => parameter.definitely_non_null(),
+        TyKind::Nullable(inner) => Ty::nullable(runtime_type_operand(inner)),
+        _ => target,
+    }
+}
+
 impl BodyLowering<'_> {
     /// `operand is target` (or `!is`), with the one case the LANGUAGE settles folded.
     ///
@@ -113,6 +123,7 @@ impl BodyLowering<'_> {
         operand_id: FirExprId,
         target: Ty,
     ) -> Result<ExprId, FirLoweringFailure> {
+        let target = runtime_type_operand(target);
         let operand_ty = self
             .body
             .expr(operand_id)

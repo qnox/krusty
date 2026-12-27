@@ -4755,7 +4755,7 @@ fn bottom_array_initializer_keeps_the_contextual_element_type() {
 fn generic_overloads_use_the_primary_class_bound_for_declaration_identity() {
     let (body, _) = checked_function_body_with_platform(
         "// WITH_STDLIB\n\
-         fun <T> choose(value: T): Any = value\n\
+         fun <T> choose(value: T): Any = \"any\"\n\
          fun <T> choose(value: T): CharSequence where T : Comparable<T> = \"comparable\"\n\
          fun <T> choose(value: T): String where T : Comparable<T>, T : Number = \"number\"\n\
          fun selected(value: Int): String = choose(value)\n",

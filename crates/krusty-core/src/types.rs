@@ -1588,34 +1588,13 @@ impl Ty {
                 .map(|part| render(*part))
                 .collect::<Vec<_>>()
                 .join(" & "),
-            // kotlinc words a capture by its projection alone; the identity stays in `name`.
-            // Captures of one projection that a single diagnostic tells apart are numbered in
-            // order of appearance across `context`, as kotlinc numbers them.
-            TyKind::Captured(id, bounds) => {
-                let mut mentioned = Vec::new();
-                for ty in context {
-                    ty.captures_in_order(&mut mentioned);
-                }
-                let same = mentioned
-                    .iter()
-                    .filter(|(_, projection)| *projection == bounds.projection)
-                    .map(|(known, _)| *known)
-                    .collect::<Vec<_>>();
-                // The projection names a parameter as written, without its owner.
-                let name = format!(
-                    "CapturedType({})",
-                    bounds.projection.source_name_with_classifier_in(
-                        context,
-                        &|name| type_parameter_source_name(name).to_string(),
-                        classifier,
-                        platform_upper_bound,
-                    )
-                );
-                match same.iter().position(|known| *known == id) {
-                    Some(position) if same.len() > 1 => format!("{name}#{}", position + 1),
-                    _ => name,
-                }
-            }
+            TyKind::Captured(id, bounds) => diagnostic_rendering::captured_type(
+                id,
+                bounds.projection,
+                context,
+                classifier,
+                platform_upper_bound,
+            ),
             // A call's variable is never published; a diagnostic about one is worded by the formal
             // it stands for.
             TyKind::TyParam(n, _) | TyKind::Var(n, _) => type_parameter(n.as_str()),
