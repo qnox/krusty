@@ -53,9 +53,9 @@ fn astore(slot: u16) -> I {
 fn call(name: &str) -> I {
     I::Insn(Insn::Method {
         op: 0xb6,
-        owner: "fixture/Owner".to_string(),
-        name: name.to_string(),
-        desc: "()Ljava/lang/Object;".to_string(),
+        owner: "fixture/Owner".to_string().into(),
+        name: name.to_string().into(),
+        desc: "()Ljava/lang/Object;".to_string().into(),
         interface: false,
     })
 }
@@ -64,9 +64,9 @@ fn call(name: &str) -> I {
 fn field(desc: &str) -> I {
     I::Insn(Insn::Field {
         op: 0xb2,
-        owner: "fixture/Owner".to_string(),
-        name: "f".to_string(),
-        desc: desc.to_string(),
+        owner: "fixture/Owner".to_string().into(),
+        name: "f".to_string().into(),
+        desc: desc.to_string().into(),
     })
 }
 
@@ -77,9 +77,9 @@ fn string() -> I {
 fn intrinsic(name: &str, desc: &str) -> I {
     I::Insn(Insn::Method {
         op: 0xb8,
-        owner: "kotlin/jvm/internal/Intrinsics".to_string(),
-        name: name.to_string(),
-        desc: desc.to_string(),
+        owner: "kotlin/jvm/internal/Intrinsics".to_string().into(),
+        name: name.to_string().into(),
+        desc: desc.to_string().into(),
         interface: false,
     })
 }
@@ -94,7 +94,7 @@ fn expression_check() -> I {
 fn cast() -> I {
     I::Insn(Insn::Type {
         op: 0xc0,
-        class: "java/lang/String".to_string(),
+        class: "java/lang/String".to_string().into(),
     })
 }
 
@@ -589,9 +589,9 @@ fn a_non_null_cast_check_keeps_its_value_on_the_stack_before_the_checkcast() {
 fn expression_null_check_identity_includes_its_descriptor() {
     let check = |owner: &str, desc: &str| Insn::Method {
         op: 0xb8,
-        owner: owner.to_string(),
-        name: "checkNotNullExpressionValue".to_string(),
-        desc: desc.to_string(),
+        owner: owner.to_string().into(),
+        name: "checkNotNullExpressionValue".to_string().into(),
+        desc: desc.to_string().into(),
         interface: false,
     };
     assert!(is_expression_null_check(&check(
@@ -1211,9 +1211,9 @@ fn a_label_standing_after_the_null_target_lands_after_its_pop() {
             },
             Insn::Method {
                 op: 0xb6,
-                owner: "fixture/Owner".to_string(),
-                name: "touch".to_string(),
-                desc: "()Ljava/lang/Object;".to_string(),
+                owner: "fixture/Owner".to_string().into(),
+                name: "touch".to_string().into(),
+                desc: "()Ljava/lang/Object;".to_string().into(),
                 interface: false,
             },
             Insn::Jump {
