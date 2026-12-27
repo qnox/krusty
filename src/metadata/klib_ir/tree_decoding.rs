@@ -11,6 +11,7 @@
 //! except source coordinates.
 
 use crate::fx_hash::HashMap;
+use std::cell::Cell;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
@@ -48,13 +49,32 @@ pub struct KlibIrDeclarationTree {
     pub declaration: KlibIrMember,
 }
 
-/// Decode the top-level declaration `bytes` of one file into a fresh arena.
+thread_local! {
+    /// The arena each decode of this thread fills. Its tables grow to the largest tree seen and are
+    /// reused, so a tree costs one exactly sized allocation per table it uses.
+    static SCRATCH: Cell<KlibIrArena> = Cell::new(KlibIrArena::default());
+}
+
+/// Every item of `items` in a vector of exactly their number. A decoded tree stays resident for as
+/// long as its archive's trees are shared, so its lists keep no spare capacity.
+fn exact<T>(
+    items: impl ExactSizeIterator<Item = Result<T, KlibIrDecodeError>>,
+) -> Result<Vec<T>, KlibIrDecodeError> {
+    let mut output = Vec::with_capacity(items.len());
+    for item in items {
+        output.push(item?);
+    }
+    Ok(output)
+}
+
+/// Decode the top-level declaration `bytes` of one file into its own arena.
 pub(super) fn decode_declaration(
     file: &mut FileTables<'_>,
     bytes: &[u8],
 ) -> Result<KlibIrDeclarationTree, KlibIrDecodeError> {
     let msg = Msg::parse(bytes, 0, DECLARATIONS)?;
     let mut decoder = TreeDecoder::new(file);
+    decoder.arena = SCRATCH.take();
     let declaration = decoder.member(&msg)?;
     Ok(KlibIrDeclarationTree {
         arena: decoder.into_arena(),
@@ -79,16 +99,20 @@ pub(super) fn ir_file_header(
     let ir_file = Msg::parse(bytes, 0, FILES)?;
     let mut decoder = TreeDecoder::new(file);
     let source = decoder.file_reference(&ir_file, 2, 7)?;
-    let package = ir_file
-        .packed(3, "file package")?
-        .into_iter()
-        .map(|segment| decoder.string(segment, "file package"))
-        .collect::<Result<_, _>>()?;
-    let annotations = ir_file
-        .messages(4, "file annotation")?
-        .iter()
-        .map(|annotation| decoder.required_symbol(annotation, 1, "file annotation constructor"))
-        .collect::<Result<_, _>>()?;
+    let package = exact(
+        ir_file
+            .packed(3, "file package")?
+            .into_iter()
+            .map(|segment| decoder.string(segment, "file package")),
+    )?;
+    let annotations = exact(
+        ir_file
+            .messages(4, "file annotation")?
+            .iter()
+            .map(|annotation| {
+                decoder.required_symbol(annotation, 1, "file annotation constructor")
+            }),
+    )?;
     Ok(IrFileHeader {
         annotations,
         declarations: ir_file.packed(1, "declaration ids")?,
@@ -180,17 +204,20 @@ impl<'a> Msg<'a> {
         number: u64,
         context: &str,
     ) -> Result<Vec<Msg<'a>>, KlibIrDecodeError> {
-        self.fields
-            .into_iter()
-            .filter(|field| field.number == number)
-            .map(|field| {
-                Msg::parse(
-                    field.bytes(context, self.entry)?,
-                    field.value_offset,
-                    self.entry,
-                )
-            })
-            .collect()
+        let repeated = || {
+            self.fields
+                .into_iter()
+                .filter(|field| field.number == number)
+        };
+        let mut messages = Vec::with_capacity(repeated().count());
+        for field in repeated() {
+            messages.push(Msg::parse(
+                field.bytes(context, self.entry)?,
+                field.value_offset,
+                self.entry,
+            )?);
+        }
+        Ok(messages)
     }
 
     pub(super) fn varint(
@@ -261,16 +288,19 @@ impl<'t, 'a> TreeDecoder<'t, 'a> {
         }
     }
 
-    /// The finished arena, without the spare capacity growing it left. A decoded tree stays
-    /// resident for as long as its archive's trees are shared, so slack would outlive the decode.
+    /// The finished arena, copied out of the decoder's tables at its exact size. The emptied
+    /// tables are left for this thread's next decode.
     fn into_arena(self) -> KlibIrArena {
-        let mut arena = self.arena;
-        arena.exprs.shrink_to_fit();
-        arena.types.shrink_to_fit();
-        arena.functions.shrink_to_fit();
-        arena.classes.shrink_to_fit();
-        arena.variables.shrink_to_fit();
-        arena.abbreviations.shrink_to_fit();
+        let mut filled = self.arena;
+        let arena = KlibIrArena {
+            exprs: filled.exprs.drain(..).collect(),
+            types: filled.types.drain(..).collect(),
+            functions: filled.functions.drain(..).collect(),
+            classes: filled.classes.drain(..).collect(),
+            variables: filled.variables.drain(..).collect(),
+            abbreviations: filled.abbreviations.drain(..).collect(),
+        };
+        SCRATCH.set(filled);
         arena
     }
 
@@ -432,8 +462,9 @@ impl<'t, 'a> TreeDecoder<'t, 'a> {
         msg: &Msg<'_>,
         number: u64,
     ) -> Result<Vec<KlibIrTypeArgument>, KlibIrDecodeError> {
-        let mut arguments = Vec::new();
-        for code in msg.packed(number, "type argument")? {
+        let codes = msg.packed(number, "type argument")?;
+        let mut arguments = Vec::with_capacity(codes.len());
+        for code in codes {
             arguments.push(if code == 0 {
                 KlibIrTypeArgument::Star
             } else {
@@ -610,10 +641,11 @@ impl<'t, 'a> TreeDecoder<'t, 'a> {
         number: u64,
         context: &str,
     ) -> Result<Vec<KlibIrExprId>, KlibIrDecodeError> {
-        msg.messages(number, context)?
-            .iter()
-            .map(|expression| self.expression(expression))
-            .collect()
+        exact(
+            msg.messages(number, context)?
+                .iter()
+                .map(|expression| self.expression(expression)),
+        )
     }
 
     /// An argument slot: `IrMissingExpression` is an argument the call does not supply.
@@ -690,10 +722,7 @@ impl<'t, 'a> TreeDecoder<'t, 'a> {
                 (arguments, access.packed(4, "type argument")?)
             }
         };
-        let type_arguments = types
-            .into_iter()
-            .map(|raw| self.optional_type(Some(raw)))
-            .collect::<Result<_, _>>()?;
+        let type_arguments = exact(types.into_iter().map(|raw| self.optional_type(Some(raw))))?;
         let origin = match origin {
             Some(number) => self.optional_string(msg, number, "origin")?,
             None => None,
@@ -788,8 +817,9 @@ impl<'t, 'a> TreeDecoder<'t, 'a> {
                 value: self.required_expression(op, 2, "returned value")?,
             },
             13 => {
-                let mut branches = Vec::new();
-                for statement in op.messages(1, "when branch")? {
+                let statements = op.messages(1, "when branch")?;
+                let mut branches = Vec::with_capacity(statements.len());
+                for statement in statements {
                     let branch = statement.required(5, "when branch")?;
                     branches.push(KlibIrBranch {
                         condition: self.required_expression(&branch, 1, "branch condition")?,
@@ -873,8 +903,9 @@ impl<'t, 'a> TreeDecoder<'t, 'a> {
             30 => K::Throw(self.required_expression(op, 1, "thrown value")?),
             31 => {
                 let result = self.required_expression(op, 1, "try result")?;
-                let mut catches = Vec::new();
-                for statement in op.messages(2, "catch")? {
+                let statements = op.messages(2, "catch")?;
+                let mut catches = Vec::with_capacity(statements.len());
+                for statement in statements {
                     let catch = statement.required(6, "catch")?;
                     let parameter = self.variable(&catch.required(1, "catch parameter")?)?;
                     catches.push(KlibIrCatch {
@@ -890,8 +921,9 @@ impl<'t, 'a> TreeDecoder<'t, 'a> {
             }
             32 => {
                 let element_type = self.ty(op.required_varint(1, "vararg element type")?)?;
-                let mut elements = Vec::new();
-                for element in op.messages(2, "vararg element")? {
+                let messages = op.messages(2, "vararg element")?;
+                let mut elements = Vec::with_capacity(messages.len());
+                for element in messages {
                     let (kind, value) = element
                         .oneof(1..=2, "vararg element")?
                         .ok_or_else(|| element.error("vararg element is empty"))?;
@@ -998,10 +1030,11 @@ impl<'t, 'a> TreeDecoder<'t, 'a> {
         msg: &Msg<'_>,
         number: u64,
     ) -> Result<Vec<KlibIrStatement>, KlibIrDecodeError> {
-        msg.messages(number, "statement")?
-            .iter()
-            .map(|statement| self.statement(statement))
-            .collect()
+        exact(
+            msg.messages(number, "statement")?
+                .iter()
+                .map(|statement| self.statement(statement)),
+        )
     }
 
     fn statement(&mut self, msg: &Msg<'_>) -> Result<KlibIrStatement, KlibIrDecodeError> {
@@ -1050,10 +1083,11 @@ impl<'t, 'a> TreeDecoder<'t, 'a> {
         msg: &Msg<'_>,
         number: u64,
     ) -> Result<Vec<KlibIrAnnotation>, KlibIrDecodeError> {
-        msg.messages(number, "annotation")?
-            .iter()
-            .map(|annotation| self.annotation(annotation))
-            .collect()
+        exact(
+            msg.messages(number, "annotation")?
+                .iter()
+                .map(|annotation| self.annotation(annotation)),
+        )
     }
 
     /// The `IrDeclarationBase` a declaration message carries as its field 1.
@@ -1094,8 +1128,8 @@ impl<'t, 'a> TreeDecoder<'t, 'a> {
         let relative = msg.packed(5, "line start offset delta")?;
         let line_start_offsets = if relative.is_empty() {
             msg.packed(2, "line start offset")?
-                .into_iter()
-                .map(int32)
+                .iter()
+                .map(|&offset| int32(offset))
                 .collect()
         } else {
             let mut offsets = Vec::with_capacity(relative.len());
@@ -1185,15 +1219,17 @@ impl<'t, 'a> TreeDecoder<'t, 'a> {
         msg: &Msg<'_>,
         number: u64,
     ) -> Result<Vec<KlibIrTypeParameter>, KlibIrDecodeError> {
-        let mut parameters = Vec::new();
-        for parameter in msg.messages(number, "type parameter")? {
+        let messages = msg.messages(number, "type parameter")?;
+        let mut parameters = Vec::with_capacity(messages.len());
+        for parameter in messages {
             let base = self.base(&parameter)?;
             let name = self.string(parameter.required_varint(2, "type parameter name")?, "name")?;
-            let supertypes = parameter
-                .packed(3, "type parameter bound")?
-                .into_iter()
-                .map(|raw| self.ty(raw))
-                .collect::<Result<_, _>>()?;
+            let supertypes = exact(
+                parameter
+                    .packed(3, "type parameter bound")?
+                    .into_iter()
+                    .map(|raw| self.ty(raw)),
+            )?;
             parameters.push(KlibIrTypeParameter {
                 base,
                 name,
@@ -1225,20 +1261,22 @@ impl<'t, 'a> TreeDecoder<'t, 'a> {
             .message(4, "dispatch receiver")?
             .map(|p| self.parameter(&p))
             .transpose()?;
-        let context_parameters = function
-            .messages(9, "context parameter")?
-            .iter()
-            .map(|p| self.parameter(p))
-            .collect::<Result<_, _>>()?;
+        let context_parameters = exact(
+            function
+                .messages(9, "context parameter")?
+                .iter()
+                .map(|p| self.parameter(p)),
+        )?;
         let extension_receiver = function
             .message(5, "extension receiver")?
             .map(|p| self.parameter(&p))
             .transpose()?;
-        let regular_parameters = function
-            .messages(6, "regular parameter")?
-            .iter()
-            .map(|p| self.parameter(p))
-            .collect::<Result<_, _>>()?;
+        let regular_parameters = exact(
+            function
+                .messages(6, "regular parameter")?
+                .iter()
+                .map(|p| self.parameter(p)),
+        )?;
         let body = function
             .varint(7, "function body")?
             .map(|raw| self.statement_body_entry(raw, "function body"))
@@ -1248,11 +1286,11 @@ impl<'t, 'a> TreeDecoder<'t, 'a> {
         let (overridden, prepared_inline_file) = if constructor {
             (Vec::new(), None)
         } else {
-            let overridden = msg
-                .packed(2, "overridden function")?
-                .into_iter()
-                .map(|code| self.symbol(code))
-                .collect::<Result<_, _>>()?;
+            let overridden = exact(
+                msg.packed(2, "overridden function")?
+                    .into_iter()
+                    .map(|code| self.symbol(code)),
+            )?;
             let file = msg
                 .varint(3, "prepared inline file entry")?
                 .map(|id| self.indexed_file_entry(msg, id))
@@ -1381,21 +1419,22 @@ impl<'t, 'a> TreeDecoder<'t, 'a> {
             .map(|p| self.parameter(&p))
             .transpose()?;
         let type_parameters = self.type_parameters(msg, 4)?;
-        let mut members = Vec::new();
-        for member in msg.messages(5, "class member")? {
+        let messages = msg.messages(5, "class member")?;
+        let mut members = Vec::with_capacity(messages.len());
+        for member in messages {
             members.push(self.member(&member)?);
         }
-        let supertypes = msg
-            .packed(6, "supertype")?
-            .into_iter()
-            .map(|raw| self.ty(raw))
-            .collect::<Result<_, _>>()?;
+        let supertypes = exact(
+            msg.packed(6, "supertype")?
+                .into_iter()
+                .map(|raw| self.ty(raw)),
+        )?;
         let value_class_representation = self.value_class_representation(msg)?;
-        let sealed_subclasses = msg
-            .packed(8, "sealed subclass")?
-            .into_iter()
-            .map(|code| self.symbol(code))
-            .collect::<Result<_, _>>()?;
+        let sealed_subclasses = exact(
+            msg.packed(8, "sealed subclass")?
+                .into_iter()
+                .map(|code| self.symbol(code)),
+        )?;
         let id = KlibIrClassId(u32::try_from(self.arena.classes.len()).expect("arena fits u32"));
         self.arena.classes.push(KlibIrClass {
             base,
@@ -1438,11 +1477,10 @@ impl<'t, 'a> TreeDecoder<'t, 'a> {
                         types.len()
                     )));
                 }
-                let underlying_properties = names
-                    .into_iter()
-                    .zip(types)
-                    .map(|(name, ty)| Ok((self.string(name, "underlying property")?, self.ty(ty)?)))
-                    .collect::<Result<_, KlibIrDecodeError>>()?;
+                let underlying_properties =
+                    exact(names.into_iter().zip(types).map(|(name, ty)| {
+                        Ok((self.string(name, "underlying property")?, self.ty(ty)?))
+                    }))?;
                 Ok(Some(KlibIrValueClassRepresentation::MultiField {
                     underlying_properties,
                 }))
@@ -1641,6 +1679,20 @@ mod tests {
         assert_eq!(arena.classes.capacity(), arena.classes.len());
         assert_eq!(arena.variables.capacity(), arena.variables.len());
         assert_eq!(arena.abbreviations.capacity(), arena.abbreviations.len());
+    }
+
+    #[test]
+    fn the_lists_of_a_decoded_tree_keep_no_spare_capacity() {
+        let mut call = varint_field(1, symbol(0, FUNCTION));
+        call.extend(bytes_field(5, &get_value(1)));
+        let (arena, id) = decode(&bytes_field(8, &call));
+        let KlibIrExprKind::Call { access, .. } = &arena.expr(id).kind else {
+            panic!("{:?}", arena.expr(id));
+        };
+        let KlibIrArguments::Flat(arguments) = &access.arguments else {
+            panic!("{:?}", access.arguments);
+        };
+        assert_eq!((arguments.len(), arguments.capacity()), (1, 1));
     }
 
     #[test]
