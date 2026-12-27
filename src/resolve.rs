@@ -32835,6 +32835,7 @@ impl<'a> Checker<'a> {
         set: bool,
         args: &[ExprId],
         arg_tys: &[Ty],
+        erased: crate::libraries::ParamFlags,
     ) -> bool {
         let Some(parameters) =
             indexed_operator_argument_parameters(params, vararg_index, arg_tys.len(), set)
@@ -32848,7 +32849,18 @@ impl<'a> Checker<'a> {
             } else {
                 declared
             };
-            self.expect_call_arg(scope, expected, args[source], arg_tys[source]);
+            // A parameter the platform passes erased asserts no argument.
+            self.expect_call_arg_labeled(
+                scope,
+                ParameterTypeExpectation {
+                    enhanced: erased.get(parameter).copied().unwrap_or(false),
+                    ..ParameterTypeExpectation::new(expected, expected)
+                },
+                args[source],
+                arg_tys[source],
+                false,
+                None,
+            );
         }
         true
     }
@@ -36407,9 +36419,15 @@ impl<'a> Checker<'a> {
                     .call_sig
                     .vararg_index
                     .and_then(|index| index.checked_sub(selected.context_count));
-                if !self
-                    .expect_indexed_operator_params(scope, &params, vararg, false, &indices, &its)
-                {
+                if !self.expect_indexed_operator_params(
+                    scope,
+                    &params,
+                    vararg,
+                    false,
+                    &indices,
+                    &its,
+                    selected.call_sig.erased_params,
+                ) {
                     return self.set(e, Ty::Error);
                 }
                 if !self.commit_indexed_operator_arguments(

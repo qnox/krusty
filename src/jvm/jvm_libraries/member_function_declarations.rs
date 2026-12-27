@@ -302,6 +302,14 @@ impl JvmLibraries {
                             scope_name,
                             &m.descriptor,
                         );
+                        if collection_erases_argument(
+                            &self.cp,
+                            builtin_cn,
+                            scope_name,
+                            &m.descriptor,
+                        ) {
+                            call_sig.erased_params = vec![true; params.len()].into();
+                        }
                         let callable = LibraryCallable {
                             return_value_status: m.return_value_status,
                             annotations: m.annotations.clone(),

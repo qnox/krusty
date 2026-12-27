@@ -735,6 +735,11 @@ impl Checker<'_> {
                             .get(parameter)
                             .copied()
                             .unwrap_or(false)
+                        || call_sig
+                            .erased_params
+                            .get(parameter)
+                            .copied()
+                            .unwrap_or(false)
                         || matches!(callee, CalleeDeclaration::Member { member, .. }
                             if self.parameter_expectation_is_enhanced(call, member, parameter))),
                 callback_declaration,

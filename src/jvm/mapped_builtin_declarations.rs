@@ -41,6 +41,9 @@ pub enum CollectionBridgeFailure {
 pub struct CollectionBridgePolicy {
     pub checked_parameters: &'static [u16],
     pub failure: CollectionBridgeFailure,
+    /// kotlinc's erased collection parameter (`ERASED_COLLECTION_PARAMETER_SIGNATURES`): the one
+    /// parameter is passed as the JVM `Object` it is declared as, so a call asserts no argument.
+    pub erases_argument: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +54,7 @@ struct CollectionBridgePolicyRow {
     kind: MappedBuiltinMemberKind,
     checked_parameters: &'static [u16],
     failure: CollectionBridgeFailure,
+    erases_argument: bool,
 }
 
 /// JVM type-safe collection policy from kotlinc's special generic signatures. Declaration shape
@@ -144,6 +148,11 @@ fn collection_bridge_policies() -> &'static [CollectionBridgePolicyRow] {
                     kind: Function,
                     checked_parameters,
                     failure,
+                    // The single-argument members whose neutral result is fixed are kotlinc's
+                    // erased signatures; `getOrDefault` returns its argument and `remove(key,
+                    // value)` takes two, so both keep their generic parameters.
+                    erases_argument: checked_parameters.len() == 1
+                        && !matches!(failure, Argument(_)),
                 }
             },
         )
@@ -169,6 +178,7 @@ pub fn collection_bridge_policy_for_declaration(
         .map(|row| CollectionBridgePolicy {
             checked_parameters: row.checked_parameters,
             failure: row.failure,
+            erases_argument: row.erases_argument,
         })
 }
 
