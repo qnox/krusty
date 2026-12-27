@@ -321,7 +321,8 @@ impl BodyLowering<'_> {
             current = self.ir.add_expr(
                 IrExpr::type_op(op, current, effective_to)
                     .with_same_erased_upper_bound(same_erased_upper_bound)
-                    .with_upcast(upcast),
+                    .with_upcast(upcast)
+                    .with_flow_proven(true),
             );
             self.ir.set_logical_type(current, effective_to);
             current_ty = effective_to;
