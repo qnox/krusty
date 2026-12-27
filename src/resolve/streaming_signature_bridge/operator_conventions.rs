@@ -176,9 +176,7 @@ impl ProductionSignatureSemantics<'_> {
                     .map(Some);
             }
         }
-        crate::fir::ResolvedTy::new(result)
-            .map(Some)
-            .map_err(|_| Self::failure())
+        Self::resolved(result).map(Some)
     }
 
     fn select_local_operator(

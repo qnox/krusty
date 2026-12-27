@@ -169,17 +169,21 @@ fn run_live(
         .expect("the exact target's Kotlin stdlib is provisioned");
     let linked_libraries = joined(&[vec![stdlib], libraries].concat());
     let program = work.join("reference-program");
-    let linked = Command::new(lib.with_file_name("bin").join("kotlinc-wasm"))
-        .arg(flag)
+    let mut link = Command::new(lib.with_file_name("bin").join("kotlinc-wasm"));
+    link.arg(flag)
         .arg("-Xir-produce-js")
         .arg("-libraries")
         .arg(linked_libraries)
         .arg(format!("-Xinclude={}", klib.display()))
         .arg("-ir-output-dir")
         .arg(&program)
-        .args(["-ir-output-name", "reference"])
-        .output()
-        .expect("run the reference compiler");
+        .args(["-ir-output-name", "reference"]);
+    let linked = krusty_test_support::live_reference::run_reference(
+        &mut link,
+        "reference-program",
+        krusty_test_support::live_reference::Weight::Light,
+    )
+    .expect("run the reference compiler");
     if !linked.status.success() {
         return Some(Err(format!(
             "reference program: {}",

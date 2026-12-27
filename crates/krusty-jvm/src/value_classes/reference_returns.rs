@@ -163,7 +163,7 @@ pub(super) fn record_reference_returns(
 
 /// Every value a `return` of this function hands back, a guard clause as much as the tail. A
 /// lambda's returns belong to the lambda; only its captures are evaluated here.
-fn collect_returned_values(exprs: &[IrExpr], id: ExprId, out: &mut Vec<ExprId>) {
+pub(super) fn collect_returned_values(exprs: &[IrExpr], id: ExprId, out: &mut Vec<ExprId>) {
     match &exprs[id as usize] {
         IrExpr::Return(Some(value)) => {
             collect_returned_values(exprs, *value, out);

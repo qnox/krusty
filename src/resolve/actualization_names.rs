@@ -297,6 +297,34 @@ fn bind_type(
     }
 }
 
+/// What a `typealias` without `actual` abbreviates.
+fn plain_alias(
+    headers: &crate::fir::StreamedHeaderModule,
+    stub: &crate::fir::DeclarationStub,
+) -> Option<crate::fir::PlainAlias> {
+    if stub.flags.has(crate::fir::DeclarationFlags::ACTUAL) {
+        return None;
+    }
+    let crate::fir::HeaderDeclarationKind::TypeAlias {
+        type_parameters,
+        target,
+        ..
+    } = headers.syntax.declaration(stub.id)?.kind
+    else {
+        return None;
+    };
+    Some(crate::fir::PlainAlias {
+        type_parameters: headers
+            .syntax
+            .type_parameters(type_parameters)
+            .iter()
+            .map(|parameter| parameter.name)
+            .collect(),
+        target,
+        source: stub.source,
+    })
+}
+
 pub(crate) fn actualization_type_bindings(
     headers: &crate::fir::StreamedHeaderModule,
     platform: &dyn SemanticPlatform,
@@ -322,6 +350,9 @@ pub(crate) fn actualization_type_bindings(
     for stub in headers.stubs.iter().filter(is_classifier) {
         if let Some((_, identity)) = compact_classifier_identity(headers, stub) {
             bindings.bind_declaration(stub.id, identity);
+            if let Some(alias) = plain_alias(headers, stub) {
+                bindings.bind_plain_alias(identity, alias);
+            }
         }
     }
     // A classifier's header roots include its primary constructor's parameter types, which the

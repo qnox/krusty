@@ -5,7 +5,7 @@
 //! declared expected type does not accept `null`. The recorded positions become
 //! `Intrinsics.checkNotNullExpressionValue` on the JVM.
 
-use super::{Checker, TypeInfo};
+use super::{Checker, CheckerScope, TypeInfo};
 use crate::ast::{Expr, ExprId};
 use crate::symbol_resolver::ResolvedMember;
 use crate::types::{Ty, TyKind};
@@ -79,6 +79,19 @@ impl Checker<'_> {
         if expected_type_rejects_null(expected) {
             self.platform_narrowings.insert(e, position);
         }
+    }
+
+    /// The value of a `return` in expression position (`x ?: return java()`) leaving the
+    /// function: typed against the declared result, and a platform value is committed to it as a
+    /// return statement commits one.
+    pub(super) fn returned_function_value(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        value: ExprId,
+    ) -> Ty {
+        let returned = self.expr_expected(scope, value, self.ret_ty);
+        self.narrow_platform_value(self.ret_ty, value, PlatformNarrowing::Declaration);
+        returned
     }
 
     /// An extension call's explicit `receiver` is the argument of the extension's receiver
@@ -169,6 +182,19 @@ impl Checker<'_> {
         if self.has_enhanced_call_result(value) {
             self.narrow_platform_value(expected, value, PlatformNarrowing::Declaration);
         }
+    }
+
+    /// Record the selected `get` operator of the subscript `index` over `receiver`. Its receiver
+    /// is the call's receiver like a written call's, so the marks of its type arguments reach the
+    /// element it produces.
+    pub(super) fn record_indexed_get(
+        &mut self,
+        index: ExprId,
+        receiver: ExprId,
+        target: super::ResolvedCall,
+    ) {
+        self.record_flexible_call_inputs(index, Some(receiver), false);
+        self.resolved_calls.insert(index, target);
     }
 
     /// Whether `e` produces an enhanced result: a call whose value carries `EnhancedNullability`,
