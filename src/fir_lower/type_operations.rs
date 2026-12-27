@@ -149,24 +149,12 @@ impl BodyLowering<'_> {
                 plan.same_erased_upper_bound,
             )),
             crate::fir::FirTypeOperation::Cast(plan) => {
-                let (operand, same_erased_upper_bound, upcast) =
-                    match self.declared_cast_operand(operand_id, operand) {
-                        Some((declared_read, declared)) => (
-                            declared_read,
-                            declared.non_null() == target.non_null(),
-                            false,
-                        ),
-                        None => (
-                            operand,
-                            plan.same_erased_upper_bound,
-                            plan.statically_satisfied,
-                        ),
-                    };
+                let operand = self.declared_cast_operand(operand, plan.declared_operand);
                 let cast = self.ir.add_expr(
                     IrExpr::type_op(crate::ir::IrTypeOp::cast_to(target), operand, target)
                         .with_erased(plan.erased)
-                        .with_same_erased_upper_bound(same_erased_upper_bound)
-                        .with_upcast(upcast)
+                        .with_same_erased_upper_bound(plan.same_erased_upper_bound)
+                        .with_upcast(plan.statically_satisfied)
                         .with_narrowed_operand(plan.narrowed_operand)
                         .with_parameter_names(
                             plan.parameter_names
@@ -213,18 +201,11 @@ impl BodyLowering<'_> {
             .ty
             .get();
         let value = self.expression(operand)?;
-        let (value, operand_type, same_erased_upper_bound) =
-            match self.declared_cast_operand(operand, value) {
-                Some((declared_read, declared)) => (
-                    declared_read,
-                    declared,
-                    declared.non_null() == target.non_null(),
-                ),
-                None => (value, operand_type, plan.same_erased_upper_bound),
-            };
+        let value = self.declared_cast_operand(value, plan.declared_operand);
+        let operand_type = plan.declared_operand.unwrap_or(operand_type);
         let shape = crate::ir::SafeCastShape {
             erased: plan.erased,
-            same_erased_upper_bound,
+            same_erased_upper_bound: plan.same_erased_upper_bound,
             reified_target: self.is_reified_type_parameter(target),
         };
         let next_temporary = &mut self.next_temporary;

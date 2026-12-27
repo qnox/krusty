@@ -788,6 +788,9 @@ pub struct FirCastPlan {
     /// The type flow narrowed the operand read to, when it differs from the stored type the cast
     /// takes the operand at.
     pub narrowed_operand: Option<Ty>,
+    /// The declared type of the property the cast reads, when a smart cast narrowed that read:
+    /// the cast takes the declared value, and the plan's other facts are about that type.
+    pub declared_operand: Option<Ty>,
 }
 
 /// Resolver-finalized facts used only by runtime type tests. Casts and null assertions carry no

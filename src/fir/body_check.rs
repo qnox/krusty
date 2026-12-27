@@ -1668,7 +1668,9 @@ impl BodyFirChecker<'_> {
                             same_erased_upper_bound,
                             statically_satisfied,
                             parameter_names,
+                            declared_operand,
                         }) => FirCastPlan {
+                            declared_operand: *declared_operand,
                             erased: *erased,
                             trusts_smart_cast: *trusts_smart_cast,
                             same_erased_upper_bound: *same_erased_upper_bound,
