@@ -17,6 +17,8 @@ pub(super) struct SafeCallChainState {
     null_results: HashMap<Label, u32>,
     /// The safe-call blocks nested inside a chain whose outermost block already marked the chain.
     members: HashSet<u32>,
+    /// The receiver temporaries that share a stable binding's slot instead of holding one.
+    aliased_receivers: HashSet<u32>,
 }
 
 impl SafeCallChainState {
@@ -51,6 +53,15 @@ impl SafeCallChainState {
 
     pub(super) fn take_null_result(&mut self, exit: Label) -> Option<u32> {
         self.null_results.remove(&exit)
+    }
+
+    /// A guard temporary kotlinc's fold removed because its receiver is a stable binding.
+    pub(super) fn mark_aliased_receiver(&mut self, temporary: u32) {
+        self.aliased_receivers.insert(temporary);
+    }
+
+    pub(super) fn is_aliased_receiver(&self, temporary: u32) -> bool {
+        self.aliased_receivers.contains(&temporary)
     }
 
     pub(super) fn mark_member(&mut self, block: u32) {
@@ -107,6 +118,7 @@ impl Emitter<'_> {
             return false;
         }
         self.slots.insert(temporary, (slot, ty));
+        self.safe_call_chains.mark_aliased_receiver(temporary);
         true
     }
 

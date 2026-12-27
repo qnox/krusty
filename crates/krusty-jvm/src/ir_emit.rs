@@ -4150,8 +4150,8 @@ struct Emitter<'a> {
     /// kotlinc's `isInsideCondition`: a `when` branch condition is being emitted, so an inlined
     /// call in it marks its own line again after the inlined code.
     inside_condition: bool,
-    /// Words of the temporary of an elvis whose safe-call left value is being emitted.
-    inside_folded_elvis_safe_call: Option<u16>,
+    /// An elvis whose left value is a safe call is being evaluated.
+    inside_folded_elvis_safe_call: bool,
     /// An operand of an `@InlineOnly` call is being evaluated: kotlinc coerces it into the
     /// inliner's temporary with an ASM type, so a cast it needs maps no nested class.
     inline_only_operand_cast: bool,
@@ -4162,6 +4162,9 @@ struct Emitter<'a> {
     /// Receiver declarations of the block being emitted that take their slot before their operand
     /// is evaluated, because the block reads the receiver more than once.
     receivers_reserved_ahead: krusty::fx_hash::HashSet<ExprId>,
+    /// The temporary a safe-call guard's selector result is stored in, keyed by that guard: kotlinc
+    /// declares it before the selector is evaluated, so the selector's own temporaries sit above it.
+    selector_result_holds: HashMap<u32, (u32, Ty)>,
     /// The operand binding of a same-module inline call being emitted: kotlinc stores the operand
     /// into its parameter slot without marking a line.
     copied_operand_binding: Option<ExprId>,
@@ -4302,10 +4305,11 @@ impl<'a> Emitter<'a> {
             constructor_initializer_class: None,
             render_initializer_boundaries: false,
             inside_condition: false,
-            inside_folded_elvis_safe_call: None,
+            inside_folded_elvis_safe_call: false,
             inline_only_operand_cast: false,
             guard_receiver_declaration: None,
             receivers_reserved_ahead: Default::default(),
+            selector_result_holds: HashMap::default(),
             copied_operand_binding: None,
             copied_frames: Default::default(),
             operand_lines: Default::default(),
