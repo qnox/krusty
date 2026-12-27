@@ -1885,6 +1885,9 @@ fn native_official_member_extension_of_an_object_leaving_a_default_runs_the_defa
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/OmittedDefaultOfObjectMemberExtension.kt"),
         "OmittedDefaultOfObjectMemberExtension",
+    );
+}
+
 /// A consumer passes `Unit` for the type parameter of a library interface's member: the argument is
 /// the `Unit` instance in the erased reference slot.
 #[test]
