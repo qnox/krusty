@@ -42,6 +42,19 @@ impl Body<'_> {
                     })?;
                 }
             }
+            if source == REFERENCE
+                && source_ty.non_null().is_ty_param()
+                && !self.narrows_unchecked
+                && self.is_classifier_cast(target_ty)
+            {
+                // An erased value read as a class of the program is asked for its layout first.
+                if let Some(structure) = self.class_structure(target_ty.non_null())? {
+                    self.keep_reference_that(|body| {
+                        body.code.ref_test(true, HeapType::Concrete(structure));
+                        Ok(())
+                    })?;
+                }
+            }
             // An `Int` stored where a `Byte`, `Short` or `Char` is declared (`b++` on a `Byte`)
             // wraps to that width. `UByte` and `UShort` keep their low bits on the same carrier.
             numeric_conversions::fit(&mut self.code, source_ty, target_ty);
