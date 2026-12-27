@@ -485,12 +485,12 @@ impl Realizer<'_> {
         {
             return operand;
         }
-        // An unsigned constant is not folded: kotlinc converts it with the inline member like any
-        // other unsigned operand.
-        let widening = (self.inlining == HeaderInlining::Kotlinc)
-            .then(|| unsigned_widening(self.ir, operand, target).cloned())
-            .flatten();
-        if let Some(constant) = constant_bound(self.ir, operand).filter(|_| widening.is_none()) {
+        // A wider unsigned type takes the selected conversion on every target: a coercion of the
+        // signed carrier would sign-extend. kotlinc converts an unsigned constant with the inline
+        // member like any other operand, so only a target that inlines nothing folds one.
+        let widening = unsigned_widening(self.ir, operand, target).cloned();
+        let folds = widening.is_none() || self.inlining != HeaderInlining::Kotlinc;
+        if let Some(constant) = constant_bound(self.ir, operand).filter(|_| folds) {
             if let Some(converted) = converted_constant(&constant, target) {
                 let converted = self.add_checked(IrExpr::Const(converted), target);
                 return self.derived_constant(operand, converted);

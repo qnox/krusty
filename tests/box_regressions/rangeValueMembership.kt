@@ -5,6 +5,7 @@ class Ranges(val longs: LongRange, val ulongs: ULongRange, val uints: UIntRange)
     fun ulong(x: ULong) = x in ulongs
     fun byteOfUInt(x: UByte) = x in uints
     fun notUInt(x: UInt) = x !in ulongs
+    fun ulongOfUInt(x: ULong) = x in uints
     fun byteOfLong(x: Byte) = x in longs
     fun smartNullable(chars: CharRange?) = chars != null && 'b' in chars
 }
@@ -36,6 +37,8 @@ fun branch(x: Int, r: IntRange) = when (x) {
 fun smart(x: Int, r: Any) = r is IntRange && x in r
 fun smartValue(x: Any, r: IntRange) = x is Int && x in r
 
+fun literalOfUInt(x: ULong, a: UInt, b: UInt) = x in a..b
+
 fun box(): String {
     val r = 2..4
     val ranges = Ranges(1L..5L, 2uL..6uL, 1u..3u)
@@ -46,9 +49,10 @@ fun box(): String {
         property(1), ranges.long(5L), ranges.ulong(7uL), ranges.byteOfUInt(2u.toUByte()),
         ranges.notUInt(7u), ranges.byteOfLong(3), ranges.smartNullable('a'..'c'),
         ranges.smartNullable(null), smart(3, r), smart(3, "r"), smartValue(3, r),
+        ranges.ulongOfUInt(2uL), ranges.ulongOfUInt(4294967298uL), literalOfUInt(4294967298uL, 1u, 3u),
     ).joinToString("") { if (it) "1" else "0" }
     val branches = "${branch(3, r)}${branch(7, r)}${branch(1, r)}"
     if (made != 3) return "made $made"
-    return if (results == "101111111100111011110101" && branches == "123") "OK"
+    return if (results == "101111111100111011110101100" && branches == "123") "OK"
     else "fail: $results $branches"
 }

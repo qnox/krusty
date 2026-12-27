@@ -231,6 +231,13 @@ pub(crate) fn membership_dependencies(
                     unsigned_widening(ir, membership.value, membership.comparison)
                         .map(|conversion| conversion.function),
                 );
+                for bound in [membership.bounds.first, membership.bounds.last] {
+                    dependencies.conversions.extend(
+                        ir.range_runtime
+                            .unsigned_widening(bound.ty, membership.comparison)
+                            .map(|widening| widening.function),
+                    );
+                }
             }
         }
     }
