@@ -370,11 +370,22 @@ fn missing_plugin_jar_errors(plugins: &krusty::plugins::cli::PluginConfig) -> Ve
     legacy.chain(modern).collect()
 }
 
+/// Whether a fixture asks for krusty's built-in version of a plugin instead of the plugin's jar
+/// under the host. The classes are still compared with the ones kotlinc's plugin writes.
+fn runs_built_in_plugins<'a>(sources: impl IntoIterator<Item = &'a str>) -> bool {
+    sources.into_iter().any(|source| {
+        source
+            .lines()
+            .any(|line| line.trim() == "// BUILT_IN_PLUGINS")
+    })
+}
+
 /// Resolve the native and hosted compiler plugins a unit's command line requests. A harness
 /// failure when a requested jar is missing or rejected.
 fn resolve_box_plugins(
     options: &krusty_cli::cli::Options,
     classpath: &[std::path::PathBuf],
+    built_in: bool,
 ) -> Compiled<ResolvedBoxPlugins> {
     let missing = missing_plugin_jar_errors(&options.plugins);
     if !missing.is_empty() {
@@ -395,7 +406,7 @@ fn resolve_box_plugins(
             classpath: &classpath_strings,
             module_name: &options.module_name,
             codegen_host: false,
-            module_ir_host: true,
+            module_ir_host: !built_in,
             reproduced_releases: &reproduced_releases,
         },
     );
@@ -512,7 +523,7 @@ fn compile_source(
         cp_paths.push(p.to_path_buf());
     }
     // Reuse stable jar/jimage classpaths; scratch directory classpaths die with their compile.
-    let resolved_plugins = resolve_box_plugins(&options, &cp_paths)?;
+    let resolved_plugins = resolve_box_plugins(&options, &cp_paths, runs_built_in_plugins([src]))?;
     let cp = harness_classpath(cp_paths);
     progress("two-pass FIR");
     let started = std::time::Instant::now();
@@ -831,7 +842,8 @@ fn compile_blocks_mixed(
     if let Some(p) = jdk_modules {
         cp_paths.push(p.to_path_buf());
     }
-    let resolved_plugins = resolve_box_plugins(&options, &cp_paths)?;
+    let built_in = runs_built_in_plugins(blocks.iter().map(|(_, source)| source.as_str()));
+    let resolved_plugins = resolve_box_plugins(&options, &cp_paths, built_in)?;
     let cp = compilation_classpath(cp_paths.clone(), friend_paths, overlay);
     report("module two-pass FIR");
     let platform = Box::new(jvm_libraries(&cp, &options));

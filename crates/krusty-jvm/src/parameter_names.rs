@@ -360,9 +360,8 @@ fn function_local_variable(
 ) -> Option<String> {
     if let Some((owner, parameter)) = identity.constructor_receiver() {
         return Some(
-            super::capture_names::constructor_receiver(ir, owner, parameter)
-                .expect("a captured constructor receiver keeps its exact original prefix")
-                .field,
+            super::capture_names::lifted_constructor_receiver(ir, function, owner, parameter)
+                .expect("a captured constructor receiver keeps its exact original prefix"),
         );
     }
     if let IrParameterRole::CapturedReceiver { ordinal } = identity.role {
