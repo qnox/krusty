@@ -65,12 +65,10 @@ impl EmittedShape for Emitter<'_> {
         }
         match self.ir.expr(call) {
             // A member of a class in this file: its receiver, arguments and one invoke. An omitted
-            // argument goes through the `$default` stub's operands and keeps the stored path.
-            IrExpr::MethodCall {
-                class, index, args, ..
-            } => {
+            // argument is the `$default` stub's zero, mask and marker constants.
+            IrExpr::MethodCall { class, index, .. } => {
                 let function = self.ir.classes[*class as usize].methods[*index as usize];
-                args.iter().all(Option::is_some) && !self.ir.suspend_funs.contains(&function)
+                !self.ir.suspend_funs.contains(&function)
             }
             IrExpr::Call {
                 callee,
@@ -78,9 +76,9 @@ impl EmittedShape for Emitter<'_> {
                 args,
                 ..
             } => match &**callee {
-                Callee::Local { function, .. } | Callee::ClassStatic { function, .. } => {
-                    !self.ir.suspend_funs.contains(function)
-                }
+                Callee::Local { function, .. }
+                | Callee::LocalDefault(function)
+                | Callee::ClassStatic { function, .. } => !self.ir.suspend_funs.contains(function),
                 Callee::Static {
                     inline: InlineKind::None,
                     ..
@@ -189,7 +187,8 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
         | IrExpr::ClassConst { .. }
         | IrExpr::EnclosingInstance { .. }
         | IrExpr::UnitInstance => true,
-        // `new; dup; <arguments>; invokespecial`: a direct construction stores nothing either.
+        // `new; dup; <arguments>; invokespecial`: a direct construction stores nothing either, and an
+        // omitted argument is the `$default` constructor's zero, mask and marker constants.
         IrExpr::New { args, .. } if shape.plain_construction(expression) => {
             arguments_movable(ir, args, shape)
         }
@@ -215,7 +214,7 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
             evaluates_without_local_writes(ir, *receiver, shape)
                 && args.iter().all(|argument| {
                     argument
-                        .is_some_and(|argument| evaluates_without_local_writes(ir, argument, shape))
+                        .is_none_or(|argument| evaluates_without_local_writes(ir, argument, shape))
                 })
         }
         // A statement whose value is discarded before the block's value (`getC().x` of a `const`
