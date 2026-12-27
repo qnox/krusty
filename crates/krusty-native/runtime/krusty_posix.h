@@ -43,6 +43,11 @@
 #define KT_SYS_KILL 62
 #define KT_SYS_TGKILL 234
 #define KT_SYS_FCNTL 72
+#define KT_SYS_PSELECT6 270
+#define KT_SYS_FACCESSAT 269
+#define KT_SYS_READLINKAT 267
+#define KT_SYS_RENAMEAT2 316
+#define KT_SYS_GETCWD 79
 #define KT_SYS_ARCH_PRCTL 158
 #define KT_SYS_SCHED_GETAFFINITY 204
 #define KT_SYS_GETDENTS64 217
@@ -56,6 +61,7 @@
 #define KT_SYS_EPOLL_CREATE1 291
 #define KT_SYS_PIPE2 293
 #else /* aarch64 and riscv64 share the generic table */
+#define KT_SYS_GETCWD 17
 #define KT_SYS_EPOLL_CREATE1 20
 #define KT_SYS_EPOLL_CTL 21
 #define KT_SYS_EPOLL_PWAIT 22
@@ -65,6 +71,10 @@
 #define KT_SYS_OPENAT 56
 #define KT_SYS_CLOSE 57
 #define KT_SYS_PIPE2 59
+#define KT_SYS_FACCESSAT 48
+#define KT_SYS_PSELECT6 72
+#define KT_SYS_READLINKAT 78
+#define KT_SYS_RENAMEAT2 276
 #define KT_SYS_GETDENTS64 61
 #define KT_SYS_LSEEK 62
 #define KT_SYS_NEWFSTATAT 79
@@ -141,6 +151,15 @@ void kt_os_thread_set(KOsThread *block);
 
 int *__errno_location(void);
 
+/* The native memory the runtime hands `kotlinx.cinterop.malloc` (krusty_lang.c): the C library's
+   `malloc` family is served from it, so a block either side allocates either side may free. */
+void *Kotlin_interop_malloc(long size, int align);
+void Kotlin_interop_free(void *address);
+size_t kt_interop_block_capacity(void *address);
+void *malloc(size_t size);
+void *memmove(void *destination, const void *source, size_t length);
+void free(void *address);
+
 /* A raw system call's answer as a C library function's: a negated errno in -4095..-1 becomes -1
    with `errno` set; anything else is the answer itself. */
 static inline long kt_posix_result(long answer) {
@@ -197,7 +216,12 @@ static inline long kt_posix_result(long answer) {
 #define KT_SA_RESTORER 0x04000000ul
 #define KT_SA_RESTART 0x10000000
 
+#define KT_ENOENT 2
 #define KT_EBADF 9
+#define KT_EISDIR 21
+#define KT_ELOOP 40
+#define KT_ENAMETOOLONG 36
+#define KT_EOVERFLOW 75
 #define KT_ENOMEM 12
 #define KT_EINVAL 22
 #define KT_EBUSY 16
