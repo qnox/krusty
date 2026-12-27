@@ -13,9 +13,10 @@ use crate::ast::{
     AstEnumEntry, ClassDecl, ClassInit, Decl, DeclId, ExprId, FunBody, FunDecl, PropDecl,
 };
 use crate::fir::{DeclarationId, DeclarationKind, SignatureScope, StreamedHeaderModule};
+use crate::libraries::Callables;
 use crate::symbol_resolver::ScopedValue;
 use crate::symbol_source::SymbolSource;
-use crate::types::{Ty, TypeName};
+use crate::types::{Ty, TypeName, Visibility};
 
 /// Whether a header declaration is an enum entry, which owns its body's members and has no
 /// classifier of its own.
@@ -35,6 +36,29 @@ pub(super) fn enclosing_entry(
         headers.declarations.anchor(declaration)?.owner
     })
     .find(|&declaration| is_enum_entry(headers, declaration))
+}
+
+/// Whether `classifier` declares or inherits a property `name`. A classifier declared in an entry
+/// body is an implicit receiver nearer than the entry, so such a property hides the entry's.
+pub(super) fn declares_property(
+    source: &dyn SymbolSource,
+    classifier: TypeName,
+    name: &str,
+) -> bool {
+    applied_symbol_hierarchy(source, Ty::obj_name(classifier))
+        .into_iter()
+        .any(|(owner, _, depth)| {
+            source
+                .classifier_for_hierarchy(owner)
+                .is_some_and(|declaring| {
+                    declaring
+                        .declared_callables
+                        .get(name)
+                        .into_iter()
+                        .flat_map(Callables::properties)
+                        .any(|property| depth == 0 || property.visibility != Visibility::Private)
+                })
+        })
 }
 
 /// The enclosing enum entry, when nothing nearer than it declares a property `spelling`: a
@@ -62,15 +86,7 @@ fn entry_declaring_scope(
             .values()
             .find(|class| class.stable_declaration == Some(declaration))
     })
-    .any(|class| {
-        applied_symbol_hierarchy(&source, Ty::obj_name(class.internal))
-            .into_iter()
-            .any(|(owner, ..)| {
-                source
-                    .classifier_for_hierarchy(owner)
-                    .is_some_and(|owner| owner.declared_callables.contains_key(spelling))
-            })
-    });
+    .any(|class| declares_property(&source, class.internal, spelling));
     (!hidden).then_some(entry)
 }
 

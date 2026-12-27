@@ -152,6 +152,22 @@ impl Checker<'_> {
                 stable_declaration: None,
             });
         }
+        // Every classifier declared between the entry and this one is a receiver nearer than the
+        // entry, this one included.
+        let nested = class
+            .name
+            .match_indices('.')
+            .skip(2)
+            .map(|(end, _)| &class.name[..end])
+            .chain(std::iter::once(class.name.as_str()))
+            .map(|name| type_name(&class_internal(self.file, name)))
+            .collect::<Vec<_>>();
+        let source = self.fed_source();
+        properties.retain(|property| {
+            !nested
+                .iter()
+                .any(|&nearer| enum_entries::declares_property(&source, nearer, &property.name))
+        });
         properties
     }
 

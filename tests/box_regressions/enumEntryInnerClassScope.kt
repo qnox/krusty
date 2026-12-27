@@ -30,6 +30,24 @@ enum class En(val constructed: String) {
         val second = 3
         val inherited = 4
         override fun x(): String = In().read() + In().inferred()
+    },
+    E3("e") {
+        val v = "e"
+
+        inner class In {
+            val v = "i"
+
+            inner class D {
+                val q = v
+                fun r() = v
+
+                inner class E {
+                    fun s(): String = v + constructed
+                }
+            }
+        }
+
+        override fun x(): String = In().D().q + In().D().r() + In().D().E().s()
     };
 
     val member = "m"
@@ -40,5 +58,7 @@ fun box(): String {
     val result = En.E1.x()
     if (result != "bclmbclm") return result
     val own = En.E2.x()
-    return if (own == "OKOKiOKOKi") "OK" else own
+    if (own != "OKOKiOKOKi") return own
+    val deeper = En.E3.x()
+    return if (deeper == "iiie") "OK" else deeper
 }
