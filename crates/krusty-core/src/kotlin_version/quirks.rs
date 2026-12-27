@@ -12,8 +12,10 @@
 //!
 //! - **A new quirk** is one entry in that table and one `has` test at the place that implements
 //!   the old behavior, read from the compilation's profile. Adding a release to the `kotlin-versions` manifest needs no edit here.
-//! - **Every quirk has a [`QuirkKind`].** krusty reproduces every quirk by default, because kotlinc
-//!   is the specification, and a compilation fixes only the quirks its [`QuirkFixes`] name:
+//! - **Every quirk has a [`QuirkKind`].** The JVM reproduces every quirk by default, because kotlinc
+//!   is its specification, and a compilation fixes only the quirks its [`QuirkFixes`] name.
+//!   Kotlin/Native and Kotlin/Wasm follow the language by default ([`QuirkFixes::contract`]):
+//!   `-Xkotlinc-compatible` reproduces their kotlinc, and the keys then fix the quirks they name:
 //!   - **An output detail** (metadata stamps, debug names, diagnostic positions and wording) stays
 //!     as the release has it in every mode.
 //!   - **A defect** makes kotlinc compile a program wrongly: it rejects valid code, computes a
@@ -23,6 +25,11 @@
 //!   - **A platform behavior** is where kotlinc-native or kotlinc-wasm behaves differently from
 //!     kotlinc on the JVM: a class initializes in another order, or a library function answers
 //!     another value. `-Xjvm-platform-behavior` gives the JVM's behavior instead.
+//!
+//!   One kind is the other way round. **A Native runtime detail** is something a kotlinc-native
+//!   program can observe that Kotlin does not promise, such as the class behind a `List`, and that
+//!   krusty's faster Native runtime does not reproduce. A compilation leaves these out by default
+//!   and `-Xkotlinc-native-runtime` reproduces them.
 //!
 //!   Each flag fixes every quirk of its kind, or only the quirks it names
 //!   (`-Xfix-kotlinc-defects=NameA,NameB`). Every defect and platform behavior has a program in
@@ -77,15 +84,27 @@ pub enum QuirkKind {
     Defect,
     /// A platform kotlinc's difference from the JVM's, which `-Xjvm-platform-behavior` fixes.
     PlatformBehavior,
+    /// A detail of kotlinc-native's runtime that Kotlin does not promise and krusty's Native
+    /// runtime leaves out by default, which `-Xkotlinc-native-runtime` reproduces.
+    NativeRuntime,
 }
 
 impl QuirkKind {
     /// The compiler argument that fixes the quirks of this kind; `None` for an output detail.
     pub const fn fix_argument(self) -> Option<&'static str> {
         match self {
-            QuirkKind::Output => None,
+            QuirkKind::Output | QuirkKind::NativeRuntime => None,
             QuirkKind::Defect => Some(FIX_KOTLINC_DEFECTS),
             QuirkKind::PlatformBehavior => Some(JVM_PLATFORM_BEHAVIOR),
+        }
+    }
+
+    /// The compiler argument that reproduces the quirks of this kind, for the one kind a
+    /// compilation leaves out by default.
+    pub const fn reproduce_argument(self) -> Option<&'static str> {
+        match self {
+            QuirkKind::NativeRuntime => Some(KOTLINC_NATIVE_RUNTIME),
+            QuirkKind::Output | QuirkKind::Defect | QuirkKind::PlatformBehavior => None,
         }
     }
 }
@@ -109,6 +128,15 @@ pub const FIX_KOTLINC_DEFECTS: &str = "-Xfix-kotlinc-defects";
 /// The argument that gives the JVM's behavior where a platform's kotlinc differs from it
 /// ([`QuirkKind::PlatformBehavior`]).
 pub const JVM_PLATFORM_BEHAVIOR: &str = "-Xjvm-platform-behavior";
+
+/// The argument that reproduces kotlinc-native's runtime where krusty's own differs from it
+/// ([`QuirkKind::NativeRuntime`]).
+pub const KOTLINC_NATIVE_RUNTIME: &str = "-Xkotlinc-native-runtime";
+
+/// The argument that makes a Kotlin/Native compilation reproduce kotlinc's defects and platform
+/// behaviors, which it fixes by default ([`QuirkFixes::contract`]). The JVM reproduces kotlinc by
+/// default, so the argument changes nothing there.
+pub const KOTLINC_COMPATIBLE: &str = "-Xkotlinc-compatible";
 
 /// Declares every [`Quirk`] with the releases that have it and its [`QuirkKind`]. Each entry
 /// documents the behavior the affected releases show, which is what a `has` test selects.
@@ -310,6 +338,14 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [Native],
     }
+    /// Kotlin/Native's `String.encodeToByteArray` writes a lone surrogate as U+FFFD (`EF BF BD`),
+    /// where the JVM writes `?`. A library quirk, which only the Native backend tests.
+    NativeEncodesALoneSurrogateAsTheReplacementCharacter {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+        platforms: [Native],
+    }
     /// Kotlin/Wasm throws its integer divide-by-zero exception with `Division by zero`.
     WasmIntegerDivisionByZeroHasPlatformMessage {
         since: None,
@@ -391,6 +427,16 @@ quirks! {
         fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Output,
         platforms: [],
+    }
+    /// A callable reference to an `inline` function that is passed as an inline lambda argument
+    /// is inlined as an adapter lambda. From 2.5 kotlinc opens a frame of its own for that adapter,
+    /// `$i$f$<enclosing function>$<target>`, ahead of the lambda's `$i$a$` marker, which moves up one
+    /// slot.
+    InlineReferenceTargetOpensItsOwnFrame {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Jvm],
     }
     /// An invalid boxed value-class `operator equals` suggests a typed overload.
     /// From 2.5 only an inline value class receives the suggestion.
@@ -811,6 +857,26 @@ quirks! {
         since: None,
         fixed_in: None,
         kind: PlatformBehavior,
+        platforms: [Native],
+    }
+    /// Kotlin/Native's `listOf(element)` is `arrayListOf(element)`: a one-element list, and the
+    /// `toList()` of a one-element collection, is an `ArrayList`, so a cast to `MutableList`
+    /// passes and `add` grows it, where `listOf(a, b)` on the same platform is no `MutableList`.
+    /// krusty's Native runtime answers the read-only list it answers for every other `listOf`.
+    SingleElementListIsArrayList {
+        since: None,
+        fixed_in: None,
+        kind: NativeRuntime,
+        platforms: [Native],
+    }
+    /// Kotlin/Native boxes a scalar again each time one is stored into a generic position, even
+    /// when the scalar was just read out of a box: an element read from a list and written back
+    /// into another is a new object. Kotlin promises no identity for a boxed scalar, so krusty's
+    /// Native runtime hands the box it read back instead of allocating a second one.
+    NativeUnboxedScalarIsReboxed {
+        since: None,
+        fixed_in: None,
+        kind: NativeRuntime,
         platforms: [Native],
     }
     /// Kotlin/Native and Kotlin/Wasm check no receiver for `null`: a member call, property access
@@ -1319,10 +1385,14 @@ impl Quirks {
 
     /// This profile as a compilation that fixes `fixes` reproduces it.
     pub(super) const fn under(mut self, fixes: QuirkFixes) -> Self {
-        let QuirkFixes(Quirks(disabled)) = fixes;
+        let QuirkFixes {
+            fixed: Quirks(fixed),
+            reproduced: Quirks(reproduced),
+        } = fixes;
+        let Quirks(left_out) = Self::of_kind(QuirkKind::NativeRuntime);
         let mut word = 0;
         while word < QUIRK_WORDS {
-            self.0[word] &= !disabled[word];
+            self.0[word] &= !(fixed[word] | (left_out[word] & !reproduced[word]));
             word += 1;
         }
         self
@@ -1374,44 +1444,84 @@ impl Quirks {
     }
 }
 
-/// The quirks one compilation fixes instead of reproducing: none by default. Only defects and
-/// platform behaviors can be fixed; an output detail is always the release's.
+/// The quirks one compilation asks to change from the default: the defects and platform behaviors
+/// it fixes instead of reproducing, and the Native runtime details it reproduces instead of
+/// leaving out. None by default; an output detail is always the release's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct QuirkFixes(Quirks);
+pub struct QuirkFixes {
+    fixed: Quirks,
+    reproduced: Quirks,
+}
 
 impl QuirkFixes {
-    /// Fix nothing: reproduce the release exactly.
-    pub const NONE: Self = Self(Quirks::EMPTY);
+    /// Ask for nothing: reproduce the release, without the Native runtime details krusty's own
+    /// runtime leaves out.
+    pub const NONE: Self = Self {
+        fixed: Quirks::EMPTY,
+        reproduced: Quirks::EMPTY,
+    };
 
-    /// Fix every quirk of `kind`.
+    /// Fix every quirk of `kind`, or reproduce every one when the kind is left out by default.
     pub const fn all(kind: QuirkKind) -> Self {
         match kind {
             QuirkKind::Output => Self::NONE,
-            QuirkKind::Defect | QuirkKind::PlatformBehavior => Self(Quirks::of_kind(kind)),
+            QuirkKind::Defect | QuirkKind::PlatformBehavior => Self {
+                fixed: Quirks::of_kind(kind),
+                reproduced: Quirks::EMPTY,
+            },
+            QuirkKind::NativeRuntime => Self {
+                fixed: Quirks::EMPTY,
+                reproduced: Quirks::of_kind(kind),
+            },
+        }
+    }
+
+    /// What a Kotlin/Native or Kotlin/Wasm compilation asks for unless it asks to be
+    /// kotlinc-compatible ([`KOTLINC_COMPATIBLE`]): every defect and platform behavior fixed, so
+    /// the program compiles as the language and the declared library contracts say. Only the JVM
+    /// reproduces kotlinc by default.
+    pub const fn contract() -> Self {
+        Self {
+            fixed: Quirks::of_kind(QuirkKind::Defect)
+                .union(Quirks::of_kind(QuirkKind::PlatformBehavior)),
+            reproduced: Quirks::EMPTY,
         }
     }
 
     /// Whether this compilation fixes `quirk`.
     pub const fn fixes(self, quirk: Quirk) -> bool {
-        self.0.has(quirk)
+        self.fixed.has(quirk)
     }
 
-    /// The quirks either fixes.
+    /// Whether this compilation asks for `quirk`, one that is left out by default.
+    pub const fn reproduces(self, quirk: Quirk) -> bool {
+        self.reproduced.has(quirk)
+    }
+
+    /// What either asks for.
     pub const fn union(self, other: Self) -> Self {
-        Self(self.0.union(other.0))
+        Self {
+            fixed: self.fixed.union(other.fixed),
+            reproduced: self.reproduced.union(other.reproduced),
+        }
     }
 
-    /// The fixes `argument` asks for, when it is a fix argument: `-Xfix-kotlinc-defects` or
-    /// `-Xjvm-platform-behavior` alone fixes every quirk of its kind, and `=NameA,NameB` only the
-    /// quirks named, each of which must be one of that kind.
+    /// What `argument` asks for, when it is a quirk argument: `-Xfix-kotlinc-defects` or
+    /// `-Xjvm-platform-behavior` alone fixes every quirk of its kind, `-Xkotlinc-native-runtime`
+    /// alone reproduces every one of its kind, and `=NameA,NameB` only the quirks named, each of
+    /// which must be one of that kind.
     pub fn from_argument(argument: &str) -> Option<Result<Self, String>> {
         let (flag, names) = match argument.split_once('=') {
             Some((flag, names)) => (flag, Some(names)),
             None => (argument, None),
         };
-        let kind = [QuirkKind::Defect, QuirkKind::PlatformBehavior]
-            .into_iter()
-            .find(|kind| kind.fix_argument() == Some(flag))?;
+        let kind = [
+            QuirkKind::Defect,
+            QuirkKind::PlatformBehavior,
+            QuirkKind::NativeRuntime,
+        ]
+        .into_iter()
+        .find(|kind| kind.fix_argument().or(kind.reproduce_argument()) == Some(flag))?;
         let Some(names) = names else {
             return Some(Ok(Self::all(kind)));
         };
@@ -1428,11 +1538,26 @@ impl QuirkFixes {
                     .map(|quirk| quirk.name())
                     .collect::<Vec<_>>()
                     .join(", ");
+                let verb = if kind.reproduce_argument().is_some() {
+                    "reproduces"
+                } else {
+                    "fixes"
+                };
                 return Some(Err(format!(
-                    "{flag} does not know the quirk '{name}'; it fixes: {known}"
+                    "{flag} does not know the quirk '{name}'; it {verb}: {known}"
                 )));
             };
-            fixes = Self(fixes.0.with(quirk, true));
+            let one = Quirks::EMPTY.with(quirk, true);
+            fixes = fixes.union(match kind {
+                QuirkKind::NativeRuntime => Self {
+                    fixed: Quirks::EMPTY,
+                    reproduced: one,
+                },
+                _ => Self {
+                    fixed: one,
+                    reproduced: Quirks::EMPTY,
+                },
+            });
         }
         Some(Ok(fixes))
     }
@@ -1465,7 +1590,10 @@ mod tests {
             .fold(Quirks::EMPTY, |set, &quirk| set.with(quirk, true));
         for &quirk in Quirk::ALL {
             let selected = Quirks::EMPTY.with(quirk, true);
-            let remaining = all.under(QuirkFixes(selected));
+            let remaining = all.under(QuirkFixes {
+                fixed: selected,
+                reproduced: Quirks::of_kind(QuirkKind::NativeRuntime),
+            });
             for &candidate in Quirk::ALL {
                 assert_eq!(selected.has(candidate), candidate == quirk);
                 assert_eq!(remaining.has(candidate), candidate != quirk);
@@ -1538,6 +1666,43 @@ mod tests {
     }
 
     #[test]
+    fn a_native_runtime_detail_is_left_out_until_its_argument_asks_for_it() {
+        let quirk = Quirk::SingleElementListIsArrayList;
+        assert_eq!(quirk.kind(), QuirkKind::NativeRuntime);
+        assert_eq!(QuirkKind::NativeRuntime.fix_argument(), None);
+        for release in KotlinVersion::supported() {
+            let released = Quirks::of_release(release);
+            assert!(released.has(quirk), "{release}");
+            assert!(!released.under(QuirkFixes::NONE).has(quirk), "{release}");
+            // Fixing other kinds asks for no runtime detail.
+            let fixed = QuirkFixes::all(QuirkKind::Defect)
+                .union(QuirkFixes::all(QuirkKind::PlatformBehavior));
+            assert!(!released.under(fixed).has(quirk), "{release}");
+            for argument in [
+                KOTLINC_NATIVE_RUNTIME.to_owned(),
+                format!("{KOTLINC_NATIVE_RUNTIME}={}", quirk.name()),
+            ] {
+                let asked = QuirkFixes::from_argument(&argument).unwrap().unwrap();
+                assert!(asked.reproduces(quirk) && !asked.fixes(quirk), "{argument}");
+                assert!(released.under(asked).has(quirk), "{argument} on {release}");
+                assert!(released.under(asked.union(fixed)).has(quirk), "{argument}");
+            }
+        }
+        assert_eq!(
+            QuirkFixes::from_argument("-Xkotlinc-native-runtime=NullReceiverIsNotChecked")
+                .unwrap()
+                .unwrap_err(),
+            "-Xkotlinc-native-runtime does not know the quirk 'NullReceiverIsNotChecked'; it \
+             reproduces: SingleElementListIsArrayList"
+        );
+        assert!(
+            QuirkFixes::from_argument(&format!("{FIX_KOTLINC_DEFECTS}={}", quirk.name()))
+                .unwrap()
+                .is_err()
+        );
+    }
+
+    #[test]
     fn a_profile_toggles_one_quirk() {
         let quirk = Quirk::ALL[0];
         let on = Quirks::default().with(quirk, true);
@@ -1558,12 +1723,18 @@ mod tests {
             assert_eq!(fixes, QuirkFixes::all(kind));
             for release in KotlinVersion::supported() {
                 let profile = Quirks::of_release(release);
-                assert_eq!(profile.under(QuirkFixes::NONE), profile, "{release}");
+                let default = profile.under(QuirkFixes::NONE);
                 let fixed = profile.under(fixes);
                 for &quirk in Quirk::ALL {
+                    let left_out = quirk.kind() == QuirkKind::NativeRuntime;
+                    assert_eq!(
+                        default.has(quirk),
+                        profile.has(quirk) && !left_out,
+                        "{quirk:?} on {release}"
+                    );
                     assert_eq!(
                         fixed.has(quirk),
-                        profile.has(quirk) && quirk.kind() != kind,
+                        profile.has(quirk) && quirk.kind() != kind && !left_out,
                         "{quirk:?} on {release} under {flag}"
                     );
                 }
@@ -1610,7 +1781,10 @@ mod tests {
         for &quirk in Quirk::ALL {
             assert_eq!(
                 both.fixes(quirk),
-                quirk.kind() != QuirkKind::Output,
+                matches!(
+                    quirk.kind(),
+                    QuirkKind::Defect | QuirkKind::PlatformBehavior
+                ),
                 "{quirk:?}"
             );
             assert!(!QuirkFixes::NONE.fixes(quirk), "{quirk:?}");

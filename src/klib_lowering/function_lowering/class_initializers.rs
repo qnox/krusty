@@ -134,17 +134,29 @@ pub(in super::super) fn constructor_template_header(
     })
 }
 
+/// The instance a same-library file-local class initializer runs on: its receiver parameter, the
+/// receiver's declared type, and the outer instance type an inner class's constructor takes first.
+pub(in super::super) struct LocalInitializerInstance<'a> {
+    pub(in super::super) receiver: &'a KlibIrParameter,
+    pub(in super::super) receiver_ty: Ty,
+    pub(in super::super) outer: Option<Ty>,
+}
+
 /// The initializer frame of a same-library file-local class. Slot 0 is the instance receiver at
 /// its declared type, including the class's type arguments; the constructor parameters follow.
 pub(in super::super) fn local_initializer_header(
     function: &KlibIrFunction,
-    receiver: &KlibIrParameter,
-    receiver_ty: Ty,
-    outer: Option<Ty>,
+    with_parameters: bool,
+    instance: LocalInitializerInstance<'_>,
     arena: &KlibIrArena,
     types: &KlibTypeParameters,
     resolve: &dyn Fn(&KlibIrSignature) -> Result<Option<TypeName>, KlibBodyDeclineReason>,
 ) -> Result<FunctionHeader, KlibBodyDeclineReason> {
+    let LocalInitializerInstance {
+        receiver,
+        receiver_ty,
+        outer,
+    } = instance;
     let mut values = HashMap::default();
     bind_slot(&mut values, &receiver.base.symbol, 0)?;
     let mut params = Vec::new();
@@ -166,7 +178,12 @@ pub(in super::super) fn local_initializer_header(
         defaults.push(None);
     }
     let prefix = params.len();
-    for (ordinal, parameter) in function.regular_parameters.iter().enumerate() {
+    let parameters = if with_parameters {
+        function.regular_parameters.as_slice()
+    } else {
+        &[]
+    };
+    for (ordinal, parameter) in parameters.iter().enumerate() {
         let index = u32::try_from(ordinal + 1 + prefix).expect("constructor parameters fit u32");
         bind_slot(&mut values, &parameter.base.symbol, index)?;
         params.push(semantic_type_in(arena, types, parameter.ty, resolve)?);
