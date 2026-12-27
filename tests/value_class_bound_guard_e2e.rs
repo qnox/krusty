@@ -1,7 +1,7 @@
 //! A parameter typed by a type parameter whose bound is a value class is represented as that value
 //! class, so kotlinc guards it only when the value class's carrier excludes `null`.
 
-mod common;
+use super::common;
 
 const SOURCE: &str = r#"
 @JvmInline value class NullableCarrier(val x: Any?)
