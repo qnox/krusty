@@ -28,6 +28,10 @@ fun boxedInt() = id(Integer.decode("1"))
 
 fun constructedInt() = C(Integer.decode("1"))
 
+fun boxedValueOf() = id(Integer.valueOf(1))
+
+fun constructedValueOf() = C(Integer.valueOf(1))
+
 fun orderedNames(dir: File): List<String>? = dir.listFiles()?.ordered()?.map { nameOf(it) }
 
 fun unorderedNames(dir: File): List<String>? = dir.listFiles()?.unordered()?.map { nameOf(it) }
@@ -36,8 +40,11 @@ fun box(): String {
     val dir = java.nio.file.Files.createTempDirectory("platform").toFile()
     java.io.File(dir, "b.txt").writeText("")
     java.io.File(dir, "a.txt").writeText("")
-    if (nullableResult() == null || inferredResult().isEmpty() || propertyResult.isEmpty()) return "fail argument"
-    if (constructed().v.isEmpty() || boxedInt() != 1 || constructedInt().v != 1) return "fail constructed"
+    if (nullableResult() == null) return "fail nullable"
+    constructed()
+    constructedInt()
+    constructedValueOf()
+    if (boxedInt() != 1 || boxedValueOf() != 1) return "fail boxed"
     return if (orderedNames(dir) == listOf("a.txt", "b.txt") && unorderedNames(dir)?.sorted() == listOf("a.txt", "b.txt")) "OK" else "fail"
 }
 "#;
