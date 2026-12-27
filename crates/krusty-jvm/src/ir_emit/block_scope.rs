@@ -351,6 +351,7 @@ impl Emitter<'_> {
         let mut lambda_stack_closed = false;
         let mut deferred_invocation_result = None;
         let mut deferred_call_result_cast = None;
+        let mut cast_after_inline_stack = None;
         let mut copied_frame_result = None;
         let optimized_postfix = self.emit_postfix_iinc(block, false, code);
         if !optimized_postfix {
@@ -388,7 +389,7 @@ impl Emitter<'_> {
                     self.inside_condition = false;
                     lambda_frame_open = true;
                 }
-                if normalize_at_frame.is_some_and(|marker| marker.opens_at(self.ir, statement)) {
+                if normalize_at_frame.is_some_and(|marker| marker.opens_at(self.ir, stmts, index)) {
                     reserved_inline_stack = Some(self.open_inline_stack_at_frame(
                         normalize_at_frame,
                         inline_stack_height,
@@ -523,6 +524,10 @@ impl Emitter<'_> {
                     .flatten()
                     {
                         deferred_call_result_cast = Some(cast);
+                    } else if let Some(cast) =
+                        self.suspend_lambda_scalar_result_after_frame(block, stmts, value, code)
+                    {
+                        cast_after_inline_stack = Some(cast);
                     } else {
                         self.emit_spliced_lambda_value(block, stmts, value, code);
                     }
@@ -583,6 +588,10 @@ impl Emitter<'_> {
                 &mut reserved_inline_stack,
                 code,
             );
+        }
+        // The caller's stack is back under the erased result: the invocation's consumer narrows it.
+        if let Some(cast) = cast_after_inline_stack.take() {
+            self.finish_result_cast(cast, code);
         }
         // After the lambda locals, including when this block is itself a callable scope and those
         // locals stay open through the return. The `nop` is the inline body's line, not the brace.
@@ -677,6 +686,36 @@ impl Emitter<'_> {
         let before = code.stack_height();
         self.emit_value(arg, code);
         (code.stack_height() - before == 1).then_some(PendingResultCast::Call(target))
+    }
+
+    /// A spliced suspend lambda whose value is the suspension point's own scalar result: kotlinc's
+    /// inlined `invoke` returns the point's erased `Object`, and the invocation's consumer narrows
+    /// it once the lambda's frame has ended and the caller's stack is back under it.
+    fn suspend_lambda_scalar_result_after_frame(
+        &mut self,
+        block: u32,
+        stmts: &[u32],
+        value: u32,
+        code: &mut CodeBuilder,
+    ) -> Option<PendingResultCast> {
+        if !self.frame_is_suspend_lambda(stmts)
+            || self.ir.callable_scopes.contains(&block)
+            || self.ir.external_inline_expansions.contains(&block)
+            || self.ir.external_frame_closes.contains_key(&block)
+            || self.erased_results.contains(&value)
+        {
+            return None;
+        }
+        let point = self.erased_suspension_point(value)?;
+        if self.is_transformed_block(point) {
+            return None;
+        }
+        let result = self.transformed_result(point)?;
+        if !super::jvm_declared_ty(&result).is_jvm_scalar() {
+            return None;
+        }
+        self.emit_erased_suspension(value, code);
+        Some(PendingResultCast::Suspension(result))
     }
 
     fn finish_result_cast(&mut self, cast: PendingResultCast, code: &mut CodeBuilder) {
@@ -1952,7 +1991,7 @@ impl Emitter<'_> {
             ) {
                 self.mark_line_before_operands(statement, code);
             }
-            if normalize_at_frame.is_some_and(|marker| marker.opens_at(self.ir, statement)) {
+            if normalize_at_frame.is_some_and(|marker| marker.opens_at(self.ir, &stmts, index)) {
                 reserved_inline_stack = Some(self.open_inline_stack_at_frame(
                     normalize_at_frame,
                     inline_stack_height,
@@ -2710,7 +2749,34 @@ enum StackFrameMarker {
 }
 
 impl StackFrameMarker {
-    fn opens_at(self, ir: &krusty::ir::IrFile, statement: u32) -> bool {
+    /// Whether the caller's stack is saved before `stmts[index]`. A spliced lambda's frame saves it
+    /// ahead of the bindings of the lambda invocation's own operands, which kotlinc pushes after
+    /// `beforeInlineCall`; a copied function's frame saves it at its marker.
+    fn opens_at(self, ir: &krusty::ir::IrFile, stmts: &[u32], index: usize) -> bool {
+        if self == Self::Lambda {
+            let Some(marker) = stmts
+                .iter()
+                .position(|&statement| self.marks(ir, statement))
+            else {
+                return false;
+            };
+            // Only a suspend lambda's operands (the continuation among them) follow the marker.
+            let suspend_lambda = spliced_lambda_implementation(ir, stmts)
+                .is_some_and(|implementation| ir.suspend_funs.contains(&implementation));
+            let opening = if suspend_lambda {
+                stmts[..marker]
+                    .iter()
+                    .position(|statement| ir.invocation_operand_bindings.contains(statement))
+                    .unwrap_or(marker)
+            } else {
+                marker
+            };
+            return index == opening;
+        }
+        self.marks(ir, stmts[index])
+    }
+
+    fn marks(self, ir: &krusty::ir::IrFile, statement: u32) -> bool {
         matches!(
             (self, ir.debug_local_provenance(statement)),
             (

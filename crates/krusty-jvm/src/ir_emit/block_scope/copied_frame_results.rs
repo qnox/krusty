@@ -169,7 +169,7 @@ impl Emitter<'_> {
 
     /// Whether the frame `stmts` open splices a suspend lambda, whose method returns `Any?`: its
     /// own result is converted inside it, before its locals end.
-    fn frame_is_suspend_lambda(&self, stmts: &[u32]) -> bool {
+    pub(super) fn frame_is_suspend_lambda(&self, stmts: &[u32]) -> bool {
         super::spliced_lambda_implementation(self.ir, stmts)
             .is_some_and(|implementation| self.ir.suspend_funs.contains(&implementation))
     }

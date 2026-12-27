@@ -260,17 +260,27 @@ impl SavedStack {
 /// A change to the body, made once the analysis that decided it is no longer read.
 type DeferredAction = Box<dyn FnOnce(&mut EditableMethod)>;
 
-/// The first word reserved for a stack spill. A reserved opening marker is emitted immediately
-/// before the inline-frame marker's `iconst_0; istore`: the frame map placed that local after one
-/// word per word on the operand stack, so subtracting the spill width recovers the reservation.
+/// The first word reserved for a stack spill. A reserved opening marker precedes the bindings of an
+/// inline lambda invocation's operands (each pushed, then stored into the next free local) and the
+/// inline-frame marker's `iconst_0; istore`. The frame map placed the first stored local right
+/// after the reservation, one word per word on the operand stack, so subtracting the spill width
+/// from the lowest slot stored since the opening marker recovers the reservation.
 fn reserved_first_local(method: &EditableMethod, opening: NodeId, words: u16) -> Option<u16> {
     let mut cursor = method.insns.next(opening);
     let mut saw_zero = false;
+    let mut lowest_bound: Option<u16> = None;
     while let Some(id) = cursor {
         match method.insns.node(id) {
             Node::Insn(Insn::Op(ICONST_0)) if !saw_zero => saw_zero = true,
             Node::Insn(Insn::Var { op: ISTORE, slot }) if saw_zero => {
-                return slot.checked_sub(words);
+                let first = lowest_bound.map_or(*slot, |bound| bound.min(*slot));
+                return first.checked_sub(words);
+            }
+            Node::Insn(Insn::Var { op, slot }) if !saw_zero && (ISTORE..=ASTORE).contains(op) => {
+                lowest_bound = Some(lowest_bound.map_or(*slot, |bound| bound.min(*slot)));
+            }
+            node @ Node::Insn(_)
+                if !saw_zero && !is_before_inline_marker(node) && !is_after_inline_marker(node) => {
             }
             Node::Insn(_) => return None,
             Node::Label(_) | Node::Line { .. } => {}
