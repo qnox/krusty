@@ -54,6 +54,14 @@ pub enum SigExpr {
         scope: SignatureScopeId,
         origin: OriginId,
     },
+    /// The type written on the right of `as`/`as?`. A bare generic classifier there takes its
+    /// arguments from the operand's type, so the operand is part of the expression.
+    RuntimeTypeOperand {
+        operand: SigExprId,
+        syntax: HeaderTypeId,
+        scope: SignatureScopeId,
+        origin: OriginId,
+    },
     Value(DeferredValueSelectionId),
     Call {
         target: DeferredCallableSelectionId,
@@ -367,6 +375,7 @@ impl SignatureGraph {
                     pending.push(narrowed);
                 }
                 Some(SigExpr::ExpectedValue { value, .. }) => pending.push(value),
+                Some(SigExpr::RuntimeTypeOperand { operand, .. }) => pending.push(operand),
                 Some(
                     SigExpr::Known(_)
                     | SigExpr::IntegerLiteral(_)

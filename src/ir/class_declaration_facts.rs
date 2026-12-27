@@ -190,6 +190,33 @@ impl IrFile {
         Some((class, index))
     }
 
+    /// Whether `class` is final by declaration, so that no class anywhere extends it: it is not
+    /// `open`, `abstract` or `sealed`, not an interface, and not an enum one of whose entries has
+    /// a body, which is a subclass of it that the enum's own file declares.
+    pub fn class_admits_no_subclass(&self, class: super::ClassId) -> bool {
+        let declaration = &self.classes[class as usize];
+        if declaration.is_open
+            || declaration.is_abstract
+            || declaration.is_sealed
+            || declaration.is_interface
+        {
+            return false;
+        }
+        !declaration.is_enum
+            || !self
+                .classes
+                .iter()
+                .any(|entry| entry.is_enum_entry && entry.superclass == declaration.fq_name)
+    }
+
+    /// Whether a call naming `function` as a member of `class` can only run `function` itself:
+    /// the class admits no subclass to override the member, and the member has a body of its own.
+    pub fn is_final_class_member(&self, class: super::ClassId, function: super::FunId) -> bool {
+        self.class_admits_no_subclass(class)
+            && self.classes[class as usize].methods.contains(&function)
+            && self.functions[function as usize].body.is_some()
+    }
+
     /// The class declaring the member `function` and its place among the class's methods.
     pub(crate) fn method_slot(&self, function: super::FunId) -> Option<(super::ClassId, u32)> {
         let owner = self.functions[function as usize].dispatch_receiver?;

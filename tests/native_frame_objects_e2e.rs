@@ -18,7 +18,7 @@ fn expect_ok_everywhere(source: &str, stem: &str) {
 
 /// Compile one source far enough to inspect the relocatable object. This does not need the host C
 /// linker or runtime: the allocation decision is already final in the Cranelift object.
-fn native_object(source: &str, stem: &str) -> Option<Vec<u8>> {
+pub(super) fn native_object(source: &str, stem: &str) -> Option<Vec<u8>> {
     let target = NativeTarget::host()?;
     krusty::toolchain::stdlib_jar().expect("the native tests require the stdlib jar");
     krusty::toolchain::jdk_modules()?;

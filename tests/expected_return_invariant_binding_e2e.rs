@@ -244,3 +244,22 @@ fn expected_result_fixes_type_arguments_of_a_java_static_factory() {
         "the compiled classes must run against the Java fixtures"
     );
 }
+
+#[test]
+fn an_expected_result_keeps_the_receiver_type_argument() {
+    const SRC: &str = "class Serializer<T>\n\
+class Box<T : Any>\n\
+fun <T : Any> Box<T>.serializer(): Serializer<T> = Serializer()\n\
+fun star(box: Box<*>) { val serializer: Serializer<Any?> = box.serializer() }\n\
+fun concrete(box: Box<String>) { val serializer: Serializer<Any?> = box.serializer() }\n";
+    let sources = [("Main.kt", SRC)];
+    let reference_args = common::language_directives::kotlinc_args(SRC);
+    assert_eq!(
+        common::reference_error_blocks(&sources, &reference_args),
+        [
+            "Main.kt:4:64: initializer type mismatch: expected 'Serializer<Any?>', actual 'Serializer<CapturedType(*)>'.",
+            "Main.kt:5:73: initializer type mismatch: expected 'Serializer<Any?>', actual 'Serializer<String>'.",
+        ]
+    );
+    common::assert_error_blocks_match_kotlinc(&sources, &reference_args);
+}

@@ -1299,6 +1299,13 @@ impl Emitter<'_> {
         }
         let started_live = code.can_fall_through();
         self.write_inlined_node(&inlined, placement, code);
+        for argument in reified.classes.values() {
+            if let krusty::jvm::reified_arguments::ReifiedArgument::Class { internal, .. } =
+                argument
+            {
+                self.cw.claim_reified_class(internal);
+            }
+        }
         if let (Some((index, pc)), Some(line)) = (in_place_mark, call_mark) {
             code.mark_in_place_call_line(index, pc, line);
         }
@@ -2118,6 +2125,8 @@ impl Emitter<'_> {
         if omits_line {
             code.line_mapper().open_no_line_scope();
         }
+        let outer_cast =
+            std::mem::replace(&mut self.inline_only_operand_cast, placement.inline_only);
         self.emit_call_operand(
             placement.call_expression,
             placement.leading_non_argument_operands,
@@ -2126,6 +2135,7 @@ impl Emitter<'_> {
             index,
             code,
         );
+        self.inline_only_operand_cast = outer_cast;
         if omits_line {
             code.line_mapper().close_no_line_scope();
         }
