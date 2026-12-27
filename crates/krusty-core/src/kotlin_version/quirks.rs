@@ -331,6 +331,14 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [Native],
     }
+    /// Kotlin/Native's `String.encodeToByteArray` writes a lone surrogate as U+FFFD (`EF BF BD`),
+    /// where the JVM writes `?`. A library quirk, which only the Native backend tests.
+    NativeEncodesALoneSurrogateAsTheReplacementCharacter {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+        platforms: [Native],
+    }
     /// Kotlin/Wasm throws its integer divide-by-zero exception with `Division by zero`.
     WasmIntegerDivisionByZeroHasPlatformMessage {
         since: None,
@@ -839,6 +847,16 @@ quirks! {
     /// passes and `add` grows it, where `listOf(a, b)` on the same platform is no `MutableList`.
     /// krusty's Native runtime answers the read-only list it answers for every other `listOf`.
     SingleElementListIsArrayList {
+        since: None,
+        fixed_in: None,
+        kind: NativeRuntime,
+        platforms: [Native],
+    }
+    /// Kotlin/Native boxes a scalar again each time one is stored into a generic position, even
+    /// when the scalar was just read out of a box: an element read from a list and written back
+    /// into another is a new object. Kotlin promises no identity for a boxed scalar, so krusty's
+    /// Native runtime hands the box it read back instead of allocating a second one.
+    NativeUnboxedScalarIsReboxed {
         since: None,
         fixed_in: None,
         kind: NativeRuntime,
