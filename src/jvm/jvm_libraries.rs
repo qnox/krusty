@@ -1771,47 +1771,12 @@ impl JvmLibraries {
             let value_underlying = value_class
                 .as_ref()
                 .map(|declaration| declaration.underlying);
-            // Metadata constructors are semantic callables even when no public `<init>` has their
-            // source shape. That happens for a value class itself and for an ordinary class whose
-            // parameter is a value class: JVM storage replaces/hides the primary constructor and only
-            // marker overloads remain public. Publish every missing declaration here. Its empty opaque
-            // emit token says only "the provider has no direct physical method for this declaration";
-            // the selected application is paired with the matching physical marker below resolution.
-            for declaration in meta_constructors.iter() {
-                let signature = &declaration.params;
-                let hidden = self.constructor_hidden_at_api(declaration);
-                if signature.types.len() != signature.names.len()
-                    || signature.types.contains(&Ty::Error)
-                    || constructors.iter().any(|constructor| {
-                        constructor.deprecated_hidden() == hidden
-                            && constructor.params.len() == signature.types.len()
-                            && constructor.call_sig.param_names == signature.names
-                    })
-                {
-                    continue;
-                }
-                let mut constructor = LibraryMember::new(
-                    "<init>".to_string(),
-                    signature.types.clone(),
-                    Ty::obj_name(internal_name),
-                    String::new(),
-                );
-                constructor.owner = Some(internal_name);
-                constructor.generic_sig = classifier_facts::classifier_constructor_generic_sig(
-                    &ci.meta.class_type_parameters,
-                    internal_name,
-                    &constructor.params,
-                );
-                constructor.visibility = signature.visibility;
-                constructor.set_deprecated_hidden(hidden);
-                constructor.call_sig = CallSig::metadata_member(
-                    constructor.params.len(),
-                    signature.names.clone(),
-                    signature.defaults.to_vec(),
-                    signature.vararg,
-                );
-                constructors.insert(0, constructor);
-            }
+            self.publish_metadata_only_constructors(
+                meta_constructors,
+                &ci.meta.class_type_parameters,
+                internal_name,
+                &mut constructors,
+            );
             // Metadata owns the constructor declarations. Marker/default methods are JVM realization
             // details and never enter `constructors`; couple their opaque descriptor to the matching
             // metadata declaration here, while both the source signature and classfile are available.
@@ -1933,9 +1898,8 @@ impl JvmLibraries {
                     ))
                     .collect::<Vec<_>>(),
             );
-            let (hidden_constructors, mut constructors): (Vec<_>, Vec<_>) = constructors
-                .into_iter()
-                .partition(LibraryMember::deprecated_hidden);
+            let (hidden_constructors, mut constructors) =
+                callable_availability::split_hidden_constructors(constructors);
             // The class's own formal type parameters (`Pair` → `[A, B]`), for constructor type-argument
             // inference; empty for a non-generic type.
             let type_params = semantic_class_signature
