@@ -2122,6 +2122,8 @@ fn emit_class(
             let ctor_param_fields = primary_ctor_parameter_fields(c, param_tys.len());
             let start = e.ctor_prologue(c, &superclass, &value_tys, &mut ctor, &mut ctor_lines);
             primary_ctor_debug = Some((ctor_desc.clone(), start));
+            let lines = (&mut ctor_lines, &mut ctor_restored_lines);
+            initializer_lines::record_restored_initializer_lines(&ctor, 0, lines.0, lines.1);
             e.this_uninitialized = false;
             // Interface delegation runs after `super(…)` and before constructor-property stores.
             // The delegate expression sees parameters, not the properties those parameters become.
@@ -2173,15 +2175,14 @@ fn emit_class(
                 e.record_locals = false;
                 let lines = (&mut ctor_lines, &mut ctor_restored_lines);
                 initializer_lines::record_initializer_lines(&ctor, marks_before, lines);
-                init_locals.extend(ctor.named_local_entries().iter().filter_map(
-                    |&(start, length, slot, ref name, ref desc)| {
-                        length.map(|length| (start, length, slot, name.clone(), desc.clone()))
-                    },
-                ));
             }
             if let Some(init_body) = initializer {
                 init_diverges = e.discarding_diverges(init_body);
             }
+            // Inline code in the `super(…)` arguments leaves its locals open, as a method
+            // body's does.
+            let locals = std::mem::take(&mut e.open_locals);
+            e.record_open_locals(locals, |_| None, &mut ctor);
             max_slot = e.frame.max();
         }
         // A diverging `init` (e.g. `init { throw … }`) leaves no fall-through — the trailing `return`
@@ -2197,6 +2198,8 @@ fn emit_class(
             }
             ctor.ret_void();
         }
+        // The whole body's locals, the open ones in scope through the return.
+        init_locals.extend(function_debug::ranged_body_locals(&ctor));
         ctor.ensure_locals(max_slot);
         ctor.link();
         if byte_parity {

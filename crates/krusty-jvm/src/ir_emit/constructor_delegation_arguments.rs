@@ -28,6 +28,25 @@ impl Emitter<'_> {
             ));
             return;
         }
+        self.in_callable_body_scope(|emitter| {
+            emitter.push_delegation_operands(
+                arguments,
+                declared,
+                forwarded_prefix,
+                operand_line,
+                code,
+            )
+        });
+    }
+
+    fn push_delegation_operands(
+        &mut self,
+        arguments: &[krusty::ir::ExprId],
+        declared: &[Ty],
+        forwarded_prefix: &[Ty],
+        operand_line: Option<u32>,
+        code: &mut CodeBuilder,
+    ) {
         let physical = jvm_tys(declared);
         let spilled = arguments
             .iter()

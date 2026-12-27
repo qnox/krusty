@@ -118,6 +118,8 @@ pub(super) fn emit_enum_entry_subclass(
                 .chain(c.init_body),
         );
         e.this_uninitialized = true;
+        // Inline code in the constructor declares its locals in it, as in any method.
+        e.record_locals = true;
         let receiver = e.frame.enter(FrameKey::Receiver, Ty::obj_name(c.fq_name));
         e.slots.insert(0, (receiver, Ty::obj_name(c.fq_name))); // `this`
         for (index, &ty) in enum_prefix.iter().enumerate() {
@@ -172,6 +174,8 @@ pub(super) fn emit_enum_entry_subclass(
             e.render_initializer_boundaries = false;
             mark_entry(&mut ctor);
         }
+        let locals = std::mem::take(&mut e.open_locals);
+        e.record_open_locals(locals, |_| None, &mut ctor);
         e.frame.max()
     };
     let mut ctor_lines: Vec<(u16, u32)> = ctor
@@ -179,7 +183,12 @@ pub(super) fn emit_enum_entry_subclass(
         .iter()
         .map(|&(pc, line)| (pc, u32::from(line)))
         .collect();
-    ctor_lines.dedup_by(|next, prev| next.1 == prev.1);
+    // The caller's line written again after an inlined body stays beside an equal entry.
+    let restored = ctor
+        .inlined_line_marks()
+        .map(|(pc, line)| (pc, u32::from(line)))
+        .collect::<Vec<_>>();
+    ctor_lines.dedup_by(|next, prev| next.1 == prev.1 && !restored.contains(next));
     ctor.ret_void();
     ctor.ensure_locals(ctor_max);
     ctor.link();
@@ -203,7 +212,10 @@ pub(super) fn emit_enum_entry_subclass(
         ),
         ("$enum$ordinal".to_string(), "I".to_string(), 2),
     ];
+    let body_locals = function_debug::ranged_body_locals(&ctor);
+    cw.reserve_ranged_local_names(&body_locals);
     cw.set_method_debug("<init>", &ctor_desc, None, &locals);
+    cw.prepend_ranged_locals("<init>", &ctor_desc, &body_locals);
     cw.set_method_lines("<init>", &ctor_desc, &ctor_lines);
 
     // Source properties own both their default and custom accessors, so neither can overtake
