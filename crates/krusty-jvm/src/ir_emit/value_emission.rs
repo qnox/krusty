@@ -1765,6 +1765,12 @@ impl super::Emitter<'_> {
                 if self.has_retained_mapped_inline_unit_line(e) {
                     self.mark_expression_start(e, code);
                     code.nop();
+                } else if self.transformer_owns_method()
+                    && self.has_retained_inline_unit_without_line(e)
+                {
+                    // A nested inline call's unit, in a body the coroutine transformer builds,
+                    // takes its line from the lines around it and keeps the `nop` closing the call.
+                    code.nop();
                 }
                 let f = self.cw.fieldref("kotlin/Unit", "INSTANCE", "Lkotlin/Unit;");
                 code.getstatic(f, 1);
