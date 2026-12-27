@@ -390,9 +390,9 @@ mod tests {
             "R",
             Ty::obj("kotlin/Any")
         )));
-        assert!(requires_reference_guard(Ty::intern(
-            TyKind::DefinitelyNotNull(Ty::ty_param("T", Ty::nullable(Ty::Int)))
-        )));
+        assert!(requires_reference_guard(
+            Ty::ty_param("T", Ty::nullable(Ty::Int)).marked_definitely_not_null()
+        ));
         assert!(!requires_reference_guard(Ty::ty_param("T", Ty::Char)));
         assert!(!requires_reference_guard(Ty::ty_param("T", Ty::Int)));
         assert!(!requires_reference_guard(Ty::ty_param(
