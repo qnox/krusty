@@ -55,6 +55,9 @@ pub(super) struct Emission {
     discarded_join: bool,
     /// The consumer's reference conversion each value branch applies itself.
     branch_cast: Option<Ty>,
+    /// Whether a smart-cast branch value is left uncast for that conversion. A safe cast's
+    /// success branch writes the cast the safe cast itself is.
+    uncast_smart_casts: bool,
 }
 
 impl Emission {
@@ -73,11 +76,17 @@ impl Emission {
             terminal_target,
             discarded_join: false,
             branch_cast: None,
+            uncast_smart_casts: false,
         }
     }
 
     pub(super) fn casting_branches(mut self, target: Option<Ty>) -> Self {
         self.branch_cast = target;
+        self
+    }
+
+    pub(super) fn uncasting_smart_casts(mut self, uncast: bool) -> Self {
+        self.uncast_smart_casts = uncast;
         self
     }
 
@@ -525,6 +534,7 @@ impl Emitter<'_> {
         } else {
             self.branch_casts.remove(&expression)
         };
+        let uncast_smart_casts = !self.ir.whens.safe_casts.contains_key(&expression);
         if let [(Some(null_test), rhs), (None, lhs)] = branches {
             if let Some(&line) = self.ir.whens.elvises.get(&expression) {
                 self.emit_folded_elvis(
@@ -532,7 +542,8 @@ impl Emitter<'_> {
                     line,
                     (*null_test, *rhs, *lhs),
                     Emission::new(is_stmt, result_ty, entry_stack.clone(), end, None)
-                        .casting_branches(branch_cast),
+                        .casting_branches(branch_cast)
+                        .uncasting_smart_casts(uncast_smart_casts),
                     code,
                 );
                 discard_joined_value(keeps_value, result_ty, code);
@@ -555,7 +566,7 @@ impl Emitter<'_> {
                         *body,
                         is_stmt,
                         keeps_value,
-                        (result_ty, branch_cast),
+                        (result_ty, branch_cast, uncast_smart_casts),
                         code,
                     );
                     if !diverges || index + 1 < branches.len() {
@@ -589,7 +600,7 @@ impl Emitter<'_> {
                         *body,
                         is_stmt,
                         keeps_value,
-                        (result_ty, branch_cast),
+                        (result_ty, branch_cast, uncast_smart_casts),
                         code,
                     );
                 }
@@ -616,7 +627,7 @@ impl Emitter<'_> {
         body: u32,
         is_stmt: bool,
         discarded_join: bool,
-        (result_ty, branch_cast): (Ty, Option<Ty>),
+        (result_ty, branch_cast, uncast_smart_casts): (Ty, Option<Ty>, bool),
         code: &mut CodeBuilder,
     ) -> bool {
         if is_stmt {
@@ -642,6 +653,30 @@ impl Emitter<'_> {
             if !diverges {
                 implicit_reference_coercion::emit(
                     self.ir.expr(body),
+                    source,
+                    target,
+                    None,
+                    self.cw,
+                    code,
+                );
+            }
+            diverges
+        } else if let Some((target, operand)) = branch_cast.and_then(|target| {
+            // Only where the smart cast's own type is not what the consumer asks for: the cast
+            // to it would be followed by a second one.
+            (uncast_smart_casts
+                && !krusty::jvm::names::same_type_descriptor(self.value_ty(body), target))
+            .then(|| self.uncast_for_declared_consumer(body))
+            .flatten()
+            .map(|operand| (target, operand))
+        }) {
+            // A smart cast is kotlinc's implicit cast, which its consumer materializes at its own
+            // type: the arm's value is cast once, to what the conditional's consumer needs.
+            let source = self.emit_consumed_operand(operand, code);
+            let diverges = self.diverges(body);
+            if !diverges {
+                implicit_reference_coercion::emit(
+                    self.ir.expr(operand),
                     source,
                     target,
                     None,
@@ -722,7 +757,11 @@ impl Emitter<'_> {
                 lhs,
                 emission.is_stmt,
                 emission.discarded_join,
-                (emission.result_ty, emission.branch_cast),
+                (
+                    emission.result_ty,
+                    emission.branch_cast,
+                    emission.uncast_smart_casts,
+                ),
                 code,
             );
         if diverges {
@@ -740,7 +779,11 @@ impl Emitter<'_> {
             rhs,
             emission.is_stmt,
             emission.discarded_join,
-            (emission.result_ty, emission.branch_cast),
+            (
+                emission.result_ty,
+                emission.branch_cast,
+                emission.uncast_smart_casts,
+            ),
             code,
         );
         self.bind(emission.end, code);
