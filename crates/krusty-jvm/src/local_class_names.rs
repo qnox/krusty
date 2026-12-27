@@ -85,7 +85,13 @@ fn declaration_path(
         Some(IrLocalClassOwner::External(owner)) => qualified_name(owner),
         None => qualified_name(provenance.source.facade(facade)),
     };
-    push_declaration_tail(&mut path, provenance, &provenance.parents);
+    // kotlinc lifts a class written in a member initializer to the class itself before it names
+    // the row, so only a constructor's own classes keep `<init>` there.
+    let parents = match provenance.parents.split_first() {
+        Some((EnclosingDeclaration::MemberInitializer, nested)) => nested,
+        _ => &provenance.parents,
+    };
+    push_declaration_tail(&mut path, provenance, parents);
     path
 }
 

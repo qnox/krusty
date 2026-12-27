@@ -159,7 +159,9 @@ pub fn push_declaration_name(path: &mut String, declaration: &EnclosingDeclarati
             path.push('>');
         }
         EnclosingDeclaration::Lambda => path.push_str("<anonymous>"),
-        EnclosingDeclaration::InstanceInitializer => path.push_str("<init>"),
+        EnclosingDeclaration::InstanceInitializer | EnclosingDeclaration::MemberInitializer => {
+            path.push_str("<init>")
+        }
         EnclosingDeclaration::StaticInitializer => path.push_str("<clinit>"),
     }
 }

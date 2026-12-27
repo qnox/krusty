@@ -1,11 +1,12 @@
 //! kotlinc sorts a class's `InnerClasses` rows by each class's `fqNameWhenAvailable`, and an
 //! anonymous object's name runs through the declaration kotlinc's IR moved its initializer into.
 //!
-//! A property initializer or `init` block of a class runs in the constructor, so an object there is
-//! `Holder.<init>.<no name provided>`; an object's, a companion's or a top-level initializer runs in
-//! the static initializer, `<clinit>`, and a companion's is its outer class's. Both sort ahead of a
-//! named nested class, since `<` precedes every letter, which a table sorted by the classes' own
-//! names alone gets backwards.
+//! An object written in a constructor's default argument or body is
+//! `Holder.<init>.<no name provided>`. kotlinc lifts one written in a property initializer or `init`
+//! block to the class itself, `Holder.<no name provided>`, so it sorts after the constructor's. An
+//! object's, a companion's or a top-level initializer runs in the static initializer, `<clinit>`,
+//! and a companion's is its outer class's. All of these sort ahead of a named nested class, since
+//! `<` precedes every letter, which a table sorted by the classes' own names alone gets backwards.
 use super::common;
 
 #[path = "inner_class_declaration_order_e2e/anonymous_construction.rs"]
@@ -239,4 +240,21 @@ fn a_continuation_ties_with_the_lambda_and_object_of_its_function() {
                   \x20   }\n\
                   }\n";
     common::assert_same_inner_classes("ContinuationTies", source, &[], &["Late"]);
+}
+
+#[test]
+fn a_constructor_class_sorts_ahead_of_an_initializer_class() {
+    assert_module_inner_class_rows(&[(
+        "Holder.kt",
+        r#"package rows
+class Holder(defaulted: Any = object {}) {
+    val first: Any = object {}
+    init { val inBlock: Any = object {} }
+    constructor(flag: Boolean) : this(1) { val inBody: Any = object {} }
+    constructor(number: Int) : this(object {})
+    val computed: Any get() = object {}
+    val last: Any = object {}
+}
+"#,
+    )]);
 }
