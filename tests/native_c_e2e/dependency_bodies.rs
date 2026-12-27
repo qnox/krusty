@@ -185,6 +185,43 @@ fun box(): String {
 }
 ";
 
+const C_ADDRESS_PRODUCER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+package lib
+
+import platform.posix.SIGPIPE
+import platform.posix.SIG_DFL
+import platform.posix.SIG_ERR
+import platform.posix.SIG_IGN
+import platform.posix.signal
+
+fun handlersDiffer(): Boolean = SIG_IGN != SIG_DFL && SIG_IGN != SIG_ERR && SIG_DFL != SIG_ERR
+
+fun ignoreBrokenPipes(): Boolean {
+    signal(SIGPIPE, SIG_IGN)
+    return signal(SIGPIPE, SIG_IGN) == SIG_IGN
+}
+";
+
+const C_ADDRESS_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+
+import kotlinx.cinterop.toLong
+import lib.handlersDiffer
+import lib.ignoreBrokenPipes
+import platform.posix.SIG_DFL
+import platform.posix.SIG_ERR
+import platform.posix.SIG_IGN
+
+fun box(): String {
+    if (SIG_DFL.toLong() != 0L || SIG_IGN.toLong() != 1L || SIG_ERR.toLong() != -1L) {
+        return \"the handler constants are ${SIG_DFL.toLong()}, ${SIG_IGN.toLong()}, ${SIG_ERR.toLong()}\"
+    }
+    if (!handlersDiffer()) return \"library handler constants are equal\"
+    return if (ignoreBrokenPipes()) \"OK\" else \"the previous handler is not SIG_IGN\"
+}
+";
+
 const VARIADIC_PRODUCER: &str = "\
 @file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
 package lib
@@ -1341,6 +1378,15 @@ fn an_official_library_body_reads_a_c_global_through_the_carried_posix_library()
         C_GLOBAL_PRODUCER,
         C_GLOBAL_CONSUMER,
         "the library body reads the C global stderr through krusty's own posix library",
+    );
+}
+
+#[test]
+fn an_official_library_body_reads_a_pointer_constant_macro_through_the_carried_posix_library() {
+    run_against_official_library_with_carried_posix(
+        C_ADDRESS_PRODUCER,
+        C_ADDRESS_CONSUMER,
+        "the library body reads SIG_IGN and installs it with signal",
     );
 }
 

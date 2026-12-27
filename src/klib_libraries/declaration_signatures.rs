@@ -232,11 +232,18 @@ pub(super) fn load_package_property(
         &loaded.declaration,
     )? {
         Some(function) => Some(function),
-        None => super::direct_c_calls::authenticate_global(
+        None => match super::direct_c_calls::authenticate_global(
             package,
             native_interop_library,
             &loaded.declaration,
-        )?,
+        )? {
+            Some(function) => Some(function),
+            None => super::direct_c_calls::authenticate_address(
+                package,
+                native_interop_library,
+                &loaded.declaration,
+            )?,
+        },
     };
     Ok(loaded)
 }
