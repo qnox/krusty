@@ -207,7 +207,7 @@ pub(super) fn route(
         return Routed::Failed;
     }
     // kotlinc maps a `Unit` lambda's implicit return to the body's closing `}`.
-    ensure_fallthrough_return(ir, fid, body, unit_return);
+    ensure_fallthrough_return(ir, fid, body, unit_return, route.suspend_set);
     adopt_lifted_callables(ir, fid, class);
     become_invoke_suspend(ir, fid, internal);
     enclose_in_invoke_suspend(ir, fid);
