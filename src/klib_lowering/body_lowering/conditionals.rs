@@ -170,7 +170,7 @@ impl BodyLowering<'_> {
         }
         if let Some(otherwise) = otherwise {
             let proof = match conditions {
-                [only] if generated => self.generated_null_test(only.condition),
+                [only] if generated => self.generated_null_test(only.condition, only.result),
                 _ => None,
             }
             .filter(|proof| !self.null_proven.contains(proof));

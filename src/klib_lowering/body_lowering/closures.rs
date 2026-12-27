@@ -418,6 +418,7 @@ impl<'a> BodyLowering<'a> {
         lowering.returnable_frames = self.returnable_frames.clone();
         lowering.inherited_frames = lowering.returnable_frames.len();
         lowering.null_proven = inherited;
+        lowering.lateinit_locals = self.lateinit_locals.clone();
         lowering.object_members = self.object_members.clone();
         lowering.local_classes = self.local_classes.clone();
         lowering.local_functions = self.local_functions.clone();
