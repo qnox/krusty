@@ -8,6 +8,7 @@
 //! gives the static members this pass synthesizes (`constructor-impl`, the `-impl` statics) the
 //! contracts of the declarations they realize.
 
+use super::member_names::value_class_bound_occurrence;
 use super::{erase, is_ref, jvm_tys, vc_underlying_nullable, Under};
 use krusty::ir::{IrFunction, IrSecondaryCtor};
 use krusty::types::Ty;
@@ -15,7 +16,9 @@ use krusty::types::Ty;
 /// Whether a parameter declared as `declared` keeps its non-null contract on the JVM: it is still a
 /// reference, and no value class it unwraps admits a null carrier (`X(val v: String?)`).
 pub(super) fn carrier_keeps_guard(declared: &Ty, under: &Under) -> bool {
-    is_ref(&erase(declared, under)) && !vc_underlying_nullable(declared, under)
+    // A type parameter bounded by a value class is represented as that value class.
+    let occurrence = value_class_bound_occurrence(*declared, under);
+    is_ref(&erase(&occurrence, under)) && !vc_underlying_nullable(&occurrence, under)
 }
 
 /// Whether a physical parameter of type `parameter` holds a reference. A flexible `T!` parameter
@@ -51,7 +54,7 @@ pub(super) fn retain_secondary_constructor_guards(
         .iter()
         .zip(constructor.param_checks.iter_mut())
     {
-        let value_class = declared
+        let value_class = value_class_bound_occurrence(*declared, under)
             .non_null()
             .obj_internal()
             .is_some_and(|name| under.contains_key(&name));
