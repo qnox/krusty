@@ -18,7 +18,10 @@ use krusty::types::Ty;
 pub(super) fn carrier_keeps_guard(declared: &Ty, under: &Under) -> bool {
     // A type parameter bounded by a value class is represented as that value class.
     let occurrence = value_class_bound_occurrence(*declared, under);
-    is_ref(&erase(&occurrence, under)) && !vc_underlying_nullable(&occurrence, under)
+    let carrier = erase(&occurrence, under);
+    // `Unit` and `Nothing` are reference classes on the JVM (`kotlin/Unit`, `java/lang/Void`).
+    (is_ref(&carrier) || matches!(carrier, Ty::Unit | Ty::Nothing))
+        && !vc_underlying_nullable(&occurrence, under)
 }
 
 /// Whether a physical parameter of type `parameter` holds a reference. A flexible `T!` parameter
