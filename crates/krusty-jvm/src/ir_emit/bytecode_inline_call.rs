@@ -19,6 +19,7 @@ mod compiled_module_classes;
 mod default_bridge;
 mod lambda_node;
 mod lambda_route;
+use super::try_emission::split_local_range;
 use lambda_node::{callable_reference_template, LambdaCapture};
 mod regenerated_objects;
 pub(super) use compiled_module_callee::{compile_inline_callees, CompiledInlineCallees};
@@ -1896,6 +1897,11 @@ impl Emitter<'_> {
         let mut brackets: Vec<bool> = Vec::new();
         // A marked return is being written: the protected regions reopen after it.
         let mut returning = None;
+        // Where a non-local exit of a lambda ran the caller's `finally` blocks, from the first
+        // byte of the transfer through the transfer itself. kotlinc's
+        // `generateAndInsertFinallyBlocks` takes each such stretch out of the inlined locals.
+        let mut returning_past_finally = None;
+        let mut finally_exits: Vec<std::ops::Range<u16>> = Vec::new();
         // A marked return that leaves a loop was written as the jump to it: the return goes.
         let mut jumped = false;
         let baseline_snapshot = code.stack_snapshot();
@@ -1955,6 +1961,7 @@ impl Emitter<'_> {
                 // A marked return that names a loop is a `break` or `continue` of it, behind the
                 // `finally` blocks between here and the loop.
                 Node::Insn(_) if inliner::is_non_local_return_marker(node) => {
+                    let copy_start = code.bytes.len();
                     code.forget_line();
                     let mark = self.frame.mark();
                     self.frame.reserve_through(inlined.locals_top());
@@ -1962,10 +1969,14 @@ impl Emitter<'_> {
                         inliner::non_local_return_name(node).and_then(Self::inlined_loop_jump);
                     match leaves {
                         Some((position, brk)) => {
-                            self.emit_inlined_loop_jump(position, brk, code);
+                            if self.emit_inlined_loop_jump(position, brk, code) {
+                                finally_exits.extend(code_range(copy_start, code.bytes.len()));
+                            }
                             jumped = true;
                         }
                         None => {
+                            returning_past_finally =
+                                (!self.return_finalizers.is_empty()).then_some(copy_start);
                             returning = Some(self.emit_finalizers_before_return(code));
                         }
                     }
@@ -2012,6 +2023,9 @@ impl Emitter<'_> {
                         continue;
                     }
                     self.write_inlined_instruction(insn, &labels, code);
+                    if let Some(start) = returning_past_finally.take() {
+                        finally_exits.extend(code_range(start, code.bytes.len()));
+                    }
                     if let Some(transfer) = returning.take() {
                         transfer.finish(code);
                         self.reopen_finally_segments(code);
@@ -2024,6 +2038,8 @@ impl Emitter<'_> {
         if !self.record_locals {
             return;
         }
+        // The parts of a local that resume behind such an exit follow all of the body's locals.
+        let mut resumed = Vec::new();
         for local in &inlined.local_variables {
             let (Some(start), Some(end)) =
                 (bound_at[local.start.index()], bound_at[local.end.index()])
@@ -2048,8 +2064,19 @@ impl Emitter<'_> {
             if bound_dead[local.start.index()] && length == 0 {
                 code.add_dead_local_entry(local.slot, &name, &local.desc);
             } else {
-                code.add_local_entry(start, Some(length), local.slot, &name, &local.desc);
+                let mut parts =
+                    split_local_range(start, Some(length), code.bytes.len(), &finally_exits)
+                        .into_iter();
+                if let Some((start, length)) = parts.next() {
+                    code.add_local_entry(start, length, local.slot, &name, &local.desc);
+                }
+                resumed
+                    .extend(parts.map(|part| (part, start, local.slot, name.clone(), &local.desc)));
             }
+        }
+        resumed.sort_by_key(|((resumes, _), declared, ..)| (*resumes, *declared));
+        for ((start, length), _, slot, name, desc) in resumed {
+            code.add_local_entry(start, length, slot, &name, desc);
         }
     }
 
@@ -2341,6 +2368,11 @@ fn methodref_owner<'a>(body: &'a MethodCode, name: &str, descriptor: &str) -> Op
 /// The package of an internal class name (`a/b/C` is `a/b`; a class in the root package is ``).
 fn internal_package(internal: &str) -> &str {
     internal.rsplit_once('/').map_or("", |(package, _)| package)
+}
+
+/// The code bytes `start..end`, unless they are past what a local variable row can name.
+fn code_range(start: usize, end: usize) -> Option<std::ops::Range<u16>> {
+    Some(u16::try_from(start).ok()?..u16::try_from(end).ok()?)
 }
 
 #[cfg(test)]
