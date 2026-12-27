@@ -763,7 +763,7 @@ fn kotlinc_compile_on(
             "org.jetbrains.kotlin.cli.pipeline.web.WasmConfigurationPhase",
         ),
         CompilationTarget::Native => {
-            let root = PathBuf::from(std::env::var_os("KRUSTY_KOTLIN_NATIVE")?);
+            let root = krusty::toolchain::environment_kotlin_native_distribution()?;
             properties.push(format!("-Dkonan.home={}", root.display()));
             (
                 root.join("konan/lib/kotlin-native-compiler-embeddable.jar"),
