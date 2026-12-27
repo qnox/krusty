@@ -18,7 +18,7 @@ use super::scope::{NarrowPath, PathRoot};
 use super::{
     Checker, CheckerScope, Local, ReceiverFnValueOrigin, ResolvedCall, ResolvedConstructor,
 };
-use crate::ast::ExprId;
+use crate::ast::{Expr, ExprId};
 use crate::fx_hash::HashMap;
 use crate::libraries::{GenericSig, TypeEnhancement};
 use crate::types::{Ty, TyKind, TypeName};
@@ -142,6 +142,28 @@ impl Checker<'_> {
         }
     }
 
+    /// A read of a property typed by its class's type parameter may be `null` according to Java
+    /// when the receiver's type argument may (`Box(javaValue()).item`). A getter the provider
+    /// already marks carries its own marks.
+    pub(super) fn record_property_use_warning(&mut self, read: ExprId, property: &ResolvedCall) {
+        let receiver = self.checked_call_receiver(read).map(|receiver| {
+            (
+                self.expr_types[receiver.0 as usize],
+                self.value_enhancement(receiver),
+            )
+        });
+        if self
+            .call_result_enhancement(property, receiver, None)
+            .warns_on_use()
+        {
+            self.enhanced_locals
+                .reads
+                .insert(read, TypeEnhancement::NONE.with_use_warning(true));
+        } else {
+            self.enhanced_locals.reads.remove(&read);
+        }
+    }
+
     /// Publish the checked terminal value's marks onto the lambda expression. A `Unit`-coerced
     /// body has no value result, so a previous provisional check must not leave marks behind.
     pub(super) fn record_lambda_result_enhancement(
@@ -183,6 +205,12 @@ impl Checker<'_> {
         if let Some(result) = self.enhanced_locals.lambda_results.get(&e) {
             return function_result_enhancement(self.expr_types[e.0 as usize], result);
         }
+        if let Some(marks) = self.branch_value_enhancement(e) {
+            return marks;
+        }
+        if let Expr::Index { array, .. } = self.file.expr(e) {
+            return self.indexed_value_enhancement(e, *array);
+        }
         if let Some(constructor) = self.resolved_constructors.get(&e) {
             return self.constructor_result_enhancement(e, constructor);
         }
@@ -218,6 +246,46 @@ impl Checker<'_> {
             .then(|| self.resolved_call_arg_slots.get(&e))
             .flatten();
         self.call_result_enhancement(call, receiver, arguments)
+    }
+
+    /// The marks of `array[...]`: those of the selected `get` on `array`, or of the element where
+    /// the array itself is indexed.
+    fn indexed_value_enhancement(&self, e: ExprId, array: ExprId) -> TypeEnhancement {
+        let receiver = (
+            self.expr_types[array.0 as usize],
+            self.value_enhancement(array),
+        );
+        match self.resolved_calls.get(&e) {
+            Some(call) => self.call_result_enhancement(call, Some(receiver), None),
+            None if receiver.0.non_null().array_elem().is_some() => receiver.1.argument(0).clone(),
+            None => TypeEnhancement::NONE,
+        }
+    }
+
+    /// The marks of a block, `if`, `when` or `try`, `None` for any other expression. Its type is
+    /// the common supertype of what its branches produce, so it may be `null` according to Java
+    /// only where every branch may, a branch that only jumps included. It carries no enhancement
+    /// to guard: each branch value is committed to the expected type on its own. An elvis keeps no
+    /// mark, as in kotlinc.
+    fn branch_value_enhancement(&self, e: ExprId) -> Option<TypeEnhancement> {
+        let branches = match self.file.expr(e) {
+            Expr::Block { trailing, .. } => trailing.iter().copied().collect(),
+            Expr::If {
+                then_branch,
+                else_branch: Some(else_branch),
+                ..
+            } => vec![*then_branch, *else_branch],
+            Expr::When { arms, .. } => arms.iter().map(|arm| arm.body).collect(),
+            Expr::Try { body, catches, .. } => std::iter::once(*body)
+                .chain(catches.iter().map(|catch| catch.body))
+                .collect::<Vec<_>>(),
+            _ => return None,
+        };
+        let warns = !branches.is_empty()
+            && branches
+                .into_iter()
+                .all(|branch| self.value_enhancement(branch).warns_on_use());
+        Some(TypeEnhancement::NONE.with_use_warning(warns))
     }
 
     /// Whether the value passed to `parameter` of the member call `call` is expected at a type
