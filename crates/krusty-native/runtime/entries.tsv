@@ -22,6 +22,8 @@ Kotlin_IntArray_fillImpl	locked
 Kotlin_Internal_GC_GCInfoBuilder_Fill	locked
 Kotlin_LongArray_fillImpl	locked
 Kotlin_ShortArray_fillImpl	locked
+Kotlin_String_unsafeStringToUtf8	locked
+Kotlin_String_unsafeStringToUtf8OrThrow	locked
 Kotlin_Worker_consumeFuture	yields
 Kotlin_Worker_currentInternal	locked
 Kotlin_Worker_executeAfterInternal	locked
@@ -133,6 +135,7 @@ kt_div_int	locked
 kt_div_long	locked
 kt_div_uint	locked
 kt_div_ulong	locked
+kt_end_on_uncaught_callback	locked
 kt_enum_entries_of	locked
 kt_gc_add_global_root	locked
 kt_gc_allocate	locked
@@ -197,6 +200,9 @@ kt_iterable_to_typed_array	locked
 kt_iterable_with_index	locked
 kt_iterator_has_next	locked
 kt_iterator_next	locked
+kt_iterator_remove	locked
+kt_ktype_argument_types	locked
+kt_ktype_argument_variances	locked
 kt_ktype_classifier	locked
 kt_ktype_is_marked_nullable	locked
 kt_ktype_parameter_is_reified	locked
@@ -206,9 +212,11 @@ kt_list_contains	locked
 kt_list_empty	locked
 kt_list_first	locked
 kt_list_get	locked
+kt_list_get_int	locked
 kt_list_index_of	locked
 kt_list_is_empty	locked
 kt_list_iterator	locked
+kt_list_iterator_add	locked
 kt_list_iterator_at	locked
 kt_list_iterator_has_next	locked
 kt_list_iterator_next	locked
@@ -231,6 +239,7 @@ kt_map_clear	locked
 kt_map_entries	locked
 kt_map_entry_key	locked
 kt_map_entry_value	locked
+kt_map_iterator_remove	locked
 kt_map_keys	locked
 kt_map_keys_list	locked
 kt_map_new	locked
@@ -266,6 +275,7 @@ kt_mutable_list_remove_at	locked
 kt_mutable_list_retain_all	locked
 kt_mutable_list_set	locked
 kt_mutable_list_single	locked
+kt_mutable_list_trim_to_size	locked
 kt_mutable_list_with_capacity	locked
 kt_native_enter	yields
 kt_native_leave	yields
@@ -355,6 +365,7 @@ kt_string_builder_delete_at	locked
 kt_string_builder_insert	locked
 kt_string_builder_insert_chars	locked
 kt_string_builder_new	locked
+kt_string_builder_set	locked
 kt_string_builder_set_length	locked
 kt_string_builder_with_capacity	locked
 kt_string_builder_with_text	locked
