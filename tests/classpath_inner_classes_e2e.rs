@@ -55,6 +55,31 @@ fn a_type_test_alone_lists_no_classpath_nested_class() {
     );
 }
 
+/// A reified type argument is mapped by kotlinc's type mapper when it expands the call, so the
+/// consumer lists the dependency's nested class even though only the copied body's specialized
+/// class constant names it.
+#[test]
+fn a_reified_type_argument_lists_its_classpath_nested_class() {
+    let lib = common::compile_lib(
+        "inner_classes_reified_argument",
+        "package dep\n\
+         class Holder { class Item }\n\
+         inline fun <reified T : Any> kind(): Class<T> = T::class.java\n\
+         inline fun <reified T> isInstance(a: Any) = a is T\n\
+         inline fun <reified T> unused(a: Any) = a\n",
+    )
+    .expect("krusty compiles the dependency");
+    common::assert_classes_identical_to_kotlinc_against(
+        "Use",
+        "package app\n\
+         fun f(): Any = dep.kind<dep.Holder.Item>()\n\
+         fun g(a: Any): Boolean = dep.isInstance<dep.Holder.Item>(a)\n\
+         fun h(a: Any): Any = dep.unused<dep.Holder.Item>(a)\n",
+        &["app/UseKt"],
+        &[lib],
+    );
+}
+
 /// A library inline function's local keeps its descriptor when the compiled body is copied into a
 /// caller: kotlinc's inliner never maps it, so that caller lists no row for the nested class. A
 /// caller that declares its own local of the type maps it and lists the row.
