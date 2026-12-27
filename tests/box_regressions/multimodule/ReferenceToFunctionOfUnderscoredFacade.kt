@@ -1,3 +1,5 @@
+// TARGET_BACKEND: JVM
+// PLATFORM-SPECIFIC: a file facade (`@file:JvmName`) is a JVM class; other targets have no equivalent.
 // A file facade whose own name contains `__` is not a multifile part. A reference to its function
 // names that facade as the reflection owner, never a prefix of its name.
 
