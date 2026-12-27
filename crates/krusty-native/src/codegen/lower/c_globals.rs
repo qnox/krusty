@@ -25,7 +25,11 @@ impl BodyLowering<'_, '_, '_> {
             .callable(property.getter)?
             .direct_c_function
             .clone()
-            .filter(DirectCFunction::is_dereferenced)
+            .filter(|function| {
+                function.is_dereferenced()
+                    || function.is_global()
+                    || function.constant_address().is_some()
+            })
     }
 
     /// The value a call of `function` points to, as `result`.
@@ -34,14 +38,28 @@ impl BodyLowering<'_, '_, '_> {
         function: &DirectCFunction,
         result: Ty,
     ) -> Result<Option<Value>, Unsupported> {
+        if let Some(address) = function.constant_address() {
+            let Some(clif) = self.carrier(result).clif() else {
+                return Err(declined!(
+                    "a pointer constant read as `{result:?}`, which has no value"
+                ));
+            };
+            return Ok(Some(self.builder.ins().iconst(clif, address)));
+        }
         let symbol = function.symbol();
         let Some(clif) = self.carrier(result).clif() else {
             return Err(declined!(
                 "a read of the C global behind `{symbol}` as `{result:?}`, which has no value"
             ));
         };
-        let Some(address) = self.runtime_call(symbol, &[], Ty::Long, &[])? else {
-            return Err(declined!("the address `{symbol}` returns is not a value"));
+        let address = if function.is_global() {
+            let data = self.file.import_data(symbol)?;
+            self.data_address(data)
+        } else {
+            let Some(address) = self.runtime_call(symbol, &[], Ty::Long, &[])? else {
+                return Err(declined!("the address `{symbol}` returns is not a value"));
+            };
+            address
         };
         Ok(Some(self.builder.ins().load(
             clif,

@@ -10,7 +10,7 @@
 use std::path::{Path, PathBuf};
 
 use super::def_file::DefFile;
-use super::library::{interop_library, CinteropError, InteropRequest};
+use super::library::{interop_library, CinteropError, InteropDependency, InteropRequest};
 use super::link_facts::{self, LinkerOptions};
 use super::preprocessor::IncludeDir;
 use crate::NativeTarget;
@@ -47,6 +47,9 @@ pub struct CinteropOptions {
     /// `klib dump-metadata-signatures` renders them. The library records them so that a call of one
     /// is declined by saying so.
     pub stock_only_signatures: Option<PathBuf>,
+    /// `-library` (`-l`): the interop libraries the `.def` file's `depends` names. What a
+    /// dependency's headers declare is referred to as that library declares it.
+    pub libraries: Vec<PathBuf>,
     /// The kotlinc release this invocation reproduces, chosen once by its driver. The library is
     /// stamped as that release's cinterop writes it.
     pub release: KotlinVersion,
@@ -67,6 +70,7 @@ impl CinteropOptions {
             no_pack: false,
             module_name: None,
             stock_only_signatures: None,
+            libraries: Vec::new(),
             release,
         }
     }
@@ -94,6 +98,62 @@ fn stock_only_signatures(path: &Path) -> Result<Vec<u8>, CinteropError> {
         .map(|line| format!("{line}\n"))
         .collect::<String>()
         .into_bytes())
+}
+
+/// The libraries among `libraries` that the `.def` file's `depends` names, in its order. A name
+/// is a library's `unique_name` or the last segment of it (`posix` for
+/// `org.jetbrains.kotlin.native.platform.posix`).
+pub(super) fn dependencies(
+    depends: &[String],
+    libraries: &[PathBuf],
+) -> Result<Vec<InteropDependency>, CinteropError> {
+    let opened = libraries
+        .iter()
+        .map(|path| {
+            let unreadable = |error: &dyn std::fmt::Display| {
+                CinteropError(format!(
+                    "cannot read the library {}: {error}",
+                    path.display()
+                ))
+            };
+            let manifest = krusty::klib::KlibArchive::open(path)
+                .and_then(|archive| archive.manifest())
+                .map_err(|error| unreadable(&error))?;
+            let value = |key: &str| {
+                manifest
+                    .get(key)
+                    .map(str::to_owned)
+                    .ok_or_else(|| unreadable(&format!("its manifest has no `{key}`")))
+            };
+            Ok(InteropDependency {
+                unique_name: value("unique_name")?,
+                package: value("package")?,
+                included_headers: manifest
+                    .get("includedHeaders")
+                    .unwrap_or_default()
+                    .split_whitespace()
+                    .map(str::to_owned)
+                    .collect(),
+            })
+        })
+        .collect::<Result<Vec<_>, CinteropError>>()?;
+    let mut opened: Vec<Option<InteropDependency>> = opened.into_iter().map(Some).collect();
+    depends
+        .iter()
+        .map(|name| {
+            let index = opened.iter().position(|library| {
+                library.as_ref().is_some_and(|library| {
+                    library.unique_name == *name
+                        || library.unique_name.ends_with(&format!(".{name}"))
+                })
+            });
+            index.and_then(|index| opened[index].take()).ok_or_else(|| {
+                CinteropError(format!(
+                    "the .def file depends on `{name}`: pass its library with -library"
+                ))
+            })
+        })
+        .collect()
 }
 
 /// Build the interop library `options` describe and write it; returns where it was written.
@@ -188,6 +248,11 @@ fn build_below_sysroot(
         ),
         extra_headers: options.headers.clone(),
         extra_compiler_options: options.compiler_options.clone(),
+        dependencies: dependencies(
+            &def.list("depends", "linux", konan_target)
+                .map_err(|error| CinteropError(format!("depends: {error}")))?,
+            &options.libraries,
+        )?,
     })?;
     if let Some(path) = &options.stock_only_signatures {
         writer.add_file(

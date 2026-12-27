@@ -133,6 +133,9 @@ extern KThread *kt_running;
    on the exception the hook raises. */
 void Kotlin_processUnhandledException(KRef thrown);
 
+/* The end of the process for an exception that left a function C called. */
+void kt_end_on_uncaught_callback(void);
+
 /* The thread ended: its workers (`krusty_workers.c`) end with it. */
 void kt_workers_thread_ended(KThread *thread);
 

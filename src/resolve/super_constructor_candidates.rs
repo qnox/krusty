@@ -23,6 +23,7 @@ impl Checker<'_> {
                     .and_then(|constructor| constructor.external_identity)
             }) {
                 return vec![CtorDelegationCandidate {
+                    visible: true,
                     target: ResolvedCtorDelegationTarget::Super {
                         owner: any,
                         params: Vec::new(),
@@ -43,6 +44,7 @@ impl Checker<'_> {
                 }];
             }
             return vec![CtorDelegationCandidate {
+                visible: true,
                 target: ResolvedCtorDelegationTarget::Super {
                     owner: any,
                     params: Vec::new(),
@@ -125,6 +127,7 @@ impl Checker<'_> {
                 .is_some();
             let (owner, selected) = realized.unwrap_or((owner, constructor));
             candidates.push(CtorDelegationCandidate {
+                visible: true,
                 target: ResolvedCtorDelegationTarget::Super {
                     owner,
                     params: params.clone(),
