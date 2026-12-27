@@ -63,6 +63,8 @@ pub use plugin_file_facts::PluginFileFacts;
 mod allocation_fields;
 mod enums;
 mod fresh_values;
+mod parameter_flow;
+pub use parameter_flow::{is_dispatch_final, Escape, FunctionFlow, ParamFlow, SingleWriteLocal};
 mod host_imports;
 mod value_constructors;
 mod known_call_expansion;
