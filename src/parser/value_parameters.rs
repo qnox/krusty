@@ -59,6 +59,11 @@ impl Parser<'_> {
             let is_crossinline = pmods.iter().any(|modifier| modifier == "crossinline");
             let (pname, name_span) = if self.at(TokenKind::Ident) {
                 let name = (self.text().to_string(), Some(self.tok().span));
+                if name.0.bytes().all(|byte| byte == b'_') && !self.escaped_ident() {
+                    self.file
+                        .unescaped_underscore_names
+                        .record_declaration(self.tok().span.lo);
+                }
                 self.bump();
                 name
             } else {

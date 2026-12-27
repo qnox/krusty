@@ -39,12 +39,15 @@ use crate::types::{Ty, TypeName};
 mod class_construction;
 pub(super) use class_construction::OUTER_INSTANCE_FIELD;
 mod constructor_linking;
+mod declared_parameters;
 mod default_forwarders;
+use declared_parameters::{parameter_defaults, parameter_vararg};
 mod enum_materialization;
 mod fake_overrides;
 mod file_private_functions;
 mod host_imports;
 mod inherited_defaults;
+mod intrinsic_lookups;
 mod js_externals;
 #[cfg(test)]
 pub(crate) use fake_overrides::derive_emitted_body;
@@ -53,7 +56,6 @@ pub(crate) use fake_overrides::emitted_body;
 mod initializer_capability_tests;
 pub(super) mod inline_functions;
 mod local_class;
-mod local_secondaries;
 mod member_accessors;
 mod metadata_functions;
 mod outside_members;
@@ -1190,17 +1192,14 @@ impl<'s> CallLinker for Linker<'_, 's> {
         Option<super::continuation_intrinsics::ContinuationIntrinsicCall>,
         KlibBodyDeclineReason,
     > {
-        let identity = match self
-            .sources
-            .bodies
-            .linked_origin(&self.active_module, signature)
-        {
-            KlibCalleeOrigin::Exact(identity) => identity,
-            // An intrinsic is a positive fact about one exact declaration; the call's own
-            // linking reports the canonical producer-origin ambiguity.
-            KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => return Ok(None),
-        };
-        self.sources.callees.continuation_intrinsic(&identity)
+        self.selected_continuation_intrinsic(signature)
+    }
+
+    fn coroutine_context(
+        &self,
+        signature: &KlibDeclarationSignature,
+    ) -> Result<bool, KlibBodyDeclineReason> {
+        self.selected_coroutine_context(signature)
     }
 
     fn unintercepted_suspension(
@@ -1208,19 +1207,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
         signature: &KlibDeclarationSignature,
     ) -> Result<Option<super::body_lowering::UninterceptedSuspensionCall>, KlibBodyDeclineReason>
     {
-        let identity = match self
-            .sources
-            .bodies
-            .linked_origin(&self.active_module, signature)
-        {
-            KlibCalleeOrigin::Exact(identity) => identity,
-            // An intrinsic is a positive fact about one exact declaration; the call's own
-            // linking reports the canonical producer-origin ambiguity.
-            KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => return Ok(None),
-        };
-        self.sources
-            .callees
-            .unintercepted_suspension(&identity, self.sources.bodies)
+        self.selected_unintercepted_suspension(signature)
     }
 
     fn sam_declaration(
@@ -1945,6 +1932,17 @@ impl<'s> CallLinker for Linker<'_, 's> {
         let identity = self.callee_identity(callee)?;
         Ok(match self.sources.callees.get(&identity) {
             Some(KlibCalleeFact::Selected([selected, ..])) => selected.non_null_after_return(),
+            _ => Vec::new(),
+        })
+    }
+
+    fn true_after_return(
+        &self,
+        callee: &KlibPublicIdSignature,
+    ) -> Result<Vec<usize>, KlibBodyDeclineReason> {
+        let identity = self.callee_identity(callee)?;
+        Ok(match self.sources.callees.get(&identity) {
+            Some(KlibCalleeFact::Selected([selected, ..])) => selected.true_after_return(),
             _ => Vec::new(),
         })
     }
@@ -2859,29 +2857,6 @@ fn selected_callable_for_header_purpose<'callable>(
             )
         })
     })
-}
-
-/// The position of `declaration`'s vararg parameter among the parameters its lowered function
-/// declares, in the order [`parameter_defaults`] lists them.
-fn parameter_vararg(declaration: &KlibIrFunction) -> Option<usize> {
-    declaration
-        .context_parameters
-        .iter()
-        .chain(&declaration.extension_receiver)
-        .chain(&declaration.regular_parameters)
-        .position(|parameter| parameter.vararg_element_type.is_some())
-}
-
-/// Whether each value parameter of `declaration`, in the order its lowered function declares
-/// them, has a serialized default a call may leave it to.
-fn parameter_defaults(declaration: &KlibIrFunction) -> Vec<bool> {
-    declaration
-        .context_parameters
-        .iter()
-        .chain(&declaration.extension_receiver)
-        .chain(&declaration.regular_parameters)
-        .map(|parameter| parameter.default_value.is_some())
-        .collect()
 }
 
 impl Linker<'_, '_> {

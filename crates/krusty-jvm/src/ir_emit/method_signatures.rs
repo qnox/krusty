@@ -83,6 +83,7 @@ pub(super) fn method_signature_parts(
     // with `or_else` would incorrectly treat an encoding error as permission to try a less complete
     // shape. `JvmSignatureFormatter` records a precise emit error for the latter case.
     let vararg = ir.vararg_parameter_position(fid);
+    let formatter = &formatter.for_function(fid);
     if let (Some(generic), Some((_, declared_ret))) =
         (ir.signatures.get(&fid), ir.suspend_declared_sigs.get(&fid))
     {

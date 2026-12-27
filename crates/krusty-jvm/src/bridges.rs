@@ -1153,6 +1153,7 @@ fn property_bridges(
                 edge,
                 declared,
                 implementation,
+                getter_results,
             );
             let pushed = sink.bridges.len() - pushed_before;
             sink.order.resize(sink.order.len() + pushed, position);
@@ -1268,6 +1269,7 @@ fn push_member_extension_accessor_bridges(
     edge: &krusty::ir::IrPropertyOverride,
     declared_receiver: Ty,
     implementation_receiver: Ty,
+    getter_results: PropertyGetterResults,
 ) {
     let own = |accessor: Option<u32>| {
         target
@@ -1305,8 +1307,8 @@ fn push_member_extension_accessor_bridges(
     let mut accessors = vec![accessor(
         property_getter_name(&edge.name),
         getter,
-        bridge_erasure(edge.declared_type),
-        edge.implementation_type,
+        bridge_erasure(getter_results.declared),
+        getter_results.implementation,
     )];
     if let (Some(value), true) = (&edge.overridden_setter_value, edge.implementation_mutable) {
         let mut setter = accessor(property_setter_name(&edge.name), setter, Ty::Unit, Ty::Unit);

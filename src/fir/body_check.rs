@@ -44,6 +44,7 @@ mod enum_entries;
 mod enum_reflection;
 mod failure;
 mod for_each;
+mod implicit_receivers;
 mod inline_body_plan;
 #[cfg(test)]
 mod invoke_tests;
@@ -1665,11 +1666,13 @@ impl BodyFirChecker<'_> {
                             erased,
                             trusts_smart_cast,
                             same_erased_upper_bound,
+                            statically_satisfied,
                             parameter_names,
                         }) => FirCastPlan {
                             erased: *erased,
                             trusts_smart_cast: *trusts_smart_cast,
                             same_erased_upper_bound: *same_erased_upper_bound,
+                            statically_satisfied: *statically_satisfied,
                             parameter_names: parameter_names
                                 .as_deref()
                                 .cloned()

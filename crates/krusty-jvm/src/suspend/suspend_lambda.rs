@@ -29,6 +29,7 @@ use krusty::ir::{
 };
 use krusty::types::{type_name, Ty, TyKind, TypeName};
 
+mod captured_copies;
 #[cfg(test)]
 mod constructor_prefix_tests;
 
@@ -149,6 +150,24 @@ pub(super) fn route(
             };
         }
     }
+    // A shared holder or a `crossinline` capture is read through its own value, not copied.
+    let captured_types: Vec<Option<Ty>> = captures
+        .iter()
+        .enumerate()
+        .map(|(index, capture)| {
+            let shared = ir
+                .shared_capture_parameters
+                .contains_key(&(fid, index as u32));
+            (!shared && !capture.crossinline).then_some(capture.ty)
+        })
+        .collect();
+    captured_copies::copy_captures_for_inline_expansions(
+        ir,
+        body,
+        class,
+        &captured_types,
+        first_parameter + parameters.len() as u32,
+    );
     // The lambda is its own continuation: `coroutineContext` reads `this`'s context.
     super::intrinsic_probes::bind_own_continuation(
         ir,

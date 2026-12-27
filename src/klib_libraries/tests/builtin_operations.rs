@@ -248,6 +248,28 @@ fn an_int_array_of_is_the_primitive_array_factory() {
     );
 }
 
+/// The Native standard library's `compareValues` is the one declaration whose call may order two
+/// scalars by value.
+#[test]
+fn native_stdlib_compare_values_is_the_scalar_order_declaration() {
+    let Some(libraries) = native_stdlib() else {
+        return;
+    };
+    let symbols = declared_symbols(
+        &libraries.inventory,
+        &libraries.per.identities,
+        SymbolNamespace::Package(type_name("kotlin/comparisons")),
+        "compareValues",
+    );
+    let intrinsics: Vec<_> = symbols
+        .callables
+        .functions()
+        .iter()
+        .map(|function| function.callable.compiler_intrinsic)
+        .collect();
+    assert_eq!(intrinsics, [Some(CompilerIntrinsic::CompareValues)]);
+}
+
 #[test]
 fn a_kcallable_name_property_is_the_callable_reference_name() {
     let Some(libraries) = native_stdlib() else {

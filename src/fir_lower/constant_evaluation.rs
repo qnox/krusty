@@ -17,7 +17,7 @@
 use crate::fx_hash::{HashMap, HashSet};
 
 use crate::kt_string::{KtString, KtStringBuf};
-use crate::types::{ConstUnaryNumeric, SemanticCallRole, Ty};
+use crate::types::{SemanticCallRole, Ty};
 
 mod numeric_operations;
 
@@ -453,9 +453,10 @@ impl ConstantEvaluation {
             // have no intrinsic-const annotation; a conversion is annotated.
             FirCallTarget::External {
                 numeric_unary: Some(unary),
+                intrinsic_const,
                 result,
                 ..
-            } if *unary == ConstUnaryNumeric::Conversion || self.folds_numeric_steps => {
+            } if *intrinsic_const || self.folds_numeric_steps => {
                 let (receiver, arguments) = self.call_operands(body, call)?;
                 if !self.folds_numeric_operands(&receiver, &arguments) {
                     return None;
@@ -467,28 +468,62 @@ impl ConstantEvaluation {
                 )
                 .filter(|folded| self.folds(folded))
             }
+            // Sub-word `kotlin.experimental` bitwise calls fold from Kotlin 2.5 and in const
+            // initializers without `@IntrinsicConstEvaluation`; annotated operations fold everywhere.
+            FirCallTarget::External {
+                semantic_role: Some(SemanticCallRole::IntrinsicConstNumeric(operation)),
+                intrinsic_const,
+                result,
+                ..
+            } if *intrinsic_const || self.folds_numeric_steps => {
+                let (receiver, arguments) = self.call_operands(body, call)?;
+                if !self.folds_numeric_operands(&receiver, &arguments) {
+                    return None;
+                }
+                numeric_operations::evaluate(
+                    *operation,
+                    &receiver,
+                    &arguments,
+                    result.get().canonical_semantic().non_null(),
+                )
+                .filter(|folded| self.folds(folded))
+            }
+            // Unsigned `equals(Any?)` overrides `Any.equals` without repeating
+            // `@IntrinsicConstEvaluation` in stdlib metadata; kotlinc folds it from 2.5 (and in
+            // const initializers), while keeping annotated `Any.equals` overrides folded everywhere.
+            FirCallTarget::External {
+                semantic_role: Some(SemanticCallRole::KotlinAnyEquals),
+                intrinsic_const,
+                receiver,
+                ..
+            } if *intrinsic_const
+                || (self.folds_numeric_steps
+                    && receiver.is_some_and(|ty| ty.get().non_null().is_unsigned())) =>
+            {
+                let (receiver, arguments) = self.call_operands(body, call)?;
+                if !self.folds_numeric_operands(&receiver, &arguments) {
+                    return None;
+                }
+                let [other] = arguments.as_slice() else {
+                    return None;
+                };
+                Some(boolean(crate::fir::constant_value_equals(
+                    (&receiver.value, receiver.ty),
+                    (&other.value, other.ty),
+                )))
+                .filter(|folded| self.folds(folded))
+            }
             // All other calls keep the annotation gate.
             FirCallTarget::External {
                 semantic_role,
                 intrinsic_const: true,
                 overridden_declarations,
-                result,
                 ..
             } => {
                 let (receiver, arguments) = self.call_operands(body, call)?;
                 match semantic_role {
-                    Some(
-                        SemanticCallRole::IntrinsicConstNumeric(_)
-                        | SemanticCallRole::KotlinAnyEquals,
-                    ) if !self.folds_numeric_operands(&receiver, &arguments) => None,
-                    Some(role) => declared_operation(
-                        *role,
-                        receiver,
-                        &arguments,
-                        result.get().canonical_semantic().non_null(),
-                        self.text,
-                    )
-                    .filter(|folded| self.folds(folded)),
+                    Some(role) => declared_operation(*role, receiver, &arguments, self.text)
+                        .filter(|folded| self.folds(folded)),
                     None if overridden_declarations.iter().any(is_comparable_compare_to) => {
                         unsigned_compare(&receiver, &arguments)
                     }
@@ -955,27 +990,20 @@ fn intrinsic(
     }
 }
 
-/// An intrinsic-const override of `Any.toString`, `Any.equals` or `Comparable.compareTo` on a
-/// constant receiver. The receiver is a builtin value, so the operation is that builtin's own.
+/// An intrinsic-const override of `Any.toString` or `Comparable.compareTo` on a constant
+/// receiver. The receiver is a builtin value, so the operation is that builtin's own.
 fn declared_operation(
     role: crate::types::SemanticCallRole,
     receiver: EvaluatedConstant,
     arguments: &[EvaluatedConstant],
-    result: Ty,
     constant_text: ConstantText,
 ) -> Option<EvaluatedConstant> {
     match (role, arguments) {
-        (SemanticCallRole::IntrinsicConstNumeric(operation), _) => {
-            numeric_operations::evaluate(operation, &receiver, arguments, result)
-        }
         (SemanticCallRole::KotlinUnsignedCompareTo, _) => unsigned_compare(&receiver, arguments),
         (SemanticCallRole::KotlinAnyToString, []) => {
             let mut text = KtStringBuf::new();
             constant_text.push(&receiver, &mut text)?;
             Some(string(text.finish()))
-        }
-        (SemanticCallRole::KotlinAnyEquals, [other]) => {
-            Some(boolean(value_equals(&receiver, other)))
         }
         // `String.compareTo` is Java's: the first differing UTF-16 unit's difference, else the
         // length difference. A primitive's `compareTo` is the `PrimitiveCompare` intrinsic.
@@ -1010,57 +1038,17 @@ fn unsigned_compare(
     receiver: &EvaluatedConstant,
     arguments: &[EvaluatedConstant],
 ) -> Option<EvaluatedConstant> {
-    let [other] = arguments else {
-        return None;
-    };
-    let order = unsigned(receiver)?.cmp(&unsigned(other)?);
-    Some(EvaluatedConstant {
-        value: FirConstant::Int(order as i64),
-        ty: Ty::Int,
-    })
+    numeric_operations::evaluate(
+        crate::types::ConstNumericOperation::CompareTo,
+        receiver,
+        arguments,
+        Ty::Int,
+    )
 }
 
 /// An unsigned constant's value, read at its checked type's width.
-fn unsigned(constant: &EvaluatedConstant) -> Option<u64> {
+pub(super) fn unsigned(constant: &EvaluatedConstant) -> Option<u64> {
     crate::fir::unsigned_constant(&constant.value, constant.ty)
-}
-
-/// `equals` on a builtin value: the boxed value's `equals`. Values of different types are unequal
-/// (`1.equals(1L)`), a floating value compares its canonical bits (`NaN` equals itself, `0.0` is
-/// not `-0.0`), and no value equals `null`.
-fn value_equals(receiver: &EvaluatedConstant, other: &EvaluatedConstant) -> bool {
-    if matches!(other.value, FirConstant::Null)
-        || receiver.ty.non_null().canonical_semantic() != other.ty.non_null().canonical_semantic()
-    {
-        return false;
-    }
-    match (&receiver.value, &other.value) {
-        (FirConstant::Float(lhs), FirConstant::Float(rhs)) => {
-            canonical_f32_bits(*lhs) == canonical_f32_bits(*rhs)
-        }
-        (FirConstant::Double(lhs), FirConstant::Double(rhs)) => {
-            canonical_f64_bits(*lhs) == canonical_f64_bits(*rhs)
-        }
-        (lhs, rhs) => lhs == rhs,
-    }
-}
-
-/// Java's `Float.floatToIntBits`: every NaN is one value.
-fn canonical_f32_bits(value: f32) -> u32 {
-    if value.is_nan() {
-        f32::NAN.to_bits()
-    } else {
-        value.to_bits()
-    }
-}
-
-/// Java's `Double.doubleToLongBits`: every NaN is one value.
-fn canonical_f64_bits(value: f64) -> u64 {
-    if value.is_nan() {
-        f64::NAN.to_bits()
-    } else {
-        value.to_bits()
-    }
 }
 
 fn ir_const_as_evaluated(
@@ -1217,26 +1205,23 @@ mod tests {
 
     #[test]
     fn builtin_equals_is_the_boxed_values_equals() {
+        let eq = |lhs: &EvaluatedConstant, rhs: &EvaluatedConstant| {
+            crate::fir::constant_value_equals((&lhs.value, lhs.ty), (&rhs.value, rhs.ty))
+        };
         let int = constant(FirConstant::Int(1), Ty::Int);
-        assert!(value_equals(&int, &constant(FirConstant::Int(1), Ty::Int)));
-        assert!(!value_equals(
-            &int,
-            &constant(FirConstant::Long(1), Ty::Long)
-        ));
-        assert!(!value_equals(
+        assert!(eq(&int, &constant(FirConstant::Int(1), Ty::Int)));
+        assert!(!eq(&int, &constant(FirConstant::Long(1), Ty::Long)));
+        assert!(!eq(
             &int,
             &constant(FirConstant::Null, Ty::nullable(Ty::Nothing))
         ));
         let nan = constant(FirConstant::Double(f64::NAN), Ty::Double);
-        assert!(value_equals(
+        assert!(eq(
             &nan,
             &constant(FirConstant::Double(-f64::NAN), Ty::Double)
         ));
         let zero = constant(FirConstant::Double(0.0), Ty::Double);
-        assert!(!value_equals(
-            &zero,
-            &constant(FirConstant::Double(-0.0), Ty::Double)
-        ));
+        assert!(!eq(&zero, &constant(FirConstant::Double(-0.0), Ty::Double)));
     }
 
     #[test]
@@ -1269,7 +1254,6 @@ mod tests {
                 crate::types::SemanticCallRole::KotlinStringCompareTo,
                 text(lhs),
                 &[text(rhs)],
-                Ty::Int,
                 JVM_TEXT,
             )
             .map(|order| order.value)

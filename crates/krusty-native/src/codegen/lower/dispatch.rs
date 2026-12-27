@@ -7,6 +7,8 @@ use krusty::types::TypeName;
 
 /// The declaration a `super` call names: its class, its member, and how the frontend selected it.
 pub(super) struct SuperTarget<'c> {
+    /// The call expression, whose recorded source declaration frames a suspend member.
+    pub(super) site: u32,
     pub(super) owner: TypeName,
     pub(super) name: &'c str,
     pub(super) kind: krusty::ir::IrSuperCallKind,
@@ -329,6 +331,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         {
             return self.direct_method_call(function, receiver, args);
         }
+        if self.file.ir.is_final_class_member(class, function) {
+            return self.final_class_member_call(function, receiver, args);
+        }
         let key = super::super::super::classes::function_key(self.file.ir, class, function);
         let Some(through) = self.file.dispatch_of(class, &key) else {
             return Err(declined!(
@@ -348,7 +353,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         if self.terminated {
             return Ok(None);
         }
-        self.dispatch_through(object, through, &params, ret, &arguments)
+        self.dispatch_in_class(class, object, through, &params, ret, &arguments)
     }
 
     /// A call through the receiver's vtable: `receiver.type.vtable[slot](receiver, args…)`.
@@ -579,7 +584,56 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         if self.terminated {
             return Ok(None);
         }
-        self.dispatch_through(object, slot, &carried, ret, &arguments)
+        self.dispatch_in_class(class, object, slot, &carried, ret, &arguments)
+    }
+
+    /// [`Self::dispatch_through`] for a receiver whose static class is `class`: a class that cannot
+    /// be extended holds in its own table the function every such receiver reaches, so that is
+    /// called without reading the table.
+    pub(super) fn dispatch_in_class(
+        &mut self,
+        class: ClassId,
+        receiver: Value,
+        through: model::Dispatch,
+        params: &[Ty],
+        ret: Ty,
+        arguments: &[Value],
+    ) -> Result<Option<Value>, Unsupported> {
+        if let Some(direct) = self.exact_class_member(class, through) {
+            return self.call_exact_member(receiver, direct, arguments);
+        }
+        self.dispatch_through(receiver, through, params, ret, arguments)
+    }
+
+    /// The function a class-table slot holds when the receiver's class is exactly `class`: the
+    /// class has no subclasses, so the slot of its own table is the one every receiver reads.
+    fn exact_class_member(&self, class: ClassId, through: model::Dispatch) -> Option<FuncId> {
+        let model::Dispatch::Class(slot) = through else {
+            return None;
+        };
+        if !self.file.ir.class_admits_no_subclass(class) {
+            return None;
+        }
+        self.file
+            .class_vtables
+            .get(&class)?
+            .get(slot as usize)
+            .copied()
+    }
+
+    /// A call of `function`, which the receiver's class table holds, made without reading the table.
+    fn call_exact_member(
+        &mut self,
+        receiver: Value,
+        function: FuncId,
+        arguments: &[Value],
+    ) -> Result<Option<Value>, Unsupported> {
+        self.null_check(receiver)?;
+        let func_ref = self.func_ref(function);
+        let mut all_arguments = vec![receiver];
+        all_arguments.extend_from_slice(arguments);
+        let call = self.emit_call(func_ref, &all_arguments)?;
+        Ok(self.builder.inst_results(call).first().copied())
     }
 
     /// A virtual call of a member property's default accessor, which has no function of its own: it
@@ -624,7 +678,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         if self.terminated {
             return Ok(None);
         }
-        self.dispatch_through(object, slot, &carried, ret, &arguments)
+        self.dispatch_in_class(class, object, slot, &carried, ret, &arguments)
     }
 
     /// `super.p` and `super.p = v` — the named class's own realization of a PROPERTY.
@@ -751,6 +805,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         args: &[u32],
     ) -> Result<Option<Value>, Unsupported> {
         let SuperTarget {
+            site,
             owner,
             name,
             kind,
@@ -793,6 +848,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let Some(class) = self.file.ir.class_id_by_name(implementer) else {
             return self.laid_out_direct_call(
                 SuperTarget {
+                    site,
                     owner: implementer,
                     name,
                     kind,
@@ -945,6 +1001,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         args: &[u32],
     ) -> Result<Option<Value>, Unsupported> {
         let SuperTarget {
+            site,
             owner,
             name,
             kind,
@@ -972,6 +1029,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             }) {
                 return self.interface_default_super_call(
                     SuperTarget {
+                        site,
                         owner,
                         name,
                         kind,
@@ -1018,12 +1076,44 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     })?;
                 let selected_parameters = selected_parameters.ok_or_else(outside)?;
                 let selected_result = selected_result.ok_or_else(outside)?;
+                // A suspend member's selected frame already carries its continuation, which no
+                // declaration instantiates; the source application is recorded beside the call.
+                let (source_parameters, source_result, suspend) = match self
+                    .file
+                    .ir
+                    .suspend_call_declarations
+                    .get(&site)
+                {
+                    Some(krusty::ir::Callee::Super { params, ret, .. }) => {
+                        let logical = self
+                            .file
+                            .ir
+                            .suspend_calls
+                            .get(&site)
+                            .copied()
+                            .ok_or_else(outside)?;
+                        let (physical, completed) =
+                            krusty::backend::class_tables::module_slots::carried(
+                                params, *ret, true,
+                            );
+                        if logical != *ret
+                            || physical.as_ref() != selected_parameters
+                            || completed != selected_result
+                        {
+                            return Err(declined!(
+                                    "a `super` call to `{name}` whose continuation frame disagrees with its source call"
+                                ));
+                        }
+                        (params.as_slice(), *ret, true)
+                    }
+                    _ => (selected_parameters, selected_result, false),
+                };
                 let checked = krusty::ir::Callee::External {
                     delegated_forwarder: None,
                     target,
                     default_provider: None,
-                    params: selected_parameters.to_vec(),
-                    ret: selected_result,
+                    params: source_parameters.to_vec(),
+                    ret: source_result,
                     substitutions: Vec::new(),
                     defaults: Vec::new(),
                     extension_receiver_parameter: None,
@@ -1035,8 +1125,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 let instantiated =
                     krusty::backend::instantiate_dependency_signature(fact, &checked)
                         .map_err(Unsupported::from)?;
-                if instantiated.parameters.as_ref() != selected_parameters
-                    || instantiated.result != selected_result
+                if instantiated.parameters.as_ref() != source_parameters
+                    || instantiated.result != source_result
                 {
                     return Err(declined!(
                         "a `super` call to `{name}` whose checked class application disagrees with its declaration"
@@ -1046,9 +1136,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     .declared_params
                     .as_deref()
                     .unwrap_or(fact.params.as_slice());
-                let parameters = parameters.to_vec();
-                let physical_parameters = fact.physical_params.clone();
-                let physical_result = fact.physical_ret;
+                let carried = krusty::backend::class_tables::module_slots::carried;
+                let (parameters, _) = carried(parameters, source_result, suspend);
+                let parameters = parameters.into_vec();
+                let (physical_parameters, physical_result) =
+                    carried(&fact.physical_params, fact.physical_ret, suspend);
                 if parameters.len() != selected_parameters.len()
                     || physical_parameters.len() != parameters.len()
                 {
