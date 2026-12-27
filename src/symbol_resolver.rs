@@ -41,7 +41,7 @@ mod builtin_overrides;
 pub(crate) use builtin_overrides::{
     builtin_implementation_facts, represented_implementation_facts,
 };
-mod hierarchy_projection;
+pub(crate) mod hierarchy_projection;
 mod indexed_convention_selection;
 mod lambda_call_shape;
 mod mapped_top_level_expectation;
@@ -3372,15 +3372,15 @@ mod tests {
         let signature = expected_result_signature(owner);
         let mut bindings = GSigBinds::default();
         bindings.insert("T".into(), inferred);
-        let mut expected_bindings = GSigBinds::default();
-        expected_bindings.insert("T".into(), expected_argument);
+        let expected_bindings = GSigBinds::from_iter([("T".into(), expected_argument)]);
+        let expected = Ty::obj_args(owner, &[expected_argument]);
         widen_invariant_expected_bindings(
             &VarianceSource,
             &signature,
             explicit_type_argument_count,
+            &GSigBinds::default(),
             &mut bindings,
-            &expected_bindings,
-            Ty::obj_args(owner, &[expected_argument]),
+            ExpectedResult::new(&expected_bindings, expected),
             |actual, bound| bound == Ty::obj("kotlin/Any") || actual == bound,
         );
         bindings.get("T").copied()

@@ -599,16 +599,24 @@ impl BodyFirChecker<'_> {
         target: ResolvedTy,
         cause: OriginId,
     ) -> Result<Option<FirConversion>, BodyCheckFailure> {
-        if let Some(narrowing) = self.info.platform_narrowings.get(&expression).copied() {
-            if narrowing == PlatformNarrowing::Declaration
+        if let Some(site) = self.info.platform_narrowings.get(&expression).copied() {
+            if site.position == PlatformNarrowing::Declaration
                 && is_value_boundary(self.file.expr(expression))
                 && !merges_into_any(self.file.expr(expression), target.get())
             {
                 self.guard_platform_conditional(expression, value, target)?;
             } else {
-                return Ok(Some(
-                    self.platform_producer_conversion(expression, value, cause, target),
-                ));
+                // kotlinc checks a value that is already a subtype of the declared type as its
+                // own non-null type, except an array: the check hands its array on as the
+                // declared array type.
+                let checked_as = if site.widens_to_expected && !target.get().is_reference_array() {
+                    ResolvedTy::new(actual.get().non_null()).unwrap_or(target)
+                } else {
+                    target
+                };
+                return Ok(Some(self.platform_producer_conversion(
+                    expression, value, cause, checked_as,
+                )));
             }
         }
         if self

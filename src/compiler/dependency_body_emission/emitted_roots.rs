@@ -420,8 +420,15 @@ pub(super) fn declarations(
             // A private class's constructor delegates to a public superclass constructor, which
             // no call of its body names.
             state.pending.extend(
-                crate::klib_lowering::delegated_superclass_constructor(bodies, &identity)
+                crate::klib_lowering::delegated_constructor_chain(bodies, &identity)
+                    .into_iter()
                     .map(|superclass| (superclass, None)),
+            );
+            // A member of a class private to its library is lowered with the class's constructors.
+            state.pending.extend(
+                crate::klib_lowering::declaring_class_constructors(bodies, &identity)
+                    .into_iter()
+                    .map(|constructor| (constructor, None)),
             );
             read_values(
                 platform,
@@ -671,6 +678,11 @@ pub(super) fn declarations(
         let callable = facts
             .target_callable(&identity, bodies, capabilities.target_realizes_callable)
             .map_err(|reason| format!("an invalid target declaration: {reason:?}"))?;
+        // Body lowering realizes a read of `coroutineContext` as the context intrinsic, so the
+        // getter's own body (it throws) is neither emitted nor a dependency.
+        let coroutine_context = facts
+            .coroutine_context(&identity)
+            .map_err(|reason| format!("an invalid coroutine context declaration: {reason:?}"))?;
         let getter = !externals.contains_key(&identity)
             && primitive.is_none()
             && target.is_none()
@@ -731,6 +743,7 @@ pub(super) fn declarations(
             && target.is_none()
             && !callable
             && !getter
+            && !coroutine_context
             && intrinsics.get(&identity).is_none()
             && bodies.function_has_body(&identity) == Some(true);
         if requires_ordinary

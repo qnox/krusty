@@ -77,8 +77,6 @@ inlineClasses/bridgesWhenInlineClassImplementsGenericInterfaceGeneric.kt
 inlineClasses/defaultParameterValues/defaultValueOfInlineClassTypeInInlineFunInInlineClassGeneric.kt
 inlineClasses/dnnInValue.kt
 inlineClasses/toStringCallingPrivateFunGeneric.kt
-innerClass/inheritanceMultipleModules1.kt
-innerClass/multipleModules.kt
 innerClass/noPrimaryConstructor.kt
 ir/recursiveGeneric.kt
 ir/serializationRegressions/anonFakeOverride.kt

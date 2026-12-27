@@ -2,15 +2,18 @@
 //! stay flexible, so selection and inference are unaffected.
 //!
 //! An argument is noted where its selected call commits it and reported once the file is checked,
-//! when the call's type arguments are final.
+//! when the call's type arguments are final. A receiver is read back from the checked file: a
+//! value a Java declaration marks as possibly `null` keeps its flexible type until data flow
+//! proves it, so a receiver still typed that way is one kotlinc reports.
 
 use std::collections::BTreeMap;
 
+use super::conditional_branch::terminal_value_expressions;
 use super::selected_argument_commitment::{
     indexed_operator_argument_parameters, CalleeDeclaration,
 };
-use super::Checker;
-use crate::ast::ExprId;
+use super::{Checker, ExprLowering, ResolvedCall, StmtLowering, SyntheticOperatorCall};
+use crate::ast::{BinOp, Expr, ExprId, Stmt, StmtId};
 use crate::diag::Span;
 use crate::fx_hash::HashMap;
 use crate::libraries::FunctionInfo;
@@ -19,6 +22,31 @@ use crate::types::{Ty, TyKind};
 /// The noted arguments by argument expression; a later commitment of one replaces the earlier.
 pub(super) type JavaNullableArguments = BTreeMap<u32, JavaNullableArgument>;
 
+/// The node whose selection consumes a receiver.
+#[derive(Clone, Copy)]
+enum ReceiverUse {
+    Expression(ExprId),
+    Statement(StmtId),
+    /// A `for` loop, by its iterable.
+    Loop(ExprId),
+}
+
+/// The conventions an operator expression selects on its receiver.
+const EXPRESSION_OPERATORS: [SyntheticOperatorCall; 12] = [
+    SyntheticOperatorCall::Plus,
+    SyntheticOperatorCall::Minus,
+    SyntheticOperatorCall::Times,
+    SyntheticOperatorCall::Div,
+    SyntheticOperatorCall::Rem,
+    SyntheticOperatorCall::CompareTo,
+    SyntheticOperatorCall::UnaryMinus,
+    SyntheticOperatorCall::UnaryPlus,
+    SyntheticOperatorCall::Not,
+    SyntheticOperatorCall::Inc,
+    SyntheticOperatorCall::Dec,
+    SyntheticOperatorCall::Contains,
+];
+
 pub(super) struct JavaNullableArgument {
     call: ExprId,
     span: Span,
@@ -26,6 +54,8 @@ pub(super) struct JavaNullableArgument {
     expected: Ty,
     /// The callee's own type parameters, in the order the call's type arguments are recorded.
     formals: Vec<String>,
+    /// A Java result committed to a declared type, rather than an argument of a Java parameter.
+    result: bool,
 }
 
 impl Checker<'_> {
@@ -67,6 +97,27 @@ impl Checker<'_> {
                 actual,
                 expected,
                 formals,
+                result: false,
+            },
+        );
+    }
+
+    /// Note a flexible value that a Java declaration states as possibly `null`, committed to an
+    /// `expected` type that rejects `null`.
+    pub(super) fn note_java_nullable_result(&mut self, value: ExprId, expected: Ty) {
+        let actual = self.expr_types[value.0 as usize];
+        if !actual.is_platform_nullable() || !self.value_enhancement(value).warns_on_use() {
+            return;
+        }
+        self.java_nullable_arguments.insert(
+            value.0,
+            JavaNullableArgument {
+                call: value,
+                span: self.file.expr_spans[value.0 as usize],
+                actual,
+                expected,
+                formals: Vec::new(),
+                result: true,
             },
         );
     }
@@ -129,8 +180,19 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn report_java_nullable_arguments(&mut self) {
-        for noted in std::mem::take(&mut self.java_nullable_arguments).into_values() {
+    pub(super) fn report_java_nullability(&mut self) {
+        self.report_java_nullable_arguments();
+        self.report_java_nullable_receivers();
+    }
+
+    fn report_java_nullable_arguments(&mut self) {
+        let branches = self.conditional_branch_values();
+        for (value, noted) in std::mem::take(&mut self.java_nullable_arguments) {
+            // A declared type reaches into a conditional, but kotlinc judges the conditional's own
+            // value, which takes no mark from its branches.
+            if noted.result && branches.contains(&ExprId(value)) {
+                continue;
+            }
             let solutions: HashMap<String, Ty> = self
                 .selected_generic_calls
                 .get(&noted.call)
@@ -150,6 +212,7 @@ impl Checker<'_> {
             let context = [noted.actual, expected];
             let actual_name = match noted.actual.kind() {
                 TyKind::Null => "Nothing?".to_string(),
+                TyKind::PlatformNullable(_) => self.java_nullable_name(noted.actual),
                 _ => self.diagnostic_type_name(noted.actual, &context),
             };
             // The expected type is the parameter's with its own flexibility settled; a platform
@@ -164,5 +227,155 @@ impl Checker<'_> {
                 ),
             );
         }
+    }
+
+    /// Report each explicit receiver that may be `null` by its Java declaration and is used by a
+    /// member, or by an extension whose receiver rejects `null`.
+    /// The values a conditional in this file produces through its branches.
+    fn conditional_branch_values(&self) -> crate::fx_hash::HashSet<ExprId> {
+        let mut branches = crate::fx_hash::HashSet::default();
+        let mut values = Vec::new();
+        for (index, expression) in self.file.expr_arena.iter().enumerate() {
+            if matches!(
+                expression,
+                Expr::If { .. } | Expr::When { .. } | Expr::Elvis { .. } | Expr::Try { .. }
+            ) {
+                let conditional = ExprId(index as u32);
+                terminal_value_expressions(self.file, conditional, &|_| true, &mut values);
+                branches.extend(values.drain(..).filter(|&value| value != conditional));
+            }
+        }
+        branches
+    }
+
+    /// How kotlinc names a flexible type whose Java declaration states a possible `null`.
+    fn java_nullable_name(&self, flexible: Ty) -> String {
+        let name = self.diagnostic_type_name(flexible, &[flexible]);
+        format!("{}?", name.strip_suffix('!').unwrap_or(&name))
+    }
+
+    fn report_java_nullable_receivers(&mut self) {
+        let mut uses: BTreeMap<u32, ReceiverUse> = BTreeMap::new();
+        let mut callees = crate::fx_hash::HashSet::default();
+        for (index, expression) in self.file.expr_arena.iter().enumerate() {
+            let used = ExprId(index as u32);
+            match expression {
+                Expr::Call { callee, .. } => {
+                    if let Expr::Member { receiver, .. } = self.file.expr(*callee) {
+                        callees.insert(*callee);
+                        uses.insert(receiver.0, ReceiverUse::Expression(used));
+                    }
+                }
+                Expr::Index { array, .. } => {
+                    uses.insert(array.0, ReceiverUse::Expression(used));
+                }
+                Expr::Unary { operand, .. } => {
+                    uses.insert(operand.0, ReceiverUse::Expression(used));
+                }
+                Expr::Binary { op, lhs, .. }
+                    if !matches!(
+                        op,
+                        BinOp::Eq
+                            | BinOp::Ne
+                            | BinOp::RefEq
+                            | BinOp::RefNe
+                            | BinOp::And
+                            | BinOp::Or
+                    ) =>
+                {
+                    uses.insert(lhs.0, ReceiverUse::Expression(used));
+                }
+                _ => {}
+            }
+        }
+        for (index, expression) in self.file.expr_arena.iter().enumerate() {
+            let used = ExprId(index as u32);
+            if let Expr::Member { receiver, .. } = expression {
+                if !callees.contains(&used) {
+                    uses.insert(receiver.0, ReceiverUse::Expression(used));
+                }
+            }
+        }
+        for (index, statement) in self.file.stmt_arena.iter().enumerate() {
+            let used = ReceiverUse::Statement(StmtId(index as u32));
+            match statement {
+                Stmt::AssignMember {
+                    receiver,
+                    safe: false,
+                    ..
+                } => {
+                    uses.insert(receiver.0, used);
+                }
+                Stmt::AssignIndex { array, .. } => {
+                    uses.insert(array.0, used);
+                }
+                Stmt::ForEach { iterable, .. } => {
+                    uses.insert(iterable.0, ReceiverUse::Loop(*iterable));
+                }
+                _ => {}
+            }
+        }
+        for (receiver, used) in uses {
+            self.report_java_nullable_receiver(ExprId(receiver), used);
+        }
+    }
+
+    fn report_java_nullable_receiver(&mut self, receiver: ExprId, used: ReceiverUse) {
+        let ty = self.expr_types[receiver.0 as usize];
+        if !ty.is_platform_nullable()
+            || !self.value_enhancement(receiver).warns_on_use()
+            || self.receiver_use_admits_null(used)
+        {
+            return;
+        }
+        let Some(span) = self.file.expr_span(receiver) else {
+            return;
+        };
+        let name = self.java_nullable_name(ty);
+        let message = crate::diagnostic_wording::unsafe_call(self.file.language.reference, &name);
+        self.diags.warning_named(
+            span,
+            crate::diag::names::RECEIVER_NULLABILITY_MISMATCH_BASED_ON_JAVA_ANNOTATIONS,
+            message.message,
+        );
+    }
+
+    /// Whether the selection `used` makes on its receiver is an extension declared on a receiver
+    /// that accepts `null`.
+    fn receiver_use_admits_null(&self, used: ReceiverUse) -> bool {
+        let call_receiver = |call: &ResolvedCall| {
+            call.extension_receiver_types()
+                .map(|(declared, applied)| declared.unwrap_or(applied))
+        };
+        let declared = match used {
+            ReceiverUse::Expression(used) => match self.resolved_calls.get(&used) {
+                Some(call) => call_receiver(call),
+                None => match self.expr_lowers.get(&used) {
+                    Some(ExprLowering::ExtensionPropertyGet { access }) => access.property.receiver,
+                    Some(ExprLowering::MemberExtensionPropertyRead { receiver, .. }) => {
+                        Some(*receiver)
+                    }
+                    _ => EXPRESSION_OPERATORS
+                        .iter()
+                        .find_map(|&operator| self.resolved_operator_calls.get(&(used, operator)))
+                        .and_then(|selected| call_receiver(selected)),
+                },
+            },
+            ReceiverUse::Statement(used) => match self.stmt_lowers.get(&used) {
+                Some(StmtLowering::ExtensionPropertyWrite { access }) => access.property.receiver,
+                Some(StmtLowering::MemberExtensionPropertyWrite { receiver, .. }) => {
+                    Some(*receiver)
+                }
+                _ => [SyntheticOperatorCall::Set, SyntheticOperatorCall::Put]
+                    .iter()
+                    .find_map(|&operator| self.resolved_stmt_operator_calls.get(&(used, operator)))
+                    .and_then(|selected| call_receiver(selected)),
+            },
+            ReceiverUse::Loop(iterable) => self
+                .iterator_protocols
+                .get(&iterable)
+                .and_then(|protocol| call_receiver(&protocol.iterator)),
+        };
+        declared.is_some_and(Ty::upper_bound_admits_null)
     }
 }

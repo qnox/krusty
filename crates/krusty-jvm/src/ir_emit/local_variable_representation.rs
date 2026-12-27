@@ -835,6 +835,7 @@ impl Emitter<'_> {
                 let coerced = self.value_ty(initializer);
                 let semantic = self.ir.logical_type(initializer).unwrap_or(coerced);
                 self.adapt_physical_operand(coerced, semantic, Some(semantic_ty), slot_ty, code);
+                self.cast_asserted_array(initializer, coerced, slot_ty, code);
                 self.coerce_invoke_parameter(declaration, coerced, semantic_ty, slot_ty, code);
             }
         }
