@@ -1220,6 +1220,19 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [WasmJs, WasmWasi],
     }
+    /// Kotlin/Wasm checks an implicit read of an erased value only where the operand is declared
+    /// with a type parameter. A library inline function is serialized with its own type
+    /// parameters erased, so the lambda parameter of `map`, `forEach` or `sumOf` takes its element
+    /// without a check: an element of another class (`polluted<Int>("a").map { it }`) is read
+    /// as the wrong representation and the program traps with `illegal cast`, where the JVM and
+    /// Kotlin/Native throw a catchable `ClassCastException`. A check the program writes, or a read
+    /// of a value its own source declares with a type parameter, throws as on the JVM.
+    ErasedLibraryReadIsUnchecked {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [WasmJs, WasmWasi],
+    }
     /// Kotlin/Wasm unboxes a null value whose type is already the nullable primitive
     /// (`arrayOfNulls<Int>(1)[0] as Int`) by reading through the null, so the program traps,
     /// where the JVM throws a catchable `NullPointerException`. A cast from a wider reference
