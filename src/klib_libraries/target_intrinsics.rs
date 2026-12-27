@@ -1020,6 +1020,34 @@ fn string_range_equals(
     })
 }
 
+/// `String.replace(oldChar: Char, newChar: Char): String` in `kotlin.text`, the private
+/// `@GCUnsafeCall("Kotlin_String_replace")` external that the public `replace` calls when it is
+/// not ignoring case.
+fn string_replace_char(
+    placement: crate::libraries::CallablePlacement,
+    declaration: &KotlinFunction,
+) -> Option<KlibIntrinsicShape> {
+    let string = Ty::obj("kotlin/String");
+    let [old_char, new_char] = declaration.params.as_slice() else {
+        return None;
+    };
+    (placement == crate::libraries::CallablePlacement::Package(type_name("kotlin/text"))
+        && declaration
+            .receiver
+            .as_ref()
+            .is_some_and(|receiver| exact_type(receiver, "kotlin/String"))
+        && exact_type(old_char, "kotlin/Char")
+        && exact_type(new_char, "kotlin/Char")
+        && exact_type(&declaration.ret, "kotlin/String"))
+    .then(|| KlibIntrinsicShape {
+        operation: CompilerIntrinsic::StringReplaceChar,
+        kind: ExternalCallableKind::Extension,
+        receiver: Some(string),
+        params: vec![string, Ty::Char, Ty::Char],
+        ret: string,
+    })
+}
+
 /// `String.nativeIndexOf(sought, fromIndex: Int): Int` and `String.nativeLastIndexOf(sought,
 /// fromIndex: Int): Int` in `kotlin.text`, where `sought` is a `String` or a `Char`.
 fn string_index_of(
@@ -1311,6 +1339,7 @@ fn native(
             "Kotlin_String_unsafeRangeEquals" => {
                 return string_range_equals(placement, declaration)
             }
+            "Kotlin_String_replace" => return string_replace_char(placement, declaration),
             "Kotlin_String_indexOfString" => {
                 return string_index_of(
                     placement,
