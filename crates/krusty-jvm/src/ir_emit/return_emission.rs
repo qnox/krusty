@@ -184,6 +184,22 @@ impl Emitter<'_> {
         }
     }
 
+    /// Whether a returned value is the `Unit` object, possibly under the implicit coercion to the
+    /// callable's boxed result.
+    fn is_unit_instance(&self, mut value: ExprId) -> bool {
+        loop {
+            match self.ir.expr(value) {
+                IrExpr::UnitInstance => return true,
+                IrExpr::TypeOp {
+                    op: IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } => value = *arg,
+                _ => return false,
+            }
+        }
+    }
+
     pub(super) fn emit_return_node(
         &mut self,
         returned: ExprId,
@@ -243,7 +259,12 @@ impl Emitter<'_> {
         let ret = self.ret;
         // A completion that is no value of the body's own takes the return's line itself.
         let completes_without_result = self.completes_without_result(value);
-        if completes_without_result {
+        // The `Unit` a bare `return` of a suspend function loads is a value of the return's own
+        // offsets, so kotlinc marks the return's line at that load rather than at the return.
+        let unit_of_bare_return = fallthrough_line.is_none()
+            && ret != krusty::types::Ty::Unit
+            && self.is_unit_instance(value);
+        if completes_without_result || unit_of_bare_return {
             self.mark_return(returned, code);
         }
         // `visitReturn` marks its line once the value is on the stack.
@@ -268,7 +289,10 @@ impl Emitter<'_> {
         // The cleanup an inlined call carries ends under that call's line: the return states no
         // line of its own after it. Nor does a return that leaves an inline frame.
         let through_inlined_cleanup = self.returns_through_inlined_cleanup();
-        if !completes_without_result && !transfer.leaves_inline_frame() && !through_inlined_cleanup
+        if !completes_without_result
+            && !unit_of_bare_return
+            && !transfer.leaves_inline_frame()
+            && !through_inlined_cleanup
         {
             self.mark_return(returned, code);
         }
