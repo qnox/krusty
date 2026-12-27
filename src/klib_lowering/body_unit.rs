@@ -39,8 +39,9 @@ use crate::types::{Ty, TypeName};
 mod class_construction;
 pub(super) use class_construction::OUTER_INSTANCE_FIELD;
 mod constructor_linking;
+mod declared_parameters;
 mod default_forwarders;
-use default_forwarders::{parameter_defaults, parameter_vararg};
+use declared_parameters::{parameter_defaults, parameter_vararg};
 mod enum_materialization;
 mod fake_overrides;
 mod file_private_functions;
@@ -1960,6 +1961,17 @@ impl<'s> CallLinker for Linker<'_, 's> {
         let identity = self.callee_identity(callee)?;
         Ok(match self.sources.callees.get(&identity) {
             Some(KlibCalleeFact::Selected([selected, ..])) => selected.non_null_after_return(),
+            _ => Vec::new(),
+        })
+    }
+
+    fn true_after_return(
+        &self,
+        callee: &KlibPublicIdSignature,
+    ) -> Result<Vec<usize>, KlibBodyDeclineReason> {
+        let identity = self.callee_identity(callee)?;
+        Ok(match self.sources.callees.get(&identity) {
+            Some(KlibCalleeFact::Selected([selected, ..])) => selected.true_after_return(),
             _ => Vec::new(),
         })
     }

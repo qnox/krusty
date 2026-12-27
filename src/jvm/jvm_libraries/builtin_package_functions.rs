@@ -92,6 +92,7 @@ pub(super) fn append(
             inherited_by_delegation: false,
             signature_polymorphic: false,
             return_value_status: Some(builtin.return_value_status),
+            hidden_renamed: false,
             realizes_kotlin_property: false,
         };
         function.callable.annotations = builtin.annotations;

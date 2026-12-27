@@ -27,45 +27,65 @@ pub(in crate::frontend) fn report_ir_unactualized_members(
     }
     let sites = super::ambiguous::member_sites(files, headers);
     for entry in owed {
-        let Some(stub) = headers.stubs.iter().find(|stub| stub.id == entry.expect) else {
-            continue;
-        };
-        if headers
-            .declarations
-            .anchor(entry.expect)
-            .is_none_or(|anchor| anchor.owner.is_some())
-        {
-            continue;
-        }
-        let Some(&keyword) = headers.expect_keywords.get(&entry.expect) else {
-            continue;
-        };
         let Some(actual) = headers.declarations.anchor(entry.classifier) else {
             continue;
         };
-        let name = stub
-            .lookup_name
-            .and_then(|name| headers.lookup_names.get(name))
-            .unwrap_or("<anonymous>");
-        let package = headers.sources.get(stub.source).map(|file| file.package);
-        let expect_module = modules.of_source(stub.source.raw());
-        diags.set_file(stub.source.raw());
-        diags.error_named_kind(
-            keyword,
-            DiagnosticKind::Actualization,
-            crate::diag::names::EXPECT_ACTUAL_IR_INCOMPATIBILITY,
-            crate::diagnostic_wording::expect_actual_ir_incompatibility(
-                session.reference(),
-                &crate::diagnostic_wording::IrIncompatiblePair {
-                    name,
-                    package,
-                    expect_module: &expect_module,
-                    actual_module: &modules.of_source(actual.source.raw()),
-                },
-                crate::diagnostic_wording::CLASS_SCOPES_REASON,
-                target,
-            ),
-        );
+        // The classifier owing members and every classifier enclosing it are incompatible: a
+        // top-level one at its `expect` keyword, a nested one at the name it wrote.
+        let mut enclosing = vec![entry.expect];
+        while let Some(owner) = enclosing
+            .last()
+            .and_then(|&id| headers.declarations.anchor(id))
+            .and_then(|anchor| anchor.owner)
+        {
+            if headers
+                .declarations
+                .anchor(owner)
+                .is_none_or(|anchor| anchor.kind != crate::fir::DeclarationKind::Classifier)
+            {
+                break;
+            }
+            enclosing.push(owner);
+        }
+        for &classifier in &enclosing {
+            let Some(anchor) = headers.declarations.anchor(classifier) else {
+                continue;
+            };
+            let site = sites.get(&classifier);
+            let Some(position) = headers
+                .expect_keywords
+                .get(&classifier)
+                .copied()
+                .or_else(|| site.map(|site| site.name))
+            else {
+                continue;
+            };
+            let name = headers
+                .stubs
+                .iter()
+                .find(|stub| stub.id == classifier)
+                .and_then(|stub| stub.lookup_name)
+                .and_then(|name| headers.lookup_names.get(name))
+                .or_else(|| site.map(|site| site.member.as_str()))
+                .unwrap_or("<anonymous>");
+            diags.set_file(anchor.source.raw());
+            diags.error_named_kind(
+                position,
+                DiagnosticKind::Actualization,
+                crate::diag::names::EXPECT_ACTUAL_IR_INCOMPATIBILITY,
+                crate::diagnostic_wording::expect_actual_ir_incompatibility(
+                    session.reference(),
+                    &crate::diagnostic_wording::IrIncompatiblePair {
+                        name,
+                        package: headers.sources.get(anchor.source).map(|file| file.package),
+                        expect_module: &modules.of_source(anchor.source.raw()),
+                        actual_module: &modules.of_source(actual.source.raw()),
+                    },
+                    crate::diagnostic_wording::CLASS_SCOPES_REASON,
+                    target,
+                ),
+            );
+        }
         for member in &entry.expected {
             let Some(site) = sites.get(&member.declaration) else {
                 continue;
