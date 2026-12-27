@@ -96,8 +96,7 @@ fn a_tall_diamond_join_approximates_to_the_classifier_below_every_level() {
     let mut probe_diagnostics = DiagSink::new();
     let checker = make_checker(&files[0], 0, Some(&files), &symbols, &mut probe_diagnostics);
 
-    let joined = semantic_common_supertype(
-        &checker.fed_source(),
+    let joined = crate::resolve::conditional_branch::common_value_supertype(
         &checker,
         Ty::obj("Left"),
         Ty::obj("Right"),
