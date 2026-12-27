@@ -485,7 +485,8 @@ impl Emitter<'_> {
                     value: Some(guard), ..
                 } = self.ir.expr(initializer)
                 {
-                    self.selector_result_holds.insert(*guard, (index, slot_ty));
+                    self.safe_call_chains
+                        .hold_selector_result(*guard, index, slot_ty);
                 }
             }
             if inside_condition {
@@ -563,8 +564,8 @@ impl Emitter<'_> {
     /// Whether `index` is the temporary of a later link of an elvis chain: kotlinc's fold appends
     /// that link's branches to the chain's `when` and keeps no temporary for its safe-call value.
     fn is_elvis_chain_link_temporary(&self, declaration: ExprId) -> bool {
-        self.elvis_chain_link_temporaries
-            .get_or_init(|| {
+        self.safe_call_chains
+            .elvis_chain_links(|| {
                 let mut temporaries = HashSet::default();
                 for expression in 0..self.ir.exprs.len() as u32 {
                     let IrExpr::Block {
