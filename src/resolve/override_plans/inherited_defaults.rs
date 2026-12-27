@@ -951,7 +951,10 @@ fn property_type_parameters(
                 .map(|bounds| {
                     // Declared bounds name the interface's own parameters; the applied view
                     // states them for its arguments.
-                    crate::types::ty_subst_all(&bounds, &bindings)
+                    bounds
+                        .into_iter()
+                        .map(|bound| crate::types::ty_subst_keep_unbound_closed(bound, &bindings))
+                        .collect()
                 })
                 .unwrap_or_else(|| {
                     property
