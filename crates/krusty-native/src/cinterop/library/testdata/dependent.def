@@ -1,0 +1,3 @@
+package = dependent
+depends = base
+headers = dependent.h

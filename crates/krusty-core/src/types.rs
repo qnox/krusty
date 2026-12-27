@@ -3,11 +3,11 @@
 
 mod annotation_values;
 pub mod any_member;
-pub use annotation_values::AnnotationValue;
+pub use annotation_values::{AnnotationValue, ExactFloat};
 mod builtin_classes;
-pub use annotation_values::ExactFloat;
 pub use builtin_classes::REPRESENTED_BUILTINS;
 mod classifier_declarations;
+mod declared_bounds;
 mod deprecation;
 mod diagnostic_rendering;
 mod intersection;

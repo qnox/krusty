@@ -815,6 +815,11 @@ impl Checker<'_> {
             }
             member.call_sig = call_sig;
             candidates.push(CtorDelegationCandidate {
+                visible: self.constructor_visible(
+                    internal,
+                    member.visibility,
+                    member.external_identity,
+                ),
                 target: ResolvedCtorDelegationTarget::Super {
                     owner: internal,
                     params: member.params.clone(),

@@ -7,32 +7,34 @@ fn diags(src: &str) -> Vec<String> {
     common::front_end_diagnostics(src, &[], None)
 }
 
-fn assert_rejected(src: &str) {
+/// kotlinc reports a redeclared entry on each of its declarations, listing the entry as
+/// `enum entry NAME: Owner`.
+fn assert_rejected(src: &str, entry: &str) {
     let d = diags(src);
-    assert!(
-        d.iter()
-            .any(|m| m.contains("enum entry") && m.contains("more than once")),
-        "expected a duplicate-enum-entry diagnostic, got: {d:?}\nsrc: {src}"
+    let expected = format!("conflicting declarations:\nenum entry {entry}");
+    assert_eq!(
+        d,
+        vec![expected.clone(), expected],
+        "expected the duplicate entry on both declarations\nsrc: {src}"
     );
 }
 
 fn assert_accepts(src: &str) {
     let d = diags(src);
     assert!(
-        !d.iter()
-            .any(|m| m.contains("enum entry") && m.contains("more than once")),
+        !d.iter().any(|m| m.contains("enum entry")),
         "unexpected duplicate-enum-entry diagnostic: {d:?}\nsrc: {src}"
     );
 }
 
 #[test]
 fn two_entries_same_name() {
-    assert_rejected("enum class E { A, B, A }");
+    assert_rejected("enum class E { A, B, A }", "A: E");
 }
 
 #[test]
 fn adjacent_duplicates() {
-    assert_rejected("enum class Color { RED, RED }");
+    assert_rejected("enum class Color { RED, RED }", "RED: Color");
 }
 
 #[test]

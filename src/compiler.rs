@@ -513,6 +513,7 @@ fn emit_analyzed_into<B: Backend>(
         ir.record_body_constant_folding(target);
         ir.source_debug =
             crate::ir::SourceDebug::from_map(&source_map, source_id, &source_line_counts);
+        ir.source_line_count = ir.source_debug.current_line_count();
         let mut sink = match crate::fir_lower::CommonIrBodySink::new(&index, source_id, &mut ir) {
             Ok(sink) => sink,
             Err(error) => {

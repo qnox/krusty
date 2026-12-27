@@ -172,9 +172,10 @@ pub(super) fn take_reference_version(arguments: Vec<String>, opts: &mut Options)
     rest
 }
 
-/// `-Xfix-kotlinc-defects` and `-Xjvm-platform-behavior` are krusty's own arguments, which kotlinc
-/// does not have: the compilation fixes those quirks of the reference release
-/// ([`QuirkFixes::from_argument`]) instead of reproducing them.
+/// `-Xfix-kotlinc-defects`, `-Xjvm-platform-behavior` and `-Xkotlinc-native-runtime` are krusty's
+/// own arguments, which kotlinc does not have: the compilation fixes those quirks of the reference
+/// release instead of reproducing them, or reproduces the Native runtime details it otherwise
+/// leaves out ([`QuirkFixes::from_argument`]).
 pub(super) fn take_quirk_fixes(arguments: Vec<String>, opts: &mut Options) -> Vec<String> {
     let mut rest = Vec::with_capacity(arguments.len());
     let mut sources_only = false;

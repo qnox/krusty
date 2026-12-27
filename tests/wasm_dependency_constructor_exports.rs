@@ -101,6 +101,22 @@ fn wasm_official_dependency_secondary_constructors_delegate_through_each_other()
     );
 }
 
+#[test]
+fn wasm_official_file_private_secondary_constructors_use_their_own_delegations() {
+    run_against_official_producer(
+        include_str!("box_regressions/multimodule/dependencyPrivateSecondaryConstructors.kt"),
+        "DependencyPrivateSecondaryConstructors",
+    );
+}
+
+#[test]
+fn wasm_official_file_private_class_of_secondary_constructors_only_is_initialized_by_one() {
+    run_against_official_producer(
+        include_str!("box_regressions/multimodule/dependencyPrivateSecondaryOnlyConstructors.kt"),
+        "DependencyPrivateSecondaryOnlyConstructors",
+    );
+}
+
 /// Generic classes, a generic superclass and a secondary constructor of a generic class lower
 /// from the official producer's bodies.
 #[test]
@@ -662,6 +678,9 @@ fn run_against_official_producer(source: &str, name: &str) {
 /// beyond the module graph's own reference arguments.
 fn run_against_official_producer_with(source: &str, name: &str, producer_arguments: &[&str]) {
     for target in WasmTarget::ALL {
+        let prepared =
+            krusty::conformance::prepare_test_source(source, WasmLane { target }.test_target());
+        let source = prepared.as_str();
         let consumer =
             compile_against_official_producer_with(source, name, target, producer_arguments);
         assert!(
@@ -1135,6 +1154,17 @@ fn wasm_official_dependency_library_class_calls_super_of_open_and_final_members(
     );
 }
 
+/// An official producer's library bodies call the members of the unsigned classes, which the
+/// consumer's support unit emits from the stdlib's bodies.
+#[test]
+fn wasm_official_dependency_calls_unsigned_members() {
+    run_against_official_producer_with(
+        include_str!("box_regressions/multimodule/dependencyUnsignedMembers.kt"),
+        "DependencyUnsignedMembers",
+        &["-language-version", "2.2"],
+    );
+}
+
 /// Kotlin/Wasm 2.0.0 writes negated range membership as a negation of positive membership.
 #[test]
 fn wasm_legacy_dependency_negates_a_positive_membership_call() {
@@ -1422,4 +1452,15 @@ fn wasm_library_declares_a_local_suspend_function() {
             target.name()
         );
     }
+}
+
+/// An official producer's body hands a `var` its lambdas share to an inlined call, which the
+/// consumer's expansion binds to a local of its own: that local is the same cell.
+#[test]
+fn wasm_official_dependency_inline_receiver_is_captured_variable() {
+    run_against_official_producer_with(
+        include_str!("box_regressions/multimodule/dependencyInlineReceiverIsCapturedVariable.kt"),
+        "DependencyInlineReceiver",
+        &["-language-version", "2.2"],
+    );
 }

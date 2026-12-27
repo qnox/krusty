@@ -93,7 +93,11 @@ impl BodyLowering<'_, '_, '_> {
                 let Some(c_strings) = self.copy_c_strings(&mut arguments, &strings)? else {
                     return Ok(None);
                 };
-                let result = self.runtime_call(symbol, &carried, ret, &arguments)?;
+                let id = self.file.import(symbol, &carried, ret)?;
+                let result = self.foreign_call(&mut |body| {
+                    let func_ref = body.func_ref(id);
+                    Ok(body.builder.ins().call(func_ref, &arguments))
+                })?;
                 self.free_c_strings(&c_strings)?;
                 Ok(result)
             }
@@ -409,25 +413,57 @@ impl BodyLowering<'_, '_, '_> {
             .count();
         let vector_registers =
             vector_register_count(self.sets_vector_register_count(), floating_arguments);
-        let call = if vector_registers == 0 {
-            let func_ref = self.func_ref(id);
-            let address = self.builder.ins().func_addr(types::I64, func_ref);
-            let signature = self.builder.import_signature(signature);
-            self.builder
-                .ins()
-                .call_indirect(signature, address, &arguments)
+        let stub = if vector_registers == 0 {
+            None
         } else {
             // The callee reads, from `%al`, how many vector registers hold arguments. The stub
             // sets it and jumps to the symbol, leaving every argument register as the call set it.
-            let stub =
-                self.file
-                    .vector_count_stub(symbol, id, vector_registers, &carried, signature)?;
-            let func_ref = self.func_ref(stub);
-            self.builder.ins().call(func_ref, &arguments)
+            Some(self.file.vector_count_stub(
+                symbol,
+                id,
+                vector_registers,
+                &carried,
+                signature.clone(),
+            )?)
         };
-        self.check_pending()?;
-        let result = self.builder.inst_results(call).first().copied();
+        let result = self.foreign_call(&mut |body| {
+            Ok(match stub {
+                None => {
+                    let func_ref = body.func_ref(id);
+                    let address = body.builder.ins().func_addr(types::I64, func_ref);
+                    let signature = body.builder.import_signature(signature.clone());
+                    body.builder
+                        .ins()
+                        .call_indirect(signature, address, &arguments)
+                }
+                Some(stub) => {
+                    let func_ref = body.func_ref(stub);
+                    body.builder.ins().call(func_ref, &arguments)
+                }
+            })
+        })?;
         self.free_c_strings(&c_strings)?;
+        Ok(result)
+    }
+
+    /// A call into C. The runtime's mutator lock is released for its duration and taken again
+    /// before the exception check, so a C function that blocks, or calls back into Kotlin on this
+    /// or another thread, does not hold every other thread of the program (`kt_native_enter` and
+    /// `kt_native_leave`, which also keep this frame's references roots while it is away).
+    fn foreign_call(
+        &mut self,
+        call: &mut dyn FnMut(&mut Self) -> Result<Inst, Unsupported>,
+    ) -> Result<Option<Value>, Unsupported> {
+        let enter = self.file.import("kt_native_enter", &[], any())?;
+        let leave = self.file.import("kt_native_leave", &[any()], Ty::Unit)?;
+        let enter = self.func_ref(enter);
+        let entered = self.builder.ins().call(enter, &[]);
+        let thread = self.builder.inst_results(entered)[0];
+        let call = call(self)?;
+        let result = self.builder.inst_results(call).first().copied();
+        let leave = self.func_ref(leave);
+        self.builder.ins().call(leave, &[thread]);
+        self.check_pending()?;
         Ok(result)
     }
 

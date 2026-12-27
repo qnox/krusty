@@ -48,7 +48,6 @@ mod program_redeclarations;
 mod property_references;
 mod receiver_members;
 mod same_library_class;
-mod same_library_secondary;
 mod serialized_class_contract;
 mod site_containers;
 #[cfg(test)]

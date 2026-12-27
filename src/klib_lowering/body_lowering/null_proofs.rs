@@ -291,7 +291,11 @@ impl BodyLowering<'_> {
             .ty
             .and_then(|ty| self.semantic(ty).ok())
             .is_some_and(|ty| !ty.is_nullable() && !Self::is_type_parameter(ty));
-        if !local.ty.is_nullable() || !stored_non_null {
+        // A read a null test already proved non-null stores a non-null value, as kotlinc types the
+        // local the smart cast initializes.
+        let stored_proven = NullProvenRead::from_read(self.arena, stored)
+            .is_some_and(|proof| self.null_proven.contains(&proof));
+        if !local.ty.is_nullable() || !(stored_non_null || stored_proven) {
             return Vec::new();
         }
         self.stable_value_proof(symbol, true).into_iter().collect()
@@ -391,15 +395,24 @@ impl BodyLowering<'_> {
         let KlibIrSignature::Public(callee) = &access.symbol.signature else {
             return Vec::new();
         };
-        let Ok(positions) = self.linker.non_null_after_return(callee) else {
-            return Vec::new();
-        };
         let arguments = super::calls::arguments(access);
-        positions
-            .into_iter()
-            .filter_map(|position| arguments.get(position).copied().flatten())
-            .filter_map(|read| self.tested_value_proof(read, false))
-            .collect()
+        let operand = |position: usize| arguments.get(position).copied().flatten();
+        let mut proofs = Vec::new();
+        if let Ok(positions) = self.linker.non_null_after_return(callee) {
+            proofs.extend(
+                positions
+                    .into_iter()
+                    .filter_map(operand)
+                    .filter_map(|read| self.tested_value_proof(read, false)),
+            );
+        }
+        // `returns() implies value`: once the call returns, its condition operand held.
+        if let Ok(positions) = self.linker.true_after_return(callee) {
+            for condition in positions.into_iter().filter_map(operand) {
+                proofs.extend(self.condition_proofs(condition, true));
+            }
+        }
+        proofs
     }
 
     /// The reads that `statement` proves non-null for the rest of its block: the conditions of the

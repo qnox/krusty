@@ -171,6 +171,7 @@ fn record_callable(
                     signature.native_c_integer_conversion().is_some()
                         || signature.native_memory_access().is_some()
                         || signature.is_native_pointer_size()
+                        || signature.is_static_c_function()
                 })
             || libraries
                 .inventory

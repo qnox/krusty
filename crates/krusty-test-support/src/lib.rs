@@ -5,6 +5,7 @@
 //! Numeric claim order preserves dependency/KSP order without depending on completion order.
 
 pub mod jvm_launcher_banner;
+pub mod live_reference;
 
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
