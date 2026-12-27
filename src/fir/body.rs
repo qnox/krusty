@@ -311,6 +311,11 @@ pub enum FirIntrinsic {
     PrimitiveArrayNew {
         element: ResolvedTy,
     },
+    /// `enumValueOf<T>(name)` of a reified type parameter, inside the inline function that declares
+    /// it, named by inline specialization the same way.
+    EnumValueOf {
+        classifier: ResolvedTy,
+    },
     /// `enumValues<T>()` of a reified type parameter, inside the inline function that declares it.
     /// Inline specialization names the enum; until then `classifier` is that parameter.
     EnumValues {
@@ -733,6 +738,17 @@ pub struct FirAnonymousObject {
     pub decl_line: u32,
     pub decl_start_line: u32,
     pub decl_end_line: u32,
+    /// The source lines of each declared method, for the same reason as the object's own.
+    pub method_lines: Box<[FirMethodLines]>,
+}
+
+/// The source lines of one method of an anonymous object, keyed by its stable declaration.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FirMethodLines {
+    pub declaration: DeclarationId,
+    pub decl_line: u32,
+    pub signature_line: u32,
+    pub end_line: u32,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -497,9 +497,14 @@ impl Emitter<'_> {
                         } else {
                             self.emit_value(value, code);
                         }
-                    } else if let Some(result) = self
-                        .copied_frame_result(block, value)
-                        .or_else(|| self.spliced_lambda_result_conversion(stmts, value))
+                    } else if let Some(result) =
+                        self.copied_frame_result(block, value).or_else(|| {
+                            // The block's lambda returns `Any?`, so kotlinc converts its result
+                            // inside the lambda, before the lambda's locals end.
+                            (!self.ir.is_unintercepted_suspension(block))
+                                .then(|| self.spliced_lambda_result_conversion(stmts, value))
+                                .flatten()
+                        })
                     {
                         copied_frame_result = Some(
                             self.emit_copied_frame_result_before_adaptation(result, value, code),
