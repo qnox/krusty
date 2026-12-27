@@ -44,3 +44,50 @@ fn a_generic_extension_property_receiver_is_not_checked() {
         "GenericExtensionPropertyPlatformReceiverKt",
     );
 }
+
+const OTHER_USES: &str = r#"import java.io.File
+
+class Holder {
+    val File.mem: String get() = name
+    var File.cell: String
+        get() = name
+        set(value) { println(value) }
+}
+
+var File.mut: String
+    get() = name
+    set(value) { println(value) }
+
+fun assigned(dir: File) {
+    val file = dir.listFiles()!![0]
+    file.mut = "a"
+}
+
+fun compound(dir: File) {
+    val file = dir.listFiles()!![0]
+    file.mut += "b"
+}
+
+fun safeAssigned(file: File?) {
+    file?.mut = "c"
+}
+
+fun memberRead(dir: File, holder: Holder): String = with(holder) { dir.listFiles()!![0].mem }
+
+fun memberWritten(dir: File, holder: Holder) {
+    with(holder) { dir.listFiles()!![0].cell = "d" }
+}
+
+fun memberCompound(dir: File, holder: Holder) {
+    with(holder) { dir.listFiles()!![0].cell += "e" }
+}
+"#;
+
+#[test]
+fn a_java_value_written_or_read_through_other_extension_property_receivers_is_checked() {
+    common::assert_class_code_matches_kotlinc(
+        "ExtensionPropertyPlatformReceiverUses",
+        OTHER_USES,
+        "ExtensionPropertyPlatformReceiverUsesKt",
+    );
+}
