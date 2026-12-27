@@ -7,9 +7,7 @@
 annotations/annotationWithDefaultArgInDifferentModule.kt
 annotations/instances/AnnotationInstantiationWithArray.kt
 annotations/instances/annotationInstancesEmptyDefaultLowered.kt
-annotations/instances/annotationWithTypeParameters.kt
 annotations/instances/inInlineFunction.kt
-annotations/instances/multimoduleTypeParams.kt
 annotations/instances/repeatableInstantiation.kt
 annotations/instances/varargInAnnotationParameterInstantiation.kt
 annotations/intrinsicConstEvaluationInSources.kt
@@ -312,8 +310,6 @@ fullValueClasses/construction.kt
 fullValueClasses/inapplicableTypes.kt
 fullValueClasses/kt70461.kt
 funInterface/castFromAny.kt
-funInterface/contravariantIntersectionTypeWithNonTrivialCommonSupertype.kt
-funInterface/contravariantIntersectionTypeWithNonTrivialCommonSupertype2.kt
 funInterface/funInterfaceTypealias.kt
 funInterface/funInterfaceWithSuspendMethod.kt
 funInterface/inlinedSamWrapper.kt
@@ -372,7 +368,6 @@ inline/inline21.kt
 inline/inline26.kt
 inline/kt67024.kt
 inline/kt67866.kt
-inline/lateinitProperty.kt
 inline/localObjectReturnedFromWhen.kt
 inline/multipleInheritanceClash.kt
 inline/nestedLabelsInlinedClashingAtFunctionsWithClosure.kt
@@ -496,10 +491,6 @@ nonLocalReturns/suspendConversion.kt
 objects/compoundAssignmentToArrayAccessToExtensionPropertyImportedFromObject.kt
 objects/compoundAssignmentToArrayAccessToPropertyImportedFromObject.kt
 objects/objectVsClassInitialization_kt5291.kt
-objects/selfReferenceToCompanionObjectInInlineLambdaInSuperConstructorCall.kt
-objects/selfReferenceToInterfaceCompanionObjectInAnonymousObjectInSuperConstructorCall.kt
-objects/selfReferenceToInterfaceCompanionObjectInInlineLambdaInSuperConstructorCall.kt
-objects/selfReferenceToObjectInInlineLambdaInSuperConstructorCall.kt
 operatorConventions/BoundedGenericValueInRangeCheck.kt
 operatorConventions/augmentedAssignmentInInitializer.kt
 operatorConventions/compareTo/customCompareTo.kt
@@ -531,9 +522,6 @@ reflection/functions/genericOverriddenFunction.kt
 reflection/typeOf/nonReifiedTypeParameters/recursiveBoundWithInline.kt
 reflection/typeOf/nonReifiedTypeParameters/recursiveBoundWithoutInline.kt
 regressions/FunctionValueWrongArityYieldsToReceiverMember.kt
-regressions/LambdaResultIntersectionArgument.kt
-regressions/LocalIntersectionArgument.kt
-regressions/LocalIntersectionListOf.kt
 regressions/NullableFunctionValueSuspendConversion.kt
 regressions/ReceiverLifetimeContrast.kt
 regressions/anonymousInterfaceDelegateOperands.kt

@@ -2445,22 +2445,25 @@ impl Emitter<'_> {
             .and_then(|local| local.inline_frame)
     }
 
-    pub(super) fn with_parameter_default<T>(&mut self, emit: impl FnOnce(&mut Self) -> T) -> T {
-        let saved = std::mem::replace(&mut self.in_default_argument, true);
-        let result = self.in_callable_body_scope(emit);
-        self.in_default_argument = saved;
+    /// Run `emit` inside an implicit callable body scope so nested blocks and inlined calls close
+    /// their own debug-local ranges before control leaves the region.
+    pub(super) fn with_implicit_callable_scope<T>(
+        &mut self,
+        emit: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let saved_depth = self.block_depth;
+        if self.block_depth == 0 {
+            self.block_depth = 1;
+        }
+        let result = emit(self);
+        self.block_depth = saved_depth;
         result
     }
 
-    /// Emit expressions that stand in a callable body without a root `Block` around them: a
-    /// `$default` stub's parameter defaults and a constructor's delegation arguments. They run
-    /// inside an implicit body scope, like `enter_class_initializer`, so that nested blocks and
-    /// inlined calls close their own debug-local ranges.
-    pub(super) fn in_callable_body_scope<T>(&mut self, emit: impl FnOnce(&mut Self) -> T) -> T {
-        let saved_depth = self.block_depth;
-        self.block_depth = saved_depth.max(1);
-        let result = emit(self);
-        self.block_depth = saved_depth;
+    pub(super) fn with_parameter_default<T>(&mut self, emit: impl FnOnce(&mut Self) -> T) -> T {
+        let saved = std::mem::replace(&mut self.in_default_argument, true);
+        let result = self.with_implicit_callable_scope(emit);
+        self.in_default_argument = saved;
         result
     }
 }

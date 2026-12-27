@@ -1832,9 +1832,7 @@ impl Body<'_> {
         };
         self.classifiers
             .classifier(name)
-            .is_some_and(|fact| {
-                !fact.source && !fact.is_annotation() && fact.value_declaration.is_none()
-            })
+            .is_some_and(|fact| !fact.source && fact.value_declaration.is_none())
             .then_some(name)
     }
 

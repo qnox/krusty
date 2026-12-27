@@ -255,6 +255,10 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
         // A template is `String.valueOf`, a `StringBuilder` chain or one `invokedynamic` over
         // its parts.
         IrExpr::StringConcat(parts, ..) => arguments_movable(ir, parts, shape),
+        // `invokedynamic` over the captured values: a lambda literal stores nothing, as kotlinc's
+        // `error("${items.joinToString { it.name }}")` keeps the exception on the stack while the
+        // template is built.
+        IrExpr::Lambda { captures, .. } => arguments_movable(ir, captures, shape),
         IrExpr::KClassLiteral { value, .. } => {
             value.is_none_or(|value| evaluates_without_local_writes(ir, value, shape))
         }

@@ -117,7 +117,7 @@ pub(super) fn record_initializer_lines(
 /// Keep the exact initializer marks whose producer identified them as an inlined line or the
 /// caller-line restoration after one. Constructor debug-table curation must not collapse those
 /// marks merely because the preceding entry names the same source line.
-pub(super) fn record_restored_initializer_lines(
+fn record_restored_initializer_lines(
     code: &CodeBuilder,
     marks_before: usize,
     lines: &mut Vec<(u16, u32)>,

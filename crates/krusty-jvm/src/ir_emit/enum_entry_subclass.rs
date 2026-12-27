@@ -125,16 +125,18 @@ pub(super) fn emit_enum_entry_subclass(
         for (index, &ty) in enum_prefix.iter().enumerate() {
             e.frame.enter(FrameKey::Parameter(index as u16), ty);
         }
-        for &statement in &c.super_arg_prelude {
-            e.emit(statement, &mut ctor);
-        }
-        e.emit_constructor_delegation_arguments(
-            &c.super_args,
-            &c.super_ctor_params,
-            &enum_prefix,
-            None,
-            &mut ctor,
-        );
+        e.with_implicit_callable_scope(|e| {
+            for &statement in &c.super_arg_prelude {
+                e.emit(statement, &mut ctor);
+            }
+            e.emit_constructor_delegation_arguments(
+                &c.super_args,
+                &c.super_ctor_params,
+                &enum_prefix,
+                None,
+                &mut ctor,
+            );
+        });
         let mut super_params = enum_prefix.to_vec();
         super_params.extend(jvm_tys(&c.super_ctor_params));
         let super_defaults = ir
@@ -174,8 +176,6 @@ pub(super) fn emit_enum_entry_subclass(
             e.render_initializer_boundaries = false;
             mark_entry(&mut ctor);
         }
-        let locals = std::mem::take(&mut e.open_locals);
-        e.record_open_locals(locals, |_| None, &mut ctor);
         e.frame.max()
     };
     let mut ctor_lines: Vec<(u16, u32)> = ctor
@@ -212,7 +212,7 @@ pub(super) fn emit_enum_entry_subclass(
         ),
         ("$enum$ordinal".to_string(), "I".to_string(), 2),
     ];
-    let body_locals = function_debug::ranged_body_locals(&ctor);
+    let body_locals = constructor_initialization::sized_local_entries(&ctor);
     cw.reserve_ranged_local_names(&body_locals);
     cw.set_method_debug("<init>", &ctor_desc, None, &locals);
     cw.prepend_ranged_locals("<init>", &ctor_desc, &body_locals);

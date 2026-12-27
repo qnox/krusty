@@ -176,21 +176,6 @@ pub(super) fn body_records_locals(ir: &IrFile, fid: u32, transformed: bool) -> b
         && (!ir.suspend_funs.contains(&fid) || transformed)
 }
 
-/// Every named local `code` recorded, as `(start, length, slot, name, descriptor)`; one still open
-/// stays in scope to the end of the code.
-pub(super) fn ranged_body_locals(
-    code: &krusty::jvm::classfile::CodeBuilder,
-) -> Vec<(u16, u16, u16, String, String)> {
-    let end = u16::try_from(code.bytes.len()).expect("a JVM method body fits in u16");
-    code.named_local_entries()
-        .iter()
-        .map(|&(start, length, slot, ref name, ref desc)| {
-            let length = length.unwrap_or(end.saturating_sub(start));
-            (start, length, slot, name.clone(), desc.clone())
-        })
-        .collect()
-}
-
 /// Whether the method emitted for `fid` opens with kotlinc's inline-depth marker (`iconst_0;
 /// istore` into `$i$f$<name>`): every emitted `inline fun`, a top-level one or a member. A member's
 /// receiver is value 0, or its dispatch owner survives on a value class's static `-impl`. A
