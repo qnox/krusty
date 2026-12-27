@@ -2846,7 +2846,6 @@ compiler/testData/diagnostics/tests/inline/returnedAnonymousObjects_2.kt
 compiler/testData/diagnostics/tests/inline/returns.kt
 compiler/testData/diagnostics/tests/inline/sam.kt
 compiler/testData/diagnostics/tests/inline/superCall.kt
-compiler/testData/diagnostics/tests/inline/superCallDepecation.kt
 compiler/testData/diagnostics/tests/inline/superCallFromMultipleSubclasses.kt
 compiler/testData/diagnostics/tests/inline/superProperty.kt
 compiler/testData/diagnostics/tests/inline/unaryExpressions/mathOperation.kt
@@ -3612,7 +3611,6 @@ compiler/testData/diagnostics/tests/multiplatform/headerClass/headerClassWithFun
 compiler/testData/diagnostics/tests/multiplatform/headerClass/implDataClass.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/inheritanceByDelegationInExpectClass.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/memberPropertyKinds.kt
-compiler/testData/diagnostics/tests/multiplatform/headerClass/modalityCheckForExplicitAndImplicitOverride.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/morePermissiveVisibilityOnActual.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/morePermissiveVisibilityOnActualViaTypeAlias_openMember.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/nestedClasses.kt
@@ -5580,7 +5578,6 @@ compiler/testData/diagnostics/testsWithStdLib/coroutines/restrictSuspension/oute
 compiler/testData/diagnostics/testsWithStdLib/coroutines/restrictSuspension/sameInstance.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/restrictSuspension/simpleForbidden.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/restrictSuspension/wrongEnclosingFunction.kt
-compiler/testData/diagnostics/testsWithStdLib/coroutines/returnLabelForBuiltInSuspendAfter.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/suspendConflictsWithNoSuspend.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/suspendExternalFunctions.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/suspendFunctionType/inline.kt

@@ -94,13 +94,6 @@ impl Body<'_> {
                 self.dispatch_to_string();
                 return Ok(());
             }
-            // A `KType` object prints through its own slot. Every other reference, including a
-            // class and an erased `Any`, prints through the shared runtime `toString`.
-            ty if ty.non_null().obj_internal()
-                == Some(super::super::super::type_objects::ktype()) =>
-            {
-                return self.type_object_to_string(ty);
-            }
             ty if matches!(carrier(ty)?, Some(ValType::Ref { .. })) => {
                 return self.reference_string(ty, proven);
             }

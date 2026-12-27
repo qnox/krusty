@@ -27,6 +27,11 @@ impl<'a> BodyLowering<'a> {
         if let Some(superclass) = &plan.superclass {
             let mut arguments = Vec::with_capacity(superclass.arguments.len());
             let mut omitted = Vec::new();
+            // The temporaries a reordered delegation evaluates its arguments into run first.
+            let mut prelude = Vec::with_capacity(superclass.temporaries.len());
+            for temporary in &superclass.temporaries {
+                prelude.push(self.statement(temporary)?);
+            }
             for (ordinal, (argument, &ty)) in superclass
                 .arguments
                 .iter()
@@ -42,6 +47,7 @@ impl<'a> BodyLowering<'a> {
             let declaration = &mut self.ir.classes[class as usize];
             if plan.primary {
                 declaration.super_args = arguments;
+                declaration.super_arg_prelude = prelude;
                 if !omitted.is_empty() {
                     self.ir
                         .super_constructor_default_arguments
@@ -59,6 +65,7 @@ impl<'a> BodyLowering<'a> {
                         mismatch("a secondary constructor's initialization has no constructor")
                     })?;
                 secondary.delegate_args = arguments;
+                secondary.delegate_prelude = prelude;
                 secondary.default_parameters = omitted;
             }
         }
@@ -172,11 +179,6 @@ impl<'a> BodyLowering<'a> {
             .zip(&declared.fields)
             .map(|(field, declared)| (&field.base.symbol, declared.ty, declared.is_final()))
             .collect::<Vec<_>>();
-        // The target's parameters follow the constructor prefix, the outer instance an inner
-        // class's delegation reaches with, which the constructor passes on unchanged.
-        let arguments = arguments
-            .get(usize::from(member.outer.is_some())..)
-            .ok_or_else(|| mismatch("an inner class's delegation passes no outer instance"))?;
         self.instance_storage = Some(super::instance_storage::InstanceStorageFrame::member(
             class,
             member.declaring,
@@ -186,43 +188,83 @@ impl<'a> BodyLowering<'a> {
             false,
         ));
         self = self.reading_outer_instance(class, member.outer);
-        self.delegation_arguments(class, secondary, arguments)?;
-        self.body(statements)
+        self.lower_own_delegation(
+            class,
+            secondary,
+            member.outer.is_some(),
+            arguments,
+            None,
+            statements,
+        )
     }
 
-    /// A secondary constructor of a file-local class delegating to another of its constructors:
-    /// the delegation's arguments become the arguments of the class's secondary constructor, then
-    /// its own statements run as a member of the class does. The frame already reads the class's
-    /// fields.
-    pub(in super::super) fn delegate_local(
+    pub(in super::super) fn delegate_within_local_class(
         mut self,
-        delegation: &super::super::same_library_class::LocalSecondaryBody<'a>,
+        secondary: &super::super::same_library_class::LocalSecondaryInitialize<'a>,
         statements: &'a [KlibIrStatement],
     ) -> Lowered<ExprId> {
-        self.delegation_arguments(
-            delegation.member.class,
-            delegation.secondary,
-            &delegation.arguments,
-        )?;
-        self.body(statements)
+        let fields = &secondary.fields;
+        let Some(initialization) = &secondary.initialization else {
+            return self.reading_local_fields(fields).lower_own_delegation(
+                fields.class,
+                secondary.index,
+                fields.outer.is_some(),
+                &secondary.arguments,
+                None,
+                statements,
+            );
+        };
+        // A constructor that leaves the class stores the class's fields itself, as its initializer
+        // does.
+        self.instance_storage = Some(
+            super::instance_storage::InstanceStorageFrame::local_initializer(
+                fields.class,
+                fields.declaring,
+                fields.receiver,
+                &initialization.fields,
+                fields.value,
+            ),
+        );
+        self = self.reading_outer_instance(fields.class, fields.outer);
+        self.lower_own_delegation(
+            fields.class,
+            secondary.index,
+            fields.outer.is_some(),
+            &secondary.arguments,
+            Some(initialization),
+            statements,
+        )
     }
 
-    /// The arguments the class's secondary constructor `secondary` passes the constructor of the
-    /// class it delegates to, lowered in the constructor's frame.
-    fn delegation_arguments(
-        &mut self,
+    fn lower_own_delegation(
+        mut self,
         class: ClassId,
         secondary: usize,
+        inner: bool,
         arguments: &[Option<crate::metadata::klib_ir::tree::KlibIrExprId>],
-    ) -> Lowered<()> {
-        let crate::ir::CtorDelegateTarget::This { target_params, .. } =
-            &self.ir.classes[class as usize].secondary_ctors[secondary].delegate
-        else {
-            return Err(mismatch(
-                "a delegation within the class reaches another class's constructor",
-            ));
-        };
-        let target = target_params.clone();
+        initialization: Option<&super::super::same_library_class::LocalInstanceInitialization<'a>>,
+        statements: &'a [KlibIrStatement],
+    ) -> Lowered<ExprId> {
+        let (target, prefix) =
+            match &self.ir.classes[class as usize].secondary_ctors[secondary].delegate {
+                // The target's parameters follow the constructor prefix, the outer instance an inner
+                // class's delegation reaches with, which the constructor passes on unchanged.
+                crate::ir::CtorDelegateTarget::This { target_params, .. } => {
+                    (target_params.clone(), usize::from(inner))
+                }
+                // A superclass constructor takes none of this class's prefix.
+                crate::ir::CtorDelegateTarget::Super { target_params, .. } => {
+                    (target_params.clone(), 0)
+                }
+                crate::ir::CtorDelegateTarget::ImplicitEnumBase => {
+                    return Err(mismatch(
+                        "a delegation within the class reaches another class's constructor",
+                    ))
+                }
+            };
+        let arguments = arguments
+            .get(prefix..)
+            .ok_or_else(|| mismatch("an inner class's delegation passes no outer instance"))?;
         if target.len() != arguments.len() {
             return Err(mismatch(
                 "a delegation within the class passes another number of arguments",
@@ -241,7 +283,42 @@ impl<'a> BodyLowering<'a> {
         let delegating = &mut self.ir.classes[class as usize].secondary_ctors[secondary];
         delegating.delegate_args = lowered;
         delegating.default_parameters = omitted;
-        Ok(())
+        let Some(initialization) = initialization else {
+            return self.body(statements);
+        };
+        let mut stmts = self.initialization_steps(
+            &initialization.steps,
+            initialization.receiver_symbol,
+            &initialization.fields,
+        )?;
+        self.capturing_nested_reads_of(statements);
+        let own = self.block(statements)?;
+        stmts.push(own);
+        let body = self.ir.add_expr(IrExpr::Block { stmts, value: None });
+        self.ir.callable_scopes.insert(own);
+        self.ir.callable_scopes.insert(body);
+        Ok(body)
+    }
+
+    /// The statements of a class's instance initializer, in member order.
+    fn initialization_steps(
+        &mut self,
+        steps: &[InitializationStep<'a>],
+        receiver_symbol: &KlibIrSymbol,
+        fields: &[super::super::same_library_class::LocalStoredField<'a>],
+    ) -> Lowered<Vec<ExprId>> {
+        let mut stmts = Vec::new();
+        for step in steps {
+            let statement = match step {
+                InitializationStep::Field { index, value } => {
+                    let receiver = self.read(receiver_symbol)?;
+                    self.initializer_store(fields[*index as usize].symbol, receiver, *value)?
+                }
+                InitializationStep::Block(statements) => self.block(statements)?,
+            };
+            stmts.push(statement);
+        }
+        Ok(stmts)
     }
 
     /// The operand of a delegation's parameter `ordinal` of type `ty` it leaves to the
