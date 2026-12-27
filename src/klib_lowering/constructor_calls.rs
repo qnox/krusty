@@ -13,8 +13,8 @@ use crate::libraries::{
 };
 use crate::metadata::klib_ir::signature_type::KlibIrSignatureType;
 use crate::metadata::klib_ir::tree::{
-    KlibIrArguments, KlibIrExprId, KlibIrFunction, KlibIrMemberAccess, KlibIrNullability,
-    KlibIrType,
+    KlibIrArena, KlibIrArguments, KlibIrBody, KlibIrExprId, KlibIrFunction, KlibIrMemberAccess,
+    KlibIrNullability, KlibIrType,
 };
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbolKind};
 use crate::types::{Ty, TyKind, TypeName};
@@ -47,6 +47,17 @@ pub(super) fn require_constructor_kind(
         ));
     }
     Ok(())
+}
+
+/// The constructor's initial delegation and the statements it runs afterwards.
+pub(super) fn secondary_body<'a>(
+    arena: &'a KlibIrArena,
+    function: &'a KlibIrFunction,
+) -> Result<Option<super::class_initialization::ConstructorDelegation<'a>>, KlibBodyDeclineReason> {
+    let Some(KlibIrBody::Block(statements)) = &function.body else {
+        return Ok(None);
+    };
+    super::class_initialization::constructor_delegation(arena, statements).map(Some)
 }
 
 pub(super) fn authenticate(
@@ -424,6 +435,15 @@ impl ConstructorDeclaration {
     pub(super) fn with_enclosing_instance(mut self) -> Self {
         self.enclosing_instance = true;
         self
+    }
+
+    /// Another constructor of the same installed class, with its own value parameters.
+    pub(super) fn with_local_parameters(&self, params: Vec<Ty>, defaults: ParamFlags) -> Self {
+        Self {
+            params,
+            defaults,
+            ..self.clone()
+        }
     }
 
     /// The published declaration of an inner class, whose parameters do not list the outer

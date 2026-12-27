@@ -913,6 +913,9 @@ impl CallInferenceConstraints {
             // an unconstrained/default-nullable constructor variable must remain the caller's exact
             // parameter in its invariant result. This is a bound-proven reduction of the recorded
             // provenance, not a representation fallback; `R : Any` still requires the wrapper.
+            // An argument that fixes the formal exactly (`Box<T & Any>` at `Box<R>`) wrote the
+            // intersection itself, so there is nothing to reduce.
+            let fixed_invariantly = self.invariant_arguments.contains_key(formal.as_str());
             if let TyKind::DefinitelyNotNull(original) = current.kind() {
                 let introduced_here =
                     self.lower_inputs
@@ -923,7 +926,8 @@ impl CallInferenceConstraints {
                                 .filter(|(actual, _)| *actual == current)
                                 .all(|input| self.absorbed_nullability.contains(input))
                         });
-                let original_fits = introduced_here
+                let original_fits = !fixed_invariantly
+                    && introduced_here
                     && bounds.len() == declared_bounds.len()
                     && bounds.iter().all(|bound| {
                         resolution_subtype(
@@ -956,7 +960,6 @@ impl CallInferenceConstraints {
                     )
                 })
             };
-            let fixed_invariantly = self.invariant_arguments.contains_key(formal.as_str());
             if bounds.is_empty()
                 || (contributed_fits(current)
                     && lowers.iter().all(|(actual, _)| contributed_fits(*actual)))

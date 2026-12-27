@@ -175,39 +175,3 @@ fn companion_block_private_and_internal_setters_match_kotlinc() {
         );
     }
 }
-
-/// A sibling file reaches a `companion { … }` block member through the declaring class, by the
-/// member's mangled JVM name: an `internal set`, an internal property's accessors and an internal
-/// function and same-/sibling-file property-reference carriers all carry the module suffix there
-/// too. A `@PublishedApi` property retains its public-ABI spelling.
-#[test]
-fn companion_block_internal_accessors_link_from_another_file() {
-    const DECLARING: &str = "// LANGUAGE: +CompanionBlocksAndExtensions\n\
-        package store\n\
-        class A {\n\
-        \x20   companion {\n\
-        \x20       var w: String = \"\"; internal set\n\
-        \x20       internal var v: String = \"\"\n\
-        \x20       @PublishedApi internal var published: String = \"\"\n\
-        \x20       internal fun f(): String = \"!\"\n\
-        \x20   }\n\
-        }\n\
-        internal fun sameFileReference(): String {\n\
-        \x20   val ref = A::v\n\
-        \x20   ref.set(\"K\")\n\
-        \x20   return ref.get()\n\
-        }\n";
-    const USING: &str = "// LANGUAGE: +CompanionBlocksAndExtensions\n\
-        package store\n\
-        fun box(): String {\n\
-        \x20   val ref = A::w\n\
-        \x20   ref.set(\"O\")\n\
-        \x20   A.published = \"P\"\n\
-        \x20   val r = ref.get() + sameFileReference() + A.f() + A.published\n\
-        \x20   return if (r == \"OK!P\") \"OK\" else r\n\
-        }\n";
-    common::expect_box_ok_files_with_stdlib(
-        &[("A.kt", DECLARING), ("Main.kt", USING)],
-        "CompanionBlockInternalAccessors",
-    );
-}

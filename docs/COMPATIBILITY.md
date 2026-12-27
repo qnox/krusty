@@ -5,7 +5,8 @@ Kotlin/Native, Kotlin/Wasm (`wasm-js` and `wasm-wasi`). That platform's own kotl
 program that kotlinc compiles behaves the same under krusty, including where kotlinc is wrong or
 where one platform's kotlinc behaves differently from the JVM's.
 
-Two kinds of difference are reproduced by default and can each be switched off.
+Two kinds of difference are reproduced by default and can each be switched off. One kind, on
+Kotlin/Native only, is left out by default and can be switched on.
 
 ## Quirks
 
@@ -29,6 +30,33 @@ compilation's quirk profile.
 Each key also takes a comma-separated list of quirk names
 (`-Xjvm-platform-behavior=StringCompareToAnswersOnlyTheSign`) to switch off only those quirks.
 Gradle builds set the same keys through `krusty.fixKotlincDefects` and `krusty.jvmPlatformBehavior`.
+
+## The Native runtime
+
+krusty's Kotlin/Native runtime is its own and is fast by default. Where a kotlinc-native program
+can observe something Kotlin does not promise, krusty may answer differently when that is faster.
+The class behind a `List` is such a thing: Kotlin promises that `listOf(x)` is a `List`, and not
+that it can be cast to `MutableList` and added to, which kotlinc-native's happens to allow for one
+element and not for two.
+
+- **Native runtime details** are these differences. Each is a named quirk of kind `NativeRuntime`,
+  left out by default. `-Xkotlinc-native-runtime` reproduces all of them, and
+  `-Xkotlinc-native-runtime=SingleElementListIsArrayList` only the ones named. A boxed scalar has
+  no identity in Kotlin, so a scalar read out of a box and stored again reuses that box
+  (`NativeUnboxedScalarIsReboxed`) where kotlinc-native allocates a second one. A program that
+  depends on such a detail compiles unchanged with the key.
+- Only a difference a program can observe is a quirk. A change that affects speed or memory alone
+  needs no entry and no key.
+- A boxed primitive and a boxed value class have no identity a program can rely on. Whether two
+  boxes of equal values are the same object under `===`, and whether a value keeps one box as it
+  moves through `Any`, a generic or a nullable type, is not promised, so krusty may box, unbox and
+  share such values wherever that is faster. Every other object keeps its identity, a `data` class
+  instance included: `===` on it, and a write through one reference being seen through another,
+  are the same in both modes.
+- What Kotlin documents stays the same in both modes: the values a program computes, the exceptions
+  the language and the library document, and the order of evaluation.
+
+The JVM and Kotlin/Wasm are not affected. JVM class files stay byte for byte kotlinc's.
 
 ## Checks a platform leaves out
 
@@ -58,6 +86,9 @@ fault-based form is the design for executables:
   default, and that the key gives the JVM's or the fixed behaviour. A kotlinc release that changes
   the behaviour fails this test, and the table's release range is updated with it.
   `tests/wasm_kotlinc_defects.rs` does the same for Kotlin/Wasm in process.
+- Every Native runtime detail has a program in `tests/kotlinc_native_runtime/`, run by the same
+  test file. It checks that kotlinc-native has the detail, that krusty leaves it out by default,
+  and that `-Xkotlinc-native-runtime`, alone or naming the quirk, reproduces it.
 - The shared programs in `tests/box_regressions/` assert the JVM's behaviour. A program that meets a
   platform behavior names the keys it needs on a `// JVM_PLATFORM_BEHAVIOR:` line, and each lane
   compiles it with them. Each Native and Wasm lane also builds every owned program with its own

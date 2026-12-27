@@ -31,7 +31,9 @@ pub type FunId = u32;
 pub type ClassId = u32;
 
 mod origin;
+mod primitive_comparison;
 pub use origin::IrNodeOrigin;
+pub use primitive_comparison::{direct_primitive_compare, DirectPrimitiveCompare};
 
 mod annotations;
 mod bindings;
@@ -128,6 +130,7 @@ mod node_types;
 pub mod reflected_type_parameters;
 pub use node_positions::IrNodePosition;
 pub use node_types::{IrNodeTypeColumn, IrNodeTypes};
+mod ktype_construction;
 mod null_checks;
 mod operators;
 mod overrides;
@@ -209,6 +212,7 @@ pub use field_flags::IrfFlags;
 pub use fields::IrField;
 pub use function_scope::IrFunctionScope;
 pub use intrinsic::IrIntrinsic;
+pub use ktype_construction::{KTypeConstruction, ListFunction};
 pub use lambda_classes::{IrInvokeBridge, IrLambdaCapture, IrLambdaClass, IrSamWrapperClass};
 pub(crate) use lifting_sequences::IrLiftingEntry;
 pub use lifting_sequences::{IrLiftingRoot, IrLiftingSequence};
