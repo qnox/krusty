@@ -17,6 +17,12 @@ pub(super) struct SafeCallChainState {
     null_results: HashMap<Label, u32>,
     /// The safe-call blocks nested inside a chain whose outermost block already marked the chain.
     members: HashSet<u32>,
+    /// Safe-call receiver temporaries whose slot was reused from a stable local rather than
+    /// entered into `FrameMap`.
+    reused_receivers: HashSet<u32>,
+    /// Folded elvis temporaries keyed by the outermost safe-call guard that binds them right
+    /// before evaluating its selector.
+    elvis_temporaries_for_guards: HashMap<u32, (u32, Ty)>,
 }
 
 impl SafeCallChainState {
@@ -64,6 +70,22 @@ impl SafeCallChainState {
     pub(super) fn is_member(&self, block: u32) -> bool {
         self.members.contains(&block)
     }
+
+    pub(super) fn mark_reused_receiver(&mut self, index: u32) {
+        self.reused_receivers.insert(index);
+    }
+
+    pub(super) fn is_reused_receiver(&self, index: u32) -> bool {
+        self.reused_receivers.contains(&index)
+    }
+
+    pub(super) fn record_elvis_temporary_for_guard(&mut self, guard: u32, index: u32, ty: Ty) {
+        self.elvis_temporaries_for_guards.insert(guard, (index, ty));
+    }
+
+    pub(super) fn take_elvis_temporary_for_guard(&mut self, guard: u32) -> Option<(u32, Ty)> {
+        self.elvis_temporaries_for_guards.remove(&guard)
+    }
 }
 
 /// The selector being emitted and the local its guard proved non-null on that path.
@@ -107,6 +129,7 @@ impl Emitter<'_> {
             return false;
         }
         self.slots.insert(temporary, (slot, ty));
+        self.safe_call_chains.mark_reused_receiver(temporary);
         true
     }
 
