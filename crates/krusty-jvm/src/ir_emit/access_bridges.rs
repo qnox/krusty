@@ -271,6 +271,7 @@ impl ProtectedMemberAccessBridge {
     }
 }
 
+#[derive(Clone, Default)]
 pub(super) struct MemberAccessBridges {
     pub private: krusty::fx_hash::HashSet<u32>,
     /// Each call that reaches a bridged private member, with that member's class and function.
@@ -279,15 +280,17 @@ pub(super) struct MemberAccessBridges {
 }
 
 impl MemberAccessBridges {
-    /// Hand the planned bridges to the emit run and return the call sites of private bridges
-    /// for the static accessor plan to consume.
-    pub(super) fn publish(
-        self,
-        run: &super::EmitRun,
-    ) -> krusty::fx_hash::HashMap<krusty::ir::ExprId, (u32, u32)> {
-        *run.private_member_access_bridges.borrow_mut() = self.private;
-        *run.protected_member_access_bridges.borrow_mut() = self.protected;
-        self.private_calls
+    /// Hand the planned bridges to the emit run for the emitters that consult them.
+    pub(super) fn install(&self, run: &super::EmitRun) {
+        run.private_member_access_bridges
+            .borrow_mut()
+            .clone_from(&self.private);
+        run.protected_member_access_bridges
+            .borrow_mut()
+            .clone_from(&self.protected);
+        run.private_member_bridge_calls
+            .borrow_mut()
+            .clone_from(&self.private_calls);
     }
 }
 
@@ -536,38 +539,26 @@ fn protected_property_parameter_names(
     names
 }
 
-/// Plan the private and protected member bridges and hand them to the emit run.
+/// Plan the private and protected member bridges.
 ///
 /// Both emission passes read the same IR and the bridges depend on neither dead nor rescued
-/// lambdas, so only the discovery pass computes them. The static accessors do depend on which
-/// lambda implementations are emitted, so [`static_accessors::replan`] runs on every pass.
+/// lambdas, so they are planned once, before any pass.
 pub(super) fn plan_member_bridges(
     ir: &IrFile,
     facade: &str,
-    env: &EmitEnv,
-    opts: &EmitOptions,
+    jvm_default: JvmDefaultMode,
+    realizations: &crate::property_realizations::PropertyRealizations,
     contexts: &[static_accessors::EmissionContext],
-) {
-    let bridges = cross_owner_member_calls(
+    classifiers: &crate::member_dispatch::CheckedDispatchClassifiers<'_>,
+) -> Result<MemberAccessBridges, crate::member_dispatch::MissingClassifier> {
+    cross_owner_member_calls(
         ir,
         facade,
         contexts,
-        opts.jvm_default != JvmDefaultMode::Disable,
-        env.property_realizations,
-        &env.dispatch_classifiers,
-    );
-    match bridges {
-        Ok(bridges) => {
-            let private_calls = bridges.publish(env.run);
-            *env.run.private_member_bridge_calls.borrow_mut() = private_calls;
-        }
-        Err(unknown) => {
-            krusty::trace_compiler!("emit", "JVM member access bridges: {unknown}");
-            env.run.set_emit_error(
-                "member access bridges are missing a checked backend classifier fact".to_string(),
-            );
-        }
-    }
+        jvm_default != JvmDefaultMode::Disable,
+        realizations,
+        classifiers,
+    )
 }
 
 /// Find private instance calls whose caller and declaration are different JVM classes, and
