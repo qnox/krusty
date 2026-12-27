@@ -23,15 +23,19 @@ use super::control_flow::stmt_diverges;
 /// Why a file's suspend functions cannot take the continuation-passing form yet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ContinuationDecline {
-    /// A body reaches a suspension point, which needs the coroutine state machine.
-    Suspends,
+    /// A body reaches a suspension point, which needs the coroutine state machine. `function` is
+    /// the function whose body was declined, when one is known.
+    Suspends { function: Option<String> },
 }
 
 impl ContinuationDecline {
-    /// The construct a target names when it declines the file.
-    pub fn construct(&self) -> &'static str {
+    /// The construct a target names when it declines the file, with the declined function.
+    pub fn construct(&self) -> String {
         match self {
-            Self::Suspends => "a suspend function that suspends",
+            Self::Suspends { function: None } => "a suspend function that suspends".to_owned(),
+            Self::Suspends {
+                function: Some(function),
+            } => format!("a suspend function that suspends (`{function}`)"),
         }
     }
 }
@@ -93,14 +97,20 @@ pub(crate) fn add_continuation_parameters_with_runtime(
             "the non-suspend function `{}` reaches a suspension",
             declaration.name
         );
-        return Err(ContinuationDecline::Suspends);
+        return Err(ContinuationDecline::Suspends {
+            function: Some(declaration.name.clone()),
+        });
     }
     if !machine_functions.is_empty() && runtime.is_none() {
         crate::trace_compiler!(
             "suspend",
             "a body suspends without a selected coroutine runtime"
         );
-        return Err(ContinuationDecline::Suspends);
+        return Err(ContinuationDecline::Suspends {
+            function: machine_functions
+                .first()
+                .map(|&function| ir.functions[function as usize].name.clone()),
+        });
     }
     for &function in &suspend_functions {
         add_continuation_parameter(ir, function);
@@ -117,7 +127,9 @@ pub(crate) fn add_continuation_parameters_with_runtime(
                 "the function `{}` has no state machine: {reason:?}",
                 ir.functions[function as usize].name
             );
-            ContinuationDecline::Suspends
+            ContinuationDecline::Suspends {
+                function: Some(ir.functions[function as usize].name.clone()),
+            }
         })?;
     }
     pass_continuations(ir, &suspend_set);

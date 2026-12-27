@@ -287,7 +287,7 @@ pub trait Backend: Sync {
         match decline {
             CommonIrPreparationError::Suspend(declined) => diags.error(
                 crate::diag::Span::new(0, 0),
-                self.capability_decline(declined.construct()),
+                self.capability_decline(&declined.construct()),
             ),
             CommonIrPreparationError::Decline(construct) => diags.error(
                 crate::diag::Span::new(0, 0),

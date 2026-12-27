@@ -672,7 +672,7 @@ mod tests {
         let mut diags = DiagSink::new();
         backend.report_common_ir_preparation_error(
             &CommonIrPreparationError::Suspend(
-                krusty::backend::coroutines::ContinuationDecline::Suspends,
+                krusty::backend::coroutines::ContinuationDecline::Suspends { function: None },
             ),
             &mut diags,
         );
