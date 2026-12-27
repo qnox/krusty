@@ -63,6 +63,25 @@ fun convertedToBoxedLong(value: Any): Long? {
     return null
 }
 
+fun wideArm(x: Any): Number? = if (x is Int) x else null
+
+fun declaredNullable(x: Any): Int? {
+    val y: Int? = if (x is Int) x else null
+    return y
+}
+
+fun inTry(x: Any?): Any? = try { if (x is Int) x else null } catch (e: Exception) { null }
+
+fun assigned(x: Any?): Any? {
+    var y: Any? = null
+    if (x is Int) y = x
+    return y
+}
+
+fun inVararg(x: Any?): List<Any?> = if (x is Int) listOf(x, x) else emptyList()
+
+fun fromNumber(x: Number?): Int? = if (x is Int) x else null
+
 fun box(): String {
     val described = listOf(
         argumentOfWhen(true),
@@ -89,5 +108,11 @@ fun box(): String {
     if (returnedArm(9) != 9 || returnedArm("x") != null) return "returned arm"
     if (convertedToChar(65) != 'A' || convertedToChar("x") != '?') return "converted to char"
     if (convertedToBoxedLong(4) != 4L || convertedToBoxedLong("x") != null) return "converted to long"
+    if (wideArm(1) != 1 || wideArm("x") != null) return "wide arm"
+    if (declaredNullable(2) != 2 || declaredNullable("x") != null) return "declared nullable"
+    if (inTry(3) != 3 || inTry("x") != null) return "in try"
+    if (assigned(4) != 4 || assigned("x") != null) return "assigned"
+    if (inVararg(5) != listOf(5, 5) || inVararg("x") != emptyList<Any?>()) return "in vararg"
+    if (fromNumber(6) != 6 || fromNumber(7L) != null) return "from number"
     return "OK"
 }

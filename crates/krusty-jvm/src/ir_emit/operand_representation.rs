@@ -90,6 +90,11 @@ impl Emitter<'_> {
             self.emit_value(value, code);
             self.erased_results.remove(&value);
             self.value_ty(value)
+        } else if let Some(boxed) = self
+            .smart_cast_box_read(value)
+            .filter(|_| ir_ty_to_jvm(&jt).is_reference())
+        {
+            self.emit_consumed_operand(boxed, code)
         } else {
             self.emit_consumed_operand(value, code)
         };
@@ -183,6 +188,14 @@ impl Emitter<'_> {
         // still occupies the declaration's erased bound. Let this consumer choose whether that
         // bound needs narrowing; eagerly emitting the coercion can cast `Comparable` to `String`
         // and then back to `Comparable` for a function that returns the bound itself.
+        if let Some(boxed) = self
+            .smart_cast_box_read(expression)
+            .filter(|_| ir_ty_to_jvm(&expected).is_reference())
+        {
+            let source = self.emit_consumed_operand(boxed, code);
+            self.coerce_reference_on_stack(source, expected, code);
+            return;
+        }
         let mut distributed = false;
         let source = if self.consumer_narrows_erased_result(expression, expected) {
             self.emit_consumed_operand(expression, code)
