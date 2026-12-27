@@ -388,11 +388,13 @@ impl<'s> Linker<'_, 's> {
             let implementation = &ir.functions[function as usize];
             let parameters = super::super::klib_types::KlibTypeParameters::default();
             let classes = self.declared_classes();
-            if !overrides_without_bridge(
-                &|sub, sup| classes.is_subtype(&parameters, sub, sup),
-                (&declared.params, declared.ret),
-                (&implementation.params, implementation.ret),
-            ) {
+            if ir.suspend_funs.contains(&member.function) != ir.suspend_funs.contains(&function)
+                || !overrides_without_bridge(
+                    &|sub, sup| classes.is_subtype(&parameters, sub, sup),
+                    (&declared.params, declared.ret),
+                    (&implementation.params, implementation.ret),
+                )
+            {
                 return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
                     "an override of a non-public interface member with another signature",
                 ));
@@ -1129,6 +1131,11 @@ fn publish_overrides(
     }
     for edge in overrides {
         let external = registered_override_handle(&edge.identity, externals, declarations)?;
+        if edge.suspend != suspend {
+            return Err(KlibBodyDeclineReason::SignatureMismatch(
+                "an override's suspend modifier differs from its member declaration".to_owned(),
+            ));
+        }
         if edge.declared_parameters.len() != implementation_parameters.len()
             || edge.applied_parameters.len() != implementation_parameters.len()
         {
@@ -1180,7 +1187,7 @@ fn publish_overrides(
                     edge.declared_parameter_identities.clone()
                 },
                 implementation_result,
-                suspend: ir.suspend_funs.contains(&function),
+                suspend,
                 has_kotlin_superclass_override: false,
                 depth: 1,
             });
