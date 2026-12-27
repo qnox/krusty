@@ -66,14 +66,25 @@ impl BodyLowering<'_> {
                 )?;
                 (header, Some(inputs))
             }
-            None => (
-                super::super::function_lowering::reference_header(
+            None => {
+                // The wrapper's parameters and result may name a class private to the body's
+                // library, as the body's own expressions do.
+                let mut types = self.header.type_parameters().clone();
+                super::super::private_signature_classes::bind_with(
+                    &mut types,
                     self.arena,
-                    &reference,
-                    self.header,
-                )?,
-                None,
-            ),
+                    self.arena.function(reference.invoke),
+                    &|signature| self.linker.local_class(signature),
+                )?;
+                (
+                    super::super::function_lowering::reference_header(
+                        self.arena,
+                        &reference,
+                        types,
+                    )?,
+                    None,
+                )
+            }
         };
         let capture_count = captured.as_ref().map_or(0, |inputs| inputs.captures.len());
         let function_invocation =
