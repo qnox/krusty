@@ -25,6 +25,8 @@ use super::box_ratchet::Platform;
 mod overrides;
 #[path = "kotlin_box_native_conformance/projected_library_types.rs"]
 mod projected_library_types;
+#[path = "kotlin_box_native_conformance/starred_receiver_calls.rs"]
+mod starred_receiver_calls;
 
 /// The prefix the native backend puts on every decline; what follows names the construct.
 const DECLINE_PREFIX: &str = "krusty: the native backend does not support ";
@@ -3754,14 +3756,5 @@ fn native_official_dependency_declares_a_local_suspend_function() {
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/DependencyBodyDeclaresALocalSuspendFunction.kt"),
         "DependencyBodyDeclaresALocalSuspendFunction",
-    );
-}
-
-/// A library call of a function-typed result over a starred receiver.
-#[test]
-fn native_official_dependency_member_over_a_starred_receiver_runs() {
-    run_native_against_official_producer(
-        include_str!("box_regressions/multimodule/DependencyCallsAMemberOverAStarredReceiver.kt"),
-        "DependencyCallsAMemberOverAStarredReceiver",
     );
 }
