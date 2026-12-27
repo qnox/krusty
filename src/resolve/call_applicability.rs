@@ -716,6 +716,25 @@ fn analyzed_postponed_argument(
     analyzed.then_some(lambda)
 }
 
+/// Whether every candidate's parameter for the lambda is a function type with the same inputs.
+fn lambda_inputs_agree<T>(candidates: &[T], lambda: usize, params: impl Fn(&T) -> &[Ty]) -> bool {
+    let inputs = |candidate: &T| match params(candidate).get(lambda)?.non_null().kind() {
+        TyKind::Fun(function) => Some((
+            function.params.clone(),
+            function.context_count,
+            function.has_receiver,
+            function.suspend,
+        )),
+        _ => None,
+    };
+    let Some(first) = candidates.first().and_then(inputs) else {
+        return false;
+    };
+    candidates
+        .iter()
+        .all(|candidate| inputs(candidate).as_ref() == Some(&first))
+}
+
 pub(super) fn refines_by_lambda_return(function: &crate::libraries::FunctionInfo) -> bool {
     function
         .callable
@@ -734,15 +753,18 @@ pub(super) fn restore_fitting_lambda_return_candidates<T>(
     file: &crate::ast::File,
     (args, arg_tys): (&[ExprId], &[Ty]),
     (tied, before): (&mut Vec<T>, Vec<T>),
-    candidate: impl Fn(&T) -> (&crate::libraries::FunctionInfo, bool),
+    candidate: impl Fn(&T) -> (&crate::libraries::FunctionInfo, &[Ty], bool),
 ) {
+    let Some(lambda) = analyzed_postponed_argument(file, (args, arg_tys)) else {
+        return;
+    };
     if tied.len() < 2
-        || analyzed_postponed_argument(file, (args, arg_tys)).is_none()
+        || !lambda_inputs_agree(&before, lambda, |entry| candidate(entry).1)
         || !tied
             .iter()
             .any(|entry| refines_by_lambda_return(candidate(entry).0))
         || tied.iter().any(|entry| {
-            let (function, fits) = candidate(entry);
+            let (function, _, fits) = candidate(entry);
             fits || !refines_by_lambda_return(function)
         })
     {
@@ -751,7 +773,7 @@ pub(super) fn restore_fitting_lambda_return_candidates<T>(
     let mut restored = before
         .into_iter()
         .filter(|entry| {
-            let (function, fits) = candidate(entry);
+            let (function, _, fits) = candidate(entry);
             fits || !refines_by_lambda_return(function)
         })
         .collect::<Vec<_>>();
@@ -775,21 +797,9 @@ pub(super) fn refine_lambda_tie<T>(
     let Some(lambda) = analyzed_postponed_argument(file, (args, arg_tys)) else {
         return;
     };
-    let inputs = |tie: &T| match candidate(tie).1.get(lambda)?.non_null().kind() {
-        TyKind::Fun(function) => Some((
-            function.params.clone(),
-            function.context_count,
-            function.has_receiver,
-            function.suspend,
-        )),
-        _ => None,
-    };
-    let Some(first) = tied.first().and_then(inputs) else {
-        return;
-    };
     if tied.len() < 2
         || !tied.iter().any(|tie| refines(candidate(tie).0))
-        || !tied.iter().all(|tie| inputs(tie).as_ref() == Some(&first))
+        || !lambda_inputs_agree(tied, lambda, |tie| candidate(tie).1)
         || !tied.iter().any(|tie| candidate(tie).2)
     {
         return;

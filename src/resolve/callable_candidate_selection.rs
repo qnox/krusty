@@ -1692,7 +1692,7 @@ impl Checker<'_> {
             self.file,
             (args, arg_tys),
             (&mut maximal, before_specificity),
-            |t| (&t.5.info, !misfits.contains(&t.2)),
+            |t| (&t.5.info, &t.6, !misfits.contains(&t.2)),
         );
         if maximal.len() > 1 {
             // A generic declaration whose parameters another's accept, and not the reverse, is the

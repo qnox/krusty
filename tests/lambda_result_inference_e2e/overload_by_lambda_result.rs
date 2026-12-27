@@ -143,6 +143,35 @@ fun good() = 1.pick { StringBuilder(it) }\n";
 }
 
 #[test]
+fn a_tie_with_different_lambda_inputs_is_not_refined_by_the_result_like_kotlinc() {
+    // The most specific forms take `(Int)` and `(String)`, so their tie is not a lambda-result
+    // tie; the generic form they dominate does not come back to resolve it.
+    let source = "@file:OptIn(kotlin.experimental.ExperimentalTypeInference::class)\n\
+@OverloadResolutionByLambdaReturnType\n\
+@JvmName(\"fInt\")\n\
+fun f(g: (Int) -> Double): Int = 1\n\
+@OverloadResolutionByLambdaReturnType\n\
+@JvmName(\"fString\")\n\
+fun f(g: (String) -> Float): Int = 2\n\
+@OverloadResolutionByLambdaReturnType\n\
+@JvmName(\"fAny\")\n\
+fun <T> f(g: (Nothing) -> T): Int = 3\n\
+fun t() = f { x -> Any() }\n";
+    assert_diagnostics_match_kotlinc(
+        "DifferentInputs.kt",
+        source,
+        &[
+            &[
+            "11:11: error: overload resolution ambiguity between candidates:",
+            "fun f(g: (Int) -> Double): Int",
+            "fun f(g: (String) -> Float): Int",
+            "fun <T> f(g: (Nothing) -> T): Int",
+        ],
+        &["11:15: error: cannot infer type for value parameter 'x'. Specify it explicitly."]],
+    );
+}
+
+#[test]
 fn an_annotated_result_overload_tie_is_refined_by_the_lambda_body_like_kotlinc() {
     // Each overload lives in its own file facade, so the two need no distinct JVM names.
     let string_pick = "@file:OptIn(kotlin.experimental.ExperimentalTypeInference::class)\n\
