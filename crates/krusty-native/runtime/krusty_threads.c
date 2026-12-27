@@ -245,15 +245,19 @@ static void kt_release(KThread *thread) {
     kt_unlock();
 }
 
+/* A thread inside an initializer that publishes state before it has built it (a singleton's slot, a
+   file's flag, a class's statics, an enum's entries) must not hand the lock to another thread, which
+   could read the half-built state. `kt_initializer_enter`/`leave` count the nesting; while the count
+   is not zero `kt_safepoint_yield` returns at once. */
+void kt_initializer_enter(void) { kt_running->initializer_depth++; }
+void kt_initializer_leave(void) { kt_running->initializer_depth--; }
+
 /* ---- giving the lock to a waiting thread ----------------------------------------------------
    Called from the safepoint stubs below, which have pushed every register the compiled code could
    hold a reference in onto the stack, so `sp` (the lowest of those pushes) bounds the thread's roots
    exactly as the registers `kt_native_enter` records do. The thread leaves the way it does for a
    foreign call and takes the lock back after the waiter has had a chance to get it: the lock is not
    fair, and without the pause the thread would often win it again before the waiter ran. */
-void kt_initializer_enter(void) { kt_running->initializer_depth++; }
-void kt_initializer_leave(void) { kt_running->initializer_depth--; }
-
 #if defined(__linux__)
 void kt_safepoint_yield(uintptr_t sp) {
     KThread *thread = kt_running;
