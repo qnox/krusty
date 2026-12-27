@@ -27,7 +27,7 @@ use super::tree::{
 };
 use super::wire::{
     current_operation, int32, lattice, message, packed_values, unique_bytes, unique_varint,
-    EntryTable, WireField,
+    EntryTable, Fields,
 };
 use super::{decode_literal, KlibIrDecodeError};
 
@@ -131,9 +131,10 @@ pub(super) struct FileEntryTable<'a> {
     pub(super) decoded: HashMap<u32, Arc<KlibIrFileEntry>>,
 }
 
-/// One decoded protobuf message and where it sits, for exact error offsets.
+/// One protobuf message and where it sits, for exact error offsets.
+#[derive(Clone, Copy)]
 pub(super) struct Msg<'a> {
-    fields: Vec<WireField<'a>>,
+    fields: Fields<'a>,
     offset: usize,
     entry: &'static str,
 }
@@ -160,7 +161,7 @@ impl<'a> Msg<'a> {
         number: u64,
         context: &str,
     ) -> Result<Option<Msg<'a>>, KlibIrDecodeError> {
-        unique_bytes(&self.fields, number, context, self.entry)?
+        unique_bytes(self.fields, number, context, self.entry)?
             .map(|field| Msg::parse(field.value, field.value_offset, self.entry))
             .transpose()
     }
@@ -180,7 +181,7 @@ impl<'a> Msg<'a> {
         context: &str,
     ) -> Result<Vec<Msg<'a>>, KlibIrDecodeError> {
         self.fields
-            .iter()
+            .into_iter()
             .filter(|field| field.number == number)
             .map(|field| {
                 Msg::parse(
@@ -197,7 +198,7 @@ impl<'a> Msg<'a> {
         number: u64,
         context: &str,
     ) -> Result<Option<u64>, KlibIrDecodeError> {
-        unique_varint(&self.fields, number, context, self.entry)
+        unique_varint(self.fields, number, context, self.entry)
     }
 
     pub(super) fn required_varint(
@@ -210,7 +211,7 @@ impl<'a> Msg<'a> {
     }
 
     pub(super) fn packed(&self, number: u64, context: &str) -> Result<Vec<u64>, KlibIrDecodeError> {
-        packed_values(&self.fields, number, self.entry, context)
+        packed_values(self.fields, number, self.entry, context)
     }
 
     /// The one field of a `oneof` whose numbers are `numbers`, as a message.
@@ -222,7 +223,7 @@ impl<'a> Msg<'a> {
         let mut found = None;
         for field in self
             .fields
-            .iter()
+            .into_iter()
             .filter(|field| numbers.contains(&field.number))
         {
             let value = Msg::parse(
@@ -741,7 +742,7 @@ impl<'t, 'a> TreeDecoder<'t, 'a> {
         use KlibIrExprKind as K;
         Ok(match number {
             5 => K::Const(
-                decode_literal(self.file.strings, op.fields.clone())?
+                decode_literal(self.file.strings, op.fields)?
                     .ok_or_else(|| op.error("constant has no literal"))?,
             ),
             6 => K::GetValue {
@@ -1083,7 +1084,7 @@ impl<'t, 'a> TreeDecoder<'t, 'a> {
         let name = match self.optional_string(msg, 4, "file entry name")? {
             Some(name) => name,
             None => {
-                let name = unique_bytes(&msg.fields, 1, "file entry name", msg.entry)?
+                let name = unique_bytes(msg.fields, 1, "file entry name", msg.entry)?
                     .ok_or_else(|| msg.error("file entry has no name"))?;
                 std::str::from_utf8(name.value)
                     .map_err(|_| msg.error("file entry name is not UTF-8"))?
