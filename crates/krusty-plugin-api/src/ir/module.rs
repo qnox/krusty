@@ -288,6 +288,14 @@ pub enum Callee {
         class: u32,
         function: u32,
     },
+    /// The getter or setter of the module's own property: the `property`th of the `file`th file,
+    /// or of its `class`th top-level class.
+    ModuleAccessor {
+        file: u32,
+        class: Option<u32>,
+        property: u32,
+        setter: bool,
+    },
     /// A function on the session's classpath.
     External(Box<CallableIdentity>),
 }

@@ -339,7 +339,7 @@ fn accessor_annotations(
         .collect()
 }
 
-fn publish_property(
+pub(crate) fn publish_property(
     index: &ResolvedModuleIndex,
     ir: &mut IrFile,
     target: PropertyId,
