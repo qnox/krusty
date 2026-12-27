@@ -2,7 +2,8 @@
 //!
 //! Kotlin/Native keeps a function the `.def` file's C code defines as LLVM bitcode in the library's
 //! `native/cstubs.bc` and binds the Kotlin declaration to a generated wrapper. krusty compiles that
-//! code with a C compiler instead, when the build has one, into an object whose functions are
+//! code with a C compiler instead, when building the library (never when compiling or linking a
+//! program that uses it), into an object whose functions are
 //! exported under [`exported_name`], and ships it as a static library in the
 //! library's `included/` directory. The Kotlin declarations bind to those exported symbols
 //! directly, so a program links them like the functions of any header-declared C library, and the
@@ -104,12 +105,25 @@ fn run(section: &Section<'_>, source: &str, scratch: &Path) -> Result<Vec<u8>, C
             "-o",
         ])
         .arg(&output);
+    // Only clang can be told its target, so only clang builds for a target other than the host's;
+    // another compiler would ship an object of the host's architecture without a word.
     if section
         .compiler
         .file_name()
         .is_some_and(|name| name.to_string_lossy().contains("clang"))
     {
-        command.arg(format!("--target={}", section.target.triple()));
+        // Data the program defines elsewhere is reached pc-relative too: a GOT load needs a
+        // relocation krusty's static linker does not apply.
+        command
+            .arg(format!("--target={}", section.target.triple()))
+            .arg("-fdirect-access-external-data");
+    } else if NativeTarget::host() != Some(section.target) {
+        return Err(CinteropError(format!(
+            "the C compiler {} cannot build for {}: building a library for a target other than \
+             this host's needs clang",
+            section.compiler.display(),
+            section.target.triple()
+        )));
     }
     for dir in &section.include_dirs {
         command.arg("-I").arg(dir);
@@ -189,4 +203,54 @@ fn archive(member: &str, object: &[u8]) -> Vec<u8> {
         bytes.push(b'\n');
     }
     bytes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Arch, Os};
+
+    #[test]
+    fn a_compiler_that_cannot_be_told_its_target_builds_only_for_the_hosts_own() {
+        let host = NativeTarget::host().expect("a host target");
+        let other = if host.arch == Arch::Aarch64 {
+            NativeTarget::new(Arch::X86_64, Os::Linux)
+        } else {
+            NativeTarget::new(Arch::Aarch64, Os::Linux)
+        };
+        let error = compile(
+            &Section {
+                compiler: Path::new("/usr/bin/cc"),
+                target: other,
+                include_dirs: Vec::new(),
+                system_dirs: Vec::new(),
+                macros: Vec::new(),
+                library: "lib",
+                headers: &[],
+                code: "int f(void) { return 1; }",
+            },
+            &["f"],
+        )
+        .expect_err("cc cannot build for another target");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "the C compiler /usr/bin/cc cannot build for {}: building a library for a target \
+                 other than this host's needs clang",
+                other.triple()
+            )
+        );
+    }
+
+    #[test]
+    fn two_libraries_export_a_helper_of_one_name_under_different_symbols() {
+        assert_eq!(
+            exported_name("first.lib", "helper"),
+            "krusty_def_first_lib_helper"
+        );
+        assert_eq!(
+            exported_name("second", "helper"),
+            "krusty_def_second_helper"
+        );
+    }
 }

@@ -205,3 +205,107 @@ fn c_code_of_a_def_file_that_krusty_compiles_links_in_krusty_and_in_kotlin_nativ
     );
     assert_eq!(run(&work.join("app.kexe")), expected);
 }
+
+/// Two libraries that each define a `static` helper of one name and expose it from a package of
+/// their own: a program that uses both links, and prints what Kotlin/Native prints.
+const FIRST_DEFINITION: &str = "\
+package = first
+---
+static int helper(void) { return 1; }
+";
+
+const SECOND_DEFINITION: &str = "\
+package = second
+---
+static int helper(void) { return 2; }
+";
+
+const TWO_LIBRARIES_PROGRAM: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+
+fun main() {
+    println(first.helper())
+    println(second.helper())
+}
+";
+
+#[test]
+fn two_libraries_that_define_a_static_helper_of_one_name_link_into_one_program() {
+    let on_linux_x64 = krusty_native::NativeTarget::host().is_some_and(|target| {
+        target.konan_name() == Some("linux_x64") && krusty_native::can_link(target)
+    });
+    if !on_linux_x64 {
+        return;
+    }
+    if c_compiler().is_none() || crate::reference_recording_support::kotlin_native_root().is_none()
+    {
+        return;
+    }
+    let scratch = Scratch::new();
+    let work = &scratch.0;
+    let build_library = |name: &str, definition: &str| {
+        let path = work.join(format!("{name}.def"));
+        std::fs::write(&path, definition).expect("write the definition");
+        let library = work.join(format!("{name}.klib"));
+        let built = Command::new(common::krusty_binary())
+            .arg("cinterop")
+            .arg("-def")
+            .arg(&path)
+            .arg("-o")
+            .arg(&library)
+            .output()
+            .expect("run krusty cinterop");
+        assert_eq!(
+            (
+                built.status.code(),
+                String::from_utf8_lossy(&built.stdout).into_owned(),
+                String::from_utf8_lossy(&built.stderr).into_owned()
+            ),
+            (Some(0), String::new(), String::new()),
+            "krusty cinterop builds {name} silently"
+        );
+        library
+    };
+    let libraries = [
+        build_library("first", FIRST_DEFINITION),
+        build_library("second", SECOND_DEFINITION),
+    ];
+    let library_arguments: Vec<String> = libraries
+        .iter()
+        .flat_map(|library| ["-l".to_owned(), library.display().to_string()])
+        .collect();
+    let oracle_dir = work.join("oracle");
+    std::fs::create_dir_all(&oracle_dir).expect("create the oracle directory");
+    let main = oracle_dir.join("main.kt");
+    std::fs::write(&main, TWO_LIBRARIES_PROGRAM).expect("write the program");
+    let (official, _) = crate::reference_invocation_support::run_reference(
+        krusty::compilation_target::CompilationTarget::Native,
+        &oracle_dir,
+        std::slice::from_ref(&main),
+        &library_arguments,
+        true,
+    )
+    .expect("the Kotlin/Native distribution built the program");
+    assert_eq!(official.status, 0, "official program: {}", official.stderr);
+    let expected = run(&oracle_dir.join("program.kexe"));
+    assert_eq!(expected, "1\n2\n");
+
+    let compiled = Command::new(common::krusty_binary())
+        .arg("kotlinc-native")
+        .args(&library_arguments)
+        .arg("-o")
+        .arg(work.join("app"))
+        .arg(&main)
+        .output()
+        .expect("run krusty kotlinc-native");
+    assert_eq!(
+        (
+            compiled.status.code(),
+            String::from_utf8_lossy(&compiled.stdout).into_owned(),
+            String::from_utf8_lossy(&compiled.stderr).into_owned()
+        ),
+        (Some(0), String::new(), String::new()),
+        "krusty compiles and links the program silently"
+    );
+    assert_eq!(run(&work.join("app.kexe")), expected);
+}

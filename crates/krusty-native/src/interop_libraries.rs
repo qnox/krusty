@@ -10,6 +10,7 @@
 use super::cinterop::link_facts;
 use super::linker::{runtime_weak_symbols, ImportLibrary, ProgramLinkError};
 use super::platform_libraries::{self, PlatformLibraries, PlatformLibraryMismatch};
+use crate::included_archives::IncludedArchives;
 use crate::interop_stubs::BitcodeStubs;
 use crate::NativeTarget;
 use krusty::klib_libraries::{
@@ -28,8 +29,8 @@ pub struct NativeKlibInputs {
     /// Each opened archive's path and its manifest's `unique_name`, read from the same snapshot.
     modules: Vec<(PathBuf, String)>,
     stubs: BitcodeStubs,
-    /// The relocatable objects of every interop library's `included/` static libraries.
-    included: Vec<Vec<u8>>,
+    /// The static libraries (`included/*.a`) of every interop library.
+    included: IncludedArchives,
 }
 
 /// How a program compiled under `profile` links a signature several of its libraries declare: as
@@ -215,9 +216,9 @@ impl NativeKlibInputs {
         self.stubs.clone()
     }
 
-    /// The objects of the static libraries the interop libraries carry (`included/*.a`), which a
-    /// program built against them links whole.
-    pub fn included_objects(&self) -> &[Vec<u8>] {
+    /// The static libraries the interop libraries carry (`included/*.a`), whose members a program
+    /// links only when they define a symbol it still needs.
+    pub fn included_archives(&self) -> &IncludedArchives {
         &self.included
     }
 
@@ -348,14 +349,14 @@ fn interop_bitcode(
     Ok(BitcodeStubs::new(target, modules))
 }
 
-/// The relocatable objects of every `included/*.a` of the interop libraries made for `target`.
+/// Every `included/*.a` of the interop libraries made for `target`.
 fn included_objects(
     opened: &OpenedKlibLibraries<'_>,
     target: NativeTarget,
-) -> Result<Vec<Vec<u8>>, ProgramLinkError> {
-    let mut objects = Vec::new();
+) -> Result<IncludedArchives, ProgramLinkError> {
+    let mut archives = IncludedArchives::new(target);
     let Some(konan_target) = target.konan_name() else {
-        return Ok(objects);
+        return Ok(archives);
     };
     let prefix = format!("default/targets/{konan_target}/included/");
     for (path, archive) in opened.archives() {
@@ -370,40 +371,12 @@ fn included_objects(
                 continue;
             }
             let bytes = archive.read(entry).map_err(unreadable)?;
-            let members = static_library_objects(&bytes).map_err(|detail| {
+            archives.add(&bytes).map_err(|detail| {
                 ProgramLinkError::InvalidLibrary(format!("{} {entry}: {detail}", path.display()))
             })?;
-            objects.extend(members);
         }
     }
-    Ok(objects)
-}
-
-/// The members of a GNU `ar` archive that are relocatable objects, in order. The symbol table and
-/// the long-name table are skipped.
-fn static_library_objects(bytes: &[u8]) -> Result<Vec<Vec<u8>>, String> {
-    let body = bytes
-        .strip_prefix(b"!<arch>\n")
-        .ok_or("is not an ar archive")?;
-    let mut objects = Vec::new();
-    let mut at = 0;
-    while at + 60 <= body.len() {
-        let header = &body[at..at + 60];
-        let name = String::from_utf8_lossy(&header[..16]).trim().to_string();
-        let size: usize = String::from_utf8_lossy(&header[48..58])
-            .trim()
-            .parse()
-            .map_err(|_| "has a member with an unreadable size".to_string())?;
-        let start = at + 60;
-        let data = body
-            .get(start..start + size)
-            .ok_or("has a member that ends past the archive")?;
-        if name != "/" && name != "//" && data.starts_with(b"\x7fELF") {
-            objects.push(data.to_vec());
-        }
-        at = start + size + size % 2;
-    }
-    Ok(objects)
+    Ok(archives)
 }
 
 #[cfg(test)]

@@ -664,11 +664,11 @@ fn thread_local(name: &str) -> ProgramLinkError {
     ))
 }
 
-/// The symbols the objects reference without defining: what a link must still find elsewhere.
-pub fn undefined_symbols(
+/// The global symbols the objects define and the ones they reference, each in one set.
+pub fn symbol_names(
     objects: &[&[u8]],
     arch: Arch,
-) -> Result<HashSet<String>, ProgramLinkError> {
+) -> Result<(HashSet<String>, HashSet<String>), ProgramLinkError> {
     let mut undefined = HashSet::default();
     let mut defined = HashSet::default();
     for (index, bytes) in objects.iter().enumerate() {
@@ -685,6 +685,15 @@ pub fn undefined_symbols(
             }
         }
     }
+    Ok((defined, undefined))
+}
+
+/// The symbols the objects reference without defining: what a link must still find elsewhere.
+pub fn undefined_symbols(
+    objects: &[&[u8]],
+    arch: Arch,
+) -> Result<HashSet<String>, ProgramLinkError> {
+    let (defined, mut undefined) = symbol_names(objects, arch)?;
     undefined.retain(|name| !defined.contains(name));
     Ok(undefined)
 }

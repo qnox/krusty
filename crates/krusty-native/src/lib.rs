@@ -27,6 +27,7 @@ mod classes;
 mod codegen;
 mod compiler_tool;
 mod dependency_references;
+mod included_archives;
 mod interface_calls;
 mod interop_libraries;
 mod interop_stubs;

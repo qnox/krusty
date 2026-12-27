@@ -17,8 +17,11 @@ directly through the C ABI rather than through generated bridges.
 
 A user's build for any supported target, from any supported host, needs krusty and nothing else.
 This means no C compiler, no system linker, no sysroot and no per-target toolchain download. This is
-Go's defining build property, and krusty adopts it as a requirement rather than a feature. Each
-decision below is the one that keeps it:
+Go's defining build property, and krusty adopts it as a requirement rather than a feature. One
+build step is outside it by the maintainer's decision (27 Dec 2026): making a cinterop library
+from a `.def` file whose C code defines functions needs the build machine's C compiler. Compiling
+and linking a Kotlin program never does, whatever libraries it uses. Each decision below is the one
+that keeps the property:
 
 - **krusty owns its runtime.** The runtime (allocator, collector, object model, strings, process
   entry) is freestanding C under `src/native/runtime/`, compiled once per target when krusty
@@ -342,12 +345,22 @@ unchanged.
   Kotlin/Native's `cinterop -Xccall-mode direct` is used only as the reference its output is
   compared with, in tests. The platform libraries (`platform.posix`, `platform.linux`,
   `platform.zlib`) are made the same way from Kotlin/Native's own `.def` files.
-- **What direct mode cannot express**, Kotlin/Native's direct mode cannot either: a function
-  defined in the `.def` file itself, and a macro that expands to an expression rather than a
-  constant. `errno` is the important case: it is `(*__errno_location())`. Both are declared, with
-  a `@CCall.Direct` name that says why they cannot be called. Calling them needs code, and the
-  plan is for krusty's cinterop to emit such accessors as Cranelift functions in the library
-  rather than compile C.
+- **What direct mode cannot express**, Kotlin/Native's direct mode cannot either: a macro that
+  expands to an expression rather than a constant. `errno` is the important case: it is
+  `(*__errno_location())`. It is declared, with a `@CCall.Direct` name that says why it cannot be
+  called.
+- **A function the `.def` file itself defines** (the code after `---`) is compiled when the library
+  is made, by the build machine's C compiler (`KRUSTY_CINTEROP_CC`, else `clang`, `cc` or `gcc` on
+  the path), into an object under the library's `included/` directory. Its functions are exported
+  under a name that carries the library's, so two libraries that each define a `static` helper of
+  one name link into one program. Only the sysroot's headers are searched, never the host's. Only
+  `clang` is told the target, so a library for another target than the host's needs `clang`; any
+  other compiler is refused for it by name rather than shipping a host object. A build that finds no
+  compiler fails and says to install one. `-Xskip-def-code` leaves the code out instead: the
+  functions stay declared but not callable, and the build needs no compiler and cannot depend on
+  one. The platform libraries are made that way, so what they contain does not depend on the build
+  machine. A program that links a library takes an `included/*.a` member only when it defines a
+  symbol the program still needs, as a linker takes an archive member.
 - **The library is metadata only** (`src/native/cinterop/library/`), laid out as
   `cinterop -Xccall-mode direct` lays one out: manifest, module header and package fragments, with
   no IR and no bitcode. A dependency KLIB's body that calls one of its C functions links to that

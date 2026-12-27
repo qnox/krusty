@@ -65,9 +65,20 @@ pub(crate) struct InteropRequest<'a> {
     pub(crate) fixes: QuirkFixes,
     /// The libraries the `.def` file's `depends` names, which declare their own headers' types.
     pub(crate) dependencies: Vec<InteropDependency>,
-    /// The C compiler that turns the `.def` file's code into machine code shipped in the library;
-    /// without one, a function that code defines stays declared but not callable.
-    pub(crate) c_compiler: Option<PathBuf>,
+    /// What the library does with the C code of its `.def` file.
+    pub(crate) def_code: DefCode,
+}
+
+/// What building a library does with the C code its `.def` file defines functions in.
+#[derive(Clone, Debug)]
+pub(crate) enum DefCode {
+    /// Leave the code out: its functions stay declared but not callable. For a library whose
+    /// functions the program reaches through another library, such as a platform library.
+    Skip,
+    /// Compile the code with this C compiler into machine code shipped in the library. The compiler
+    /// is needed to build the library only; compiling and linking a program that uses it needs none.
+    /// `None` is a build with no compiler found, an error when the code defines a function.
+    Compile(Option<PathBuf>),
 }
 
 /// An interop library this one depends on: what its headers declare is referred to, not declared
@@ -265,8 +276,17 @@ pub(crate) fn interop_library(request: InteropRequest<'_>) -> Result<KlibWriter,
         })
         .map(|function| &*function.name)
         .collect();
-    let def_archive = match (&request.c_compiler, def_functions.is_empty()) {
-        (Some(compiler), false) => Some(def_exports::compile(
+    let def_archive = match (&request.def_code, def_functions.is_empty()) {
+        (DefCode::Skip, _) | (_, true) => None,
+        (DefCode::Compile(None), false) => {
+            return Err(CinteropError(format!(
+                "the .def file defines functions in C ({}), and building the library needs a C \
+                 compiler: install clang (or gcc, for the host's own target) or set \
+                 KRUSTY_CINTEROP_CC. A program that uses the built library needs none",
+                def_functions.join(", ")
+            )));
+        }
+        (DefCode::Compile(Some(compiler)), false) => Some(def_exports::compile(
             &def_exports::Section {
                 compiler,
                 target: request.target,
@@ -286,7 +306,6 @@ pub(crate) fn interop_library(request: InteropRequest<'_>) -> Result<KlibWriter,
             },
             &def_functions,
         )?),
-        _ => None,
     };
     for &index in &registry.functions {
         let function = &declarations.functions[index];
