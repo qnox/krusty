@@ -565,9 +565,16 @@ pub(super) fn is_property_realization(
 /// realization.
 pub(super) fn overlay_constructor_semantics(
     physical: &mut Vec<LibraryMember>,
+    (kotlin_face, jvm_owner): (TypeName, TypeName),
     semantic: Vec<LibraryMember>,
-    declared_only: bool,
 ) {
+    // kotlinc's JVM-builtins policy hides some JDK constructors from the Kotlin face.
+    super::jvm_libraries::mapped_builtin_member_status::retain_visible_mapped_constructors(
+        kotlin_face,
+        jvm_owner,
+        physical,
+    );
+    let declared_only = super::jvm_class_map::mapped_builtin_is_one_way(kotlin_face);
     let mut realized = vec![false; physical.len()];
     for declaration in semantic {
         let Some(index) = physical

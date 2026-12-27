@@ -52,7 +52,7 @@ mod java_nullability;
 mod java_nullness_scope;
 mod java_operator_convention;
 mod java_type_qualifiers;
-mod mapped_builtin_member_status;
+pub(super) mod mapped_builtin_member_status;
 mod member_function_declarations;
 mod object_methods;
 mod override_slots;
@@ -91,8 +91,7 @@ use inline_capability::{metadata_inline, property_accessor_inline, property_gett
 use java_field_types::parse_declared_concrete_field_gsig;
 use java_nullability::{java_type_nullability, supertype_template_nullability};
 use mapped_builtin_member_status::{
-    mapped_builtin_member_status, retain_joined_mapped_members, retain_visible_mapped_constructors,
-    MappedBuiltinMemberStatus,
+    mapped_builtin_member_status, retain_joined_mapped_members, MappedBuiltinMemberStatus,
 };
 
 use super::classpath::{
@@ -1637,11 +1636,10 @@ impl JvmLibraries {
                 Vec::new()
             };
             if is_mapped_builtin {
-                retain_visible_mapped_constructors(internal_name, ci.this_class, &mut constructors);
                 super::mapped_builtin_declarations::overlay_constructor_semantics(
                     &mut constructors,
+                    (internal_name, ci.this_class),
                     self.cp.builtin_constructors_name(internal_name),
-                    super::jvm_class_map::mapped_builtin_is_one_way(internal_name),
                 );
             }
             // Members and supertypes must switch provenance together. Presence of the decoded

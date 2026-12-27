@@ -155,7 +155,7 @@ pub(super) fn retain_joined_mapped_members(
 
 /// Drop the JDK constructors kotlinc's JVM-builtins policy withholds from `kotlin_face`
 /// (`java.lang.String(byte[])`), so a call reaches the Kotlin declaration of that shape.
-pub(super) fn retain_visible_mapped_constructors(
+pub(in crate::jvm) fn retain_visible_mapped_constructors(
     kotlin_face: TypeName,
     jvm_owner: TypeName,
     constructors: &mut Vec<LibraryMember>,
