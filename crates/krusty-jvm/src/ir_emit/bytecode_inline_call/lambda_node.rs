@@ -16,6 +16,7 @@ const GETSTATIC: u8 = 0xb2;
 const IRETURN: u8 = 0xac;
 const ARETURN: u8 = 0xb0;
 const RETURN: u8 = 0xb1;
+const NOP: u8 = 0x00;
 
 /// One caller value captured by an inlined lambda or callable reference.
 #[derive(Clone, Copy)]
@@ -350,13 +351,7 @@ impl Emitter<'_> {
         &mut self,
         argument: u32,
     ) -> Result<Option<SpliceReason>, &'static str> {
-        let (lambda, arity) = self.literal_lambda(argument)?;
-        // A suspension in the lambda needs the splice's state-machine markers until the coroutine
-        // transformer runs on inlined bytecode; a suspend lambda's `Continuation` parameter is the
-        // one its arity does not count.
-        if self.suspends_within(lambda.inline_body) || lambda.parameter_types.len() != arity {
-            return Ok(Some(SpliceReason::SuspendingLambda));
-        }
+        let (lambda, _) = self.literal_lambda(argument)?;
         self.ir
             .lambda_exit(lambda.inline_body)
             .ok_or("an inline lambda reached emission without its recorded non-local exit")?;
@@ -1257,6 +1252,11 @@ impl Emitter<'_> {
             .ok_or("an inline lambda's code cannot be read back as a method node")?;
         mark_non_local_returns(&mut node, &scratch.bytes, own_return, &jumps)?;
         let return_type = return_unit_as_void(&mut node, return_type);
+        // A `Unit` body that suspends ends on a `nop` of its own, ahead of the one the inliner
+        // leaves for the return. Only an unoptimized copy shows both.
+        if return_type == "V" && self.calls_suspend_function(inline_body) {
+            nop_before_final_return(&mut node);
+        }
         // A suspend lambda returns its `Unit` as the `Object` its continuation signature declares,
         // so a join that early returns branch to is that return, not the `void` one a `Unit`
         // lambda's adapter writes.
@@ -1433,14 +1433,11 @@ impl Emitter<'_> {
         reads
     }
 
-    /// Whether `root`'s subtree holds one of the current function's suspension points.
-    fn suspends_within(&self, root: u32) -> bool {
-        if self.machine_suspensions.is_empty() {
-            return false;
-        }
+    /// Whether `root`'s subtree calls a suspend function.
+    fn calls_suspend_function(&self, root: u32) -> bool {
         let mut pending = vec![root];
         while let Some(expression) = pending.pop() {
-            if self.machine_suspensions.contains_key(&expression) {
+            if self.ir.suspend_calls.contains_key(&expression) {
                 return true;
             }
             krusty::ir::for_each_child(&self.ir.exprs, expression, &mut |child| {
@@ -1576,6 +1573,17 @@ fn close_unit_return_landing(node: &mut MethodNode) -> bool {
     }
     node.nodes[at] = Node::Insn(Insn::Op(RETURN));
     true
+}
+
+/// Write a `nop` ahead of the return `node`'s code ends on.
+fn nop_before_final_return(node: &mut MethodNode) {
+    let last = node
+        .nodes
+        .iter()
+        .rposition(|entry| matches!(entry, Node::Insn(_)));
+    if let Some(at) = last.filter(|&at| matches!(node.nodes[at], Node::Insn(Insn::Op(RETURN)))) {
+        node.nodes.insert(at, Node::Insn(Insn::Op(NOP)));
+    }
 }
 
 /// A `Unit` lambda: krusty's body yields `Unit.INSTANCE` for the `Object` `invoke` returns, where

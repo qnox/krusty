@@ -107,13 +107,14 @@ suspend inline fun outer(prefix: String): String = applied { prefix }
 suspend fun run(seed: String): String = outer(seed)
 "#;
 
-// A suspend inline function's template is expanded at its call sites in IR, so the call to
-// `applied` it holds is expanded with it rather than kept for the compiled-body inliner.
+// A suspend inline function's template is expanded at its call sites in IR. The inline call it
+// holds keeps its compiled body, as kotlinc's inliner writes it into the function itself, and the
+// expansion copies that call into the caller.
 #[test]
-fn calls_in_a_suspend_inline_function_stay_expanded() {
+fn calls_in_a_suspend_inline_function_take_compiled_bodies() {
     let ir = lowered_for_compiled_bodies(SUSPEND_INLINE_CALLER);
     let (compiled, expanded) = routed_bodies(&ir);
-    assert_eq!((compiled, expanded), (vec![], vec!["outer", "run"]));
+    assert_eq!((compiled, expanded), (vec!["outer", "run"], vec!["run"]));
 }
 
 const INLINE_PARAMETER_LITERALS: &str = r#"inline fun inner(g: () -> Unit) { g() }
