@@ -22,19 +22,40 @@ fn holds_intrinsic_suspension(ir: &IrFile, statement: ExprId) -> bool {
     found
 }
 
-/// A statement that assigns a block that always returns or throws is that block: the assignment
-/// never runs. Inline expansion leaves such a statement when the expanded lambda returns from the
-/// enclosing function and the inline function's result is `Nothing`; the block's suspensions then
-/// belong to statement positions of their own. Traversal stops at lambdas, which own another
-/// value namespace.
+/// `expression` seen through what only adapts its value: the implicit coercions, and the bottom
+/// value that makes an expression of type `Nothing` a value. A statement that never reads the
+/// value does not run either.
+fn without_coercions(ir: &IrFile, mut expression: ExprId) -> ExprId {
+    loop {
+        match ir.exprs[expression as usize] {
+            IrExpr::TypeOp {
+                op: crate::ir::IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } => expression = arg,
+            IrExpr::BottomValue { producer, .. } => expression = producer,
+            _ => return expression,
+        }
+    }
+}
+
+/// A statement that assigns, or returns, a block that always returns or throws is that block: the
+/// assignment or return never runs. Inline expansion leaves such a statement when the expanded
+/// lambda returns from the enclosing function and the inline function's result is `Nothing`; the
+/// block's suspensions then belong to statement positions of their own. Traversal stops at
+/// lambdas, which own another value namespace.
 pub fn unwrap_diverging_assignments(ir: &mut IrFile, expression: ExprId) {
     let unwrap = |ir: &IrFile, statement: ExprId| match ir.exprs[statement as usize] {
-        IrExpr::SetValue { value, .. }
-            if matches!(ir.exprs[value as usize], IrExpr::Block { .. })
-                && super::control_flow::stmt_diverges(ir, value)
-                && !holds_intrinsic_suspension(ir, value) =>
-        {
-            value
+        IrExpr::SetValue { value, .. } | IrExpr::Return(Some(value)) => {
+            let block = without_coercions(ir, value);
+            if matches!(ir.exprs[block as usize], IrExpr::Block { .. })
+                && super::control_flow::stmt_diverges(ir, block)
+                && !holds_intrinsic_suspension(ir, block)
+            {
+                block
+            } else {
+                statement
+            }
         }
         _ => statement,
     };
