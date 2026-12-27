@@ -395,6 +395,18 @@ impl NativePlugins {
         self.status_plugin.as_deref()
     }
 
+    /// Activate the native Compose pass in an embedder that has no compiler plugin jar.
+    pub fn compose() -> Self {
+        Self {
+            enabled: vec![EnabledNative {
+                plugin_id: COMPOSE_PLUGIN_ID,
+                build: build_compose,
+                options: Vec::new(),
+            }],
+            ..Self::none()
+        }
+    }
+
     /// Record the compilation these extensions run in, so a plugin can select its target
     /// representation.
     pub fn with_compilation_target(self, target: CompilationTarget) -> Self {

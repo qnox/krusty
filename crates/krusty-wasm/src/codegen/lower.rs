@@ -2281,6 +2281,17 @@ impl<'a> Body<'a> {
                 result,
             } => {
                 self.try_catch(body, &catches, finally, result)?;
+                // An inlined generic `try` keeps the checked type of its declaration (`T`) while
+                // its protected body completes at the substituted type (`Unit`, `Boolean`): its
+                // users read the value at the checked type, as a block's value is delivered at
+                // the block's own type.
+                if let Some(checked) = self.type_of(id)? {
+                    let carried = carrier(checked)?;
+                    let completes = carrier(result)?.is_some() || result == Ty::Unit;
+                    if completes && carried.is_some() && carrier(result)? != carried {
+                        self.coerce_emitted_value(result, checked)?;
+                    }
+                }
             }
             IrExpr::EnclosingInstance {
                 receiver,

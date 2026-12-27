@@ -306,12 +306,12 @@ test("the built page shows every measured project, or says nothing was measured"
   if (data.corpus) {
     for (const p of data.corpus.projects) assert.ok(html.includes(`|${p.name}|`), `page is missing project ${p.name}`);
   } else {
-    assert.ok(html.includes("no nightly corpus result was available"));
+    assert.ok(html.includes("No nightly corpus result was available"));
   }
   if (data.box) {
     for (const v of data.box.versions) assert.ok(html.includes(`|${v.version}|`), `page is missing Kotlin ${v.version}`);
   } else {
-    assert.ok(html.includes("no successful master CI run with box reports"));
+    assert.ok(html.includes("No successful master CI run with box reports"));
   }
 });
 

@@ -18,6 +18,33 @@ on:
     paths:
       - "site/**"
       - ".github/workflows/pages.yml"
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "crates/krusty-browser/**"
+      - "crates/krusty-core/**"
+      - "crates/krusty-wasm/**"
+      - "src/plugins/compose/boxes/corpus.txt"
+      - "scripts/sort-kotlin-versions.sh"
+      # The compatibility page is built from these.
+      - "docs/COMPATIBILITY.md"
+      - "crates/krusty-core/src/kotlin_version/quirks.rs"
+      - "kotlin-versions"
+      # The badge endpoints are packaged by these scripts.
+      - "scripts/package-release-badges.sh"
+      - "scripts/conformance-badge.sh"
+  # A pull request builds and tests the browser compiler and the site without publishing, so a break in
+  # the crates they use surfaces before it lands.
+  pull_request:
+    paths:
+      - "site/**"
+      - ".github/workflows/pages.yml"
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "crates/krusty-browser/**"
+      - "crates/krusty-core/**"
+      - "crates/krusty-wasm/**"
+      - "src/plugins/compose/boxes/corpus.txt"
+      - "scripts/sort-kotlin-versions.sh"
       # The compatibility page is built from these.
       - "docs/COMPATIBILITY.md"
       - "crates/krusty-core/src/kotlin_version/quirks.rs"
@@ -41,7 +68,8 @@ permissions:
   id-token: write
 
 concurrency:
-  group: pages
+  # A pull request run never cancels, or waits for, a publish.
+  group: ${{ github.event_name == 'pull_request' && format('pages-pr-{0}', github.event.pull_request.number) || 'pages' }}
   cancel-in-progress: true
 
 jobs:
@@ -94,6 +122,19 @@ jobs:
               -p 'pct-*' -p 'jvm-byte-equality-*' -p 'native-pct-*'
           fi
           echo "KRUSTY_METRICS_INPUT=$in" >> "$GITHUB_ENV"
+      - name: build and test the browser compiler
+        env:
+          CARGO_BUILD_JOBS: 2
+        run: |
+          set -euo pipefail
+          # cargo install puts wasm-bindgen here, which a runner's PATH may not list.
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup target add wasm32-unknown-unknown
+          if [[ "$(wasm-bindgen --version 2>/dev/null || true)" != "wasm-bindgen 0.2.125" ]]; then
+            cargo install --locked wasm-bindgen-cli --version 0.2.125
+          fi
+          bash site/scripts/build-demo.sh
+          KRUSTY_BROWSER_TEST=1 node --test site/test/compose-demo.test.mjs
       - name: build
         working-directory: site
         run: npm ci && npm run build && npm test
@@ -127,6 +168,7 @@ jobs:
   # A job of its own: deploy-pages looks the artifact up through the run's artifact list, which can
   # still be empty a second after the upload in the same job returns (run 44893087513).
   deploy:
+    if: github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-latest
     environment:

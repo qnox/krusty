@@ -992,6 +992,12 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 !(bodies.is_synthetic_accessor(identity)
                     && platform.external_callable_by_dependency(identity).is_none())
             })
+            // The function standing for a library's `js(…)` function that no provider declares
+            // (an internal or file-private one) is called by this unit's bodies only.
+            .filter(|(identity, function)| {
+                !(unit.is_js_code_wrapper(*function)
+                    && platform.external_callable_by_dependency(identity).is_none())
+            })
             .map(|(identity, function)| (identity.clone(), function))
             .collect::<Vec<_>>();
         for (identity, function) in &closed {
@@ -1646,6 +1652,11 @@ fn prepare_bodyless_externals(
         if !visited.insert(identity.clone()) {
             continue;
         }
+        // A function the host realizes as JavaScript has no emitted body whose callees need
+        // preparing, whatever its serialized body calls.
+        if capabilities.callees.js_external(&identity).is_some() {
+            continue;
+        }
         if let Some(target) = prep
             .externals
             .get(&identity)
@@ -2127,10 +2138,12 @@ impl BodylessExternalPreparation<'_, '_> {
                 return false;
             }
         }
-        // An abstract member of a non-public interface of its own library has no provider
-        // declaration: the unit installs the interface with that member, which every call of it
-        // dispatches through.
-        if self.bodies.is_library_private(&callee) {
+        // An abstract member of a non-public interface of its own library, or of a class private to
+        // its library file, has no provider declaration: the unit lowers that classifier whole, so
+        // the member is a slot of its dispatch table, which every call of it dispatches through.
+        if self.bodies.is_library_private(&callee)
+            || self.bodies.is_abstract_member_of_local_class(&callee)
+        {
             return true;
         }
         // An abstract member has no body on any target: a call of it dispatches through its

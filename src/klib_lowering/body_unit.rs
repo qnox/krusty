@@ -36,6 +36,8 @@ use crate::metadata::klib_ir::tree::{
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol};
 use crate::types::{Ty, TypeName};
 
+mod body_header;
+use body_header::{block_statements, body_header};
 mod class_construction;
 pub(super) use class_construction::OUTER_INSTANCE_FIELD;
 mod constructor_linking;
@@ -45,6 +47,7 @@ use declared_parameters::{parameter_defaults, parameter_vararg};
 mod enum_materialization;
 mod fake_overrides;
 mod file_private_functions;
+mod function_invocation;
 mod host_imports;
 mod inherited_defaults;
 mod intrinsic_lookups;
@@ -57,11 +60,13 @@ mod initializer_capability_tests;
 pub(super) mod inline_functions;
 mod local_class;
 mod member_accessors;
+use member_accessors::is_abstract_member;
 mod metadata_functions;
 mod outside_members;
 mod pending_bodies;
 use pending_bodies::{lower_pending_body, PendingBody, PendingInitialization};
 mod private_members;
+use private_members::register_class_method;
 mod program_linking;
 mod replacement;
 mod sam_placement;
@@ -271,6 +276,9 @@ pub struct DependencyBodyUnit {
     /// Private members of value classes and file-private functions, which only this unit's bodies
     /// call, each with its own formals and their bounds: no provider records them.
     private_members: HashMap<KlibDependencyCallable, OwnFormals>,
+    /// The functions that call a `js(…)` import on behalf of a library function whose whole body
+    /// is that call.
+    js_code_wrappers: HashSet<FunId>,
     /// The static function standing for each dependency member this unit's calls leave arguments
     /// of to their defaults, which fills them and calls the member.
     default_forwarders: HashMap<KlibDependencyCallable, FunId>,
@@ -340,6 +348,7 @@ impl Default for DependencyBodyUnit {
             authenticated_singleton_dispatches: HashMap::default(),
             authenticated_singleton_classifiers: HashMap::default(),
             private_members: HashMap::default(),
+            js_code_wrappers: HashSet::default(),
             default_forwarders: HashMap::default(),
             file_private_identities: HashMap::default(),
             member_receivers: HashMap::default(),
@@ -769,6 +778,12 @@ impl DependencyBodyUnit {
     /// Every exact dependency identity realized by this closed unit that a caller outside it can
     /// name, including functions reached transitively from its selected root. A private member
     /// of a value class is called only by its class's members in this unit.
+    /// Whether `function` calls a `js(…)` import on behalf of a library function whose whole body
+    /// is that call.
+    pub fn is_js_code_wrapper(&self, function: FunId) -> bool {
+        self.js_code_wrappers.contains(&function)
+    }
+
     pub fn callable_functions(
         &self,
     ) -> impl Iterator<Item = (&KlibDependencyCallable, FunId)> + '_ {
@@ -882,6 +897,11 @@ impl DependencyBodyUnit {
             callable.identity(),
             sources,
             |linker, ir| {
+                // A root the host realizes as JavaScript is declared as that import and has no
+                // body to lower.
+                if linker.js_external(ir, callable.identity()).is_some() {
+                    return Ok(linker.functions[callable.identity()]);
+                }
                 let (arena, function) = linker
                     .sources
                     .bodies
@@ -978,6 +998,7 @@ impl DependencyBodyUnit {
             authenticated_singleton_dispatches: &mut self.authenticated_singleton_dispatches,
             authenticated_singleton_classifiers: &mut self.authenticated_singleton_classifiers,
             private_members: &mut self.private_members,
+            js_code_wrappers: &mut self.js_code_wrappers,
             default_forwarders: &mut self.default_forwarders,
             file_private_identities: &mut self.file_private_identities,
             member_receivers: &mut self.member_receivers,
@@ -1034,6 +1055,7 @@ struct Linker<'u, 's> {
     authenticated_singleton_dispatches: &'u mut HashMap<KlibDependencyCallable, Ty>,
     authenticated_singleton_classifiers: &'u mut HashMap<KlibDependencyCallable, TypeName>,
     private_members: &'u mut HashMap<KlibDependencyCallable, OwnFormals>,
+    js_code_wrappers: &'u mut HashSet<FunId>,
     default_forwarders: &'u mut HashMap<KlibDependencyCallable, FunId>,
     file_private_identities: &'u mut HashMap<FunId, KlibDependencyCallable>,
     member_receivers: &'u mut HashMap<KlibDependencyCallable, Ty>,
@@ -1431,6 +1453,10 @@ impl<'s> CallLinker for Linker<'_, 's> {
         fake_overrides::inherited_member(self, callee)
     }
 
+    fn file_private_class_name(&self, signature: &KlibIrSignature) -> Option<TypeName> {
+        super::same_library_class::classifier_name(&self.active_module, signature)
+    }
+
     fn link_local_function(
         &mut self,
         ir: &mut IrFile,
@@ -1536,6 +1562,10 @@ impl<'s> CallLinker for Linker<'_, 's> {
     ) -> bool {
         self.declared_classes().is_subtype(parameters, sub, sup)
             || super::callable_references::function_supertype(sub, sup)
+    }
+
+    fn inherits_function_invocation(&self, callee: &KlibPublicIdSignature, arity: usize) -> bool {
+        self.inherits_function_supertype_invocation(callee, arity)
     }
 
     fn is_subtype_over(
@@ -1760,6 +1790,22 @@ impl<'s> CallLinker for Linker<'_, 's> {
         Ok(overrides)
     }
 
+    fn publish_function_type_invoke(
+        &self,
+        ir: &mut IrFile,
+        symbol: &KlibIrSymbol,
+        member: super::function_type_invoke::InvokeImplementation<'_>,
+    ) -> Result<(), KlibBodyDeclineReason> {
+        super::function_type_invoke::publish_overrides(
+            self.sources.declarations,
+            self.sources.bodies,
+            &self.active_module,
+            ir,
+            std::slice::from_ref(symbol),
+            member,
+        )
+    }
+
     fn external_override(
         &self,
         identity: &KlibDependencyCallable,
@@ -1837,54 +1883,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
         getter: &KlibIrSignature,
         property: &KlibIrSymbol,
     ) -> Result<EmittedProperty, KlibBodyDeclineReason> {
-        let &KlibIrSignature::FileLocal { file, slot } = getter else {
-            return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                "a property private to its file whose getter is not file-local",
-            ));
-        };
-        let identity = match self.file_local_origin(file, slot) {
-            KlibCalleeOrigin::Exact(identity) => identity,
-            KlibCalleeOrigin::Missing => {
-                return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                    "a property private to its file whose getter no library declares",
-                ))
-            }
-            KlibCalleeOrigin::Ambiguous => {
-                return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                    "a property private to its file whose getter several libraries declare",
-                ))
-            }
-        };
-        let Some(name) =
-            self.sources
-                .bodies
-                .top_level_property_name(&identity.module, property, getter)
-        else {
-            return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                "a property private to its file that no single property declares with its getter",
-            ));
-        };
-        let name = Box::<str>::from(name);
-        let linked = self.link_local_function(ir, getter)?;
-        let Callee::Local {
-            function: getter, ..
-        } = linked.callee
-        else {
-            return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                "a property private to its file whose getter is not a function of this unit",
-            ));
-        };
-        if linked.receiver.is_some() || !linked.params.is_empty() {
-            return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                "a property private to its file whose getter takes a receiver or parameters",
-            ));
-        }
-        Ok(EmittedProperty {
-            name,
-            getter,
-            owner: None,
-            ret: linked.ret,
-        })
+        self.link_declared_file_private_property(ir, getter, property)
     }
 
     fn link_reflected_accessor(
@@ -2718,53 +2717,6 @@ impl<'s> Linker<'_, 's> {
     }
 }
 
-/// Record `function` as a method of the materialized `class`, once. A member no class table
-/// numbers (a final or private one) still belongs to its class, so a call of it runs it directly.
-fn register_class_method(ir: &mut IrFile, class: crate::ir::ClassId, function: FunId) {
-    if !ir.classes[class as usize].methods.contains(&function) {
-        ir.classes[class as usize].methods.push(function);
-        ir.note_class_method(class, function);
-    }
-}
-
-/// The statements of the body `function` serializes.
-fn block_statements(
-    function: &KlibIrFunction,
-) -> Result<&[KlibIrStatement], KlibBodyDeclineReason> {
-    match &function.body {
-        None => Err(KlibBodyDeclineReason::NoBody),
-        Some(KlibIrBody::Synthetic(_)) => Err(KlibBodyDeclineReason::SyntheticBody),
-        Some(KlibIrBody::Block(statements)) => Ok(statements),
-    }
-}
-
-/// The header of a body this unit emits. A member of a generic class names its class's type
-/// parameters, bound from the class's own header.
-fn body_header(
-    selected: Option<KlibBodyCallable<'_>>,
-    arena: &KlibIrArena,
-    function: &KlibIrFunction,
-    bodies: &KlibDeclarationBodies,
-) -> Result<super::function_lowering::FunctionHeader, KlibBodyDeclineReason> {
-    match selected.filter(|selected| {
-        selected
-            .class_contract()
-            .is_some_and(|class| !class.parameters.formals.is_empty())
-    }) {
-        Some(member) => {
-            let class = super::class_headers::authenticate(member, bodies)?;
-            super::function_lowering::raw_function_header_with_class(
-                Some(member),
-                HeaderPurpose::Body(None),
-                arena,
-                function,
-                class.types,
-            )
-        }
-        None => function_header(selected, arena, function),
-    }
-}
-
 /// Select the exact checked edge variant that agrees with one serialized declaration. Several
 /// singleton objects may inherit the same declaration identity, but only the variant whose
 /// semantic receiver matches this body (and an already-emitted contract, when present) can
@@ -2945,13 +2897,6 @@ type PrimitiveSelection = for<'f> fn(
     Option<super::primitive_calls::CommonPrimitiveCall>,
     KlibBodyDeclineReason,
 >;
-
-/// Whether `declaration` is an abstract member: a dispatch slot its class declares, with no body.
-fn is_abstract_member(declaration: &KlibIrFunction) -> bool {
-    declaration.body.is_none()
-        && crate::metadata::semantic::declaration_modality(declaration.base.flags)
-            == crate::metadata::semantic::KotlinModality::Abstract
-}
 
 impl<'s> Linker<'_, 's> {
     /// Whether a dependency callable the unit realizes outside it is linked by its published
