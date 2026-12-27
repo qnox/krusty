@@ -462,7 +462,14 @@ impl Emitter<'_> {
             adapt(self, t, code);
         }
         load(erased, temps[invoke].0, code);
-        unbox_prim_from(self.cw, code, erased, scalar);
+        // The semantic result picks the accessor: an unsigned box is not a `Number`.
+        let semantic = self.value_ty(ops[invoke]);
+        unbox_prim_from(
+            self.cw,
+            code,
+            erased,
+            semantic_scalar_adapter(semantic, scalar),
+        );
         adapt(self, scalar, code);
         self.release_operand_spills(&temps);
         for (index, &o) in ops.iter().enumerate().skip(invoke + 1) {
