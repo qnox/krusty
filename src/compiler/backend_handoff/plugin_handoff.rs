@@ -17,9 +17,10 @@ use crate::ir::{
     Callee, ExprId, IrCapturedDeclaration, IrCapturingCallable, IrExpr, IrFile, IrLocalClassOwner,
     IrModuleSource,
 };
-use crate::plugins::module_functions::{ModuleCallee, ModuleOverload};
+use crate::plugins::module_functions::ModuleCallee;
 use crate::plugins::runtime_declarations::{
-    BoundRuntimeFunction, PluginClassifier, PluginLambda, PluginRuntime, RuntimeFunction,
+    BoundRuntimeFunction, OverloadDeclaration, PluginClassifier, PluginLambda, PluginRuntime,
+    RuntimeFunction, RuntimeOverload,
 };
 use crate::plugins::{CheckedSourceFacts, DependencyCallableShape, DependencyDeclaration};
 use crate::resolve::PluginRuntimeInventory;
@@ -156,20 +157,38 @@ impl PluginRuntime for HandoffRuntime<'_> {
         self.bound.push((target, appended.into_boxed_slice()));
     }
 
-    fn overloads(&self, package: TypeName, name: &str) -> Vec<BoundRuntimeFunction> {
-        self.runtime.overloads(package, name)
+    fn overloads(&self, package: TypeName, name: &str) -> Vec<RuntimeOverload> {
+        let mut overloads = self.runtime.overloads(package, name);
+        overloads.retain(|overload| {
+            !matches!(overload.declaration, OverloadDeclaration::Module {
+                private_to: Some(owner),
+                ..
+            } if owner != self.source)
+        });
+        overloads
     }
 
-    fn record_overload_call(&mut self, overload: &BoundRuntimeFunction) {
-        self.bound.push((overload.target, Box::default()));
-    }
-
-    fn module_overloads(&self, package: TypeName, name: &str) -> Vec<ModuleOverload> {
-        module_functions::overloads(self.index, package, name, self.source)
-    }
-
-    fn module_call(&mut self, ir: &mut IrFile, overload: &ModuleOverload) -> Option<Callee> {
-        module_functions::call(self.index, ir, overload)
+    fn call_overload(
+        &mut self,
+        ir: &mut IrFile,
+        callee: &mut Callee,
+        overload: &RuntimeOverload,
+    ) -> Result<(), &'static str> {
+        const ELSEWHERE: &str = "an overload declared apart from the called function";
+        match overload.declaration {
+            OverloadDeclaration::Dependency(identity) => {
+                let Callee::External { target, params, .. } = callee else {
+                    return Err(ELSEWHERE);
+                };
+                *target = identity;
+                params.clone_from(&overload.params);
+                self.bound.push((identity, Box::default()));
+            }
+            OverloadDeclaration::Module { declaration, .. } => {
+                *callee = module_functions::call(self.index, ir, declaration).ok_or(ELSEWHERE)?;
+            }
+        }
+        Ok(())
     }
 
     fn lambda(

@@ -1,12 +1,9 @@
 //! Which module function a call in one checked file selected, and the calls of module functions a
-//! plugin writes into it. The module's finished declaration index answers both.
+//! plugin writes into it, by the module's finished declaration index.
 
-use crate::fir::{
-    CallableId, DeclarationFlags, DeclarationKind, ResolvedModuleIndex, SourceFileId,
-};
+use crate::fir::{CallableId, DeclarationFlags, DeclarationId, ResolvedModuleIndex};
 use crate::ir::{Callee, ExprId, FunId, IrExpr, IrFile, IrVirtualTarget};
-use crate::plugins::module_functions::{ModuleCallee, ModuleOverload};
-use crate::types::{TypeName, Visibility};
+use crate::plugins::module_functions::ModuleCallee;
 
 pub(super) fn callee<'a>(
     index: &'a ResolvedModuleIndex,
@@ -69,58 +66,24 @@ fn declared(ir: &IrFile, function: FunId) -> Option<CallableId> {
         .find_map(|(&callable, &candidate)| (candidate == function).then_some(callable))
 }
 
-/// The top-level functions `package.name` the module declares that a call in `source` may name.
-pub(super) fn overloads(
-    index: &ResolvedModuleIndex,
-    package: TypeName,
-    name: &str,
-    source: SourceFileId,
-) -> Vec<ModuleOverload> {
-    index
-        .top_level_declarations_named(name)
-        .iter()
-        .filter_map(|&declaration| {
-            let anchor = index.declaration_anchor(declaration)?;
-            if index.source_package(anchor.source)? != package {
-                return None;
-            }
-            let declared = index.declaration_header(declaration)?;
-            if declared.kind != DeclarationKind::Function
-                || declared.visibility == Visibility::Private && anchor.source != source
-            {
-                return None;
-            }
-            let header = index.callable_for_declaration(declaration)?;
-            if header.shape.extension_receiver.is_some() {
-                return None;
-            }
-            let (record, _) = crate::fir_lower::module_callable_record(index, header.id).ok()?;
-            (record.type_parameters.is_empty() && !record.is_suspend()).then(|| ModuleOverload {
-                target: header.id,
-                params: record.parameters.to_vec(),
-                inline: record.is_inline(),
-            })
-        })
-        .collect()
-}
-
-/// The callee of a call of `overload` in this file: its own function when the file declares it,
-/// and otherwise the module's.
+/// The callee of a call, written in this file, of the module function `declaration`: its own
+/// function when the file declares it, and otherwise the module's.
 pub(super) fn call(
     index: &ResolvedModuleIndex,
     ir: &mut IrFile,
-    overload: &ModuleOverload,
+    declaration: DeclarationId,
 ) -> Option<Callee> {
-    if let Some(&function) = ir.checked_callable_functions.get(&overload.target) {
+    let target = index.callable_for_declaration(declaration)?.id;
+    if let Some(&function) = ir.checked_callable_functions.get(&target) {
         return Some(Callee::Local {
             function,
             type_arguments: Box::default(),
         });
     }
-    crate::fir_lower::publish_callable(index, ir, overload.target).ok()?;
-    let record = ir.referenced_module_callables.get(&overload.target)?;
+    crate::fir_lower::publish_callable(index, ir, target).ok()?;
+    let record = ir.referenced_module_callables.get(&target)?;
     Some(Callee::Module {
-        target: overload.target,
+        target,
         name: record.name.to_string(),
         params: record.parameters.to_vec(),
         ret: record.result,

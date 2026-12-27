@@ -10,7 +10,9 @@ mod transform;
 
 use crate::ir::{Callee, ClassId, ExprId, IrExpr, IrFile};
 use crate::plugins::cli::PluginOption;
-use crate::plugins::runtime_declarations::{PluginLambda, PluginRuntime, RuntimeOverloads};
+use crate::plugins::runtime_declarations::{
+    OverloadDeclaration, PluginLambda, PluginRuntime, RuntimeOverloads,
+};
 use crate::plugins::{IrPlugin, PluginRejection, PluginSourceView};
 use crate::types::{FnSig, Ty, TyKind, TypeName};
 
@@ -361,7 +363,7 @@ fn transform_call(
 const INLINE_MODULE_FUNCTION: &str = "an inline function of this module";
 
 /// Make `callee` name the overload of the called function that takes a message after the
-/// condition, and answer the message's type. The module declares the overloads of its own function.
+/// condition, and answer the message's type.
 fn call_message_overload(
     ir: &mut IrFile,
     runtime: &mut dyn PluginRuntime,
@@ -372,40 +374,18 @@ fn call_message_overload(
         matches!(*params, [condition, message]
             if condition == Ty::Boolean && is_lazy_message(message))
     };
-    let missing = "a function without an overload that takes a message";
-    match site.declared {
-        Declared::Dependency => {
-            let selected = runtime
-                .overloads(site.package, &site.name)
-                .into_iter()
-                .find(|overload| takes_message(&overload.params))
-                .ok_or(missing)?;
-            runtime.record_overload_call(&selected);
-            let Callee::External {
-                target,
-                ref mut params,
-                ..
-            } = callee
-            else {
-                unreachable!("a dependency function's call is external");
-            };
-            *target = selected.target;
-            *params = selected.params;
-            Ok(params[1])
-        }
-        Declared::Module { .. } => {
-            let selected = runtime
-                .module_overloads(site.package, &site.name)
-                .into_iter()
-                .find(|overload| takes_message(&overload.params))
-                .ok_or(missing)?;
-            if selected.inline {
-                return Err(INLINE_MODULE_FUNCTION.to_string());
-            }
-            *callee = runtime.module_call(ir, &selected).ok_or(missing)?;
-            Ok(selected.params[1])
-        }
+    let selected = runtime
+        .overloads(site.package, &site.name)
+        .into_iter()
+        .find(|overload| takes_message(&overload.params))
+        .ok_or("a function without an overload that takes a message")?;
+    // A dependency's inline function is left for the backend to inline; the module's own is not
+    // yet.
+    if selected.inline && matches!(selected.declaration, OverloadDeclaration::Module { .. }) {
+        return Err(INLINE_MODULE_FUNCTION.to_string());
     }
+    runtime.call_overload(ir, callee, &selected)?;
+    Ok(selected.params[1])
 }
 
 fn is_literal(ir: &IrFile, message: ExprId) -> bool {
