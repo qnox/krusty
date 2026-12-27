@@ -130,6 +130,18 @@ const DEFECTS: &[WasmDefect] = &[
         targets: BOTH,
     },
     WasmDefect {
+        stem: "wasmErasedLibraryReadString",
+        source: include_str!("kotlinc_defects/erasedLibraryReadString.kt"),
+        observed: Observed::Trap,
+        targets: BOTH,
+    },
+    WasmDefect {
+        stem: "wasmErasedLibraryReadClass",
+        source: include_str!("kotlinc_defects/erasedLibraryReadClass.kt"),
+        observed: Observed::Trap,
+        targets: BOTH,
+    },
+    WasmDefect {
         stem: "wasmLambdaRunInitializesItsFile",
         source: include_str!("kotlinc_defects/lambdaRunInitializesItsFile.kt"),
         observed: Observed::Answer("S;built;initialized;lambda;called;"),
@@ -581,11 +593,28 @@ fn a_null_array_element_unbox_throws_when_the_defect_is_fixed() {
 
 #[test]
 fn an_erased_library_read_throws_when_the_defect_is_fixed() {
+    for (stem, source) in [
+        (
+            "wasmErasedLibraryReadFixed",
+            include_str!("kotlinc_defects/erasedLibraryRead.kt"),
+        ),
+        (
+            "wasmErasedLibraryReadStringFixed",
+            include_str!("kotlinc_defects/erasedLibraryReadString.kt"),
+        ),
+        (
+            "wasmErasedLibraryReadClassFixed",
+            include_str!("kotlinc_defects/erasedLibraryReadClass.kt"),
+        ),
+    ] {
+        fixed_erased_library_read_throws(stem, source);
+    }
+}
+
+fn fixed_erased_library_read_throws(stem: &str, source: &str) {
     use krusty::features::LangFeatures;
     use krusty::kotlin_version::{Quirk, QuirkFixes};
 
-    let source = include_str!("kotlinc_defects/erasedLibraryRead.kt");
-    let stem = "wasmErasedLibraryReadFixed";
     let named = format!(
         "-Xfix-kotlinc-defects={}",
         Quirk::ErasedLibraryReadIsUnchecked.name()
