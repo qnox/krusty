@@ -15,7 +15,8 @@ use krusty::types::{stored_value_ty, Ty};
 
 use super::{
     box_prim_free, emit_num_conv, implicit_reference_coercion, ir_ty_to_jvm, load,
-    semantic_scalar_adapter, unbox_prim_from, unbox_prim_from_descriptor, Emitter,
+    numeric_unbox_source, semantic_scalar_adapter, unbox_number_then_convert, unbox_prim_from,
+    unbox_prim_from_descriptor, Emitter,
 };
 
 /// How a non-null cast (`as T`) checks its operand for null before its `checkcast`.
@@ -923,7 +924,14 @@ impl Emitter<'_> {
                 }
             );
             let adapter = semantic_scalar_adapter(type_operand, target);
-            if checked_platform_value {
+            let converted_source = self
+                .ir
+                .logical_type(arg)
+                .and_then(|logical| numeric_unbox_source(logical, adapter))
+                .filter(|_| physical_arg.is_reference());
+            if let Some(source) = converted_source {
+                unbox_number_then_convert(self.cw, code, physical_arg, source, adapter);
+            } else if checked_platform_value {
                 unbox_prim_from_descriptor(self.cw, code, "Ljava/lang/Object;", adapter);
             } else {
                 unbox_prim_from(self.cw, code, physical_arg, adapter);
