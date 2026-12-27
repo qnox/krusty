@@ -1108,6 +1108,9 @@ impl<'u, 's> Linker<'u, 's> {
         for identity in &constructors {
             let constructor = match self.sources.callees.get(identity) {
                 Some(KlibCalleeFact::Selected(callables)) => callables[0],
+                // A class without a primary constructor lists each initializing constructor; one
+                // the program's closure never reaches is called by nothing, so it is not laid out.
+                None => continue,
                 _ => {
                     return Err(KlibBodyDeclineReason::SignatureMismatch(
                         "a class member's constructor has no unique provider declaration"
@@ -1128,7 +1131,9 @@ impl<'u, 's> Linker<'u, 's> {
             }
             class = Some(materialized);
         }
-        Ok(class.expect("a class has an initializing constructor"))
+        class.ok_or(KlibBodyDeclineReason::UnsupportedDeclaration(
+            "a class member whose constructors the program never reaches",
+        ))
     }
 
     /// Whether this unit emits the override `function` of a class of `module`: the program's

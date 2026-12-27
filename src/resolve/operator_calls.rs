@@ -1212,7 +1212,6 @@ pub(super) fn is_builtin_operator_method(name: &str) -> bool {
             | "shr"
             | "ushr"
             | "compareTo"
-            | "rangeTo"
     )
 }
 
