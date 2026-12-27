@@ -90,18 +90,19 @@ fn reload(body: &Body, from: Option<NodeId>, slot: u16) -> Option<(NodeId, Optio
 /// jumps reaches it: a switch, a protected range, or the fall-through of the instruction in front
 /// of it. Also that instruction. A return is followed by kotlinc's dead `nop`, which counts as the
 /// fall-through into the target, unless the constant-condition analysis already deleted it
-/// (`allow_return_termination`); a transformed coroutine's body has no such
-/// `nop` either, unlike kotlinc's pre-transform input.
+/// (`allow_return_termination`), or the inliner did (the return came out of an inlined body); a
+/// transformed coroutine's body has no such `nop` either, unlike kotlinc's pre-transform input.
 fn only_jumps_to(
     body: &Body,
     target: LabelId,
     allow_return_termination: bool,
 ) -> Option<(NodeId, Vec<NodeId>)> {
     let start = body.insn_at(target)?;
+    let returns_end_flow = allow_return_termination || body.follows_inlined_return(start);
     if !body.prev_insn(start).is_some_and(|prev| {
         ends_flow(body.insn(prev))
             || is_terminator(body.insn(prev))
-                && (allow_return_termination || body.flow_ended_before(target))
+                && (returns_end_flow || body.flow_ended_before(target))
     }) {
         return None;
     }

@@ -2087,7 +2087,11 @@ impl Emitter<'_> {
                         code.suspend_marker_call();
                         continue;
                     }
+                    let live = !code.is_dead();
                     self.write_inlined_instruction(insn, &labels, code);
+                    if live && returning.is_some() {
+                        code.mark_inlined_return();
+                    }
                     if let Some(transfer) = returning.take() {
                         if let Some(start) = finally_gap_start.take() {
                             if let (Ok(start), Ok(end)) =
