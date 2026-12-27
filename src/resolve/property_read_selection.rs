@@ -45,6 +45,8 @@ pub(super) enum PropertyReadAmbiguity {
     /// A checked body-local property whose declaration the module provider does not publish: an
     /// overlay and provider disagreement, never a missing context value.
     UnpublishedLocalProperty,
+    /// A declaration whose context-parameter count exceeds its accessor's parameters.
+    InconsistentContextPrefix,
     /// Synthetic properties of one classifier declared by different accessor methods.
     Accessors(Vec<String>),
 }
@@ -708,12 +710,13 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         property: &crate::libraries::PropertyInfo,
     ) -> Result<Vec<ResolvedContextArgument>, PropertyReadAmbiguity> {
-        // Providers publish the context prefix inside the accessor's parameter list.
+        // Providers publish the context prefix inside the accessor's parameter list; a
+        // declaration whose count exceeds it is invalid, never context-free.
         let context_types = property
             .getter
             .params
             .get(..property.context_count)
-            .unwrap_or(&[]);
+            .ok_or(PropertyReadAmbiguity::InconsistentContextPrefix)?;
         self.select_context_arguments_with_types(scope, context_types)
             .map(|arguments| {
                 arguments
@@ -744,6 +747,10 @@ impl Checker<'_> {
             PropertyReadAmbiguity::MissingContext(missing, names) => {
                 self.no_context_arguments(span, &missing, &names)
             }
+            PropertyReadAmbiguity::InconsistentContextPrefix => self.diags.error(
+                span,
+                format!("context parameters of property '{name}' exceed its accessor parameters"),
+            ),
             PropertyReadAmbiguity::UnpublishedLocalProperty => self.diags.error(
                 span,
                 super::body_local_property_selection::unpublished_local_property_message(name),
