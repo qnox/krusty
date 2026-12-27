@@ -448,19 +448,6 @@ pub fn kotlinc_compile_for_release(release: &str, args: &[String]) -> Option<(i3
     compile_jar(&compiler_jar_for_release(release)?, args)
 }
 
-/// Compile Kotlin/Wasm sources live with `release`'s compiler, which has one JS compiler for both
-/// targets: for a library written by an earlier frontend than the reference one. The output is a
-/// library, not a class dump, so nothing is replayed or recorded.
-pub fn kotlinc_compile_wasm_for_release(release: &str, args: &[String]) -> Option<(i32, String)> {
-    kotlinc_compile_on(
-        krusty::compilation_target::CompilationTarget::WasmJs,
-        Some(&compiler_jar_for_release(release)?),
-        args,
-        None,
-        None,
-    )
-}
-
 fn compile_jar(compiler_jar: &Path, args: &[String]) -> Option<(i32, String)> {
     let lib = compiler_jar.parent()?;
     // The process compiler keeps its existing replay key. Another release fingerprints that
@@ -511,7 +498,7 @@ pub fn kotlinc_lib_for_release(release: &str) -> Option<PathBuf> {
     provision_kotlinc(release).and_then(|jar| jar.parent().map(Path::to_path_buf))
 }
 
-fn compiler_jar_for_release(release: &str) -> Option<PathBuf> {
+pub fn compiler_jar_for_release(release: &str) -> Option<PathBuf> {
     let jar = kotlinc_lib_for_release(release)?.join("kotlin-compiler.jar");
     jar.is_file().then_some(jar)
 }
@@ -747,7 +734,7 @@ pub fn kotlinc_compile_for_target(
 }
 
 /// `release_jar` names another release's compiler; the JVM and Wasm targets take one.
-fn kotlinc_compile_on(
+pub fn kotlinc_compile_on(
     target: krusty::compilation_target::CompilationTarget,
     release_jar: Option<&Path>,
     args: &[String],

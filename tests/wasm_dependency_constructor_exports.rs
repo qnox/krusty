@@ -1034,11 +1034,25 @@ fn produce_kotlin_2_0_0_wasm_library(
         stdlib.display().to_string(),
         producer.display().to_string(),
     ];
-    let (code, output) =
-        crate::common::kotlinc_server::kotlinc_compile_wasm_for_release("2.0.0", &arguments)
-            .expect("provision and run the Kotlin 2.0.0 Wasm compiler");
+    let (code, output) = kotlinc_compile_wasm_for_release("2.0.0", &arguments)
+        .expect("provision and run the Kotlin 2.0.0 Wasm compiler");
     assert_eq!(code, 0, "{output}");
     directory.join(format!("{name}.klib"))
+}
+
+/// Compile Kotlin/Wasm sources live with `release`'s compiler, which has one JS compiler for both
+/// targets: for a library written by an earlier frontend than the reference one. The output is a
+/// library, not a class dump, so nothing is replayed or recorded.
+fn kotlinc_compile_wasm_for_release(release: &str, args: &[String]) -> Option<(i32, String)> {
+    crate::common::kotlinc_server::kotlinc_compile_on(
+        krusty::compilation_target::CompilationTarget::WasmJs,
+        Some(&crate::common::kotlinc_server::compiler_jar_for_release(
+            release,
+        )?),
+        args,
+        None,
+        None,
+    )
 }
 
 /// An official producer that declares no package writes the root package as one empty segment;
