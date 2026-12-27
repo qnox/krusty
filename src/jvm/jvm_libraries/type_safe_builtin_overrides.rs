@@ -30,8 +30,10 @@ pub(super) struct JavaMethod<'a> {
 pub(super) struct TypeSafeOverride {
     /// The declaration's parameter types as the class applies them.
     pub(super) params: Vec<Ty>,
-    /// The declaration's result type as the class applies it (`Map<K, V>.get` is `V?`).
-    pub(super) ret: Ty,
+    /// The declaration's result type as the class applies it, when the declaration makes it
+    /// nullable (`Map<K, V>.get` is `V?`). A non-null declared result (`getOrDefault` is `V`)
+    /// leaves the Java result flexible, which is why kotlinc still checks it.
+    pub(super) ret: Option<Ty>,
     /// The class also declares the method `params` spell out, which then stands for the override
     /// on its own: kotlinc hides the erased `contains(Object)` of `Collection<String>` beside an
     /// explicit `contains(String)`, so a call sees one candidate.
@@ -78,7 +80,6 @@ impl JvmLibraries {
         if declaration.hidden {
             return true;
         }
-        member.set_ret_nullable(declaration.ret.is_nullable());
         let generic_sig = member.generic_sig.get_or_insert_with(|| GenericSig {
             formals: Vec::new(),
             formal_bounds: Vec::new(),
@@ -88,7 +89,10 @@ impl JvmLibraries {
             return_policy: Default::default(),
         });
         generic_sig.params = declaration.params;
-        generic_sig.ret = declaration.ret;
+        if let Some(ret) = declaration.ret {
+            generic_sig.ret = ret;
+            member.set_ret_nullable(true);
+        }
         false
     }
 
@@ -162,7 +166,7 @@ impl JvmLibraries {
             })
             .collect::<Vec<_>>();
         let hidden = is_shadowed_by_explicit_declaration(class, &method, &params);
-        let ret = ty_subst(result, &bindings);
+        let ret = Some(ty_subst(result, &bindings)).filter(|ret| ret.is_nullable());
         Some(TypeSafeOverride {
             params,
             ret,
