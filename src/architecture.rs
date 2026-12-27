@@ -673,6 +673,26 @@ mod tests {
     }
 
     #[test]
+    fn the_checker_takes_the_frontend_only_check_from_the_front_end() {
+        // The front end can be run alone without the compiler stage, so the checker and its tests
+        // can stay behind when that stage becomes its own crate.
+        let mut files = Vec::new();
+        for root in ["src/frontend", "src/fir", "src/resolve"] {
+            files.extend(rust_files_under(root));
+        }
+        for path in files {
+            let text = fs::read_to_string(&path).expect("read checker source");
+            for name in ["check_frontend_only", "FrontendStage", "FrontendCensus"] {
+                assert!(
+                    !text.contains(&format!("compiler::{name}")),
+                    "{} takes {name} from the compiler stage",
+                    path.display()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn plugin_runtime_binding_uses_provider_declarations() {
         let path = source_path("src/compiler/backend_handoff/plugin_handoff.rs");
         let text = fs::read_to_string(&path).expect("read plugin runtime handoff");

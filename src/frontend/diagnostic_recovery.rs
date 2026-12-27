@@ -8,7 +8,7 @@ use crate::diag::{DiagSink, Span};
 /// A failed signature prevents checked FIR publication, but it must not suppress independent
 /// diagnostics in ordinary bodies. This path discards its AST-keyed result immediately and never
 /// invokes common lowering or a backend.
-pub(super) fn recover_pass_two_diagnostics(
+pub(crate) fn recover_pass_two_diagnostics(
     reparse_sources: &crate::frontend::ReparseSources,
     symbols: &crate::resolve::PassTwoSymbols,
     module: crate::fir::FrontendModule,
