@@ -16,6 +16,7 @@ use crate::ir::{
     Callee, ExprId, IrCheckedArgument, IrConst, IrContextArgumentRole, IrDebugLocalProvenance,
     IrExpr, IrInlineLocalRole, IrTypeOp,
 };
+use crate::libraries::function_classifiers::class_literal_classifier;
 use crate::types::{Ty, TypeName};
 
 use super::checked_arguments::{
@@ -1655,11 +1656,11 @@ impl BodyLowering<'_> {
                     self_receiver: None,
                 }))
             }
-            FirAnnotationDefaultValue::KClass(classifier) => {
+            FirAnnotationDefaultValue::KClass(ty) => {
                 Some(self.ir.add_expr(IrExpr::KClassLiteral {
-                    classifier: Some(*classifier),
+                    classifier: Some(class_literal_classifier(*ty)),
                     value: None,
-                    type_argument: classifier.ty_param_name().is_some(),
+                    type_argument: ty.ty_param_name().is_some(),
                 }))
             }
             FirAnnotationDefaultValue::Array {
@@ -1670,10 +1671,9 @@ impl BodyLowering<'_> {
                     .iter()
                     .map(|element| self.lower_annotation_default(element))
                     .collect::<Option<Vec<_>>>()?;
-                let spreads = vec![false; elements.len()];
                 Some(self.ir.add_expr(IrExpr::Vararg {
                     array_type: *array_type,
-                    spreads,
+                    spreads: vec![false; elements.len()],
                     elements,
                     spreads_read_when_filled: Default::default(),
                 }))

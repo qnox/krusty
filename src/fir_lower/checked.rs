@@ -131,7 +131,9 @@ impl BodyLowering<'_> {
         value: Option<crate::fir::FirExprId>,
     ) -> Result<ExprId, FirLoweringFailure> {
         let value = value.map(|value| self.expression(value)).transpose()?;
-        let classifier = classifier.map(crate::fir::ResolvedTy::get);
+        let classifier = classifier
+            .map(crate::fir::ResolvedTy::get)
+            .map(crate::libraries::function_classifiers::class_literal_classifier);
         Ok(self.ir.add_expr(IrExpr::KClassLiteral {
             classifier,
             value,
