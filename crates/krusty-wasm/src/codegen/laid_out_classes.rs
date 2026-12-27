@@ -548,6 +548,32 @@ mod tests {
     }
 
     #[test]
+    fn a_class_planned_before_its_object_exists_answers_its_table_and_a_second_plan_must_agree() {
+        let layout = |slot: u32| PlannedLayout {
+            table_type: 7,
+            declaration_slots: [(vec![1u8], slot)].into_iter().collect(),
+            slot_types: vec![Some(3)],
+        };
+        let mut classes = LaidOutClasses::default();
+        assert_eq!(classes.planned_layout(&class("m", "A")), Ok(None));
+        classes.publish_planned(class("m", "A"), layout(2));
+        classes.publish_planned(class("m", "A"), layout(2));
+        assert_eq!(
+            classes
+                .planned_layout(&class("m", "A"))
+                .unwrap()
+                .map(|known| known.declaration_slots[&vec![1u8]]),
+            Some(2)
+        );
+        classes.publish_planned(class("m", "A"), layout(3));
+        assert_eq!(
+            classes.planned_layout(&class("m", "A")),
+            Err("a KLIB class planned with conflicting Wasm layouts".to_owned())
+        );
+        assert_eq!(classes.planned_layout(&class("m", "B")), Ok(None));
+    }
+
+    #[test]
     fn constructor_binding_checks_receiver_prefix_order_count_and_result() {
         use super::super::super::encode::ValType;
         use super::super::super::objects::REFERENCE;

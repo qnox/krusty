@@ -642,6 +642,33 @@ mod descriptor_tests {
     }
 
     #[test]
+    fn a_class_planned_before_its_object_exists_answers_its_slots_and_a_second_plan_must_agree() {
+        use krusty::backend::class_tables::module_slots::PublishedClassSlots;
+        let slots = |slot: u32| PublishedClassSlots {
+            count: 4,
+            declarations: [(vec![1u8], slot)].into_iter().collect(),
+            function_invokes: Vec::new(),
+        };
+        let mut classes = LaidOutClasses::default();
+        assert_eq!(classes.planned_slots(&identity("a")), Ok(None));
+        classes.publish_planned_slots(identity("a"), slots(2));
+        classes.publish_planned_slots(identity("a"), slots(2));
+        assert_eq!(
+            classes
+                .planned_slots(&identity("a"))
+                .unwrap()
+                .map(|known| known.declarations[&vec![1u8]]),
+            Some(2)
+        );
+        classes.publish_planned_slots(identity("a"), slots(3));
+        assert_eq!(
+            classes.planned_slots(&identity("a")),
+            Err("a KLIB class planned with conflicting Native slots".to_owned())
+        );
+        assert_eq!(classes.planned_slots(&identity("b")), Ok(None));
+    }
+
+    #[test]
     fn published_native_layouts_are_keyed_by_exact_klib_identity() {
         let first = identity("first");
         let second = identity("second");
