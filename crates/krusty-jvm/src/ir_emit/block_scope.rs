@@ -440,6 +440,9 @@ impl Emitter<'_> {
                             }
                             self.close_lambda_value_frame(block, code);
                             self.bind_unit_lambda_braces(brace_join_depth, code);
+                            // kotlinc resets the line in effect after the inlined body, so the
+                            // `Unit` that follows the lambda's `}` is on the call's line again.
+                            self.mark_frame_resumption_line(block, true, code);
                             self.emit_value(unit, code);
                             if normalizes_inline_stack
                                 && (!delays_stack_normalization || reserved_inline_stack.is_some())
