@@ -340,7 +340,7 @@ pub fn regenerate(
         }
     }
 
-    let mut lines = CopiedLines::of(original)?;
+    let mut lines = CopiedLines::of(original, regeneration.caller_lines)?;
     let constructor_code = constructor
         .code
         .as_ref()
@@ -1168,7 +1168,7 @@ struct CopiedLines {
 }
 
 impl CopiedLines {
-    fn of(original: &ClassNode) -> Result<CopiedLines, RegenerationError> {
+    fn of(original: &ClassNode, caller: &SourceMap) -> Result<CopiedLines, RegenerationError> {
         let lineless = || CopiedLines {
             map: SourceMap::default(),
             original: None,
@@ -1231,6 +1231,10 @@ impl CopiedLines {
                     None,
                 )
             }
+        };
+        let map = match caller.call_owner() {
+            Some((name, path)) => map.with_call_owner(name, path),
+            None => map,
         };
         Ok(CopiedLines {
             map,

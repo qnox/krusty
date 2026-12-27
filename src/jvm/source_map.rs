@@ -93,6 +93,10 @@ pub struct SourceMap {
     /// Whether the map is written even when it names only the owning file: kotlinc writes a
     /// regenerated class's map whatever it holds (`visitSMAP(…, intoInline = true, …)`).
     keep_trivial: bool,
+    /// The file and class a regenerated class's calls are reported against in the debug stratum:
+    /// the class whose code the original was expanded into, not the original's own file
+    /// (`SourcePosition` of the inline call site). A class emitted from source reports its own.
+    call_owner: Option<(String, String)>,
 }
 
 /// Copies the ordered line visits of one method or inline lambda into another source map.
@@ -154,6 +158,7 @@ impl SourceMap {
             }],
             max_used: u32::from(lines),
             keep_trivial: false,
+            call_owner: None,
         }
     }
 
@@ -164,6 +169,20 @@ impl SourceMap {
         SourceMap {
             keep_trivial: true,
             ..SourceMap::new(name, path, lines)
+        }
+    }
+
+    /// Report the calls of this map against the file `name` of class `path` in the debug stratum.
+    pub fn with_call_owner(mut self, name: &str, path: &str) -> SourceMap {
+        self.call_owner = Some((name.to_owned(), path.to_owned()));
+        self
+    }
+
+    /// The file name and class path the debug stratum of this map names its calls in.
+    pub fn call_owner(&self) -> Option<(&str, &str)> {
+        match &self.call_owner {
+            Some((name, path)) => Some((name, path)),
+            None => self.files.first().map(|file| (&*file.name, &*file.path)),
         }
     }
 
@@ -478,7 +497,8 @@ impl SourceMap {
             .collect();
         if !calls.is_empty() {
             out.push_str("*S KotlinDebug\n*F\n");
-            out.push_str(&format!("+ 1 {}\n{}\n", owner.name, owner.path));
+            let (name, path) = self.call_owner().unwrap_or((&owner.name, &owner.path));
+            out.push_str(&format!("+ 1 {name}\n{path}\n"));
             out.push_str("*L\n");
             for (call_line, range) in calls {
                 // The debug stratum fixes the file and repeat count at 1. Its output-line increment
