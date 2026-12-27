@@ -57,7 +57,7 @@ class Subject(
                     crate::types::AnnotationValue::Class(Ty::obj("Token"))
                 )],
                 facts: Default::default(),
-                written: written("PropertyMark", None, &[0]),
+                written: written("PropertyMark", None, &[0], 3),
             }]
         );
         assert!(applications(1).is_empty());
@@ -74,6 +74,7 @@ class Subject(
                     "Other",
                     Some(crate::types::PropertyAnnotationSite::Property),
                     &[0],
+                    5,
                 ),
             }]
         );
@@ -118,11 +119,12 @@ class Subject(
             .classifier_declaration(crate::types::type_name("Subject"))
             .expect("stable subject declaration");
         for (sibling, expected) in [
-            property_default.then_some(("default", None)),
+            property_default.then_some(("default", None, 5)),
             None,
             Some((
                 "property",
                 Some(crate::types::PropertyAnnotationSite::Property),
+                7,
             )),
             None,
         ]
@@ -138,14 +140,14 @@ class Subject(
                 .expect("stable constructor property");
             let expected = expected
                 .into_iter()
-                .map(|(text, site)| crate::types::ResolvedAnnotation {
+                .map(|(text, site, line)| crate::types::ResolvedAnnotation {
                     annotation: crate::types::type_name("Mark"),
                     arguments: vec![(
                         "text".to_owned(),
                         crate::types::AnnotationValue::string(text),
                     )],
                     facts: Default::default(),
-                    written: written("Mark", site, &[0]),
+                    written: written("Mark", site, &[0], line),
                 })
                 .collect::<Vec<_>>();
             assert_eq!(
@@ -205,7 +207,7 @@ class Subject(
                 crate::types::AnnotationValue::Class(Ty::obj("Token"))
             )],
             facts: Default::default(),
-            written: written("PropertyMark", None, &[0]),
+            written: written("PropertyMark", None, &[0], 9),
         }]
     );
     assert_eq!(
@@ -217,7 +219,7 @@ class Subject(
                 crate::types::AnnotationValue::string("default parameter")
             )],
             facts: Default::default(),
-            written: written("Other", None, &[0]),
+            written: written("Other", None, &[0], 10),
         }]
     );
     assert_eq!(
@@ -233,6 +235,7 @@ class Subject(
                 "Other",
                 Some(crate::types::PropertyAnnotationSite::Property),
                 &[0],
+                11,
             ),
         }]
     );
@@ -273,7 +276,7 @@ fn pass_one_retains_checked_classifier_annotation_values_by_stable_identity() {
             ],
             facts: Default::default(),
             written: Some(Box::new(crate::types::WrittenAnnotation {
-                line: 0,
+                line: 2,
                 short_name: "Mark".into(),
                 use_site: None,
                 order: [1, 2, 0].into(),
@@ -471,9 +474,10 @@ fn written(
     short_name: &str,
     use_site: Option<crate::types::PropertyAnnotationSite>,
     order: &[u16],
+    line: u32,
 ) -> Option<Box<crate::types::WrittenAnnotation>> {
     Some(Box::new(crate::types::WrittenAnnotation {
-        line: 0,
+        line,
         short_name: short_name.into(),
         use_site,
         order: order.into(),
@@ -525,7 +529,7 @@ fn pass_one_publishes_folded_annotation_element_defaults() {
                     AnnotationValue::Annotation {
                         internal: crate::types::type_name("Inner"),
                         values: Vec::new(),
-                        written: written("Inner", None, &[]),
+                        written: written("Inner", None, &[], 10),
                     },
                 ),
                 (
@@ -588,35 +592,40 @@ fn pass_one_publishes_value_parameter_annotations_as_written() {
     let primary = owned(DeclarationKind::Constructor, 0);
     assert_eq!(
         index.parameter_applied_annotations(primary, 0),
-        [mark("id", written("Mark", None, &[0]))]
+        [mark("id", written("Mark", None, &[0], 3))]
     );
     assert_eq!(
         index.parameter_applied_annotations(primary, 1),
         [
             many(
                 &["p"],
-                written("Many", Some(PropertyAnnotationSite::ValueParameter), &[0])
+                written(
+                    "Many",
+                    Some(PropertyAnnotationSite::ValueParameter),
+                    &[0],
+                    3
+                )
             ),
             ResolvedAnnotation {
                 annotation: crate::types::type_name("Mark"),
                 arguments: Vec::new(),
                 facts: Default::default(),
-                written: written("Mark", Some(PropertyAnnotationSite::Property), &[]),
+                written: written("Mark", Some(PropertyAnnotationSite::Property), &[], 3),
             },
         ]
     );
     let secondary = owned(DeclarationKind::Constructor, 1);
     assert_eq!(
         index.parameter_applied_annotations(secondary, 0),
-        [many(&[], written("Many", None, &[]))]
+        [many(&[], written("Many", None, &[], 4))]
     );
     let act = owned(DeclarationKind::Function, 0);
     assert!(index.parameter_applied_annotations(act, 0).is_empty());
     assert_eq!(
         index.parameter_applied_annotations(act, 1),
         [
-            mark("x", written("Mark", None, &[0])),
-            many(&["a", "b"], written("Many", None, &[0])),
+            mark("x", written("Mark", None, &[0], 5)),
+            many(&["a", "b"], written("Many", None, &[0], 5)),
         ]
     );
     let top = index
@@ -637,7 +646,7 @@ fn pass_one_publishes_value_parameter_annotations_as_written() {
             annotation: crate::types::type_name("Mark"),
             arguments: Vec::new(),
             facts: Default::default(),
-            written: written("Mark", None, &[]),
+            written: written("Mark", None, &[], 7),
         }]
     );
 }
