@@ -14,6 +14,8 @@ use super::declaration_signatures::{unsignable, KlibLibraryError};
 use super::target_intrinsics::TargetIntrinsicPlatform;
 
 const CCALL_DIRECT: &str = "kotlinx/cinterop/internal/CCall$Direct";
+const C_GLOBAL_ACCESS: &str = "kotlinx/cinterop/internal/CGlobalAccess";
+const C_GLOBAL_ADDRESS: &str = "kotlinx/cinterop/internal/CGlobalAccess$Pointer";
 const GC_UNSAFE_CALL: &str = "kotlin/native/internal/GCUnsafeCall";
 
 pub(super) fn authenticate(
@@ -117,6 +119,57 @@ pub(super) fn authenticate_dereference(
         ));
     }
     Ok(Some(DirectCFunction::dereferenced(function)))
+}
+
+/// The C variable a top-level interop property's getter reads, from the `@CGlobalAccess` cinterop
+/// writes for `extern T name`. A getter that returns the variable's address (`@CGlobalAccess.Pointer`,
+/// an aggregate or array global) is not a value read and has none.
+pub(super) fn authenticate_global(
+    package: &[String],
+    native_interop_library: bool,
+    declaration: &KotlinProperty,
+) -> Result<Option<DirectCFunction>, KlibLibraryError> {
+    let identity = type_name(C_GLOBAL_ACCESS);
+    let annotations = &declaration.getter_modifiers.annotation_applications;
+    let mut matches = annotations
+        .iter()
+        .filter(|annotation| annotation.identity == identity);
+    let Some(annotation) = matches.next() else {
+        return Ok(None);
+    };
+    let fail = |detail: &str| unsignable(package, &declaration.name, detail);
+    if matches.next().is_some() {
+        return Err(fail("duplicate `@CGlobalAccess` applications"));
+    }
+    if !native_interop_library {
+        return Err(fail(
+            "`@CGlobalAccess` is present outside a Native interop KLIB",
+        ));
+    }
+    if annotations
+        .iter()
+        .any(|annotation| annotation.identity == type_name(C_GLOBAL_ADDRESS))
+    {
+        return Ok(None);
+    }
+    let symbol = exact_name(annotation)
+        .filter(|symbol| {
+            !symbol.is_empty()
+                && symbol
+                    .chars()
+                    .all(|c| c == '_' || c.is_ascii_alphanumeric())
+        })
+        .ok_or_else(|| fail("`@CGlobalAccess` has no single C identifier `name` argument"))?;
+    if !declaration.getter_modifiers.is_external
+        || declaration.receiver.is_some()
+        || declaration.context_count != 0
+        || declaration.is_static
+    {
+        return Err(fail(
+            "`@CGlobalAccess` annotates something other than a top-level external property getter",
+        ));
+    }
+    Ok(Some(DirectCFunction::global(symbol)))
 }
 
 /// The declaration facts that decide whether a Kotlin/Native standard library function is bound
