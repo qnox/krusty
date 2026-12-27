@@ -623,7 +623,7 @@ fn bare_local_extension_call_falls_through_to_enclosing_rung() {
 }
 
 #[test]
-fn nearer_local_extension_beats_applicable_enclosing_direct_function() {
+fn enclosing_direct_function_beats_a_nearer_local_extension() {
     let (body, _) = checked_function_body(
         "class Receiver\n\
          fun Receiver.box(): String {\n\
@@ -639,9 +639,10 @@ fn nearer_local_extension_beats_applicable_enclosing_direct_function() {
 
     let mut selected = Vec::new();
     collect_local_call_shapes(&body, &mut selected);
-    assert!(
-        selected.contains(&(1, 0, true)),
-        "the nearer extension rung must win before an enclosing direct rung: {selected:?}"
+    assert_eq!(
+        selected,
+        [(1, 0, false)],
+        "a local function without a receiver precedes every implicit receiver's extensions"
     );
 }
 

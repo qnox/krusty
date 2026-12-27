@@ -1,7 +1,8 @@
 //! Binding of written type-use annotations to the per-file name universes.
 //!
 //! Function types in signatures carry their type-use annotations, and the name universe of the
-//! file they are written in resolves them by the occurrence's start offset.
+//! file they are written in resolves them by the occurrence's start offset. The same universe
+//! keeps the file's qualified-type segment spans for its unresolved-name diagnostics.
 
 use super::*;
 
@@ -13,6 +14,9 @@ pub(super) fn bind(
     compact_headers: Option<&crate::fir::StreamedHeaderModule>,
 ) {
     for (file_index, names) in file_class_names.iter_mut().enumerate() {
+        if let Some(file) = files.get(file_index) {
+            names.record_type_segment_spans(file.type_segment_spans.clone());
+        }
         let bound = |span: crate::diag::Span| {
             table
                 .resolved_annotations
