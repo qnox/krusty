@@ -114,6 +114,14 @@ impl Checker<'_> {
         ret: Ty,
     ) -> IndexedGetThroughIntersection {
         let bounds = self.explicit_receiver_intersection(scope, receiver);
+        // A member the subscript selected through the intersection is dispatched through the
+        // constituent that declares it; an extension keeps the intersection it applies to.
+        let at = match declaring_constituent(&bounds, &selected)
+            .filter(|_| selected.kind == crate::libraries::FnKind::Member)
+        {
+            Some(declaring) => self.project_receiver_view(receiver, declaring),
+            None => at,
+        };
         match self.intersection_member_result(&bounds, &selected, None) {
             Some(IntersectionMemberResult::Result {
                 bound,

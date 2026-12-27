@@ -95,6 +95,15 @@ impl Checker<'_> {
         }
     }
 
+    /// The receiver of a subscript `receiver[…]`: the intersection the flow proved for it, whose
+    /// every constituent contributes its `get` members and whose extensions apply to any of
+    /// them, else the type read.
+    pub(super) fn indexed_receiver(&mut self, scope: &CheckerScope<'_>, receiver: ExprId) -> Ty {
+        let read = self.expr(scope, receiver);
+        self.receiver_intersection_view(scope, receiver)
+            .unwrap_or(read)
+    }
+
     /// The view a property access `receiver.name` selects through: a flow intersection's
     /// constituent that supplies the getter (or, for a `write`, the setter), else the
     /// type-parameter bound that declares the property.

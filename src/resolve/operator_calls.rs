@@ -529,7 +529,7 @@ impl<'a> Checker<'a> {
         selected: Option<Ty>,
         indices: &[ExprId],
     ) -> (Ty, Vec<Ty>, Vec<crate::symbol_resolver::CallArgKind>) {
-        let at = selected.unwrap_or_else(|| self.expr(scope, array));
+        let at = selected.unwrap_or_else(|| self.indexed_receiver(scope, array));
         let index_tys = indices
             .iter()
             .map(|&index| self.expr(scope, index))
