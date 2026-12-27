@@ -909,6 +909,12 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 !(bodies.is_synthetic_accessor(identity)
                     && platform.external_callable_by_dependency(identity).is_none())
             })
+            // The function standing for a library's `js(…)` function that no provider declares
+            // (an internal or file-private one) is called by this unit's bodies only.
+            .filter(|(identity, function)| {
+                !(unit.is_js_code_wrapper(*function)
+                    && platform.external_callable_by_dependency(identity).is_none())
+            })
             .map(|(identity, function)| (identity.clone(), function))
             .collect::<Vec<_>>();
         for (identity, function) in &closed {
@@ -1526,6 +1532,11 @@ fn prepare_bodyless_externals(
     let mut visited = HashSet::default();
     while let Some(identity) = prep.pending.pop_front() {
         if !visited.insert(identity.clone()) {
+            continue;
+        }
+        // A function the host realizes as JavaScript has no emitted body whose callees need
+        // preparing, whatever its serialized body calls.
+        if capabilities.callees.js_external(&identity).is_some() {
             continue;
         }
         if let Some(target) = prep
