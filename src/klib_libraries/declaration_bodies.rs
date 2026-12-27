@@ -2627,6 +2627,7 @@ mod tests {
     mod inherited_implementations;
     mod metadata_class_inheritance;
     mod parameter_default_errors;
+    mod stable_property_getter;
 
     use super::*;
     use crate::metadata::id_signature::{
