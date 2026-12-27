@@ -773,7 +773,7 @@ impl MergedPackage {
                     )
                 }
                 PropertyStore::Private { classifier, index } => {
-                    let loaded = &self.classifiers[&classifier];
+                    let loaded = self.identified_class(classifier, &identity.module);
                     (
                         crate::libraries::CallablePlacement::Member {
                             owner: classifier,
