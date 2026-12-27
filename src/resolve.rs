@@ -7210,7 +7210,7 @@ impl<'a> Checker<'a> {
                     let scratch = !self.discover_anonymous_captures;
                     let diagnostics = self.diags.diags.len();
                     self.discover_anonymous_captures = true;
-                    let saved = self.take_body_state();
+                    let saved = self.take_body_state(true);
                     let rechecks_completed =
                         std::mem::replace(&mut self.rechecks_completed_local_methods, true);
                     self.set_anonymous_lexical_class_context(declaration);
@@ -7315,7 +7315,7 @@ impl<'a> Checker<'a> {
                     {
                         self.checked_local_class_declarations.insert(declaration);
                     }
-                    let saved = self.take_body_state();
+                    let saved = self.take_body_state(true);
                     self.set_anonymous_lexical_class_context(declaration);
                     self.check_class(scope, &class, declaration);
                     self.restore_body_state(saved);
@@ -12959,6 +12959,7 @@ impl<'a> Checker<'a> {
             }
             Stmt::LocalFun(f) => {
                 let f = f.clone();
+                self.reject_local_function_in_inline_body(&f);
                 self.with_scoped_capture_identities(|c| c.check_local_fun(scope, &f, s));
             }
             Stmt::LocalTypeAlias(alias) => {
@@ -25023,7 +25024,6 @@ struct BodyState {
     fn_closure_reassigned: Vec<ClosureWrite>,
     lexical_class_context: Vec<TypeName>,
     exact_anonymous_class_roots: crate::fx_hash::HashSet<TypeName>,
-    non_private_inline_depth: u32,
 }
 
 enum MemberSlotCall {
@@ -25415,7 +25415,8 @@ impl<'a> Checker<'a> {
     /// as if no body were open. Checking a local class enters a fresh set of bodies part-way through
     /// an enclosing one; without this, the class's last member would leave its expected return, its
     /// receiver and its mutation summary behind for the rest of the enclosing body.
-    fn take_body_state(&mut self) -> BodyState {
+    fn take_body_state(&mut self, anonymous_object: bool) -> BodyState {
+        self.inline_access.suspend_for_class_body(anonymous_object);
         BodyState {
             ret_ty: std::mem::replace(&mut self.ret_ty, Ty::Unit),
             return_allowed: std::mem::replace(&mut self.return_allowed, true),
@@ -25444,7 +25445,6 @@ impl<'a> Checker<'a> {
             fn_closure_reassigned: std::mem::take(&mut self.fn_closure_reassigned),
             lexical_class_context: std::mem::take(&mut self.lexical_class_context),
             exact_anonymous_class_roots: std::mem::take(&mut self.exact_anonymous_class_roots),
-            non_private_inline_depth: self.inline_access.take_non_private_inline_depth(),
         }
     }
 
@@ -25466,8 +25466,7 @@ impl<'a> Checker<'a> {
         self.fn_closure_reassigned = saved.fn_closure_reassigned;
         self.lexical_class_context = saved.lexical_class_context;
         self.exact_anonymous_class_roots = saved.exact_anonymous_class_roots;
-        self.inline_access
-            .restore_non_private_inline_depth(saved.non_private_inline_depth);
+        self.inline_access.restore_class_body();
     }
 
     fn reset_body_mutations(&mut self, body: Option<ExprId>) {
@@ -31721,7 +31720,7 @@ impl<'a> Checker<'a> {
                         {
                             self.checked_local_class_declarations.insert(declaration);
                         }
-                        let saved = self.take_body_state();
+                        let saved = self.take_body_state(false);
                         self.check_class(scope, &class, declaration);
                         self.restore_body_state(saved);
                     }
@@ -34758,7 +34757,7 @@ impl<'a> Checker<'a> {
         let t = crate::wide_stack::on_wide_stack(|| {
             self.expr_inner(scope, e, expected, value_required)
         });
-        let t = self.completed_call_result(e, t, expected);
+        let t = self.completed_call_result(e, t, expected, declared);
         if !self.postponed_context_sensitive_names.contains(&e) {
             expression_finalization::finalize(self, scope, e, t);
         }

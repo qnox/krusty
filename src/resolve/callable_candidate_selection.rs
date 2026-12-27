@@ -710,9 +710,9 @@ impl Checker<'_> {
                         &source,
                         &result_signature,
                         type_args,
+                        &receiver_bindings,
                         &mut bindings,
-                        &widening_bindings,
-                        expected,
+                        crate::symbol_resolver::ExpectedResult::new(&widening_bindings, expected),
                         |actual, bound| self.receiver_is_assignable(actual, bound),
                     );
                     // A nested generic call may already have a concrete probe type even though the

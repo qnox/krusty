@@ -3372,15 +3372,15 @@ mod tests {
         let signature = expected_result_signature(owner);
         let mut bindings = GSigBinds::default();
         bindings.insert("T".into(), inferred);
-        let mut expected_bindings = GSigBinds::default();
-        expected_bindings.insert("T".into(), expected_argument);
+        let expected_bindings = GSigBinds::from_iter([("T".into(), expected_argument)]);
+        let expected = Ty::obj_args(owner, &[expected_argument]);
         widen_invariant_expected_bindings(
             &VarianceSource,
             &signature,
             explicit_type_argument_count,
+            &GSigBinds::default(),
             &mut bindings,
-            &expected_bindings,
-            Ty::obj_args(owner, &[expected_argument]),
+            ExpectedResult::new(&expected_bindings, expected),
             |actual, bound| bound == Ty::obj("kotlin/Any") || actual == bound,
         );
         bindings.get("T").copied()
