@@ -46,30 +46,6 @@ impl Emitter<'_> {
         }
     }
 
-    /// Emit `equals-impl0` for an unboxed value-class field. A boxed nullable field deliberately
-    /// declines so the caller compares the two boxes through ordinary reference equality semantics.
-    pub(super) fn emit_value_class_property_equals(
-        &mut self,
-        declared: Ty,
-        left: ExprId,
-        right: ExprId,
-        code: &mut CodeBuilder,
-    ) -> bool {
-        let Some((owner, underlying, false)) = self.value_class_property_operand(declared, left)
-        else {
-            return false;
-        };
-        self.emit_value(left, code);
-        self.emit_value(right, code);
-        let physical = jvm_declared_ty(&underlying);
-        let descriptor = method_descriptor(&[physical, physical], Ty::Boolean);
-        let method = self
-            .cw
-            .methodref(&owner.render(), "equals-impl0", &descriptor);
-        code.invokestatic(method, slot_words(physical) as i32 * 2, 1);
-        true
-    }
-
     /// Emit the value-class `hashCode-impl`, unboxing a nullable boxed field first. The carrier is
     /// the terminal exact underlying declaration, not a one-level sibling-file approximation.
     pub(super) fn emit_value_class_property_hash(
