@@ -1428,7 +1428,7 @@ impl Emitter<'_> {
             && !args.iter().any(|&argument| function_typed(argument))
             && inliner::can_inline_arguments_in_place(declared)
             && in_place_arguments::arguments_movable(self.ir, args, self)
-            && !self.inline_arguments_poisoned();
+            && !self.inline_arguments_poisoned(call_expression);
         let mut supplies = Vec::with_capacity(args.len());
         for (index, &argument) in args.iter().enumerate() {
             if let Some(supply) =

@@ -441,43 +441,63 @@ mod tests {
 }
 
 impl Emitter<'_> {
-    /// Whether kotlinc skips its in-place argument transformation for the whole method being
-    /// emitted. `IrInlineCodegen.genValueAndPut` writes an argument's END marker once the value is
-    /// a local read, whether or not the call writes the matching START and call markers (only a
-    /// call whose arguments may be placed in place does). One `@InlineOnly` call that is not placed
-    /// in place and reads a caller local as an argument (`println(v)`) leaves a stray END, the
-    /// marker grammar no longer parses, and `InplaceArgumentsMethodTransformer` leaves every
-    /// call's arguments stored: it only strips the markers.
-    pub(super) fn inline_arguments_poisoned(&self) -> bool {
-        *self.inline_arguments_poisoned.get_or_init(|| {
+    /// Whether kotlinc skips its in-place argument transformation for the unit holding `call`: the
+    /// method being emitted, or the body of one lambda an inline call expands (each body is its own
+    /// marker stream, transformed before it is spliced). `IrInlineCodegen.genValueAndPut` writes an
+    /// argument's END marker once the value is a local read, whether or not the call writes the
+    /// matching START and call markers (only a call whose arguments may be placed in place does).
+    /// One `@InlineOnly` call that is not placed in place and reads a caller local as an argument
+    /// (`println(v)`) leaves a stray END, the marker grammar no longer parses, and
+    /// `InplaceArgumentsMethodTransformer` leaves every call of that unit's arguments stored: it
+    /// only strips the markers.
+    pub(super) fn inline_arguments_poisoned(&self, call: u32) -> bool {
+        let (unit_of, poisoned) = self.inline_argument_units.get_or_init(|| {
+            let mut unit_of = std::collections::HashMap::new();
+            let mut poisoned = std::collections::HashSet::new();
             let Some(root) = self
                 .function
                 .and_then(|function| self.ir.functions[function as usize].body)
             else {
-                return false;
+                return (unit_of, poisoned);
             };
-            let mut pending = vec![root];
-            let mut seen = std::collections::HashSet::new();
-            while let Some(expression) = pending.pop() {
-                if !seen.insert(expression) {
+            let mut pending = vec![(root, root)];
+            while let Some((expression, unit)) = pending.pop() {
+                if unit_of.insert(expression, unit).is_some() {
                     continue;
                 }
                 if self.leaves_stray_argument_end(expression) {
-                    return true;
+                    poisoned.insert(unit);
                 }
-                self.for_each_body_child(expression, &mut |child| pending.push(child));
+                self.for_each_body_child(expression, &mut |child, expanded| {
+                    pending.push((child, if expanded { child } else { unit }));
+                });
             }
-            false
-        })
+            (unit_of, poisoned)
+        });
+        unit_of
+            .get(&call)
+            .is_some_and(|unit| poisoned.contains(unit))
     }
 
-    /// The children of `expression` whose code lands in the method being emitted. A lambda's
-    /// `inline_body` is its own function's template, in its own value numbering: it joins this
-    /// method only where an inline call expands the literal, so any other lambda contributes its
-    /// captures alone.
-    fn for_each_body_child(&self, expression: u32, visit: &mut impl FnMut(u32)) {
+    /// The children of `expression` whose code lands in the method being emitted, and whether each
+    /// starts a unit of its own. A lambda's `inline_body` is its own function's template, in its own
+    /// value numbering: it joins this method only where an inline call expands the literal, as a
+    /// unit of its own, so any other lambda contributes its captures alone.
+    fn for_each_body_child(&self, expression: u32, visit: &mut impl FnMut(u32, bool)) {
         match self.ir.expr(expression) {
-            IrExpr::Lambda { captures, .. } => captures.iter().for_each(|&capture| visit(capture)),
+            IrExpr::Lambda { captures, .. } => {
+                captures.iter().for_each(|&capture| visit(capture, false))
+            }
+            IrExpr::Block {
+                stmts,
+                value: Some(value),
+            } if stmts
+                .iter()
+                .any(|&statement| self.opens_lambda_frame(statement)) =>
+            {
+                stmts.iter().for_each(|&statement| visit(statement, false));
+                visit(*value, true);
+            }
             IrExpr::Call { args, .. } => {
                 krusty::ir::for_each_child(&self.ir.exprs, expression, &mut |child| {
                     let expanded = args.iter().enumerate().any(|(index, &argument)| {
@@ -487,20 +507,32 @@ impl Emitter<'_> {
                                     == Ok(true)
                             })
                     });
-                    visit(child);
+                    visit(child, false);
                     if expanded {
                         if let IrExpr::Lambda {
                             inline_body: Some(body),
                             ..
                         } = self.ir.expr(child)
                         {
-                            visit(*body);
+                            visit(*body, true);
                         }
                     }
                 });
             }
-            _ => krusty::ir::for_each_child(&self.ir.exprs, expression, &mut |child| visit(child)),
+            _ => krusty::ir::for_each_child(&self.ir.exprs, expression, &mut |child| {
+                visit(child, false)
+            }),
         }
+    }
+
+    /// Whether `statement` is the frame marker an inline expansion opens for a lambda body: the
+    /// block's value is then that body, a marker stream of its own.
+    fn opens_lambda_frame(&self, statement: u32) -> bool {
+        matches!(self.ir.expr(statement), IrExpr::InlineFrameMarker)
+            && matches!(
+                self.ir.debug_local_provenance(statement),
+                Some(krusty::ir::IrDebugLocalProvenance::LambdaFrameMarker { .. })
+            )
     }
 
     /// A classpath `@InlineOnly` static call whose arguments are not placed in place but one of

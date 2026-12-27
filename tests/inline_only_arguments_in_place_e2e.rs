@@ -73,3 +73,33 @@ fn a_stray_argument_end_in_a_separately_emitted_lambda_leaves_the_method_alone()
         "Registry",
     );
 }
+
+const STRAY_END_PER_EXPANDED_BODY: &str = "\
+class R {\n\
+    val m = mutableMapOf<String, Any>()\n\
+\n\
+    fun a(v: Any) {\n\
+        run { println(v) }\n\
+        m[\"r\"] = v\n\
+    }\n\
+\n\
+    fun f(v: Any) {\n\
+        m[\"r\"] = v\n\
+        run { run { println(v) } }\n\
+    }\n\
+\n\
+    fun g(v: Any) {\n\
+        run { m[\"r\"] = v }\n\
+        println(v)\n\
+    }\n\
+}\n\
+";
+
+#[test]
+fn each_expanded_lambda_body_has_its_own_marker_stream() {
+    common::assert_class_code_matches_kotlinc(
+        "InPlaceStrayEndPerExpandedBody",
+        STRAY_END_PER_EXPANDED_BODY,
+        "R",
+    );
+}
