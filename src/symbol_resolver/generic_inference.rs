@@ -1974,6 +1974,12 @@ pub(crate) fn apply_only_input_type_bindings<F: crate::types::TyParamKey>(
             let Some(candidate) = one_input.get(formal).copied() else {
                 return;
             };
+            // A star argument witnesses the type it reads as: `Set<*>` beside a
+            // `Collection<String>` receiver lets the element variable be `Any?`.
+            let candidate = match candidate.kind() {
+                TyKind::StarProjection(_) => candidate.contributed_to_out_projection(),
+                _ => candidate,
+            };
             if !proper_witness(candidate) {
                 return;
             }
@@ -2522,6 +2528,13 @@ fn return_shape_at_expected_owner(
                         .is_some_and(|owner| owner == expected_owner)
                 })
         }
+        // A functional interface produced where its function type is expected (a signature-stage
+        // expectation for a SAM parameter) relates through its single abstract method's shape:
+        // `Comparator<T>` against `(J, J) -> Int` binds `T`.
+        (TyKind::Obj(..), TyKind::Fun(_)) => Some(
+            super::sam::semantic_sam_signature(source, declared.non_null())
+                .map_or(declared, |signature| signature.function_shape()),
+        ),
         _ => Some(declared),
     }
 }

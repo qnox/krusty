@@ -23,6 +23,8 @@ use super::box_ratchet::Platform;
 
 #[path = "kotlin_box_native_conformance/dependency_inline_suspension.rs"]
 mod dependency_inline_suspension;
+#[path = "kotlin_box_native_conformance/overrides.rs"]
+mod overrides;
 #[path = "kotlin_box_native_conformance/projected_library_types.rs"]
 mod projected_library_types;
 
@@ -604,12 +606,6 @@ fn native_list_plus_assign_reaches_whoever_made_the_list() {
 fn native_count_trailing_zero_bits_reaches_the_runtime() {
     let source = include_str!("box_regressions/countTrailingZeroBits.kt");
     expect_native_klib_box(source, "nativeCountTrailingZeroBits");
-}
-
-#[test]
-fn native_class_member_overriding_an_interface_member_dispatches_virtually() {
-    let source = include_str!("box_regressions/classMemberOverridesInterfaceMember.kt");
-    expect_native_klib_box(source, "nativeClassMemberOverridesInterfaceMember");
 }
 
 #[test]

@@ -255,6 +255,39 @@ pub(super) fn report_unmarked_implementations(
                     },
                     _ => None,
                 })
+        } else if anchor.owner.is_some()
+            && matches!(
+                anchor.kind,
+                crate::fir::DeclarationKind::Function | crate::fir::DeclarationKind::Property
+            )
+        {
+            // A member is named at the name it wrote, found in its owner's own lists by the
+            // position the inventory interned it at.
+            anchor.owner.and_then(declaration_slot).and_then(|parsed| {
+                match source.decl(*parsed) {
+                    Decl::Class(class) => match anchor.kind {
+                        crate::fir::DeclarationKind::Function => class
+                            .methods
+                            .get(anchor.sibling as usize)
+                            .map(|function| function.name_span),
+                        // A constructor property and a body property are interned under
+                        // positions in lists of their own, so the range tells them apart.
+                        _ => class
+                            .props
+                            .iter()
+                            .find(|property| property.span == anchor.range)
+                            .map(|property| property.span)
+                            .or_else(|| {
+                                class
+                                    .body_props
+                                    .iter()
+                                    .find(|property| property.span == anchor.range)
+                                    .map(|property| property.name_span)
+                            }),
+                    },
+                    _ => None,
+                }
+            })
         } else {
             declaration_slot(declaration)
                 .map(|parsed| match source.decl(*parsed) {
