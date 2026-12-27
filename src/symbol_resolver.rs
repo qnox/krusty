@@ -150,8 +150,8 @@ use member_specialization::{
 use overload_selection::fun_return_compatible;
 pub(crate) use overload_selection::{
     best_by_args, callable_tower_rank, extension_tower_rank, generic_call_admission, hides_members,
-    site_tower_rank, CallAdmission, CandidateSelectionWithTies, ReceiverFunctionSelection,
-    SelectedReceiverFunction,
+    site_tower_rank, tower_receiver_rank, CallAdmission, CandidateSelectionWithTies,
+    ReceiverFunctionSelection, SelectedReceiverFunction,
 };
 use overload_selection::{
     generic_bounds_admit, generic_bounds_admit_slots, indexed_call_shape, integer_literal_overload,
