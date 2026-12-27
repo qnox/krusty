@@ -1012,8 +1012,6 @@ fn produce_kotlin_2_0_0_wasm_library(
     producer: &std::path::Path,
     name: &str,
 ) -> std::path::PathBuf {
-    let lib = crate::common::kotlinc_server::kotlinc_lib_for_release("2.0.0")
-        .expect("provision the Kotlin 2.0.0 compiler");
     let stdlib = krusty::toolchain::ensure_maven_artifact(
         "org.jetbrains.kotlin",
         "kotlin-stdlib-wasm-js",
@@ -1021,22 +1019,25 @@ fn produce_kotlin_2_0_0_wasm_library(
         "klib",
     )
     .expect("provision the Kotlin/Wasm 2.0.0 standard library");
-    let output = Command::new(lib.join("../bin/kotlinc-js"))
-        .args(["-language-version", "1.9"])
-        .args(["-Xwasm", "-Xwasm-target=wasm-js", "-Xir-produce-klib-file"])
-        .arg(format!("-Xklib-relative-path-base={}", directory.display()))
-        .args(["-ir-output-name", name, "-ir-output-dir"])
-        .arg(directory)
-        .arg("-libraries")
-        .arg(&stdlib)
-        .arg(producer)
-        .output()
-        .expect("run the Kotlin 2.0.0 Wasm compiler");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let arguments = [
+        "-language-version".to_owned(),
+        "1.9".to_owned(),
+        "-Xwasm".to_owned(),
+        "-Xwasm-target=wasm-js".to_owned(),
+        "-Xir-produce-klib-file".to_owned(),
+        format!("-Xklib-relative-path-base={}", directory.display()),
+        "-ir-output-name".to_owned(),
+        name.to_owned(),
+        "-ir-output-dir".to_owned(),
+        directory.display().to_string(),
+        "-libraries".to_owned(),
+        stdlib.display().to_string(),
+        producer.display().to_string(),
+    ];
+    let (code, output) =
+        crate::common::kotlinc_server::kotlinc_compile_wasm_for_release("2.0.0", &arguments)
+            .expect("provision and run the Kotlin 2.0.0 Wasm compiler");
+    assert_eq!(code, 0, "{output}");
     directory.join(format!("{name}.klib"))
 }
 

@@ -64,18 +64,23 @@ public class KotlincServer {
         URLClassLoader cl = new URLClassLoader(urls.toArray(new URL[0]), ClassLoader.getPlatformClassLoader());
         Class<?> k = cl.loadClass(a[2]);
         Method exec = k.getMethod("exec", PrintStream.class, String[].class);
-        Class<?> typedSettings = cl.loadClass("TypedLanguageSettingsUpdater");
-        Object typedSettingsUpdater = typedSettings.getDeclaredConstructor().newInstance();
-        Method selectLanguageSettings = typedSettings.getMethod("select", String.class, String.class);
-        Object configurationPhase = cl
-            .loadClass(a[3])
-            .getField("INSTANCE").get(null);
-        Field updatersField = cl.loadClass("org.jetbrains.kotlin.cli.pipeline.AbstractConfigurationPhase")
-            .getDeclaredField("configurationUpdaters");
-        updatersField.setAccessible(true);
-        ArrayList<Object> updaters = new ArrayList<>((List<?>) updatersField.get(configurationPhase));
-        updaters.add(typedSettingsUpdater);
-        updatersField.set(configurationPhase, Collections.unmodifiableList(updaters));
+        // A release without the typed configuration pipeline (the phase is "-") takes its language
+        // and API versions from its command line, as a Kotlin 2.0 compiler does.
+        Method selectLanguageSettings = null;
+        if (!a[3].equals("-")) {
+            Class<?> typedSettings = cl.loadClass("TypedLanguageSettingsUpdater");
+            Object typedSettingsUpdater = typedSettings.getDeclaredConstructor().newInstance();
+            selectLanguageSettings = typedSettings.getMethod("select", String.class, String.class);
+            Object configurationPhase = cl
+                .loadClass(a[3])
+                .getField("INSTANCE").get(null);
+            Field updatersField = cl.loadClass("org.jetbrains.kotlin.cli.pipeline.AbstractConfigurationPhase")
+                .getDeclaredField("configurationUpdaters");
+            updatersField.setAccessible(true);
+            ArrayList<Object> updaters = new ArrayList<>((List<?>) updatersField.get(configurationPhase));
+            updaters.add(typedSettingsUpdater);
+            updatersField.set(configurationPhase, Collections.unmodifiableList(updaters));
+        }
         // The reset the compile daemon uses: dispose the accumulated global application environment after
         // each compile so the next one starts clean — without this the reused compiler leaks and stalls.
         Method disposeAppEnv = cl.loadClass("org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment")
@@ -101,7 +106,7 @@ public class KotlincServer {
             PrintStream err = new PrintStream(errBuf, true, "UTF-8");
             int codeNum;
             try {
-                selectLanguageSettings.invoke(null, languageVersion, apiVersion);
+                if (selectLanguageSettings != null) selectLanguageSettings.invoke(null, languageVersion, apiVersion);
                 Object comp = k.getDeclaredConstructor().newInstance();
                 Object code = exec.invoke(comp, err, (Object) args);
                 codeNum = (int) code.getClass().getMethod("getCode").invoke(code);
@@ -109,7 +114,7 @@ public class KotlincServer {
                 t.printStackTrace(err);
                 codeNum = 2;
             } finally {
-                try { selectLanguageSettings.invoke(null, null, null); } catch (Throwable ignore) {}
+                try { if (selectLanguageSettings != null) selectLanguageSettings.invoke(null, null, null); } catch (Throwable ignore) {}
                 // Clear the leaky global compiler state — the key to reusing one JVM without degrading.
                 try { disposeAppEnv.invoke(null); } catch (Throwable ignore) {}
             }
@@ -217,7 +222,7 @@ pub fn kotlin_compiler_jar() -> Option<PathBuf> {
 /// Compile the reference driver and typed settings updater into a stable cache directory.
 /// The updater compiles against the selected Kotlin compiler; the driver loads it in that compiler's
 /// class loader. These infrastructure helpers require no annotation processing.
-fn setup_kotlinc_server(java_home: &str, compiler_jar: &Path) -> Option<PathBuf> {
+fn setup_kotlinc_server(java_home: &str, compiler_jar: &Path, typed: bool) -> Option<PathBuf> {
     // The JDK is part of the cache key: a class compiled by a NEWER javac (another session's
     // JAVA_HOME) is unloadable by an older runtime, and the server-spawn failure then reads as
     // "kotlinc unavailable" — silently disabling every reference compile and cross-check.
@@ -229,6 +234,7 @@ fn setup_kotlinc_server(java_home: &str, compiler_jar: &Path) -> Option<PathBuf>
         .chain(TYPED_LANGUAGE_SETTINGS_UPDATER_SRC.bytes())
         .chain(super::producing_jdk::driver_cache_key(java_home))
         .chain(compiler_jar.to_string_lossy().bytes())
+        .chain([u8::from(typed)])
     {
         hash = (hash ^ b as u64).wrapping_mul(0x100000001b3);
     }
@@ -257,7 +263,9 @@ fn setup_kotlinc_server(java_home: &str, compiler_jar: &Path) -> Option<PathBuf>
     let src_path = dir.join("KotlincServer.java");
     let updater_src_path = dir.join("TypedLanguageSettingsUpdater.java");
     std::fs::write(&src_path, KOTLINC_SERVER_SRC).ok()?;
-    std::fs::write(&updater_src_path, TYPED_LANGUAGE_SETTINGS_UPDATER_SRC).ok()?;
+    if typed {
+        std::fs::write(&updater_src_path, TYPED_LANGUAGE_SETTINGS_UPDATER_SRC).ok()?;
+    }
     let javac = format!("{java_home}/bin/javac");
     if !Path::new(&javac).exists() {
         return None;
@@ -269,7 +277,7 @@ fn setup_kotlinc_server(java_home: &str, compiler_jar: &Path) -> Option<PathBuf>
         .arg("-d")
         .arg(&dir)
         .arg(&src_path)
-        .arg(&updater_src_path)
+        .args(typed.then_some(&updater_src_path))
         .output()
         .ok()?;
     if !class.is_file() {
@@ -438,6 +446,19 @@ pub fn kotlinc_compile(args: &[String]) -> Option<(i32, String)> {
 /// [`kotlinc_compile`] uses, keeps its own replay key.
 pub fn kotlinc_compile_for_release(release: &str, args: &[String]) -> Option<(i32, String)> {
     compile_jar(&compiler_jar_for_release(release)?, args)
+}
+
+/// Compile Kotlin/Wasm sources live with `release`'s compiler, which has one JS compiler for both
+/// targets: for a library written by an earlier frontend than the reference one. The output is a
+/// library, not a class dump, so nothing is replayed or recorded.
+pub fn kotlinc_compile_wasm_for_release(release: &str, args: &[String]) -> Option<(i32, String)> {
+    kotlinc_compile_on(
+        krusty::compilation_target::CompilationTarget::WasmJs,
+        Some(&compiler_jar_for_release(release)?),
+        args,
+        None,
+        None,
+    )
 }
 
 fn compile_jar(compiler_jar: &Path, args: &[String]) -> Option<(i32, String)> {
@@ -725,10 +746,10 @@ pub fn kotlinc_compile_for_target(
     kotlinc_compile_on(target, None, args, language_version, api_version)
 }
 
-/// `jvm_jar` names another release's JVM compiler; it applies to the JVM target only.
+/// `release_jar` names another release's compiler; the JVM and Wasm targets take one.
 fn kotlinc_compile_on(
     target: krusty::compilation_target::CompilationTarget,
-    jvm_jar: Option<&Path>,
+    release_jar: Option<&Path>,
     args: &[String],
     language_version: Option<&str>,
     api_version: Option<&str>,
@@ -745,7 +766,7 @@ fn kotlinc_compile_on(
     let mut properties = Vec::new();
     let (compiler_jar, class, phase) = match target {
         CompilationTarget::Jvm => (
-            match jvm_jar {
+            match release_jar {
                 Some(jar) => jar.to_path_buf(),
                 None => kotlin_compiler_jar()?,
             },
@@ -756,6 +777,13 @@ fn kotlinc_compile_on(
             kotlin_compiler_jar()?,
             "org.jetbrains.kotlin.cli.js.K2JSCompiler",
             "org.jetbrains.kotlin.cli.pipeline.web.JsConfigurationPhase",
+        ),
+        // An earlier release has one JS compiler for both targets and no typed configuration
+        // pipeline.
+        CompilationTarget::WasmJs | CompilationTarget::WasmWasi if release_jar.is_some() => (
+            release_jar?.to_path_buf(),
+            "org.jetbrains.kotlin.cli.js.K2JSCompiler",
+            "-",
         ),
         CompilationTarget::WasmJs | CompilationTarget::WasmWasi => (
             kotlin_compiler_jar()?,
@@ -772,7 +800,7 @@ fn kotlinc_compile_on(
             )
         }
     };
-    let server_dir = setup_kotlinc_server(&java_home, &compiler_jar)?;
+    let server_dir = setup_kotlinc_server(&java_home, &compiler_jar, phase != "-")?;
     let compiler = SelectedCompiler {
         lib_dir: kotlinc_lib_of(&compiler_jar)?
             .to_string_lossy()
