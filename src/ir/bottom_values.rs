@@ -152,6 +152,9 @@ impl IrFile {
                     self.expr_diverges_with_completion(*producer, discarded, complete_bottom, leaf)
                 }
             }
+            // The `return` of a `suspendCoroutineUninterceptedOrReturn` block yields the block's
+            // value to the suspension point; it does not leave the function.
+            IrExpr::Block { .. } if self.is_unintercepted_suspension(expression) => false,
             IrExpr::Block { stmts, value } => {
                 stmts.last().is_some_and(|stmt| {
                     self.expr_diverges_with_completion(*stmt, true, complete_bottom, leaf)
