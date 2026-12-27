@@ -398,11 +398,15 @@ impl BodyLowering<'_, '_, '_> {
         class: ClassId,
         initialize: &mut dyn FnMut(&mut Self) -> Result<(), Unsupported>,
     ) -> Result<(), Unsupported> {
-        if self.class_initialization_failure_flag(class).is_none() {
-            return initialize(self);
-        }
-        self.undone_on_failure(initialize, &mut |body| {
-            body.record_class_initialization_failure(class)
+        // A class's statics are published as they are built, so a thread inside them keeps the
+        // lock until they are done.
+        self.initializing_under_the_lock(&mut |body| {
+            if body.class_initialization_failure_flag(class).is_none() {
+                return initialize(body);
+            }
+            body.undone_on_failure(initialize, &mut |body| {
+                body.record_class_initialization_failure(class)
+            })
         })
     }
 

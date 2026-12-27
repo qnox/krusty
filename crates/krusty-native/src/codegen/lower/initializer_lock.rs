@@ -1,0 +1,62 @@
+//! One guard for every initializer that publishes state before it has finished building it.
+//!
+//! A singleton's slot, a file's flag, a class's statics and an enum's entries are all set before
+//! the code that fills them has run, so that a recursive read from the same thread finds the
+//! initialization under way. Another thread that reads one of them in that window would see an
+//! object or a property that is not built yet, so a thread inside such an initializer does not
+//! hand the mutator lock over (`kt_initializer_enter`) until it is done (`kt_initializer_leave`),
+//! on the way out by an exception as well as by a return.
+
+use super::*;
+
+impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
+    /// Run `initialize` as an initializer no other thread can interleave with.
+    pub(super) fn initializing_under_the_lock(
+        &mut self,
+        initialize: &mut dyn FnMut(&mut Self) -> Result<(), Unsupported>,
+    ) -> Result<(), Unsupported> {
+        self.runtime_call_unchecked("kt_initializer_enter", &[], Ty::Unit, &[])?;
+        self.undone_on_failure(initialize, &mut |body| {
+            body.runtime_call_unchecked("kt_initializer_leave", &[], Ty::Unit, &[])
+                .map(drop)
+        })?;
+        self.runtime_call_unchecked("kt_initializer_leave", &[], Ty::Unit, &[])
+            .map(drop)
+    }
+}
+
+impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
+    /// An enum's initializer: nothing when the enum is built, else `build` as an initializer no
+    /// other thread can interleave with. The enum's own flag is read first, so the guard costs a
+    /// use of a built enum one load and a branch.
+    pub(super) fn enum_initialization_under_the_lock(
+        &mut self,
+        class: ClassId,
+        build: &mut dyn FnMut(&mut Self) -> Result<(), Unsupported>,
+    ) -> Result<(), Unsupported> {
+        let flag_name = format!(
+            "{}$initialized",
+            self.file.ir.classes[class as usize].fq_name()
+        );
+        let flag = self
+            .file
+            .ir
+            .statics
+            .iter()
+            .position(|candidate| candidate.name == flag_name)
+            .ok_or_else(|| declined!("an enum initializer without its flag"))?;
+        let slot = self.file.statics[flag];
+        let address = self.data_address(slot);
+        let built = self.builder.ins().load(types::I8, trusted(), address, 0);
+        let run = self.builder.create_block();
+        let done = self.builder.create_block();
+        self.builder.ins().brif(built, done, &[], run, &[]);
+        self.continue_in(run);
+        self.initializing_under_the_lock(build)?;
+        if !self.terminated {
+            self.builder.ins().jump(done, &[]);
+        }
+        self.continue_in(done);
+        Ok(())
+    }
+}
