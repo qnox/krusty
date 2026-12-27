@@ -433,6 +433,7 @@ mod lambda_exit_checks;
 mod package_qualifier_forms;
 mod package_qualifier_type_arguments;
 mod receiver_tower;
+use receiver_tower::receiver_label_identity;
 mod tower_facts;
 pub use receiver_tower::ImplicitReceiverSelection;
 mod receiver_uses;
@@ -24166,17 +24167,9 @@ pub(crate) struct ImplicitReceiver {
     /// A nearer receiver in the tower shares a `@DslMarker` with this one, so binding it
     /// implicitly is a DSL scope violation.
     dsl_shadowed: bool,
-}
-
-/// Stable identity for a semantic receiver supplied by the checker's `this`-label stack rather
-/// than by a live lexical [`CheckerScope`] rung. The label index is preserved while a nested/local
-/// classifier is checked, whereas its nearest-first receiver depth changes when the new class adds
-/// its own `this`. Capture discovery snapshots use counts across exactly that nested check, so this
-/// identity follows the same runtime receiver without comparing its type, label spelling, or shifted
-/// depth. Real scope identities use an address in the first component and cannot collide with the
-/// reserved sentinel.
-fn receiver_label_identity(index: usize) -> (usize, usize) {
-    (usize::MAX, index)
+    /// Flow has a proof on this receiver. A flexible type keeps its spelling under a null check,
+    /// so the type alone does not show it.
+    proven_present: bool,
 }
 
 pub use crate::context_parameters::ContextBindingSource;
