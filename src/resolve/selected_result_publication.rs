@@ -3,6 +3,8 @@
 //! Publication sidecars consume this boundary after overload selection. They do not match call
 //! origins independently or reopen a declaration to recover its generic result.
 
+mod operand_abbreviations;
+
 use super::ResolvedCall;
 use crate::fx_hash::HashMap;
 use crate::libraries::{
