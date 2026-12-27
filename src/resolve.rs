@@ -263,6 +263,7 @@ mod elvis_expression;
 mod integer_literal_types;
 mod local_callable_value;
 mod module_export_usage;
+mod restricted_suspension;
 mod type_test_narrowing;
 use type_test_narrowing::TypeTest;
 mod enum_entries;

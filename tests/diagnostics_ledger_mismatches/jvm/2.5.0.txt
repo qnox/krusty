@@ -4392,7 +4392,6 @@ compiler/testData/diagnostics/tests/resolve/starProjectionAndFunctionType.kt
 compiler/testData/diagnostics/tests/resolve/superInvoke.kt
 compiler/testData/diagnostics/tests/resolve/underscoreInCatchBlockWithEnabledFeature.kt
 compiler/testData/diagnostics/tests/resolve/wrongReceiver.kt
-compiler/testData/diagnostics/tests/restrictsSuspensionDifference.kt
 compiler/testData/diagnostics/tests/returnFromDelegatedConstuctor.kt
 compiler/testData/diagnostics/tests/returnInExpressionBodies/returnExpressionInOverride.kt
 compiler/testData/diagnostics/tests/returnInExpressionBodies/returnInAnonymousExpressionBody.kt
@@ -5625,14 +5624,7 @@ compiler/testData/diagnostics/testsWithStdLib/coroutines/nonModifierFormForBuilt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/operators.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/restrictSuspension/callableReference.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/restrictSuspension/complicatedTypes.kt
-compiler/testData/diagnostics/testsWithStdLib/coroutines/restrictSuspension/extensions.kt
-compiler/testData/diagnostics/testsWithStdLib/coroutines/restrictSuspension/invokeExtension.kt
-compiler/testData/diagnostics/testsWithStdLib/coroutines/restrictSuspension/memberExtension.kt
-compiler/testData/diagnostics/testsWithStdLib/coroutines/restrictSuspension/notRelatedFun.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/restrictSuspension/outerYield.kt
-compiler/testData/diagnostics/testsWithStdLib/coroutines/restrictSuspension/sameInstance.kt
-compiler/testData/diagnostics/testsWithStdLib/coroutines/restrictSuspension/simpleForbidden.kt
-compiler/testData/diagnostics/testsWithStdLib/coroutines/restrictSuspension/wrongEnclosingFunction.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/suspendConflictsWithNoSuspend.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/suspendExternalFunctions.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/suspendFunctionType/inline.kt
@@ -5935,8 +5927,6 @@ compiler/testData/diagnostics/testsWithStdLib/resolve/kt4711.kt
 compiler/testData/diagnostics/testsWithStdLib/resolve/samAgainstFunctionalType.kt
 compiler/testData/diagnostics/testsWithStdLib/resolve/samOverloadsWithGenerics.kt
 compiler/testData/diagnostics/testsWithStdLib/resolve/samOverloadsWithKtFunction.kt
-compiler/testData/diagnostics/testsWithStdLib/restrictSuspension/contextParameters.kt
-compiler/testData/diagnostics/testsWithStdLib/restrictSuspension/invoke.kt
 compiler/testData/diagnostics/testsWithStdLib/smartcasts/forEachUnsafe.kt
 compiler/testData/diagnostics/testsWithStdLib/smartcasts/invokeRecieverUnsafe.kt
 compiler/testData/diagnostics/testsWithStdLib/smartcasts/lambdaInCallArgs.kt
