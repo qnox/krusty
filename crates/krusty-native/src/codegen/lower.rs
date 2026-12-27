@@ -1635,7 +1635,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     let Some(value) = value else {
                         return Err("a local initialized from a `Unit` value".into());
                     };
-                    self.builder.def_var(variable, value);
+                    self.bind_declaration(variable, value);
                 } else {
                     // Kotlin forbids reading an unassigned local, so any definition will do; zero
                     // keeps the SSA construction total.
@@ -1660,7 +1660,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 let Some(value) = value else {
                     return Err("an assignment of a `Unit` value".into());
                 };
-                self.builder.def_var(variable, value);
+                self.bind_declaration(variable, value);
             }
             // A debug-frame boundary has no native machine effect. This backend does not emit a
             // debug-local table yet, so it consumes the marker exactly as the JavaScript backend

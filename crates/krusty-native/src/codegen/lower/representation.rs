@@ -47,6 +47,23 @@ pub(super) fn runtime_value_box(
 }
 
 impl BodyLowering<'_, '_, '_> {
+    /// Store `value` in the declaration `variable` stands for. Under `-Xkotlinc-native-runtime`, a
+    /// scalar a primitive-typed declaration holds no longer remembers the box it was read out of,
+    /// so storing it into a generic position boxes it again as kotlinc-native does
+    /// (`Quirk::NativeUnboxedScalarIsReboxed`). A generic result handed straight to a generic
+    /// position never reaches a declaration and keeps its box.
+    pub(super) fn bind_declaration(&mut self, variable: Variable, value: Value) {
+        if self
+            .file
+            .ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::NativeUnboxedScalarIsReboxed)
+        {
+            self.unboxed_from.remove(&value);
+        }
+        self.builder.def_var(variable, value);
+    }
+
     /// An expression coerced to the carrier of `target`.
     pub(super) fn coerce(&mut self, arg: u32, target: Ty) -> Result<Option<Value>, Unsupported> {
         let arg = self.smart_cast_operand(arg, target).unwrap_or(arg);
@@ -575,12 +592,12 @@ impl BodyLowering<'_, '_, '_> {
                 // Kotlin promises no identity for a box, so the box a scalar was read out of is
                 // handed back rather than a second one allocated. `-Xjvm-platform-behavior` asks
                 // for the JVM's answers (`Quirk::NativeSmartCastReusesGuardedPrimitiveBox`) and
-                // `-Xkotlinc-native-runtime` for kotlinc-native's, which box again
-                // (`Quirk::NativeUnboxedScalarIsReboxed`).
+                // `-Xkotlinc-native-runtime` for kotlinc-native's, which box again a scalar a
+                // primitive-typed declaration held (`Quirk::NativeUnboxedScalarIsReboxed`, see
+                // `bind_declaration`).
                 let reference = self.file.ir.reference;
                 if reference
                     .has(krusty::kotlin_version::Quirk::NativeSmartCastReusesGuardedPrimitiveBox)
-                    && !reference.has(krusty::kotlin_version::Quirk::NativeUnboxedScalarIsReboxed)
                 {
                     if let Some(&(boxed, unboxed_ty)) = self.unboxed_from.get(&value) {
                         if unboxed_ty == ty {
