@@ -725,8 +725,6 @@ compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/inCompan
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/inconsistentFunctionalParameterTypes.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/inconsistentParameterTypes.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/inconsistentReturnTypes.kt
-compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/intersectionReturnType.kt
-compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/irrelevantReturnType.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/localTypeApproximation.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/nonCompanionMember.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/nullableReturnType.kt
