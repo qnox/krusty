@@ -1134,7 +1134,8 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::NanOperandFoldedToConstant
         // A Native runtime detail has its program in `runtime_detail`.
         | Quirk::SingleElementListIsArrayList
-        | Quirk::NativeUnboxedScalarIsReboxed => None,
+        | Quirk::NativeUnboxedScalarIsReboxed
+        | Quirk::ArrayListAddAllAsksItsArgumentsSize => None,
     }
 }
 
@@ -1159,6 +1160,19 @@ fn runtime_detail(quirk: Quirk) -> Option<RuntimeDetail> {
             source: include_str!("kotlinc_native_runtime/unboxedScalarIsReboxed.kt"),
             kotlinc_native: "new box; new box",
             krusty: "same box; same box",
+        }),
+        Quirk::ArrayListAddAllAsksItsArgumentsSize => Some(RuntimeDetail {
+            source: include_str!("kotlinc_native_runtime/arrayListAddAllAsksItsArgumentsSize.kt"),
+            kotlinc_native: "ArrayList(c) size size iterator next next [5, 6]; \
+                             toMutableList size size iterator next next [5, 6]; \
+                             addAll size iterator next next ; \
+                             addAll at size iterator next next [5, 6, 1, 5, 6]; \
+                             failing iterator: no iterator, size 3",
+            krusty: "ArrayList(c) size iterator hasNext next hasNext next hasNext [5, 6]; \
+                     toMutableList size iterator hasNext next hasNext next hasNext [5, 6]; \
+                     addAll iterator hasNext next hasNext next hasNext ; \
+                     addAll at size iterator next next [5, 6, 1, 5, 6]; \
+                     failing iterator: no iterator, size 1",
         }),
         _ => None,
     }

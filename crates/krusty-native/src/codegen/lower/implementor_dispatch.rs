@@ -947,6 +947,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             };
             values.push(converted);
         }
+        if symbol == "kt_iterable_iterator" && self.frame_iterator_site && values.len() == 1 {
+            return self.frame_iterator_of(object, runtime_answer, ret);
+        }
         let (symbol, runtime_answer) = match super::lists::scalar_answer_entry(symbol, ret) {
             Some(scalar) => (scalar, ret),
             None => (symbol, runtime_answer),
