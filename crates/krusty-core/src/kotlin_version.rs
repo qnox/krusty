@@ -15,7 +15,9 @@
 //! the default.
 //!
 //! A compilation reproduces its release's defects and platform behaviors too, unless it asks
-//! krusty to fix them ([`QuirkFixes`]: `-Xfix-kotlinc-defects`, `-Xjvm-platform-behavior`).
+//! krusty to fix them ([`QuirkFixes`]: `-Xfix-kotlinc-defects`, `-Xjvm-platform-behavior`). It
+//! leaves out the details of kotlinc-native's runtime that krusty's own does not reproduce, unless
+//! it asks for them (`-Xkotlinc-native-runtime`).
 
 use std::fmt;
 use std::path::PathBuf;
@@ -344,7 +346,7 @@ impl ReferenceProfile {
         }
     }
 
-    /// `release`, reproducing every quirk it has.
+    /// `release`, reproducing every quirk a compilation reproduces by default.
     pub fn of_release(release: KotlinVersion) -> Self {
         Self::new(release, QuirkFixes::NONE)
     }

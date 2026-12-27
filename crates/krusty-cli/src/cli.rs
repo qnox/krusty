@@ -200,7 +200,8 @@ pub struct Options {
     /// (diagnostic wording, class-file details) this compilation reproduces. `None` leaves the
     /// choice to `KRUSTY_LANGUAGE_VERSION`, then the newest supported release.
     pub kotlin_reference_version: Option<KotlinVersion>,
-    /// Quirks selected by `-Xfix-kotlinc-defects` and `-Xjvm-platform-behavior`.
+    /// Quirks selected by `-Xfix-kotlinc-defects`, `-Xjvm-platform-behavior` and
+    /// `-Xkotlinc-native-runtime`.
     pub quirk_fixes: krusty::kotlin_version::QuirkFixes,
     /// `-Xmetadata-version <major.minor>`: the artifact stamp written as every `@kotlin.Metadata`
     /// `mv` and as the `.kotlin_module` header version (`[X, Y, 0]`). This does not select language
@@ -220,6 +221,7 @@ pub struct Options {
     pub assertions: Option<String>,
     /// `-Xstring-concat`: how a string concatenation is built.
     pub string_concat: StringConcatMode,
+    pub jsr305: krusty::jvm::jsr305::Jsr305Settings,
     pub when_expressions: WhenExpressionMode,
     /// `-Xuse-inline-scopes-numbers` (kotlinc's `USE_INLINE_SCOPES_NUMBERS` configuration): name
     /// inlined locals by their inline scope's number instead of `$iv` suffixes.
@@ -302,6 +304,7 @@ impl Default for Options {
             return_value_checker: None,
             assertions: None,
             string_concat: StringConcatMode::default(),
+            jsr305: Default::default(),
             when_expressions: WhenExpressionMode::default(),
             inline_scopes_numbers: false,
             actualizes_past_frontend_errors: false,
@@ -983,13 +986,18 @@ Common options (kotlinc-compatible):
                         behave as kotlinc on the JVM where this platform's kotlinc differs from it
                         (an initialization order, a library function's answer), or only in the
                         quirks named; output then differs from this platform's kotlinc
+  -Xkotlinc-native-runtime[=<quirk>,...]
+                        on Kotlin/Native, reproduce the details of kotlinc-native's runtime that
+                        krusty's faster runtime leaves out (the class behind a List), or only the
+                        ones named
   -help                 print this help and exit
 
 Sources may be .kt, .kts or .java files, or directories (scanned recursively).
 Arguments are parsed by kotlinc's rules for the selected release. A kotlinc argument krusty does not
 implement is an error, as are invalid values; an unknown option is kotlinc's own error or warning.
 krusty never compiles a command line into anything other than what kotlinc would produce, except
-where -Xfix-kotlinc-defects or -Xjvm-platform-behavior asks it to.";
+where -Xfix-kotlinc-defects or -Xjvm-platform-behavior asks it to, and on Kotlin/Native in the
+runtime details -Xkotlinc-native-runtime names.";
 
 #[cfg(test)]
 mod tests {

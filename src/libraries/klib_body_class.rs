@@ -150,12 +150,11 @@ impl KlibBodyClassContract {
     }
 
     /// Whether a support unit emits this class's members as functions of their receiver value,
-    /// materializing no class: a final builtin type of the common type model that is not a value
-    /// class, whose values the target carries itself, `Array<T>` included. Such a member
+    /// materializing no class: a final builtin type of the common type model, whose values the
+    /// target carries itself, `Array<T>` and the unsigned value classes included. Such a member
     /// dispatches statically.
     pub(crate) fn emits_receiver_members(&self) -> bool {
         self.is_builtin_type()
-            && !self.is_value
             && self.kind == super::TypeKind::Class
             && self.modality == KotlinModality::Final
     }
