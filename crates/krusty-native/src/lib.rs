@@ -19,6 +19,7 @@
 //! generator whose objects it links follows.
 
 mod associated_objects;
+pub mod bitcode;
 mod c_abi;
 mod captures;
 pub mod cinterop;
