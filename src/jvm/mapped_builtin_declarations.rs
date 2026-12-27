@@ -664,7 +664,11 @@ mod tests {
         semantic.call_sig =
             CallSig::metadata_member(1, vec!["message".to_string()], vec![false], None);
 
-        overlay_constructor_semantics(&mut physical, vec![semantic], false);
+        let throwable = (
+            type_name("kotlin/Throwable"),
+            type_name("java/lang/Throwable"),
+        );
+        overlay_constructor_semantics(&mut physical, throwable, vec![semantic]);
 
         assert_eq!(physical[0].params, [Ty::nullable(Ty::String)]);
         assert_eq!(
