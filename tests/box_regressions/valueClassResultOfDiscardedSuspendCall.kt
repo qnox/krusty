@@ -9,17 +9,29 @@ value class Name(val s: String)
 OPTIONAL_JVM_INLINE_ANNOTATION
 value class Names(val list: List<String>)
 
+OPTIONAL_JVM_INLINE_ANNOTATION
+value class Counts(val n: IntArray)
+
 interface Source {
     suspend fun find(key: String): Name?
     suspend fun name(key: String): Name
     suspend fun names(key: String): Names?
+    suspend fun counts(key: String): Counts
 }
 
 class Memory : Source {
     override suspend fun find(key: String): Name? = if (key == "none") null else Name(key)
     override suspend fun name(key: String): Name = Name(key)
     override suspend fun names(key: String): Names? = if (key == "none") null else Names(listOf(key))
+    override suspend fun counts(key: String): Counts {
+        pause()
+        return Counts(intArrayOf(key.length))
+    }
 }
+
+suspend fun pause(): Unit = suspendCoroutine { resumeLater = it }
+
+var resumeLater: Continuation<Unit>? = null
 
 fun builder(c: suspend () -> Unit) {
     c.startCoroutine(object : Continuation<Unit> {
@@ -40,7 +52,9 @@ fun box(): String {
         source.names("c")
         source.names("none")
         source.find("d")
+        source.counts("e")
         ran = true
     }
+    resumeLater?.resume(Unit)
     return if (ran) "OK" else "FAIL"
 }
