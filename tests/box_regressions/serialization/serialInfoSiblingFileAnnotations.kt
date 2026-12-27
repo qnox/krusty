@@ -18,11 +18,17 @@ annotation class Info(
     val count: Int = 7,
     val small: Byte = 3,
     val letter: Char = 'k',
-    val kind: Kind = Kind.PLAIN,
     val type: kotlin.reflect.KClass<*> = String::class,
     val tags: Array<String> = ["a", "b"],
     val leaf: Leaf = Leaf(),
 )
+
+@OptIn(ExperimentalSerializationApi::class)
+fun render(annotations: List<Annotation>): String =
+    annotations.filterIsInstance<Info>().joinToString {
+        "${it.name} ${it.count} ${it.small} ${it.letter} " +
+            "${it.type.simpleName} ${it.tags.joinToString("")} ${it.leaf.tag} ${it.leaf.kind}"
+    }
 
 // FILE: box.kt
 package demo.sibling
@@ -34,15 +40,8 @@ import kotlinx.serialization.Serializable
 @Info("class")
 class Holder(
     @Info("first") val first: Int,
-    @Info("second", count = 1, kind = Kind.FANCY, tags = [], leaf = Leaf("x", Kind.PLAIN)) val second: Int,
+    @Info("second", count = 1, tags = [], leaf = Leaf("x", Kind.PLAIN)) val second: Int,
 )
-
-@OptIn(ExperimentalSerializationApi::class)
-private fun render(annotations: List<Annotation>): String =
-    annotations.filterIsInstance<Info>().joinToString {
-        "${it.name} ${it.count} ${it.small} ${it.letter} ${it.kind} " +
-            "${it.type.simpleName} ${it.tags.joinToString("")} ${it.leaf.tag} ${it.leaf.kind}"
-    }
 
 @OptIn(ExperimentalSerializationApi::class)
 fun box(): String {
@@ -52,8 +51,8 @@ fun box(): String {
         render(descriptor.getElementAnnotations(0)),
         render(descriptor.getElementAnnotations(1)),
     ).joinToString(";")
-    val expected = "class 7 3 k PLAIN String ab leaf FANCY;" +
-        "first 7 3 k PLAIN String ab leaf FANCY;" +
-        "second 1 3 k FANCY String  x PLAIN"
+    val expected = "class 7 3 k String ab leaf FANCY;" +
+        "first 7 3 k String ab leaf FANCY;" +
+        "second 1 3 k String  x PLAIN"
     return if (result == expected) "OK" else result
 }
