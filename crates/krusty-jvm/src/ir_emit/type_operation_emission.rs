@@ -654,6 +654,9 @@ impl Emitter<'_> {
         let check = self.non_null_cast_check(expression, arg, physical_arg);
         if check != NonNullCastCheck::Unchecked {
             let reread = check == NonNullCastCheck::Reread;
+            // The check is kotlinc's `checkNotNull` call over the operand: it marks the cast's
+            // line where it starts, which an inlined operand's body ahead of it has left behind.
+            self.mark_line_before_operands(expression, code);
             // kotlinc binds the operand to a temporary that the check and the cast both read, and
             // its optimizer folds that into a `dup`, except in a body kept for inlining with its
             // suspension markers, which keeps the written `store`/`load` pair.
