@@ -598,6 +598,9 @@ impl BodyLowering<'_, '_, '_> {
                 Ok(Some(self.resize(value, from, signed, to)))
             }
             (Some(_), Carrier::Void) => Ok(None),
+            // `Unit` is a value in Kotlin: where a reference is wanted it is the program's one
+            // instance, whatever the expression that evaluated to it left behind.
+            (Some(Carrier::Void), Carrier::Ref) => self.runtime_call("kt_unit", &[], any(), &[]),
             (Some(Carrier::Void), _) => Err("a coercion from `Unit`".into()),
         }
     }
