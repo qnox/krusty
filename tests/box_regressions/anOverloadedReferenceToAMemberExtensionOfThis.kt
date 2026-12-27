@@ -65,7 +65,18 @@ class Misfit {
     fun all() = listOf(count(), shape(), reference()).joinToString()
 }
 
+// The narrower extension receiver wins between two member extensions of `this`.
+fun over(n: Int) = "int$n"
+fun over(n: Long) = "long$n"
+
+class Ranked {
+    private fun Any.pick(c: (Int) -> String) = "any " + c(1)
+    private fun Ranked.pick(c: (Int) -> String) = "own " + c(1)
+    fun go() = pick(::over)
+}
+
 fun box(): String {
+    if (Ranked().go() != "own int1") return Ranked().go()
     val misfit = Misfit().all()
     if (misfit != "topx1, own 3, OK3") return misfit
     if (Derived().overridden() != "OK") return Derived().overridden()
