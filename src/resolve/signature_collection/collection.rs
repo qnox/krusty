@@ -14,6 +14,7 @@
 use super::declaration_validation::BODYLESS_PROPERTY_DECLARATION;
 use super::*;
 use crate::fir::DeclarationFlags;
+use crate::parser::type_alias_expansion::VisibleTypeAlias;
 use crate::resolve::class_signature::stored_in;
 use crate::resolve::local_class_scope::inner_class_enclosing_type_parameters;
 
@@ -4066,13 +4067,12 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
             .filter(|(_, class)| !class.type_aliases.is_empty())
         {
             let mut nested_visible = visible_aliases.clone();
-            nested_visible.extend(class.type_aliases.iter().map(|alias| {
-                (
-                    alias.name.clone(),
-                    alias.type_params.clone(),
-                    alias.target.clone(),
-                )
-            }));
+            let owner = class
+                .name
+                .split('.')
+                .fold(package, crate::types::type_name_child);
+            let nested = class.type_aliases.iter();
+            nested_visible.extend(nested.map(|alias| VisibleTypeAlias::nested(owner, alias)));
             let mut nested_names = file_class_names[file_index].clone();
             let alias_owner = type_name(&class_internal(file, &class.name));
             for alias in &class.type_aliases {
@@ -4115,10 +4115,6 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                 }
             }
             for alias in &class.type_aliases {
-                let owner = class
-                    .name
-                    .split('.')
-                    .fold(package, crate::types::type_name_child);
                 let source_alias = SourceAlias {
                     identity: crate::types::type_name_child(owner, &alias.name),
                     declaration_name: crate::types::ClassifierDeclarationName::Nested {

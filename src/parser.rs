@@ -48,6 +48,7 @@ mod scripts;
 mod statements;
 mod superclass_references;
 mod syntax_features;
+pub(crate) mod type_alias_expansion;
 mod type_aliases;
 mod type_annotations;
 mod type_parameters;
@@ -519,105 +520,6 @@ fn local_class_stmts(file: &File, root: ExprId) -> Vec<StmtId> {
         }
     }
     out
-}
-
-type TypeAliasShapes = crate::fx_hash::HashMap<String, (Vec<String>, TypeRef)>;
-
-/// Replace every leaf reference to one of `params` in `ty` with the corresponding use-site type
-/// argument. The occurrence's nullability, variance, and source span stay on the substituted node:
-/// `MutableMap<in Y, X?>` keeps `in` and `?` after `Y` and `X` are replaced.
-fn substitute_type_alias_parameters(ty: &mut TypeRef, params: &[String], args: &[TypeRef]) {
-    if ty.fun_params.is_empty() && ty.name != "<fun>" && ty.targs.is_empty() {
-        if let Some(index) = params.iter().position(|param| *param == ty.name) {
-            let nullable = ty.nullable();
-            let span = ty.span;
-            *ty = args[index].clone();
-            ty.set_nullable(ty.nullable() || nullable);
-            ty.span = span;
-            return;
-        }
-    }
-    if let Some(argument) = &mut ty.arg {
-        substitute_type_alias_parameters(argument, params, args);
-    }
-    for argument in &mut ty.targs {
-        substitute_type_alias_parameters(argument, params, args);
-    }
-    for parameter in &mut ty.fun_params {
-        substitute_type_alias_parameters(parameter, params, args);
-    }
-}
-
-fn expand_type_alias_ref(
-    ty: &mut TypeRef,
-    aliases: &TypeAliasShapes,
-    depth: u32,
-    spellings: &mut HashMap<Span, TypeRef>,
-) {
-    if depth > 8 {
-        return;
-    }
-    if ty.fun_params.is_empty() && ty.name != "<fun>" {
-        if let Some((params, target)) = aliases.get(&ty.name) {
-            if ty.targs.len() == params.len() {
-                for argument in &mut ty.targs {
-                    expand_type_alias_ref(argument, aliases, depth + 1, spellings);
-                }
-                let nullable = ty.nullable();
-                // A USE-SITE PROJECTION belongs to the reference, not to the alias's target:
-                // `List<out Cargo>` must stay `out` after `Cargo` expands to `Payload`. The
-                // wholesale `*ty = expanded` below replaces the flags word, so carry these across
-                // exactly as nullability is carried.
-                let in_projection = ty.in_projection();
-                let out_projection = ty.out_projection();
-                let span = ty.span;
-                // The spelling this rewrite is about to destroy — its name and AS-SPELLED type
-                // arguments — kept for `@Metadata`'s `Type.abbreviated_type` (`File::alias_spellings`).
-                let spelled = ty.clone();
-                let mut expanded = target.clone();
-                if !params.is_empty() {
-                    substitute_type_alias_parameters(&mut expanded, params, &ty.targs);
-                }
-                *ty = expanded;
-                ty.set_nullable(ty.nullable() || nullable);
-                ty.set_projection(
-                    ty.in_projection() || in_projection,
-                    ty.out_projection() || out_projection,
-                );
-                ty.span = span;
-                expand_type_alias_ref(ty, aliases, depth + 1, spellings);
-                // AFTER the recursive expansion, so an alias chain records the OUTERMOST spelling:
-                // `typealias Chain = Cargo` used as `Chain` writes `Chain`, as kotlinc does.
-                spellings.insert(span, spelled);
-                return;
-            }
-        }
-    }
-    if let Some(argument) = &mut ty.arg {
-        expand_type_alias_ref(argument, aliases, depth + 1, spellings);
-    }
-    for argument in &mut ty.targs {
-        expand_type_alias_ref(argument, aliases, depth + 1, spellings);
-    }
-    for parameter in &mut ty.fun_params {
-        expand_type_alias_ref(parameter, aliases, depth + 1, spellings);
-    }
-}
-
-/// Fully expand aliases declared in `file` inside one declaration target. Resolution later binds the
-/// remaining classifier spellings through that declaration file's imports and scope.
-pub(crate) fn expanded_type_alias_target(
-    declarations: &[(String, Vec<String>, TypeRef)],
-    target: &TypeRef,
-    spellings: &mut HashMap<Span, TypeRef>,
-) -> TypeRef {
-    let aliases: TypeAliasShapes = declarations
-        .iter()
-        .map(|(name, params, target)| (name.clone(), (params.clone(), target.clone())))
-        .collect();
-    let mut expanded = target.clone();
-    expand_type_alias_ref(&mut expanded, &aliases, 0, spellings);
-    expanded
 }
 
 struct Parser<'a> {

@@ -7,6 +7,9 @@
 //! `underlying_type` and `expanded_type`, and on the expanded type of every use.
 
 use super::*;
+use crate::parser::type_alias_expansion::{
+    TypeAliasRecursion, VisibleTypeAlias, VisibleTypeAliases,
+};
 
 /// One source alias declaration to publish under its qualified identity.
 pub(in crate::resolve) struct SourceAlias<'a> {
@@ -23,7 +26,7 @@ pub(in crate::resolve) struct SourceAlias<'a> {
 /// What the alias's right-hand side is resolved against: the aliases and classifiers visible at
 /// its declaration and the type-use annotations its file recorded.
 pub(in crate::resolve) struct SourceAliasScope<'a> {
-    pub(in crate::resolve) visible_aliases: &'a [(String, Vec<String>, TypeRef)],
+    pub(in crate::resolve) visible_aliases: &'a [VisibleTypeAlias],
     pub(in crate::resolve) names: &'a ClassNames,
     pub(in crate::resolve) annotations: &'a crate::spelling::RecordedTypeAnnotations,
 }
@@ -44,7 +47,7 @@ pub(in crate::resolve) fn publish_top_level_source_aliases(
     table: &mut SymbolTable,
     package: TypeName,
     inventory: TopLevelSourceAliases<'_>,
-    visible_aliases: &[(String, Vec<String>, TypeRef)],
+    visible_aliases: &[VisibleTypeAlias],
     names: &ClassNames,
     diags: &mut DiagSink,
 ) {
@@ -129,27 +132,44 @@ pub(in crate::resolve) fn publish_source_alias(
     let symbolic = TParams::symbolic_from_decl_with(alias.formals, &[], &|candidate| {
         scope.names.get_class(candidate)
     });
-    let mut target_spellings = HashMap::default();
+    let visible = VisibleTypeAliases::new(scope.visible_aliases);
+    // Recursion is a property of the declarations, so it is read through every visible alias,
+    // including the ones already found to be recursive.
+    if let Err(recursion) = visible.expand(
+        alias.identity,
+        alias.target,
+        &|_| true,
+        &mut crate::fx_hash::HashMap::default(),
+    ) {
+        if recursion == TypeAliasRecursion::OfDeclaration {
+            diags.error_named(
+                alias.target.span,
+                crate::diag::names::RECURSIVE_TYPEALIAS_EXPANSION,
+                "Recursive type alias in expansion.",
+            );
+        }
+        publish_error_alias(table, alias);
+        return;
+    }
+    let mut target_spellings = crate::fx_hash::HashMap::default();
     // An alias whose expansion is already an error was reported on its own right-hand side.
     // Rewriting a use of it into that unresolved target would report the target again, including
     // when the same type also names an unrelated unresolved classifier. Leave the use in place so
     // resolution applies the recorded error expansion.
-    let diagnosing_aliases = scope
-        .visible_aliases
-        .iter()
-        .filter(|(name, _, _)| {
-            scope
-                .names
-                .alias_expansion(name)
-                .is_none_or(|recorded| !recorded.expansion.mentions_error())
-        })
-        .cloned()
-        .collect::<Vec<_>>();
-    let expanded_target = crate::parser::expanded_type_alias_target(
-        &diagnosing_aliases,
+    let expands = |visible: &VisibleTypeAlias| {
+        scope
+            .names
+            .alias_expansion(&visible.spelling)
+            .is_none_or(|recorded| !recorded.expansion.mentions_error())
+    };
+    let Ok(expanded_target) = visible.expand(
+        alias.identity,
         alias.target,
+        &expands,
         &mut target_spellings,
-    );
+    ) else {
+        unreachable!("fewer aliases expand than the recursion walk read");
+    };
     let expansion = ty_of_ref(&expanded_target, scope.names, &symbolic, diags);
     if expansion.mentions_error() {
         publish_error_alias(table, alias);
@@ -329,7 +349,7 @@ pub(in crate::resolve) fn visible_source_aliases(
     table: &SymbolTable,
     declarations: SourceAliasDeclarations<'_>,
     file_index: usize,
-) -> Vec<(String, Vec<String>, TypeRef)> {
+) -> Vec<VisibleTypeAlias> {
     let package_source = &declarations.packages[file_index];
     let mut visible_aliases = Vec::new();
     // A source sees only the aliases of its own fragment and of the fragments it refines: a
@@ -340,69 +360,62 @@ pub(in crate::resolve) fn visible_source_aliases(
             crate::types::type_name_child(declarations.package_ids[declaration_file_index], name),
         )
     };
+    let package_ids = declarations.package_ids;
+    let visible = |file: usize, spelling: String, alias: &(String, Vec<String>, TypeRef)| {
+        VisibleTypeAlias::declared(package_ids[file], spelling, alias)
+    };
     // Qualified spellings are absolute and independent of import precedence.
     for (declaration_file_index, declaration_package) in declarations.packages.iter().enumerate() {
-        for (name, formals, target) in &declarations.aliases[declaration_file_index] {
-            if !fragment_sees(declaration_file_index, name) {
+        for alias in &declarations.aliases[declaration_file_index] {
+            if !fragment_sees(declaration_file_index, &alias.0) {
                 continue;
             }
             let qualified = if declaration_package.is_empty() {
-                name.clone()
+                alias.0.clone()
             } else {
-                format!("{declaration_package}.{name}")
+                format!("{declaration_package}.{}", alias.0)
             };
-            visible_aliases.push((qualified, formals.clone(), target.clone()));
+            visible_aliases.push(visible(declaration_file_index, qualified, alias));
         }
     }
+    let package_aliases = |package: &str, visible_aliases: &mut Vec<VisibleTypeAlias>| {
+        for (declaration_file_index, _) in declarations
+            .packages
+            .iter()
+            .enumerate()
+            .filter(|candidate| candidate.1.as_str() == package)
+        {
+            visible_aliases.extend(
+                declarations.aliases[declaration_file_index]
+                    .iter()
+                    .filter(|alias| fragment_sees(declaration_file_index, &alias.0))
+                    .map(|alias| visible(declaration_file_index, alias.0.clone(), alias)),
+            );
+        }
+    };
     // Star imports contribute below same-package declarations.
     for imported_package in declarations.imports[file_index]
         .iter()
         .filter(|import| import.wildcard)
         .map(|import| import.path.as_str())
     {
-        for (declaration_file_index, _) in declarations
-            .packages
-            .iter()
-            .enumerate()
-            .filter(|candidate| candidate.1.as_str() == imported_package)
-        {
-            visible_aliases.extend(
-                declarations.aliases[declaration_file_index]
-                    .iter()
-                    .filter(|(name, _, _)| fragment_sees(declaration_file_index, name))
-                    .cloned(),
-            );
-        }
+        package_aliases(imported_package, &mut visible_aliases);
     }
     // Same-package declarations outrank star imports and include aliases from sibling files.
-    for (declaration_file_index, _) in declarations
-        .packages
-        .iter()
-        .enumerate()
-        .filter(|candidate| candidate.1 == package_source)
-    {
-        visible_aliases.extend(
-            declarations.aliases[declaration_file_index]
-                .iter()
-                .filter(|(name, _, _)| fragment_sees(declaration_file_index, name))
-                .cloned(),
-        );
-    }
+    package_aliases(package_source, &mut visible_aliases);
     // Explicit imports are final and may rename the lookup spelling.
     for import in declarations.imports[file_index]
         .iter()
         .filter(|import| !import.wildcard)
     {
-        let spelling = &import.visible_name;
         let imported = super::super::source_package::identity(Some(import.path.as_str()));
-        for (declaration_file_index, &declaration_package) in
-            declarations.package_ids.iter().enumerate()
-        {
-            for (name, formals, target) in &declarations.aliases[declaration_file_index] {
-                if crate::types::type_name_child(declaration_package, name) == imported
-                    && fragment_sees(declaration_file_index, name)
+        for (declaration_file_index, &declaration_package) in package_ids.iter().enumerate() {
+            for alias in &declarations.aliases[declaration_file_index] {
+                if crate::types::type_name_child(declaration_package, &alias.0) == imported
+                    && fragment_sees(declaration_file_index, &alias.0)
                 {
-                    visible_aliases.push((spelling.clone(), formals.clone(), target.clone()));
+                    let spelling = import.visible_name.clone();
+                    visible_aliases.push(visible(declaration_file_index, spelling, alias));
                 }
             }
         }
