@@ -319,6 +319,18 @@ pub(super) fn attribute_to_owner(ir: &mut IrFile, array: ExprId, class_id: Class
     }
 }
 
+/// Evaluate every annotation `construction` builds in `scope`: a serializer is built by the code
+/// that uses it, not by the classifier whose annotations it records.
+pub(super) fn construct_in(ir: &mut IrFile, construction: ExprId, scope: TypeName) {
+    let mut pending = vec![construction];
+    while let Some(expression) = pending.pop() {
+        if let Some(site) = ir.annotation_constructions.get_mut(&expression) {
+            site.scopes = vec![Some(scope)];
+        }
+        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+    }
+}
+
 /// [`attribute_to_owner`] every array `construction` takes as an argument.
 pub(super) fn attribute_arrays_to_owner(ir: &mut IrFile, construction: ExprId, class_id: ClassId) {
     let mut arrays = Vec::new();

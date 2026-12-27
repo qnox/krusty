@@ -96,42 +96,67 @@ fn evaluate_defaults_in(ir: &mut IrFile, interface: TypeName, scope: TypeName) {
     }
 }
 
+/// Where `owner` falls in kotlinc's class emission order: classes in declaration order, each after
+/// its nested classes. A source class precedes the siblings a plugin adds, and the file facade
+/// (`None`) follows every class.
+fn emission_rank(
+    ir: &IrFile,
+    class_order: &HashMap<TypeName, usize>,
+    owner: Option<TypeName>,
+) -> Vec<(u8, usize)> {
+    const SOURCE: u8 = 0;
+    const GENERATED: u8 = 1;
+    // Sorts a class after every class nested in it.
+    const END: (u8, usize) = (2, 0);
+    let Some(mut name) = owner else {
+        return vec![END, END];
+    };
+    // A serial-info `Impl` is a member of its annotation class, so it is lowered where that class
+    // is declared, not where this pass appended it.
+    if let Some(&index) = class_order.get(&name) {
+        let class = &ir.classes[index];
+        if class.annotation_impl_is_member {
+            name = class.annotation_impl_of.unwrap_or(name);
+        }
+    }
+    let mut path = std::iter::successors(Some(name), |name| name.nested_owner())
+        .filter_map(|name| class_order.get(&name).copied())
+        .map(|index| {
+            let class = u32::try_from(index).expect("too many classes for a class id");
+            // A generated companion carries its owner's order; it is added, like any other.
+            match ir.class_source_order(class) {
+                Some(order) if !ir.classes[index].is_compiler_generated => (SOURCE, order as usize),
+                _ => (GENERATED, index),
+            }
+        })
+        .collect::<Vec<_>>();
+    path.reverse();
+    path.push(END);
+    path
+}
+
 pub(crate) fn lower_annotation_constructions(ir: &mut IrFile, facade: &str) {
     let sites = std::mem::take(&mut ir.annotation_constructions);
     if sites.is_empty() {
         return;
     }
 
-    // kotlinc prefers a classifier scope over the file facade even when a top-level construction
-    // appears earlier in source/arena order, then chooses the earliest emitted classifier scope.
+    // The implementation belongs to the first classifier kotlinc emits that constructs it, and to
+    // the file facade only when no classifier does.
     let class_order = ir
         .classes
         .iter()
         .enumerate()
         .map(|(index, class)| (class.fq_name_id(), index))
         .collect::<HashMap<_, _>>();
-    // A serial-info `Impl` is a member of its annotation class, so it is lowered where that class
-    // is declared, not where this pass appended it.
-    let rank = |owner: Option<TypeName>| {
-        owner
-            .and_then(|owner| {
-                let index = class_order.get(&owner).copied()?;
-                let class = &ir.classes[index];
-                match class.annotation_impl_of {
-                    Some(interface) if class.annotation_impl_is_member => {
-                        class_order.get(&interface).copied()
-                    }
-                    _ => Some(index),
-                }
-            })
-            .unwrap_or(usize::MAX)
-    };
     let mut lexical_owners = HashMap::<TypeName, Option<TypeName>>::default();
     for site in sites.values() {
         for &scope in &site.scopes {
-            let candidate_rank = rank(scope);
-            let current_rank = rank(lexical_owners.get(&site.interface).copied().flatten());
-            if !lexical_owners.contains_key(&site.interface) || candidate_rank < current_rank {
+            let candidate = emission_rank(ir, &class_order, scope);
+            let earlier = lexical_owners
+                .get(&site.interface)
+                .is_none_or(|&current| candidate < emission_rank(ir, &class_order, current));
+            if earlier {
                 lexical_owners.insert(site.interface, scope);
             }
         }

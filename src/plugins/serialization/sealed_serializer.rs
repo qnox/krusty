@@ -46,8 +46,10 @@ pub(super) fn sealed_class_serializer(
         .collect();
     // The annotation arrays of the object subclasses' serializers are built on the sealed
     // class's line, like the rest of this construction.
+    let scope = super::serializer_accessor_owner(ir, class_id);
     for &serializer in &sub_serializers {
         annotations::attribute_arrays_to_owner(ir, serializer, class_id);
+        annotations::construct_in(ir, serializer, scope);
     }
     let kclass_array = ir.add_expr(IrExpr::Vararg {
         array_type: Ty::obj_args("kotlin/Array", &[class_ty("kotlin/reflect/KClass")]),
@@ -61,7 +63,6 @@ pub(super) fn sealed_class_serializer(
         elements: sub_serializers,
         spreads_read_when_filled: Default::default(),
     });
-    let scope = super::serializer_accessor_owner(ir, class_id);
     let class_annotations = annotations::class_recorded_array(ir, ctx, class_id, scope);
     ir.new_external(
         SEALED_CLASS_SERIALIZER_FQ,

@@ -1355,6 +1355,13 @@ fn serial_info_annotations(
                 .iter()
                 .flat_map(|property| property.annotations.applications())
                 .chain(class.applied_annotations.applications())
+                // An enum entry has no property: its annotations are its static field's.
+                .chain(
+                    class
+                        .field_annotations
+                        .iter()
+                        .flat_map(|field| field.annotations.applications()),
+                )
         })
         .map(|application| application.internal)
         .collect::<crate::fx_hash::HashSet<_>>()
