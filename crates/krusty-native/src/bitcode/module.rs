@@ -952,6 +952,12 @@ fn group_attribute(operands: &[u64]) -> Result<Option<&'static str>, String> {
                 }
                 None
             }
+            // A constant range attribute (`range(i32 0, 256)`): `7, kind, bit width, lower, upper`
+            // over at most 64 bits. It constrains a value and changes no convention.
+            7 if operands.get(at + 2).is_some_and(|&width| width <= 64) => {
+                at += 5;
+                None
+            }
             other => return Err(format!("an attribute record of kind {other}")),
         };
         if at > operands.len() {
