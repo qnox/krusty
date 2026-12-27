@@ -405,11 +405,19 @@ impl BodyLowering<'_> {
                             ))
                             .and_then(|callable| self.index.signature(callable.declaration))
                             .map(|signature| signature.result.get()),
+                        // An expanded inline body leaves its result at the call-site type: no
+                        // erased declaration slot remains for a result coercion to read.
                         crate::fir::FirCallTarget::External {
                             result,
                             declared_result,
+                            inline,
                             ..
-                        } => Some(declared_result.unwrap_or(result).get()),
+                        } => Some(
+                            declared_result
+                                .filter(|_| !inline.can_inline())
+                                .unwrap_or(result)
+                                .get(),
+                        ),
                         crate::fir::FirCallTarget::Intrinsic { result, .. }
                         | crate::fir::FirCallTarget::Classifier { result, .. } => {
                             Some(result.get())
