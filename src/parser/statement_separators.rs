@@ -2,8 +2,9 @@
 //!
 //! kotlinc's `parseStatements` accepts a statement boundary only at `;`, at a line break, or at the
 //! block's closing brace. Another token on the same line is an error. A hard keyword that starts a
-//! statement is reported where it stands and then parsed as the next statement; any other token
-//! is wrapped, with the tokens after it up to the end of the line, in the error.
+//! statement gets an empty error right after the preceding token or comment (before whitespace),
+//! matching kotlinc's `PsiBuilder` empty error element, and is then parsed as the next statement;
+//! any other token is wrapped, with the tokens after it up to the end of the line, in the error.
 
 use super::*;
 
@@ -33,7 +34,7 @@ impl Parser<'_> {
         const MESSAGE: &str =
             "Syntax error: Unexpected tokens (use ';' to separate expressions on the same line).";
         if self.at_hard_statement_keyword() {
-            let at = self.tok().span;
+            let at = self.empty_separator_error_span();
             self.diags.syntax_error(at, MESSAGE);
             return;
         }
@@ -51,12 +52,26 @@ impl Parser<'_> {
         }
         let span = match end {
             Some(end) => Span::new(first.lo, end),
-            None => {
-                let after = self.t[self.i - 1].span.hi;
-                Span::new(after, after)
-            }
+            None => self.empty_separator_error_span(),
         };
         self.diags.syntax_error(span, MESSAGE);
+    }
+
+    /// Where kotlinc places an empty `SYNTAX` error at the current boundary: right after the
+    /// previous non-whitespace character (token or comment) before the current token.
+    fn empty_separator_error_span(&self) -> Span {
+        let Some(previous) = self.i.checked_sub(1) else {
+            return self.tok().span;
+        };
+        let prev_end = self.t[previous].span.hi as usize;
+        let next_start = self.tok().span.lo as usize;
+        let after = if prev_end <= next_start && next_start <= self.src.len() {
+            prev_end + self.src[prev_end..next_start].trim_end().len()
+        } else {
+            prev_end
+        };
+        let after = after as u32;
+        Span::new(after, after)
     }
 
     /// kotlinc's `STATEMENT_NEW_LINE_QUICK_RECOVERY_SET`: a keyword that starts a statement.
@@ -78,6 +93,32 @@ impl Parser<'_> {
                 | TokenKind::KwNull
         ) || (self.kind() == TokenKind::Ident
             && self.keyword_text_any(&IDENTIFIER_STATEMENT_KEYWORDS))
+    }
+
+    /// True when the current token is an explicit `;`. Used to detect an empty loop body
+    /// (`while (c);`), which must not swallow the following statement as the body.
+    fn at_semicolon(&self) -> bool {
+        self.at(TokenKind::Semicolon)
+    }
+
+    /// Parse a loop body after the header's closing `)`. An explicit `;` is an empty body
+    /// (`while (c);`, `for (…);`) — left for [`Self::require_statement_separator`] so the
+    /// following statement is not mistaken for the body.
+    pub(super) fn parse_loop_body(&mut self) -> ExprId {
+        if self.at_semicolon() {
+            // The `;` stays for the statement boundary after the loop, as in kotlinc.
+            let sp = self.tok().span;
+            self.file.add_expr(
+                Expr::Block {
+                    stmts: Vec::new(),
+                    trailing: None,
+                },
+                sp,
+            )
+        } else {
+            self.skip_semicolons();
+            self.parse_branch(false)
+        }
     }
 }
 
@@ -110,7 +151,11 @@ mod tests {
     fn a_statement_keyword_on_the_same_line_is_reported_where_it_stands() {
         assert_eq!(
             parse_messages("fun f() { val a = 1 val b = 2 }"),
-            [(MESSAGE.to_string(), 20, 23)]
+            [(MESSAGE.to_string(), 19, 19)]
+        );
+        assert_eq!(
+            parse_messages("fun f() { val a = 1 /*c*/ val b = 2 }"),
+            [(MESSAGE.to_string(), 25, 25)]
         );
     }
 

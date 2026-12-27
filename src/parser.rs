@@ -962,31 +962,6 @@ impl<'a> Parser<'a> {
             false
         }
     }
-    /// True when the current token is an explicit `;`. Used to detect an EMPTY loop body
-    /// (`while (c);`), which must not swallow the following statement as the body.
-    fn at_semicolon(&self) -> bool {
-        self.at(TokenKind::Semicolon)
-    }
-    /// Parse a loop body after the header's closing `)`. An explicit `;` is an EMPTY body (`while (c);`,
-    /// `for (…);`) — consumed here so the following statement is NOT mistaken for the body; otherwise the
-    /// body is the next statement/expression (possibly on the next line, so plain line breaks are skipped
-    /// first). `parse_branch` handles a bare statement body (`while (c) i++`), not just an expression.
-    fn parse_loop_body(&mut self) -> ExprId {
-        if self.at_semicolon() {
-            // The `;` stays for the statement boundary after the loop, as in kotlinc.
-            let sp = self.tok().span;
-            self.file.add_expr(
-                Expr::Block {
-                    stmts: Vec::new(),
-                    trailing: None,
-                },
-                sp,
-            )
-        } else {
-            self.skip_semicolons();
-            self.parse_branch(false)
-        }
-    }
     // ---- file / decls ----
     /// Publish a top-level classifier after its syntax-specific parser has filled in kind-specific
     /// facts. Declaration modifiers belong to the common classifier boundary: visibility and list
