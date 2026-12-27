@@ -41,7 +41,7 @@ mod builtin_overrides;
 pub(crate) use builtin_overrides::{
     builtin_implementation_facts, represented_implementation_facts,
 };
-mod hierarchy_projection;
+pub(crate) mod hierarchy_projection;
 mod indexed_convention_selection;
 mod lambda_call_shape;
 mod mapped_top_level_expectation;

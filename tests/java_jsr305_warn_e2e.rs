@@ -195,3 +195,124 @@ fn a_nullable_operand_of_an_operator_is_reported() {
     let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
     assert_warns_like_kotlinc(kotlin, &classpath, &[], &expected);
 }
+
+fn unsafe_receiver(position: &str, receiver: &str) -> String {
+    format!(
+        "Use.kt:{position}: unsafe call on receiver of nullable type '{receiver}'. Consider using \
+         a safe call '?.' or non-null asserted call '!!.'."
+    )
+}
+
+/// A result a JSR-305 default states as possibly `null` is only reported where it is used as if it
+/// were not: by a member or by an extension whose receiver rejects `null`.
+#[test]
+fn a_possibly_null_result_used_as_a_receiver_is_reported() {
+    let classpath = compile_java(&[
+        (
+            "lib/MaybeResults.java",
+            "package lib;\n\
+             import java.lang.annotation.*;\n\
+             @javax.annotation.Nonnull(when = javax.annotation.meta.When.MAYBE)\n\
+             @javax.annotation.meta.TypeQualifierDefault(ElementType.METHOD)\n\
+             @Retention(RetentionPolicy.RUNTIME)\n\
+             public @interface MaybeResults {}\n",
+        ),
+        (
+            "lib/Api.java",
+            "package lib;\n\
+             import java.util.List;\n\
+             public class Api {\n\
+             \x20   public int size;\n\
+             \x20   @MaybeResults public String text() { return null; }\n\
+             \x20   @MaybeResults public List<String> all() { return null; }\n\
+             \x20   @MaybeResults public Api self() { return null; }\n\
+             }\n",
+        ),
+    ]);
+    let kotlin = "import lib.Api\n\
+        \n\
+        fun keep(value: Any?) {}\n\
+        fun <T> same(value: T): T = value\n\
+        fun String.shout() = this\n\
+        \n\
+        fun use(api: Api) {\n\
+        \x20   val a = api.text().length\n\
+        \x20   val b = api.self().text()\n\
+        \x20   val text = api.text()\n\
+        \x20   val c = text.length\n\
+        \x20   val d = same(api.text()).length\n\
+        \x20   val e = api.text().shout()\n\
+        \x20   val f = api.text()[0]\n\
+        \x20   for (item in api.all()) {}\n\
+        \x20   api.self().size = 1\n\
+        \x20   val g = api.text().orEmpty()\n\
+        \x20   val h = api.text()?.length\n\
+        \x20   val i = api.text() + \"x\"\n\
+        \x20   val j = if (api.text() != null) api.text().length else 0\n\
+        }\n\
+        \n\
+        fun proven(api: Api) {\n\
+        \x20   val checked = api.text()\n\
+        \x20   if (checked != null) keep(checked.length)\n\
+        \x20   val returned = api.text()\n\
+        \x20   if (returned == null) return\n\
+        \x20   keep(returned.length)\n\
+        \x20   val asserted = api.text()\n\
+        \x20   asserted!!\n\
+        \x20   keep(asserted.length)\n\
+        \x20   val defaulted = api.text() ?: return\n\
+        \x20   keep(defaulted.length)\n\
+        \x20   var written = api.text()\n\
+        \x20   if (written != null) keep(written.length)\n\
+        \x20   written = api.text()\n\
+        \x20   keep(written.length)\n\
+        }\n";
+    let expected = [
+        unsafe_receiver("8:13", "String?"),
+        unsafe_receiver("9:13", "Api?"),
+        unsafe_receiver("11:13", "String?"),
+        unsafe_receiver("12:13", "String?"),
+        unsafe_receiver("13:13", "String?"),
+        unsafe_receiver("14:13", "String?"),
+        unsafe_receiver("15:18", "(Mutable)List<String!>?"),
+        unsafe_receiver("16:5", "Api?"),
+        unsafe_receiver("19:13", "String?"),
+        unsafe_receiver("20:37", "String?"),
+        unsafe_receiver("37:10", "String?"),
+    ];
+    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+    assert_warns_like_kotlinc(kotlin, &classpath, &[], &expected);
+    assert_warns_like_kotlinc(kotlin, &classpath, &["-Xjsr305=ignore"], &[]);
+}
+
+/// androidx's `@RecentlyNullable` is only reported.
+#[test]
+fn a_recently_nullable_result_is_reported() {
+    let classpath = compile_java(&[
+        (
+            "androidx/annotation/RecentlyNullable.java",
+            "package androidx.annotation;\n\
+             public @interface RecentlyNullable {}\n",
+        ),
+        (
+            "lib/Recent.java",
+            "package lib;\n\
+             public class Recent {\n\
+             \x20   @androidx.annotation.RecentlyNullable\n\
+             \x20   public static String text() { return null; }\n\
+             \x20   @androidx.annotation.RecentlyNullable\n\
+             \x20   public String name() { return null; }\n\
+             }\n",
+        ),
+    ]);
+    let kotlin = "import lib.Recent\n\
+        \n\
+        fun text() = Recent.text().length\n\
+        fun name(recent: Recent) = recent.name().length\n";
+    let expected = [
+        unsafe_receiver("3:14", "String?"),
+        unsafe_receiver("4:28", "String?"),
+    ];
+    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+    assert_warns_like_kotlinc(kotlin, &classpath, &[], &expected);
+}
