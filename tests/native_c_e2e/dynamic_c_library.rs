@@ -7,7 +7,7 @@ use super::common;
 use super::dependency_bodies::{
     compile_consumer_with_imports, host, official_program_output, require, stdlib,
 };
-use super::interop::Scratch;
+use super::interop::{c_compiler, Scratch};
 use krusty::klib_libraries::KlibLibraryInput;
 
 /// A string converted by the C library's `iconv`, which only a dynamic image can call.
@@ -323,4 +323,104 @@ fun box(): String {
 #[test]
 fn a_worker_thread_calls_iconv_in_a_dynamic_program() {
     dynamic_program_prints_what_kotlinc_native_prints(ICONV_WORKER_SOURCE, "worker=531 main=531\n");
+}
+
+/// A shared library the test builds from source: a variable its constructor has changed by the
+/// time `dlopen` returns, and a variable a loaded program reads from any thread.
+const LOADED_LIBRARY: &str = "\
+int krusty_answer = 40;
+int krusty_constructed = 0;
+__attribute__((constructor)) static void init(void) { krusty_constructed = 2; }
+";
+
+/// What a program does with a library it loads at run time, on the main thread, on a thread the C
+/// library starts, and across the allocations that make the collector run.
+fn loading_source(library: &std::path::Path) -> String {
+    format!(
+        "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.*
+import platform.posix.*
+
+fun readAnswer(handle: COpaquePointer?): Int {{
+    val answer = dlsym(handle, \"krusty_answer\") ?: return -1
+    val constructed = dlsym(handle, \"krusty_constructed\") ?: return -2
+    return answer.reinterpret<IntVar>().pointed.value + constructed.reinterpret<IntVar>().pointed.value
+}}
+
+fun worker(data: COpaquePointer?): COpaquePointer? {{
+    val cell = data!!.reinterpret<IntVar>()
+    val handle = dlopen(\"{path}\", RTLD_NOW)
+    cell.pointed.value = readAnswer(handle)
+    dlclose(handle)
+    return null
+}}
+
+fun box(): String {{
+    val handle = dlopen(\"{path}\", RTLD_NOW) ?: return \"dlopen failed\"
+    var kept = 0
+    for (round in 0 until 20000) {{
+        val chunk = IntArray(256)
+        chunk[0] = round
+        kept += chunk[0] and 1
+    }}
+    val missing = dlsym(handle, \"krusty_no_such_symbol\")
+    val thread = nativeHeap.alloc<pthread_tVar>()
+    val cell = nativeHeap.alloc<IntVar>()
+    cell.value = 0
+    if (pthread_create(thread.ptr, null, staticCFunction(::worker), cell.ptr) != 0) return \"create\"
+    pthread_join(thread.value, null)
+    val here = readAnswer(handle)
+    val closed = dlclose(handle)
+    return \"main=\" + here + \" thread=\" + cell.value + \" kept=\" + kept + \" missing=\" + (missing == null) + \" closed=\" + closed
+}}
+",
+        path = library.display()
+    )
+}
+
+/// `dlopen`, `dlsym` and `dlclose` need the C library's loader, so a program that reaches them is
+/// a dynamic one; the library it loads runs its constructor, answers from another thread, and the
+/// collector runs while it is mapped.
+#[test]
+fn a_program_that_loads_a_shared_library_at_run_time_is_dynamic() {
+    let Some(compiler) = c_compiler() else {
+        return;
+    };
+    // Not `Scratch`: the program's own build makes one at the same path in this thread and clears it.
+    let directory =
+        std::env::temp_dir().join(format!("krusty-loaded-library-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).expect("create the shared library's directory");
+    let source = directory.join("loaded.c");
+    std::fs::write(&source, LOADED_LIBRARY).expect("write the shared library's source");
+    let library = directory.join("libloaded.so");
+    let built = Command::new(&compiler)
+        .args(["-shared", "-fPIC", "-o"])
+        .arg(&library)
+        .arg(&source)
+        .output()
+        .expect("run the C compiler");
+    assert!(
+        built.status.success(),
+        "build the shared library: {}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let outputs = dynamic_program_outputs(&loading_source(&library));
+    std::fs::remove_dir_all(&directory).expect("remove the shared library's directory");
+    let Some((expected, krusty)) = outputs else {
+        return;
+    };
+    assert_eq!(
+        expected, "main=42 thread=42 kept=10000 missing=true closed=0\n",
+        "kotlinc-native's answer"
+    );
+    assert_eq!(
+        krusty,
+        format!(
+            "{}{}",
+            krusty_native::BOX_RESULT_FRAME,
+            expected.trim_end_matches('\n')
+        ),
+        "the loaded library answers as it does in the program kotlinc-native builds"
+    );
 }

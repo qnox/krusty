@@ -598,7 +598,7 @@ fn a_program_against_a_krusty_built_interop_klib_links_and_calls_its_shared_libr
             .iter()
             .map(|library| library.soname())
             .collect::<Vec<_>>(),
-        [SHARED_LIBRARY, "libc.so.6", "libpthread.so.0"]
+        [SHARED_LIBRARY, "libc.so.6", "libpthread.so.0", "libdl.so.2"]
     );
     assert_eq!(
         imports
