@@ -15,6 +15,7 @@ use crate::metadata::klib_ir::tree::{
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
 use crate::types::Ty;
 
+use super::super::class_initialization::ConstructorDelegation;
 use super::super::decline::KlibBodyDeclineReason;
 use super::super::function_lowering::FunctionHeader;
 use super::super::ir_builtins::IrBuiltinOperators;
@@ -61,15 +62,15 @@ impl<'a> BodyLowering<'a> {
         statements: &[KlibIrStatement],
         with_instance_fields: impl FnOnce(Self, Ty) -> Self,
     ) -> Lowered<ExprId> {
-        let Some((KlibIrStatement::Expression(delegate), rest)) = statements.split_first() else {
-            return Err(mismatch("a secondary constructor does not delegate"));
-        };
-        let KlibIrExprKind::DelegatingConstructorCall(access) = &self.arena.expr(*delegate).kind
-        else {
-            return Err(mismatch(
-                "a secondary constructor does not delegate before its own statements",
-            ));
-        };
+        let ConstructorDelegation {
+            prefix: temporaries,
+            access,
+            statements: rest,
+        } = super::super::class_initialization::constructor_delegation(self.arena, statements)?;
+        let mut prefix = Vec::new();
+        for temporary in temporaries {
+            prefix.push(self.statement(temporary)?);
+        }
         let instance_type = self.header.result();
         let construction = self.constructor_call(access, 0, instance_type)?;
         let local = self.locals.temporary(this, instance_type, false)?;
@@ -79,12 +80,13 @@ impl<'a> BodyLowering<'a> {
             init: Some(construction),
             named: false,
         });
+        prefix.push(instance);
         self = with_instance_fields(self, instance_type);
         self.constructed_return = Some(ConstructedReturn {
             target: self.function.symbol.clone(),
             instance: this.clone(),
         });
-        let run = self.block_with_prefix(vec![instance], rest)?;
+        let run = self.block_with_prefix(prefix, rest)?;
         let read = self.read(this)?;
         let returned = self.ir.add_expr(IrExpr::Return(Some(read)));
         self.ir.checked_return_depths.insert(returned, 0);
