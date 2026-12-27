@@ -65,6 +65,44 @@ uint64_t kt_safepoint_requested;
    word back and goes on. */
 static uint32_t kt_holder_away;
 
+/* MEASUREMENT ONLY. Counters of the lock's paths, written to the file named by KRUSTY_COUNTERS_FILE
+   every 4096 slow acquisitions and every 4096 yields. */
+enum { C_SLOW, C_STEAL_FIRST, C_SPIN_OK, C_SPIN_FAIL, C_WAITS, C_STEAL_AFTER_WAIT, C_RELOCK_BUSY,
+       C_WAKE_UNLOCK, C_WAKE_AWAY, C_YIELD, C_ENTER, C_BACK_FAST, C_LEAVE_SLOW, C_PARK_WAITS, C_COUNT };
+uint64_t kt_ctr[C_COUNT];
+#define CTR(x) ((void)__atomic_add_fetch(&kt_ctr[x], 1, __ATOMIC_RELAXED))
+static void kt_ctr_dump(void) {
+    static const char *names[C_COUNT] = {"slow","steal_first","spin_ok","spin_fail","waits","steal_after_wait","relock_busy","wake_unlock","wake_away","yield","enter","back_fast","leave_slow","park_waits"};
+    const char *path = NULL;
+    for (char **e = kt_process_environment(); e != NULL && *e != NULL; e++) {
+        const char *k = "KRUSTY_COUNTERS_FILE=";
+        const char *v = *e;
+        while (*k != 0 && *v == *k) { k++; v++; }
+        if (*k == 0) { path = v; }
+    }
+    if (path == NULL) { return; }
+    char out[1024];
+    int n = 0;
+    for (int i = 0; i < C_COUNT; i++) {
+        for (const char *c = names[i]; *c != 0; c++) { out[n++] = *c; }
+        out[n++] = ' ';
+        char digits[24];
+        int d = 0;
+        uint64_t v = __atomic_load_n(&kt_ctr[i], __ATOMIC_RELAXED);
+        do { digits[d++] = (char)('0' + v % 10); v /= 10; } while (v != 0);
+        while (d > 0) { out[n++] = digits[--d]; }
+        out[n++] = '\n';
+    }
+    long fd = kt_syscall(257 /* openat */, -100, (long)path, 0x241 /* O_WRONLY|O_CREAT|O_TRUNC */, 0644, 0, 0);
+    if (fd >= 0) {
+        kt_syscall(KT_SYS_WRITE, fd, (long)out, n, 0, 0, 0);
+        kt_syscall(3 /* close */, fd, 0, 0, 0, 0, 0);
+    }
+}
+static void kt_ctr_maybe_dump(int which) {
+    if ((__atomic_load_n(&kt_ctr[which], __ATOMIC_RELAXED) & 4095) == 0) { kt_ctr_dump(); }
+}
+
 static bool kt_take_from_away_holder(void) {
     uint32_t away = 1;
     return __atomic_compare_exchange_n(&kt_holder_away, &away, 0, false, __ATOMIC_ACQ_REL,
@@ -111,20 +149,31 @@ static void kt_lock(void) {
                                     __ATOMIC_RELAXED)) {
         return;
     }
-    if (kt_take_from_away_holder() || kt_spin_for_lock()) {
+    CTR(C_SLOW);
+    kt_ctr_maybe_dump(C_SLOW);
+    if (kt_take_from_away_holder()) {
+        CTR(C_STEAL_FIRST);
         return;
     }
+    if (kt_spin_for_lock()) {
+        CTR(C_SPIN_OK);
+        return;
+    }
+    CTR(C_SPIN_FAIL);
     if (state != 2) {
         state = __atomic_exchange_n(&kt_mutator_lock, 2, __ATOMIC_SEQ_CST);
     }
     while (state != 0) {
         /* The holder may have gone away after the first look; it wakes a sleeper when it does. */
         if (kt_take_from_away_holder()) {
+            CTR(C_STEAL_AFTER_WAIT);
             return;
         }
+        CTR(C_WAITS);
         kt_sys_futex_wait_micros(&kt_mutator_lock, 2, KT_SLICE_MICROS);
         state = __atomic_exchange_n(&kt_mutator_lock, 2, __ATOMIC_SEQ_CST);
         if (state != 0) {
+            CTR(C_RELOCK_BUSY);
             __atomic_store_n(&kt_safepoint_requested, 1, __ATOMIC_RELAXED);
         }
     }
@@ -136,6 +185,7 @@ static void kt_hold_away(void) {
     __atomic_store_n(&kt_holder_away, 1, __ATOMIC_SEQ_CST);
     if (__atomic_load_n(&kt_mutator_lock, __ATOMIC_SEQ_CST) == 2 &&
         __atomic_load_n(&kt_spinners, __ATOMIC_SEQ_CST) == 0) {
+        CTR(C_WAKE_AWAY);
         kt_sys_futex_wake(&kt_mutator_lock, 1);
     }
 }
@@ -146,6 +196,7 @@ static bool kt_hold_back(void) { return kt_take_from_away_holder(); }
 static void kt_unlock(void) {
     if (__atomic_fetch_sub(&kt_mutator_lock, 1, __ATOMIC_RELEASE) != 1) {
         __atomic_store_n(&kt_mutator_lock, 0, __ATOMIC_RELEASE);
+        CTR(C_WAKE_UNLOCK);
         kt_sys_futex_wake(&kt_mutator_lock, 1);
     }
 }
@@ -408,6 +459,8 @@ void kt_initializer_wait(uintptr_t key) {
 #if defined(__linux__)
 void kt_safepoint_yield(uintptr_t sp) {
     KThread *thread = kt_running;
+    CTR(C_YIELD);
+    kt_ctr_maybe_dump(C_YIELD);
     __atomic_store_n(&kt_safepoint_requested, 0, __ATOMIC_RELAXED);
     if (thread->initializer_depth != 0) {
         return;
@@ -604,6 +657,7 @@ __asm__(".text\n"
    call: every Kotlin frame of this thread lies at or above it. */
 KThread *kt_native_release(void) {
     KThread *thread = kt_running;
+    CTR(C_ENTER);
     if (thread->initializer_depth != 0) {
         thread->init_blocked++;
         __atomic_add_fetch(&kt_blocked_inits, 1, __ATOMIC_SEQ_CST);
@@ -624,6 +678,7 @@ void kt_native_leave(KThread *thread) {
     bool held = false;
 #if defined(__linux__)
     if (kt_hold_back()) {
+        CTR(C_BACK_FAST);
         kt_running = thread;
         thread->released = false;
         KT_PENDING = thread->pending;
@@ -632,6 +687,7 @@ void kt_native_leave(KThread *thread) {
     }
 #endif
     if (!held) {
+        CTR(C_LEAVE_SLOW);
         kt_acquire(thread);
     }
     /* Counted until the thread holds the lock again: until then a thread that reads what its
@@ -818,6 +874,19 @@ static void kt_thread_main(void *start) {
     kt_lock();
     kt_running = thread;
     thread->tid = kt_current_thread_id();
+#if defined(__linux__) && defined(__x86_64__)
+    {
+        /* MEASUREMENT ONLY: the thread's number as its name, "kt<number>". */
+        char name[16] = {'k', 't'};
+        char digits[12];
+        int d = 0;
+        uint32_t v = thread->number;
+        do { digits[d++] = (char)('0' + v % 10); v /= 10; } while (v != 0);
+        int n = 2;
+        while (d > 0) { name[n++] = digits[--d]; }
+        kt_syscall(157 /* prctl */, 15 /* PR_SET_NAME */, (long)name, 0, 0, 0, 0);
+    }
+#endif
     thread->stack_bottom = (uintptr_t)&bottom;
     thread->released = false;
     KT_PENDING = NULL;

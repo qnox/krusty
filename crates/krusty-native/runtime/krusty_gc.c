@@ -64,6 +64,21 @@ static size_t kt_heap_bytes;
 static size_t kt_allocated_since_collect;
 static size_t kt_next_collect_at = KT_MIN_COLLECT_BYTES;
 
+/* MEASUREMENT ONLY: KRUSTY_GC_MODE=off never collects, =frequent collects every 64 KiB. */
+static int kt_measure_gc_mode(void) {
+    static int mode = -1;
+    if (mode < 0) {
+        mode = 0;
+        for (char **e = kt_process_environment(); e != NULL && *e != NULL; e++) {
+            const char *k = "KRUSTY_GC_MODE=";
+            const char *v = *e;
+            while (*k != 0 && *v == *k) { k++; v++; }
+            if (*k == 0) { mode = v[0] == 'o' ? 1 : v[0] == 'f' ? 2 : 0; }
+        }
+    }
+    return mode;
+}
+
 /* ---- chunk registry -------------------------------------------------------------------------- */
 
 static KChunk **kt_page_slot(uintptr_t address, bool create) {
@@ -653,6 +668,8 @@ void kt_gc_collect(void) {
        few allocations when the live set is large. */
     kt_allocated_since_collect = 0;
     kt_next_collect_at = live_bytes > KT_MIN_COLLECT_BYTES ? live_bytes : KT_MIN_COLLECT_BYTES;
+    if (kt_measure_gc_mode() == 1) { kt_next_collect_at = (size_t)-1; }
+    if (kt_measure_gc_mode() == 2) { kt_next_collect_at = 65536; }
     kt_collecting = false;
 }
 
@@ -727,6 +744,8 @@ __attribute__((noinline)) static void *kt_gc_allocate_slow(const KType *type, ui
         size = sizeof(KObjectHeader);
     }
 
+    if (kt_measure_gc_mode() == 1) { kt_next_collect_at = (size_t)-1; }
+    if (kt_measure_gc_mode() == 2 && kt_next_collect_at > 65536) { kt_next_collect_at = 65536; }
     if (kt_allocated_since_collect >= kt_next_collect_at) {
         kt_gc_collect();
     }
