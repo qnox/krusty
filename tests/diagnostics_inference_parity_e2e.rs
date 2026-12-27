@@ -1274,3 +1274,33 @@ fn a_function_value_over_a_rigid_type_parameter_is_not_a_concrete_function_type(
     assert_eq!(krusty, expected);
     assert_eq!(errors(&result.reference_stderr), expected);
 }
+
+#[test]
+fn reified_class_literal_receiver_of_a_non_null_bound_follows_the_release() {
+    use krusty::kotlin_version::KotlinVersion;
+
+    let source = r#"import kotlin.reflect.KClass
+class Kind<T>(val name: String?)
+val <T : Any> KClass<T>.kind: Kind<T> get() = Kind(simpleName)
+fun <U> nameOf(kind: Kind<U>): String? = kind.name
+inline fun <reified X> literalName(): String = nameOf(X::class.kind)!!
+"#;
+    let result = common::compiler_diagnostics(&[("ClassKind.kt", source)], &[common::stdlib_jar()]);
+    let code = common::for_reference(&[(KotlinVersion::V2_4_21, 1), (KotlinVersion::V2_5_0, 0)]);
+    assert_eq!(result.reference_code, code, "{}", result.reference_stderr);
+    assert_eq!(result.krusty_code, code, "{}", result.krusty_stderr);
+    if code == 0 {
+        result.assert_identical_stderr("reified class literal receiver");
+    } else {
+        common::expect_identical_rejection(&result, "reified class literal receiver");
+        assert_eq!(
+            errors(&result.reference_stderr),
+            [ObservedError {
+                file: "ClassKind.kt".into(),
+                line: 5,
+                column: 64,
+                message: "candidate 'val <T : Any> KClass<T>.kind: Kind<T>' is inapplicable because of a receiver type mismatch.".into(),
+            }]
+        );
+    }
+}

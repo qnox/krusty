@@ -839,44 +839,8 @@ impl Checker<'_> {
                 if !is_lambda && !is_callable_reference {
                     continue;
                 }
-                let selected_parameter = site.selected_shape.and_then(|shape| {
-                    let declared = *shape.argument_parameters.get(argument_index)?;
-                    let has_receiver = shape
-                        .receivers
-                        .as_ref()
-                        .and_then(|receivers| receivers.get(argument_index))
-                        .copied()
-                        .flatten()
-                        .is_some();
-                    let inline = shape.inlines_argument(argument_index).unwrap_or(false);
-                    Some((
-                        declared,
-                        has_receiver,
-                        inline,
-                        shape.generic_formals.as_slice(),
-                    ))
-                });
-                let known_parameter = || {
-                    let signature = site.known_signature?;
-                    let generic = signature.generic_sig.as_ref()?;
-                    let parameter = site
-                        .parameter_by_argument
-                        .and_then(|parameters| parameters.get(argument_index))
-                        .copied()
-                        .unwrap_or(argument_index);
-                    Some((
-                        *generic.params.get(parameter)?,
-                        signature
-                            .lambda_recv
-                            .get(parameter)
-                            .copied()
-                            .unwrap_or(false),
-                        signature.inlines_lambda_for(parameter),
-                        generic.formals.as_slice(),
-                    ))
-                };
                 let Some((declared, has_receiver, inline, result_formals)) =
-                    selected_parameter.or_else(known_parameter)
+                    site.function_parameter(argument_index)
                 else {
                     continue;
                 };
@@ -969,6 +933,7 @@ impl Checker<'_> {
                 }
             }
         }
+        self.recheck_lambdas_with_open_results(&site, argument_types, known_bindings, constraints);
         prior_solutions
     }
 
