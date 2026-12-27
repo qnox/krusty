@@ -9356,30 +9356,22 @@ impl<'a> Checker<'a> {
                 }
                 let local_overload_rungs =
                     self.lookup_lexical_callable_overload_rungs(scope, &fname);
-                let local_overloads = local_overload_rungs.first().cloned().unwrap_or_default();
+                // The nearest block declaring the name without a receiver: a nearer block's local
+                // extensions wait for their receiver's level.
+                let local_overloads = local_overload_rungs
+                    .iter()
+                    .find(|rung| rung.iter().any(|one| !self.is_local_extension(one)))
+                    .cloned()
+                    .unwrap_or_default();
                 let direct_local_overloads = local_overloads
                     .iter()
-                    .filter(|candidate| match candidate.origin {
-                        LexicalCallableOrigin::Local(statement) => {
-                            matches!(self.file.stmt(statement), Stmt::LocalFun(function) if function.receiver.is_none())
-                        }
-                        LexicalCallableOrigin::Member { .. } => true,
-                    })
-                    .cloned()
-                    .collect::<Vec<_>>();
-                let local_extension_overloads = local_overloads
-                    .iter()
-                    .filter(|candidate| {
-                        matches!(candidate.origin, LexicalCallableOrigin::Local(statement)
-                            if matches!(self.file.stmt(statement), Stmt::LocalFun(function) if function.receiver.is_some()))
-                    })
+                    .filter(|candidate| !self.is_local_extension(candidate))
                     .cloned()
                     .collect::<Vec<_>>();
                 crate::trace_compiler!(
                     "resolve",
-                    "bare call={fname} direct={} extensions={} args={} lexical={:?}",
+                    "bare call={fname} direct={} args={} lexical={:?}",
                     direct_local_overloads.len(),
-                    local_extension_overloads.len(),
                     args.len(),
                     local_overloads
                         .iter()
@@ -9411,11 +9403,8 @@ impl<'a> Checker<'a> {
                 // A singleton local with a context-dependent lambda must be selected before its body
                 // is typed. For ordinary arguments (and for a real overload set), applicability can
                 // be decided now and an empty local level lets the next tower level participate.
-                let local_candidate_count =
-                    direct_local_overloads.len() + local_extension_overloads.len();
-                let local_applicability_known = local_candidate_count > 1
-                    || (!local_extension_overloads.is_empty() && args.is_empty())
-                    || (local_candidate_count == 1
+                let local_applicability_known = direct_local_overloads.len() > 1
+                    || (direct_local_overloads.len() == 1
                         && args.iter().all(|argument| {
                             !matches!(
                                 self.file.expr(*argument),
@@ -9433,17 +9422,15 @@ impl<'a> Checker<'a> {
                         // constructor without the only available signature both loses its own `Int`
                         // argument and emits a false incomplete-capture diagnostic. Generic/open
                         // singleton signatures and real overload sets still use neutral probes.
-                        if local_candidate_count == 1 && local_extension_overloads.is_empty() {
-                            if let Some(candidate) = direct_local_overloads.first() {
-                                if let Some(types) = self.concrete_lexical_candidate_arg_tys(
-                                    scope,
-                                    call,
-                                    args,
-                                    arg_names.as_deref(),
-                                    &candidate.signature,
-                                ) {
-                                    return types;
-                                }
+                        if let [candidate] = direct_local_overloads.as_slice() {
+                            if let Some(types) = self.concrete_lexical_candidate_arg_tys(
+                                scope,
+                                call,
+                                args,
+                                arg_names.as_deref(),
+                                &candidate.signature,
+                            ) {
+                                return types;
                             }
                         }
                         self.arg_tys(scope, args)
@@ -9488,14 +9475,9 @@ impl<'a> Checker<'a> {
                 // Each scope-tower level contributes a candidate set. Select at the first level with
                 // an applicable candidate; an inapplicable local declaration does not prevent the
                 // following SymbolSource/import level from being considered.
-                let mut selected_local_extension = None;
                 let local_function = if local_applicability_known {
                     match bare_local_selection {
                         BareLocalSelection::Direct(selected) => Some(*selected),
-                        BareLocalSelection::Extension { receiver, selected } => {
-                            selected_local_extension = Some((receiver, selected));
-                            None
-                        }
                         BareLocalSelection::None => None,
                         BareLocalSelection::Ambiguous => {
                             if !self.call_already_has_argument_diagnostic(call, args) {
@@ -9785,62 +9767,6 @@ impl<'a> Checker<'a> {
                     );
                     return ret;
                 }
-                if let Some((implicit, selected)) = selected_local_extension {
-                    let SelectedLocalExtension {
-                        statement: stmt_id,
-                        signature,
-                        context_args,
-                        bindings,
-                    } = *selected;
-                    let type_arguments =
-                        local_call_applicability::bound_local_type_arguments(&signature, &bindings);
-                    let context_count = signature.context_count.min(signature.params.len());
-                    let trailing_lambda = self.file.call_has_trailing_lambda.contains(&call.0);
-                    let Some(slots) = self.check_local_call_arguments(
-                        scope,
-                        call,
-                        LocalArguments {
-                            args,
-                            names: arg_names.as_deref(),
-                            trailing_lambda,
-                        },
-                        &signature,
-                        context_count,
-                        &fname,
-                    ) else {
-                        return signature.ret;
-                    };
-                    if arg_names.is_some() || trailing_lambda || slots.contains(&None) {
-                        let Some(value_defaults) = self.require_value_parameter_defaults(
-                            call,
-                            &signature.param_defaults,
-                            context_count,
-                            slots.len(),
-                        ) else {
-                            return Ty::Error;
-                        };
-                        if !self.commit_selected_argument_slots(call, slots, value_defaults) {
-                            return Ty::Error;
-                        }
-                    }
-                    self.implicit_receiver_selections
-                        .insert(callee, self.implicit_receiver_selection(implicit));
-                    self.mark_extension_receiver_used(call, implicit);
-                    self.mark_context_extension_receiver_used(scope, call, &context_args);
-                    let ret = signature.ret;
-                    self.mark_local_function_call(
-                        call,
-                        ResolvedLocalFunctionCall {
-                            stmt_id,
-                            sig: signature,
-                            provided_arg_count: args.len(),
-                            context_args,
-                            receiver: Some(callee),
-                            type_arguments,
-                        },
-                    );
-                    return ret;
-                }
                 // An inapplicable function value remains a candidate, but it does not hide a
                 // same-named classifier. An applicable constructor still wins, and a constructor
                 // whose arguments map but whose types do not is reported beside the value.
@@ -9993,7 +9919,7 @@ impl<'a> Checker<'a> {
                         if self.local_callable_type(scope, name).is_some())
                 });
                 let lexical_value_claims_call =
-                    self.lexical_value_claims_call_with_arguments(scope, &fname, args);
+                    self.lexical_callable_precedes_receivers(scope, &fname, args);
                 let toplevel_partial: Option<Vec<Option<Ty>>> = if !lexical_value_claims_call
                     && (has_lambda_argument
                         || has_callable_ref_argument
@@ -11976,6 +11902,14 @@ impl<'a> Checker<'a> {
                                 receiver_extension = Some(extension);
                             }
                         }
+                    }
+                    if let Some(ret) = self.implicit_local_extension_call(
+                        scope,
+                        associated_site.call_args,
+                        (callee, &fname),
+                        implicit_receiver,
+                    ) {
+                        return ret;
                     }
                     // A member extension on this same implicit-receiver rung precedes package/import
                     // extensions. If none applies, an already-selected non-import receiver
