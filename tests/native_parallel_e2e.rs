@@ -458,3 +458,70 @@ fn two_initializers_that_read_each_other_see_the_one_under_construction() {
         "2\n1\n1000\n",
     );
 }
+
+// PLATFORM-SPECIFIC: `Worker` exists only on Native. A library's file initializer sets its flag
+// before it has built the properties, and the loop in it gives the lock up to the other workers
+// every slice, so a worker that finds the flag set must wait for the initializer instead of
+// reading a property that is not built yet.
+const LIBRARY_FILE_INITIALIZER_SOURCE: &str = r#"
+package lib
+
+val table: IntArray = build()
+
+private fun build(): IntArray {
+    val values = IntArray(64)
+    var sum = 0
+    for (i in 0 until 60_000_000) {
+        sum += i
+        values[i and 63] = sum
+    }
+    for (i in 0 until 64) values[i] = i + 1
+    return values
+}
+
+fun first(): Int = table[0]
+"#;
+
+const LIBRARY_FILE_INITIALIZER_PROGRAM: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class)
+import kotlin.native.concurrent.*
+import kotlin.concurrent.AtomicInt
+import lib.*
+
+val results = Array(4) { AtomicInt(-9) }
+
+fun main() {
+    val workers = Array(4) { Worker.start() }
+    for (i in 0 until 4) workers[i].executeAfter(0L) { results[i].value = first() }
+    for (worker in workers) worker.requestTermination().result
+    println(results.map { it.value })
+}
+"#;
+
+#[test]
+fn workers_that_read_a_library_property_wait_for_its_file_initializer() {
+    let Some(libraries) = platform_library_arguments() else {
+        eprintln!("skipping: no Kotlin/Native distribution with platform libraries");
+        return;
+    };
+    let work = common::scratch_dir().expect("allocate a scratch directory");
+    let source = work.join("Lib.kt");
+    std::fs::write(&source, LIBRARY_FILE_INITIALIZER_SOURCE).expect("write the library");
+    let library = common::kotlinc_native_library(&[&source], &[], &work.join("lib"));
+    let expected = "[1, 1, 1, 1]\n";
+    let reference =
+        common::kotlinc_native_program_against(&[&library], LIBRARY_FILE_INITIALIZER_PROGRAM);
+    assert_eq!(reference, expected, "kotlinc-native");
+    let library = library.to_string_lossy().into_owned();
+    for extra in [&[][..], &["-Xnative-parallel"][..]] {
+        let mut arguments: Vec<&str> = vec!["-target", "linux_x64"];
+        arguments.extend(libraries.iter().map(String::as_str));
+        arguments.extend(["-l", library.as_str()]);
+        arguments.extend_from_slice(extra);
+        let Some(output) = run(LIBRARY_FILE_INITIALIZER_PROGRAM, &arguments) else {
+            eprintln!("skipping: no linkable linux_x64 host");
+            return;
+        };
+        assert_eq!(output, expected, "krusty {extra:?}");
+    }
+}

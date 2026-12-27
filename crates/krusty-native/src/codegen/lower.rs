@@ -1114,6 +1114,10 @@ impl<'a> FileLowering<'a> {
         semantic_slots.extend(function.params.iter().copied());
         let name = function.name.clone();
         let ret = function.ret;
+        let is_file_initializer = self
+            .ir
+            .dependency_file_initializers
+            .contains(&(index as krusty::ir::FunId));
         let attempt = self.emit_function(
             id,
             signature.clone(),
@@ -1135,6 +1139,9 @@ impl<'a> FileLowering<'a> {
                         .enum_initialization_under_the_lock(class, &mut |lowering| {
                             lowering.statement(body)
                         }),
+                    None if is_file_initializer => {
+                        lowering.dependency_file_initialization_under_the_lock(body)
+                    }
                     None => lowering.statement(body),
                 }
             },
