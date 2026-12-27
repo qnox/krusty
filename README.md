@@ -191,9 +191,9 @@ shows the newest. On the command line, anything not listed here fails the build 
 
 ### Compiler plugins
 
-krusty cannot run kotlinc's FIR/IR plugin jars. It reimplements the plugins below natively and
-selects them from the same jar and options kotlinc receives, so a build switches compilers without
-changing its plugin configuration.
+krusty reimplements the plugins below natively and selects them from the same jar and options
+kotlinc receives, so a build switches compilers without changing its plugin configuration. Where a
+row says so, the plugin's own jar runs in krusty's plugin host instead.
 
 | Plugin | Support |
 | --- | --- |
