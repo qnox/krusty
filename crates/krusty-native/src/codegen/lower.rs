@@ -26,6 +26,8 @@ mod classifier_shapes;
 mod compiler_intrinsics;
 mod declared_capabilities;
 mod unsupported;
+mod value_class_locals;
+mod value_construction;
 pub use unsupported::Unsupported;
 mod dispatch;
 mod entry;
@@ -69,6 +71,7 @@ mod type_checks;
 use type_checks::CastFacts;
 mod type_of;
 mod unsigned;
+mod value_classes;
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::MemFlagsData;
@@ -984,6 +987,7 @@ impl<'a> FileLowering<'a> {
                     declared_value_types: HashMap::default(),
                     erased_value_types: HashMap::default(),
                     guarded_inline_primitive_boxes: HashMap::default(),
+                    value_class_locals: HashMap::default(),
                     lowering_depth: 0,
                     result: carried,
                     result_type: result,
@@ -1180,6 +1184,8 @@ struct BodyLowering<'a, 'b, 'c> {
     erased_value_types: HashMap<u32, Ty>,
     /// Inline call-operand slots rewritten to keep a guarded primitive box under Native's quirk.
     guarded_inline_primitive_boxes: HashMap<u32, Ty>,
+    /// The locals stored as the value class they carry (see `value_class_locals`).
+    value_class_locals: HashMap<u32, value_class_locals::ValueClassLocal>,
     /// Nesting of the statement/expression walkers. A root inventories all of its declarations;
     /// recursive walks are already covered and do not rescan their subtrees.
     lowering_depth: usize,
@@ -1428,6 +1434,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             self.erased_value_types
                 .extend(self.file.ir.erased_inline_value_slot_types(id));
             self.record_guarded_inline_primitive_slots(id);
+            self.record_value_class_locals(id);
         }
         self.lowering_depth += 1;
         let result = self.statement_effect(id);
@@ -1547,7 +1554,10 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             IrExpr::Variable {
                 index, ty, init, ..
             } => {
+                let carried = self.value_class_locals.get(&index).copied();
+                let init = carried.map(|local| local.init).or(init);
                 let ty = match init {
+                    _ if carried.is_some() => carried.expect("a carried local").ty,
                     Some(init) if self.file.ir.shared_cell_element(init).is_some() => any(),
                     _ => self
                         .file
@@ -2015,6 +2025,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             self.erased_value_types
                 .extend(self.file.ir.erased_inline_value_slot_types(id));
             self.record_guarded_inline_primitive_slots(id);
+            self.record_value_class_locals(id);
         }
         self.lowering_depth += 1;
         let result = self.expression_value(id);
