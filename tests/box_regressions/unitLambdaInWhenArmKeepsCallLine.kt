@@ -19,8 +19,38 @@ fun declared(flag: Boolean): Any {
     return v
 }
 
+// A `Unit` nothing consumes marks no line after the inlined call.
+fun closeAfterWrite(output: java.io.OutputStream, text: String) {
+    output.use { it.write(text.toByteArray()) }
+}
+
+fun afterPrint(output: java.io.OutputStream, bytes: ByteArray) {
+    println(1)
+    output.use { it.write(bytes) }
+}
+
+fun inWhenStatement(output: java.io.OutputStream, bytes: ByteArray, flag: Boolean) {
+    when {
+        flag -> output.use { it.write(bytes) }
+        else -> println(2)
+    }
+}
+
+fun inSamLambda(output: java.io.OutputStream, bytes: ByteArray): Runnable =
+    Runnable {
+        output.use { it.write(bytes) }
+    }
+
 fun box(): String {
     if (returned(true) != Unit || returned(false) != "x") return "returned"
     if (declared(true) != Unit || declared(false) != "x") return "declared"
+    val sink = java.io.ByteArrayOutputStream()
+    closeAfterWrite(sink, "ok")
+    if (sink.toString() != "ok") return "closeAfterWrite"
+    val again = java.io.ByteArrayOutputStream()
+    afterPrint(again, byteArrayOf(1))
+    inWhenStatement(again, byteArrayOf(2), true)
+    inSamLambda(again, byteArrayOf(3)).run()
+    if (again.size() != 3) return "variants"
     return "OK"
 }

@@ -649,7 +649,10 @@ impl Emitter<'_> {
                 {
                     self.emit_consumed_operand(body, code)
                 } else {
+                    let caller_arm =
+                        std::mem::replace(&mut self.operand_lines.unit_value_arm, Some(body));
                     self.emit_value(body, code);
+                    self.operand_lines.unit_value_arm = caller_arm;
                     self.value_ty(body)
                 };
             self.adapt_physical_operand_for(body, source, result_ty, code);
