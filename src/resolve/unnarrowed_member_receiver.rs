@@ -122,6 +122,21 @@ impl Checker<'_> {
             })
             .cloned()
             .collect::<Vec<_>>();
+        // Ranks count supertype distance from each view's own root. Behind every narrowed
+        // member, a declared member that the narrowed type overrides is the farther member of its
+        // slot and the override wins, as it does in the narrowed scope alone.
+        let behind = narrowed_members
+            .iter()
+            .map(|exposed| exposed.receiver_rank)
+            .max()
+            .map_or(0, |rank| rank.saturating_add(1));
+        let members = members
+            .into_iter()
+            .map(|mut member| {
+                member.receiver_rank = member.receiver_rank.saturating_add(behind);
+                member
+            })
+            .collect::<Vec<_>>();
         (!members.is_empty()).then_some((declared, members))
     }
 

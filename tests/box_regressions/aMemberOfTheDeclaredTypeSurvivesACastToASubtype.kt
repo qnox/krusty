@@ -23,5 +23,21 @@ fun box(): String {
     set as Set<Long>
     if (absent !in set) return "in"
     if (!set.contains(absent)) return "contains"
-    return "OK"
+    return overrideStaysSelected()
+}
+
+open class Base {
+    open fun value(): Any = "base"
+}
+
+open class Middle : Base() {
+    override fun value(): String = "middle"
+}
+
+class Leaf : Middle()
+
+// The narrowed type's override hides the declared type's member of the same slot.
+fun overrideStaysSelected(): String {
+    val base: Base = Leaf()
+    return if (base is Leaf && base.value().length == 6) "OK" else "override"
 }
