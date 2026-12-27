@@ -210,10 +210,39 @@ impl KlibIrArena {
                     reflection_target: Some(target),
                     ..
                 } if include_references => calls.push(target),
+                // A read of a field the body's class declares is a read of the property when the
+                // target owns the class's layout, so its getter is a dependency of the body.
+                KlibIrExprKind::GetField {
+                    symbol,
+                    receiver: Some(_),
+                    ..
+                } => calls.extend(self.field_getter(symbol)),
                 _ => {}
             }
         }
         calls.into_iter()
+    }
+
+    /// The getter of the property of this arena whose backing field is `field`.
+    pub(crate) fn field_getter(&self, field: &KlibIrSymbol) -> Option<&KlibIrSymbol> {
+        self.classes.iter().find_map(|class| {
+            class.members.iter().find_map(|member| match member {
+                KlibIrMember::Property(property)
+                    if property
+                        .backing_field
+                        .as_ref()
+                        .is_some_and(|backing| backing.base.symbol == *field) =>
+                {
+                    // Only a getter the compiler supplied is the field read: a written one may do
+                    // more than return the field.
+                    let getter = &self.function(property.getter?).base;
+                    (getter.origin == crate::klib_libraries::DEFAULT_PROPERTY_ACCESSOR
+                        && matches!(getter.symbol.signature, KlibIrSignature::Accessor(_)))
+                    .then_some(&getter.symbol)
+                }
+                _ => None,
+            })
+        })
     }
 
     /// The loops of `function`'s body that a `break` names, including one in a lambda the body
@@ -324,7 +353,7 @@ impl KlibIrArena {
             let Some(KlibIrStatement::Expression(first)) = statements.first() else {
                 continue;
             };
-            let KlibIrExprKind::DelegatingConstructorCall(access) = &self.expr(*first).kind else {
+            let Some(access) = self.delegation(*first).map(|(_, access)| access) else {
                 continue;
             };
             if self.class_declares_constructor(class, &access.symbol) {
@@ -356,6 +385,38 @@ impl KlibIrArena {
 }
 
 impl KlibIrArena {
+    /// The delegating constructor call `expression` is, with the temporaries that evaluate its
+    /// arguments before it: none for a plain call, or the variables a reordered delegation's block
+    /// (`ARGUMENTS_REORDERING_FOR_CALL`) declares ahead of the call that ends it. `None` for any
+    /// other expression, or a block holding anything else before the call.
+    pub(crate) fn delegation(
+        &self,
+        expression: KlibIrExprId,
+    ) -> Option<(&[KlibIrStatement], &KlibIrMemberAccess)> {
+        match &self.expr(expression).kind {
+            KlibIrExprKind::DelegatingConstructorCall(access) => Some((&[], access)),
+            KlibIrExprKind::Block {
+                statements,
+                origin: Some(origin),
+            } if origin == "ARGUMENTS_REORDERING_FOR_CALL" => {
+                let Some((KlibIrStatement::Expression(call), temporaries)) =
+                    statements.split_last()
+                else {
+                    return None;
+                };
+                let KlibIrExprKind::DelegatingConstructorCall(access) = &self.expr(*call).kind
+                else {
+                    return None;
+                };
+                temporaries
+                    .iter()
+                    .all(|statement| matches!(statement, KlibIrStatement::Variable(_)))
+                    .then_some((temporaries, access))
+            }
+            _ => None,
+        }
+    }
+
     /// The expressions emitted with a materialized local class. Its members and accessors have
     /// bodies and defaults, its constructors have their own defaults and secondary bodies, and
     /// its fields and anonymous initializers run during construction.
@@ -415,12 +476,14 @@ impl KlibIrArena {
         else {
             return;
         };
-        let KlibIrExprKind::DelegatingConstructorCall(access) = &self.expr(*delegate).kind else {
+        let Some((temporaries, access)) = self.delegation(*delegate) else {
             return;
         };
         if self.class_declares_constructor(class, &access.symbol) {
             // The initializer takes this constructor's exact target ordinal from its class.
-            // Only the delegation's argument expressions and the remaining body reach callees.
+            // Only the delegation's argument expressions, the temporaries that evaluate them and
+            // the remaining body reach callees.
+            push_executable_statements(self, temporaries, roots);
             push_access_arguments(access, roots);
             push_executable_statements(self, statements, roots);
         }
