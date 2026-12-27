@@ -252,7 +252,9 @@ pub(super) fn fold(
         let Some(own) = rank(&target) else {
             continue;
         };
-        if preserved_boundary_intervenes(body, start, target, preserved_unreachable_labels) {
+        if !post_coroutine
+            && preserved_boundary_intervenes(body, start, target, preserved_unreachable_labels)
+        {
             continue;
         }
         let merged = labels_merged_into(body, start, target);
@@ -409,6 +411,7 @@ fn kotlinc_could_rewrite(
             && reloaded.is_some_and(|at| reload(body, Some(at), slot).is_some());
     };
     if op == IFNULL
+        && !post_coroutine
         && preserved_boundary_intervenes(body, start, target, preserved_unreachable_labels)
     {
         return false;
