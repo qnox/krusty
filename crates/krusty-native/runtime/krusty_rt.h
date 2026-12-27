@@ -980,6 +980,8 @@ enum {
     KT_LIBRARY_RANGES_USE_PROGRESSION_MEMBERS = 8,
     /* `Quirk::NativeEncodesALoneSurrogateAsTheReplacementCharacter`. */
     KT_LIBRARY_ENCODES_LONE_SURROGATE_AS_REPLACEMENT = 16,
+    /* `Quirk::ArrayListAddAllAsksItsArgumentsSize`. */
+    KT_LIBRARY_ADD_ALL_ASKS_ITS_ARGUMENTS_SIZE = 32,
 };
 
 /* The library behaviours `kt_runtime_library_quirks` set. */
