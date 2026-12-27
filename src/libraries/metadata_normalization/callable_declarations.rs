@@ -358,6 +358,12 @@ pub(crate) fn declared_property(
         }
         getter.generic_sig = Some(Box::new(generic_sig.clone()));
     }
+    // A property typed by a bare type parameter declares it: once specialized to a primitive-bound
+    // argument (`Map.Entry<String, Int>.value`) only the declaration tells the erased slot from
+    // the applied type.
+    if matches!(ty.kind(), crate::types::TyKind::TyParam(..)) {
+        getter.declared_ret = Some(ty);
+    }
 
     let compile_time_constant = property
         .constant

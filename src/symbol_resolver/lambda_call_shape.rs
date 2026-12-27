@@ -9,9 +9,9 @@ pub struct LambdaCallShape {
     /// collect and suppress constraints only for these variables; symbolic types owned by an
     /// enclosing declaration remain fixed expectations.
     pub generic_formals: Vec<crate::types::TyParamName>,
-    /// The solutions of [`Self::generic_formals`] fixed before any value argument is analyzed:
-    /// explicit type arguments, and the receiver's evidence for a formal that is invariant in the
-    /// receiver or is a lambda input. A postponed lambda's inputs consume them on every recheck, as
+    /// The solutions of [`Self::generic_formals`] fixed before any lambda is analyzed: explicit
+    /// type arguments, the receiver's evidence for a formal that is invariant in the receiver or
+    /// is a lambda input, and the value arguments' evidence for a lambda input. A postponed lambda's inputs consume them on every recheck, as
     /// they consume the solutions its own constraints produce.
     pub fixed_input_bindings: crate::symbol_resolver::GSigBinds,
     /// Selected declaration parameters in source-argument order. This preserves the ordinary
@@ -28,6 +28,9 @@ pub struct LambdaCallShape {
     /// select by input shape while contributing a result constraint; a lambda body must not be
     /// coerced to a widenable receiver lower bound before overload inference finishes.
     pub fixed_expected_types: Option<Vec<Option<Ty>>>,
+    /// The formals only the call's expected result solved, among [`Self::generic_formals`]: the
+    /// expectation bounds each from above, so a lambda producing one keeps its own result type.
+    pub expected_only_formals: Vec<crate::types::TyParamName>,
     /// Per source argument, whether every result formal of its [`Self::fixed_expected_types`]
     /// entry was fixed by the call's expected type alone. Such a result is only an upper bound on
     /// what the lambda returns, so the lambda keeps its own result type.

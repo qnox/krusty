@@ -7,6 +7,10 @@ use crate::fir::SignatureScope;
 use crate::symbol_resolver::qualified_classifiers::UnresolvedSegment;
 
 impl ProductionSignatureSemantics<'_> {
+    pub(super) fn resolved(ty: Ty) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
+        crate::fir::ResolvedTy::new(ty).map_err(|_| Self::failure())
+    }
+
     /// The classifier a call spelling constructs: `lexical` when a nearer rung bound it, else the
     /// file/import tower's own selection. Either carries the alias declaration that named it.
     pub(super) fn constructed_classifier(
@@ -100,6 +104,31 @@ impl ProductionSignatureSemantics<'_> {
             return Ok(expected);
         }
         if expected.get().mentions_ty_param() {
+            // The tail is a lower bound of the variables the expectation names, so the builder
+            // frame solves them from the body and the tail together.
+            if let Some(anchor) = self.headers.declarations.anchor(declaration) {
+                let scope = crate::fir::SignatureScope {
+                    owner: declaration,
+                    source: anchor.source,
+                };
+                // A variable of a call inside the tail that nothing has solved yet is not a type
+                // the builder can see; the tail is completed against the frame's solution.
+                let mut unsolved = crate::fx_hash::HashSet::default();
+                crate::types::collect_type_parameters(actual.get(), &mut unsolved);
+                let mut fixed = crate::fx_hash::HashSet::default();
+                self.extend_with_declared_type_parameters(declaration, &mut fixed);
+                let unsolved = unsolved
+                    .into_iter()
+                    .filter(|name| !fixed.contains(name))
+                    .map(crate::types::TyParamName::new)
+                    .collect::<Vec<_>>();
+                self.record_scoped_call_constraints(
+                    scope,
+                    &[expected.get()],
+                    &[actual.get()],
+                    &unsolved,
+                );
+            }
             return Ok(actual);
         }
         let source_file = self

@@ -366,7 +366,12 @@ impl SymbolResolver<'_> {
                 property.clone(),
                 receiver,
             ))),
-            _ => Err(AmbiguousExtensionProperty),
+            _ => Err(AmbiguousExtensionProperty(
+                candidates
+                    .into_iter()
+                    .map(|(_, property)| property)
+                    .collect(),
+            )),
         }
     }
 }
