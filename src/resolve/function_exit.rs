@@ -9,7 +9,9 @@ use super::lambda_returns::ReturnTarget;
 use super::{Checker, CheckerScope, PlatformNarrowing};
 use crate::ast::{Expr, ExprId, FunBody, FunDecl, Stmt, StmtId};
 use crate::diag::Span;
+use crate::fx_hash::HashMap;
 use crate::types::Ty;
+use std::cell::RefCell;
 
 impl Checker<'_> {
     pub(super) fn check_fun_body(
@@ -183,6 +185,37 @@ impl Checker<'_> {
             || finally.is_some_and(|finally| self.expr_types[finally.0 as usize] == Ty::Nothing)
     }
 
+    fn exit_analysis(&self) -> ExitAnalysis<'_, '_> {
+        ExitAnalysis {
+            checker: self,
+            loops: RefCell::default(),
+        }
+    }
+
+    fn body_terminates(&self, e: ExprId) -> bool {
+        self.exit_analysis().body_terminates(e)
+    }
+
+    pub(super) fn stmt_terminates(&self, s: StmtId) -> bool {
+        self.exit_analysis().stmt_terminates(s)
+    }
+
+    pub(super) fn expression_terminates_function(&self, expression: ExprId) -> bool {
+        self.exit_analysis()
+            .expression_terminates_function(expression)
+    }
+}
+
+/// One question about how control leaves an expression or statement.
+///
+/// Both the walk for a loop's exits and the walk for unreachable code read nested loops, so each
+/// loop's answer is kept for the length of the question. Recorded types cannot change meanwhile.
+struct ExitAnalysis<'c, 'a> {
+    checker: &'c Checker<'a>,
+    loops: RefCell<HashMap<StmtId, bool>>,
+}
+
+impl ExitAnalysis<'_, '_> {
     /// Whether the block-body expression `e` transfers control out of the function on every path — a
     /// `return`/`throw`, a `Nothing`-typed call (`error(…)`/`TODO()`/any `Nothing`-returning fn), an
     /// `if` whose both branches do, a `when` whose every arm does, a `try` whose paths all do, or an
@@ -192,13 +225,13 @@ impl Checker<'_> {
     /// missing return (harmless), whereas a spurious `false` would reject a function that DOES return
     /// (a false error). So a subject-exhaustive `when` needs no explicit `else` here, and a
     /// `while (true)` is treated as non-terminating-fallthrough regardless of an inner `break`.
-    pub(super) fn body_terminates(&self, e: ExprId) -> bool {
+    fn body_terminates(&self, e: ExprId) -> bool {
         // A `Nothing`-typed expression never completes normally (the checker already resolved the
         // result type — no hardcoded intrinsic name list).
-        if self.expr_types[e.0 as usize] == Ty::Nothing {
+        if self.checker.expr_types[e.0 as usize] == Ty::Nothing {
             return true;
         }
-        match self.file.expr(e) {
+        match self.checker.file.expr(e) {
             Expr::Return { .. } | Expr::Throw { .. } => true,
             Expr::Block { stmts, trailing } => {
                 if stmts.iter().any(|s| self.stmt_terminates(*s)) {
@@ -239,7 +272,7 @@ impl Checker<'_> {
     /// function. Both facts are semantic: invocation comes from the selected callable's contract,
     /// and the return owner comes from the checker's recorded return target.
     fn call_contract_terminates_function(&self, call: ExprId) -> bool {
-        let Some(contract) = self.contract_for_call(call) else {
+        let Some(contract) = self.checker.contract_for_call(call) else {
             return false;
         };
         contract.effects.iter().any(|effect| {
@@ -253,22 +286,23 @@ impl Checker<'_> {
             ) {
                 return false;
             }
-            self.contract_arg_expr(call, *param)
+            self.checker
+                .contract_arg_expr(call, *param)
                 .is_some_and(|argument| self.lambda_terminates_function(argument))
         })
     }
 
     fn lambda_terminates_function(&self, lambda: ExprId) -> bool {
-        let Expr::Lambda { body, .. } = self.file.expr(lambda) else {
+        let Expr::Lambda { body, .. } = self.checker.file.expr(lambda) else {
             return false;
         };
         self.expression_terminates_function(*body)
     }
 
-    pub(super) fn expression_terminates_function(&self, expression: ExprId) -> bool {
-        match self.file.expr(expression) {
+    fn expression_terminates_function(&self, expression: ExprId) -> bool {
+        match self.checker.file.expr(expression) {
             Expr::Return { .. } => {
-                self.expr_return_targets.get(&expression) == Some(&ReturnTarget::Function)
+                self.checker.expr_return_targets.get(&expression) == Some(&ReturnTarget::Function)
             }
             Expr::Throw { .. } => true,
             Expr::Break { .. } | Expr::Continue { .. } => false,
@@ -311,14 +345,14 @@ impl Checker<'_> {
                         .any(|argument| self.expression_terminates_function(*argument))
                     || self.call_contract_terminates_function(expression)
             }
-            _ => self.expr_types[expression.0 as usize] == Ty::Nothing,
+            _ => self.checker.expr_types[expression.0 as usize] == Ty::Nothing,
         }
     }
 
     fn statement_terminates_function(&self, statement: StmtId) -> bool {
-        match self.file.stmt(statement) {
+        match self.checker.file.stmt(statement) {
             Stmt::Return(..) => {
-                self.stmt_return_targets.get(&statement) == Some(&ReturnTarget::Function)
+                self.checker.stmt_return_targets.get(&statement) == Some(&ReturnTarget::Function)
             }
             Stmt::Expr(expression) => self.expression_terminates_function(*expression),
             Stmt::While { .. } | Stmt::DoWhile { .. } => self.loop_never_completes(statement),
@@ -331,12 +365,21 @@ impl Checker<'_> {
     /// `do`/`while` also never completes when its body leaves the
     /// function, because the body runs before the condition.
     fn loop_never_completes(&self, statement: StmtId) -> bool {
+        if let Some(&known) = self.loops.borrow().get(&statement) {
+            return known;
+        }
+        let never = self.walk_loop(statement);
+        self.loops.borrow_mut().insert(statement, never);
+        never
+    }
+
+    fn walk_loop(&self, statement: StmtId) -> bool {
         let endless = |cond: ExprId, body: ExprId, label: &Option<String>| {
             let exit = self.loop_exit(body, LoopTransfer::BreakOf(label));
-            matches!(self.file.expr(cond), Expr::BoolLit(true))
+            matches!(self.checker.file.expr(cond), Expr::BoolLit(true))
                 && !self.expression_escapes_loop(body, &[], exit)
         };
-        match self.file.stmt(statement) {
+        match self.checker.file.stmt(statement) {
             Stmt::While { cond, body, label } => {
                 self.expression_terminates_function(*cond) || endless(*cond, *body, label)
             }
@@ -350,8 +393,8 @@ impl Checker<'_> {
     }
 
     /// Whether statement `s` guarantees the function returns/throws (for the missing-return check).
-    pub(super) fn stmt_terminates(&self, s: StmtId) -> bool {
-        match self.file.stmt(s) {
+    fn stmt_terminates(&self, s: StmtId) -> bool {
+        match self.checker.file.stmt(s) {
             Stmt::Return(..) => true,
             Stmt::Expr(e) => self.body_terminates(*e),
             // Initializers are evaluated as part of the declaration statement. If the selected
@@ -398,7 +441,7 @@ impl Checker<'_> {
     /// covered by that `finally` and does not reach the loop.
     fn do_while_body_exits_function(&self, body: ExprId) -> bool {
         let exit = self.loop_exit(body, LoopTransfer::Any);
-        let Expr::Block { stmts, trailing } = self.file.expr(body) else {
+        let Expr::Block { stmts, trailing } = self.checker.file.expr(body) else {
             return !self.expression_escapes_loop(body, &[], exit) && self.body_terminates(body);
         };
         for statement in stmts {
@@ -417,7 +460,7 @@ impl Checker<'_> {
     fn loop_exit<'a>(&self, body: ExprId, transfer: LoopTransfer<'a>) -> LoopExit<'a> {
         LoopExit {
             transfer,
-            body: self.span(body),
+            body: self.checker.span(body),
         }
     }
 
@@ -425,42 +468,46 @@ impl Checker<'_> {
     /// without leaving the function.
     fn returns_to_enclosing_lambda(&self, target: Option<&ReturnTarget>, exit: LoopExit) -> bool {
         matches!(target, Some(ReturnTarget::Lambda(lambda))
-            if self.span(*lambda).lo < exit.body.lo || self.span(*lambda).hi > exit.body.hi)
+            if self.checker.span(*lambda).lo < exit.body.lo || self.checker.span(*lambda).hi > exit.body.hi)
     }
 
     /// Whether control never reaches what follows statement `s` in its block.
     fn statement_never_completes(&self, s: StmtId) -> bool {
-        match self.file.stmt(s) {
+        match self.checker.file.stmt(s) {
             Stmt::Break(_) | Stmt::Continue(_) => true,
             Stmt::Expr(expression) => self.expression_never_completes(*expression),
             _ => self.stmt_terminates(s),
         }
     }
 
+    /// Each shape is read once: a block, `if` or `when` here, everything else by
+    /// `body_terminates`. Asking both of a nested block would double the work at every level.
     fn expression_never_completes(&self, e: ExprId) -> bool {
-        self.body_terminates(e)
-            || match self.file.expr(e) {
-                Expr::Break { .. } | Expr::Continue { .. } => true,
-                Expr::Block { stmts, trailing } => {
-                    stmts.iter().any(|s| self.statement_never_completes(*s))
-                        || trailing.is_some_and(|t| self.expression_never_completes(t))
-                }
-                Expr::If {
-                    then_branch,
-                    else_branch: Some(else_branch),
-                    ..
-                } => {
-                    self.expression_never_completes(*then_branch)
-                        && self.expression_never_completes(*else_branch)
-                }
-                Expr::When { arms, .. } => {
-                    !arms.is_empty()
-                        && arms
-                            .iter()
-                            .all(|arm| self.expression_never_completes(arm.body))
-                }
-                _ => false,
+        if self.checker.expr_types[e.0 as usize] == Ty::Nothing {
+            return true;
+        }
+        match self.checker.file.expr(e) {
+            Expr::Break { .. } | Expr::Continue { .. } => true,
+            Expr::Block { stmts, trailing } => {
+                stmts.iter().any(|s| self.statement_never_completes(*s))
+                    || trailing.is_some_and(|t| self.expression_never_completes(t))
             }
+            Expr::If {
+                then_branch,
+                else_branch: Some(else_branch),
+                ..
+            } => {
+                self.expression_never_completes(*then_branch)
+                    && self.expression_never_completes(*else_branch)
+            }
+            Expr::When { arms, .. } => {
+                !arms.is_empty()
+                    && arms
+                        .iter()
+                        .all(|arm| self.expression_never_completes(arm.body))
+            }
+            _ => self.body_terminates(e),
+        }
     }
 
     /// `nested` lists loops inside the loop being asked about, innermost last. A transfer leaves
@@ -471,12 +518,14 @@ impl Checker<'_> {
         nested: &[Option<String>],
         exit: LoopExit,
     ) -> bool {
-        match self.file.stmt(statement) {
+        match self.checker.file.stmt(statement) {
             Stmt::Break(label) => exit.matches(label, nested, false),
             Stmt::Continue(label) => exit.matches(label, nested, true),
             Stmt::Return(value, ..) => {
-                self.returns_to_enclosing_lambda(self.stmt_return_targets.get(&statement), exit)
-                    || value.is_some_and(|value| self.expression_escapes_loop(value, nested, exit))
+                self.returns_to_enclosing_lambda(
+                    self.checker.stmt_return_targets.get(&statement),
+                    exit,
+                ) || value.is_some_and(|value| self.expression_escapes_loop(value, nested, exit))
             }
             Stmt::While { cond, body, label } => {
                 let deeper = push_loop(nested, label);
@@ -510,7 +559,7 @@ impl Checker<'_> {
             }
             // A local function or class is its own break scope.
             Stmt::LocalFun(_) | Stmt::LocalClass(_) | Stmt::LocalTypeAlias(_) => false,
-            _ => self.file.any_child_stmt(statement, &mut |child| {
+            _ => self.checker.file.any_child_stmt(statement, &mut |child| {
                 self.expression_escapes_loop(child, nested, exit)
             }),
         }
@@ -522,12 +571,14 @@ impl Checker<'_> {
         nested: &[Option<String>],
         exit: LoopExit,
     ) -> bool {
-        match self.file.expr(expression) {
+        match self.checker.file.expr(expression) {
             Expr::Break { label } => exit.matches(label, nested, false),
             Expr::Continue { label } => exit.matches(label, nested, true),
             Expr::Return { value, .. } => {
-                self.returns_to_enclosing_lambda(self.expr_return_targets.get(&expression), exit)
-                    || value.is_some_and(|value| self.expression_escapes_loop(value, nested, exit))
+                self.returns_to_enclosing_lambda(
+                    self.checker.expr_return_targets.get(&expression),
+                    exit,
+                ) || value.is_some_and(|value| self.expression_escapes_loop(value, nested, exit))
             }
             Expr::Block { stmts, trailing } => {
                 for statement in stmts {
@@ -559,7 +610,7 @@ impl Checker<'_> {
                         .iter()
                         .any(|catch| self.expression_escapes_loop(catch.body, nested, exit))
             }
-            _ => self.file.any_child_expr(
+            _ => self.checker.file.any_child_expr(
                 expression,
                 &mut |child| self.expression_escapes_loop(child, nested, exit),
                 &mut |child| self.statement_escapes_loop(child, nested, exit),
