@@ -120,6 +120,7 @@ pub(super) fn checked_ir_file<'a>(
     if let Err(identity) = super::builtin_implementations::record_checked(
         &mut callables,
         &ir,
+        symbols.number_runtime(),
         crate::resolve::RepresentedOverrides::new(
             symbols.semantic_platform(),
             module.dispatched_classes,
@@ -432,6 +433,7 @@ pub(super) fn prepare_common_ir(
     super::builtin_implementations::record_checked(
         &mut callables,
         &file.ir,
+        numbers,
         crate::resolve::RepresentedOverrides::new(provider, represented),
     )
     .map_err(|identity| {

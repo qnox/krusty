@@ -1127,6 +1127,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         if let Err(identity) = super::builtin_implementations::record_checked(
             &mut callables,
             unit.ir(),
+            symbols.number_runtime(),
             crate::resolve::RepresentedOverrides::new(platform, &dispatched_classes),
         ) {
             diags.internal_error(

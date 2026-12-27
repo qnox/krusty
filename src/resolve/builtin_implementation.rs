@@ -36,24 +36,6 @@ pub(super) fn for_checked_unit(checker: &Checker<'_>) -> Result<Facts, ExternalC
         }
     }
 
-    // Range realization calls `Comparable.compareTo` on its own for a membership in a range the
-    // `Comparable` `rangeTo` builds (`IrRangeRuntime`); no source call need select it.
-    if let Some(compare_to) = super::range_runtime::comparable_compare_to(source) {
-        record_member(&mut facts, source, compare_to.function)?;
-    }
-
-    // Range realization also widens a narrower unsigned operand with the member `toUInt()` or
-    // `toULong()` of its class.
-    for widening in super::range_runtime::unsigned_widenings(source) {
-        record_member(&mut facts, source, widening.function.function)?;
-    }
-
-    // A target reads an asserted erased generic number through the selected `Number` member
-    // conversions (`IrNumberRuntime`); no source call need select them.
-    for conversion in super::number_runtime::conversions(source) {
-        record_member(&mut facts, source, conversion.function.function)?;
-    }
-
     if let Some(index) = checker.resolved_index {
         record_override_edges(&mut facts, index, source, checker.file_index)?;
     }
@@ -279,6 +261,15 @@ impl<'a> RepresentedOverrides<'a> {
         }
     }
 
+    /// The complete facts of a member that realization calls on its own, which no source selection
+    /// names and the checker therefore recorded nothing for.
+    pub(crate) fn of_runtime_member(
+        &self,
+        identity: ExternalCallableId,
+    ) -> Result<Box<[BuiltinImplementation]>, ExternalCallableId> {
+        self.complete(identity, &for_external_member(self.source, identity)?)
+    }
+
     /// `facts`, the builtin implementations selected for `identity`, with the overrides of the
     /// represented classes below the member's owner. Completion is idempotent: an override
     /// already present is not added again, so a fact completes to the same value whichever path
@@ -306,3 +297,6 @@ impl<'a> RepresentedOverrides<'a> {
         Ok(implementations.into_boxed_slice())
     }
 }
+
+#[cfg(test)]
+mod tests;
