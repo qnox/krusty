@@ -56,23 +56,92 @@ static uint32_t kt_mutator_lock;
 
 uint64_t kt_safepoint_requested;
 
+/* Whether the holder is in foreign code. A thread that wants the lock then takes it from the holder
+   (one compare-and-swap, nothing to sleep on) instead of waiting for it to come back. A foreign
+   call is most often short (a read of ready data, a write), so releasing the lock there and waking
+   a sleeper made a thread hand the lock to a thread that had to be woken from another core, while
+   the holder returned and went to sleep in turn. Handing it over by a swap costs neither a wake-up
+   nor a context switch, and a holder that comes back before anyone took the lock just swaps the
+   word back and goes on. */
+static uint32_t kt_holder_away;
+
+static bool kt_take_from_away_holder(void) {
+    uint32_t away = 1;
+    return __atomic_compare_exchange_n(&kt_holder_away, &away, 0, false, __ATOMIC_ACQ_REL,
+                                       __ATOMIC_RELAXED);
+}
+
+#if defined(__x86_64__)
+#define kt_cpu_relax() __builtin_ia32_pause()
+#elif defined(__aarch64__)
+#define kt_cpu_relax() __asm__ __volatile__("yield")
+#else
+#define kt_cpu_relax() __asm__ __volatile__("" ::: "memory")
+#endif
+
+/* A thread that wants the lock looks for it for a while before it sleeps: the holder most often
+   gives it up within a few microseconds, to a short foreign call, and a thread that sleeps has to be
+   woken from another core. While one looks, the holder does not wake a sleeper. */
+#define KT_SPIN_ROUNDS 2000
+static uint32_t kt_spinners;
+
+static bool kt_spin_for_lock(void) {
+    __atomic_add_fetch(&kt_spinners, 1, __ATOMIC_SEQ_CST);
+    bool got = false;
+    for (int round = 0; round < KT_SPIN_ROUNDS && !got; round++) {
+        if (__atomic_load_n(&kt_holder_away, __ATOMIC_RELAXED) == 1 &&
+            kt_take_from_away_holder()) {
+            got = true;
+        } else if (__atomic_load_n(&kt_mutator_lock, __ATOMIC_RELAXED) == 0) {
+            uint32_t free = 0;
+            got = __atomic_compare_exchange_n(&kt_mutator_lock, &free, 1, false, __ATOMIC_ACQUIRE,
+                                              __ATOMIC_RELAXED);
+        }
+        if (!got) {
+            kt_cpu_relax();
+        }
+    }
+    __atomic_sub_fetch(&kt_spinners, 1, __ATOMIC_SEQ_CST);
+    return got;
+}
+
 static void kt_lock(void) {
     uint32_t state = 0;
     if (__atomic_compare_exchange_n(&kt_mutator_lock, &state, 1, false, __ATOMIC_ACQUIRE,
                                     __ATOMIC_RELAXED)) {
         return;
     }
+    if (kt_take_from_away_holder() || kt_spin_for_lock()) {
+        return;
+    }
     if (state != 2) {
-        state = __atomic_exchange_n(&kt_mutator_lock, 2, __ATOMIC_ACQUIRE);
+        state = __atomic_exchange_n(&kt_mutator_lock, 2, __ATOMIC_SEQ_CST);
     }
     while (state != 0) {
+        /* The holder may have gone away after the first look; it wakes a sleeper when it does. */
+        if (kt_take_from_away_holder()) {
+            return;
+        }
         kt_sys_futex_wait_micros(&kt_mutator_lock, 2, KT_SLICE_MICROS);
-        state = __atomic_exchange_n(&kt_mutator_lock, 2, __ATOMIC_ACQUIRE);
+        state = __atomic_exchange_n(&kt_mutator_lock, 2, __ATOMIC_SEQ_CST);
         if (state != 0) {
             __atomic_store_n(&kt_safepoint_requested, 1, __ATOMIC_RELAXED);
         }
     }
 }
+
+/* The holder goes into foreign code: its state is recorded, and the lock stays held but may be
+   taken. A sleeper is woken so that it can take it. */
+static void kt_hold_away(void) {
+    __atomic_store_n(&kt_holder_away, 1, __ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&kt_mutator_lock, __ATOMIC_SEQ_CST) == 2 &&
+        __atomic_load_n(&kt_spinners, __ATOMIC_SEQ_CST) == 0) {
+        kt_sys_futex_wake(&kt_mutator_lock, 1);
+    }
+}
+
+/* The holder is back from foreign code: true when nobody took the lock meanwhile. */
+static bool kt_hold_back(void) { return kt_take_from_away_holder(); }
 
 static void kt_unlock(void) {
     if (__atomic_fetch_sub(&kt_mutator_lock, 1, __ATOMIC_RELEASE) != 1) {
@@ -475,11 +544,30 @@ __asm__(".text\n"
    call: every Kotlin frame of this thread lies at or above it. */
 KThread *kt_native_release(void) {
     KThread *thread = kt_running;
+#if defined(__linux__)
+    thread->pending = KT_PENDING;
+    KT_PENDING = NULL;
+    thread->released = true;
+    kt_running = NULL;
+    kt_hold_away();
+#else
     kt_release(thread);
+#endif
     return thread;
 }
 
-void kt_native_leave(KThread *thread) { kt_acquire(thread); }
+void kt_native_leave(KThread *thread) {
+#if defined(__linux__)
+    if (kt_hold_back()) {
+        kt_running = thread;
+        thread->released = false;
+        KT_PENDING = thread->pending;
+        thread->pending = NULL;
+        return;
+    }
+#endif
+    kt_acquire(thread);
+}
 
 /* ---- in from foreign code ----------------------------------------------------------------------- */
 
