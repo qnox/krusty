@@ -217,15 +217,17 @@ pub(in super::super) fn apply(
         decisions: &mut decisions,
         planned_functions: &plan.functions,
         suppressions: &mut suppressions,
-        caller_declaration,
-        caller,
-        caller_is_default,
-        caller_source_name,
         inline_template_function,
         inline_template_source,
-        inline_callee,
-        inline_callee_source_name,
-        inline_callee_default_entry,
+        provenance: Some(CallSiteProvenance {
+            caller_declaration,
+            caller,
+            caller_is_default,
+            caller_source_name,
+            inline_callee,
+            inline_callee_source_name,
+            inline_callee_default_entry,
+        }),
     };
     for PlannedRoot {
         copy,
@@ -246,10 +248,14 @@ pub(in super::super) fn apply(
         ir.specialized_expansion_order
             .entry(specialized)
             .or_insert(copy);
-        let caller_enclosure = if state.caller_is_default {
-            super::super::super::default_enclosure(state.caller)
+        let provenance = state
+            .provenance
+            .as_ref()
+            .expect("a source expansion records its call site");
+        let caller_enclosure = if provenance.caller_is_default {
+            super::super::super::default_enclosure(provenance.caller)
         } else {
-            state.caller
+            provenance.caller
         };
         if let Some(caller) = caller_enclosure {
             ir.callable_reference_enclosures.insert(copy, caller);
@@ -269,7 +275,7 @@ pub(in super::super) fn apply(
                 retained_inline_body,
                 &mut inline_shape,
                 &inline_captures,
-                state.inline_callee_source_name,
+                provenance.inline_callee_source_name,
                 Some(state.inline_template_function),
             )
             .expect("the plan validated the retained captured-lambda splice");
@@ -303,6 +309,103 @@ pub(in super::super) fn apply(
     suppressions
 }
 
+/// Give each call-site copy of a lambda that a dependency inline body expansion keeps as a value
+/// its own implementation when that implementation executes a reified operation, so the type
+/// argument of the call replaces the declaration's parameter in it. A dependency body has no source
+/// call site, so the copies carry no call-site provenance. `copies` are the lambda nodes the
+/// expansion copied; `template` is the inline function whose body it copied.
+pub(crate) fn specialize_dependency_lambdas(
+    ir: &mut crate::ir::IrFile,
+    copies: &[ExprId],
+    template: crate::ir::FunId,
+    bindings: &HashMap<String, Ty>,
+    reified_bindings: &HashMap<String, Ty>,
+) {
+    if reified_bindings.is_empty() {
+        return;
+    }
+    let mut decisions = HashMap::<u32, bool>::default();
+    let mut planned = HashSet::<crate::ir::FunId>::default();
+    let mut roots = Vec::new();
+    let mut pending = Vec::new();
+    for &copy in copies {
+        if let IrExpr::Lambda { impl_fn, .. } = ir.expr(copy) {
+            pending.push((copy, *impl_fn, true));
+        }
+    }
+    // Every copied node is a root, even one that shares its implementation with another: each is
+    // retargeted to the specialized function. An implementation's body and nested lambdas are
+    // planned once.
+    let mut visited = HashMap::<crate::ir::FunId, bool>::default();
+    while let Some((copy, implementation, root)) = pending.pop() {
+        let first_visit = !visited.contains_key(&implementation);
+        if !first_visit && !root {
+            continue;
+        }
+        let uses = match visited.get(&implementation) {
+            Some(&uses) => uses,
+            None => {
+                let uses = function_uses_binding(
+                    ir,
+                    implementation,
+                    reified_bindings,
+                    &mut decisions,
+                    &mut HashSet::default(),
+                    &mut HashSet::default(),
+                );
+                visited.insert(implementation, uses);
+                uses
+            }
+        };
+        if !uses {
+            continue;
+        }
+        planned.insert(implementation);
+        if root {
+            roots.push((copy, implementation));
+        }
+        if !first_visit {
+            continue;
+        }
+        if let Some(body) = ir
+            .functions
+            .get(implementation as usize)
+            .and_then(|f| f.body)
+        {
+            for (nested_copy, nested) in lambda_implementations(ir, body) {
+                pending.push((nested_copy, nested, false));
+            }
+        }
+    }
+    let mut replacements = HashMap::<u32, u32>::default();
+    let mut suppressions = HashSet::<crate::ir::FunId>::default();
+    let mut state = Specialization {
+        replacements: &mut replacements,
+        decisions: &mut decisions,
+        planned_functions: &planned,
+        suppressions: &mut suppressions,
+        inline_template_function: template,
+        inline_template_source: None,
+        provenance: None,
+    };
+    for (copy, implementation) in roots {
+        if specialized_lambda_function(
+            ir,
+            implementation,
+            bindings,
+            reified_bindings,
+            &mut state,
+            None,
+            &[],
+        )
+        .is_none()
+        {
+            continue;
+        }
+        retarget_lambdas(ir, copy, state.replacements);
+    }
+}
+
 struct Specialization<'a> {
     replacements: &'a mut HashMap<u32, u32>,
     decisions: &'a mut HashMap<u32, bool>,
@@ -310,12 +413,19 @@ struct Specialization<'a> {
     /// Source lambda implementations consumed by exact inline-argument substitution. Their bodies
     /// remain available until the containing expansion has passed every fallible transformation.
     suppressions: &'a mut HashSet<crate::ir::FunId>,
+    inline_template_function: crate::ir::FunId,
+    inline_template_source: Option<(Option<crate::types::TypeName>, crate::fir::SourceFileId)>,
+    /// The call site a source inliner expands into. A dependency body expanded from a KLIB has no
+    /// source declaration to record, so its copies carry no call-site provenance.
+    provenance: Option<CallSiteProvenance<'a>>,
+}
+
+/// Where a source expansion copies an escaping lambda to, and the inline callee it copies from.
+struct CallSiteProvenance<'a> {
     caller_declaration: crate::fir::DeclarationId,
     caller: Option<crate::ir::IrEnclosure>,
     caller_is_default: bool,
     caller_source_name: &'a str,
-    inline_template_function: crate::ir::FunId,
-    inline_template_source: Option<(Option<crate::types::TypeName>, crate::fir::SourceFileId)>,
     inline_callee: crate::ir::IrInlineCallee,
     inline_callee_source_name: &'a str,
     inline_callee_default_entry: bool,
@@ -1008,7 +1118,11 @@ fn specialized_lambda_function(
             cloned_body,
             &mut shape,
             inline_captures,
-            state.inline_callee_source_name,
+            state
+                .provenance
+                .as_ref()
+                .expect("an inline capture is consumed by a source expansion")
+                .inline_callee_source_name,
             Some(state.inline_template_function),
         )
         .expect("the mutation-free plan validated every captured-lambda splice");
@@ -1029,18 +1143,21 @@ fn specialized_lambda_function(
         function,
         shape,
         bindings,
-        crate::ir::IrSpecializedFunction {
-            source: function,
-            caller_declaration: state.caller_declaration,
-            caller: state.caller,
-            caller_is_default: state.caller_is_default,
-            caller_source_name: state.caller_source_name.to_string(),
-            inline_callee: state.inline_callee,
-            inline_callee_source_name: state.inline_callee_source_name.to_string(),
-            inline_callee_default_entry: state.inline_callee_default_entry,
-            parent,
-            consumed_inline_capture: !inline_captures.is_empty(),
-        },
+        state
+            .provenance
+            .as_ref()
+            .map(|site| crate::ir::IrSpecializedFunction {
+                source: function,
+                caller_declaration: site.caller_declaration,
+                caller: site.caller,
+                caller_is_default: site.caller_is_default,
+                caller_source_name: site.caller_source_name.to_string(),
+                inline_callee: site.inline_callee,
+                inline_callee_source_name: site.inline_callee_source_name.to_string(),
+                inline_callee_default_entry: site.inline_callee_default_entry,
+                parent,
+                consumed_inline_capture: !inline_captures.is_empty(),
+            }),
     );
     if !inline_captures.is_empty() {
         transfer_inlined_capture_facts(ir, specialized, inline_captures);
