@@ -909,6 +909,23 @@ class C {
                 "AccessorModifiers.kt:4:9: error: [WRONG_MODIFIER_TARGET] Modifier 'open' is not applicable to 'setter'.",
             ],
         },
+        // An explicit backing field takes no modifier at all.
+        Case {
+            file: "BackingFieldModifiers.kt",
+            source: "\
+class A {
+    val a: Number
+        abstract field = 1
+    val b: Number
+        const field = 1
+}
+",
+            arguments: &[],
+            diagnostics: &[
+                "BackingFieldModifiers.kt:3:9: error: [WRONG_MODIFIER_TARGET] Modifier 'abstract' is not applicable to 'backing field'.",
+                "BackingFieldModifiers.kt:5:9: error: [WRONG_MODIFIER_TARGET] Modifier 'const' is not applicable to 'backing field'.",
+            ],
+        },
         // A runtime type test whose target's arguments the operand does not prove.
         Case {
             file: "Erased.kt",

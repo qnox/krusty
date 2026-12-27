@@ -336,6 +336,9 @@ impl Findings<'_> {
         if let Some(setter) = &property.setter {
             self.declaration(setter.span, container, |_| Target::PropertySetter);
         }
+        if let Some(field) = &property.explicit_backing_field {
+            self.declaration(field.keyword, container, |_| Target::BackingField);
+        }
     }
 
     fn members(&mut self, class: &ClassDecl, container: Container) {

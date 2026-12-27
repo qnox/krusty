@@ -1329,6 +1329,8 @@ pub struct InitBlockHeader {
 
 #[derive(Clone, Debug)]
 pub struct ExplicitBackingField {
+    /// The `field` keyword.
+    pub keyword: Span,
     pub ty: Option<TypeRef>,
 }
 

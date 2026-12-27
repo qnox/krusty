@@ -170,6 +170,13 @@ impl Parser<'_> {
                     .get(self.i + 1)
                     .is_some_and(|t| matches!(t.kind, TokenKind::Colon | TokenKind::Eq))
             {
+                let field_keyword = self.tok().span;
+                self.record_written_modifiers(
+                    &written,
+                    visibility,
+                    field_keyword,
+                    accessor_declaration_start,
+                );
                 self.bump();
                 let field_ty = if self.eat(TokenKind::Colon) {
                     Some(self.parse_type())
@@ -196,7 +203,10 @@ impl Parser<'_> {
                     }
                     init = Some(field_init);
                 }
-                explicit_backing_field = Some(ExplicitBackingField { ty: field_ty });
+                explicit_backing_field = Some(ExplicitBackingField {
+                    keyword: field_keyword,
+                    ty: field_ty,
+                });
                 continue;
             }
             if !self.at(TokenKind::Ident) || !self.keyword_text_any(&["get", "set"]) {
@@ -211,25 +221,12 @@ impl Parser<'_> {
             let is_get = self.keyword_text("get");
             let accessor_keyword = self.tok().span;
             self.bump(); // 'get' / 'set'
-            if let Some(&(_, first)) = written.first() {
-                let mut modifiers = crate::ast::WrittenModifiers::default();
-                for &(modifier, _) in &written {
-                    modifiers.insert(modifier);
-                }
-                self.file.declaration_prefixes.record(
-                    &[accessor_keyword.lo],
-                    crate::ast::DeclarationPrefix {
-                        start: first,
-                        keyword: accessor_keyword,
-                        visibility,
-                        declaration_start: accessor_declaration_start,
-                        classifier_keyword: None,
-                        modifiers,
-                        keywords: (0, 0),
-                    },
-                    &written,
-                );
-            }
+            self.record_written_modifiers(
+                &written,
+                visibility,
+                accessor_keyword,
+                accessor_declaration_start,
+            );
             accessor_external |= is_external;
             if is_get {
                 getter_declared = true;
@@ -392,5 +389,38 @@ impl Parser<'_> {
                 setter.is_inline = true;
             }
         }
+    }
+}
+
+impl Parser<'_> {
+    /// Record the modifiers written before an accessor's or an explicit backing field's keyword,
+    /// keyed by that keyword, for the modifier-target check.
+    fn record_written_modifiers(
+        &mut self,
+        written: &[(crate::ast::ModifierKeyword, Span)],
+        visibility: Option<Visibility>,
+        keyword: Span,
+        declaration_start: u32,
+    ) {
+        let Some(&(_, first)) = written.first() else {
+            return;
+        };
+        let mut modifiers = crate::ast::WrittenModifiers::default();
+        for &(modifier, _) in written {
+            modifiers.insert(modifier);
+        }
+        self.file.declaration_prefixes.record(
+            &[keyword.lo],
+            crate::ast::DeclarationPrefix {
+                start: first,
+                keyword,
+                visibility,
+                declaration_start,
+                classifier_keyword: None,
+                modifiers,
+                keywords: (0, 0),
+            },
+            written,
+        );
     }
 }

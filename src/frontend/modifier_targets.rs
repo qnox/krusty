@@ -41,6 +41,7 @@ pub(super) enum Target {
     CompanionObject,
     PropertyGetter,
     PropertySetter,
+    BackingField,
 }
 
 const TOP_LEVEL_FUNCTION: &[ModifierKeyword] = &[
@@ -313,6 +314,8 @@ impl Target {
             Target::CompanionObject => COMPANION_OBJECT.contains(&modifier),
             // The grammar takes any modifier list before `get`/`set`; an accessor admits only a
             // visibility, `inline` and `external`.
+            // No modifier names the explicit backing field among its targets.
+            Target::BackingField => true,
             Target::PropertyGetter | Target::PropertySetter => !matches!(
                 modifier,
                 Public | Private | Internal | Protected | Inline | External
@@ -391,6 +394,7 @@ impl Target {
             Target::CompanionObject => "companion object",
             Target::PropertyGetter => "getter",
             Target::PropertySetter => "setter",
+            Target::BackingField => "backing field",
         }
     }
 }
