@@ -483,25 +483,6 @@ impl FileLowering<'_> {
         )))
     }
 
-    /// The identity of the interface declaration `default` that a class inherits without
-    /// overriding, when a call through that interface names it instead of the member it
-    /// overrides (`identity`) and `implemented` does not answer it yet.
-    fn default_declaration_identity(
-        &self,
-        default: krusty::fir::ExternalCallableId,
-        identity: &[u8],
-        implemented: &[(Vec<u8>, DependencyImplementation)],
-    ) -> Option<Vec<u8>> {
-        self.callables
-            .callable(default)
-            .and_then(|fact| fact.dependency_callable.as_ref())
-            .map(member_identity)
-            .filter(|declared| {
-                declared.as_slice() != identity
-                    && !implemented.iter().any(|(known, _)| known == declared)
-            })
-    }
-
     /// Whether `class` or a superclass of it in this file inherits the dependency interface's
     /// default `declaration`: the class whose supertypes name the interface records it, and the
     /// classes below it in an abstract chain answer through its record.
@@ -614,14 +595,6 @@ impl FileLowering<'_> {
                                 edge.name
                             )
                         })?;
-                    if let ResolvedFunctionOverrideTarget::External(default) = edge.implementation {
-                        if let Some(declared) =
-                            self.default_declaration_identity(default, &identity, &implemented)
-                        {
-                            implemented
-                                .push((declared, DependencyImplementation::Declared(function)));
-                        }
-                    }
                     implemented.push((identity, DependencyImplementation::Declared(function)));
                     continue;
                 }
@@ -644,11 +617,7 @@ impl FileLowering<'_> {
                     // default's own record does below.
                     ResolvedFunctionOverrideTarget::External(implementation)
                         if edge.implementation_function.is_none()
-                            && (self.inherits_default_from(owner, implementation)
-                                || self
-                                    .callables
-                                    .callable(implementation)
-                                    .is_some_and(|fact| fact.owner_is_interface)) =>
+                            && self.inherits_default_from(owner, implementation) =>
                     {
                         if let Some(function) = self.inherited_default_function(
                             owner,
@@ -656,15 +625,6 @@ impl FileLowering<'_> {
                             implementation,
                             &source_modules,
                         )? {
-                            // A call through the interface that declares the default names that
-                            // declaration, not the member it overrides: the class answers both.
-                            if let Some(declared) = self.default_declaration_identity(
-                                implementation,
-                                &identity,
-                                &implemented,
-                            ) {
-                                implemented.push((declared, function.clone()));
-                            }
                             implemented.push((identity, function));
                         }
                         continue;
