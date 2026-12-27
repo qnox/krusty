@@ -2006,7 +2006,37 @@ impl BodyFirChecker<'_> {
             decl_line: class.decl_line,
             decl_start_line: class.decl_start_line,
             decl_end_line: class.decl_end_line,
+            method_lines: self.anonymous_method_lines(transient, class),
         }))
+    }
+
+    /// The lines of the methods an anonymous object declares. An object a foreign inline template
+    /// declares is lowered after its own file's syntax is gone.
+    fn anonymous_method_lines(
+        &self,
+        transient: DeclId,
+        class: &crate::ast::ClassDecl,
+    ) -> Box<[crate::fir::FirMethodLines]> {
+        let Some(active) = self.session.active_source.as_ref() else {
+            return Box::default();
+        };
+        class
+            .methods
+            .iter()
+            .enumerate()
+            .filter_map(|(ordinal, method)| {
+                let declaration = active.class_method_declaration(
+                    transient,
+                    u32::try_from(ordinal).expect("a method ordinal fits in u32"),
+                )?;
+                Some(crate::fir::FirMethodLines {
+                    declaration,
+                    decl_line: method.decl_line,
+                    signature_line: method.sig_line,
+                    end_line: method.body_lines.end,
+                })
+            })
+            .collect()
     }
 
     /// Non-constant, non-capture super-constructor arguments of an anonymous object are evaluated
