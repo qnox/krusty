@@ -279,6 +279,13 @@ pub(super) trait CallLinker {
         Ok(Vec::new())
     }
 
+    /// The positions among `callee`'s operands of the boolean arguments its declared contract
+    /// promises are true once the call returns normally (`returns() implies value`, as `require`
+    /// declares). A linker that knows no contract proves none.
+    fn true_after_return(&self, _callee: &KlibPublicIdSignature) -> Lowered<Vec<usize>> {
+        Ok(Vec::new())
+    }
+
     /// Whether the serialized declaration of `member`, a function or a property accessor, carries
     /// a body. A function this unit declares gets its body only when its queued entry is lowered,
     /// so the declaration, not the lowered function, proves a member concrete. A linker that
@@ -1035,7 +1042,18 @@ impl<'a> BodyLowering<'a> {
                 if let Some(qualifier) = super_qualifier {
                     (self.super_call(qualifier, access, ty)?, ty)
                 } else {
-                    (self.call(access, ty)?, ty)
+                    let call = self.call(access, ty)?;
+                    // A result the producer wrote at the top type keeps the type the call applied.
+                    let ty = match self.ir.expr(call) {
+                        IrExpr::Call { callee, .. } => match &**callee {
+                            Callee::External { ret, .. } => {
+                                call_result_types::narrowed_top_result(ty, *ret)
+                            }
+                            _ => ty,
+                        },
+                        _ => ty,
+                    };
+                    (call, ty)
                 }
             }
             KlibIrExprKind::Return { target, value } => {

@@ -547,7 +547,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
     let target_bound_objects = backend
         .common_ir_preparation()
         .and_then(|preparation| preparation.target_calls)
-        .map(|calls| calls.bound_objects);
+        .and_then(|calls| calls.bound_objects);
     let bound_objects_of = |classes: &[crate::types::TypeName]| {
         target_bound_objects
             .map(|bound| bound(&getter_classifiers, classes))

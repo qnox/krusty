@@ -529,6 +529,7 @@ impl JvmLibraries {
                     inherited_by_delegation: false,
                     signature_polymorphic: false,
                     return_value_status: meta.return_value_status,
+                    hidden_renamed: false,
                     realizes_kotlin_property: false,
                 },
                 associated_classifier: meta.associated_classifier,
@@ -724,6 +725,7 @@ impl JvmLibraries {
                     inherited_by_delegation: false,
                     signature_polymorphic: false,
                     return_value_status: Some(function.return_value_status),
+                    hidden_renamed: false,
                     realizes_kotlin_property: false,
                 },
                 ..FunctionInfo::plain(
@@ -3240,7 +3242,6 @@ impl JvmLibraries {
                 .is_some_and(|name| name.matches("kotlin/coroutines/Continuation"))
         };
         let suspend = member.suspend();
-        let real_params = member.params.clone();
         let holder_name = crate::types::type_name_nested_child(owner, "DefaultImpls");
         let holder = if class.is_interface() {
             self.cp.find_name(holder_name)
@@ -3290,7 +3291,8 @@ impl JvmLibraries {
                         name: bridge_name.clone(),
                         descriptor: method.descriptor.clone(),
                         declaration_owner: class_name,
-                        real_params: real_params.clone(),
+                        // Compiled parameters: an omitted value class is its carrier's zero.
+                        real_params: base_params.clone(),
                         mask_count,
                         ret,
                         suspend,
