@@ -16,22 +16,16 @@ it is `extensionFunctions/kt23675.kt`.
 
 | File | Upstream case | |
 |---|---|---|
-| `aContravariantReceiverInfersAnAnonymousGenericExtensionResult.kt` | `objects/anonymousObjectAndContrvariantProjection.kt` | copy |
 | `aNullableFunctionValueStaysNullAsAFunInterface.kt` | `funInterface/nullableSam.kt` | copy |
 | `aPrivateConstructorOverAValueClassRuns.kt` | `inlineClasses/hiddenConstructor/privateConstructor.kt` | copy |
 | `annotationRearrangedDefaultArguments.kt` | `annotations/instances/rearrangedArgumentsInAnnotationCall.kt` | copy |
 | `arraySortedProjectedReceiver.kt` | `regressions/kt5056.kt` | copy |
 | `boundTypeParameterInSupertype.kt` | `functions/localFunctions/boundTypeParameterInSupertype.kt` | copy |
-| `breakInALoopConditionTargetsTheEnclosingLoop.kt` | `controlStructures/breakContinueInExpressions/breakInLoopConditions.kt` | copy |
-| `companionLateinitReadFromTheOuterClassThrows.kt` | `properties/lateinit/accessorException.kt` | copy |
 | `contextParameters/contextualJvmStaticObjectProperty.kt` | `contextParameters/callableReferences/contextual/jvmStaticObjectProperty.kt` | copy |
 | `deepInnerClassInEnumEntryClass2.kt` | `enum/deepInnerClassInEnumEntryClass2.kt` | copy |
 | `enumEntryInitMayAssignADeferredValAfterALocalFunction.kt` | `enum/kt7257_namedLocalFun.kt` | near copy |
 | `funInterfaceReferenceContextsAndReceiver.kt` | `contextParameters/callableReferences/contextual/funInterfaceEquality.kt` | copy |
-| `genericInlineExtensionWithFunParamsCalledCrossFile.kt` | `contracts/kt47300.kt` | copy |
-| `inheritedDefaultDeclarationMetadata.kt` | `defaultArguments/complexInheritance.kt` | copy |
 | `inlineCrossinlineLambdaAcrossFiles.kt` | `contextParameters/inlineAnonymousParameter.kt` | copy |
-| `inlineFunConstructingSealedNestedClassCrossFile.kt` | `nullCheckOptimization/trivialInstanceOf.kt` | copy |
 | `inlineTryCatchStackSpillAcrossFiles.kt` | `controlStructures/tryCatchInExpressions/kt17572.kt` | copy |
 | `localFunctionReferenceInInlineLambdaCopies.kt` | `callableReference/function/local/withValueArguments.kt` | copy |
 | `localInnerSuperclassProjection.kt` | `innerNested/superConstructorCall/objectExtendsInnerOfLocalWithCapture.kt` | copy |
