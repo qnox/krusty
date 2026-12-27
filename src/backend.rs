@@ -32,6 +32,7 @@ pub mod enums;
 pub(crate) mod function_value_conversions;
 pub mod instance_links;
 pub mod interface_identity;
+pub mod ktype_objects;
 pub mod local_properties;
 mod module_facts;
 pub mod module_links;
@@ -241,6 +242,8 @@ pub enum CommonIrPreparationError {
     Suspend(coroutines::ContinuationDecline),
     /// A compiler-owned preparation invariant failed after source-shape validation.
     Invariant(String),
+    /// The target cannot lower a construct of the program, named for its capability decline.
+    Decline(String),
 }
 
 /// A target's lowering of checked files. One backend lowers the files of a module from several
@@ -285,6 +288,10 @@ pub trait Backend: Sync {
             CommonIrPreparationError::Suspend(declined) => diags.error(
                 crate::diag::Span::new(0, 0),
                 self.capability_decline(declined.construct()),
+            ),
+            CommonIrPreparationError::Decline(construct) => diags.error(
+                crate::diag::Span::new(0, 0),
+                self.capability_decline(construct),
             ),
             CommonIrPreparationError::Invariant(error) => diags.internal_error(
                 crate::diag::Span::new(0, 0),
