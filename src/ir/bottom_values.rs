@@ -171,6 +171,7 @@ impl IrFile {
                 self.expr_diverges_with_completion(*receiver, false, complete_bottom, leaf)
                     || self.expr_diverges_with_completion(*value, false, complete_bottom, leaf)
             }
+            IrExpr::While { .. } => self.loop_never_exits(expression),
             IrExpr::When { branches, .. } => {
                 branches.iter().any(|(condition, _)| condition.is_none())
                     && branches.iter().all(|(_, body)| {

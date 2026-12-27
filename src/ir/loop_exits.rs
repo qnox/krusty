@@ -12,13 +12,20 @@ impl IrFile {
     /// evaluating it never completes normally.
     pub fn loop_never_exits(&self, expression: ExprId) -> bool {
         let IrExpr::While {
-            cond, body, label, ..
+            cond,
+            body,
+            update,
+            label,
+            ..
         } = self.expr(expression)
         else {
             return false;
         };
+        // A counted loop whose counter can overflow leaves from its update, the guard that
+        // breaks once the counter reaches the last value.
         matches!(self.expr(*cond), IrExpr::Const(IrConst::Boolean(true)))
             && !self.reaches_exit(*body, label.as_deref(), true)
+            && !update.is_some_and(|update| self.reaches_exit(update, label.as_deref(), true))
     }
 
     /// Whether evaluating `expression` can reach a `break` leaving the loop labelled `label`, or,
@@ -114,6 +121,30 @@ mod tests {
         let outer = frame(&mut ir, vec![inner, exit]);
         assert!(ir.loop_never_exits(inner));
         assert!(ir.loop_never_exits(outer));
+    }
+
+    #[test]
+    fn a_break_in_the_update_leaves_the_loop() {
+        let mut ir = IrFile::default();
+        let cond = ir.add_expr(IrExpr::Const(IrConst::Boolean(true)));
+        let body = ir.add_expr(IrExpr::Block {
+            stmts: Vec::new(),
+            value: None,
+        });
+        let leave = exit(&mut ir, Some("counted"));
+        let update = ir.add_expr(IrExpr::Block {
+            stmts: vec![leave],
+            value: None,
+        });
+        let counted = ir.add_expr(IrExpr::While {
+            cond,
+            body,
+            update: Some(update),
+            post_test: true,
+            label: Some("counted".to_string()),
+            inline_return_frame: false,
+        });
+        assert!(!ir.loop_never_exits(counted));
     }
 
     #[test]

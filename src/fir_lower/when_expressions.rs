@@ -286,7 +286,10 @@ impl BodyLowering<'_> {
                     None => guard,
                 });
             }
-            lowered_branches.push((condition, self.expression(branch.result)?));
+            lowered_branches.push((
+                condition,
+                self.expression_with_conversion(branch.result, branch.result_conversion)?,
+            ));
         }
 
         // fir2ir builds the implicit `else` of an exhaustive subject `when` as a call passing the
