@@ -1,10 +1,10 @@
 //! Static import adapters for the unit's authenticated JavaScript call edges.
 
+use super::super::js_externals::JsExternalDeclaration;
 use crate::ir::{
     Callee, FnParamInfo, FunId, IrExpr, IrFile, IrFunction, IrGeneratedParameterRole,
     IrJsExternalOperation, IrParameterIdentity,
 };
-use crate::klib_lowering::js_externals::JsExternalDeclaration;
 use crate::libraries::{KlibDeclarationSignature, KlibDependencyCallable};
 use crate::metadata::klib_ir::KlibIrSignature;
 use crate::types::Ty;
