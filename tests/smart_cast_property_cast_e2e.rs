@@ -4,13 +4,14 @@
 
 use super::common;
 
-const SOURCE: &str = include_str!("box_regressions/castOverSmartCastProperty.kt");
+const SHARED: &str = include_str!("box_regressions/castOverSmartCastProperty.kt");
 
 #[test]
 fn written_casts_over_smart_cast_properties_match_kotlinc() {
+    let source = SHARED.replace("OPTIONAL_JVM_INLINE_ANNOTATION", "@JvmInline");
     common::byte_diff_against_kotlinc_cp(
         "SmartCastPropertyCast",
-        SOURCE,
+        &source,
         "SmartCastPropertyCastKt",
         &[common::stdlib_jar()],
     )

@@ -1,4 +1,7 @@
-@JvmInline value class V(val x: Int)
+import kotlin.jvm.JvmInline
+
+OPTIONAL_JVM_INLINE_ANNOTATION
+value class V(val x: Int)
 class Q(val v: Any, val w: V?, val u: UInt?)
 
 open class B
