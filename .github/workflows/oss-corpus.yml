@@ -191,6 +191,8 @@ jobs:
           # while third-party builds run; keep PACKAGE_CACHE_TOKEN for the Gradle init script.
           chmod +x corpus-tools/krusty corpus-tools/inferno/bin/*
           export CORPUS_FLAMEGRAPH=$PWD/corpus-tools/inferno/bin/inferno-flamegraph
+          mkdir -p "$RUNNER_TEMP/report-pass"
+          export KRUSTY_REPORT_PASS="$RUNNER_TEMP/report-pass/${{ matrix.project }}.tsv"
           version=$(cat corpus-tools/plugin-version)
           exec env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
             scripts/oss-corpus/run.sh "${{ matrix.project }}" "$RUNNER_TEMP/corpus" \
@@ -203,6 +205,7 @@ jobs:
           path: |
             ${{ runner.temp }}/corpus/out/${{ matrix.project }}/compare.json
             ${{ runner.temp }}/corpus/logs
+            ${{ runner.temp }}/report-pass
           if-no-files-found: warn
 
   summary:

@@ -39,6 +39,7 @@ pub use krusty_core::fx_hash;
 mod inline_expansion;
 pub mod integer_constant;
 pub mod ir;
+pub mod report_pass;
 pub mod ir_print;
 pub mod java_source;
 pub mod js;

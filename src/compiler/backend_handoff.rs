@@ -195,6 +195,7 @@ pub(super) fn checked_ir_file<'a>(
     // the `actual typealias` actualizing it names, so the file names that one from here on.
     let (expects, nested_expects) = module_facts.actualized_expects();
     ir.actualize_expects(expects, nested_expects, module.common_expect_aliases);
+    crate::report_pass::record(&mut ir, &callables, module.module_name, &file_name);
     Some(CheckedIrFile {
         ir,
         kind: CheckedIrUnitKind::Source,
