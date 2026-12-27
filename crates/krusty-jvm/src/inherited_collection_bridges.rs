@@ -1546,7 +1546,9 @@ fn member_bridges(
         crate::value_classes::member_names::member_jvm_name(
             ir,
             &specialized_name,
-            &specification.parameters,
+            // The name is mangled over the declared parameters: the box only changes the
+            // physical slot, not the semantic type the hash covers.
+            &member.specification.parameters,
             &declared_result,
         )
     } else {
