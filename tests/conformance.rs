@@ -76,6 +76,8 @@ mod native_dependency_initializer_captures;
 mod mock_runtime_support;
 #[path = "native_dependency_body_conversions.rs"]
 mod native_dependency_body_conversions;
+#[path = "native_dependency_crossinline_storage.rs"]
+mod native_dependency_crossinline_storage;
 #[path = "native_dependency_delegated_property_setter.rs"]
 mod native_dependency_delegated_property_setter;
 #[path = "native_dependency_inherited_stable_property.rs"]
