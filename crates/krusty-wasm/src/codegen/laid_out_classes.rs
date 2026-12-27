@@ -88,6 +88,14 @@ impl SignatureAdapters {
     }
 }
 
+/// What a class's table is called through, known once its unit declared it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PlannedLayout {
+    pub(super) table_type: u32,
+    pub(super) declaration_slots: HashMap<Vec<u8>, u32>,
+    pub(super) slot_types: Vec<Option<u32>>,
+}
+
 /// One class an earlier file of the source module laid out.
 #[derive(Clone, Debug)]
 pub(super) struct LaidOutClass {
@@ -167,6 +175,9 @@ pub(super) struct LaidOutClasses {
     classes: HashMap<TypeName, LaidOutClass>,
     /// Canonical program-owned source layouts, independent of constructor selections.
     published_source: HashMap<KlibClassIdentity, LaidOutClass>,
+    /// The table layout of each exported class, by exact identity, as its unit planned it before
+    /// the units its bodies select were lowered. A second, different plan poisons the identity.
+    planned: HashMap<KlibClassIdentity, Option<PlannedLayout>>,
     /// Constructor linkage only indexes the canonical class layout and its producer ordinal.
     published_constructors: HashMap<KlibDependencyCallable, PublishedConstructor>,
     /// Published source layouts authenticated by this file's exact selected super constructors.
@@ -428,6 +439,28 @@ impl LaidOutClasses {
         Ok(self
             .published_layout(identity)?
             .map(|layout| layout.structure))
+    }
+
+    pub(super) fn publish_planned(&mut self, identity: KlibClassIdentity, layout: PlannedLayout) {
+        match self.planned.get_mut(&identity) {
+            None => {
+                self.planned.insert(identity, Some(layout));
+            }
+            Some(known) if known.as_ref() == Some(&layout) => {}
+            Some(known) => *known = None,
+        }
+    }
+
+    /// The table layout of the class `identity`, once any unit planned it.
+    pub(super) fn planned_layout(
+        &self,
+        identity: &KlibClassIdentity,
+    ) -> Result<Option<&PlannedLayout>, String> {
+        match self.planned.get(identity) {
+            None => Ok(None),
+            Some(Some(layout)) => Ok(Some(layout)),
+            Some(None) => Err("a KLIB class planned with conflicting Wasm layouts".into()),
+        }
     }
 
     /// The producer's physical inventory, selected only by its frozen class identity.
