@@ -363,9 +363,9 @@ pub fn value_tails(exprs: &[IrExpr], expression: ExprId, out: &mut Vec<ExprId>) 
 }
 
 /// Whether a top-level `foo$default` synthetic can be safely emitted for `fid`. Every registered
-/// default expression must be self-contained in the synthetic frame: no unresolved invocation and no
-/// reference to a value index beyond the parameters or locals declared by the default itself. Physical
-/// value-class adaptation is a backend responsibility and is therefore not guessed here.
+/// default expression must be self-contained in the synthetic frame: no reference to a value index
+/// beyond the parameters or locals declared by the default itself. A call is re-emittable whatever its
+/// callee is named, and physical value-class adaptation is a backend responsibility.
 pub fn toplevel_default_stub_safe(ir: &IrFile, fid: u32) -> bool {
     let f = &ir.functions[fid as usize];
     // A user function literally named `<name>$default` (a back-ticked identifier) would collide with the
@@ -461,32 +461,6 @@ fn default_expr_stub_safe_with_locals(
         IrExpr::Lambda { .. } => {}
         IrExpr::RefNew { .. } => {
             return false;
-        }
-        IrExpr::Call {
-            callee: call_callee,
-            ..
-        } if let Callee::Static { name, .. } = &**call_callee
-            && name.contains('-')
-            // Only a construction that THIS pass rewrote is known safe. Generated-looking spellings
-            // are not reserved: accepting them by string would let an unrelated user/library call
-            // bypass the conservative mangled-call gate.
-            && !ir.erased_value_constructions.contains_key(&e) =>
-        {
-            // EXCEPT a mangled call whose checked RESULT is a value class
-            // (`timeout: Duration = 60.seconds` — a classpath companion-extension getter): the
-            // mangling means the physical return already IS the erased underlying, which is
-            // a representation the target pass can adapt to the selected stub slot. Both gate runs
-            // see the same semantic result evidence — a classpath callee carries its mangled JVM
-            // name before and after the value-class pass.
-            let vc_result = ir
-                .logical_type(e)
-                .and_then(|t| t.non_null().obj_internal())
-                .filter(|&n| ir.is_value_class_name(n));
-            let exact_physical_result =
-                ir.logical_type(e).is_some() && ir.physical_type(e).is_some();
-            if !exact_physical_result && vc_result.is_none() {
-                return false;
-            }
         }
         _ => {}
     }

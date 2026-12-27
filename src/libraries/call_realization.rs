@@ -15,7 +15,7 @@ pub use crate::metadata::id_signature::KlibDeclarationSignature;
 /// A public IdSignature is unique inside a KLIB, not across an arbitrary dependency graph:
 /// unrelated modules may legally declare identical internal signatures. Target linkage therefore
 /// joins both the provider-owned module identity and the serialized declaration identity.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct KlibDependencyCallable {
     pub module: String,
     pub declaration: KlibDeclarationSignature,
@@ -31,6 +31,8 @@ pub struct DirectCFunction {
     abi: CFunctionAbi,
     variadic: bool,
     dereferenced: bool,
+    global: bool,
+    address: Option<i64>,
 }
 
 /// A member accessor of a C struct class an interop library declares. The accessor reads or
@@ -40,11 +42,28 @@ pub struct DirectCFunction {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CStructMember {
     offset: u64,
+    array: bool,
 }
 
 impl CStructMember {
     pub(crate) fn new(offset: u64) -> Self {
-        Self { offset }
+        Self {
+            offset,
+            array: false,
+        }
+    }
+
+    /// A member that is a fixed-size array: a read yields the address of its first element.
+    pub(crate) fn array(offset: u64) -> Self {
+        Self {
+            offset,
+            array: true,
+        }
+    }
+
+    /// Whether the member is an array, whose read is the address it starts at.
+    pub fn is_array(&self) -> bool {
+        self.array
     }
 
     /// The member's distance from the start of its struct, in bytes.
@@ -76,6 +95,8 @@ impl DirectCFunction {
             abi,
             variadic: false,
             dereferenced: false,
+            global: false,
+            address: None,
         }
     }
 
@@ -86,6 +107,33 @@ impl DirectCFunction {
             dereferenced: true,
             ..Self::new(symbol)
         }
+    }
+
+    /// A C global variable the symbol names: the property's value is what its address holds.
+    pub(crate) fn global(symbol: &str) -> Self {
+        Self {
+            global: true,
+            ..Self::new(symbol)
+        }
+    }
+
+    /// A pointer constant, the address a header macro such as `SIG_IGN` casts an integer to: the
+    /// property's value is the address itself, and no symbol is involved.
+    pub(crate) fn address(value: i64) -> Self {
+        Self {
+            address: Some(value),
+            ..Self::new("")
+        }
+    }
+
+    /// The constant address the property's value is, when it is one.
+    pub fn constant_address(&self) -> Option<i64> {
+        self.address
+    }
+
+    /// Whether the symbol is a C variable rather than a function.
+    pub fn is_global(&self) -> bool {
+        self.global
     }
 
     /// Whether the value is what the call's result points to rather than the result itself.
@@ -376,6 +424,19 @@ impl<'a> KlibBodyCallable<'a> {
     /// are its extension receiver, if any, then its value parameters; a member's or a
     /// context-taking declaration's layout is not read from here, so it names none.
     pub(crate) fn non_null_after_return(self) -> Vec<usize> {
+        self.operand_positions(crate::contracts::Contract::non_null_after_return)
+    }
+
+    /// The positions of the boolean operands the contract promises are true once a call returns
+    /// normally (`returns() implies value`), laid out as [`Self::non_null_after_return`] does.
+    pub(crate) fn true_after_return(self) -> Vec<usize> {
+        self.operand_positions(crate::contracts::Contract::true_after_return)
+    }
+
+    fn operand_positions(
+        self,
+        concluded: fn(&crate::contracts::Contract) -> Vec<crate::contracts::ParamRef>,
+    ) -> Vec<usize> {
         use crate::contracts::ParamRef;
         let extension = match self.kind {
             ExternalCallableKind::TopLevel => 0,
@@ -386,7 +447,7 @@ impl<'a> KlibBodyCallable<'a> {
             return Vec::new();
         }
         self.contract
-            .map(crate::contracts::Contract::non_null_after_return)
+            .map(concluded)
             .unwrap_or_default()
             .into_iter()
             .filter_map(|param| match param {
@@ -665,6 +726,84 @@ impl ExternalCallableRealization {
     }
 }
 
+/// A position among external declarations that does not depend on the order a provider numbered
+/// them in. An external identity is an opaque number assigned when a declaration is first
+/// touched, so which declaration is lower depends on which program touched it first; anything that
+/// orders declarations for emission orders by this instead.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ExternalDeclarationOrder {
+    /// A serialized declaration, by its module and exact signature.
+    Klib(KlibDependencyCallable),
+    /// The compiler-owned `invoke` of a language function classifier, by that classifier.
+    LanguageInvoke(TypeName),
+    /// A declaration of a provider that numbers its identities once per compilation, in an order
+    /// that compilation alone determines. Only a provider with no shared numbering answers this.
+    ProviderLocal(u32),
+}
+
+impl ExternalDeclarationOrder {
+    /// The position of the declaration `identity` names, from what its realization publishes.
+    pub fn of(
+        identity: crate::fir::ExternalCallableId,
+        dependency_callable: Option<&KlibDependencyCallable>,
+        semantic_role: Option<crate::types::SemanticCallRole>,
+        declaration_owner: Option<SemanticCallableOwner>,
+        has_declaration_signature: bool,
+    ) -> Self {
+        if let Some(dependency) = dependency_callable {
+            return Self::Klib(dependency.clone());
+        }
+        match (semantic_role, declaration_owner) {
+            (
+                Some(crate::types::SemanticCallRole::KotlinFunctionInvoke),
+                Some(SemanticCallableOwner::Classifier(owner)),
+            ) if !has_declaration_signature => Self::LanguageInvoke(owner),
+            _ => Self::ProviderLocal(identity.raw()),
+        }
+    }
+
+    fn rank(&self) -> u8 {
+        match self {
+            Self::Klib(_) => 0,
+            Self::LanguageInvoke(_) => 1,
+            Self::ProviderLocal(_) => 2,
+        }
+    }
+}
+
+impl Ord for ExternalDeclarationOrder {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (Self::Klib(left), Self::Klib(right)) => left.cmp(right),
+            (Self::LanguageInvoke(left), Self::LanguageInvoke(right)) => left.path_cmp(*right),
+            (Self::ProviderLocal(left), Self::ProviderLocal(right)) => left.cmp(right),
+            _ => self.rank().cmp(&other.rank()),
+        }
+    }
+}
+
+impl PartialOrd for ExternalDeclarationOrder {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl ExternalCallableRealization {
+    /// The position of the declaration `identity` names among external declarations.
+    pub fn declaration_order(
+        &self,
+        identity: crate::fir::ExternalCallableId,
+    ) -> ExternalDeclarationOrder {
+        ExternalDeclarationOrder::of(
+            identity,
+            self.dependency_callable.as_ref(),
+            self.callable.semantic_role,
+            self.declaration_owner,
+            self.declaration_signature.is_some(),
+        )
+    }
+}
+
 /// A provider's realization of one normalized Kotlin property. FIR carries only its opaque
 /// identity; callers read the semantic name and the independently interned physical accessors here.
 #[derive(Clone, Debug)]
@@ -754,6 +893,7 @@ impl LibraryCallable {
             name: name.into(),
             physical_name: None,
             reflection_name: None,
+            multifile_facade: None,
             compiler_intrinsic: None,
             semantic_role: None,
             property_accessor_role: None,

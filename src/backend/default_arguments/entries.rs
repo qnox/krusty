@@ -196,9 +196,11 @@ fn is_publishable(ir: &IrFile, function: FunId) -> bool {
     let declaration = &ir.functions[function as usize];
     let reachable = match declaration.dispatch_receiver {
         None => declaration.body.is_some(),
+        // A member of a class the file does not declare is a dependency's member emitted as a
+        // function of its receiver, which any module names by the class's own identity.
         Some(owner) => ir
             .class_id_by_name(owner)
-            .is_some_and(|class| !ir.local_class_name_provenance.contains_key(&class)),
+            .is_none_or(|class| !ir.local_class_name_provenance.contains_key(&class)),
     };
     reachable && !ir.inline_only_fns.contains(&function) && declares_defaults(ir, function)
 }
@@ -283,7 +285,12 @@ fn forward(ir: &IrFile, declaration: FunId, form: Option<StaticForm>) -> Option<
         function.body?;
         return form.map(Forward::Static);
     };
-    let class = ir.class_id_by_name(owner)?;
+    // A member of a class the file does not declare is a dependency's member emitted as a function
+    // of its receiver: there is no slot to dispatch through, so the entry calls it directly.
+    let Some(class) = ir.class_id_by_name(owner) else {
+        function.body?;
+        return Some(Forward::Direct);
+    };
     let class_declaration = &ir.classes[class as usize];
     if class_declaration.is_value {
         function.body?;
@@ -388,6 +395,13 @@ fn build(
         dispatch_receiver: None,
         param_checks: Vec::new(),
     });
+    // The entry's frame names the type parameters its declaration declares, so it declares them
+    // too. A declaration with no signature record declares none, and its entry needs no record.
+    if let Some(declared) = ir.signatures.get(&declaration) {
+        let mut signature = declared.clone();
+        signature.params = ir.functions[entry as usize].params.clone();
+        ir.signatures.insert(entry, signature);
+    }
     // A parameter the declaration receives as a shared cell is received as the same cell here,
     // and forwarded to it as one.
     let cells = ir

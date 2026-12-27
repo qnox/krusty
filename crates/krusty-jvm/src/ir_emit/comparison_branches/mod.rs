@@ -562,6 +562,11 @@ impl Emitter<'_> {
             return true;
         }
         if self.is_class_value_equality(op, lhs, rhs) {
+            // A class literal marks no line, so the comparison's own mark, written at its start as
+            // every call's is, is the first one a later operand line would otherwise precede.
+            if let Some((expression, line)) = self.comparison_line.filter(|&(_, line)| line != 0) {
+                self.mark_expression_line(expression, line, code);
+            }
             for operand in [lhs, rhs] {
                 self.emitting(operand, |this| this.emit_class_value_token(operand, code));
             }

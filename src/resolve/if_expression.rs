@@ -1,6 +1,7 @@
 //! `if` expression checking and continuation-flow publication.
 
 use crate::ast::{BinOp, Expr, ExprId};
+use crate::diag::Span;
 use crate::types::Ty;
 
 use super::receiver_flow::CompletedFlow;
@@ -44,7 +45,15 @@ impl Checker<'_> {
             // conditional's context asks for another. `v: T` in the false branch of `v !is A`
             // reads as `A`, but the same value is still `T`; project it while this branch's lexical
             // flow frame is alive so the enclosing join does not widen `T & A` to `Any?`.
-            let projected = c.recorded_branch_type_for_expected(scope, branch, actual, expected);
+            let projected = match c.declared_branch_read(scope, branch, actual, expected) {
+                Some(declared) => {
+                    if declared != actual {
+                        c.record_branch_flow_type(branch, actual);
+                    }
+                    declared
+                }
+                None => c.recorded_branch_type_for_expected(scope, branch, actual, expected),
+            };
             if projected != actual {
                 // The numeric conversion already records the adaptation. The arithmetic
                 // expression keeps its operand width, so `2147483647 + 1` wraps as `Int`
@@ -75,10 +84,16 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         e: ExprId,
         wanted: Wanted,
-        cond: ExprId,
-        then_branch: ExprId,
-        else_branch: Option<ExprId>,
     ) -> Ty {
+        let &Expr::If {
+            cond,
+            then_branch,
+            else_branch,
+            ..
+        } = self.file.expr(e)
+        else {
+            unreachable!("expr_inner_if is dispatched on an `if`");
+        };
         let t = {
             let ct = self.expr(scope, cond);
             self.expect_assignable(Ty::Boolean, ct, self.span(cond), "if condition");
@@ -184,6 +199,7 @@ impl Checker<'_> {
                         e,
                     );
                     self.record_flexible_join(e, [then_branch, eb], result, false);
+                    self.record_conditional_flow_type(e, [(then_branch, tt), (eb, et)]);
                     self.complete_conditional_branches(
                         scope,
                         e,
@@ -210,6 +226,14 @@ impl Checker<'_> {
                 None => {
                     self.record_flexible_join(e, std::iter::empty(), Ty::Unit, false);
                     self.report_unbound_conditional_branch(scope, then_branch);
+                    if self.file.used_as_expression(e) {
+                        let keyword = self.span(e);
+                        self.diags.error_named(
+                            Span::new(keyword.lo, keyword.lo + 2),
+                            crate::diag::names::INVALID_IF_AS_EXPRESSION,
+                            "'if' must have both main and 'else' branches when used as an expression.",
+                        );
+                    }
                     let (false_reads, false_intersections) =
                         self.implicit_false_edge_state(scope, cond, &locals, &entry_reads);
                     let else_exit = control_flow_join::LocalFlowExit {

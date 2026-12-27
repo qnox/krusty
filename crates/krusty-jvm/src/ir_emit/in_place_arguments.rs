@@ -1,7 +1,8 @@
 //! Emission-side admission for reading an `@InlineOnly` call's arguments in place.
 
-use krusty::ir::{Callee, IrBinOp, IrExpr, IrFile, IrIntrinsic, IrTypeOp};
+use krusty::ir::{Callee, IrBinOp, IrExpr, IrFile, IrIntrinsic, IrTypeOp, NullCheck};
 use krusty::libraries::InlineKind;
+use krusty::types::TyKind;
 
 use super::Emitter;
 
@@ -144,7 +145,8 @@ impl EmittedShape for Emitter<'_> {
 /// An intrinsic the backend writes as its operands and an instruction or invoke, with no
 /// temporary: an array or string access, a comparison's `compare`, an enum's `name()`, a
 /// `toString` of a nullable or unsigned value, a primitive array's `newarray`, a nullable
-/// floating-point `areEqual`. An intrinsic that splices an inline template (`enumValueOf`,
+/// floating-point `areEqual`, an `enumValueOf` of a named enum (its `E.valueOf` invoke). An
+/// intrinsic that splices an inline template (`enumValueOf` of a reified parameter,
 /// `enumEntries`), throws (`assert`) or builds a type (`typeOf`) keeps the stored path.
 fn straight_line_intrinsic(operation: &IrIntrinsic) -> bool {
     matches!(
@@ -162,6 +164,10 @@ fn straight_line_intrinsic(operation: &IrIntrinsic) -> bool {
             | IrIntrinsic::UnsignedToString { .. }
             | IrIntrinsic::PrimitiveArrayNew { .. }
             | IrIntrinsic::Ieee754Equals { .. }
+    ) || matches!(
+        operation,
+        IrIntrinsic::EnumValueOf { classifier }
+            if matches!(classifier.non_null().kind(), TyKind::Obj(..))
     )
 }
 
@@ -249,6 +255,10 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
         // A template is `String.valueOf`, a `StringBuilder` chain or one `invokedynamic` over
         // its parts.
         IrExpr::StringConcat(parts, ..) => arguments_movable(ir, parts, shape),
+        // `invokedynamic` over the captured values: a lambda literal stores nothing, as kotlinc's
+        // `error("${items.joinToString { it.name }}")` keeps the exception on the stack while the
+        // template is built.
+        IrExpr::Lambda { captures, .. } => arguments_movable(ir, captures, shape),
         IrExpr::KClassLiteral { value, .. } => {
             value.is_none_or(|value| evaluates_without_local_writes(ir, value, shape))
         }
@@ -256,6 +266,8 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
         // leave everything on the stack and declare no locals.
         IrExpr::ReifiedClassMarker { .. } => true,
         IrExpr::PrimitiveNeg { operand, .. } => evaluates_without_local_writes(ir, *operand, shape),
+        // `E.valueOf(name)`: the name and one `invokestatic`.
+        IrExpr::EnumValueOf { arg, .. } => evaluates_without_local_writes(ir, *arg, shape),
         IrExpr::When { branches, .. } => branches.iter().all(|&(condition, result)| {
             condition.is_none_or(|condition| evaluates_without_local_writes(ir, condition, shape))
                 && evaluates_without_local_writes(ir, result, shape)
@@ -271,10 +283,16 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
             operand: receiver, ..
         }
         | IrExpr::LateinitInitialized { receiver, .. }
-        | IrExpr::NewArray { size: receiver, .. }
-        | IrExpr::NotNullAssert {
-            operand: receiver, ..
-        } => evaluates_without_local_writes(ir, *receiver, shape),
+        | IrExpr::NewArray { size: receiver, .. } => {
+            evaluates_without_local_writes(ir, *receiver, shape)
+        }
+        // A source `!!` is the value, a `dup` and `checkNotNull`. An implicit check over a Java
+        // value is lowered through a temporary the argument's code stores, so kotlinc keeps the
+        // whole call on the stored path: `String(out.toByteArray())` evaluates the array first.
+        IrExpr::NotNullAssert {
+            operand,
+            check: NullCheck::Source,
+        } => evaluates_without_local_writes(ir, *operand, shape),
         IrExpr::PropertyRead { receiver, .. }
         | IrExpr::EnumEntry {
             self_receiver: receiver,

@@ -380,6 +380,13 @@ impl KlibIrArena {
                 KlibIrExprKind::ConstructorCall { access, .. }
                 | KlibIrExprKind::DelegatingConstructorCall(access)
                 | KlibIrExprKind::EnumConstructorCall(access) => calls.push(&access.symbol),
+                // A read of a field of the class the body belongs to is a read of the property
+                // when the target owns the class's layout, so its getter is called.
+                KlibIrExprKind::GetField {
+                    symbol,
+                    receiver: Some(_),
+                    ..
+                } => calls.extend(self.field_getter(symbol)),
                 _ => {}
             }
         }

@@ -30,7 +30,7 @@ impl DependencyAccessPolicy for KlibLibraries {
         identity: Option<crate::fir::ExternalCallableId>,
         _owner: TypeName,
     ) -> bool {
-        identity.is_some_and(|identity| self.identities.internal_friend(identity))
+        identity.is_some_and(|identity| self.per.identities.internal_friend(identity))
     }
 }
 

@@ -148,6 +148,24 @@ impl Emitter<'_> {
         }
     }
 
+    /// Advance the line in effect through the `Unit` returns that follow a statement which cannot
+    /// complete. kotlinc generates them before its dead-code pass removes them, and each marks its
+    /// line once its value is evaluated, so the live code after them restates its own line rather
+    /// than finding it already in effect: `leaf(d); return` at the end of a suspend function's
+    /// branch is one returning call, then the explicit `return` on its own line, dead.
+    pub(super) fn mark_dead_returns(&mut self, dead: &[ExprId], code: &mut CodeBuilder) {
+        for &statement in dead {
+            let returns_unit = match self.ir.expr(statement) {
+                IrExpr::Return(None) => true,
+                IrExpr::Return(Some(value)) => matches!(self.ir.expr(*value), IrExpr::UnitInstance),
+                _ => false,
+            };
+            if returns_unit {
+                self.mark_return(statement, code);
+            }
+        }
+    }
+
     /// Mark the actual return instruction after any active `finally` blocks have run.
     ///
     /// An implicit expression-body return uses the body's closing line. An explicit return uses
@@ -342,6 +360,7 @@ impl Emitter<'_> {
         if self.ir.callable_scopes.contains(&expression)
             || self.ir.dispatch_line(expression).is_some()
             || crate::line_numbers::is_offsetless_empty_factory_array(self.ir, expression)
+            || self.ir.short_circuits.contains_key(&expression)
         {
             return None;
         }

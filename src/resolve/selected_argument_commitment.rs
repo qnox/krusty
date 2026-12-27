@@ -730,6 +730,11 @@ impl Checker<'_> {
                         .get(parameter)
                         .copied()
                         .unwrap_or(false)
+                        || call_sig
+                            .enhanced_params
+                            .get(parameter)
+                            .copied()
+                            .unwrap_or(false)
                         || matches!(callee, CalleeDeclaration::Member { member, .. }
                             if self.parameter_expectation_is_enhanced(call, member, parameter))),
                 callback_declaration,
@@ -747,6 +752,9 @@ impl Checker<'_> {
             has_receiver,
             implicit_lambda_label,
         );
+        if !vararg_element && call_sig.java_warning_nonnull_params.get(parameter) == Some(&true) {
+            self.note_java_nullable_argument(call, argument, callee, actual, expected);
+        }
         self.finalized_selected_argument_binding(
             scope,
             argument,
@@ -912,6 +920,7 @@ impl Checker<'_> {
         } else {
             self.clear_selected_generic_call(expression);
         }
+        self.note_java_nullable_indexed(expression, selected, params, vararg, indices, false);
         self.commit_selected_argument_slots(expression, slots, defaults)
     }
 

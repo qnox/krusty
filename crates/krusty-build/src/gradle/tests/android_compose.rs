@@ -12,7 +12,8 @@ const AGP_VERSION: &str = "9.4.1";
 /// partial: the Kotlin task for `:app` is handed to kotlinc, and its classes are the ones a
 /// kotlinc-only build writes.
 ///
-/// Needs `ANDROID_HOME` and Gradle 9.6 or newer (AGP 9.4), so CI runs it on those lanes.
+/// Needs `ANDROID_HOME` with `platforms;android-36` and `build-tools;36.0.0` installed, and Gradle
+/// 9.6 or newer (AGP 9.4), so CI runs it on those lanes.
 #[test]
 #[ignore = "downloads Gradle, the Android Gradle plugin, the Kotlin Gradle plugin and Compose"]
 fn android_compose_app_is_compiled_by_krusty_with_a_handoff_for_what_it_refuses() {

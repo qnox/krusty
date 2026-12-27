@@ -36,7 +36,7 @@ pub use signature_tree::SignatureTree;
 const NATIVE_INTEROP_LIBRARY_MASK: u64 = 0b100;
 
 /// One exact qualified path in a public KLIB signature.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct KlibNamePath {
     /// Shared, so the many references a body makes to one declaration do not each copy its path.
     segments: std::sync::Arc<[String]>,
@@ -70,7 +70,7 @@ pub(crate) struct KlibDeclarationPath {
 ///
 /// Both qualified paths, the member id, and the semantic mask participate in equality and hashing.
 /// A member-id collision therefore cannot alias two declarations with different exact paths.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct KlibPublicIdSignature {
     package: KlibNamePath,
     declaration: KlibNamePath,
@@ -114,6 +114,24 @@ impl KlibPublicIdSignature {
 
     pub fn mask(&self) -> u64 {
         self.mask
+    }
+
+    /// The class that declares this member: the same package and the declaration path without
+    /// its last segment, as a class is identified (no member id, no mask). `None` for a
+    /// top-level declaration.
+    pub(crate) fn owner_class(&self) -> Option<Self> {
+        let (_, owner) = self.declaration.segments.split_last()?;
+        if owner.is_empty() {
+            return None;
+        }
+        Some(Self {
+            package: self.package.clone(),
+            declaration: KlibNamePath {
+                segments: owner.into(),
+            },
+            member_id: None,
+            mask: 0,
+        })
     }
 
     /// This member's exact identity as a member of `class`: the same member segment, member id
@@ -284,7 +302,7 @@ impl KlibPublicIdSignature {
 
 /// Kotlin's `AccessorIdSignature`: a getter or setter of a public property, named by the
 /// property's identity, the accessor's name (`<get-size>`) and the accessor's own member id.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct KlibAccessorIdSignature {
     property: KlibPublicIdSignature,
     name: std::sync::Arc<str>,
@@ -350,7 +368,7 @@ impl KlibAccessorIdSignature {
 /// A function, property, or class carries its public signature; a property accessor carries the
 /// accessor signature nested in its property's. This is the join key between a selected metadata
 /// declaration and its decoded IR body; it is never derived from a declaration spelling.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum KlibDeclarationSignature {
     Public(KlibPublicIdSignature),
     Accessor(KlibAccessorIdSignature),

@@ -27,3 +27,30 @@ fn an_inlined_lambda_value_class_result_keeps_the_call_representation() {
         );
     }
 }
+
+/// A lambda whose function type returns a supertype of the value class its body produces boxes the
+/// value itself, as kotlinc's lambda method does, whether the inline function is in this module or
+/// a library. krusty left the carrier where the supertype was expected (moshi's
+/// `associateBy({ it.signature }, { Invokable.InvokableMethod(it) })`).
+#[test]
+fn an_inlined_lambda_boxes_a_value_class_upcast_by_its_function_type() {
+    const UPCAST: &str = include_str!("box_regressions/anInlinedLambdaValueClassUpcastResult.kt");
+    common::expect_box_ok_with_stdlib(
+        &common::portable_sources::for_jvm(UPCAST),
+        "InlineLambdaValueClassUpcast",
+    );
+    let classes = common::classes_against_kotlinc_module(&[(
+        "InlineLambdaValueClassUpcast.kt",
+        &common::portable_sources::for_jvm(UPCAST),
+    )]);
+    assert_eq!(
+        classes.krusty.keys().collect::<Vec<_>>(),
+        classes.reference.keys().collect::<Vec<_>>()
+    );
+    for (class, reference) in &classes.reference {
+        assert!(
+            classes.krusty[class] == *reference,
+            "{class} differs from kotlinc"
+        );
+    }
+}

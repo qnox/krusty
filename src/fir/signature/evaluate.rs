@@ -199,16 +199,16 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                     spread: argument.spread,
                 });
             }
-            if wrapped_contextual_call(argument.value, graph) {
+            let defer_to_expectation = |argument: &'a SigCallArgument| {
                 // The type is only an overload-probing placeholder. `contextual_call` makes the
                 // semantic adapter ignore it as evidence and return the selected parameter; final
-                // materialization then re-evaluates the wrapped call under that expectation.
+                // materialization then re-evaluates the call under that expectation.
                 let placeholder = ResolvedTy::new(Ty::ty_param(
                     "\0sig:wrapped-contextual-call-result",
                     Ty::nullable(Ty::obj("kotlin/Any")),
                 ))
                 .expect("a signature-only type variable is publishable inside graph evaluation");
-                return Ok(SigCallArgumentProbe::Typed(ResolvedSigCallArgument {
+                SigCallArgumentProbe::Typed(ResolvedSigCallArgument {
                     ty: placeholder,
                     origin: argument.origin,
                     name,
@@ -218,9 +218,12 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                     trailing_lambda: argument.trailing_lambda,
                     contextual_call: true,
                     wrapped_contextual_call: true,
-                }));
+                })
+            };
+            if wrapped_contextual_call(argument.value, graph) {
+                return Ok(defer_to_expectation(argument));
             }
-            let ty = evaluate_expression(
+            let ty = match evaluate_expression(
                 semantics,
                 owner,
                 argument.value,
@@ -228,7 +231,16 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                 demand,
                 memo,
                 computing,
-            )?;
+            ) {
+                Ok(ty) => ty,
+                // A call whose own postponed lambda needs a variable only the enclosing
+                // parameter fixes (`sortedWith(compareBy { it.id })`) cannot be typed before that
+                // parameter is selected; it is re-evaluated under it.
+                Err(_) if call_with_postponed_lambda(argument.value, graph) => {
+                    return Ok(defer_to_expectation(argument));
+                }
+                Err(error) => return Err(error),
+            };
             Ok(SigCallArgumentProbe::Typed(ResolvedSigCallArgument {
                 ty,
                 origin: argument.origin,
@@ -549,6 +561,20 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             } else {
                 evaluate_expression(semantics, owner, result, graph, demand, memo, computing)
             };
+            // A tail whose expectation still names this builder frame's variables is typed once,
+            // on its own: its type is a lower bound of those variables, which the frame solves
+            // from the whole body. The tail then publishes the frame's solution, as kotlinc
+            // completes the postponed call once its variables are fixed.
+            let evaluated_result = match evaluated_result {
+                Ok(tail) if !thread_expected && expected_result.get() != Ty::Unit => Ok(semantics
+                    .contextual_function_result(contextual_declaration, tail, expected_result)
+                    .ok()
+                    .and_then(|_| {
+                        semantics.solved_scoped_expectation(contextual_declaration, expected_result)
+                    })
+                    .unwrap_or(tail)),
+                evaluated => evaluated,
+            };
             // The result is related to the expected one while the lambda's constraint frame is
             // still active: a discarded tail typed by a postponed variable constrains it to `Unit`.
             let result = match evaluated_result {
@@ -858,6 +884,22 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             demand: &'state mut dyn FnMut(DeclarationId) -> Result<ResolvedSignature, DiagnosticId>,
             memo: &'state mut HashMap<SigExprId, ResolvedTy>,
             computing: &'state mut crate::fx_hash::HashSet<SigExprId>,
+        }
+
+        /// Whether `expression` is a call that passes a lambda literal.
+        fn call_with_postponed_lambda(expression: SigExprId, graph: &SignatureGraph) -> bool {
+            let arguments = match graph.expr(expression) {
+                Some(SigExpr::Call { arguments, .. } | SigExpr::MemberCall { arguments, .. }) => {
+                    arguments
+                }
+                _ => return false,
+            };
+            graph.call_arguments(arguments).iter().any(|argument| {
+                matches!(
+                    graph.expr(argument.value),
+                    Some(SigExpr::ContextualFunction { .. })
+                )
+            })
         }
 
         /// Whether an outer parameter expectation can reach a call only through a result wrapper.
@@ -1648,6 +1690,28 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                             "a contextual type expression must retain its declaration scope",
                         );
                         semantics.resolve_contextual_type(scope, origin, syntax, expected, graph)
+                    }
+                    SigExpr::RuntimeTypeOperand {
+                        operand,
+                        syntax,
+                        scope,
+                        origin,
+                    } => {
+                        let scope = graph
+                            .scope(scope)
+                            .expect("a runtime type operand must retain its declaration scope");
+                        let mut operand = || {
+                            evaluate_expression(
+                                semantics, owner, operand, graph, demand, memo, computing,
+                            )
+                        };
+                        semantics.resolve_runtime_type_operand(
+                            scope,
+                            origin,
+                            syntax,
+                            &mut operand,
+                            graph,
+                        )
                     }
                     SigExpr::Value(selection) => {
                         let selection = graph
@@ -2636,7 +2700,9 @@ fn result_abbreviation<S: SignatureSemantics>(
                 expression: SigExprId,
             ) -> Option<ResolvedTypeAbbreviation> {
                 match graph.expr(expression)? {
-                    SigExpr::Type { origin, .. } => semantics.type_result_abbreviation(origin),
+                    SigExpr::Type { origin, .. } | SigExpr::RuntimeTypeOperand { origin, .. } => {
+                        semantics.type_result_abbreviation(origin)
+                    }
                     SigExpr::Nullable(base)
                     | SigExpr::NonNullable(base)
                     | SigExpr::NotNullOperator(base) => {
@@ -2651,7 +2717,7 @@ fn result_abbreviation<S: SignatureSemantics>(
         }
         // A written type is the value of an `as` cast: its type carries the alias it was spelled
         // through.
-        SigExpr::Type { origin, .. } => {
+        SigExpr::Type { origin, .. } | SigExpr::RuntimeTypeOperand { origin, .. } => {
             let root = semantics.type_result_abbreviation(origin);
             // A written application's arguments are expressions of their own, and one spelled
             // through an alias abbreviates its place in the result (`List<Handler>`). An alias use
@@ -2731,7 +2797,9 @@ fn type_argument_abbreviation<S: SignatureSemantics>(
     argument: SigExprId,
 ) -> Option<ResolvedTypeAbbreviation> {
     match graph.expr(argument)? {
-        SigExpr::Type { origin, .. } => semantics.type_result_abbreviation(origin),
+        SigExpr::Type { origin, .. } | SigExpr::RuntimeTypeOperand { origin, .. } => {
+            semantics.type_result_abbreviation(origin)
+        }
         _ => None,
     }
 }

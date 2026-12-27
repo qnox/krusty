@@ -91,7 +91,7 @@ impl Checker<'_> {
             if self.conditional_branches_admit_expected(expression, expected) {
                 expected
             } else {
-                self.expr_access_path(expression)
+                self.flow_read_path(expression)
                     .map(|path| self.lookup_intersection_narrowing(scope, &path))
                     .into_iter()
                     .flatten()
@@ -147,7 +147,7 @@ impl Checker<'_> {
         );
         let selected_intersection_projection = contextual != nominal
             && (self
-                .expr_access_path(expression)
+                .flow_read_path(expression)
                 .map(|path| self.lookup_intersection_narrowing(scope, &path))
                 .is_some_and(|constituents| constituents.contains(&contextual))
                 || self

@@ -4,11 +4,14 @@
 use std::io;
 
 use super::{malformed, put_list, put_str, Payload};
-use crate::fir::{ClassHeader, ClassKind, ClassStatus, MemberKind, MemberStatus, Modality};
+use crate::fir::{
+    ClassKind, ClassStatus, MemberHeader, MemberKind, MemberStatus, Modality, ModuleHeaders,
+    ModuleStatuses, Visibility,
+};
 use krusty_plugin_api::ir::ClassName;
 
-pub(super) fn put_headers(payload: &mut Vec<u8>, headers: &[ClassHeader]) {
-    put_list(payload, headers, |payload, header| {
+pub(super) fn put_headers(payload: &mut Vec<u8>, headers: &ModuleHeaders) {
+    put_list(payload, &headers.classes, |payload, header| {
         put_class(payload, &header.name);
         payload.push(match header.kind {
             ClassKind::Class => 0,
@@ -17,19 +20,39 @@ pub(super) fn put_headers(payload: &mut Vec<u8>, headers: &[ClassHeader]) {
             ClassKind::Enum => 3,
             ClassKind::Annotation => 4,
         });
+        put_visibility(payload, header.visibility);
         put_modality(payload, header.modality);
         put_list(payload, &header.annotations, put_class);
         put_list(payload, &header.supertypes, put_class);
-        put_list(payload, &header.members, |payload, member| {
-            payload.push(match member.kind {
-                MemberKind::Function => 0,
-                MemberKind::Property => 1,
-            });
-            put_str(payload, &member.name);
-            put_modality(payload, member.modality);
-            payload.push(u8::from(member.is_override));
-            put_list(payload, &member.annotations, put_class);
-        });
+        put_list(payload, &header.members, put_member);
+    });
+    put_list(payload, &headers.callables, |payload, header| {
+        put_str(payload, &header.package);
+        put_member(payload, &header.callable);
+    });
+}
+
+fn put_member(payload: &mut Vec<u8>, member: &MemberHeader) {
+    payload.push(match member.kind {
+        MemberKind::Function => 0,
+        MemberKind::Val => 1,
+        MemberKind::Var => 2,
+        MemberKind::PrimaryConstructor => 3,
+        MemberKind::SecondaryConstructor => 4,
+    });
+    put_str(payload, &member.name);
+    put_visibility(payload, member.visibility);
+    put_modality(payload, member.modality);
+    payload.push(u8::from(member.is_override));
+    put_list(payload, &member.annotations, put_class);
+}
+
+fn put_visibility(payload: &mut Vec<u8>, visibility: Visibility) {
+    payload.push(match visibility {
+        Visibility::Public => 0,
+        Visibility::Internal => 1,
+        Visibility::Protected => 2,
+        Visibility::Private => 3,
     });
 }
 
@@ -61,20 +84,26 @@ fn read_modality(payload: &mut Payload) -> io::Result<Option<Modality>> {
     })
 }
 
-pub(super) fn read_statuses(payload: &mut Payload) -> io::Result<Vec<ClassStatus>> {
-    payload.list(|payload| {
+pub(super) fn read_statuses(payload: &mut Payload) -> io::Result<ModuleStatuses> {
+    let classes = payload.list(|payload| {
         Ok(ClassStatus {
             modality: read_modality(payload)?,
-            members: payload.list(|payload| {
-                Ok(MemberStatus {
-                    modality: read_modality(payload)?,
-                    is_override: match payload.byte()? {
-                        0 => false,
-                        1 => true,
-                        tag => return Err(malformed(format!("unknown override flag {tag}"))),
-                    },
-                })
-            })?,
+            members: payload.list(read_member_status)?,
         })
+    })?;
+    Ok(ModuleStatuses {
+        classes,
+        callables: payload.list(read_member_status)?,
+    })
+}
+
+fn read_member_status(payload: &mut Payload) -> io::Result<MemberStatus> {
+    Ok(MemberStatus {
+        modality: read_modality(payload)?,
+        is_override: match payload.byte()? {
+            0 => false,
+            1 => true,
+            tag => return Err(malformed(format!("unknown override flag {tag}"))),
+        },
     })
 }

@@ -38,6 +38,7 @@ pub(super) fn emit_enum_entry_subclass(
             .map(|(_, parameter)| parameter.as_str())
             .or(field.type_param.as_deref());
         let signature = signature_formatter
+            .for_field(c, &field.name)
             .field_signature(
                 &field.ty,
                 type_parameter,
@@ -122,16 +123,18 @@ pub(super) fn emit_enum_entry_subclass(
         for (index, &ty) in enum_prefix.iter().enumerate() {
             e.frame.enter(FrameKey::Parameter(index as u16), ty);
         }
-        for &statement in &c.super_arg_prelude {
-            e.emit(statement, &mut ctor);
-        }
-        e.emit_constructor_delegation_arguments(
-            &c.super_args,
-            &c.super_ctor_params,
-            &enum_prefix,
-            None,
-            &mut ctor,
-        );
+        e.with_implicit_callable_scope(|e| {
+            for &statement in &c.super_arg_prelude {
+                e.emit(statement, &mut ctor);
+            }
+            e.emit_constructor_delegation_arguments(
+                &c.super_args,
+                &c.super_ctor_params,
+                &enum_prefix,
+                None,
+                &mut ctor,
+            );
+        });
         let mut super_params = enum_prefix.to_vec();
         super_params.extend(jvm_tys(&c.super_ctor_params));
         let super_defaults = ir

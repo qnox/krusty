@@ -62,4 +62,11 @@ impl SourceDebug {
     pub fn current(&self) -> Option<SourceFileId> {
         self.current
     }
+
+    /// The line count of the file this IR lowers, the floor of its source line count.
+    pub fn current_line_count(&self) -> u32 {
+        self.current
+            .and_then(|current| self.file(current))
+            .map_or(0, |file| file.line_count)
+    }
 }

@@ -298,7 +298,8 @@ fn directive_plugins(
 ) -> DirectivePlugins {
     use krusty::compilation_target::CompilationTarget;
     use krusty::plugins::cli::{
-        PluginConfig, PluginOption, ATOMICFU_PLUGIN_ID, COMPOSE_PLUGIN_ID, SERIALIZATION_PLUGIN_ID,
+        PluginConfig, PluginOption, ATOMICFU_PLUGIN_ID, COMPOSE_PLUGIN_ID, POWER_ASSERT_PLUGIN_ID,
+        SERIALIZATION_PLUGIN_ID,
     };
     use krusty::plugins::registry::{Activation, PluginRegistry};
     if matches!(target, CompilationTarget::Jvm | CompilationTarget::Js) {
@@ -342,7 +343,9 @@ fn directive_plugins(
         classpath: &[],
         module_name: "box",
         codegen_host: false,
-        module_ir_host: true,
+        // The Power-Assert cases are krusty's rewrite's; its plugin jar's own run under a host is
+        // `plugin_host_compiler_e2e`'s.
+        module_ir_host: !config.configures(POWER_ASSERT_PLUGIN_ID),
         reproduced_releases: &reproduced_releases,
     });
     let errors = resolved
@@ -356,11 +359,12 @@ fn directive_plugins(
     }
     for corpus in &corpora {
         match corpus.plugin.as_str() {
-            "atomicfu" | "serialization" | "compose" => {
+            "atomicfu" | "serialization" | "compose" | "powerassert" => {
                 let id = match corpus.plugin.as_str() {
                     "atomicfu" => ATOMICFU_PLUGIN_ID,
                     "serialization" => SERIALIZATION_PLUGIN_ID,
                     "compose" => COMPOSE_PLUGIN_ID,
+                    "powerassert" => POWER_ASSERT_PLUGIN_ID,
                     _ => unreachable!(),
                 };
                 assert!(
@@ -368,12 +372,6 @@ fn directive_plugins(
                     "the {} compiler plugin ({id}) was not activated: {:?}",
                     corpus.plugin,
                     resolved.native.plugin_ids()
-                );
-            }
-            "powerassert" => {
-                assert!(
-                    !resolved.hosted_jars.is_empty(),
-                    "the powerassert compiler plugin was not scheduled for module-IR hosting"
                 );
             }
             other => panic!("no plugin id is known for the {other} corpus"),

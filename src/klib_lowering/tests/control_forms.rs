@@ -77,6 +77,29 @@ fn short_circuit_operators_lower_as_the_source_operators_do() {
     );
 }
 
+/// A comma-separated `when` branch (`4, 6 -> ...`) is serialized by older compilers as a `when`
+/// whose origin is `WHEN_COMMA`; it lowers as the `||` of its conditions.
+#[test]
+fn a_comma_list_of_when_conditions_lowers_as_an_or() {
+    let comma = boolean_operator(|body, a, b| {
+        let constant = body.boolean(true);
+        let otherwise = body.otherwise();
+        body.branches(
+            "WHEN_COMMA",
+            vec![(a, constant), (otherwise, b)],
+            T::Boolean,
+        )
+    });
+    assert_eq!(
+        lowered_f(&comma),
+        source_body(
+            "fun f(a: Boolean, b: Boolean): Boolean {\n return a || b\n}\n",
+            "f",
+            2
+        )
+    );
+}
+
 #[test]
 fn a_short_circuit_with_another_constant_declines() {
     let malformed = boolean_operator(|body, a, b| {

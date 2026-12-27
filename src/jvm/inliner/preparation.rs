@@ -28,6 +28,7 @@ pub(super) fn prepare(
     inline_only: bool,
     parameters: &Parameters,
     numbered: bool,
+    enclosing_expansions: usize,
 ) -> MethodNode {
     let mut node = callee.clone();
     add_captured_parameters(&mut node, parameters);
@@ -50,7 +51,10 @@ pub(super) fn prepare(
         } else {
             local.name.as_str()
         };
-        local.name = format!("{prefix}{INLINED_LOCAL_SUFFIX}");
+        local.name = format!(
+            "{prefix}{}",
+            INLINED_LOCAL_SUFFIX.repeat(1 + enclosing_expansions)
+        );
     }
     node
 }

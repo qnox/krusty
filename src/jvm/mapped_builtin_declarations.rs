@@ -11,7 +11,7 @@ mod predefined_enhancements;
 
 pub use predefined_enhancements::{
     classpath_jdk_parameter_rejects_null, classpath_jdk_result_is_not_null,
-    enhance_classpath_jdk_signature, enhance_jdk_signature,
+    enhance_classpath_jdk_signature, enhance_jdk_signature, enhancement_owner,
 };
 
 const SPECIAL_REALIZATIONS_2_4: &str =
