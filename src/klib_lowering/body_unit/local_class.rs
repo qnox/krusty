@@ -60,7 +60,7 @@ impl<'s> Linker<'_, 's> {
             let mut names = secondary_superclasses
                 .iter()
                 .flatten()
-                .map(|(name, _, _)| *name);
+                .map(|(name, _, _, _)| *name);
             if let Some(name) = names.next() {
                 if names.any(|other| other != name) {
                     return Err(KlibBodyDeclineReason::SignatureMismatch(
@@ -71,7 +71,9 @@ impl<'s> Linker<'_, 's> {
             }
         }
         // The initializer lowers the arguments the constructor passes, as its body reads them.
-        if let Some((name, params, target)) = superclass {
+        let mut external_super_constructor = None;
+        if let Some((name, params, target, external)) = superclass {
+            external_super_constructor = external;
             class.superclass = name;
             class.super_ctor_params = params;
             if let Some(target) = target {
@@ -88,6 +90,12 @@ impl<'s> Linker<'_, 's> {
             }
         }
         let class_id = ir.add_class(class);
+        if let Some(target) = external_super_constructor {
+            ir.external_super_constructors.insert(
+                prepared.classifier,
+                crate::ir::IrExternalConstructorTarget::unresolved(target),
+            );
+        }
         // A value class private to its library has no checked declaration of its own: its one
         // field is the declaration, which the target reads to carry the value unboxed.
         if let (true, [field]) = (prepared.value, prepared.fields.as_slice()) {
@@ -834,18 +842,11 @@ impl<'s> Linker<'_, 's> {
         &mut self,
         ir: &mut IrFile,
         superclass: &super::super::same_library_class::LocalSuperclass<'s>,
-    ) -> Result<
-        (
-            crate::types::TypeName,
-            Vec<crate::types::Ty>,
-            Option<crate::ir::IrConstructorTarget>,
-        ),
-        KlibBodyDeclineReason,
-    > {
-        let (declaration, target) = match superclass.constructor {
+    ) -> Result<constructors::LinkedSuperclass, KlibBodyDeclineReason> {
+        let (declaration, target, external) = match superclass.constructor {
             super::super::same_library_class::SuperclassConstructor::Local(signature) => {
                 let linked = self.link_local_constructor(ir, signature)?;
-                (linked.declaration, Some(linked.target))
+                (linked.declaration, Some(linked.target), None)
             }
             super::super::same_library_class::SuperclassConstructor::Library {
                 signature,
@@ -860,7 +861,16 @@ impl<'s> Linker<'_, 's> {
                         "a superclass delegation links to a constructor of another classifier",
                     ));
                 }
-                (linked.declaration, linked.materialized)
+                // A superclass the target lays out itself (a runtime exception) is constructed
+                // from the dependency constructor the delegation selected, as a member class
+                // extending it is.
+                let external = match (linked.materialized, linked.target) {
+                    (None, super::super::body_lowering::ConstructorTarget::External(target)) => {
+                        Some(target)
+                    }
+                    _ => None,
+                };
+                (linked.declaration, linked.materialized, external)
             }
         };
         let params = declaration.declared_parameters().to_vec();
@@ -869,7 +879,7 @@ impl<'s> Linker<'_, 's> {
                 "a superclass delegation passes another number of arguments".to_owned(),
             ));
         }
-        Ok((declaration.classifier, params, target))
+        Ok((declaration.classifier, params, target, external))
     }
 
     /// The object a body of this library reads under the non-public `signature`, installed in
