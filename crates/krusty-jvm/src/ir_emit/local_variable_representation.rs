@@ -709,7 +709,23 @@ impl Emitter<'_> {
                                         },
                                     )
                                 }
-                                None => {
+                                None => 'plain: {
+                                    // A smart cast is kotlinc's implicit cast, which the slot's
+                                    // store materializes at its own declared type.
+                                    if slot_ty.is_reference()
+                                        && !krusty::jvm::names::same_type_descriptor(
+                                            self.value_ty(initializer),
+                                            slot_ty,
+                                        )
+                                    {
+                                        if let Some(uncast) =
+                                            self.uncast_for_declared_consumer(initializer)
+                                        {
+                                            break 'plain PendingInitializerAdaptation::Slot(
+                                                self.emit_consumed_operand(uncast, code),
+                                            );
+                                        }
+                                    }
                                     let value_class_receiver = self
                                         .loads_value_class_local_receiver(declaration, initializer);
                                     let saved = self.operand_lines.suppress_unsigned_local_line;

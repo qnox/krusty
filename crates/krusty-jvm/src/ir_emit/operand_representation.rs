@@ -186,6 +186,18 @@ impl Emitter<'_> {
         let mut distributed = false;
         let source = if self.consumer_narrows_erased_result(expression, expected) {
             self.emit_consumed_operand(expression, code)
+        } else if let Some(operand) = (ir_ty_to_jvm(&expected).is_reference()
+            && !krusty::jvm::names::same_type_descriptor(
+                self.value_ty(expression),
+                ir_ty_to_jvm(&expected),
+            ))
+        .then(|| self.uncast_for_declared_consumer(expression))
+        .flatten()
+        {
+            // A smart cast is kotlinc's implicit cast, which its consumer materializes at its own
+            // declared type: the value is cast once, to what the consumer needs.
+            distributed = self.emit_value_distributing(operand, expected, code);
+            self.value_ty(operand)
         } else {
             distributed = self.emit_value_distributing(expression, expected, code);
             self.value_ty(expression)

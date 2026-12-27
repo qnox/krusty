@@ -1214,6 +1214,27 @@ impl Emitter<'_> {
         uncast
     }
 
+    /// The value a consumer that casts at its own declared type reads in place of a smart cast of
+    /// `expression`: the operand beneath every smart cast, unless that operand leaves an erased
+    /// slot (a shared cell, a generic or suspension result) whose narrowing the cast itself owns.
+    pub(super) fn uncast_for_declared_consumer(&self, expression: ExprId) -> Option<ExprId> {
+        self.consumed_implicit_cast_operand(expression)
+            .filter(|&operand| {
+                self.erased_reference_result(operand).is_none()
+                    && self.transformed_result(operand).is_none()
+                    // The success branch of a safe cast writes the cast the safe cast itself is.
+                    && !matches!(
+                        self.ir.expr(operand),
+                        IrExpr::GetValue(slot) if self.ir.safe_cast_temporaries.iter().any(
+                            |&declaration| matches!(
+                                self.ir.expr(declaration),
+                                IrExpr::Variable { index, .. } if index == slot
+                            )
+                        )
+                    )
+            })
+    }
+
     /// The operand of a cast. A function value's `invoke` result reaches the cast in its erased
     /// `Object` slot, as kotlinc's cast consumes it: the cast names the only class, never the
     /// function type's result first. That result is a value class's box (`kotlin/UIntArray`),
