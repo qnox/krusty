@@ -1746,10 +1746,7 @@ fn fusable_conversions(ir: &IrFile) -> krusty::fx_hash::HashMap<usize, usize> {
             && !(ir
                 .reference
                 .has(krusty::kotlin_version::Quirk::ProjectedFunInterfaceReferenceNotFused)
-                && target
-                    .contravariant_parameters
-                    .iter()
-                    .any(|parameter| *parameter))
+                && target.projects_unbounded_slot())
             && !target.nullable
             && function_target
             // The bound values a fused class stores are the contexts and the receiver.

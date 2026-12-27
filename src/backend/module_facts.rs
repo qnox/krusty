@@ -65,6 +65,57 @@ pub trait BackendClassifierSource {
         is_subclassifier(self, classifier, ancestor)
     }
 
+    /// The one most specific classifier, other than `Any`, that every one of `classifiers` is or
+    /// inherits from: the common supertype kotlinc maps an intersection of them to. Several
+    /// incomparable shared supertypes, or none, name no classifier.
+    fn single_common_supertype(&self, classifiers: &[TypeName]) -> Option<TypeName> {
+        let mut common: Option<Vec<TypeName>> = None;
+        for &classifier in classifiers {
+            let mut ancestors = vec![classifier];
+            let mut seen = crate::fx_hash::HashSet::default();
+            let mut pending = vec![classifier];
+            while let Some(next) = pending.pop() {
+                if !seen.insert(next) {
+                    continue;
+                }
+                if let Some(fact) = self.classifier(next) {
+                    for &supertype in fact.supertypes.iter() {
+                        ancestors.push(supertype);
+                        pending.push(supertype);
+                    }
+                }
+            }
+            common = Some(match common {
+                None => ancestors,
+                Some(shared) => shared
+                    .into_iter()
+                    .filter(|candidate| ancestors.contains(candidate))
+                    .collect(),
+            });
+        }
+        let shared = common?;
+        let mut distinct = Vec::new();
+        for candidate in shared {
+            if candidate != crate::types::wk::any() && !distinct.contains(&candidate) {
+                distinct.push(candidate);
+            }
+        }
+        let shared = distinct;
+        let most_specific = shared
+            .iter()
+            .copied()
+            .filter(|candidate| {
+                !shared
+                    .iter()
+                    .any(|other| other != candidate && self.is_subclassifier(*other, *candidate))
+            })
+            .collect::<Vec<_>>();
+        match most_specific.as_slice() {
+            [only] => Some(*only),
+            _ => None,
+        }
+    }
+
     /// Every interface `classifier` is a proper subclassifier of, through the supertypes its facts
     /// publish, transitively: the interfaces an instance of `classifier` is an instance of.
     fn inherited_interfaces(&self, classifier: TypeName) -> Vec<TypeName> {
