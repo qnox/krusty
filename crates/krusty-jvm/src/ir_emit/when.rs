@@ -648,6 +648,13 @@ impl Emitter<'_> {
                     )
                 {
                     self.emit_consumed_operand(body, code)
+                } else if let Some(boxed) = self
+                    .smart_cast_box(body)
+                    .filter(|_| !ir_ty_to_jvm(&result_ty).is_jvm_scalar())
+                {
+                    // A smart cast to a primitive joined at a reference result is the box it
+                    // tested, as kotlinc's implicit cast leaves it.
+                    self.emit_consumed_operand(boxed, code)
                 } else {
                     self.emit_value(body, code);
                     self.value_ty(body)
