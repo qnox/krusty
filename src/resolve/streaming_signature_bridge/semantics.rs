@@ -1791,6 +1791,21 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     sam.has_receiver,
                     sam.suspend,
                 );
+                // The enclosing call's parameter is this constructor's expected type, delivered
+                // as the function shape of the interface it expects (`Comparator<in String>` as
+                // `(String, String) -> Int`). It fixes the classifier's formals that the written
+                // arguments leave open, so the lambda is entered with those types, not the
+                // formals themselves.
+                let shape = match expected.map(crate::fir::ResolvedTy::get) {
+                    Some(contextual)
+                        if shape.mentions_ty_param()
+                            && matches!(contextual.kind(), TyKind::Fun(_))
+                            && !contextual.mentions_ty_param() =>
+                    {
+                        contextual
+                    }
+                    _ => shape,
+                };
                 return Ok(vec![crate::fir::SigCallArgumentExpectation::deferred(
                     crate::fir::ResolvedTy::new(shape).ok(),
                 )]
