@@ -262,25 +262,7 @@ impl Emitter<'_> {
                         );
                     }
                     IrExpr::UnitInstance => {}
-                    _ => {
-                        emitter.emit(arm, code);
-                        // The safe call's nullable result is materialized for the join even when
-                        // nothing reads it: an inlined selector's `Unit` resumes the call's line
-                        // there, after the frame's `nop`.
-                        if is_selector && emitter.ir.logical_type(arm) == Some(Ty::Unit) {
-                            let line = matches!(emitter.ir.expr(arm), IrExpr::Block { .. })
-                                .then(|| emitter.ir.source_line(arm))
-                                .flatten()
-                                .filter(|_| {
-                                    crate::line_numbers::realizes_inlined_call(emitter.ir, arm)
-                                });
-                            if let (Some(line), false) = (line, emitter.discarding_diverges(arm)) {
-                                let line = emitter.mapped_expression_line(arm, line);
-                                code.forget_line();
-                                code.mark_line(line);
-                            }
-                        }
-                    }
+                    _ => emitter.emit(arm, code),
                 }
                 let diverges = emitter.discarding_diverges(arm);
                 if materializes_unit && !diverges {

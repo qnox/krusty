@@ -52,6 +52,15 @@ fun safeLetInWhen(item: String?, sink: MutableList<String>, flag: Boolean) {
     }
 }
 
+// A plain statement `?.let` keeps no resumption line: its `Unit` is dropped with the join.
+fun safeLetStatement(source: Map<String, String?>, sink: MutableMap<String, String>) {
+    for (entry in source) {
+        val value = entry.value
+        value?.let { sink[entry.key] = it }
+        sink["seen"] = entry.key
+    }
+}
+
 fun box(): String {
     if (returned(true) != Unit || returned(false) != "x") return "returned"
     if (declared(true) != Unit || declared(false) != "x") return "declared"
@@ -66,5 +75,8 @@ fun box(): String {
     val seen = mutableListOf<String>()
     safeLetInWhen("a", seen, true)
     if (seen != listOf("a", "0", "a", "1")) return "safeLetInWhen"
+    val copied = mutableMapOf<String, String>()
+    safeLetStatement(mapOf("k" to "v"), copied)
+    if (copied != mapOf("k" to "v", "seen" to "k")) return "safeLetStatement"
     return "OK"
 }
