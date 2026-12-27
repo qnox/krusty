@@ -2063,7 +2063,11 @@ impl Checker<'_> {
                 .into_iter()
                 .filter_map(|(_, binding_receiver, overload)| {
                     self.extension_overload_shape(scope, name, overload, binding_receiver, untyped)
-                        .map(|shape| (overload.clone(), shape))
+                        .map(|shape| {
+                            let flexible =
+                                self.extension_flexible_formals(call, overload, untyped, &shape);
+                            (overload.clone(), flexible_lambda_inputs(shape, &flexible))
+                        })
                 })
                 .collect::<Vec<_>>();
         // A lambda is admitted by its shape; any other argument still untyped is postponed
@@ -2121,6 +2125,35 @@ impl Checker<'_> {
                 self.refined_lambda_tie_shape(scope, name, (lambda, untyped.args[lambda]), tied)
             }
         }
+    }
+
+    /// The formals of the extension `overload` that the call's receiver and plain arguments all
+    /// mark `EnhancedNullability`, so the lambdas' inputs of them are flexible.
+    fn extension_flexible_formals(
+        &self,
+        call: ExprId,
+        overload: &crate::libraries::FunctionInfo,
+        untyped: UntypedLambdaCall<'_>,
+        shape: &crate::symbol_resolver::LambdaCallShape,
+    ) -> Vec<crate::types::TyParamName> {
+        let Some(receiver) = self.call_receiver(call) else {
+            return Vec::new();
+        };
+        let Some(generic) = overload.generic_sig.as_ref() else {
+            return Vec::new();
+        };
+        let arguments = untyped
+            .args
+            .iter()
+            .copied()
+            .zip(shape.argument_parameters.iter().copied())
+            .map(|(argument, declared)| (declared, argument))
+            .collect::<Vec<_>>();
+        self.marked_type_parameters(
+            &generic.formals,
+            generic.receiver.map(|declared| (declared, receiver)),
+            &arguments,
+        )
     }
 
     /// The shape of a call selected by its lambda's return type (`recv.sumOf { … }`): each lambda
@@ -2685,4 +2718,38 @@ impl Checker<'_> {
             provider_parameters,
         }
     }
+}
+
+/// The shape's lambda inputs of the call's flexible formals as the flexible `T!` they are.
+fn flexible_lambda_inputs(
+    mut shape: crate::symbol_resolver::LambdaCallShape,
+    flexible: &[crate::types::TyParamName],
+) -> crate::symbol_resolver::LambdaCallShape {
+    use super::enhanced_values::{flexible_function_inputs, flexible_input};
+    if flexible.is_empty() {
+        return shape;
+    }
+    for (index, declared) in shape.argument_parameters.clone().into_iter().enumerate() {
+        let TyKind::Fun(function) = declared.non_null().kind() else {
+            continue;
+        };
+        if let Some(inputs) = shape
+            .param_types
+            .as_mut()
+            .and_then(|inputs| inputs.get_mut(index))
+        {
+            for (input, &declared) in inputs.iter_mut().zip(&function.params) {
+                *input = flexible_input(declared, *input, flexible);
+            }
+        }
+        if let Some(expected) = shape
+            .expected_types
+            .as_mut()
+            .and_then(|expected| expected.get_mut(index))
+            .and_then(Option::as_mut)
+        {
+            *expected = flexible_function_inputs(declared, *expected, flexible);
+        }
+    }
+    shape
 }
