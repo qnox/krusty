@@ -82,8 +82,8 @@ impl Checker<'_> {
                             selection,
                         ));
                     }
-                    Err(PropertyReadAmbiguity::MissingContext) => {
-                        self.no_context_argument(self.span(expression), name);
+                    Err(PropertyReadAmbiguity::MissingContext(missing, names)) => {
+                        self.no_context_arguments(self.span(expression), &missing, &names);
                         return Some(Ty::Error);
                     }
                     Err(PropertyReadAmbiguity::UnpublishedLocalProperty) => {
