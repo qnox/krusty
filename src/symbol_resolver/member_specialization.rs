@@ -307,13 +307,15 @@ fn specialize_member_type_with_unbound(
             let adjusted = |binding: Ty| {
                 if bound.upper_bound_admits_null() {
                     binding
-                } else if binding.is_platform_nullable() {
-                    // A flexible binding already stands for the non-null face too: `T : Any` bound
-                    // to `String!` reads `String!`, as kotlinc's substitution of the bound does.
-                    binding
                 } else {
-                    // `S & Any` takes the argument's own `& Any` (`T` becomes `T & Any`).
-                    binding.non_null().definitely_non_null()
+                    let read = crate::types::binding_at_non_null_bound(binding);
+                    // `S & Any` takes the argument's own `& Any` (`T` becomes `T & Any`); a
+                    // flexible binding keeps its mark.
+                    if read.is_platform_nullable() {
+                        read
+                    } else {
+                        read.definitely_non_null()
+                    }
                 }
             };
             match (position, binding.kind()) {

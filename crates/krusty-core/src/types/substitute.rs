@@ -141,6 +141,18 @@ enum BoundNarrowing {
     Flexible,
 }
 
+/// A binding read through a variable whose bound excludes null. A flexible binding already stands
+/// for the non-null face too: `T : Comparable<T>` bound to `File!` reads `File!`, as kotlinc's
+/// substitution of the bound does. Every walk that substitutes a binding into such a variable,
+/// whether through a signature or a member, takes this rule.
+pub fn binding_at_non_null_bound(binding: Ty) -> Ty {
+    if binding.is_platform_nullable() {
+        binding
+    } else {
+        binding.non_null()
+    }
+}
+
 /// A binding read at a flexible occurrence `T!`.
 fn flexible_binding(binding: Ty) -> Ty {
     if !binding.is_nullable()
@@ -170,10 +182,7 @@ where
                 BoundNarrowing::Flexible => flexible_binding(binding),
                 _ if bound.upper_bound_admits_null() => binding,
                 BoundNarrowing::Keep => binding,
-                // A flexible binding already stands for the non-null face too: `T : Comparable<T>`
-                // bound to `File!` reads `File!`, as kotlinc's substitution of the bound does.
-                BoundNarrowing::NonNull if binding.is_platform_nullable() => binding,
-                BoundNarrowing::NonNull => binding.non_null(),
+                BoundNarrowing::NonNull => binding_at_non_null_bound(binding),
                 BoundNarrowing::DefinitelyNonNull => binding.non_null().definitely_non_null(),
             })
             .unwrap_or_else(|| {
