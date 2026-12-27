@@ -352,6 +352,11 @@ impl Emitter<'_> {
         argument: u32,
     ) -> Result<Option<SpliceReason>, &'static str> {
         let (lambda, _) = self.literal_lambda(argument)?;
+        // The emit-time machine, which takes a function the coroutine transformer declines, needs
+        // the splice's state-machine markers around a suspension in the lambda.
+        if self.suspends_within(lambda.inline_body) {
+            return Ok(Some(SpliceReason::SuspendingLambda));
+        }
         self.ir
             .lambda_exit(lambda.inline_body)
             .ok_or("an inline lambda reached emission without its recorded non-local exit")?;
@@ -1433,6 +1438,23 @@ impl Emitter<'_> {
             });
         }
         reads
+    }
+
+    /// Whether `root`'s subtree holds one of the current function's suspension points.
+    fn suspends_within(&self, root: u32) -> bool {
+        if self.machine_suspensions.is_empty() {
+            return false;
+        }
+        let mut pending = vec![root];
+        while let Some(expression) = pending.pop() {
+            if self.machine_suspensions.contains_key(&expression) {
+                return true;
+            }
+            krusty::ir::for_each_child(&self.ir.exprs, expression, &mut |child| {
+                pending.push(child)
+            });
+        }
+        false
     }
 
     /// Whether `root`'s subtree calls a suspend function.

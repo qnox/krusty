@@ -11,14 +11,17 @@ use krusty::jvm::inliner::UnsupportedShape;
 pub(in crate::ir_emit) enum LambdaCallRoute {
     /// kotlinc's `MethodInliner` over the callee's node, with the omitted parameters whose default
     /// lambdas it inlines.
-    MethodInliner(Box<MethodNode>, Vec<inliner::ExtractedDefaultLambda>),
+    MethodInliner(MethodNode, Vec<inliner::ExtractedDefaultLambda>),
     /// The byte splice, for a shape the port does not own yet.
-    Splice(SpliceReason),
+    Splice(SpliceReason, Option<MethodNode>),
 }
 
 /// A shape the byte splice still owns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ir_emit) enum SpliceReason {
+    /// A lambda suspends. The splice places its state-machine markers until the coroutine
+    /// transformer runs on inlined bytecode.
+    SuspendingLambda,
     /// A lambda's parameter or result crosses `invoke` through a value-class adapter rather than a
     /// plain box.
     ValueClassAdapter,
@@ -34,7 +37,8 @@ pub(in crate::ir_emit) enum SpliceReason {
     PrivateMemberInObject,
     /// The callee's compiled body keeps one of the call's lambdas as a value
     /// ([`inliner::keeps_lambda_as_value`]): a same-module body captures it in a suspend literal it
-    /// materialized, which kotlinc would have inlined into the object it regenerates.
+    /// materialized ([`Self::SuspendingLambda`]), which kotlinc would have inlined into the object
+    /// it regenerates.
     LambdaKeptAsValue,
 }
 
@@ -62,11 +66,15 @@ impl Emitter<'_> {
         // Only the MethodNode inliner specializes reified type parameters, so a reified body in a
         // shape the port does not own yet fails cleanly instead of taking the splice.
         let reified_body = inliner::has_reified_markers(&callee);
-        let splice = |reason| {
+        let splice = |reason, callee| {
             if reified_body {
                 Err(REIFIED_BODY_ON_BYTE_SPLICE)
             } else {
-                Ok(LambdaCallRoute::Splice(reason))
+                let normalized = (reason == SpliceReason::SuspendingLambda
+                    && call.defaults.is_some()
+                    && default_lambdas.is_empty())
+                .then_some(callee);
+                Ok(LambdaCallRoute::Splice(reason, normalized))
             }
         };
         let physical = parse_descriptor_params(target.splice_desc)
@@ -83,22 +91,22 @@ impl Emitter<'_> {
                 continue;
             }
             if let Some(reason) = self.lambda_splice_reason(argument)? {
-                return splice(reason);
+                return splice(reason, callee);
             }
             lambda_arguments.push(argument);
         }
         if let Some(shape) = inliner::unsupported_shape(&callee) {
-            return splice(SpliceReason::CalleeShape(shape));
+            return splice(SpliceReason::CalleeShape(shape), callee);
         }
         let supplies = self
             .parameter_supplies(call, &physical, &callee, &declared)
             .ok_or("a function-typed argument has no published crossinline/noinline modifier")?;
         if supplies.contains(&Supply::InPlace) {
-            return splice(SpliceReason::InPlaceArguments);
+            return splice(SpliceReason::InPlaceArguments, callee);
         }
         for &argument in &lambda_arguments {
             if !self.lambda_captures_bind(argument)? {
-                return splice(SpliceReason::CaptureOutsideFrame);
+                return splice(SpliceReason::CaptureOutsideFrame, callee);
             }
         }
         // Whether the call's objects regenerate is settled from the callee's facts before any code
@@ -106,7 +114,7 @@ impl Emitter<'_> {
         if inliner::constructs_regenerated_object(&callee, &self.bodies) {
             for &argument in &lambda_arguments {
                 if self.lambda_reaches_private_members(argument)? {
-                    return splice(SpliceReason::PrivateMemberInObject);
+                    return splice(SpliceReason::PrivateMemberInObject, callee);
                 }
             }
         }
@@ -159,12 +167,9 @@ impl Emitter<'_> {
         if inliner::keeps_lambda_as_value(&callee, &parameters, &self.bodies)
             .map_err(|_| "a compiled inline body does not analyze")?
         {
-            return splice(SpliceReason::LambdaKeptAsValue);
+            return splice(SpliceReason::LambdaKeptAsValue, callee);
         }
-        Ok(LambdaCallRoute::MethodInliner(
-            Box::new(callee),
-            default_lambdas,
-        ))
+        Ok(LambdaCallRoute::MethodInliner(callee, default_lambdas))
     }
 
     /// Whether `callee`, the body of `inline_call`, never loads a parameter that takes one of the
