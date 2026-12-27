@@ -68,12 +68,14 @@ esac
 
 ledger=${KRUSTY_RUSTC_LEDGER:-${XDG_RUNTIME_DIR:-/tmp}/krusty-rustc-memory}
 mkdir -p "$ledger"
-exec 7>>"$ledger/.admission"
+# Every descriptor this opens is one bash picks among the free ones: Cargo's jobserver arrives on
+# inherited descriptors with any small number.
+exec {admission}>>"$ledger/.admission"
 
 # Takes a place in the ledger if the running compiles leave room for this one.
 admit() {
   local entry held=0
-  flock 7
+  flock "$admission"
   for entry in "$ledger"/rustc.*; do
     [[ -e $entry ]] || continue
     # An entry nothing holds a lock on belongs to a compile that has ended.
@@ -84,15 +86,15 @@ admit() {
     fi
   done
   if ((held > 0 && held + peak > budget)); then
-    flock -u 7
+    flock -u "$admission"
     return 1
   fi
   echo "$peak" >"$ledger/.$$"
-  # Descriptor 8 stays open in rustc: the entry is held for as long as rustc runs.
-  exec 8<"$ledger/.$$"
-  flock 8
+  # The descriptor stays open in rustc: the entry is held for as long as rustc runs.
+  exec {held_entry}<"$ledger/.$$"
+  flock "$held_entry"
   mv "$ledger/.$$" "$ledger/rustc.$$"
-  flock -u 7
+  flock -u "$admission"
 }
 
 # Cargo's jobserver (`R,W` descriptors or `fifo:PATH`), if this process was given a usable one.
@@ -117,5 +119,5 @@ if ! admit; then
     until [[ $(head -c1 <&"$jobserver_read" 2>/dev/null | wc -c) -eq 1 ]]; do sleep 0.1; done
   fi
 fi
-exec 7>&-
+exec {admission}>&-
 run_rustc "$@"

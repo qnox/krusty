@@ -125,6 +125,23 @@ if read -r -N1 -t 0.3 -u 6 token; then fail "the waiter keeps the token it took 
 finish waiter
 next_case
 
+# Cargo hands its jobserver down on whatever descriptors it has free, small numbers included. The
+# wrapper's own files must not take their place.
+mkfifo "$fixture/inherited"
+exec 7<>"$fixture/inherited" 8<>"$fixture/inherited"
+compile first krusty krusty "$link"
+started first || fail "the first compile starts"
+CARGO_MAKEFLAGS="-j --jobserver-auth=7,8" compile second krusty krusty "$link"
+token=
+read -r -N1 -t 10 -u 7 token || true
+[ "$token" = '|' ] || fail "the token is lent to the jobserver on descriptors 7 and 8"
+printf '|' >&8
+finish first
+started second || fail "the waiter takes its token back from descriptors 7 and 8"
+finish second
+next_case
+exec 7>&- 8>&-
+
 # Without a budget nothing is held back, and a displaced wrapper still runs rustc.
 finish plain
 printf '#!/usr/bin/env bash\n: >"$STANDIN_DIR/inner.ran"\nexec "$@"\n' >"$fixture/inner"
