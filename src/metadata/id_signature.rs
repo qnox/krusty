@@ -99,15 +99,13 @@ impl KlibPublicIdSignature {
     /// its last segment, as a class is identified (no member id, no mask). `None` for a
     /// top-level declaration.
     pub(crate) fn owner_class(&self) -> Option<Self> {
-        let (_, owner) = self.declaration.segments.split_last()?;
+        let (_, owner) = self.declaration.segments().split_last()?;
         if owner.is_empty() {
             return None;
         }
         Some(Self {
             package: self.package.clone(),
-            declaration: KlibNamePath {
-                segments: owner.into(),
-            },
+            declaration: KlibNamePath::new(owner),
             member_id: None,
             mask: 0,
         })
