@@ -190,9 +190,7 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
         | IrExpr::EnclosingInstance { .. }
         | IrExpr::UnitInstance => true,
         // `new; dup; <arguments>; invokespecial`: a direct construction stores nothing either.
-        IrExpr::New { args, defaults, .. }
-            if defaults.is_empty() && shape.plain_construction(expression) =>
-        {
+        IrExpr::New { args, .. } if shape.plain_construction(expression) => {
             arguments_movable(ir, args, shape)
         }
         // An ordinary function or getter invoke stores nothing: kotlinc's `sb.appendLine(word())`
@@ -439,5 +437,90 @@ mod tests {
             &[new_array_over_and],
             &Plain
         ));
+    }
+}
+
+impl Emitter<'_> {
+    /// Whether kotlinc skips its in-place argument transformation for the whole method being
+    /// emitted. `IrInlineCodegen.genValueAndPut` writes an argument's END marker once the value is
+    /// a local read, whether or not the call writes the matching START and call markers (only a
+    /// call whose arguments may be placed in place does). One `@InlineOnly` call that is not placed
+    /// in place and reads a caller local as an argument (`println(v)`) leaves a stray END, the
+    /// marker grammar no longer parses, and `InplaceArgumentsMethodTransformer` leaves every
+    /// call's arguments stored: it only strips the markers.
+    pub(super) fn inline_arguments_poisoned(&self) -> bool {
+        *self.inline_arguments_poisoned.get_or_init(|| {
+            let Some(root) = self
+                .function
+                .and_then(|function| self.ir.functions[function as usize].body)
+            else {
+                return false;
+            };
+            let mut pending = vec![root];
+            let mut seen = std::collections::HashSet::new();
+            while let Some(expression) = pending.pop() {
+                if !seen.insert(expression) {
+                    continue;
+                }
+                if self.leaves_stray_argument_end(expression) {
+                    return true;
+                }
+                krusty::ir::for_each_child(&self.ir.exprs, expression, &mut |child| {
+                    pending.push(child);
+                });
+            }
+            false
+        })
+    }
+
+    /// A classpath `@InlineOnly` static call whose arguments are not placed in place but one of
+    /// which (an extension receiver excepted) is a plain caller local.
+    fn leaves_stray_argument_end(&self, call: u32) -> bool {
+        let IrExpr::Call {
+            callee,
+            dispatch_receiver: None,
+            args,
+        } = self.ir.expr(call)
+        else {
+            return false;
+        };
+        let Callee::Static {
+            owner,
+            name,
+            descriptor,
+            inline,
+        } = &**callee
+        else {
+            return false;
+        };
+        if self.default_call_operands.contains(call)
+            || !self
+                .call_is_inline_only(call, &owner.render(), name, descriptor, *inline)
+                .unwrap_or(false)
+        {
+            return false;
+        }
+        let function_typed = |argument: u32| {
+            self.ir
+                .logical_type(argument)
+                .unwrap_or_else(|| self.value_ty(argument))
+                .non_null()
+                .is_fun()
+        };
+        let placed_in_place = !args.is_empty()
+            && !args.iter().any(|&argument| function_typed(argument))
+            && self
+                .bodies
+                .body(&owner.render(), name, descriptor)
+                .and_then(|body| {
+                    krusty::jvm::method_node::MethodNode::read(0x0008, name, descriptor, &body).ok()
+                })
+                .is_some_and(|declared| {
+                    krusty::jvm::inliner::can_inline_arguments_in_place(&declared)
+                });
+        !placed_in_place
+            && args.iter().enumerate().any(|(index, &argument)| {
+                self.inline_argument_omits_line(call, 0, index, true, argument)
+            })
     }
 }

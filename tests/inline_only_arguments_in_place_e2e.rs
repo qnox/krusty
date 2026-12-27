@@ -1,0 +1,51 @@
+//! kotlinc's `InplaceArgumentsMethodTransformer` evaluates an `@InlineOnly` call's arguments where
+//! the body loads them instead of storing them in temporaries, with two edges: the argument may be
+//! a constructor call that takes its parameter defaults, and one inline call in the method that is
+//! not placed in place and reads a caller local (`println(v)`) leaves a stray argument-end marker,
+//! which makes the marker stream unparseable so every call of the method keeps its stores.
+
+use super::common;
+
+const DEFAULT_CONSTRUCTOR_ARGUMENT: &str = "\
+class Vault(val a: String, val b: String? = null, val d: Int = 0)\n\
+\n\
+class Registry {\n\
+    val vaults = mutableMapOf<String, Vault>()\n\
+\n\
+    fun add() {\n\
+        vaults[\"V1\"] = Vault(\"x\")\n\
+    }\n\
+}\n\
+";
+
+const STRAY_ARGUMENT_END: &str = "\
+class Vault(val a: String, val b: String? = null, val d: Int = 0)\n\
+\n\
+class Registry {\n\
+    val vaults = mutableMapOf<String, Vault>()\n\
+\n\
+    fun add(v: Vault) {\n\
+        vaults[\"V1\"] = v\n\
+        println(v)\n\
+    }\n\
+\n\
+    fun addDefaulted() {\n\
+        vaults[\"V2\"] = Vault(\"x\")\n\
+        println(this)\n\
+    }\n\
+}\n\
+";
+
+#[test]
+fn a_constructor_with_defaults_is_evaluated_where_the_body_loads_it() {
+    common::assert_class_code_matches_kotlinc(
+        "InPlaceDefaultConstructor",
+        DEFAULT_CONSTRUCTOR_ARGUMENT,
+        "Registry",
+    );
+}
+
+#[test]
+fn a_stray_argument_end_keeps_every_argument_of_the_method_stored() {
+    common::assert_class_code_matches_kotlinc("InPlaceStrayEnd", STRAY_ARGUMENT_END, "Registry");
+}
