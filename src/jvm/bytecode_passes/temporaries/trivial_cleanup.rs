@@ -42,7 +42,7 @@ pub(super) fn remove_nops(body: &mut Body) -> bool {
     let mut cursor = body.first_insn();
     while let Some(nop) = cursor {
         let next = body.next_insn(nop);
-        if !is_op(body.insn(nop), NOP) {
+        if !is_op(body.insn(nop), NOP) || body.is_spliced_nop(nop) {
             cursor = next;
             continue;
         }

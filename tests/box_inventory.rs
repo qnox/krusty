@@ -8,7 +8,7 @@ use krusty::conformance::TestTarget;
 use krusty::kotlin_version::KotlinVersion;
 
 fn regressions() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/box_regressions")
+    Path::new(krusty::toolchain::checkout_root()).join("tests/box_regressions")
 }
 
 pub fn owned(file: &Path) -> bool {
@@ -69,7 +69,7 @@ pub(super) fn model_files(corpus: &Path, target: TestTarget) -> Result<BTreeSet<
         TestTarget::WasmWasi => "wasm-wasi",
     };
     let checkout = checkout(corpus)?;
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/box_selection.py");
+    let script = Path::new(krusty::toolchain::checkout_root()).join("scripts/box_selection.py");
     let output = Command::new("python3")
         .arg(script)
         .arg("--checkout")
@@ -332,7 +332,7 @@ fn a_sweep_cannot_succeed_without_its_configured_lane_or_upstream_corpus() {
 
 #[test]
 fn missing_corpus_is_not_replaced_by_owned_cases() {
-    let missing = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/no-such-box-corpus");
+    let missing = Path::new(krusty::toolchain::checkout_root()).join("tests/no-such-box-corpus");
     assert_eq!(
         discover(&missing, TestTarget::Jvm),
         Err(format!("box corpus is unavailable: {}", missing.display()))
@@ -360,7 +360,7 @@ fn each_lane_runs_the_cases_its_pinned_generators_select() {
 
 #[test]
 fn upstream_generator_parser_regressions() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = Path::new(krusty::toolchain::checkout_root());
     let result = Command::new("python3")
         .args([
             "-m",

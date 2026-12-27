@@ -1247,7 +1247,7 @@ fn dumps_root() -> PathBuf {
     if let Some(dir) = std::env::var_os("KRUSTY_CLASS_DUMP_DIR") {
         return PathBuf::from(dir);
     }
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("target/cache/class-dumps")
+    Path::new(krusty::toolchain::checkout_root()).join("target/cache/class-dumps")
 }
 
 fn lock_directory(dir: &Path) -> std::fs::File {

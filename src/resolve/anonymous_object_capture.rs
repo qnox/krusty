@@ -11,7 +11,7 @@ use super::{
     capture_field_order, AnonymousLexicalClassScope, Checker, CheckerScope, ExprLowering,
     ReceiverFnValueOrigin, ResolvedCall, StmtLowering,
 };
-use crate::ast::{DeclId, ExprId, File, StmtId};
+use crate::ast::{ClassDecl, DeclId, ExprId, File, StmtId};
 use crate::diag::Span;
 use crate::fir::{CapturedCallableOwner, FirCapturedReceiver};
 use crate::fx_hash::HashMap;
@@ -1669,6 +1669,102 @@ impl Checker<'_> {
             self.expect_assignable(expected, actual, span, "anonymous object capture");
         }
         true
+    }
+
+    pub(super) fn check_local_class_body_with_captures(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        s: StmtId,
+        d: DeclId,
+        cl: &ClassDecl,
+    ) {
+        let receiver_candidates = self.local_class_receiver_candidates(scope);
+        let mut captures = self.local_class_captures(scope, d, cl);
+        let mut established = self.local_class_capture_inventory(d);
+        if captures.forwarded_super_arguments.is_empty() {
+            self.discovered_anonymous_super_forwards.remove(&d);
+        } else {
+            self.discovered_anonymous_super_forwards
+                .insert(d, std::mem::take(&mut captures.forwarded_super_arguments));
+        }
+        self.keep_unsupported_local_class_capture(scope, &mut captures);
+        let mut capture_bindings = Self::local_capture_binding_identities(&captures.values);
+        self.restore_proven_local_receiver_captures(
+            &mut established,
+            &receiver_candidates,
+            &mut captures.values,
+            &mut capture_bindings,
+        );
+        if !captures.values.is_empty() {
+            self.discovered_local_class_captures
+                .insert(d, captures.values.clone());
+            self.discovered_local_class_capture_bindings
+                .insert(d, capture_bindings.clone());
+        }
+        let uses_before_body = self.implicit_receiver_identity_uses.mark();
+        let saved = self.take_body_state();
+        self.check_class(scope, cl, d);
+        self.restore_body_state(saved);
+        if self.discovers_captures_at_construction
+            && !self.discover_anonymous_captures
+            && self.local_class_has_unselected_inline_member(cl)
+        {
+            // Retained Pass-1 inline members are excluded from ordinary Pass-2 body selection.
+            // Probe only those inline members in scratch capture-discovery mode so any receiver
+            // rung they reference enters the local class's capture inventory without rechecking
+            // ordinary members or duplicating diagnostics.
+            let diagnostics = self.diags.diags.len();
+            let prev_selected = self
+                .selected_body_declarations
+                .replace(crate::fx_hash::HashSet::default());
+            let prev_discover = std::mem::replace(&mut self.discover_anonymous_captures, true);
+            let prev_rechecks = std::mem::replace(&mut self.rechecks_completed_local_methods, true);
+            let saved = self.take_body_state();
+            self.check_class(scope, cl, d);
+            self.restore_body_state(saved);
+            self.rechecks_completed_local_methods = prev_rechecks;
+            self.discover_anonymous_captures = prev_discover;
+            self.selected_body_declarations = prev_selected;
+            self.diags.diags.truncate(diagnostics);
+        }
+        self.extend_selected_local_dependency_captures(
+            scope,
+            d,
+            cl,
+            &mut captures.values,
+            &mut capture_bindings,
+        );
+        self.finalize_local_class_receiver_captures(
+            d,
+            &mut captures.values,
+            &mut capture_bindings,
+            receiver_candidates,
+            uses_before_body,
+            established,
+        );
+        self.publish_local_class_capture_layout(scope, s, d, cl);
+    }
+
+    fn local_class_has_unselected_inline_member(&self, cl: &ClassDecl) -> bool {
+        let Some(selected) = self.selected_body_declarations.as_ref() else {
+            return false;
+        };
+        cl.methods
+            .iter()
+            .any(|method| method.is_inline() && !selected.contains(&method.span))
+            || cl.body_props.iter().any(|property| {
+                (property.getter_inline
+                    && property
+                        .getter
+                        .as_ref()
+                        .is_some_and(|body| !self.should_check_selected_fun_body(body)))
+                    || property
+                        .setter
+                        .as_ref()
+                        .filter(|setter| setter.is_inline)
+                        .and_then(|setter| setter.body.as_ref())
+                        .is_some_and(|body| !self.should_check_selected_fun_body(body))
+            })
     }
 }
 

@@ -68,6 +68,16 @@ pub(super) fn select(ir: &IrFile, classpath: &Classpath) -> CollectionOverrideSi
             if !class.methods.contains(&function) || result.by_function.contains_key(&function) {
                 continue;
             }
+            // An override that returns `Nothing` (`java.lang.Void`) realizes none of the
+            // declaration's JVM descriptor: its own method is `contains(T): Void`, and the
+            // declaration's `contains(Object): boolean` is a bridge to it. kotlinc then signs the
+            // method with its own declared types, so the policy of the declaration does not apply.
+            let void = krusty::types::Ty::obj("java/lang/Void");
+            if jvm_declared_ty(&ir.functions[function as usize].ret) == void
+                && jvm_declared_ty(&edge.declared_result) != void
+            {
+                continue;
+            }
             let declared_parameters = jvm_tys(&edge.declared_parameters);
             let descriptor =
                 method_descriptor(&declared_parameters, jvm_declared_ty(&edge.declared_result));

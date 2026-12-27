@@ -8,7 +8,7 @@ use std::process::Command;
 const VERSION: &str = "2.4.21-build.7";
 
 fn root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+    Path::new(krusty::toolchain::checkout_root())
 }
 
 /// The hosts `extensions.bzl` registers a toolchain for, in its (sorted) order.

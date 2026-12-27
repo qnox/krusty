@@ -49,6 +49,51 @@ impl Checker<'_> {
         )
     }
 
+    /// kotlinc's ambiguity diagnostic for the tied `properties`, each rendered as its declaration.
+    pub(super) fn ambiguous_properties_message<'p>(
+        properties: impl IntoIterator<Item = &'p crate::libraries::PropertyInfo>,
+    ) -> crate::diag::NamedMessage {
+        crate::diagnostic_wording::overload_resolution_ambiguity(
+            properties.into_iter().map(Self::property_candidate_display),
+        )
+    }
+
+    /// A property as kotlinc prints it in a candidate list: `val p: Int`, `var String.q: Int`,
+    /// `context(a: A) val r: Int`.
+    pub(super) fn property_candidate_display(property: &crate::libraries::PropertyInfo) -> String {
+        let context_count = property.context_count.min(property.getter.params.len());
+        let context = if context_count == 0 {
+            String::new()
+        } else {
+            let parameters = property.getter.params[..context_count]
+                .iter()
+                .enumerate()
+                .map(
+                    |(index, ty)| match property.context_param_names.get(index) {
+                        Some(name) => format!("{name}: {}", ty.source_name()),
+                        None => ty.source_name(),
+                    },
+                )
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("context({parameters}) ")
+        };
+        let keyword = if property.setter.is_some() {
+            "var"
+        } else {
+            "val"
+        };
+        let receiver = property
+            .receiver
+            .map(|receiver| format!("{}.", receiver.source_name()))
+            .unwrap_or_default();
+        format!(
+            "{context}{keyword} {receiver}{}: {}",
+            property.name,
+            property.ty.source_name()
+        )
+    }
+
     pub(super) fn callable_candidate_display(
         name: &str,
         function: &crate::libraries::FunctionInfo,

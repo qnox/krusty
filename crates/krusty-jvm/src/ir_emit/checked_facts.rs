@@ -33,12 +33,14 @@ pub(crate) struct CheckedEmitFacts<'a> {
     pub(crate) source_member_annotations: &'a krusty::backend::SourceMemberAnnotations,
     pub(crate) dependency_callables: &'a krusty::backend::CheckedBackendCallables,
     pub(crate) property_realizations: &'a crate::property_realizations::PropertyRealizations,
+    pub(crate) super_accessors: &'a crate::module_calls::SuperAccessors,
     pub(crate) property_reference_realizations:
         &'a crate::property_references::PropertyReferenceRealizations,
     pub(crate) default_call_operands: &'a crate::default_call_operands::DefaultCallOperands,
     pub(crate) sam_wrapper_realizations: &'a crate::sam_wrappers::SamWrapperRealizations,
     pub(crate) local_delegate_access: &'a crate::local_delegate_accessors::HelperAccess,
     pub(crate) generated_members: &'a crate::generated_members::GeneratedMembers,
+    pub(crate) access_plan: &'a super::AccessPlan,
 }
 
 impl<'a> CheckedEmitFacts<'a> {
@@ -88,11 +90,13 @@ impl<'a> CheckedEmitFacts<'a> {
             inline_scopes_numbers: opts.inline_scopes_numbers,
             metadata_stamp: opts.metadata_stamp(),
             property_realizations: self.property_realizations,
+            super_accessors: self.super_accessors,
             property_reference_realizations: self.property_reference_realizations,
             sam_wrapper_realizations: self.sam_wrapper_realizations,
             local_delegate_access: self.local_delegate_access,
             default_call_operands: self.default_call_operands,
             generated_members: self.generated_members,
+            access_plan: self.access_plan,
             nested_classifiers:
                 krusty::metadata::class_declarations::NestedClassifierInventory::new(ir),
             inner_classes,

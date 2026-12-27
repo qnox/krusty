@@ -147,7 +147,7 @@ fn without_phase_timing(stderr: &str) -> String {
 
 #[test]
 fn canonical_gate_defaults_bound_ordinary_and_single_process_suites() {
-    let defaults = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    let defaults = PathBuf::from(krusty::toolchain::checkout_root())
         .join("scripts")
         .join("test-gate-defaults.sh");
     let output = Command::new("bash")
@@ -175,7 +175,7 @@ fn canonical_gate_defaults_bound_ordinary_and_single_process_suites() {
 #[cfg(unix)]
 #[test]
 fn prebuilt_conformance_runner_enforces_its_configured_deadline() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = PathBuf::from(krusty::toolchain::checkout_root());
     let runner = root.join("scripts").join("conformance-run.sh");
     let temp = std::env::temp_dir().join(format!(
         "krusty-conformance-run-deadline-{}",
@@ -214,7 +214,7 @@ fn prebuilt_conformance_runner_enforces_its_configured_deadline() {
 #[cfg(unix)]
 #[test]
 fn prebuilt_conformance_runner_preserves_the_report_contract() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = PathBuf::from(krusty::toolchain::checkout_root());
     let runner = root.join("scripts").join("conformance-run.sh");
     let temp = std::env::temp_dir().join(format!(
         "krusty-conformance-run-report-{}",
@@ -256,7 +256,7 @@ fn prebuilt_conformance_runner_preserves_the_report_contract() {
 #[cfg(unix)]
 #[test]
 fn prebuilt_conformance_runner_preserves_reports_from_a_failing_process() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = PathBuf::from(krusty::toolchain::checkout_root());
     let runner = root.join("scripts").join("conformance-run.sh");
     let temp = std::env::temp_dir().join(format!(
         "krusty-conformance-run-failing-process-{}",
@@ -293,7 +293,7 @@ fn prebuilt_conformance_runner_preserves_reports_from_a_failing_process() {
 }
 
 fn target_hygiene(function: &str, args: &[&str], env: &[(&str, &str)]) -> std::process::Output {
-    let helper = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    let helper = PathBuf::from(krusty::toolchain::checkout_root())
         .join("scripts")
         .join("target-hygiene.sh");
     let mut command = Command::new("bash");
@@ -446,7 +446,7 @@ fn regression_threads() -> String {
 #[cfg(unix)]
 #[test]
 fn native_runner_rejects_a_missing_report_and_truncates_the_callers_copy() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = PathBuf::from(krusty::toolchain::checkout_root());
     let (temp, binary) = regression_fixture("native-missing-report", "#!/bin/sh\nexit 0\n");
     let report = temp.join("native-pct.txt");
     fs::write(&report, "100.0 9 9\n").expect("write stale Native report");
@@ -471,7 +471,7 @@ fn native_runner_rejects_a_missing_report_and_truncates_the_callers_copy() {
 #[cfg(unix)]
 #[test]
 fn native_runner_requires_a_fresh_byte_report_when_scoring_is_enabled() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = PathBuf::from(krusty::toolchain::checkout_root());
     let (temp, binary) = regression_fixture(
         "native-missing-byte-report",
         "#!/bin/sh\nprintf '100.0 1 1\\n' > \"$KRUSTY_NATIVE_CONFORMANCE_REPORT\"\n",
@@ -497,7 +497,7 @@ fn native_runner_requires_a_fresh_byte_report_when_scoring_is_enabled() {
 #[cfg(unix)]
 #[test]
 fn prebuilt_jvm_regressions_skip_the_runnable_target_modules() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = PathBuf::from(krusty::toolchain::checkout_root());
     let (temp, binary) = regression_fixture(
         "skip",
         "#!/usr/bin/env bash\nprintf 'bin=%s\\n' \"$KRUSTY_BIN\"\nprintf '%s\\n' \"$@\"\n",
@@ -553,7 +553,7 @@ fn prebuilt_jvm_regressions_skip_the_runnable_target_modules() {
 #[cfg(unix)]
 #[test]
 fn the_cli_reference_run_compiles_missing_recordings_unless_told_otherwise() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = PathBuf::from(krusty::toolchain::checkout_root());
     let (temp, binary) = regression_fixture(
         "cli-reference-recordings",
         "#!/usr/bin/env bash\nprintf '%s compile_missing=%s\\n' \"$1\" \
@@ -600,7 +600,7 @@ fn the_cli_reference_run_compiles_missing_recordings_unless_told_otherwise() {
 #[cfg(unix)]
 #[test]
 fn prebuilt_conformance_regressions_recipe_runs_the_script() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = PathBuf::from(krusty::toolchain::checkout_root());
     let (temp, binary) = regression_fixture(
         "recipe",
         "#!/usr/bin/env bash\nprintf 'bin=%s\\n' \"$KRUSTY_BIN\"\nprintf '%s\\n' \"$@\"\n",
@@ -655,7 +655,7 @@ fn prebuilt_conformance_regressions_recipe_runs_the_script() {
 #[cfg(unix)]
 #[test]
 fn target_regressions_run_only_their_focused_module_after_provisioning() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = PathBuf::from(krusty::toolchain::checkout_root());
     let (temp, binary) = regression_fixture(
         "target-ownership",
         "#!/usr/bin/env bash\nprintf 'language=%s native=%s js=%s wasi=%s runner=%s\\n' \
@@ -722,7 +722,7 @@ fn target_regressions_run_only_their_focused_module_after_provisioning() {
 #[cfg(unix)]
 #[test]
 fn prebuilt_conformance_regressions_keep_an_explicit_cli() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = PathBuf::from(krusty::toolchain::checkout_root());
     let (temp, binary) = regression_fixture(
         "cli",
         "#!/usr/bin/env bash\nprintf 'bin=%s\\n' \"$KRUSTY_BIN\"\n",
@@ -752,7 +752,7 @@ fn prebuilt_conformance_regressions_keep_an_explicit_cli() {
 #[cfg(unix)]
 #[test]
 fn prebuilt_conformance_regressions_fail_when_the_suite_fails() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = PathBuf::from(krusty::toolchain::checkout_root());
     let (temp, binary) = regression_fixture("fail", "#!/usr/bin/env bash\nexit 7\n");
     let output = Command::new("bash")
         .arg(root.join("scripts").join("conformance-regressions.sh"))
@@ -774,7 +774,7 @@ fn prebuilt_conformance_regressions_fail_when_the_suite_fails() {
 #[cfg(unix)]
 #[test]
 fn prebuilt_conformance_regressions_enforce_the_deadline() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = PathBuf::from(krusty::toolchain::checkout_root());
     let (temp, binary) = regression_fixture("deadline", "#!/usr/bin/env bash\nsleep 10\n");
     let started = std::time::Instant::now();
     let output = Command::new("bash")
@@ -1148,7 +1148,7 @@ fn a_panicking_caller_releases_its_server_claim() {
 }
 
 fn slow_test_script() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    PathBuf::from(krusty::toolchain::checkout_root())
         .join("scripts")
         .join("libtest-shards.sh")
 }
@@ -1234,7 +1234,7 @@ slow-test: 201ms bin=sample test=boundary::over
 #[cfg(unix)]
 #[test]
 fn phase_timing_records_start_duration_and_summary() {
-    let helper = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    let helper = PathBuf::from(krusty::toolchain::checkout_root())
         .join("scripts")
         .join("phase-timing.sh");
     let temp = std::env::temp_dir().join(format!("krusty-phase-timing-{}", std::process::id()));
@@ -1281,7 +1281,7 @@ fn phase_timing_records_start_duration_and_summary() {
 #[cfg(unix)]
 #[test]
 fn phase_timing_coverage_run_prints_every_phase() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = PathBuf::from(krusty::toolchain::checkout_root());
     let temp = std::env::temp_dir().join(format!("krusty-coverage-phases-{}", std::process::id()));
     fs::create_dir_all(&temp).expect("create coverage phase directory");
     let bin_dir = temp.join("bin");
@@ -1518,7 +1518,7 @@ fn diagnostics_fixture(name: &str, listed: &str, run: &str) -> (PathBuf, PathBuf
 
 #[cfg(unix)]
 fn run_diagnostics_conformance(temp: &Path, binary: &Path, timeout: &str) -> std::process::Output {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = PathBuf::from(krusty::toolchain::checkout_root());
     Command::new("bash")
         .arg(root.join("scripts").join("diagnostics-conformance.sh"))
         .arg(binary)

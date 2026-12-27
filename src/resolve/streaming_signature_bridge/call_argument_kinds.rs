@@ -65,8 +65,7 @@ impl ProductionSignatureSemantics<'_> {
         if open.is_empty() {
             return Ok(ty);
         }
-        crate::fir::ResolvedTy::new(crate::types::ty_rename_params(ty.get(), &open))
-            .map_err(|_| Self::failure())
+        Self::resolved(crate::types::ty_rename_params(ty.get(), &open))
     }
 }
 

@@ -241,7 +241,7 @@ impl Translation<'_> {
         let advance = self.push(
             Ty::Unit,
             BodyKind::SetValue {
-                local: induction,
+                target: ValueRef::Local(induction),
                 value: stepped,
             },
         )?;

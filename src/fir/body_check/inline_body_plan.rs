@@ -95,42 +95,6 @@ fn map_call(
     })
 }
 
-fn map_recovery(
-    recovery: &crate::libraries::InlineBodyRecovery,
-    receiver_parameter: Option<usize>,
-) -> Result<Box<crate::fir::FirInlineRecovery>, MappingFailure> {
-    let caught = crate::fir::ResolvedTy::new(recovery.caught)
-        .map_err(|_| MappingFailure::UnsupportedPlan)?;
-    if caught.get().is_nullable() || caught.get().obj_internal().is_none() {
-        return Err(MappingFailure::UnsupportedPlan);
-    }
-    let constructor = &recovery.constructor;
-    let classifier = constructor.owner.ok_or(MappingFailure::UnsupportedPlan)?;
-    let [constructor_parameter] = constructor.params.as_slice() else {
-        return Err(MappingFailure::UnsupportedPlan);
-    };
-    let failure = map_call(&recovery.failure, receiver_parameter)?;
-    if failure.receiver.is_some()
-        || failure.suspend
-        || failure.arguments.as_ref() != [crate::fir::FirInlineValue::Cause]
-        || failure.parameters.as_ref() != [caught]
-        || (failure.result.get() != *constructor_parameter
-            && failure.result.get() != constructor_parameter.non_null())
-    {
-        return Err(MappingFailure::UnsupportedPlan);
-    }
-    Ok(Box::new(crate::fir::FirInlineRecovery {
-        caught,
-        constructor: constructor
-            .external_identity
-            .ok_or(MappingFailure::UnsupportedPlan)?,
-        classifier,
-        constructor_parameters: Box::new([crate::fir::ResolvedTy::new(*constructor_parameter)
-            .map_err(|_| MappingFailure::UnsupportedPlan)?]),
-        failure: Box::new(failure),
-    }))
-}
-
 /// Keep an extension receiver only when it is a type parameter. Its bound is what the expansion
 /// stores; an ordinary classifier receiver is already the slot type. A nullable occurrence
 /// (`T?` where `T : Closeable?`) is still that parameter.
@@ -187,80 +151,64 @@ pub(super) fn publish(
             prologue,
             cleanup,
             cause,
-            recovery,
             defaults,
             result,
-        } => {
-            if recovery.is_some()
-                && (cause.is_some()
-                    || !prologue.is_empty()
-                    || !cleanup.is_empty()
-                    || !defaults.is_empty()
-                    || result.is_some())
-            {
-                return Err(MappingFailure::UnsupportedPlan);
-            }
-            crate::fir::FirInlineBodyPlan::InvokeLambda {
-                frame: frame.into(),
-                lambda_parameter: map_parameter(*lambda_parameter, receiver_parameter)?,
-                arguments: arguments
-                    .iter()
-                    .copied()
-                    .map(|value| map_value(value, receiver_parameter))
-                    .collect::<Result<Vec<_>, _>>()?
-                    .into_boxed_slice(),
-                prologue: prologue
-                    .iter()
-                    .map(|call| map_call(call, receiver_parameter))
-                    .collect::<Result<Vec<_>, _>>()?
-                    .into_boxed_slice(),
-                cleanup: cleanup
-                    .iter()
-                    .map(|call| map_call(call, receiver_parameter))
-                    .collect::<Result<Vec<_>, _>>()?
-                    .into_boxed_slice(),
-                cause: cause
-                    .map(crate::fir::ResolvedTy::new)
-                    .transpose()
-                    .map_err(|_| MappingFailure::UnsupportedPlan)?,
-                recovery: recovery
-                    .as_deref()
-                    .map(|recovery| map_recovery(recovery, receiver_parameter))
-                    .transpose()?,
-                defaults: defaults
-                    .iter()
-                    .map(|default| {
-                        Ok(crate::fir::FirInlineDefault {
-                            parameter: map_parameter(default.parameter, receiver_parameter)?,
-                            value: match default.value {
-                                crate::libraries::DefaultValue::Null => {
-                                    crate::fir::FirInlineDefaultValue::Null
-                                }
-                                _ => return Err(MappingFailure::UnsupportedPlan),
-                            },
-                        })
+        } => crate::fir::FirInlineBodyPlan::InvokeLambda {
+            frame: frame.into(),
+            lambda_parameter: map_parameter(*lambda_parameter, receiver_parameter)?,
+            arguments: arguments
+                .iter()
+                .copied()
+                .map(|value| map_value(value, receiver_parameter))
+                .collect::<Result<Vec<_>, _>>()?
+                .into_boxed_slice(),
+            prologue: prologue
+                .iter()
+                .map(|call| map_call(call, receiver_parameter))
+                .collect::<Result<Vec<_>, _>>()?
+                .into_boxed_slice(),
+            cleanup: cleanup
+                .iter()
+                .map(|call| map_call(call, receiver_parameter))
+                .collect::<Result<Vec<_>, _>>()?
+                .into_boxed_slice(),
+            cause: cause
+                .map(crate::fir::ResolvedTy::new)
+                .transpose()
+                .map_err(|_| MappingFailure::UnsupportedPlan)?,
+            defaults: defaults
+                .iter()
+                .map(|default| {
+                    Ok(crate::fir::FirInlineDefault {
+                        parameter: map_parameter(default.parameter, receiver_parameter)?,
+                        value: match default.value {
+                            crate::libraries::DefaultValue::Null => {
+                                crate::fir::FirInlineDefaultValue::Null
+                            }
+                            _ => return Err(MappingFailure::UnsupportedPlan),
+                        },
                     })
-                    .collect::<Result<Vec<_>, _>>()?
-                    .into_boxed_slice(),
-                result: result
-                    .map(|value| map_value(value, receiver_parameter))
-                    .transpose()?,
-                declared_receiver: declared_receiver
-                    .map(crate::fir::ResolvedTy::new)
-                    .transpose()
-                    .map_err(|_| MappingFailure::UnsupportedPlan)?,
-                declared_parameters: signature
-                    .map(|signature| signature.params.as_slice())
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|&parameter| {
-                        crate::fir::ResolvedTy::new(parameter)
-                            .map_err(|_| MappingFailure::UnsupportedPlan)
-                    })
-                    .collect::<Result<Vec<_>, _>>()?
-                    .into_boxed_slice(),
-            }
-        }
+                })
+                .collect::<Result<Vec<_>, _>>()?
+                .into_boxed_slice(),
+            result: result
+                .map(|value| map_value(value, receiver_parameter))
+                .transpose()?,
+            declared_receiver: declared_receiver
+                .map(crate::fir::ResolvedTy::new)
+                .transpose()
+                .map_err(|_| MappingFailure::UnsupportedPlan)?,
+            declared_parameters: signature
+                .map(|signature| signature.params.as_slice())
+                .unwrap_or_default()
+                .iter()
+                .map(|&parameter| {
+                    crate::fir::ResolvedTy::new(parameter)
+                        .map_err(|_| MappingFailure::UnsupportedPlan)
+                })
+                .collect::<Result<Vec<_>, _>>()?
+                .into_boxed_slice(),
+        },
         crate::libraries::InlineBodyPlan::Iteration { .. } => {
             return Err(MappingFailure::NeedsSelectedReceiver)
         }
@@ -751,7 +699,6 @@ mod tests {
             prologue,
             cleanup,
             cause,
-            recovery,
             defaults,
             result,
             ..
@@ -765,7 +712,6 @@ mod tests {
         assert!(prologue.is_empty());
         assert!(cleanup.is_empty());
         assert_eq!(*cause, None);
-        assert!(recovery.is_none());
         assert!(defaults.is_empty());
         assert_eq!(*result, None);
     }
@@ -1045,7 +991,6 @@ mod tests {
             prologue,
             cleanup,
             cause,
-            recovery: None,
             defaults,
             result,
             declared_receiver,
@@ -1120,7 +1065,6 @@ mod tests {
             }],
             cleanup: Vec::new(),
             cause: None,
-            recovery: None,
             defaults: Vec::new(),
             result: None,
         };
@@ -1162,7 +1106,6 @@ mod tests {
                 arguments: vec![crate::libraries::InlineBodyValue::Cause],
             }],
             cause: Some(Ty::nullable(Ty::obj("kotlin/Throwable"))),
-            recovery: None,
             defaults: Vec::new(),
             result: None,
         };

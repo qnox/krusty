@@ -493,12 +493,6 @@ impl CallableRegistry {
                     if !defaults.is_empty() && default_entry.is_none() {
                         continue;
                     }
-                    if callable.compiler_operation()
-                        == Some(krusty::backend::BackendCompilerIntrinsic::TypeOf)
-                    {
-                        // `typeOf` keeps its checked call, and emission makes the `KType` it names.
-                        continue;
-                    }
                     if super::lower::library_members::target_owns_call(
                         ir, callables, expression, callable,
                     ) {
@@ -1133,6 +1127,7 @@ mod tests {
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
             synthetic_parameters: Default::default(),
+            klib_compiled_function_parameters: None,
             target_scheme: None,
             annotations: Box::new([]),
             signature_polymorphic: false,

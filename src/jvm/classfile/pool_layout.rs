@@ -180,6 +180,7 @@ impl<'a> Layout<'a> {
                 }),
                 Holder::Class
                 | Holder::EarlyClass
+                | Holder::LateClass(_)
                 | Holder::AttributeName
                 | Holder::CodeAttribute(_)
                 | Holder::Parameter(_) => None,
@@ -373,7 +374,11 @@ fn method_code_starts(read: &ClassSlots) -> HashMap<usize, usize> {
             Holder::CodeAttribute(method) => {
                 attribute.entry(method).or_insert(position);
             }
-            Holder::Class | Holder::EarlyClass | Holder::AttributeName | Holder::Parameter(_) => {}
+            Holder::Class
+            | Holder::EarlyClass
+            | Holder::LateClass(_)
+            | Holder::AttributeName
+            | Holder::Parameter(_) => {}
         }
     }
     for (method, position) in attribute {
@@ -491,10 +496,7 @@ fn orphan_anchors(
                         .and_then(|method| code_starts.get(&method).copied())
                         .is_some_and(|code_start| position > code_start)
                 {
-                    pending.push((
-                        index,
-                        matches!(slot.holder, Holder::Class | Holder::Parameter(_)),
-                    ));
+                    pending.push((index, slot.holder.is_header_or_class()));
                 } else if !attribute_name && !seen[index] && !orphaned[index] {
                     // `reached` follows ASM's component interning order. Settle at the next
                     // freshly interned component, not the numerically smallest old pool index:
@@ -504,10 +506,7 @@ fn orphan_anchors(
                 // Only a header entry the visit interns itself places what is pending after it; a
                 // name or descriptor an earlier method's code already interned leaves the orphan
                 // pending until the method's code interns its first fresh entry.
-                if !attribute_name
-                    && !orphaned[index]
-                    && matches!(slot.holder, Holder::Class | Holder::Parameter(_))
-                {
+                if !attribute_name && !orphaned[index] && slot.holder.is_header_or_class() {
                     named_max = named_max.max(index);
                     if !seen[index] {
                         header_max = header_max.max(index);

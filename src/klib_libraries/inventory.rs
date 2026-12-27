@@ -579,8 +579,35 @@ impl PackageInventory {
         &self,
         classifier: TypeName,
     ) -> Option<crate::libraries::KlibBodyClassContract> {
-        self.declaring_merged(classifier)?
-            .class_body_contract(classifier)
+        let mut contract = self
+            .declaring_merged(classifier)?
+            .class_body_contract(classifier)?;
+        contract.struct_type = self
+            .declaring_merged(classifier)
+            .and_then(|merged| merged.classifier(classifier))
+            .and_then(|class| self.struct_type(class));
+        Some(contract)
+    }
+
+    /// What the generated companion `class` of a Native interop struct initializes to, when its
+    /// qualified `@CStruct.VarType` and the library's `CStructVar.Type` constructor say so.
+    pub(super) fn struct_type(
+        &self,
+        class: &LoadedClassifier,
+    ) -> Option<crate::libraries::CStructVarType> {
+        let (size, align) = crate::libraries::c_struct_var_type(&class.shape.annotations)?;
+        let supertype = crate::types::type_name(crate::libraries::STRUCT_TYPE);
+        let declaring = self.declaring_merged(supertype)?.classifier(supertype)?;
+        Some(crate::libraries::CStructVarType {
+            size,
+            align,
+            super_constructor: KlibDependencyCallable {
+                module: declaring.module.clone()?,
+                declaration: crate::libraries::KlibDeclarationSignature::Public(
+                    declaring.primary_constructor.clone()?,
+                ),
+            },
+        })
     }
 
     /// The actual declaration container, joined by exact callable identity, not a classifier
@@ -721,6 +748,16 @@ impl PackageInventory {
     /// The published class with exactly this identity.
     pub(super) fn classifier(&self, identity: TypeName) -> Option<&LoadedClassifier> {
         self.declaring_merged(identity)?.classifier(identity)
+    }
+
+    /// The class with exactly this identity that no source names, because it is private or nested
+    /// in a private class.
+    #[cfg(test)]
+    pub(super) fn hidden_classifier(&self, identity: TypeName) -> Option<&LoadedClassifier> {
+        self.declaring_merged(identity)?
+            .hidden_classifiers
+            .get(&identity)
+            .map(Arc::as_ref)
     }
 
     /// Whether `identity` is declared by a friend KLIB selected for this compilation.

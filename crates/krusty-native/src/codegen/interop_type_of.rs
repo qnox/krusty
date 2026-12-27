@@ -64,6 +64,9 @@ fn type_of_calls(ir: &IrFile, facts: &TargetCallFacts<'_>) -> Vec<TypeOfCall> {
     calls
 }
 
+/// The companion object of the class `argument` names. An interop struct's generated companion
+/// is one object per struct for the whole program, as in Kotlin/Native, which the dependency unit
+/// that owns it builds from its qualified `@CStruct.VarType`.
 fn companion_of(
     facts: &TargetCallFacts<'_>,
     argument: krusty::types::Ty,

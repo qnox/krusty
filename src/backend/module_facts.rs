@@ -257,6 +257,35 @@ fn source_annotation_constructor(
 }
 
 impl BackendClassifierFact {
+    /// The header of a non-public class a library declares: a final class with the direct
+    /// supertypes its declaration lists, which is all a backend asks of a class it never lowers.
+    pub fn library_local_class(supertypes: Vec<TypeName>) -> Self {
+        Self {
+            klib_identity: None,
+            runtime_exception: None,
+            declaration_name: None,
+            access: crate::libraries::ClassifierAccess::Private,
+            is_kotlin: true,
+            mapped_builtin: false,
+            source: false,
+            outer_instance: None,
+            kind: crate::libraries::TypeKind::Class,
+            is_abstract: false,
+            is_extensible: false,
+            supertypes: supertypes.into_boxed_slice(),
+            annotations: Box::default(),
+            own_type_parameter_count: 0,
+            type_param_variances: Box::default(),
+            value_underlying: None,
+            value_declaration: None,
+            role: None,
+            companion: None,
+            enum_entries_accessor: None,
+            creator_field_type: None,
+            annotation_constructor: None,
+        }
+    }
+
     fn from_library(classifier: TypeName, shape: &LibraryType) -> Self {
         Self {
             klib_identity: shape.klib_identity.clone(),
@@ -1113,6 +1142,10 @@ fn source_creator_field_type(
 pub struct CheckedBackendClassifiers<'a> {
     module: &'a BackendModuleFacts,
     dependencies: &'a dyn SymbolSource,
+    /// The headers of the non-public classes a library declares and a unit names without
+    /// lowering. No provider publishes them for source name resolution; they are keyed by the
+    /// identity their file-local signature gives, which no source spelling can write.
+    library_local: HashMap<TypeName, Arc<BackendClassifierFact>>,
     /// Dependency facts already validated and built by this view, so each classifier crosses the
     /// boundary once however often the backend asks for it.
     dependency_facts: std::sync::Mutex<HashMap<TypeName, Arc<BackendClassifierFact>>>,
@@ -1123,8 +1156,18 @@ impl<'a> CheckedBackendClassifiers<'a> {
         Self {
             module,
             dependencies,
+            library_local: HashMap::default(),
             dependency_facts: Default::default(),
         }
+    }
+
+    /// This view with the headers of the non-public library classes a unit names, by identity.
+    pub fn with_library_local_classes(
+        mut self,
+        classes: HashMap<TypeName, Arc<BackendClassifierFact>>,
+    ) -> Self {
+        self.library_local = classes;
+        self
     }
 
     pub fn module(&self) -> &BackendModuleFacts {
@@ -1168,6 +1211,9 @@ impl BackendClassifierSource for CheckedBackendClassifiers<'_> {
         }
         if self.module.is_body_local(classifier) {
             return None;
+        }
+        if let Some(fact) = self.library_local.get(&classifier) {
+            return Some(fact.clone());
         }
         let mut cache = self.dependency_facts.lock().unwrap();
         if let Some(fact) = cache.get(&classifier) {
@@ -1547,26 +1593,20 @@ fn visit_default_realization(realization: &DefaultCallRealization, visit: &mut i
 
 fn visit_inline_plan(plan: &InlineBodyPlan, visit: &mut impl FnMut(Ty)) {
     if let InlineBodyPlan::InvokeLambda {
-        prologue,
-        cleanup,
-        recovery,
-        ..
+        prologue, cleanup, ..
     } = plan
     {
         for call in prologue.iter().chain(cleanup) {
             visit_callable(&call.callable, &mut *visit);
         }
-        if let Some(recovery) = recovery {
-            visit(recovery.caught);
-            visit_member(&recovery.constructor, &mut *visit);
-            visit_callable(&recovery.failure.callable, &mut *visit);
-        }
     }
 }
 
 /// Whether `constructor` is published so another file can construct the class through its
-/// declaring file's entry: a non-private constructor without context
+/// declaring file's entry: a constructor without context
 /// parameters of a class that is not abstract, `sealed`, an `enum`, an object, or an interface.
+/// A private constructor is published too: an inline function of the class that is inlined into
+/// another file constructs through it there.
 /// An `inner` class entry takes its enclosing instance first.
 fn constructible_from_another_file(
     index: &crate::fir::ResolvedModuleIndex,
@@ -1576,10 +1616,7 @@ fn constructible_from_another_file(
     let Some(header) = index.declaration_header(constructor) else {
         return false;
     };
-    if header.kind != crate::fir::DeclarationKind::Constructor
-        || header.visibility == crate::types::Visibility::Private
-        || header.flags.has(Flag::EXPECT)
-    {
+    if header.kind != crate::fir::DeclarationKind::Constructor || header.flags.has(Flag::EXPECT) {
         return false;
     }
     let Some(owner) = index
@@ -1644,6 +1681,28 @@ mod tests {
     use super::*;
     use crate::symbol_source::SymbolSource;
     use crate::types::ClassifierFactSource;
+
+    #[test]
+    fn a_library_local_class_header_answers_the_backend_and_no_source_lookup() {
+        let facts = classifier_name_snapshot("class A");
+        let dependencies = crate::libraries::EmptySymbolSource;
+        let hidden = crate::types::type_name("$klib-local$lib/0/1");
+        let other = crate::types::type_name("$klib-local$other/0/1");
+        let parent = crate::types::type_name("lib/Parent");
+        let view = CheckedBackendClassifiers::new(&facts, &dependencies)
+            .with_library_local_classes(HashMap::from_iter([(
+                hidden,
+                Arc::new(BackendClassifierFact::library_local_class(vec![parent])),
+            )]));
+        let header =
+            BackendClassifierSource::classifier(&view, hidden).expect("a published header");
+        assert_eq!(&*header.supertypes, &[parent]);
+        assert_eq!(header.kind, crate::libraries::TypeKind::Class);
+        // The same file and slot of another library is another declaration, and the header is
+        // no declaration a source name can reach.
+        assert!(BackendClassifierSource::classifier(&view, other).is_none());
+        assert!(dependencies.classifier(hidden).is_none());
+    }
 
     fn classifier_name_snapshot(source: &str) -> BackendModuleFacts {
         let mut diagnostics = crate::diag::DiagSink::new();

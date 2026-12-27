@@ -261,9 +261,17 @@ impl Checker<'_> {
                 access: Box::new(access.clone()),
             }
         } else {
+            // The target names the property once: its own declaration, or the one its getter was
+            // selected from when the write resolution carries none.
+            let stable_declaration = resolution.stable_declaration.or_else(|| {
+                resolution
+                    .getter
+                    .as_ref()
+                    .and_then(|getter| getter.member.stable_declaration)
+            });
             ImplicitPropertyWriteTarget::Member {
                 receiver,
-                stable_declaration: resolution.stable_declaration,
+                stable_declaration,
                 property_ty: resolution.property_ty,
                 context_args: resolution.context_args.clone(),
                 getter: resolution.getter.clone().map(Box::new),

@@ -157,16 +157,25 @@ pub(crate) fn publish_checked_local_signatures(
 }
 
 pub(crate) fn publish_checked_inline_local_signatures(
-    file: &File,
-    source: crate::fir::SourceFileId,
+    source_unit: super::super::SourceFileUnit<'_>,
     table: &SymbolTable,
     info: &super::super::TypeInfo,
     index: &mut crate::fir::ResolvedModuleIndex,
     inline_owners: &[crate::fir::DeclarationId],
+    enclosing_classifiers: &[crate::fir::DeclarationId],
     active: Option<&crate::fir::ActiveSourceDeclarations>,
 ) -> Result<(), Vec<crate::fir::DeclarationId>> {
+    let source = crate::fir::SourceFileId::from_raw(source_unit.file_index);
+    let exact =
+        crate::resolve::checked_declaration_references::collect_inline_enclosing_exact_declarations(
+            source_unit.file,
+            index,
+            info,
+            inline_owners,
+            enclosing_classifiers,
+        );
     publish_checked_local_signatures_selected(
-        file,
+        source_unit.file,
         source,
         Some(table),
         table.libraries.as_ref(),
@@ -175,7 +184,7 @@ pub(crate) fn publish_checked_inline_local_signatures(
         Some(inline_owners),
         active,
         None,
-        None,
+        (!exact.is_empty()).then_some(exact.as_slice()),
     )
 }
 
@@ -2338,7 +2347,7 @@ fn publish_checked_local_signatures_selected(
             index,
             platform,
             source.raw(),
-            &local_classifiers,
+            &completed_local_classifiers,
         );
         if let Err(declaration) =
             crate::resolve::operator_override_relations::publish_checked_locals(

@@ -30,7 +30,7 @@ fn delegation_forwarders_follow_members_generated_later() {
     ir.facts_mut(declared).source_order = Some(0);
     let generated = method(&mut ir, class, "toString");
 
-    let order: Vec<u32> = source_ordered_members(&ir, &ir.classes[class as usize], None)
+    let order: Vec<u32> = source_ordered_members(&ir, &ir.classes[class as usize], None, None)
         .into_iter()
         .map(|member| match member {
             SourceOrderedMember::Function(function) => function,
@@ -62,7 +62,7 @@ fn ir_plugin_members_follow_delegation_forwarders() {
     let declared = method(&mut ir, class, "own");
     ir.facts_mut(declared).source_order = Some(0);
 
-    let order: Vec<u32> = source_ordered_members(&ir, &ir.classes[class as usize], None)
+    let order: Vec<u32> = source_ordered_members(&ir, &ir.classes[class as usize], None, None)
         .into_iter()
         .map(|member| match member {
             SourceOrderedMember::Function(function) => function,
@@ -70,4 +70,49 @@ fn ir_plugin_members_follow_delegation_forwarders() {
         })
         .collect();
     assert_eq!(order, [declared, forwarder, write_self]);
+}
+
+#[test]
+fn super_accessors_follow_lifted_functions() {
+    let mut ir = IrFile::default();
+    let class = ir.add_class(krusty::plugins::synthetic_class("demo/Sub"));
+    let owner = ir.classes[class as usize].fq_name_id();
+    let super_accessor = method(&mut ir, class, "access$f$s1");
+    let declared = method(&mut ir, class, "declared");
+    ir.facts_mut(declared).source_order = Some(0);
+    let lifted = method(&mut ir, class, "declared$lambda$0");
+    let sequence = krusty::ir::IrLiftingSequence {
+        source: krusty::fir::SourceFileId::from_raw(0),
+        owner: "demo/Sub".into(),
+        container: "declared".into(),
+    };
+    ir.lifted_functions.insert(
+        lifted,
+        (
+            sequence.clone(),
+            krusty::fir::FirLiftingSite {
+                owner: sequence.owner,
+                container: sequence.container,
+                path: Box::new([]),
+                lifted: true,
+                in_parameter_default: false,
+            },
+        ),
+    );
+    let mut super_accessors = crate::module_calls::SuperAccessors::default();
+    super_accessors.record_for_test(owner, super_accessor);
+
+    let order: Vec<u32> = source_ordered_members(
+        &ir,
+        &ir.classes[class as usize],
+        None,
+        Some(&super_accessors),
+    )
+    .into_iter()
+    .map(|member| match member {
+        SourceOrderedMember::Function(function) => function,
+        _ => panic!("only functions are scheduled"),
+    })
+    .collect();
+    assert_eq!(order, [declared, lifted, super_accessor]);
 }

@@ -70,6 +70,7 @@ impl BodyFirChecker<'_> {
                     .unwrap_or(0),
             );
         }
+        body.set_header_line(function.sig_line);
         body.set_debug_name(function.name.clone());
         body.set_type_parameters(self.local_function_type_parameters(function)?);
         if let Some(site) = self.file.local_function_lifting_sites.get(&statement) {
@@ -182,7 +183,7 @@ impl BodyFirChecker<'_> {
         {
             if let Some(default) = parameter.default {
                 let target = nested.resolved_type(parameter.ty.span, params[ordinal])?;
-                let value = nested.value_at_selected_boundary(default, target)?;
+                let value = nested.value_at_coerced_boundary(default, target)?;
                 let default_origin = nested.expression_origin(default)?;
                 nested.body.add_default_value(FirDefaultValue {
                     origin: default_origin,
@@ -239,13 +240,15 @@ impl BodyFirChecker<'_> {
             }
         }
         let result = if implicit_return {
-            nested.value_at_selected_boundary(
-                root,
-                nested
-                    .body
-                    .result_type()
-                    .expect("local function result was installed before body checking"),
-            )?
+            let expected = nested
+                .body
+                .result_type()
+                .expect("local function result was installed before body checking");
+            if function.ret.is_some() {
+                nested.value_at_coerced_boundary(root, expected)?
+            } else {
+                nested.value_at_selected_boundary(root, expected)?
+            }
         } else {
             nested.expression(root)?
         };

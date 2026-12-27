@@ -2,6 +2,7 @@
 //! has the defect ([`crate::kotlin_version::Quirk::PrimitiveBoundAfterInterfaceBoundCrashes`]).
 
 use crate::ir::{Callee, FunId, IrExpr, IrFile};
+use crate::types::Ty;
 
 /// How a KLIB kotlinc fails a call of a function with a primitive class bound after an interface
 /// bound.
@@ -28,24 +29,57 @@ impl KlibCompiler {
     }
 }
 
-/// The function a call reaches, for the callees that name a function declared in this file.
-fn declared_function(callee: &Callee) -> Option<FunId> {
+/// The declaration a call reaches, for the callees that name a function declared in this
+/// compilation: a function of this file, or a callable of another source unit of the module.
+enum Declared {
+    Function(FunId),
+    Module(crate::fir::CallableId),
+}
+
+fn declared(callee: &Callee) -> Option<Declared> {
     match callee {
         Callee::Local { function, .. }
         | Callee::LocalDefault(function)
         | Callee::LocalWithDefaults { function, .. }
         | Callee::ClassStatic { function, .. }
         | Callee::ClassStaticWithDefaults { function, .. }
-        | Callee::ClassStaticDefault { function, .. } => Some(*function),
+        | Callee::ClassStaticDefault { function, .. } => Some(Declared::Function(*function)),
+        Callee::Module { target, .. }
+        | Callee::ModuleWithDefaults { target, .. }
+        | Callee::ModuleDefaultEntry { target, .. } => Some(Declared::Module(*target)),
+        Callee::CrossFile {
+            module_target: Some(target),
+            ..
+        } => Some(Declared::Module(*target)),
         _ => None,
     }
+}
+
+/// Whether a declaration with these own type parameters (their semantic names and complete bounds,
+/// each with whether it is an interface) passes or returns by value a parameter whose first bound
+/// is an interface and a later one a primitive class.
+fn has_primitive_bound_after_interface<'a>(
+    type_parameters: impl Iterator<Item = (&'a str, &'a [(Ty, bool)])>,
+    types: &[Ty],
+) -> bool {
+    type_parameters.into_iter().any(|(name, bounds)| {
+        matches!(bounds.first(), Some((_, true)))
+            && bounds
+                .iter()
+                .skip(1)
+                .any(|(bound, _)| bound.scalar_value_repr() == Some(*bound))
+            && types
+                .iter()
+                .any(|ty| ty.non_null().ty_param_name() == Some(name))
+    })
 }
 
 /// The failure `compiler` reports for `ir`, when the compilation reproduces it: a call of a
 /// function with a type parameter whose first bound is an interface and a later bound a primitive
 /// class (`<X> where X : Comparable<Int>, X : Int`), passed or returned by value as itself.
 /// kotlinc-native erases the parameter through the interface and reads the value as the primitive,
-/// which its LLVM lowering rejects. A value class over it, or an unsigned bound, compiles.
+/// which its LLVM lowering rejects. A value class over it, or an unsigned bound, compiles. The
+/// function may be declared in this file or in another source unit of the module.
 pub fn failed_lowering(ir: &IrFile, compiler: KlibCompiler) -> Option<&'static str> {
     let reproduced = match compiler {
         KlibCompiler::Native => ir.primitive_bound_crashes.native,
@@ -58,26 +92,46 @@ pub fn failed_lowering(ir: &IrFile, compiler: KlibCompiler) -> Option<&'static s
         let IrExpr::Call { callee, .. } = expression else {
             return false;
         };
-        declared_function(callee)
-            .and_then(|function| ir.signatures.get(&function))
-            .is_some_and(|signature| {
-                signature.declared_type_parameters().any(|parameter| {
-                    matches!(parameter.bounds.first(), Some((_, true)))
-                        && parameter
-                            .bounds
-                            .iter()
-                            .skip(1)
-                            .any(|(bound, _)| bound.scalar_value_repr() == Some(*bound))
-                        && signature
-                            .params
-                            .iter()
-                            .chain(signature.ret.as_ref())
-                            .any(|ty| {
-                                ty.non_null().ty_param_name()
-                                    == Some(parameter.semantic_name.as_str())
-                            })
+        match declared(callee) {
+            Some(Declared::Function(function)) => {
+                ir.signatures.get(&function).is_some_and(|signature| {
+                    let types = signature
+                        .params
+                        .iter()
+                        .copied()
+                        .chain(signature.ret)
+                        .collect::<Vec<_>>();
+                    has_primitive_bound_after_interface(
+                        signature.declared_type_parameters().map(|parameter| {
+                            (parameter.semantic_name.as_str(), &*parameter.bounds)
+                        }),
+                        &types,
+                    )
                 })
-            })
+            }
+            Some(Declared::Module(target)) => ir
+                .referenced_module_callables
+                .get(&target)
+                .is_some_and(|callable| {
+                    let types = callable
+                        .parameters
+                        .iter()
+                        .copied()
+                        .chain(std::iter::once(callable.result))
+                        .collect::<Vec<_>>();
+                    has_primitive_bound_after_interface(
+                        callable
+                            .type_parameters
+                            .iter()
+                            .filter(|parameter| !parameter.captured_from_enclosing)
+                            .map(|parameter| {
+                                (parameter.semantic_name.as_str(), &*parameter.bounds)
+                            }),
+                        &types,
+                    )
+                }),
+            None => false,
+        }
     });
     crashes.then(|| compiler.failure())
 }

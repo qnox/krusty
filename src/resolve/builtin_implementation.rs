@@ -18,7 +18,7 @@ pub(super) type Facts = crate::fx_hash::HashMap<ExternalCallableId, Box<[Builtin
 pub(super) fn for_checked_unit(checker: &Checker<'_>) -> Result<Facts, ExternalCallableId> {
     let source = checker.libraries;
     let mut facts = Facts::default();
-    for selected in checker.selected_external_members.snapshot() {
+    for selected in checker.selected_external_members.snapshot(source) {
         match selected {
             SelectedExternal::Callable(identity) => record_member(&mut facts, source, identity)?,
             SelectedExternal::DefaultProvider(identity) => {
@@ -46,6 +46,12 @@ pub(super) fn for_checked_unit(checker: &Checker<'_>) -> Result<Facts, ExternalC
     // `toULong()` of its class.
     for widening in super::range_runtime::unsigned_widenings(source) {
         record_member(&mut facts, source, widening.function.function)?;
+    }
+
+    // A target reads an asserted erased generic number through the selected `Number` member
+    // conversions (`IrNumberRuntime`); no source call need select them.
+    for conversion in super::number_runtime::conversions(source) {
+        record_member(&mut facts, source, conversion.function.function)?;
     }
 
     if let Some(index) = checker.resolved_index {

@@ -1,5 +1,22 @@
 //! JVM emission facts produced while coroutine lowering still owns the physical suspend shape.
 
+/// Which method owns a continuation class's `EnclosingMethod` attribute.
+///
+/// When the continuation belongs to a function in `IrFile`, storing its `FunId` ensures later
+/// backend renames (lifting a local function, suffixing a private multifile-part member) take
+/// effect automatically without repairing a cached string.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ContinuationEnclosingMethod {
+    Function(krusty::ir::FunId),
+    Named(String),
+}
+
+impl Default for ContinuationEnclosingMethod {
+    fn default() -> Self {
+        Self::Named(String::new())
+    }
+}
+
 /// JVM class metadata computed before continuation spill scopes are discarded.
 #[derive(Clone, Debug, Default)]
 pub struct ContinuationMetadata {
@@ -12,11 +29,26 @@ pub struct ContinuationMetadata {
     pub c: String,
     pub v: i32,
     pub enclosing_class: String,
-    pub enclosing_method: String,
+    pub enclosing_method: ContinuationEnclosingMethod,
     pub enclosing_descriptor: String,
-    /// The function whose own method encloses the continuation, when `enclosing_method` is that
-    /// function's name, so a later JVM rename of the function renames the enclosing method too.
-    pub enclosing_function: Option<u32>,
+}
+
+impl ContinuationMetadata {
+    pub fn enclosing_method<'a>(&'a self, ir: &'a krusty::ir::IrFile) -> &'a str {
+        match &self.enclosing_method {
+            ContinuationEnclosingMethod::Function(function) => {
+                ir.functions[*function as usize].name.as_str()
+            }
+            ContinuationEnclosingMethod::Named(name) => name.as_str(),
+        }
+    }
+
+    pub fn enclosing_function(&self) -> Option<krusty::ir::FunId> {
+        match self.enclosing_method {
+            ContinuationEnclosingMethod::Function(function) => Some(function),
+            ContinuationEnclosingMethod::Named(_) => None,
+        }
+    }
 }
 
 pub type ContinuationMetadataMap =

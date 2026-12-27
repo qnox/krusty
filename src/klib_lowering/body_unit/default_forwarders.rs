@@ -1,17 +1,17 @@
 //! A call of a dependency member that leaves arguments to their defaults, realized the way
 //! kotlinc-native realizes it: the caller's module builds the member's default-argument entry from
-//! the defaults the library's KLIB declares. A bodyless member (an interface function) exports no
-//! entry of its own, so the unit declares a static forwarder that takes the member's dispatch
+//! the defaults the library's KLIB declares. An interface member, with a body or without one, exports
+//! no entry of its own, so the unit declares a static forwarder that takes the member's dispatch
 //! receiver as its first parameter and calls the member through it. The shared default-argument
 //! lowering builds the forwarder's entry, which fills the omitted arguments and calls it. A call
-//! that supplies every argument, and a member with a body, never reach a forwarder.
+//! that supplies every argument never reaches a forwarder.
 
 use super::pending_bodies::PendingBody;
 use super::*;
 use crate::ir::IrExpr;
 
 impl<'s> Linker<'_, 's> {
-    /// The forwarder of the bodyless dependency member `callee`, which `linked` calls, when the
+    /// The forwarder of the dependency member `callee`, which `linked` calls, when the
     /// member declares a default a call may leave out; `None` for any other call.
     pub(super) fn default_forwarder_of(
         &mut self,
@@ -31,24 +31,26 @@ impl<'s> Linker<'_, 's> {
             .bodies
             .function(&identity)
             .ok_or(KlibBodyDeclineReason::Unjoined)?;
-        if declaration.body.is_some() {
-            return Ok(None);
-        }
         if let Some(&function) = self.default_forwarders.get(&identity) {
             return Ok(Some(function));
         }
-        let Some(&emitted) = self.sources.externals.get(&identity) else {
-            return Ok(None);
-        };
         let root = self.root.filter(|root| &identity == root.identity());
         let selected = selected_callables(root.as_ref(), self.sources.callees, &identity, callee)?;
-        let purpose = self.external_header_purpose(
-            &identity,
-            emitted,
-            arena,
-            declaration,
-            selected.is_none(),
-        );
+        // A member with a body is reached through dispatch like a bodyless one: the forwarder
+        // fills the omitted defaults and calls the member virtually, so an override wins over
+        // the interface's own body, as it does for kotlinc's default entry. Such a member is
+        // called, not emitted, so no emitted-external record backs it.
+        let purpose = match self.sources.externals.get(&identity).copied() {
+            Some(emitted) => self.external_header_purpose(
+                &identity,
+                emitted,
+                arena,
+                declaration,
+                selected.is_none(),
+            ),
+            None if declaration.body.is_some() => HeaderPurpose::External,
+            None => return Ok(None),
+        };
         let selected = selected_callable_for_header_purpose(
             selected,
             purpose,

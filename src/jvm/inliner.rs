@@ -48,13 +48,16 @@ mod tests;
 
 use crate::jvm::method_node::{Insn, MethodNode, Node, ShapeError};
 use crate::jvm::{
+    bytecode_passes::coroutines::markers::is_suspend_inline_marker,
     bytecode_passes::fix_stack::{fix_stack, FixStackError},
     bytecode_passes::insn_list::EditableMethod,
+    bytecode_passes::local_slots,
     bytecode_passes::temporaries,
 };
 
 pub use anonymous_object::{
-    copy_sam_wrapper, regenerate, CallSite, CallSiteSource, Regeneration, RegenerationError,
+    copy_sam_wrapper, copy_when_mapping, regenerate, CallSite, CallSiteSource, Regeneration,
+    RegenerationError,
 };
 pub use callee_shape::{
     can_inline_arguments_in_place, constructs_regenerated_object, requires_empty_stack_on_entry,
@@ -167,11 +170,12 @@ pub fn inline(
     default_lambda::store_captured_values(&mut node, parameters, lambdas)?;
     try_blocks::move_try_starts_to_their_first_instruction(&mut node)?;
     let mut node = preprocess_node_before_inline(node, parameters)?;
-    // kotlinc drops an `@InlineOnly` body's line numbers after the pre-splice temporary fold: a
-    // line's label between `astore t` and `aload x; aload t` keeps that temporary in the body.
-    if inline_only {
-        node.nodes
-            .retain(|entry| !matches!(entry, Node::Line { .. }));
+    // kotlinc's `TemporaryVariablesEliminationTransformer` ends with `removeUnusedLocalVariables`,
+    // so the splice numbers the called body's slots, and the ones it hands the lambdas, from the
+    // compacted body. The parameters and the captured values keep their slots, and a body with
+    // suspend inline markers is left untouched.
+    if !node.nodes.iter().any(is_suspend_inline_marker) {
+        local_slots::compact(&mut node, &(0..parameters.args_size()).collect());
     }
     preparation::remove_fake_variable_initializations(&mut node);
     returns::normalize_local_returns(&mut node)?;
@@ -229,6 +233,8 @@ fn preprocess_node_before_inline(
 ) -> Result<MethodNode, InlineError> {
     let mut editable = EditableMethod::new(node);
     fix_stack(&mut editable, "fake").map_err(InlineError::FixStack)?;
+    crate::jvm::bytecode_passes::coroutines::process_uninitialized_stores(&mut editable)
+        .map_err(|error| InlineError::Analysis(format!("{error:?}")))?;
     let mut node = editable.finish();
     temporaries::eliminate_before_inlining(&mut node, &parameters.captured_slots());
     Ok(node)

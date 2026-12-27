@@ -233,13 +233,12 @@ pub(super) fn transform(ir: &mut IrFile) {
         let declaration = &mut ir.functions[taker.function as usize];
         for &(index, _) in &taker.parameters {
             if let TyKind::Fun(signature) = declaration.params[index + receiver].kind() {
-                declaration.params[index + receiver] =
-                    runtime::composable_function(&signature.params);
+                declaration.params[index + receiver] = runtime::composable_function_of(signature);
             }
         }
         if taker.returns_lambda {
             if let TyKind::Fun(signature) = declaration.ret.kind() {
-                declaration.ret = runtime::composable_function(&signature.params);
+                declaration.ret = runtime::composable_function_of(signature);
             }
         }
         ir.plugin_extended_signatures.insert(taker.function);
@@ -363,6 +362,8 @@ fn add_composer_parameters(ir: &mut IrFile, facts: &RestartableFunction) {
         .facts_mut(function)
         .params
         .get_or_insert_with(Default::default);
+    // `$composer` is a variable of the function whether or not it has a body that assigns it.
+    parameters.assignable.push(parameters.identities.len());
     parameters
         .identities
         .push(IrParameterIdentity::producer_value("$composer"));
@@ -1018,12 +1019,17 @@ fn pass_composer_to_member(
     *args = physical;
 }
 
+/// The type a parameter has once the plugin ran. A defaulted reference parameter is nullable, since
+/// a call that omits it passes `null` in its place (`ComposerParamTransformer`).
 fn physical_type(parameter: &TrackedParameter) -> Ty {
-    match (parameter.lambda, parameter.ty.kind()) {
-        (Some(_), TyKind::Fun(signature)) => {
-            runtime::composable_callback(&signature.params, signature.ret)
-        }
+    let ty = match (parameter.lambda, parameter.ty.kind()) {
+        (Some(_), TyKind::Fun(signature)) => runtime::composable_function_of(signature),
         _ => parameter.ty,
+    };
+    if parameter.default.is_some() && placeholder(parameter.ty) == IrConst::Null {
+        Ty::nullable(ty)
+    } else {
+        ty
     }
 }
 
@@ -1440,6 +1446,7 @@ fn dirty_preamble(
                     origin: crate::ir::IrWhenOrigin::Synthesized,
                 });
                 ir.whens.exhaustive.insert(when, Ty::Boolean);
+                ir.set_logical_type(when, Ty::Boolean);
                 when
             }
         };
@@ -1461,11 +1468,7 @@ fn dirty_preamble(
         };
         let different = ir.add_expr(IrExpr::Const(IrConst::Int(bits_for_slot(DIFFERENT, slot))));
         let same = ir.add_expr(IrExpr::Const(IrConst::Int(bits_for_slot(SAME, slot))));
-        let state = ir.add_expr(IrExpr::When {
-            branches: vec![(Some(compared), different), (None, same)],
-            origin: crate::ir::IrWhenOrigin::Synthesized,
-        });
-        ir.whens.exhaustive.insert(state, Ty::Int);
+        let state = state_bits(ir, compared, different, same);
         let update = or_into(ir, dirty, state);
         let compare = match (parameter.default, slots.default) {
             // A constant default is static: an omitted argument needs no comparison.
@@ -1499,6 +1502,17 @@ fn dirty_preamble(
         };
         statements.push(compare);
     }
+}
+
+/// `if (compared) different else same`: the state bits an argument contributes to `$dirty`.
+fn state_bits(ir: &mut IrFile, compared: ExprId, different: ExprId, same: ExprId) -> ExprId {
+    let state = ir.add_expr(IrExpr::When {
+        branches: vec![(Some(compared), different), (None, same)],
+        origin: crate::ir::IrWhenOrigin::Synthesized,
+    });
+    ir.whens.exhaustive.insert(state, Ty::Int);
+    ir.set_logical_type(state, Ty::Int);
+    state
 }
 
 /// `$dirty = $dirty or bits`
@@ -1694,6 +1708,7 @@ fn short_circuit_and(ir: &mut IrFile, left: ExprId, right: ExprId) -> ExprId {
         origin: crate::ir::IrWhenOrigin::Synthesized,
     });
     ir.whens.exhaustive.insert(and, Ty::Boolean);
+    ir.set_logical_type(and, Ty::Boolean);
     ir.short_circuits.insert(and, IrShortCircuitKind::And);
     and
 }
@@ -1706,6 +1721,7 @@ fn short_circuit_or(ir: &mut IrFile, left: ExprId, right: ExprId) -> ExprId {
         origin: crate::ir::IrWhenOrigin::Synthesized,
     });
     ir.whens.exhaustive.insert(or, Ty::Boolean);
+    ir.set_logical_type(or, Ty::Boolean);
     ir.short_circuits.insert(or, IrShortCircuitKind::Or);
     or
 }
@@ -2258,6 +2274,21 @@ mod tests {
             ret: Some(Ty::Unit),
             supers: Vec::new(),
         }
+    }
+
+    #[test]
+    fn the_conditions_and_state_bits_a_group_builds_are_typed_expressions() {
+        let mut ir = IrFile::default();
+        let left = ir.add_expr(IrExpr::Const(IrConst::Boolean(true)));
+        let right = ir.add_expr(IrExpr::Const(IrConst::Boolean(false)));
+        let and = short_circuit_and(&mut ir, left, right);
+        let or = short_circuit_or(&mut ir, left, right);
+        let different = ir.add_expr(IrExpr::Const(IrConst::Int(4)));
+        let same = ir.add_expr(IrExpr::Const(IrConst::Int(2)));
+        let state = state_bits(&mut ir, left, different, same);
+        assert_eq!(ir.checked_type(and), Some(Ty::Boolean));
+        assert_eq!(ir.checked_type(or), Some(Ty::Boolean));
+        assert_eq!(ir.checked_type(state), Some(Ty::Int));
     }
 
     #[test]

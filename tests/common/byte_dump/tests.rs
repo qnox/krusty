@@ -2048,7 +2048,7 @@ fn deletion_drops_cached_bytes_and_publication_replaces_an_unreadable_archive() 
 #[test]
 fn the_dump_archive_is_outside_the_repository_inputs() {
     let root = dumps_root();
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifest = Path::new(krusty::toolchain::checkout_root());
     assert_ne!(root, manifest.join("tests"));
     assert!(!manifest.join("tests/recorded-bytes.zz").exists());
 }

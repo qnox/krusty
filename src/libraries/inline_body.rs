@@ -36,19 +36,6 @@ pub struct InlineBodyDefault {
     pub value: DefaultValue,
 }
 
-/// Typed exceptional arm of an exact declaration-owned inline body. Both dependencies are
-/// metadata-normalized declarations; a backend remains solely responsible for how the result
-/// classifier and its constructor are represented physically.
-#[derive(Clone, Debug)]
-pub struct InlineBodyRecovery {
-    /// Exact classifier caught by the declaration's exception table.
-    pub caught: crate::types::Ty,
-    /// Semantic constructor wrapping both the normal lambda value and the failure payload.
-    pub constructor: Box<LibraryMember>,
-    /// Exact declaration that converts the caught value into the constructor's failure payload.
-    pub failure: Box<InlineBodyCall>,
-}
-
 /// How an exact declaration advances the index supplied to its iteration lambda.
 #[derive(Clone, Debug)]
 pub enum InlineIterationIndex {
@@ -128,6 +115,13 @@ pub struct InlineBodySource {
     /// Source name of the body's iteration element local (`element`), when it declares one. The
     /// extension receiver's local is named from `callee` by the target backend, not stored here.
     pub element: Option<Box<str>>,
+    /// Source name of the body's running index counter (`index`), when it declares one.
+    pub index_counter: Option<Box<str>>,
+    /// Resolved line the counter's declaration is marked on, when the body declares one.
+    pub index_counter_line: Option<u16>,
+    /// The frame's receiver and element locals as the body declares them, where it traverses an
+    /// array: a type parameter is erased there (`Object[]`, `Object`), whatever the call applies.
+    pub array_locals: Option<(crate::types::Ty, crate::types::Ty)>,
     /// Type of that element local where it is narrower than its traversal's erased result: the
     /// declared element erased as kotlinc erases type parameters (`Map.forEach`'s
     /// `Map.Entry<*, *>`). The body narrows each element before storing it.
@@ -164,9 +158,6 @@ pub enum InlineBodyPlan {
         /// Semantic type of the throwable local recorded by the exact catch template. `None` when
         /// the lambda is not wrapped in such a catch.
         cause: Option<crate::types::Ty>,
-        /// Typed value-producing catch arm. This is distinct from `cause`, which records and
-        /// rethrows solely to implement a `finally` cleanup contract.
-        recovery: Option<Box<InlineBodyRecovery>>,
         defaults: Vec<InlineBodyDefault>,
         /// A declaration parameter returned instead of the invocation result (`apply`/`also`).
         result: Option<InlineBodyValue>,

@@ -18,6 +18,8 @@ pub(crate) struct SpanIndex(OnceLock<SpanIds>);
 struct SpanIds {
     expressions: HashMap<Span, u32>,
     statements: HashMap<Span, u32>,
+    /// The start line of each string-template literal piece, by the span of its text.
+    template_pieces: HashMap<Span, u32>,
 }
 
 fn last_at_each_span(spans: &[Span]) -> HashMap<Span, u32> {
@@ -33,12 +35,29 @@ impl File {
         self.span_index.0.get_or_init(|| SpanIds {
             expressions: last_at_each_span(&self.expr_spans),
             statements: last_at_each_span(&self.stmt_spans),
+            template_pieces: self
+                .expr_arena
+                .iter()
+                .flat_map(|expr| match expr {
+                    super::Expr::Template(parts) => parts.as_slice(),
+                    _ => &[],
+                })
+                .filter_map(|part| match part {
+                    super::TemplatePart::Str(_, span, line) => Some((*span, *line)),
+                    super::TemplatePart::Expr(_) => None,
+                })
+                .collect(),
         })
     }
 
     /// The raw id of the last expression at `span`.
     pub(crate) fn expression_at_span(&self, span: Span) -> Option<u32> {
         self.span_ids().expressions.get(&span).copied()
+    }
+
+    /// The start line of the template literal piece whose text is at `span`.
+    pub(crate) fn template_piece_line_at_span(&self, span: Span) -> Option<u32> {
+        self.span_ids().template_pieces.get(&span).copied()
     }
 
     /// The raw id of the last statement at `span`.

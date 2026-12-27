@@ -374,6 +374,7 @@ impl BodyLowering<'_, '_, '_> {
                     return Err(declined!("a `super` call without a receiver (`{name}`)"));
                 };
                 let target = dispatch::SuperTarget {
+                    site,
                     owner: *owner,
                     name,
                     kind: *kind,
@@ -463,6 +464,7 @@ impl BodyLowering<'_, '_, '_> {
                 // A diamond `super.f()` to a superinterface's DEFAULT METHOD. `Callee::Special`
                 // carries no accessor kind because it never names one.
                 let target = dispatch::SuperTarget {
+                    site,
                     owner: *owner,
                     name,
                     kind: krusty::ir::IrSuperCallKind::Function,
@@ -656,6 +658,11 @@ impl BodyLowering<'_, '_, '_> {
                         &frame.applied_parameters,
                         frame.applied_result,
                     );
+                }
+                if let Some(compared) =
+                    self.compare_values_of_scalars(realization, dispatch_receiver, args, *ret)
+                {
+                    return compared;
                 }
                 let export = if virtual_interface_member || runtime_protocol_member {
                     None

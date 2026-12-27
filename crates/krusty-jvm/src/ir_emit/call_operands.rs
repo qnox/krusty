@@ -509,7 +509,15 @@ impl Emitter<'_> {
                     this.annotation_implementation_interface(source).is_some();
                 let erased_bound = matches!(
                     this.erased_reference_result(operand),
-                    Some(super::operand_representation::ErasedResult::Coerced { .. })
+                    Some(
+                        super::operand_representation::ErasedResult::Coerced { .. }
+                            | super::operand_representation::ErasedResult::OverriddenCall { .. }
+                            | super::operand_representation::ErasedResult::BlockValue {
+                                inner: super::operand_representation::ErasedBlockValue::Coerced { .. }
+                                    | super::operand_representation::ErasedBlockValue::OverriddenCall { .. },
+                                ..
+                            }
+                    )
                 );
                 // A type parameter's value erased to another bound than the one the member was
                 // selected through is cast to the class the call names, as kotlinc does.

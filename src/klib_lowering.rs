@@ -39,6 +39,7 @@ mod klib_types;
 mod lateinit_initialization;
 pub(crate) mod local_values;
 mod lowering_checkpoint;
+mod member_override_abi;
 mod object_instances;
 mod plugin_function;
 mod primitive_calls;
@@ -73,6 +74,7 @@ pub use plugin_function::module_function_signature;
 pub use plugin_function::{klib_function, ExternalCallees, KlibFunction};
 pub use program_redeclarations::ProgramRedeclarations;
 pub(crate) use receiver_members::{emits_represented_final_member, is_receiver_member};
+pub(crate) use same_library_class::file_private::declared_supertypes;
 pub(crate) use serialized_class_contract::serialized_class_contract;
 
 /// The classifier a serialized object symbol names, when its signature names a class.

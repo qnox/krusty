@@ -54,7 +54,6 @@ mod string_slices;
 pub(super) use shared_cells::cell_reference;
 pub(super) use string_builders::{declared_by_string_builder, is_string_builder};
 mod string_conversion;
-mod type_of;
 mod type_operations;
 
 #[cfg(test)]
@@ -659,13 +658,14 @@ pub(super) fn carrier(ty: Ty) -> Result<Option<ValType>, Unsupported> {
     }))
 }
 
-/// Whether `ty` is an intersection whose every component is carried as a reference: its value is
-/// each of those types at once, so it is carried as one too.
+/// Whether `ty` is an intersection whose every component has a carrier: its value is each of those
+/// types at once, so it is carried as a reference, boxed where a component is a scalar, as an
+/// erased type variable's value is.
 fn is_reference_intersection(ty: Ty) -> bool {
     match ty.kind() {
         TyKind::Intersection(parts) => parts
             .iter()
-            .all(|&part| matches!(carrier(part), Ok(Some(REFERENCE)))),
+            .all(|&part| matches!(carrier(part), Ok(Some(_)))),
         _ => false,
     }
 }
@@ -1204,6 +1204,12 @@ impl<'a> Body<'a> {
             return Ok(());
         }
         let Some(source) = source_ty else {
+            // An operand of type `Nothing` completes with no value, so what consumes it at a
+            // carrier is unreachable. `unreachable` types the consumer: a store or a call is
+            // well formed over the polymorphic stack it leaves.
+            if carrier(target)?.is_some() {
+                self.code.unreachable();
+            }
             return Ok(());
         };
         if source == Ty::Unit && carrier(target)?.is_some() {
@@ -1299,6 +1305,7 @@ impl<'a> Body<'a> {
                             let is_cell = matches!(
                                 init,
                                 Some(init) if body.ir.shared_cell_element(*init).is_some()
+                                    || body.shared_cell_slot_read(*init).is_some()
                             );
                             if !is_cell && carrier(*ty)?.is_some() {
                                 let declared =
@@ -1532,6 +1539,13 @@ impl<'a> Body<'a> {
                 ..
             } if self.ir.shared_cell_element(init).is_some() => {
                 self.shared_cell_variable(index, init)?
+            }
+            IrExpr::Variable {
+                index,
+                init: Some(init),
+                ..
+            } if self.shared_cell_slot_read(init).is_some() => {
+                self.shared_cell_alias(index, init)?
             }
             IrExpr::Variable {
                 index, ty, init, ..
@@ -1834,23 +1848,6 @@ impl<'a> Body<'a> {
                 return Err("a `js(…)` call that is not its function's whole body".into());
             }
             // The target stdlib's own `typeOf` body only says it is a compiler intrinsic.
-            IrExpr::Call {
-                callee: ref call_callee,
-                dispatch_receiver: None,
-                args,
-            } if let Callee::External {
-                target,
-                substitutions,
-                ..
-            } = &**call_callee
-                && args.is_empty()
-                && self.callables.callable(*target).is_some_and(|fact| {
-                    fact.compiler_operation()
-                        == Some(krusty::backend::BackendCompilerIntrinsic::TypeOf)
-                }) =>
-            {
-                self.type_of_call(*target, substitutions)?;
-            }
             IrExpr::Call {
                 callee: ref call_callee,
                 dispatch_receiver: None,

@@ -85,7 +85,7 @@ pub(crate) fn statically_known_subtype(
                 .map(|(applied, _)| *applied)
                 .find(|applied| applied.kotlin_class_internal() == Some(constructor))
         });
-        let mut result = HashMap::default();
+        let mut result = crate::types::TyParamBindings::default();
         if let Some(with_variables) = with_variables {
             let unification = Unification {
                 variables: &formals,
@@ -180,7 +180,7 @@ impl Unification<'_> {
         if let Some(TyKind::Intersection(parts)) = original_type.map(Ty::kind) {
             let mut merged = crate::types::TyParamBindings::default();
             for &part in parts {
-                let mut local = HashMap::default();
+                let mut local = crate::types::TyParamBindings::default();
                 if !self.unify(part, with_parameters, &mut local) {
                     return false;
                 }

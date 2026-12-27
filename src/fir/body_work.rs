@@ -1,7 +1,10 @@
 //! Stable body-unit ownership between signature finalization and checked FIR construction.
 
 use super::body::ResolvedCallableHeader;
-use super::header::{BodyKind, BodyOwnerId, DeclarationId, SourceMap, StreamedHeaderModule};
+use super::header::{
+    BodyKind, BodyOwnerId, DeclarationFlags, DeclarationId, DeclarationKind, SourceMap,
+    StableDeclarationAnchor, StreamedHeaderModule,
+};
 use super::signature::ResolvedModuleIndex;
 
 mod checker_roots;
@@ -181,9 +184,9 @@ pub struct BodyPartition {
 }
 
 impl BodyPartition {
-    /// Select every checker body nested under an inline callable. Local/anonymous declarations are
-    /// separate stable body units even though their semantic lifetime belongs to the retained inline
-    /// body; Pass 1 must therefore check their signatures before constructing that parent FIR.
+    /// Select every checker body nested under an inline callable, together with the enclosing
+    /// lexical host bodies and local classifiers needed to recreate a local/anonymous classifier's
+    /// inline method scope during Pass 1.
     pub(crate) fn inline_check_selection(
         &self,
         index: &ResolvedModuleIndex,
@@ -198,6 +201,33 @@ impl BodyPartition {
             .collect::<crate::fx_hash::HashSet<_>>();
         let mut bodies = vec![crate::fx_hash::HashSet::default(); source_count];
         let mut stable_bodies = vec![crate::fx_hash::HashSet::default(); source_count];
+        let mut host_bodies = vec![crate::fx_hash::HashSet::default(); source_count];
+        let mut local_inline_owners = vec![crate::fx_hash::HashSet::default(); source_count];
+        for unit in &self.inline.units {
+            collect_local_inline_enclosure(
+                unit.declaration,
+                |candidate| index.lexical_owner_step(candidate),
+                |candidate| index.declaration_anchor(candidate),
+                |candidate| {
+                    index.declaration_header(candidate).is_some_and(|header| {
+                        header.kind == DeclarationKind::Classifier
+                            && header.flags.has(DeclarationFlags::LOCAL_CLASS)
+                    })
+                },
+                &mut local_inline_owners,
+                &mut host_bodies,
+            );
+        }
+        for (raw_source, hosts) in host_bodies.iter().enumerate() {
+            for &host in hosts {
+                bodies[raw_source].insert(
+                    index
+                        .declaration_range(host)
+                        .expect("Pass-1 inline host bodies retain same-pass coordinates"),
+                );
+                stable_bodies[raw_source].insert(host);
+            }
+        }
         let retained_inline_owner = |declaration: DeclarationId| {
             let mut current = Some(declaration);
             let mut seen = crate::fx_hash::HashSet::default();
@@ -219,6 +249,24 @@ impl BodyPartition {
             }
             None
         };
+        let has_local_inline_ancestor =
+            |declaration: DeclarationId, local_owners: &crate::fx_hash::HashSet<DeclarationId>| {
+                if local_owners.is_empty() {
+                    return false;
+                }
+                let mut current = Some(declaration);
+                let mut seen = crate::fx_hash::HashSet::default();
+                while let Some(candidate) = current {
+                    if !seen.insert(candidate) {
+                        return false;
+                    }
+                    if local_owners.contains(&candidate) {
+                        return true;
+                    }
+                    current = index.lexical_owner_step(candidate);
+                }
+                false
+            };
         let mut payload_roots = crate::fx_hash::HashMap::default();
         for unit in self.inline.units.iter().chain(&self.ordinary.units) {
             let root = self
@@ -230,20 +278,25 @@ impl BodyPartition {
                 .unwrap_or(unit.declaration);
             let inline_owner =
                 retained_inline_owner(root).or_else(|| retained_inline_owner(unit.declaration));
-            let Some(inline_owner) = inline_owner else {
-                continue;
-            };
             let anchor = index
                 .declaration_anchor(unit.declaration)
                 .expect("every inline-owned body must retain its stable declaration anchor");
-            let selected = &mut bodies[anchor.source.raw() as usize];
+            let raw_source = anchor.source.raw() as usize;
+            let local_inline_sibling = inline_owner.is_none()
+                && has_local_inline_ancestor(unit.declaration, &local_inline_owners[raw_source]);
+            if inline_owner.is_none() && !local_inline_sibling {
+                continue;
+            }
+            let selected = &mut bodies[raw_source];
             selected.insert(
                 index
                     .declaration_range(unit.declaration)
                     .expect("Pass-1 inline bodies retain same-pass coordinates"),
             );
-            stable_bodies[anchor.source.raw() as usize].insert(unit.declaration);
-            if !inline_owners.contains(&unit.declaration) {
+            stable_bodies[raw_source].insert(unit.declaration);
+            if let Some(inline_owner) =
+                inline_owner.filter(|_| !inline_owners.contains(&unit.declaration))
+            {
                 payload_roots.insert(unit.declaration, inline_owner);
             }
         }
@@ -251,8 +304,49 @@ impl BodyPartition {
             roots,
             bodies,
             stable_bodies,
+            host_bodies,
+            local_inline_owners,
             payload_roots,
         }
+    }
+}
+
+/// Record the enclosing `LOCAL_CLASS` owners and lexical host declarations for an inline declaration
+/// nested inside a local or anonymous classifier.
+fn collect_local_inline_enclosure(
+    declaration: DeclarationId,
+    owner_step: impl Fn(DeclarationId) -> Option<DeclarationId>,
+    anchor: impl Fn(DeclarationId) -> Option<StableDeclarationAnchor>,
+    is_local_classifier: impl Fn(DeclarationId) -> bool,
+    local_inline_owners: &mut [crate::fx_hash::HashSet<DeclarationId>],
+    host_bodies: &mut [crate::fx_hash::HashSet<DeclarationId>],
+) {
+    let mut current = owner_step(declaration);
+    let mut seen = crate::fx_hash::HashSet::default();
+    let mut saw_local_classifier = false;
+    while let Some(candidate) = current {
+        if !seen.insert(candidate) {
+            break;
+        }
+        let Some(candidate_anchor) = anchor(candidate) else {
+            break;
+        };
+        let source = candidate_anchor.source.raw() as usize;
+        if candidate_anchor.kind == DeclarationKind::Classifier {
+            if is_local_classifier(candidate) {
+                saw_local_classifier = true;
+                if let Some(owners) = local_inline_owners.get_mut(source) {
+                    owners.insert(candidate);
+                }
+            } else {
+                break;
+            }
+        } else if saw_local_classifier {
+            if let Some(hosts) = host_bodies.get_mut(source) {
+                hosts.insert(candidate);
+            }
+        }
+        current = owner_step(candidate);
     }
 }
 
@@ -263,6 +357,13 @@ pub(crate) struct BodyCheckSelection {
     /// transient Pass-1 selection state used to bind the live parser arena; it is consumed before
     /// ordinary body streaming and is never a source locator.
     pub stable_bodies: Vec<crate::fx_hash::HashSet<DeclarationId>>,
+    /// Ordinary host declarations entered solely to recreate the lexical scope of an inline
+    /// declaration owned by a local/anonymous classifier. Never added to `payload_roots`.
+    pub host_bodies: Vec<crate::fx_hash::HashSet<DeclarationId>>,
+    /// Enclosing local/anonymous classifiers that own a retained inline declaration. Their
+    /// complete checked headers, properties, and captures are published before building that
+    /// inline declaration's FIR body.
+    pub local_inline_owners: Vec<crate::fx_hash::HashSet<DeclarationId>>,
     /// Ordinary declaration bodies whose lexical lifetime is owned by a retained inline root.
     /// They are checked during Pass 1 and embedded into that root's FIR payload; this transient map
     /// is destroyed with the body inventory and never becomes a retained ordinary-body index.
@@ -334,38 +435,72 @@ impl StreamedHeaderModule {
         let mut roots = vec![crate::fx_hash::HashSet::default(); source_count];
         let mut bodies = vec![crate::fx_hash::HashSet::default(); source_count];
         let mut stable_bodies = vec![crate::fx_hash::HashSet::default(); source_count];
+        let mut host_bodies = vec![crate::fx_hash::HashSet::default(); source_count];
+        let mut local_inline_owners = vec![crate::fx_hash::HashSet::default(); source_count];
         let inline_declarations = self
             .stubs
             .iter()
             .filter(|stub| stub.body.is_some() && stub.flags.has(super::DeclarationFlags::INLINE))
             .map(|stub| stub.id)
             .collect::<crate::fx_hash::HashSet<_>>();
+        let local_classifiers = self
+            .stubs
+            .iter()
+            .filter(|stub| {
+                stub.kind == DeclarationKind::Classifier
+                    && stub.flags.has(DeclarationFlags::LOCAL_CLASS)
+            })
+            .map(|stub| stub.id)
+            .collect::<crate::fx_hash::HashSet<_>>();
+        let owner_step = |candidate: DeclarationId| {
+            self.declarations
+                .anchor(candidate)
+                .and_then(|anchor| anchor.owner)
+                .or_else(|| self.local_classifier_lexical_roots.get(&candidate).copied())
+        };
+        for &declaration in &inline_declarations {
+            collect_local_inline_enclosure(
+                declaration,
+                owner_step,
+                |candidate| self.declarations.anchor(candidate).map(Into::into),
+                |candidate| local_classifiers.contains(&candidate),
+                &mut local_inline_owners,
+                &mut host_bodies,
+            );
+        }
         for stub in self.stubs.iter().filter(|stub| stub.body.is_some()) {
+            let source = stub.source.raw() as usize;
             let mut declaration = Some(stub.id);
             let mut retained_by_inline_owner = false;
+            let mut seen = crate::fx_hash::HashSet::default();
             while let Some(candidate) = declaration {
-                retained_by_inline_owner |= inline_declarations.contains(&candidate);
-                declaration = self
-                    .declarations
-                    .anchor(candidate)
-                    .and_then(|anchor| anchor.owner);
+                if !seen.insert(candidate) {
+                    break;
+                }
+                retained_by_inline_owner |= inline_declarations.contains(&candidate)
+                    || local_inline_owners[source].contains(&candidate);
+                declaration = owner_step(candidate);
             }
-            if !retained_by_inline_owner {
+            if !retained_by_inline_owner && !host_bodies[source].contains(&stub.id) {
                 continue;
             }
-            if let Some(selected) = bodies.get_mut(stub.source.raw() as usize) {
+            if let Some(selected) = bodies.get_mut(source) {
                 selected.insert(stub.range);
             }
-            if let Some(selected) = stable_bodies.get_mut(stub.source.raw() as usize) {
+            if let Some(selected) = stable_bodies.get_mut(source) {
                 selected.insert(stub.id);
             }
             let mut declaration = stub.id;
+            let mut root_seen = crate::fx_hash::HashSet::default();
             loop {
+                if !root_seen.insert(declaration) {
+                    break;
+                }
                 let anchor = self
                     .declarations
                     .anchor(declaration)
                     .expect("every inline body must retain a stable declaration anchor");
-                let Some(owner) = anchor.owner else {
+                let Some(owner) = owner_step(declaration) else {
                     if let Some(selected) = roots.get_mut(anchor.source.raw() as usize) {
                         selected.insert(anchor.range);
                     }
@@ -378,6 +513,8 @@ impl StreamedHeaderModule {
             roots,
             bodies,
             stable_bodies,
+            host_bodies,
+            local_inline_owners,
             payload_roots: crate::fx_hash::HashMap::default(),
         }
     }

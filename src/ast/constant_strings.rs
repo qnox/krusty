@@ -28,7 +28,7 @@ impl File {
                 let mut value = KtStringBuf::new();
                 for part in parts {
                     match part {
-                        TemplatePart::Str(text) => value.push_kt(text),
+                        TemplatePart::Str(text, ..) => value.push_kt(text),
                         TemplatePart::Expr(expression) => value
                             .push_kt(&self.const_string_value_at_depth(*expression, depth + 1)?),
                     }

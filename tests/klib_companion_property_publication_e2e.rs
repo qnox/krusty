@@ -44,11 +44,11 @@ impl Backend for ObserveExports {
 
     fn lower_ir_file(
         &self,
-        file: CheckedIrFile<'_>,
+        mut file: CheckedIrFile<'_>,
         state: &mut Self::State,
         diags: &mut DiagSink,
     ) -> Vec<Artifact> {
-        let exports = self.backend.record_ir_file(&file, state, diags);
+        let exports = self.backend.record_ir_file(&mut file, state, diags);
         let callables = exports.callables().map(|(_, id)| id).collect::<Vec<_>>();
         for expected in &self.expected {
             assert!(

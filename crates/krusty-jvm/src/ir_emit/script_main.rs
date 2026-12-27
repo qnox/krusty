@@ -1,11 +1,22 @@
 //! The `main` kotlinc gives a script class: a JVM entry point that hands the class and the
 //! command-line arguments to the scripting runtime, which constructs and runs the script.
 
+use krusty::ir::{IrClass, IrFile};
 use krusty::jvm::classfile::{ClassWriter, CodeBuilder};
 
 const ARGUMENTS: &str = "args";
 const ARGUMENTS_DESCRIPTOR: &str = "[Ljava/lang/String;";
 const MAIN_DESCRIPTOR: &str = "([Ljava/lang/String;)V";
+
+/// Whether `c` needs a generated script `main` entry point: only scripts that declare no user
+/// `main` function receive one.
+pub(super) fn needed(ir: &IrFile, c: &IrClass) -> bool {
+    c.is_script
+        && !c.methods.iter().any(|&function| {
+            !ir.lifted_functions.contains_key(&function)
+                && ir.functions[function as usize].name == "main"
+        })
+}
 
 /// `public static final void main(String[] args)`, which calls
 /// `kotlin.script.experimental.jvm.RunnerKt.runCompiledScript(Class, String[])`.
