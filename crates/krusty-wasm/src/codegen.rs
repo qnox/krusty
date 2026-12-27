@@ -687,6 +687,30 @@ mod tests {
         );
     }
 
+    /// A decline that names its function reports it after the construct.
+    #[test]
+    fn a_suspend_decline_names_its_function() {
+        let backend = WasmBackend::new(WasmTarget::Js);
+        let mut diags = DiagSink::new();
+        backend.report_common_ir_preparation_error(
+            &CommonIrPreparationError::Suspend(
+                krusty::backend::coroutines::ContinuationDecline::Suspends {
+                    function: Some("query".to_owned()),
+                },
+            ),
+            &mut diags,
+        );
+        let messages = diags
+            .diags
+            .iter()
+            .map(|diagnostic| diagnostic.msg.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            messages,
+            ["krusty: the wasm backend does not support a suspend function that suspends yet, in the function `query`"]
+        );
+    }
+
     /// Compile `sources`, the file stemmed `Main` first and then `Other1`, `Other2`, …, into a
     /// program starting in `entry`.
     fn compile_program(

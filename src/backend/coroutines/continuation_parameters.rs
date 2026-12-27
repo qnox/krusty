@@ -29,13 +29,17 @@ pub enum ContinuationDecline {
 }
 
 impl ContinuationDecline {
-    /// The construct a target names when it declines the file, with the declined function.
-    pub fn construct(&self) -> String {
+    /// The construct a target names when it declines the file.
+    pub fn construct(&self) -> &'static str {
         match self {
-            Self::Suspends { function: None } => "a suspend function that suspends".to_owned(),
-            Self::Suspends {
-                function: Some(function),
-            } => format!("a suspend function that suspends (`{function}`)"),
+            Self::Suspends { .. } => "a suspend function that suspends",
+        }
+    }
+
+    /// The function whose body was declined, when one is known.
+    pub fn function(&self) -> Option<&str> {
+        match self {
+            Self::Suspends { function } => function.as_deref(),
         }
     }
 }
