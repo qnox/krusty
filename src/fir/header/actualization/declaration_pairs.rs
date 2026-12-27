@@ -96,6 +96,12 @@ pub(super) fn unmarked_actuals(
             .stub(declaration)
             .is_some_and(|stub| stub.flags.has(DeclarationFlags::ACTUAL))
     };
+    let is_value_or_inline_class = |owner| {
+        headers.stub(owner).is_some_and(|stub| {
+            stub.flags.has(DeclarationFlags::VALUE_KEYWORD)
+                || stub.flags.has(DeclarationFlags::VALUE)
+        })
+    };
     pairs
         .iter()
         .filter(|pair| {
@@ -111,16 +117,30 @@ pub(super) fn unmarked_actuals(
                     // kotlinc reports a missing `actual` on each parameter property instead, and
                     // an annotation constructor pairs with an `expect` of another parameter count.
                     writes_actual(owner)
-                        && headers.stub(owner).is_some_and(|stub| {
-                            !stub.flags.has(DeclarationFlags::ANNOTATION_CLASS)
-                                && !stub.flags.has(DeclarationFlags::VALUE_KEYWORD)
-                        })
+                        && !is_value_or_inline_class(owner)
+                        && headers
+                            .stub(owner)
+                            .is_some_and(|stub| !stub.flags.has(DeclarationFlags::ANNOTATION_CLASS))
                         && headers
                             .stub(pair.actual)
                             .is_some_and(|stub| !stub.flags.has(DeclarationFlags::ACTUAL))
                 }
-                // A member's `actual` is recorded on the member itself, and no member check
-                // reads it yet.
+                // A function or property of an `actual` class that answers an `expect` member
+                // without writing `actual`. A member of a classifier that did not itself write
+                // `actual` (the target of an `actual typealias`) is that classifier's own.
+                // A value class's only parameter property answers the expect's own, which kotlinc
+                // does not ask to be marked.
+                (Some(owner), DeclarationKind::Function | DeclarationKind::Property) => {
+                    let is_value_parameter = headers
+                        .stub(pair.actual)
+                        .is_some_and(|stub| stub.flags.has(DeclarationFlags::PROPERTY_PARAMETER))
+                        && is_value_or_inline_class(owner);
+                    !is_value_parameter
+                        && writes_actual(owner)
+                        && headers
+                            .stub(pair.actual)
+                            .is_some_and(|stub| !stub.flags.has(DeclarationFlags::ACTUAL))
+                }
                 (Some(_), _) => false,
             }
         })

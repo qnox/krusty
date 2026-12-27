@@ -149,27 +149,7 @@ fn a_unit_function_discarding_a_result_keeps_its_state_machine() {
 /// `Unit` function completes its own caller with `Unit`.
 #[test]
 fn a_unit_function_discarding_a_result_resumes_its_caller_with_unit() {
-    let main = "import kotlin.coroutines.*\n\
-         import kotlin.coroutines.intrinsics.*\n\
-         var parked: Continuation<Int>? = null\n\
-         var observed: Any? = \"unset\"\n\
-         class Gauge {\n\
-         \x20   suspend fun count(): Int =\n\
-         \x20       suspendCoroutineUninterceptedOrReturn { parked = it; COROUTINE_SUSPENDED }\n\
-         \x20   suspend fun tick(): Unit {\n\
-         \x20       count()\n\
-         \x20   }\n\
-         }\n\
-         class Observer : Continuation<Unit> {\n\
-         \x20   override val context: CoroutineContext get() = EmptyCoroutineContext\n\
-         \x20   override fun resumeWith(result: Result<Unit>) { observed = result.getOrNull() }\n\
-         }\n\
-         fun box(): String {\n\
-         \x20   Gauge::tick.startCoroutine(Gauge(), Observer())\n\
-         \x20   if (observed != \"unset\") return \"completed before resuming: $observed\"\n\
-         \x20   parked!!.resume(7)\n\
-         \x20   return if (observed === Unit) \"OK\" else \"observed $observed\"\n\
-         }\n";
+    let main = include_str!("box_regressions/UnitFunctionDiscardingResultResumesCaller.kt");
     assert_eq!(
         common::compile_and_run_with_stdlib(main, "UnitDiscardTailRun").as_deref(),
         Some("OK")

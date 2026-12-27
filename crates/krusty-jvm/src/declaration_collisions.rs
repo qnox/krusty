@@ -13,6 +13,7 @@ pub(crate) mod inherited_signature_diagnostics;
 mod local_function_diagnostics;
 mod package_method_diagnostics;
 mod property_marker_diagnostics;
+pub(crate) mod renamed_builtin_clashes;
 
 pub(crate) use package_method_diagnostics::FacadeSlot;
 

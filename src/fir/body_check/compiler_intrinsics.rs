@@ -67,6 +67,7 @@ pub(super) fn binary_operation(intrinsic: CompilerIntrinsic) -> Option<FirBinary
         | CompilerIntrinsic::StringGet
         | CompilerIntrinsic::StringPlus
         | CompilerIntrinsic::StringCompare
+        | CompilerIntrinsic::CompareValues
         | CompilerIntrinsic::StringSubSequence
         | CompilerIntrinsic::CharArrayToString(_)
         | CompilerIntrinsic::NullableAnyToString
