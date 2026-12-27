@@ -23,6 +23,15 @@ pub enum PlatformNarrowing {
     Argument,
 }
 
+/// Where a platform value is committed to a declared non-null type, and whether that type is a
+/// supertype of the value's own non-null type. kotlinc narrows such a value to its own type and
+/// leaves the widening to the consumer, which on the JVM writes nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlatformNarrowingSite {
+    pub position: PlatformNarrowing,
+    pub widens_to_expected: bool,
+}
+
 /// The applied and declared types of one selected parameter.
 pub(super) struct ParameterTypeExpectation {
     pub(super) expected: Ty,
@@ -77,7 +86,21 @@ impl Checker<'_> {
             return;
         }
         if expected_type_rejects_null(expected) {
-            self.platform_narrowings.insert(e, position);
+            let own = self.expr_types[e.0 as usize].non_null();
+            let widens_to_expected = own.is_reference()
+                && own != expected.non_null()
+                && crate::symbol_resolver::resolution_subtype(
+                    &self.fed_source(),
+                    own,
+                    expected.non_null(),
+                );
+            self.platform_narrowings.insert(
+                e,
+                PlatformNarrowingSite {
+                    position,
+                    widens_to_expected,
+                },
+            );
         }
     }
 
