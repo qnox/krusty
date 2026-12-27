@@ -1967,11 +1967,13 @@ fn run_struct_consumer(consumer: &str, message: &str) {
         .arg("cinterop")
         .arg("-def")
         .arg(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
+            Path::new(krusty::toolchain::checkout_root())
                 .join("tests/fixtures/native_cinterop/struct_value.def"),
         )
         .args(["-Xccall-mode", "direct"])
-        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/native_cinterop"))
+        .current_dir(
+            Path::new(krusty::toolchain::checkout_root()).join("tests/fixtures/native_cinterop"),
+        )
         .arg("-o")
         .arg(&library)
         .output()
