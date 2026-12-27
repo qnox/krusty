@@ -356,6 +356,9 @@ pub(crate) fn publish_module_construction(
         .collect::<Vec<_>>();
     let in_current_file = ir.class_id_by_name(classifier).is_some();
     publish_classifier(index, ir, classifier).ok()?;
+    // This file may name the constructor for the first time here, after the pass that records the
+    // constructors its sources reference.
+    publish_constructor(index, ir, constructor).ok()?;
     let target = super::constructors::module_constructor_target(index, constructor)?;
     let construction = ir.add_expr(crate::ir::IrExpr::New {
         internal: classifier,
