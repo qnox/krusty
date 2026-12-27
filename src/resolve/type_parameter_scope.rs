@@ -643,6 +643,13 @@ fn tparam_bound_semantic_with(
             })
         })
         .unwrap_or_else(|| Ty::obj("kotlin/Any"));
+    // `T & Any` keeps the parameter's identity over a bound that no longer admits `null`.
+    let base = match base.kind() {
+        TyKind::TyParam(_, bound) | TyKind::Var(_, bound) if b.definitely_non_null() => {
+            base.with_symbol_bound(bound.non_null())
+        }
+        _ => base,
+    };
     if b.nullable() {
         Ty::nullable(base)
     } else {

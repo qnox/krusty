@@ -67,36 +67,36 @@ fn data_property_fields(
     through_getters: bool,
     ir: &IrFile,
 ) -> Result<Vec<DataField>, FirFileLoweringFailure> {
-    let mut properties = ir
-        .checked_properties
-        .values()
-        .filter(|property| {
-            property.class == Some(class)
-                && property.flags.has(DeclarationFlags::PROPERTY_PARAMETER)
-        })
-        .filter_map(|property| {
-            let anchor = index.declaration_anchor(property.declaration)?;
-            let declared = ir.classes[class as usize]
-                .properties
-                .iter()
-                .find(|candidate| candidate.name == property.name)?;
-            let field_index = declared.backing_field?;
-            let field = &ir.classes[class as usize].fields[field_index as usize];
-            Some((
-                anchor.sibling,
-                DataField {
-                    index: field_index,
-                    name: property.name.clone(),
-                    ty: field.ty,
-                    nullable_parameter: field
-                        .type_param
-                        .as_deref()
-                        .is_some_and(|parameter| parameter_admits_null(ir, class, parameter)),
-                    getter: through_getters.then_some(declared.ty),
-                },
-            ))
-        })
-        .collect::<Vec<_>>();
+    let mut properties =
+        ir.checked_properties
+            .values()
+            .filter(|property| {
+                property.class == Some(class)
+                    && property.flags.has(DeclarationFlags::PROPERTY_PARAMETER)
+            })
+            .filter_map(|property| {
+                let anchor = index.declaration_anchor(property.declaration)?;
+                let declared = ir.classes[class as usize]
+                    .properties
+                    .iter()
+                    .find(|candidate| candidate.name == property.name)?;
+                let field_index = declared.backing_field?;
+                let field = &ir.classes[class as usize].fields[field_index as usize];
+                Some((
+                    anchor.sibling,
+                    DataField {
+                        index: field_index,
+                        name: property.name.clone(),
+                        ty: field.ty,
+                        nullable_parameter: !is_definitely_non_null_parameter(declared.ty)
+                            && field.type_param.as_deref().is_some_and(|parameter| {
+                                parameter_admits_null(ir, class, parameter)
+                            }),
+                        getter: through_getters.then_some(declared.ty),
+                    },
+                ))
+            })
+            .collect::<Vec<_>>();
     let expected = ir
         .checked_properties
         .values()
@@ -110,6 +110,12 @@ fn data_property_fields(
     }
     properties.sort_by_key(|(ordinal, _)| *ordinal);
     Ok(properties.into_iter().map(|(_, field)| field).collect())
+}
+
+/// Whether the property is typed by a type parameter at a bound that excludes `null`, as
+/// `T & Any` is.
+fn is_definitely_non_null_parameter(ty: Ty) -> bool {
+    ty.is_ty_param() && !ty.upper_bound_admits_null()
 }
 
 /// Whether a class type parameter admits `null`: when any of its bounds does (`T : Any?`), or it
