@@ -1044,24 +1044,28 @@ impl BodyLowering<'_> {
                 let chain_start = self.elvis_chain_start.take();
                 let first_link_node = self.ir.exprs.len();
                 let lhs_value = self.expression(*lhs)?;
-                let temporary = self.allocate_temporary();
-                let variable = self.ir.add_expr(IrExpr::Variable {
-                    index: temporary,
-                    ty: self
-                        .body
-                        .expr(*lhs)
-                        .ok_or(FirLoweringFailure::MissingExpression(*lhs))?
-                        .ty
-                        .get(),
-                    init: Some(lhs_value),
-                    named: false,
+                // A read of an immutable binding is its own snapshot: kotlinc's
+                // `JvmOptimizationLowering` removes the `IR_TEMPORARY_VARIABLE` the elvis declares
+                // for it, so no slot is held while the right side runs.
+                let stable_slot = self.stable_value_read(lhs_value);
+                let temporary = stable_slot.unwrap_or_else(|| self.allocate_temporary());
+                let variable = stable_slot.is_none().then(|| {
+                    self.ir.add_expr(IrExpr::Variable {
+                        index: temporary,
+                        ty: self.body.expr(*lhs).map_or(Ty::Error, |lhs| lhs.ty.get()),
+                        init: Some(lhs_value),
+                        named: false,
+                    })
                 });
+                if variable.is_none() && self.body.expr(*lhs).is_none() {
+                    return Err(FirLoweringFailure::MissingExpression(*lhs));
+                }
                 // fir2ir declares the temporary where the elvis starts: for a later link of a
                 // chain, where the chain starts. Its store marks that line, after a multi-line left
                 // side has marked its own.
                 let start = chain_start
                     .unwrap_or_else(|| self.body.expression_debug_lines(expression_id).start);
-                if start != 0 {
+                if let Some(variable) = variable.filter(|_| start != 0) {
                     self.ir.elvis_temporaries.insert(variable, start);
                     self.ir.set_start_line_if_absent(variable, start);
                     self.ir.set_source_line(variable, start);
@@ -1132,7 +1136,7 @@ impl BodyLowering<'_> {
                     self.ir.elvis_safe_call_guards.insert(result);
                 }
                 self.ir.add_expr(IrExpr::Block {
-                    stmts: vec![variable],
+                    stmts: variable.into_iter().collect(),
                     value: Some(result),
                 })
             }
