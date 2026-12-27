@@ -231,11 +231,21 @@ pub(crate) fn realize_lifted_declaration_paths(ir: &mut IrFile) {
     let inline_lambdas = crate::inline_parameters::inlined_lambda_implementations(ir);
     let mut lambda_classes = HashMap::<TypeName, Option<LiftedParent<'_>>>::default();
     for (&function, &class) in &ir.lambda_class_names {
-        let parent = ir.lifted_names.get(&function).map(|name| LiftedParent {
-            name,
-            retains_parent: ir.inline_only_fns.contains(&function)
-                || inline_lambdas.contains(&function),
-        });
+        // A lambda written in a class initializer is lifted out of kotlinc's `<init>`/`<clinit>`
+        // scope without leaving its lifted name in the path of what it declares.
+        let in_class_initializer = matches!(
+            ir.lambda_written_in(function),
+            Some(IrEnclosure::ClassInitializer(_))
+        );
+        let parent = ir
+            .lifted_names
+            .get(&function)
+            .filter(|_| !in_class_initializer)
+            .map(|name| LiftedParent {
+                name,
+                retains_parent: ir.inline_only_fns.contains(&function)
+                    || inline_lambdas.contains(&function),
+            });
         lambda_classes
             .entry(class)
             .and_modify(|previous| {
