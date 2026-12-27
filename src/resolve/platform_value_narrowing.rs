@@ -137,29 +137,8 @@ impl Checker<'_> {
         receiver: ExprId,
         call: &super::ResolvedCall,
     ) {
-        let (declared, applied) = match call {
-            // A non-generic extension has no generic signature; its selected declaration still
-            // records the receiver it declares.
-            super::ResolvedCall::Extension(extension) => (
-                extension
-                    .callable
-                    .generic_sig
-                    .as_ref()
-                    .and_then(|signature| signature.receiver)
-                    .or(extension.callable.source_receiver),
-                extension.receiver,
-            ),
-            super::ResolvedCall::MemberExtension {
-                generic_sig,
-                extension_receiver,
-                ..
-            } => (
-                generic_sig
-                    .as_ref()
-                    .and_then(|signature| signature.receiver),
-                *extension_receiver,
-            ),
-            _ => return,
+        let Some((declared, applied)) = call.extension_receiver_types() else {
+            return;
         };
         // The receiver an operator convention records is the operand as written; a declared
         // receiver that rejects `null` commits a Java operand to its non-null face.
@@ -182,6 +161,19 @@ impl Checker<'_> {
         if self.has_enhanced_call_result(value) {
             self.narrow_platform_value(expected, value, PlatformNarrowing::Declaration);
         }
+    }
+
+    /// Record the selected `get` operator of the subscript `index` over `receiver`. Its receiver
+    /// is the call's receiver like a written call's, so the marks of its type arguments reach the
+    /// element it produces.
+    pub(super) fn record_indexed_get(
+        &mut self,
+        index: ExprId,
+        receiver: ExprId,
+        target: super::ResolvedCall,
+    ) {
+        self.record_flexible_call_inputs(index, Some(receiver), false);
+        self.resolved_calls.insert(index, target);
     }
 
     /// Whether `e` produces an enhanced result: a call whose value carries `EnhancedNullability`,
@@ -267,6 +259,37 @@ impl Checker<'_> {
                     })
             })
             .collect()
+    }
+}
+
+impl super::ResolvedCall {
+    /// The receiver an extension call declares, when its selection records one, and that receiver
+    /// as the call applied it. `None` for a call that is not an extension.
+    pub(super) fn extension_receiver_types(&self) -> Option<(Option<Ty>, Ty)> {
+        match self {
+            // A non-generic extension has no generic signature; its selected declaration still
+            // records the receiver it declares.
+            Self::Extension(extension) => Some((
+                extension
+                    .callable
+                    .generic_sig
+                    .as_ref()
+                    .and_then(|signature| signature.receiver)
+                    .or(extension.callable.source_receiver),
+                extension.receiver,
+            )),
+            Self::MemberExtension {
+                generic_sig,
+                extension_receiver,
+                ..
+            } => Some((
+                generic_sig
+                    .as_ref()
+                    .and_then(|signature| signature.receiver),
+                *extension_receiver,
+            )),
+            _ => None,
+        }
     }
 }
 
