@@ -55,7 +55,34 @@ fun guarded(): String {
     return "OK"
 }
 
+class Names : AbstractMap<String, Int>() {
+    override val entries: Set<Map.Entry<String, Int>> get() = emptySet()
+}
+
+class Delegating(private val list: ArrayList<String>) : Collection<String> by list {
+    override fun contains(element: String) = true
+}
+
+fun overrides(): String {
+    val hash = HashMap<String, String>()
+    if (hash[Source.missing()] != null || hash.get(Source.missing()) != null) return "HashMap get"
+    if (hash.containsValue(Source.missing())) return "HashMap containsValue"
+    if (hash.remove(Source.missing()) != null) return "HashMap remove"
+    val list = ArrayList<String>()
+    if (list.contains(Source.missing()) || list.indexOf(Source.missing()) != -1) return "ArrayList"
+    if (list.remove(Source.missing())) return "ArrayList remove"
+    val concurrent = java.util.concurrent.ConcurrentHashMap<String, String>()
+    try {
+        concurrent[Source.missing()]
+        return "ConcurrentHashMap get"
+    } catch (e: NullPointerException) {
+    }
+    if (Names()[Source.missing()] != null || Names().containsKey(Source.missing())) return "AbstractMap"
+    if (Delegating(list).contains(Source.missing())) return "Delegating"
+    return "OK"
+}
+
 fun box(): String {
-    val results = listOf(lookups(), collections(), guarded())
+    val results = listOf(lookups(), collections(), guarded(), overrides())
     return if (results.all { it == "OK" }) "OK" else results.joinToString()
 }

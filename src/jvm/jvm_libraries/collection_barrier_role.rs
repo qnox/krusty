@@ -31,21 +31,3 @@ pub(super) fn collection_barrier_role(
         outcome,
     })
 }
-
-/// Whether kotlinc passes the one argument of this exact decoded builtin declaration erased, as the
-/// JVM `Object` it is declared as: a call to such a member asserts no argument.
-pub(super) fn collection_erases_argument(
-    classpath: &Classpath,
-    owner: TypeName,
-    source_name: &str,
-    descriptor: &str,
-) -> bool {
-    classpath
-        .collection_bridge_policy_name(
-            owner,
-            source_name,
-            descriptor,
-            crate::jvm::mapped_builtin_declarations::MappedBuiltinMemberKind::Function,
-        )
-        .is_some_and(|policy| policy.erases_argument)
-}
