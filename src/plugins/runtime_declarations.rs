@@ -8,7 +8,8 @@
 //! checked call to a dependency: no owner, physical name or descriptor crosses the boundary.
 
 use crate::ir::ExternalCallableId;
-use crate::ir::{ExprId, IrFile};
+use crate::ir::{Callee, ExprId, IrFile};
+use crate::plugins::module_functions::ModuleOverload;
 use crate::types::{ClassifierDeclarationKind, ResolvedAnnotation, Ty, TypeName};
 
 /// A runtime function a plugin's generated code calls.
@@ -102,6 +103,14 @@ pub fn record_requirements(
 
         fn record_overload_call(&mut self, _overload: &BoundRuntimeFunction) {}
 
+        fn module_overloads(&self, _package: TypeName, _name: &str) -> Vec<ModuleOverload> {
+            Vec::new()
+        }
+
+        fn module_call(&mut self, _ir: &mut IrFile, _overload: &ModuleOverload) -> Option<Callee> {
+            None
+        }
+
         fn lambda(
             &mut self,
             _ir: &mut IrFile,
@@ -150,6 +159,12 @@ pub trait PluginRuntime {
 
     /// Record that the plugin's generated code calls `overload`, one of [`Self::overloads`].
     fn record_overload_call(&mut self, overload: &BoundRuntimeFunction);
+
+    /// The overloads the module declares of a function it declares itself.
+    fn module_overloads(&self, package: TypeName, name: &str) -> Vec<ModuleOverload>;
+
+    /// The callee of a call of `overload` written in this file.
+    fn module_call(&mut self, ir: &mut IrFile, overload: &ModuleOverload) -> Option<Callee>;
 
     /// The lambda expression over `lambda`, carrying the facts a source literal carries, and its
     /// implementation function.

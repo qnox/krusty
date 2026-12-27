@@ -126,6 +126,15 @@ fn compile_with_rewrite(
     source: &str,
     classpath: Vec<PathBuf>,
 ) -> Result<Vec<(String, Vec<u8>)>, Vec<String>> {
+    compile_with_rewrite_of(source, classpath, "kotlin.require")
+}
+
+/// [`compile_with_rewrite`] drawing the calls of `function`.
+fn compile_with_rewrite_of(
+    source: &str,
+    classpath: Vec<PathBuf>,
+    function: &str,
+) -> Result<Vec<(String, Vec<u8>)>, Vec<String>> {
     let corpus = krusty::conformance::plugin_corpus::enabled_by("// WITH_POWER_ASSERT\n")
         .next()
         .expect("the Power-Assert corpus");
@@ -135,7 +144,7 @@ fn compile_with_rewrite(
     config.options.push(PluginOption {
         id: POWER_ASSERT_PLUGIN_ID.to_string(),
         key: "function".to_string(),
-        value: "kotlin.require".to_string(),
+        value: function.to_string(),
     });
     let release = krusty::kotlin_version::environment_release().to_string();
     let resolved = PluginRegistry::with_builtins().resolve(&Activation {
@@ -382,5 +391,47 @@ fn the_built_in_version_writes_the_bytes_the_plugin_writes() {
         written == Some(&reference.reference_bytes),
         "MainKt must be byte-identical to kotlinc's:\n{}",
         reference.reference
+    );
+}
+
+#[test]
+fn an_inline_or_member_function_of_the_module_is_rejected() {
+    let inline = r#"
+package demo
+
+inline fun checked(condition: Boolean, message: () -> String) {
+    if (!condition) throw IllegalStateException(message())
+}
+
+fun total(count: Int) {
+    checked(count == 3) { "three" }
+}
+"#;
+    let member = r#"
+package demo
+
+object Checks {
+    fun checked(condition: Boolean, message: () -> String) {
+        if (!condition) throw IllegalStateException(message())
+    }
+}
+
+fun total(count: Int) {
+    Checks.checked(count == 3) { "three" }
+}
+"#;
+    let classpath = vec![common::stdlib_jar()];
+    assert_eq!(
+        compile_with_rewrite_of(inline, classpath.clone(), "demo.checked").err(),
+        Some(vec![
+            "krusty does not support Power-Assert of an inline function of this module yet"
+                .to_string()
+        ])
+    );
+    assert_eq!(
+        compile_with_rewrite_of(member, classpath, "demo.Checks.checked").err(),
+        Some(vec![
+            "krusty does not support Power-Assert of a call with a receiver yet".to_string()
+        ])
     );
 }

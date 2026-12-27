@@ -2,18 +2,22 @@
 //! came from, the declarations its calls selected, and the runtime declarations the plugin's
 //! generated code calls, selected among the declarations resolution froze for them.
 
+use super::module_functions;
 use crate::backend::{BackendClassifierSource, CheckedBackendCallables};
 use crate::diag::Span;
-use crate::fir::{ExternalCallableId, ExternalPropertyId, OriginStore, SourceFileId};
+use crate::fir::{
+    ExternalCallableId, ExternalPropertyId, OriginStore, ResolvedModuleIndex, SourceFileId,
+};
 use crate::fir_lower::{
     captured_value_parameter_identity, declare_synthesized_lambda, expand_synthesized_invocation,
     finish_synthesized_lambda, release_expanded_lambda_name, SynthesizedLambdaBody,
     SynthesizedLambdaDeclaration,
 };
 use crate::ir::{
-    ExprId, IrCapturedDeclaration, IrCapturingCallable, IrExpr, IrFile, IrLocalClassOwner,
+    Callee, ExprId, IrCapturedDeclaration, IrCapturingCallable, IrExpr, IrFile, IrLocalClassOwner,
     IrModuleSource,
 };
+use crate::plugins::module_functions::{ModuleCallee, ModuleOverload};
 use crate::plugins::runtime_declarations::{
     BoundRuntimeFunction, PluginClassifier, PluginLambda, PluginRuntime, RuntimeFunction,
 };
@@ -26,6 +30,7 @@ pub(super) struct HandoffSourceFacts<'a> {
     pub(super) source: SourceFileId,
     pub(super) origins: &'a OriginStore,
     pub(super) callables: &'a CheckedBackendCallables,
+    pub(super) index: &'a ResolvedModuleIndex,
     pub(super) parameters: &'a [(Span, Ty)],
 }
 
@@ -83,6 +88,10 @@ impl CheckedSourceFacts for HandoffSourceFacts<'_> {
         })
     }
 
+    fn module_callee(&self, ir: &IrFile, expression: ExprId) -> Option<ModuleCallee<'_>> {
+        module_functions::callee(self.index, ir, expression)
+    }
+
     fn dependency_shape(&self, callable: ExternalCallableId) -> Option<DependencyCallableShape> {
         let fact = self.callables.callable(callable)?;
         Some(DependencyCallableShape {
@@ -105,6 +114,7 @@ pub(super) struct HandoffRuntime<'a> {
     runtime: &'a PluginRuntimeInventory,
     /// The classifiers of the module and its dependencies, as the backend receives them.
     classifiers: &'a dyn BackendClassifierSource,
+    index: &'a ResolvedModuleIndex,
     /// Each selected declaration, with the parameters the selecting plugin's transform appends.
     bound: Vec<(ExternalCallableId, Box<[Ty]>)>,
     source: SourceFileId,
@@ -115,6 +125,7 @@ impl<'a> HandoffRuntime<'a> {
     pub(super) fn new(
         runtime: &'a PluginRuntimeInventory,
         classifiers: &'a dyn BackendClassifierSource,
+        index: &'a ResolvedModuleIndex,
         source: SourceFileId,
     ) -> Self {
         Self {
@@ -122,6 +133,7 @@ impl<'a> HandoffRuntime<'a> {
             lambdas: 0,
             runtime,
             classifiers,
+            index,
             bound: Vec::new(),
         }
     }
@@ -150,6 +162,14 @@ impl PluginRuntime for HandoffRuntime<'_> {
 
     fn record_overload_call(&mut self, overload: &BoundRuntimeFunction) {
         self.bound.push((overload.target, Box::default()));
+    }
+
+    fn module_overloads(&self, package: TypeName, name: &str) -> Vec<ModuleOverload> {
+        module_functions::overloads(self.index, package, name, self.source)
+    }
+
+    fn module_call(&mut self, ir: &mut IrFile, overload: &ModuleOverload) -> Option<Callee> {
+        module_functions::call(self.index, ir, overload)
     }
 
     fn lambda(

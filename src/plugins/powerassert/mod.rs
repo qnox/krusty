@@ -47,6 +47,18 @@ struct Site {
     enclosing: u32,
     package: TypeName,
     name: String,
+    declared: Declared,
+}
+
+/// Where the function a call selected is declared.
+#[derive(Clone, Copy)]
+enum Declared {
+    Dependency,
+    /// In the compiled module.
+    Module {
+        receiver: bool,
+        inline: bool,
+    },
 }
 
 impl IrPlugin for PowerAssertPlugin {
@@ -118,18 +130,31 @@ impl PowerAssertPlugin {
             }
         }
         for call in 0..ir.exprs.len() as ExprId {
-            let IrExpr::Call { callee, .. } = &ir.exprs[call as usize] else {
-                continue;
+            let dependency = match &ir.exprs[call as usize] {
+                IrExpr::Call { callee, .. } => match **callee {
+                    Callee::External { target, .. } => source.checked.dependency_callable(target),
+                    _ => None,
+                },
+                _ => None,
             };
-            let Callee::External { target, .. } = **callee else {
-                continue;
+            let (owner_name, name, declared) = match dependency {
+                Some(declaration) => (declaration.owner, declaration.name, Declared::Dependency),
+                None => {
+                    let Some(callee) = source.checked.module_callee(ir, call) else {
+                        continue;
+                    };
+                    let declared = Declared::Module {
+                        receiver: callee.receiver,
+                        inline: callee.inline,
+                    };
+                    (callee.owner, callee.name, declared)
+                }
             };
-            let Some(declaration) = source.checked.dependency_callable(target) else {
-                continue;
-            };
-            let Some(configured) = self.functions.iter().find(|function| {
-                function.package == declaration.owner && function.name == declaration.name
-            }) else {
+            let Some(configured) = self
+                .functions
+                .iter()
+                .find(|function| function.package == owner_name && function.name == name)
+            else {
                 continue;
             };
             // A node no body reaches is never run.
@@ -141,6 +166,7 @@ impl PowerAssertPlugin {
                 enclosing,
                 package: configured.package,
                 name: configured.name.clone(),
+                declared,
             });
         }
         sites
@@ -181,6 +207,13 @@ fn transform_call(
     site: &Site,
     span: crate::diag::Span,
 ) -> Result<(), String> {
+    match site.declared {
+        Declared::Module { receiver: true, .. } => {
+            return Err("a call with a receiver".to_string());
+        }
+        Declared::Module { inline: true, .. } => return Err(INLINE_MODULE_FUNCTION.to_string()),
+        _ => {}
+    }
     let IrExpr::Call {
         mut callee,
         dispatch_receiver: None,
@@ -189,16 +222,21 @@ fn transform_call(
     else {
         return Err("a call with a receiver".to_string());
     };
-    let Callee::External {
-        ref mut target,
-        ref mut params,
-        ref defaults,
-        ..
-    } = *callee
-    else {
-        return Err("this kind of call".to_string());
+    let params = match &*callee {
+        Callee::External {
+            params, defaults, ..
+        } if defaults.is_empty() => params.clone(),
+        Callee::Local {
+            function,
+            type_arguments,
+        } if type_arguments.is_empty() => ir.functions[*function as usize].params.clone(),
+        Callee::Module { params, .. } => params.clone(),
+        _ => return Err("this signature".to_string()),
     };
-    if !defaults.is_empty() || params.first() != Some(&Ty::Boolean) || args.len() != params.len() {
+    if ir.suspend_calls.contains_key(&site.call) {
+        return Err("a suspending call".to_string());
+    }
+    if params.first() != Some(&Ty::Boolean) || args.len() != params.len() {
         return Err("this signature".to_string());
     }
     let written = match params[..] {
@@ -217,19 +255,10 @@ fn transform_call(
             return Ok(());
         }
     }
-    if written.is_none() {
-        let selected = runtime
-            .overloads(site.package, &site.name)
-            .into_iter()
-            .find(|overload| {
-                matches!(overload.params[..], [condition, message]
-                    if condition == params[0] && is_lazy_message(message))
-            })
-            .ok_or("a function without an overload that takes a message")?;
-        runtime.record_overload_call(&selected);
-        *target = selected.target;
-        *params = selected.params;
-    }
+    let message_type = match written {
+        Some(_) => params[1],
+        None => call_message_overload(ir, runtime, site, &mut callee)?,
+    };
 
     let condition = args[0];
     let next = ir.next_value_slot();
@@ -257,17 +286,21 @@ fn transform_call(
             extraction.next += 1;
             let declaration = extraction.ir.add_expr(IrExpr::Variable {
                 index: local,
-                ty: params[1],
+                ty: message_type,
                 init: Some(message),
                 named: false,
             });
             extraction.statements.push(declaration);
-            Message::Local(local, params[1])
+            Message::Local(local, message_type)
         }
     });
     let hoisted = std::mem::take(&mut extraction.statements);
     let call = site.call;
     let enclosing = site.enclosing;
+    // A call of a module function states its declared parameters on the node; a dependency's are
+    // read from its frozen declaration.
+    let declared_parameters =
+        matches!(site.declared, Declared::Module { .. }).then(|| [Ty::Boolean, message_type]);
     let paths = {
         let mut finish = move |extraction: &mut transform::Extraction<'_, '_>, value: ExprId| {
             let values = extraction.values.clone();
@@ -308,6 +341,12 @@ fn transform_call(
             });
             extraction.ir.copy_types(call, rewritten);
             extraction.ir.copy_position(call, rewritten);
+            if let Some(parameters) = declared_parameters {
+                extraction
+                    .ir
+                    .call_declared_params
+                    .insert(rewritten, Box::new(parameters));
+            }
             Ok(rewritten)
         };
         extraction.paths(condition, &mut finish)?
@@ -317,6 +356,56 @@ fn transform_call(
         value: Some(paths),
     };
     Ok(())
+}
+
+const INLINE_MODULE_FUNCTION: &str = "an inline function of this module";
+
+/// Make `callee` name the overload of the called function that takes a message after the
+/// condition, and answer the message's type. The module declares the overloads of its own function.
+fn call_message_overload(
+    ir: &mut IrFile,
+    runtime: &mut dyn PluginRuntime,
+    site: &Site,
+    callee: &mut Callee,
+) -> Result<Ty, String> {
+    let takes_message = |params: &[Ty]| {
+        matches!(*params, [condition, message]
+            if condition == Ty::Boolean && is_lazy_message(message))
+    };
+    let missing = "a function without an overload that takes a message";
+    match site.declared {
+        Declared::Dependency => {
+            let selected = runtime
+                .overloads(site.package, &site.name)
+                .into_iter()
+                .find(|overload| takes_message(&overload.params))
+                .ok_or(missing)?;
+            runtime.record_overload_call(&selected);
+            let Callee::External {
+                target,
+                ref mut params,
+                ..
+            } = callee
+            else {
+                unreachable!("a dependency function's call is external");
+            };
+            *target = selected.target;
+            *params = selected.params;
+            Ok(params[1])
+        }
+        Declared::Module { .. } => {
+            let selected = runtime
+                .module_overloads(site.package, &site.name)
+                .into_iter()
+                .find(|overload| takes_message(&overload.params))
+                .ok_or(missing)?;
+            if selected.inline {
+                return Err(INLINE_MODULE_FUNCTION.to_string());
+            }
+            *callee = runtime.module_call(ir, &selected).ok_or(missing)?;
+            Ok(selected.params[1])
+        }
+    }
 }
 
 fn is_literal(ir: &IrFile, message: ExprId) -> bool {
