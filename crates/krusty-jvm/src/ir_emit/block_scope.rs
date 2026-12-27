@@ -1855,7 +1855,15 @@ impl Emitter<'_> {
                 Some(IrDebugLocalProvenance::LambdaFrameMarker { .. })
             )
         });
-        if !opens_frame || code.is_dead() {
+        if !opens_frame {
+            return;
+        }
+        if code.is_dead() {
+            // The lambda left by `return`, `break` or `throw`: kotlinc still writes the line its
+            // caller resumes on, in code its dead-code pass removes.
+            let previous = code.set_kept_dead_lines(true);
+            self.mark_frame_resumption_line(block, marks_line, code);
+            code.set_kept_dead_lines(previous);
             return;
         }
         if brace {
