@@ -122,9 +122,6 @@ fn target_name(target: &CallableReferenceTarget) -> &str {
 /// `Object::p.name`), each with the name it reads. kotlinc replaces such a read by the selected
 /// declaration's name, so the reference is never created and its class is never written or
 /// numbered; a value the reference binds is still evaluated, and discarded.
-///
-/// A reference bound to an implicit receiver keeps its read: kotlinc drops that receiver without
-/// capturing it, while capture accounting has already recorded its use.
 pub(in crate::resolve) fn reference_name_reads(
     file: &File,
     expr_lowers: &HashMap<ExprId, ExprLowering>,
@@ -174,7 +171,9 @@ pub(in crate::resolve) fn reference_name_reads(
             let bound = match selected.receiver {
                 ReferenceReceiver::None => singleton,
                 ReferenceReceiver::Value => (*written_receiver).map(NameReadReceiver::Expression),
-                ReferenceReceiver::Implicit => return None,
+                // An implicit receiver (`::member` inside its class or a receiver lambda) is a
+                // read with no effect, which kotlinc drops with the reference.
+                ReferenceReceiver::Implicit => None,
             };
             let replacement = ReferenceNameRead {
                 name: Box::from(selected.name),
