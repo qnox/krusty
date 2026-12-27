@@ -399,6 +399,11 @@ impl Backend for CraneliftBackend {
         // Every body now says which accesses it makes; record how each function uses its
         // parameters for the lowering to read.
         file.ir.compute_function_flows();
+        // An anonymous object that only walks a captured array of lambdas runs the lambdas' bodies
+        // in order instead; the flows above say what its methods do with the array.
+        if file.ir.call_captured_array_functions() > 0 {
+            file.ir.compute_function_flows();
+        }
         // The common realizations above add type operations; record what each KLIB platform
         // checks on them.
         file.ir.record_klib_checks();

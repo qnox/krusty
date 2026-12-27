@@ -63,6 +63,7 @@ mod enums;
 mod fresh_values;
 mod parameter_flow;
 pub use parameter_flow::{is_dispatch_final, Escape, FunctionFlow, ParamFlow, SingleWriteLocal};
+mod captured_function_arrays;
 mod host_imports;
 mod known_call_expansion;
 pub use host_imports::IrHostImport;
