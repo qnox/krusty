@@ -13,6 +13,7 @@
 use krusty::fx_hash::HashMap;
 
 mod accessor_definitions;
+mod allocation;
 mod arithmetic;
 mod arrays;
 use arrays::IndexCheck;
