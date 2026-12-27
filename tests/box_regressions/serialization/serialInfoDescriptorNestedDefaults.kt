@@ -16,11 +16,7 @@ annotation class Info(val leaf: Leaf = Leaf(), val more: Array<Leaf> = [])
 @Serializable
 class Holder(
     @Info val first: Int,
-    @Info(
-        Leaf(2),
-        [Leaf(3),
-            Leaf()],
-    )
+    @Info(Leaf(2), [Leaf(3), Leaf()])
     val second: Int,
 )
 

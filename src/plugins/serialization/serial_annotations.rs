@@ -116,7 +116,7 @@ pub(super) fn instance(
         .collect::<Vec<_>>();
     let arguments =
         AnnotationArgumentProvenance::from_selected(shape.members.len(), &written, &omitted)?;
-    Some(construction(
+    let instance = construction(
         ir,
         args,
         IrAnnotationConstruction {
@@ -127,7 +127,12 @@ pub(super) fn instance(
             scopes: vec![Some(scope)],
             external: shape.external,
         },
-    ))
+    );
+    // kotlinc attributes a construction to the line its application is written on.
+    if application.source_line != 0 {
+        ir.set_source_line(instance, application.source_line);
+    }
+    Some(instance)
 }
 
 /// Allocate the construction `shape` describes over the stated `args`.

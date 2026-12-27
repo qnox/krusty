@@ -1707,11 +1707,6 @@ impl Backend for JvmBackend {
             }
         };
         lambda_methods.include_owned_methods(&file.ir);
-        // A checked annotation constructor names the semantic annotation declaration. The JVM
-        // realizes it as a generated concrete implementation before ordinary dependency
-        // constructors are assigned physical descriptors/default stubs.
-        crate::annotation_constructions::add_serial_info_implementations(&mut file.ir, &facade);
-        crate::annotation_constructions::lower_annotation_constructions(&mut file.ir, &facade);
         let mut default_call_operands =
             crate::default_call_operands::DefaultCallOperands::default();
         let mut property_realizations =

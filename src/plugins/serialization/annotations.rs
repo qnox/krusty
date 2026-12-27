@@ -405,11 +405,6 @@ pub(super) fn push(
             types: Vec::new(),
         });
     };
-    // kotlinc attributes the construction to the application's line and the call that records it
-    // back to the class's.
-    if application.source_line != 0 {
-        ir.set_source_line(annotation, application.source_line);
-    }
     let receiver = ir.add_expr(IrExpr::GetValue(descriptor.local));
     let call = SerializationRuntime::push_call(ir, push, descriptor.class, receiver, annotation);
     ir.set_source_line(call, descriptor.line);

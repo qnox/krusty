@@ -119,7 +119,10 @@ pub(super) fn emit(
             } else {
                 c.decl_start_line
             };
-            clinit_line_entries = vec![(body_start, start)];
+            // The generated statements have no position of their own; a value the source states
+            // among them, as an annotation instance, keeps its line.
+            clinit_line_entries.insert(0, (body_start, start));
+            clinit_line_entries.dedup_by_key(|&mut (_, line)| line);
         }
     }
 
