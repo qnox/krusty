@@ -570,7 +570,15 @@ mod tests {
         let throwable = Ty::obj("kotlin/Throwable");
         let formal = Ty::ty_param("T", throwable);
         let result = |declared: Ty, applied: Ty, serialized: Ty| {
-            checked_call_result(declared, &[], applied, serialized, exact_type, &invariant)
+            checked_call_result(
+                declared,
+                &[],
+                applied,
+                None,
+                serialized,
+                exact_type,
+                &invariant,
+            )
         };
         // `createCopy(): T?` over a `CopyableThrowable<*>` is serialized `Any?`.
         assert_eq!(
