@@ -1289,15 +1289,21 @@ fn emit_inherited_collection_bridge(
                 }
                 code.aload(slot);
                 if check.nullable {
-                    // kotlinc's null shortcut: a null argument passes before the type test.
+                    // kotlinc's `null || is T` test: a null argument yields `true` where the type
+                    // test would, and both reach the one branch on that value.
                     let tested = code.new_label();
+                    let joined = code.new_label();
                     code.dup();
                     code.ifnonnull(tested);
                     code.pop();
-                    code.goto(pass);
+                    code.push_int(1, cw);
+                    code.goto(joined);
                     code.bind(tested);
+                    code.instance_of(cw.class_ref(&check.class_name));
+                    code.bind(joined);
+                } else {
+                    code.instance_of(cw.class_ref(&check.class_name));
                 }
-                code.instance_of(cw.class_ref(&check.class_name));
                 code.ifne(pass);
                 emit_inherited_failure(
                     &mut code,
@@ -1376,6 +1382,10 @@ fn emit_inherited_collection_bridge(
             ..
         } => 0x1041,
     };
+    // The local table is visited after the body and before the frames' classes.
+    if let Some(locals) = inherited_bridge_locals(class, &params, &bridge.parameter_names) {
+        cw.reserve_local_table_names(&locals);
+    }
     finish_inherited(
         env.run,
         cw,
@@ -1466,14 +1476,27 @@ fn attach_inherited_bridge_debug(
     parameters: &[Ty],
     parameter_names: &[String],
 ) {
-    if class.decl_line == 0 {
+    let Some(locals) = inherited_bridge_locals(class, parameters, parameter_names) else {
         return;
-    }
+    };
     let line = if class.decl_start_line == 0 {
         class.decl_line
     } else {
         class.decl_start_line
     };
+    cw.set_method_debug(name, descriptor, Some((0, line)), &locals);
+}
+
+/// The `LocalVariableTable` rows of an inherited collection bridge: its receiver and every
+/// physical parameter. A class with no declaration behind it has none.
+fn inherited_bridge_locals(
+    class: &krusty::ir::IrClass,
+    parameters: &[Ty],
+    parameter_names: &[String],
+) -> Option<Vec<(String, String, u16)>> {
+    if class.decl_line == 0 {
+        return None;
+    }
     assert_eq!(
         parameters.len(),
         parameter_names.len(),
@@ -1489,7 +1512,7 @@ fn attach_inherited_bridge_debug(
         ));
         slot += slot_words(*parameter);
     }
-    cw.set_method_debug(name, descriptor, Some((0, line)), &locals);
+    Some(locals)
 }
 
 struct InheritedBridgeMethod<'a> {

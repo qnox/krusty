@@ -319,6 +319,7 @@ fn synthesize(
                 kotlin_declared: true,
                 interface_default: false,
                 slots: SlotMapping::Kotlin,
+                stated_rigidly: false,
             });
         }
     }
@@ -404,8 +405,22 @@ fn synthesize(
             // An interface default arrives through the nearest class that implements the interface,
             // and a mapped JDK member no class declares keeps its platform types.
             let mut specification = specification.clone();
+            let mut stated_rigidly = false;
             if slots == SlotMapping::JavaReferences && !kotlin_node {
-                if !states_members_rigidly(classpath, &chain, node, interface) {
+                let rigid = states_members_rigidly(classpath, &chain, node, interface);
+                // Only a subclass's pure edge restates a member over the builtin's declaration; a
+                // pure class declaring the member itself keeps the Java parameter's `p0`.
+                stated_rigidly = rigid
+                    && !interface
+                    && chain
+                        .iter()
+                        .take_while(|class| class.info.this_class != node.info.this_class)
+                        .any(|class| {
+                            krusty::jvm::jvm_libraries::purely_implements_mapped_collection(
+                                &class.info,
+                            )
+                        });
+                if !rigid {
                     specification.parameter_accepts_null.fill(true);
                 } else if !interface {
                     specification.parameter_accepts_null =
@@ -432,6 +447,7 @@ fn synthesize(
                 kotlin_declared: kotlin_node,
                 interface_default: interface,
                 slots,
+                stated_rigidly: stated_rigidly && !interface,
             });
         }
     }
@@ -901,8 +917,8 @@ enum MethodSubstitution {
 }
 
 /// Whether the members `node` contributes are stated over rigid type variables: the class itself
-/// purely implements the mutable collection, or, for an interface default, the nearest class of the
-/// chain that implements that interface does.
+/// or a subclass of it in the chain purely implements the mutable collection, or, for an
+/// interface default, the nearest class of the chain that implements that interface does.
 fn states_members_rigidly(
     classpath: &Classpath,
     chain: &[AppliedClass],
@@ -910,7 +926,15 @@ fn states_members_rigidly(
     interface_default: bool,
 ) -> bool {
     if !interface_default {
-        return krusty::jvm::jvm_libraries::purely_implements_mapped_collection(&node.info);
+        // A pure implementation's mutable collection edge states every member the class inherits
+        // over the same rigid variables, so a member an ancestor declares is rigid too.
+        return chain
+            .iter()
+            .take_while(|class| class.info.this_class != node.info.this_class)
+            .chain(std::iter::once(node))
+            .any(|class| {
+                krusty::jvm::jvm_libraries::purely_implements_mapped_collection(&class.info)
+            });
     }
     chain
         .iter()
@@ -946,6 +970,9 @@ struct FoundMember {
     interface_default: bool,
     /// The slot mapping of the superclass the member was read from.
     slots: SlotMapping,
+    /// A class's member stated over a pure implementation's rigid variables: the builtin's own
+    /// declaration, so a renamed one keeps the builtin's parameter names.
+    stated_rigidly: bool,
 }
 
 /// Metadata owns the names of Kotlin parameters. Java names have already been normalized by the
@@ -1628,10 +1655,16 @@ fn member_bridges(
         ) {
             (Some(names), _, _) => names.clone(),
             (None, Some(names), _) => names.clone(),
-            (None, None, SlotMapping::JavaReferences) if !member.interface_default => (0
-                ..specification.parameters.len())
-                .map(crate::parameter_names::inherited_collection_specialized_local)
-                .collect(),
+            // A member kotlinc renames (`remove(int)` as `removeAt`) is the builtin's declaration,
+            // which names its parameter.
+            (None, None, SlotMapping::JavaReferences)
+                if !member.interface_default
+                    && !(member.stated_rigidly && emitted_name != specification.physical_name) =>
+            {
+                (0..specification.parameters.len())
+                    .map(crate::parameter_names::inherited_collection_specialized_local)
+                    .collect()
+            }
             (None, None, _) => specification.parameter_names.clone(),
         },
         result: specialized_result,
