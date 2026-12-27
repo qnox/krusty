@@ -3,11 +3,11 @@
 
 mod annotation_values;
 pub mod any_member;
-pub use annotation_values::AnnotationValue;
+pub use annotation_values::{AnnotationValue, ExactFloat};
 mod builtin_classes;
-pub use annotation_values::ExactFloat;
 pub use builtin_classes::REPRESENTED_BUILTINS;
 mod classifier_declarations;
+mod declared_bounds;
 mod deprecation;
 mod diagnostic_rendering;
 mod intersection;
@@ -744,6 +744,9 @@ impl Ty {
                     current = bound
                 }
                 TyKind::Captured(_, bounds) => current = bounds.upper,
+                TyKind::Intersection(parts) => {
+                    return parts.iter().copied().all(Ty::upper_bound_admits_null);
+                }
                 _ => return false,
             }
         }

@@ -48,7 +48,8 @@ impl BodyLowering<'_, '_, '_> {
                     return Err(declined!("a C function `{symbol}` called with a receiver"));
                 }
                 for ty in params.iter().chain([&ret]) {
-                    if matches!(self.carrier(*ty), Carrier::Ref) && !is_pointer(*ty) {
+                    let c_string = is_string(*ty) && *ty != ret;
+                    if matches!(self.carrier(*ty), Carrier::Ref) && !is_pointer(*ty) && !c_string {
                         return Err(declined!(
                             "a call of the C function `{symbol}` passing `{}`, which has no C representation here",
                             spelling(*ty)
@@ -63,8 +64,16 @@ impl BodyLowering<'_, '_, '_> {
                 }
                 let mut carried = Vec::with_capacity(params.len());
                 let mut arguments = Vec::with_capacity(args.len());
+                let mut strings = Vec::new();
                 for (ty, argument) in params.iter().zip(args) {
-                    if is_values_ref(*ty) {
+                    if is_string(*ty) {
+                        let Some(text) = self.string_argument(*argument, *ty)? else {
+                            return Ok(None);
+                        };
+                        strings.push(arguments.len());
+                        carried.push(Ty::Long);
+                        arguments.push(text);
+                    } else if is_values_ref(*ty) {
                         let Some(address) = self.pointer_argument(symbol, *ty, *argument)? else {
                             return Ok(None);
                         };
@@ -81,7 +90,16 @@ impl BodyLowering<'_, '_, '_> {
                         arguments.push(value);
                     }
                 }
-                self.runtime_call(symbol, &carried, ret, &arguments)
+                let Some(c_strings) = self.copy_c_strings(&mut arguments, &strings)? else {
+                    return Ok(None);
+                };
+                let id = self.file.import(symbol, &carried, ret)?;
+                let result = self.foreign_call(&mut |body| {
+                    let func_ref = body.func_ref(id);
+                    Ok(body.builder.ins().call(func_ref, &arguments))
+                })?;
+                self.free_c_strings(&c_strings)?;
+                Ok(result)
             }
             krusty::libraries::CFunctionAbi::Runtime => {
                 // The runtime's C functions take a number as the number it is: a `Double` crosses
@@ -263,7 +281,9 @@ impl BodyLowering<'_, '_, '_> {
             ));
         }
         for ty in fixed.iter().chain([&ret]) {
-            if matches!(self.carrier(*ty), Carrier::Ref) {
+            if matches!(self.carrier(*ty), Carrier::Ref)
+                && !((is_string(*ty) || is_values_ref(*ty)) && *ty != ret)
+            {
                 return Err(declined!(
                     "a call of the C function `{symbol}` passing `{}`, which has no C representation here",
                     spelling(*ty)
@@ -287,6 +307,7 @@ impl BodyLowering<'_, '_, '_> {
         for element in &elements {
             let ty = self.file.ir.checked_type(*element);
             match ty.map(|ty| self.carrier(ty)) {
+                Some(Carrier::Ref) if ty.is_some_and(is_string) => {}
                 Some(Carrier::Scalar(clif, _)) if clif.is_int() => {}
                 Some(Carrier::Scalar(..)) if self.sets_vector_register_count() => {}
                 Some(Carrier::Scalar(..)) => {
@@ -301,17 +322,50 @@ impl BodyLowering<'_, '_, '_> {
                 }
             }
         }
-        let mut arguments = self.arguments(fixed_args, fixed)?;
-        if self.terminated {
-            return Ok(None);
+        let mut strings = Vec::new();
+        let mut arguments = Vec::with_capacity(fixed_args.len() + elements.len());
+        let mut carried = Vec::with_capacity(fixed_args.len() + elements.len());
+        for (ty, argument) in fixed.iter().zip(fixed_args) {
+            if is_string(*ty) {
+                let Some(text) = self.string_argument(*argument, *ty)? else {
+                    return Ok(None);
+                };
+                strings.push(arguments.len());
+                carried.push(Ty::Long);
+                arguments.push(text);
+            } else if is_values_ref(*ty) {
+                let Some(address) = self.pointer_argument(symbol, *ty, *argument)? else {
+                    return Ok(None);
+                };
+                carried.push(Ty::Long);
+                arguments.push(address);
+            } else {
+                let Some(value) = self.coerce(*argument, *ty)? else {
+                    return Err("a `Unit` argument".into());
+                };
+                if self.terminated {
+                    return Ok(None);
+                }
+                carried.push(*ty);
+                arguments.push(value);
+            }
         }
-        let mut carried = fixed.to_vec();
+        let fixed_count = carried.len();
         for element in &elements {
             let ty = self
                 .file
                 .ir
                 .checked_type(*element)
                 .expect("classified above");
+            if is_string(ty) {
+                let Some(text) = self.string_argument(*element, ty)? else {
+                    return Ok(None);
+                };
+                strings.push(arguments.len());
+                carried.push(Ty::Long);
+                arguments.push(text);
+                continue;
+            }
             let Some(mut value) = self.coerce(*element, ty)? else {
                 return Err(declined!("a `Unit` variable argument of `{symbol}`"));
             };
@@ -345,9 +399,13 @@ impl BodyLowering<'_, '_, '_> {
             });
             arguments.push(value);
         }
+        let Some(c_strings) = self.copy_c_strings(&mut arguments, &strings)? else {
+            return Ok(None);
+        };
         // The declaration's fixed part names the one imported symbol; each call site's signature
         // lists the variable arguments it passes.
-        let id = self.file.import(symbol, fixed, ret)?;
+        let declared: Vec<Ty> = carried[..fixed_count].to_vec();
+        let id = self.file.import(symbol, &declared, ret)?;
         let signature = self.file.signature_of(&carried, ret)?;
         let floating_arguments = carried
             .iter()
@@ -355,25 +413,112 @@ impl BodyLowering<'_, '_, '_> {
             .count();
         let vector_registers =
             vector_register_count(self.sets_vector_register_count(), floating_arguments);
-        let call = if vector_registers == 0 {
-            let func_ref = self.func_ref(id);
-            let address = self.builder.ins().func_addr(types::I64, func_ref);
-            let signature = self.builder.import_signature(signature);
-            self.builder
-                .ins()
-                .call_indirect(signature, address, &arguments)
+        let stub = if vector_registers == 0 {
+            None
         } else {
             // The callee reads, from `%al`, how many vector registers hold arguments. The stub
             // sets it and jumps to the symbol, leaving every argument register as the call set it.
-            let stub =
-                self.file
-                    .vector_count_stub(symbol, id, vector_registers, &carried, signature)?;
-            let func_ref = self.func_ref(stub);
-            self.builder.ins().call(func_ref, &arguments)
+            Some(self.file.vector_count_stub(
+                symbol,
+                id,
+                vector_registers,
+                &carried,
+                signature.clone(),
+            )?)
         };
-        self.check_pending()?;
-        Ok(self.builder.inst_results(call).first().copied())
+        let result = self.foreign_call(&mut |body| {
+            Ok(match stub {
+                None => {
+                    let func_ref = body.func_ref(id);
+                    let address = body.builder.ins().func_addr(types::I64, func_ref);
+                    let signature = body.builder.import_signature(signature.clone());
+                    body.builder
+                        .ins()
+                        .call_indirect(signature, address, &arguments)
+                }
+                Some(stub) => {
+                    let func_ref = body.func_ref(stub);
+                    body.builder.ins().call(func_ref, &arguments)
+                }
+            })
+        })?;
+        self.free_c_strings(&c_strings)?;
+        Ok(result)
     }
+
+    /// A call into C. The runtime's mutator lock is released for its duration and taken again
+    /// before the exception check, so a C function that blocks, or calls back into Kotlin on this
+    /// or another thread, does not hold every other thread of the program (`kt_native_enter` and
+    /// `kt_native_leave`, which also keep this frame's references roots while it is away).
+    fn foreign_call(
+        &mut self,
+        call: &mut dyn FnMut(&mut Self) -> Result<Inst, Unsupported>,
+    ) -> Result<Option<Value>, Unsupported> {
+        let enter = self.file.import("kt_native_enter", &[], any())?;
+        let leave = self.file.import("kt_native_leave", &[any()], Ty::Unit)?;
+        let enter = self.func_ref(enter);
+        let entered = self.builder.ins().call(enter, &[]);
+        let thread = self.builder.inst_results(entered)[0];
+        let call = call(self)?;
+        let result = self.builder.inst_results(call).first().copied();
+        let leave = self.func_ref(leave);
+        self.builder.ins().call(leave, &[thread]);
+        self.check_pending()?;
+        Ok(result)
+    }
+
+    /// The `String` that `argument` evaluates to, which a C call turns into a C string only once
+    /// every argument exists (see [`Self::copy_c_strings`]).
+    fn string_argument(&mut self, argument: u32, ty: Ty) -> Result<Option<Value>, Unsupported> {
+        let Some(text) = self.coerce(argument, ty)? else {
+            return Err("a `Unit` argument".into());
+        };
+        if self.terminated {
+            return Ok(None);
+        }
+        Ok(Some(text))
+    }
+
+    /// Replace each `String` in `arguments` at the `strings` positions with the address of a copy
+    /// of its UTF-8 text in interop memory (`0` for a null string), valid for the length of the one
+    /// call. kotlinc converts inside the call's `memScoped` once every argument has been
+    /// evaluated, so a later argument that throws or never returns leaves nothing to release.
+    fn copy_c_strings(
+        &mut self,
+        arguments: &mut [Value],
+        strings: &[usize],
+    ) -> Result<Option<Vec<Value>>, Unsupported> {
+        let mut copies = Vec::with_capacity(strings.len());
+        for position in strings {
+            let address = self.runtime_call(
+                "kt_string_to_c",
+                &[any()],
+                Ty::Long,
+                &[arguments[*position]],
+            )?;
+            let Some(address) = address else {
+                return Ok(None);
+            };
+            arguments[*position] = address;
+            copies.push(address);
+        }
+        Ok(Some(copies))
+    }
+
+    /// Release the copies [`Self::copy_c_strings`] made once the call has returned.
+    fn free_c_strings(&mut self, addresses: &[Value]) -> Result<(), Unsupported> {
+        for address in addresses {
+            self.runtime_call("Kotlin_interop_free", &[Ty::Long], Ty::Unit, &[*address])?;
+        }
+        Ok(())
+    }
+}
+
+/// Whether `ty` is `kotlin.String` or `kotlin.String?`, which a C call receives as a C string.
+fn is_string(ty: Ty) -> bool {
+    ty.non_null()
+        .nominal_classifier()
+        .is_some_and(|name| name.matches("kotlin/String"))
 }
 
 fn spelling(ty: Ty) -> String {

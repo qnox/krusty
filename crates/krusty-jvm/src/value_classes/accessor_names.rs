@@ -263,6 +263,7 @@ mod tests {
             target_name: None,
             property_implementation,
             suspends: false,
+            forwarded_member: None,
         }
     }
 

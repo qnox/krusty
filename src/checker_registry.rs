@@ -122,3 +122,22 @@ impl<'d> Reporter<'d> {
         }
     }
 }
+
+/// The declaration that holds a function, as far as the host-dependent checks are concerned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FunctionHost {
+    NamedObject,
+    Companion {
+        of_interface: bool,
+    },
+    /// Top level, a local scope, an anonymous object, an enum entry, or an ordinary classifier.
+    Elsewhere,
+}
+
+/// A resolved function declaration.
+pub struct FunctionSubject {
+    pub spans: SourceSpans,
+    pub host: FunctionHost,
+    pub is_override: bool,
+    pub is_public: bool,
+}

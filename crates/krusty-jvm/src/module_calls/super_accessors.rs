@@ -96,6 +96,12 @@ impl SuperAccessors {
             .map(|accessor| accessor.function)
     }
 
+    pub(crate) fn contains_function(&self, function: FunId) -> bool {
+        self.accessors
+            .iter()
+            .any(|accessor| accessor.function == function)
+    }
+
     pub(super) fn record(
         &mut self,
         selected: SelectedAccessor,
@@ -106,6 +112,30 @@ impl SuperAccessors {
             selected,
             function,
             invocation,
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn record_for_test(&mut self, parent: TypeName, function: FunId) {
+        self.accessors.push(Accessor {
+            selected: SelectedAccessor {
+                key: AccessorKey {
+                    target: Target::Function(ResolvedFunctionOverrideTarget::Module(
+                        krusty::fir::CallableId::from_raw(0),
+                    )),
+                    parent,
+                    qualifier: parent,
+                    invocation_owner: parent,
+                    interface: false,
+                    direct_receiver: None,
+                    parameters: Vec::new(),
+                    result: Ty::Unit,
+                    descriptor: "()V".to_owned(),
+                },
+                qualifier_name: String::new(),
+            },
+            function,
+            invocation: 0,
         });
     }
 
@@ -136,6 +166,28 @@ impl SuperAccessors {
         }
         for (function, name) in names {
             ir.functions[function as usize].name = name;
+        }
+        // `realize_super_calls` appends super accessors before lambda implementations are lifted
+        // onto classes, whereas kotlinc generates synthetic accessors after lambda lifting. Move
+        // each class's finalized accessors after its other methods while keeping accessor order.
+        let mut by_parent: std::collections::HashMap<TypeName, Vec<FunId>> =
+            std::collections::HashMap::new();
+        for accessor in &self.accessors {
+            by_parent
+                .entry(accessor.selected.key.parent)
+                .or_default()
+                .push(accessor.function);
+        }
+        for (parent, functions) in by_parent {
+            let Some(class) = ir
+                .classes
+                .iter_mut()
+                .find(|class| class.fq_name_id() == parent)
+            else {
+                continue;
+            };
+            class.methods.retain(|method| !functions.contains(method));
+            class.methods.extend(functions);
         }
         Ok(())
     }

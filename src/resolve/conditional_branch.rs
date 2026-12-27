@@ -366,7 +366,8 @@ impl Checker<'_> {
                         ConditionalCompletionOwner::EnclosingExpression
                     }
                 }
-                super::lambda_returns::LambdaResultConstraint::Fixed(_) => {
+                super::lambda_returns::LambdaResultConstraint::Fixed(_)
+                | super::lambda_returns::LambdaResultConstraint::Bounded(_) => {
                     ConditionalCompletionOwner::BranchResults
                 }
             };
@@ -555,6 +556,12 @@ impl Checker<'_> {
         lambda: ExprId,
         selected_parameter: Ty,
     ) {
+        // A conditional argument with call branches was probed without its parameter and its
+        // diagnostics captured; the selected parameter completes it as one call, so the probe's
+        // verdict is replaced by the recheck that follows.
+        if self.conditional_has_call_value(lambda) {
+            self.postponed_diagnostics.discard(lambda);
+        }
         let Some(branches) = self.call_owned_conditional_branches.remove(&lambda) else {
             return;
         };

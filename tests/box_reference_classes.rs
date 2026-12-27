@@ -409,7 +409,7 @@ fn owned_oracle_requires_a_configured_reference_jdk() {
         reference_jdk_modules(None),
         Err("no reference JDK is selected: set KRUSTY_REF_JAVA_HOME or JAVA_HOME".into())
     );
-    let missing = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/no-such-jdk");
+    let missing = Path::new(krusty::toolchain::checkout_root()).join("tests/no-such-jdk");
     assert_eq!(
         reference_jdk_modules(missing.to_str()),
         Err(format!(
@@ -421,7 +421,7 @@ fn owned_oracle_requires_a_configured_reference_jdk() {
 
 /// The on-disk directory of one reference inventory cache entry.
 pub fn reference_cache_dir(fingerprint: u128) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+    Path::new(krusty::toolchain::checkout_root())
         .join(format!("target/cache/ref-classes/{fingerprint:032x}"))
 }
 

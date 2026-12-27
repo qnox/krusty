@@ -40,13 +40,13 @@ fn corpus_root(corpus: &PluginCorpus, version: &str) -> PathBuf {
     let root = std::env::var_os("KRUSTY_PLUGIN_CORPUS_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("target/cache/plugin-corpus")
+            Path::new(krusty::toolchain::checkout_root()).join("target/cache/plugin-corpus")
         });
     root.join(&corpus.plugin).join(version)
 }
 
 fn boxes_dir(corpus: &PluginCorpus) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join(&corpus.dir)
+    Path::new(krusty::toolchain::checkout_root()).join(&corpus.dir)
 }
 
 /// The `.kt` files directly under `dir`, in name order.
@@ -534,7 +534,8 @@ fn a_plugin_corpus_lists_its_inclusions_beside_its_descriptor() {
     let version = krusty::kotlin_version::KotlinVersion::V2_4_21;
     assert!(
         box_ratchet::read_path_in(&boxes_dir(corpus), INCLUDED, LANE, version).starts_with(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("src/plugins/parcelize/boxes/included/jvm")
+            Path::new(krusty::toolchain::checkout_root())
+                .join("src/plugins/parcelize/boxes/included/jvm")
         )
     );
 }

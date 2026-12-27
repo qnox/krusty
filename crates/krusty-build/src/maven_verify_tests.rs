@@ -38,9 +38,11 @@ fn plugin() -> &'static (String, Option<PathBuf>) {
         }
         // A version of its own, so the installed plugin never stands in for a released one.
         let version = "0.0.0-verify-test".to_string();
-        let pom = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/krusty-maven/pom.xml");
+        let pom = Path::new(krusty::toolchain::checkout_root()).join("tools/krusty-maven/pom.xml");
         let (success, output) = maven(
-            Path::new(env!("CARGO_MANIFEST_DIR")),
+            Path::new(krusty::toolchain::checkout_root())
+                .join("crates/krusty-build")
+                .as_path(),
             &[
                 "-f",
                 &pom.display().to_string(),

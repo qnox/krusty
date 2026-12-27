@@ -15,7 +15,7 @@ fn vendored_kotlin_box_cases_return_ok() {
     // Strict environment: missing JDK/stdlib panics with the provisioning diagnosis (tests/common).
     let jdk = common::jdk_modules();
     let stdlib = common::stdlib_jar();
-    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/box_data");
+    let data = Path::new(krusty::toolchain::checkout_root()).join("tests/box_data");
 
     let mut cases: Vec<_> = fs::read_dir(&data)
         .unwrap()

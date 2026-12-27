@@ -43,7 +43,18 @@ pub fn kotlinc_native_friend_program_against(
     friends: &[usize],
     main: &str,
 ) -> String {
-    kotlinc_native_program_in_environment(libraries, friends, main, &[])
+    kotlinc_native_program(libraries, friends, &[], main, &[])
+}
+
+/// [`kotlinc_native_friend_program_against`] compiled with the extra compiler `options`, such as
+/// a compiler plugin and the runtime libraries its program links.
+pub fn kotlinc_native_program_with_options(
+    libraries: &[&Path],
+    friends: &[usize],
+    options: &[String],
+    main: &str,
+) -> String {
+    kotlinc_native_program(libraries, friends, options, main, &[])
 }
 
 /// [`kotlinc_native_friend_program_against`] with the variables `environment` set in the program's
@@ -51,6 +62,16 @@ pub fn kotlinc_native_friend_program_against(
 pub fn kotlinc_native_program_in_environment(
     libraries: &[&Path],
     friends: &[usize],
+    main: &str,
+    environment: &[(&str, &str)],
+) -> String {
+    kotlinc_native_program(libraries, friends, &[], main, environment)
+}
+
+fn kotlinc_native_program(
+    libraries: &[&Path],
+    friends: &[usize],
+    options: &[String],
     main: &str,
     environment: &[(&str, &str)],
 ) -> String {
@@ -65,6 +86,7 @@ pub fn kotlinc_native_program_in_environment(
     let friend_keys = friends
         .iter()
         .map(|index| format!("-friend-modules library-{index}"))
+        .chain(options.iter().cloned())
         .chain(
             environment
                 .iter()
@@ -91,6 +113,7 @@ pub fn kotlinc_native_program_in_environment(
                         .expect("join the friend module paths"),
                 );
             }
+            arguments.extend(options.iter().map(OsString::from));
             arguments.extend(["-p", "program", "-o"].map(OsString::from));
             arguments.push(work.join("consumer").into());
             arguments.push(main_path.into());
@@ -365,6 +388,13 @@ fn provisioned_root() -> PathBuf {
     kotlin_native_root().expect("the KLIB consumer oracle needs the Kotlin/Native distribution")
 }
 
+fn text(files: &BTreeMap<String, Vec<u8>>, name: &str) -> String {
+    let bytes = files
+        .get(name)
+        .unwrap_or_else(|| panic!("the recorded outcome holds {name}"));
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
 /// One recording source per library: its position and a digest of every file it holds, by
 /// relative path, or of its bytes when it is a packed `.klib`. The scratch directory a library
 /// sits in is not part of its identity.
@@ -396,11 +426,4 @@ fn library_identities(libraries: &[&Path]) -> Vec<(String, String)> {
             (format!("library-{index}"), format!("{digest:032x}"))
         })
         .collect()
-}
-
-fn text(files: &BTreeMap<String, Vec<u8>>, name: &str) -> String {
-    let bytes = files
-        .get(name)
-        .unwrap_or_else(|| panic!("the recorded outcome holds {name}"));
-    String::from_utf8_lossy(bytes).into_owned()
 }

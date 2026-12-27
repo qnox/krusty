@@ -554,6 +554,28 @@ impl ClassDeclarationRecord {
         self.method_origins.splice(at..at, origins);
     }
 
+    /// The origin of each function in the order the class's metadata lists it. The metadata
+    /// builds its functions in `member_order`, then any function that order leaves out in index
+    /// order, so the index order of `method_origins` differs from it for a class whose
+    /// generated or delegated members sort among its own.
+    pub(crate) fn function_origins_in_metadata_order(&self) -> Vec<FunctionOrigin> {
+        let mut placed = vec![false; self.method_origins.len()];
+        let mut order = Vec::with_capacity(self.method_origins.len());
+        for member in &self.member_order {
+            if let ClassMemberOrder::Function(index) = *member {
+                if index < placed.len() && !placed[index] {
+                    placed[index] = true;
+                    order.push(index);
+                }
+            }
+        }
+        order.extend((0..placed.len()).filter(|index| !placed[*index]));
+        order
+            .into_iter()
+            .map(|index| self.method_origins[index])
+            .collect()
+    }
+
     /// Whether a source file declares the class; see the field.
     pub(crate) fn has_source_file(&self) -> bool {
         self.has_source_file

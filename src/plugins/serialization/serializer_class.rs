@@ -362,6 +362,7 @@ pub(super) fn complete(
             target_name: None,
             property_implementation: None,
             suspends: false,
+            forwarded_member: None,
         },
         crate::ir::Bridge {
             kind: crate::ir::BridgeKind::Function,
@@ -384,6 +385,7 @@ pub(super) fn complete(
             target_name: None,
             property_implementation: None,
             suspends: false,
+            forwarded_member: None,
         },
     ];
 

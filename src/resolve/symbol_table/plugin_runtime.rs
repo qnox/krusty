@@ -10,7 +10,7 @@
 use crate::fir::ExternalCallableId;
 use crate::libraries::{Callables, FnKind, FunctionInfo, PropKind};
 use crate::plugins::runtime_declarations::{
-    BoundRuntimeFunction, RuntimeDeclaration, RuntimeFunction, RuntimeRequirement,
+    BoundRuntimeFunction, RuntimeDeclaration, RuntimeFunction, RuntimeOverloads, RuntimeRequirement,
 };
 use crate::symbol_source::{SymbolNamespace, SymbolSource};
 use crate::types::{
@@ -24,6 +24,7 @@ use std::collections::HashMap;
 #[derive(Default)]
 pub(crate) struct PluginRuntimeInventory {
     selected: HashMap<RuntimeRequirement, Result<BoundRuntimeFunction, String>>,
+    overloads: HashMap<RuntimeOverloads, Vec<BoundRuntimeFunction>>,
 }
 
 impl PluginRuntimeInventory {
@@ -41,7 +42,57 @@ impl PluginRuntimeInventory {
                 .or_insert_with(|| declared_overloads(source, requirement));
             selected.insert(requirement.clone(), select(overloads, requirement));
         }
-        Self { selected }
+        Self {
+            selected,
+            overloads: HashMap::new(),
+        }
+    }
+
+    /// Read every overload of each function a plugin chooses among at the handoff.
+    pub(super) fn with_overloads(
+        mut self,
+        source: &dyn SymbolSource,
+        required: &[RuntimeOverloads],
+    ) -> Self {
+        for requirement in required {
+            let overloads = source
+                .symbols(
+                    SymbolNamespace::Package(requirement.package),
+                    &requirement.name,
+                )
+                .callables
+                .functions()
+                .iter()
+                .filter(|candidate| {
+                    candidate.kind == FnKind::TopLevel && !candidate.flags.deprecated_hidden
+                })
+                .filter_map(|candidate| {
+                    Some(BoundRuntimeFunction {
+                        target: candidate.callable.external_identity?,
+                        type_parameters: candidate
+                            .generic_sig
+                            .as_ref()
+                            .map(|signature| signature.formals.clone())
+                            .unwrap_or_default(),
+                        params: candidate.callable.params.clone(),
+                        ret: declared_result(candidate),
+                    })
+                })
+                .collect();
+            self.overloads.insert(requirement.clone(), overloads);
+        }
+        self
+    }
+
+    /// The overloads frozen for `package.name`.
+    pub(crate) fn overloads(&self, package: TypeName, name: &str) -> Vec<BoundRuntimeFunction> {
+        self.overloads
+            .get(&RuntimeOverloads {
+                package,
+                name: name.to_string(),
+            })
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// The selection frozen for a plugin's runtime contract.
@@ -256,7 +307,10 @@ fn select(
     let mut candidates = overloads.iter().filter(|overload| {
         !overload.deprecated_hidden
             && overload.params.len() == requirement.params.len()
-            && alpha_signature(&overload.params, overload.ret) == required
+            && alpha_signature(&overload.params, overload.ret)
+                .into_iter()
+                .zip(&required)
+                .all(|(declared, &required)| declares(declared, required))
     });
     let (Some(candidate), None) = (candidates.next(), candidates.next()) else {
         return Err(format!(
@@ -277,12 +331,32 @@ fn select(
             ret: requirement.ret,
         });
     }
+    let flexible_as_required = |declared: Ty, required: Ty| {
+        if required.is_platform_nullable() {
+            Ty::platform_nullable(declared)
+        } else {
+            declared
+        }
+    };
     Ok(BoundRuntimeFunction {
         target,
         type_parameters: candidate.formals.clone(),
-        params: candidate.params.clone(),
-        ret: candidate.ret,
+        params: candidate
+            .params
+            .iter()
+            .zip(&requirement.params)
+            .map(|(&declared, &required)| flexible_as_required(declared, required))
+            .collect(),
+        ret: flexible_as_required(candidate.ret, requirement.ret),
     })
+}
+
+/// Whether a declared type is the one a requirement names. A Java declaration is required at its
+/// platform type `T!`, and a nullability annotation on it, which states `T` or `T?`, does not make
+/// it another function.
+fn declares(declared: Ty, required: Ty) -> bool {
+    declared == required
+        || required.is_platform_nullable() && declared.non_null() == required.non_null()
 }
 
 #[cfg(test)]
@@ -307,6 +381,19 @@ mod tests {
             self.queries.set(self.queries.get() + 1);
             std::sync::Arc::new(self.symbols.clone())
         }
+    }
+
+    #[test]
+    fn a_platform_requirement_accepts_what_an_annotation_states_and_no_other_type() {
+        let string = Ty::obj("kotlin/String");
+        let required = Ty::platform_nullable(string);
+        for declared in [required, string, Ty::nullable(string)] {
+            assert!(declares(declared, required), "{declared:?}");
+        }
+        assert!(!declares(Ty::nullable(Ty::Int), required));
+        // A Kotlin type in a requirement is exact.
+        assert!(!declares(Ty::nullable(string), string));
+        assert!(!declares(required, string));
     }
 
     fn runtime(owner: TypeName) -> (Declarations, RuntimeFunction) {

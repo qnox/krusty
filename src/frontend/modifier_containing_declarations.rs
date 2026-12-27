@@ -11,8 +11,10 @@
 //! kotlinc runs the target rule first and skips this one when the declaration itself cannot carry
 //! the modifier, so each modifier is checked here only on declarations it applies to.
 
+use super::modifier_pairs;
 use crate::ast::{ClassDecl, Decl, DeclId, File, ModifierKeyword};
-use crate::diag::{DiagSink, Span};
+use crate::diag::names;
+use crate::diag::{DiagSink, DiagnosticName, Span};
 
 /// A `KotlinTarget` a containing declaration presents to the rule.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -121,6 +123,12 @@ fn admitted(modifier: ModifierKeyword) -> Option<&'static [Target]> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Declaration {
     Callable,
+    /// A function or property declared in the file, which `description` names the way kotlinc's
+    /// target rule does. A modifier it cannot carry is `WRONG_MODIFIER_TARGET`, not a wrong
+    /// container.
+    TopLevelCallable {
+        description: &'static str,
+    },
     Constructor,
     Class,
     OtherClassifier,
@@ -133,12 +141,19 @@ impl Declaration {
             ModifierKeyword::Private | ModifierKeyword::Internal | ModifierKeyword::Protected => {
                 true
             }
-            ModifierKeyword::Override => self == Declaration::Callable,
-            ModifierKeyword::Final => matches!(self, Declaration::Callable | Declaration::Class),
+            ModifierKeyword::Override => self.is_callable(),
+            ModifierKeyword::Final => self.is_callable() || self == Declaration::Class,
             ModifierKeyword::Inner => self == Declaration::Class,
             ModifierKeyword::Companion => self == Declaration::Singleton,
             _ => false,
         }
+    }
+
+    fn is_callable(self) -> bool {
+        matches!(
+            self,
+            Declaration::Callable | Declaration::TopLevelCallable { .. }
+        )
     }
 
     fn of_classifier(class: &ClassDecl) -> Declaration {
@@ -173,23 +188,31 @@ pub(super) fn check(file: &File, diagnostics: &mut DiagSink) {
             Decl::Fun(function)
                 if !function.is_companion_block_member() && is_top_level(file, id) =>
             {
-                findings.declaration(function.span, Declaration::Callable, FILE)
+                findings.declaration(
+                    function.span,
+                    Declaration::TopLevelCallable {
+                        description: "top level function",
+                    },
+                    FILE,
+                )
             }
             Decl::Property(property)
                 if !property.is_companion_block_member && is_top_level(file, id) =>
             {
-                findings.declaration(property.span, Declaration::Callable, FILE)
+                findings.declaration(
+                    property.span,
+                    Declaration::TopLevelCallable {
+                        description: top_level_property_description(property),
+                    },
+                    FILE,
+                )
             }
             _ => {}
         }
     }
-    findings.reports.sort_by_key(|(span, _)| span.lo);
-    for (span, message) in findings.reports {
-        diagnostics.error_named(
-            span,
-            crate::diag::names::WRONG_MODIFIER_CONTAINING_DECLARATION,
-            message,
-        );
+    findings.reports.sort_by_key(|(span, ..)| span.lo);
+    for (span, name, message) in findings.reports {
+        diagnostics.error_named(span, name, message);
     }
 }
 
@@ -248,9 +271,20 @@ fn container_of(file: &File, id: DeclId, class: &ClassDecl) -> Container {
     }
 }
 
+/// kotlinc's `KotlinTarget` description of a top-level property by its storage.
+fn top_level_property_description(property: &crate::ast::PropDecl) -> &'static str {
+    if crate::ast::has_backing_field(property) {
+        "top level property with backing field"
+    } else if property.delegate.is_some() {
+        "top level property with delegate"
+    } else {
+        "top level property without backing field or delegate"
+    }
+}
+
 struct Findings<'f> {
     file: &'f File,
-    reports: Vec<(Span, String)>,
+    reports: Vec<(Span, DiagnosticName, String)>,
 }
 
 impl Findings<'_> {
@@ -261,7 +295,9 @@ impl Findings<'_> {
         let Some(prefix) = prefixes.at(anchor.lo) else {
             return;
         };
-        for &(modifier, span) in prefixes.keywords(prefix) {
+        let first_report = self.reports.len();
+        let written = prefixes.keywords(prefix);
+        for &(modifier, span) in written {
             let Some(admitted) = admitted(modifier) else {
                 continue;
             };
@@ -273,15 +309,39 @@ impl Findings<'_> {
             {
                 continue;
             }
-            self.reports.push((
-                span,
-                format!(
-                    "Modifier '{}' is not applicable inside '{}'.",
-                    modifier.keyword(),
-                    container.description
+            self.reports.push(match declaration {
+                Declaration::TopLevelCallable { description } => (
+                    span,
+                    names::WRONG_MODIFIER_TARGET,
+                    format!(
+                        "Modifier '{}' is not applicable to '{description}'.",
+                        modifier.keyword()
+                    ),
                 ),
-            ));
+                _ => (
+                    span,
+                    names::WRONG_MODIFIER_CONTAINING_DECLARATION,
+                    format!(
+                        "Modifier '{}' is not applicable inside '{}'.",
+                        modifier.keyword(),
+                        container.description
+                    ),
+                ),
+            });
         }
+        let reported: Vec<Span> = self.reports[first_report..]
+            .iter()
+            .map(|(span, ..)| *span)
+            .collect();
+        let declared = modifier_pairs::Declared {
+            classifier: matches!(
+                declaration,
+                Declaration::Class | Declaration::OtherClassifier | Declaration::Singleton
+            ),
+        };
+        let pairs =
+            modifier_pairs::reports(written, &reported, declared, self.file.language.reference);
+        self.reports.extend(pairs);
     }
 
     fn members(&mut self, class: &ClassDecl, container: Container) {

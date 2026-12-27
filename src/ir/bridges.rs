@@ -130,4 +130,8 @@ pub struct Bridge {
     /// pass gives such a bridge the same completion parameter and `Object` result it gives a bridge
     /// to a suspend method of this class.
     pub suspends: bool,
+    /// The member whose declaration annotations kotlinc copies onto this bridge when the bridge
+    /// calls it only through a generated entry (`target_function` is then absent). A value
+    /// class's special bridge calls the entry of the member it forwards to.
+    pub forwarded_member: Option<u32>,
 }

@@ -217,6 +217,23 @@ pub(super) fn complete_dependent_bound_bindings(
     }
 }
 
+/// Read a formal that no argument constrains and that declares no bound as the top type when it
+/// occurs inside another formal's bound. Such a formal is still open (`V` of
+/// `<V, A : BaseP<V, A>>` is fixed later by the postponed arguments), so a bound that mentions it
+/// holds for every instantiation the arguments can still choose; erasing it to the non-null
+/// reading of its bound would instead reject an actual whose `V` is nullable (`PN<W>` for
+/// `W : Any?`).
+fn complete_unconstrained_bindings(generic_sig: &GenericSig, bindings: &mut GSigBinds) {
+    for (formal, bounds) in generic_sig.formals.iter().zip(&generic_sig.formal_bounds) {
+        if bounds.is_empty() && !bindings.contains_key(formal.as_str()) {
+            bindings.insert(
+                crate::types::TyParamName::new(formal.as_str()),
+                Ty::nullable(Ty::obj_name(crate::types::wk::any())),
+            );
+        }
+    }
+}
+
 /// Complete a written underscore from its one concrete upper bound after stronger constraints have
 /// run. An omitted type-argument list is deliberately unaffected.
 fn complete_explicit_hole_bound_bindings(
@@ -864,11 +881,19 @@ pub(crate) fn generic_binding_bound_violation(
     // `Comparable` parameter type at the call site.
     let mut bindings = bindings.clone();
     complete_dependent_bound_bindings(generic_sig, &mut bindings, 0);
+    complete_unconstrained_bindings(generic_sig, &mut bindings);
     generic_sig
         .formals
         .iter()
         .zip(&generic_sig.formal_bounds)
         .find_map(|(formal, bounds)| {
+            // A formal whose binding rests only on upper constraints is the tightest upper bound
+            // seen so far, not a fixed type: its declared bounds intersect with it instead of
+            // being violated by it (`C : Collecting<A>` with `C <: Plant` only says the eventual
+            // `C` is a `Collecting<A>` that is also a `Plant`).
+            if bindings.is_open(formal.as_str()) {
+                return None;
+            }
             let actual = bindings.get(formal.as_str()).copied()?;
             let actual = actual.projection_inner().unwrap_or(actual);
             bounds

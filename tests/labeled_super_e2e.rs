@@ -243,3 +243,35 @@ fn assert_super_accessor_classes(source: &str, stem: &str) {
     };
     assert_eq!(inventory(&classes.krusty), inventory(&classes.reference));
 }
+
+#[test]
+fn smart_cast_this_keeps_declared_receiver_for_super_lookup() {
+    const SRC: &str = r#"
+open class SmartA {
+    open fun f(): String = "A"
+}
+
+open class SmartB : SmartA() {
+    override fun f(): String = "B"
+
+    fun test(): String {
+        if (this is SmartC) {
+            return super<SmartA>.f() + ":" + super.f()
+        }
+        return ""
+    }
+}
+
+class SmartC : SmartB() {
+    override fun f(): String = "C"
+}
+
+fun box(): String {
+    val direct = SmartC().test()
+    if (direct != "A:A") return "direct: $direct"
+    return "OK"
+}
+"#;
+
+    common::expect_box_same_as_kotlinc(SRC, "SmartCastSuper");
+}

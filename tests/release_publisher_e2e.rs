@@ -109,7 +109,7 @@ impl Remote {
     }
 
     fn publisher(&self, sha: &str, args: &[&str], env: &[(&str, &str)]) -> Output {
-        let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let script = Path::new(krusty::toolchain::checkout_root())
             .join("scripts")
             .join("release-publisher.sh");
         let mut command = isolated_command("bash");
@@ -559,9 +559,10 @@ fn failed_lock_acquisition_stops_before_any_publication_or_promotion() {
     let publisher = work.join("scripts/release-publisher.sh");
     fs::write(&publisher, "#!/usr/bin/env bash\nexit 9\n").unwrap();
     fs::set_permissions(publisher, fs::Permissions::from_mode(0o755)).unwrap();
-    let workflow =
-        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/ci.yml"))
-            .unwrap();
+    let workflow = fs::read_to_string(
+        Path::new(krusty::toolchain::checkout_root()).join(".github/workflows/ci.yml"),
+    )
+    .unwrap();
     let steps = steps(release_job(&workflow));
     for command in ["acquire)", "acquire-latest)"] {
         let step = steps
@@ -616,7 +617,8 @@ fn portal_retry_requires_portal_owned_artifacts_not_a_central_proxy_hit() {
         fs::create_dir_all(root.join(name)).unwrap();
     }
     fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/publish-gradle-plugin-portal.sh"),
+        Path::new(krusty::toolchain::checkout_root())
+            .join("scripts/publish-gradle-plugin-portal.sh"),
         root.join("scripts/publish-gradle-plugin-portal.sh"),
     )
     .unwrap();
@@ -744,13 +746,13 @@ fn public_assets_are_immutable_and_failed_draft_queries_stop_the_retry() {
     }
     let script = work.join("scripts/release-publisher.sh");
     fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/release-publisher.sh"),
+        Path::new(krusty::toolchain::checkout_root()).join("scripts/release-publisher.sh"),
         &script,
     )
     .unwrap();
     fs::set_permissions(script, fs::Permissions::from_mode(0o755)).unwrap();
     fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/format-release-notes.py"),
+        Path::new(krusty::toolchain::checkout_root()).join("scripts/format-release-notes.py"),
         work.join("scripts/format-release-notes.py"),
     )
     .unwrap();
@@ -779,9 +781,10 @@ esac
     )
     .unwrap();
     fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
-    let workflow =
-        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/ci.yml"))
-            .unwrap();
+    let workflow = fs::read_to_string(
+        Path::new(krusty::toolchain::checkout_root()).join(".github/workflows/ci.yml"),
+    )
+    .unwrap();
     let publish = steps(release_job(&workflow))
         .into_iter()
         .find(|step| step.contains("gh release create"))

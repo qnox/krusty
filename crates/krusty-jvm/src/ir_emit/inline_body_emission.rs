@@ -6,8 +6,11 @@ use krusty::ir::{IrExpr, IrFile};
 use krusty::jvm::classfile::CodeBuilder;
 use krusty::types::Ty;
 
+use super::declaration_types::jvm_is_erased_top;
 use super::inline_lambda_aliases::InlineLambdaAlias;
+use super::ir_ty_to_jvm;
 use super::local_variable_representation::{boxed_scalar_slot, slot_type};
+use super::operand_representation::ErasedResult;
 use super::Emitter;
 
 /// Map each declaration index reachable inside one body to the JVM type of the slot it owns.
@@ -96,6 +99,40 @@ impl Emitter<'_> {
         })
     }
 
+    /// [`Self::emit_fn_body_inline`] for a lambda whose method returns the reference type `declared`:
+    /// a body whose value is a generic call's erased result is narrowed once, to `declared`, from the
+    /// slot the call leaves, as kotlinc's lambda method does. Any other body keeps its own type.
+    pub(super) fn emit_fn_body_inline_narrowed(
+        &mut self,
+        inline_body: u32,
+        param_slots: &[(u16, Ty)],
+        declared: Ty,
+        code: &mut CodeBuilder,
+    ) -> Ty {
+        self.in_inline_body_scope(inline_body, param_slots, HashMap::default(), |emitter| {
+            let narrows = ir_ty_to_jvm(&declared).is_reference()
+                && !jvm_is_erased_top(ir_ty_to_jvm(&declared))
+                && emitter.value_ty(inline_body).unboxed_primitive().is_none()
+                && matches!(
+                    emitter.erased_reference_result(inline_body),
+                    Some(
+                        ErasedResult::Coerced { .. }
+                            | ErasedResult::BlockValue { .. }
+                            | ErasedResult::Suspension
+                            | ErasedResult::CopiedSuspension { .. }
+                    )
+                );
+            if narrows {
+                emitter.emit_value_as(inline_body, declared, code);
+                declared
+            } else {
+                let result = emitter.value_ty(inline_body);
+                emitter.emit_value(inline_body, code);
+                result
+            }
+        })
+    }
+
     /// The type a lambda body leaves, typed in the body's own scope as [`Self::emit_fn_body_inline`]
     /// emits it.
     pub(super) fn inline_body_result_ty(
@@ -122,6 +159,8 @@ impl Emitter<'_> {
         // of the same index must load the body's slot instead of consuming it.
         let saved_resident = self.stack_resident_value.take();
         let saved_initializer_class = self.constructor_initializer_class.take();
+        // The guarded parameters are the host function's values, numbered in its namespace.
+        let saved_checked_parameters = std::mem::take(&mut self.checked_parameters);
         let saved_var_types = std::mem::replace(
             &mut self.var_types,
             collect_body_var_types(self.ir, std::iter::once(inline_body)),
@@ -139,6 +178,7 @@ impl Emitter<'_> {
         let result = within(self);
         self.inline_lambda_aliases = saved_aliases;
         self.constructor_initializer_class = saved_initializer_class;
+        self.checked_parameters = saved_checked_parameters;
         self.slots = saved_slots;
         self.var_types = saved_var_types;
         self.boxed_scalar_values = saved_boxed_scalars;

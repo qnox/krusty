@@ -26,6 +26,28 @@ pub(super) fn constructor_receiver(
     owner: DeclarationId,
     parameter: u32,
 ) -> Option<CaptureNames> {
+    constructor_receiver_with_prefix(ir, owner, parameter, true)
+}
+
+/// Spelling of a constructor-transported receiver as a parameter of a lifted local callable
+/// (`function`), applying kotlinc's rule for captured `constructor-impl` temporaries: lambda
+/// literals `$`-prefix `tmp0`, while local and anonymous functions keep `tmp0` unprefixed.
+pub(super) fn lifted_constructor_receiver(
+    ir: &IrFile,
+    function: FunId,
+    owner: DeclarationId,
+    parameter: u32,
+) -> Option<String> {
+    constructor_receiver_with_prefix(ir, owner, parameter, prefix_local_capture(ir, function))
+        .map(|names| names.field)
+}
+
+fn constructor_receiver_with_prefix(
+    ir: &IrFile,
+    owner: DeclarationId,
+    parameter: u32,
+    prefix_local_capture: bool,
+) -> Option<CaptureNames> {
     let class = *ir
         .checked_classifier_classes
         .get(&owner)
@@ -38,7 +60,7 @@ pub(super) fn constructor_receiver(
     {
         return None;
     }
-    class_captures(ir, class)
+    class_captures_with_prefix(ir, class, prefix_local_capture)
         .into_iter()
         .nth(parameter as usize)?
 }
@@ -47,38 +69,52 @@ pub(super) fn constructor_receiver(
 /// for an argument that is no capture): the field, which is also the constructor's
 /// `-java-parameters` entry, and the constructor's local-variable name.
 ///
-/// kotlinc allocates parameters and fields in the constructor's physical order, in separate
-/// namespaces. A value capture that is only a constructor parameter (a context value read while
-/// the instance is built) takes a parameter name and does not consume the field spelling, so the
-/// next stored value keeps `$c` on its field while its parameter is `$c$1`. A receiver keeps a
-/// disambiguated field spelling even when that receiver has no stored field.
+/// kotlinc allocates parameter and field IR names in the constructor's physical order, in separate
+/// namespaces (`LocalDeclarationsLowering`). A value capture that is only a constructor parameter (a
+/// context value read while the instance is built) takes a parameter name and does not consume the
+/// field spelling, so the next stored value keeps `$c` on its field while its parameter is
+/// `$c$1`. A receiver keeps a disambiguated field spelling even when that receiver has no stored
+/// field, while any capture using kotlinc's receiver constructor-parameter convention keeps the
+/// unnumbered `$receiver` spelling in `LocalVariableTable`.
 pub(super) fn class_captures(ir: &IrFile, class: &IrClass) -> Vec<Option<CaptureNames>> {
+    class_captures_with_prefix(ir, class, true)
+}
+
+fn class_captures_with_prefix(
+    ir: &IrFile,
+    class: &IrClass,
+    prefix_local_capture: bool,
+) -> Vec<Option<CaptureNames>> {
     let mut names = class
         .ctor_args
         .iter()
         .map(|argument| {
             let capture = argument.capture.as_ref()?;
-            let names = class_capture(ir, class, capture);
+            let (names, uses_receiver_lvt) =
+                class_capture(ir, class, capture, prefix_local_capture);
             let field = names.field.clone();
             let numbers_field = argument.field_index.is_some() || capture.receiver.is_some();
-            Some((names, numbers_field, field))
+            Some((names, numbers_field, field, uses_receiver_lvt))
         })
         .collect::<Vec<_>>();
     let physical = super::ir_emit::capture_order::physical(ir, class, (0..names.len()).collect());
     let mut parameter_taken = HashSet::default();
     let mut field_taken = HashSet::default();
     for identity in physical {
-        let Some((capture, stored, field)) = names[identity].as_mut() else {
+        let Some((capture, stored, field, uses_receiver_lvt)) = names[identity].as_mut() else {
             continue;
         };
-        capture.parameter = numbered(&capture.parameter, &mut parameter_taken);
+        let parameter_name = numbered(field, &mut parameter_taken);
+        if !*uses_receiver_lvt {
+            capture.parameter = parameter_name;
+        }
         if *stored {
             capture.field = numbered(field, &mut field_taken);
         }
     }
     names
         .into_iter()
-        .map(|entry| entry.map(|(names, _, _)| names))
+        .map(|entry| entry.map(|(names, _, _, _)| names))
         .collect()
 }
 
@@ -94,17 +130,29 @@ fn numbered(base: &str, taken: &mut HashSet<String>) -> String {
     name
 }
 
-/// The names of one capture before numbering: `$a` for a value; a receiver spelled as
+/// The names of one capture before numbering, plus whether its constructor `LocalVariableTable`
+/// slot keeps kotlinc's unnumbered `$receiver` spelling: `$a` for a value; a receiver spelled as
 /// [`receiver_name`] spells it, unless the class is written in a value-class member or
 /// constructor, whose static realizes that receiver as a value (`$arg0`, `$tmp0`).
-fn class_capture(ir: &IrFile, class: &IrClass, capture: &IrConstructorCapture) -> CaptureNames {
+fn class_capture(
+    ir: &IrFile,
+    class: &IrClass,
+    capture: &IrConstructorCapture,
+    prefix_local_capture: bool,
+) -> (CaptureNames, bool) {
     let Some(receiver) = &capture.receiver else {
-        return CaptureNames::value(&capture.source_name, false);
+        return (CaptureNames::value(&capture.source_name, false), false);
     };
     let container = class
         .enclosure
         .and_then(|enclosure| super::lifted_names::enclosure_root(ir, enclosure));
-    receiver_capture(ir, std::slice::from_ref(receiver), 0, container)
+    receiver_capture_entry(
+        ir,
+        std::slice::from_ref(receiver),
+        0,
+        container,
+        prefix_local_capture,
+    )
 }
 
 /// JVM spelling shared by a stored receiver capture and a lifted callable's capture parameter.
@@ -131,18 +179,54 @@ fn receiver_name(receiver: &IrCapturedReceiver, dispatch: usize) -> String {
     }
 }
 
-/// A lifted callable's captured implicit receiver as kotlinc spells it: the parameter's name (also a
-/// lambda class's field), and whether a lambda class's constructor takes it as `$receiver`; `None`
-/// when `function` publishes no origin for that receiver.
+/// A lifted callable's captured implicit receiver as kotlinc spells it: its local/parameter
+/// name (including whether a lambda class's constructor takes it as `$receiver`), or `None` when
+/// `function` publishes no origin for that receiver.
+///
+/// Lambda literals (`{ ... }`) `$`-prefix every capture parameter, whereas anonymous and local
+/// functions keep a captured local variable (such as `constructor-impl`'s `tmp0`) unprefixed and
+/// `$`-prefix captured parameters (such as a member `-impl`'s `arg0`).
 pub(super) fn lifted_receiver(
     ir: &IrFile,
     function: FunId,
     ordinal: usize,
 ) -> Option<(String, bool)> {
+    lifted_receiver_with_prefix(ir, function, ordinal, prefix_local_capture(ir, function))
+}
+
+fn prefix_local_capture(ir: &IrFile, function: FunId) -> bool {
+    ir.lambda_origins
+        .get(&function)
+        .is_some_and(|origin| origin.form == krusty::ir::IrLambdaForm::Literal)
+}
+
+/// The field name kotlinc gives a lifted callable's captured implicit receiver on an anonymous
+/// lambda class (always `$`-prefixed for realized value-class receivers, matching captured
+/// values).
+pub(super) fn lifted_receiver_field(
+    ir: &IrFile,
+    function: FunId,
+    ordinal: usize,
+) -> Option<(String, bool)> {
+    lifted_receiver_with_prefix(ir, function, ordinal, true)
+}
+
+fn lifted_receiver_with_prefix(
+    ir: &IrFile,
+    function: FunId,
+    ordinal: usize,
+    prefix_local_capture: bool,
+) -> Option<(String, bool)> {
     let receivers = &ir.facts(function).params.as_ref()?.captured_receivers;
     receivers.get(ordinal)?;
     let container = super::lifted_names::root_container(ir, function);
-    Some(realized_receiver(ir, receivers, ordinal, container))
+    Some(realized_receiver(
+        ir,
+        receivers,
+        ordinal,
+        container,
+        prefix_local_capture,
+    ))
 }
 
 /// The field a lambda class stores its capture `field` in, and the constructor parameter that
@@ -234,37 +318,71 @@ fn receiver_capture(
     ordinal: usize,
     container: Option<FunId>,
 ) -> CaptureNames {
-    let (field, receiver) = realized_receiver(ir, receivers, ordinal, container);
-    CaptureNames {
-        parameter: if receiver {
-            "$receiver".to_string()
-        } else {
-            field.clone()
+    receiver_capture_entry(ir, receivers, ordinal, container, true).0
+}
+
+fn receiver_capture_entry(
+    ir: &IrFile,
+    receivers: &[IrCapturedReceiver],
+    ordinal: usize,
+    container: Option<FunId>,
+    prefix_local_capture: bool,
+) -> (CaptureNames, bool) {
+    let (field, receiver) =
+        realized_receiver(ir, receivers, ordinal, container, prefix_local_capture);
+    (
+        CaptureNames {
+            parameter: if receiver {
+                "$receiver".to_string()
+            } else {
+                field.clone()
+            },
+            field,
         },
-        field,
-    }
+        receiver,
+    )
+}
+
+/// How a value-class static realizes its receiver: as a carrier parameter or a local temporary.
+enum ValueClassReceiver {
+    /// Carrier parameter of a lowered member or accessor (`arg0`).
+    Parameter(String),
+    /// Temporary local variable of a lowered `constructor-impl` (`tmp0` or `tmp0_$this`).
+    Local(String),
 }
 
 /// Receiver `ordinal` of `receivers`, captured by a callable lifted out of `container`.
 ///
 /// kotlinc lowers a value class's members and constructors to statics before it lifts what they
-/// declare, so the receivers of such a declaration are no receivers any more but parameters of the
-/// static, which a class captures like any value, under its field name. The enclosing instance is
-/// named after the value the static realizes it as, `$`-prefixed: a member's or accessor's carrier
-/// parameter (`$arg0`), or the temporary a `constructor-impl` holds it in. That holds through any
-/// local or anonymous class between: the static's value is captured into each class in turn, so
-/// the instance of the value class is a value wherever it is captured. The declaration's own
-/// extension receiver keeps its `$this_name`. A local function is lifted, not lowered to a
-/// static, so its extension receiver stays one.
+/// declare, so the receivers of such a declaration are no receivers any more but values held by
+/// that static: a member's or accessor's carrier parameter (`arg0`), or the temporary a
+/// `constructor-impl` holds it in (`tmp0` / `tmp0_$this`). `LocalDeclarationsLowering` always
+/// `$`-prefixes a captured parameter (`$arg0`) and a field or lambda-literal capture (`$tmp0`),
+/// while a named local function or anonymous function keeps a captured local unprefixed (`tmp0`).
+/// That holds through any local or anonymous class between: the static's value is captured into each
+/// class in turn, so the instance of the value class is a value wherever it is captured. The
+/// declaration's own extension receiver keeps its `$this_name`. A local function is lifted, not
+/// lowered to a static, so its extension receiver stays one.
 fn realized_receiver(
     ir: &IrFile,
     receivers: &[IrCapturedReceiver],
     ordinal: usize,
     container: Option<FunId>,
+    prefix_local_capture: bool,
 ) -> (String, bool) {
     let receiver = &receivers[ordinal];
     if let Some(value) = realized_instance(ir, receiver, container) {
-        return (format!("${value}"), false);
+        let name = match value {
+            ValueClassReceiver::Parameter(value) => format!("${value}"),
+            ValueClassReceiver::Local(value) => {
+                if prefix_local_capture {
+                    format!("${value}")
+                } else {
+                    value
+                }
+            }
+        };
+        return (name, false);
     }
     // Only the enclosing instances still captured as instances number kotlinc's `this$N`.
     let dispatch = receivers[..ordinal]
@@ -293,7 +411,7 @@ fn realized_instance(
     ir: &IrFile,
     receiver: &IrCapturedReceiver,
     container: Option<FunId>,
-) -> Option<String> {
+) -> Option<ValueClassReceiver> {
     let IrCapturedReceiver::Enclosing { classifier, .. } = receiver else {
         return None;
     };
@@ -301,26 +419,27 @@ fn realized_instance(
     value_class_receiver_value(ir, member)
 }
 
-/// The name of the value the value-class static `container` realizes its receiver as. kotlinc's
+/// The value the value-class static `container` realizes its receiver as. kotlinc's
 /// `JvmInlineClassLowering` passes a member's receiver as the carrier parameter it names `arg0`,
 /// and holds a constructor's in the `constructor-impl`'s first temporary: `tmp0` for the primary
 /// constructor running the `init` blocks, `tmp0_$this` after the name hint a secondary
 /// constructor gives it.
-fn value_class_receiver_value(ir: &IrFile, container: FunId) -> Option<String> {
+fn value_class_receiver_value(ir: &IrFile, container: FunId) -> Option<ValueClassReceiver> {
     if ir.jvm_value_class_receiver_impls.contains(&container) {
         let carrier = ir
             .function_parameter_identities(container)
             .and_then(<[_]>::first)
             .expect("a value-class receiver implementation leads with its carrier");
-        return Some(
-            super::parameter_names::local_variable(carrier, "")
-                .expect("a value-class carrier parameter is named"),
-        );
+        let name = super::parameter_names::local_variable(carrier, "")
+            .expect("a value-class carrier parameter is named");
+        return Some(ValueClassReceiver::Parameter(name));
     }
-    match ir.jvm_value_class_constructor_impls.get(&container)? {
-        0 => Some("tmp0".to_string()),
-        _ => Some("tmp0_$this".to_string()),
-    }
+    Some(ValueClassReceiver::Local(
+        match ir.jvm_value_class_constructor_impls.get(&container)? {
+            0 => "tmp0".to_string(),
+            _ => "tmp0_$this".to_string(),
+        },
+    ))
 }
 
 /// Whether kotlinc calls the capture's constructor parameter `$receiver` instead of giving it the

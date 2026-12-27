@@ -811,8 +811,8 @@ fn klib_serialization_plugin_declarations_match_kotlinc_native() {
     let Some(native_root) = kotlin_native_root() else {
         return;
     };
-    let fixtures =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/klib_serialization");
+    let fixtures = std::path::Path::new(krusty::toolchain::checkout_root())
+        .join("tests/fixtures/klib_serialization");
     let source = std::fs::read_to_string(fixtures.join("Foo.kt")).expect("read the fixture source");
     let plugin = common::kotlinc_lib_dir()
         .expect("the selected reference compiler has a lib directory")
@@ -1204,6 +1204,30 @@ class Counter(start: Int, label: String, val step: Int) {
             "Counter: property shown",
             "Counter: init",
             "Counter: fun next()",
+        ]
+    );
+}
+
+/// A property of a generic class read after a null check is smart cast to `E & Any`, which
+/// kotlinc writes as a definitely-not-null type over the type parameter. A member that does so is
+/// written with its class.
+#[test]
+fn a_generic_class_property_smart_cast_to_definitely_not_null_is_written() {
+    let Some(lines) = written_class_ir(
+        r#"package plain
+class Slot<E>(val value: E) {
+    fun orElse(other: E): E = if (value == null) other else value
+}
+"#,
+    ) else {
+        return;
+    };
+    assert_eq!(
+        lines,
+        [
+            "Slot: constructor <init>(value)",
+            "Slot: property value",
+            "Slot: fun orElse(other)",
         ]
     );
 }

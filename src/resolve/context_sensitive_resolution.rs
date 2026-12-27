@@ -451,7 +451,7 @@ impl Checker<'_> {
         }
     }
 
-    fn context_sensitive_name_matches(
+    pub(super) fn context_sensitive_name_matches(
         &self,
         scope: &CheckerScope<'_>,
         name: &str,

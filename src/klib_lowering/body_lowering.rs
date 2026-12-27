@@ -63,7 +63,7 @@ use crate::metadata::klib_ir::tree::{
     KlibIrTypeOperator, KlibIrVariableId,
 };
 use crate::metadata::klib_ir::{KlibIrConstant, KlibIrSymbol};
-use crate::types::{Ty, TypeName};
+use crate::types::{Ty, TypeName, TypeVariance};
 
 type Lowered<T> = Result<T, KlibBodyDeclineReason>;
 
@@ -279,6 +279,13 @@ pub(super) trait CallLinker {
         Ok(Vec::new())
     }
 
+    /// The positions among `callee`'s operands of the boolean arguments its declared contract
+    /// promises are true once the call returns normally (`returns() implies value`, as `require`
+    /// declares). A linker that knows no contract proves none.
+    fn true_after_return(&self, _callee: &KlibPublicIdSignature) -> Lowered<Vec<usize>> {
+        Ok(Vec::new())
+    }
+
     /// Whether the serialized declaration of `member`, a function or a property accessor, carries
     /// a body. A function this unit declares gets its body only when its queued entry is lowered,
     /// so the declaration, not the lowered function, proves a member concrete. A linker that
@@ -421,6 +428,13 @@ pub(super) trait CallLinker {
     /// Whether `callee`, a public or accessor signature, is a constructor or member of a class private to the
     /// library of the body being lowered. Such a call links as a file-local one does.
     fn links_privately(&self, _callee: &crate::metadata::klib_ir::KlibIrSignature) -> bool {
+        false
+    }
+
+    /// Whether `callee`, the getter of a member property, answers the same value each time the
+    /// library of the body being lowered reads it: the default getter of an immutable final
+    /// property that library declares. kotlinc smart casts a read of one after a `null` test.
+    fn reads_stable_property(&self, _callee: &crate::metadata::klib_ir::KlibIrSignature) -> bool {
         false
     }
 
@@ -619,6 +633,10 @@ pub(super) trait CallLinker {
     /// calling compilation's class model: what a star or `out` projection of that slot captures
     /// besides its own read type.
     fn classifier_parameter_bounds(&self, owner: TypeName, index: usize) -> Vec<Ty>;
+
+    /// The declared variance of the classifier `owner`'s type parameter at `index` in the calling
+    /// compilation's class model.
+    fn classifier_parameter_variance(&self, owner: TypeName, index: usize) -> TypeVariance;
 
     /// Constructor generic bounds consume explicit hierarchy/full-formal evidence without
     /// changing the independent operand-coercion capability.
@@ -876,6 +894,11 @@ pub(super) struct BodyLowering<'a> {
     constructed_return: Option<blocks::ConstructedReturn>,
     /// The values the closures and local declarations nested in this body mention.
     nested_reads: HashSet<&'a KlibIrSymbol>,
+    /// The values the closures and local declarations nested in this body assign.
+    nested_writes: HashSet<&'a KlibIrSymbol>,
+    /// The assignments of this frame, by the value they assign, and the ones lowered so far.
+    frame_stores: HashMap<&'a KlibIrSymbol, Vec<KlibIrExprId>>,
+    lowered_stores: HashSet<KlibIrExprId>,
     /// `nested_reads` was computed for this body's statements, so a local absent from it is known
     /// to be captured by no nested declaration.
     frame_values_recorded: bool,
@@ -918,6 +941,9 @@ impl<'a> BodyLowering<'a> {
             local_classes: HashMap::default(),
             local_functions: HashMap::default(),
             nested_reads: HashSet::default(),
+            nested_writes: HashSet::default(),
+            frame_stores: HashMap::default(),
+            lowered_stores: HashSet::default(),
             frame_values_recorded: false,
         })
     }
@@ -1033,6 +1059,7 @@ impl<'a> BodyLowering<'a> {
                 origin: _,
             } => {
                 let ty = self.ty(expression, "assignment")?;
+                self.lowered_stores.insert(id);
                 (self.assignment(symbol, *value, ty)?, ty)
             }
             KlibIrExprKind::ConstructorCall {
@@ -1129,8 +1156,8 @@ impl<'a> BodyLowering<'a> {
                 origin: None,
             } => {
                 // A block's type is its source block's, which checked FIR lowering records itself.
-                self.ty(expression, "block")?;
-                return self.block(statements);
+                let ty = self.ty(expression, "block")?;
+                return self.block_of_type(statements, ty);
             }
             KlibIrExprKind::Block {
                 statements,
@@ -1472,6 +1499,13 @@ impl<'a> BodyLowering<'a> {
         }
         if site.is_some_and(|site| captures_star_projection(actual, expected, site)) {
             return Ok(lowered);
+        }
+        // A value typed through `out` projections of the arguments the call binds exactly (a
+        // lambda of `(K) -> Box<out Any>?` where the call bound `T` to `Any` expects
+        // `(K) -> Box<Any>?`) has the representation of the expected type.
+        if actual != expected && super::type_evidence::same_representation(actual, expected) {
+            let coerced = self.coercion(lowered, expected);
+            return Ok(self.typed(coerced, expected));
         }
         // A body a compiler plugin generates may use a value of a type parameter's declared bound
         // as a value of the parameter, as an atomicfu helper initializes a `T` from the `Any?` its

@@ -51,7 +51,7 @@ fn serializable_class_encode_round_trips() {
         eprintln!("skipping: set KRUSTY_SER_E2E=1 (heavy: kotlinc + JDK 21 + runtime)");
         return;
     }
-    let tool = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/cache/ksp-toolchain");
+    let tool = PathBuf::from(krusty::toolchain::checkout_root()).join("target/cache/ksp-toolchain");
     let libs = tool.join("libs");
     let jdk = std::fs::read_dir(&tool).ok().and_then(|rd| {
         rd.flatten().map(|e| e.path()).find(|p| {

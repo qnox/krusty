@@ -16,7 +16,10 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -93,7 +96,52 @@ final class KrustyRelease {
             entry.transferTo(out);
         }
         if (!staged.setExecutable(true)) throw new IOException("cannot make " + staged + " executable");
+        // The compiler reads its platform libraries from platform-libraries/ beside the executable.
+        // They land first, so an executable that exists is never missing them.
+        for (Map.Entry<String, byte[]> library : platformLibraryFiles(bytes, windows).entrySet()) {
+            File target = new File(directory, library.getKey());
+            Files.createDirectories(target.getParentFile().toPath());
+            File part = new File(target.getPath() + ".part");
+            Files.write(part.toPath(), library.getValue());
+            Files.move(part.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE);
+        }
         Files.move(staged.toPath(), executable.toPath(), StandardCopyOption.ATOMIC_MOVE);
+    }
+
+    private static final String PLATFORM_LIBRARIES = "platform-libraries/";
+
+    /** The regular files of the archive's {@code platform-libraries/} directory, by their path in it. */
+    private static Map<String, byte[]> platformLibraryFiles(byte[] bytes, boolean windows) throws IOException {
+        Map<String, byte[]> files = new LinkedHashMap<>();
+        if (windows) {
+            ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(bytes));
+            for (ZipEntry entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
+                if (!entry.isDirectory() && entry.getName().startsWith(PLATFORM_LIBRARIES)) {
+                    files.put(entry.getName(), zip.readAllBytes());
+                }
+            }
+            return files;
+        }
+        byte[] tar;
+        try (GZIPInputStream in = new GZIPInputStream(new ByteArrayInputStream(bytes));
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            in.transferTo(out);
+            tar = out.toByteArray();
+        }
+        int offset = 0;
+        while (offset + 512 <= tar.length && tar[offset] != 0) {
+            String entryName = new String(tar, offset, 100, StandardCharsets.US_ASCII).replace("\0", "");
+            if (entryName.startsWith("./")) entryName = entryName.substring(2);
+            int size = Integer.parseInt(
+                    new String(tar, offset + 124, 12, StandardCharsets.US_ASCII).replace("\0", "").trim(), 8);
+            char type = (char) tar[offset + 156];
+            int data = offset + 512;
+            if (entryName.startsWith(PLATFORM_LIBRARIES) && (type == '0' || type == '\0')) {
+                files.put(entryName, Arrays.copyOfRange(tar, data, data + size));
+            }
+            offset = data + (size + 511) / 512 * 512;
+        }
+        return files;
     }
 
     static String hostTriple() throws MojoExecutionException {

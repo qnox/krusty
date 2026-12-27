@@ -10,17 +10,17 @@ use crate::diag::{DiagSink, DiagnosticKind, Span};
 use super::simple_name;
 
 /// Where an `expect` member is written and how kotlinc qualifies it.
-struct MemberSite {
-    file: u32,
-    name: Span,
+pub(super) struct MemberSite {
+    pub(super) file: u32,
+    pub(super) name: Span,
     /// The declaring classifier's simple name, absent for a top-level declaration.
-    owner: Option<String>,
-    package: Option<crate::types::TypeName>,
-    member: String,
+    pub(super) owner: Option<String>,
+    pub(super) package: Option<crate::types::TypeName>,
+    pub(super) member: String,
 }
 
 /// Every `expect` member that can be named, by its stable identity.
-fn member_sites(
+pub(super) fn member_sites(
     files: &[File],
     headers: &crate::fir::StreamedHeaderModule,
 ) -> crate::fx_hash::HashMap<crate::fir::DeclarationId, MemberSite> {
@@ -35,6 +35,28 @@ fn member_sites(
             .enumerate()
             .map(|(slot, declaration)| (*declaration, slot))
             .collect::<crate::fx_hash::HashMap<_, _>>();
+        // A nested classifier is hoisted into `file.decls` under its owner's path, and an owed member
+        // can be one: it is named at the name it wrote.
+        for (slot, declaration) in file.decls.iter().enumerate() {
+            let Decl::Class(class) = file.decl(*declaration) else {
+                continue;
+            };
+            let (Some((owner_path, member)), Some(&nested)) =
+                (class.name.rsplit_once('.'), identities.get(slot))
+            else {
+                continue;
+            };
+            sites.insert(
+                nested,
+                MemberSite {
+                    file: source.raw(),
+                    name: class.name_span,
+                    owner: Some(owner_path.to_string()),
+                    package,
+                    member: member.to_string(),
+                },
+            );
+        }
         for expectation in &file.expect_decls {
             let Some(owner) = slots
                 .get(&expectation.declaration)

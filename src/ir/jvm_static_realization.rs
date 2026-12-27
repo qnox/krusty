@@ -200,16 +200,8 @@ impl IrFile {
             .map(|declaration| &declaration.annotations[..])
         });
         let hoisted = || {
-            self.jvm_companion_property_statics
-                .iter()
-                .find(|(_, static_index)| **static_index == index)
-                .and_then(|((companion, property), _)| {
-                    let class = self
-                        .classes
-                        .iter()
-                        .find(|class| class.fq_name == *companion)?;
-                    Some(&class.properties.get(*property as usize)?.annotations[..])
-                })
+            self.hoisted_companion_property(index)
+                .map(|(_, property)| &property.annotations[..])
         };
         let block = || {
             self.companion_blocks
@@ -220,6 +212,22 @@ impl IrFile {
             .or_else(hoisted)
             .or_else(block)
             .unwrap_or_default()
+    }
+
+    /// The companion property static `index` stores, when it was hoisted onto the outer class.
+    pub fn hoisted_companion_property(
+        &self,
+        index: u32,
+    ) -> Option<(&crate::ir::IrClass, &crate::ir::IrProperty)> {
+        let ((companion, property), _) = self
+            .jvm_companion_property_statics
+            .iter()
+            .find(|(_, static_index)| **static_index == index)?;
+        let class = self
+            .classes
+            .iter()
+            .find(|class| class.fq_name == *companion)?;
+        Some((class, class.properties.get(*property as usize)?))
     }
 
     /// Whether static `index` is published through a compiler-default `getX`. A `const val`

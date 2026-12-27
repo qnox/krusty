@@ -652,22 +652,24 @@ fn emit_bridge(
     // keeps only the runtime-visible ones: the binary-retained annotations, the plugin's own
     // among them, stay on the function.
     let target_annotations = entry.is_none().then(|| {
-        b.target_function.and_then(|function| {
-            let annotations = ir.function_annotations.get(&function)?;
-            Some(if ir.plugin_extended_signatures.contains(&function) {
-                std::borrow::Cow::Owned(krusty::ir::DeclarationAnnotations::new(
-                    annotations
-                        .iter()
-                        .filter(|annotation| {
-                            annotation.retention == krusty::types::AnnotationRetention::Runtime
-                        })
-                        .cloned()
-                        .collect(),
-                ))
-            } else {
-                std::borrow::Cow::Borrowed(annotations)
+        b.target_function
+            .or(b.forwarded_member)
+            .and_then(|function| {
+                let annotations = ir.function_annotations.get(&function)?;
+                Some(if ir.plugin_extended_signatures.contains(&function) {
+                    std::borrow::Cow::Owned(krusty::ir::DeclarationAnnotations::new(
+                        annotations
+                            .iter()
+                            .filter(|annotation| {
+                                annotation.retention == krusty::types::AnnotationRetention::Runtime
+                            })
+                            .cloned()
+                            .collect(),
+                    ))
+                } else {
+                    std::borrow::Cow::Borrowed(annotations)
+                })
             })
-        })
     });
     let target_annotations = target_annotations.flatten();
     if let Some(annotations) = target_annotations.as_deref() {
@@ -1398,8 +1400,9 @@ fn emit_inherited_collection_bridge(
 }
 
 /// Emit a `checkcast` from one reference bridge value to a distinct, non-`Object` reference
-/// target, matching `kotlinc`'s `StackValue.coerce` rule for bridge parameters and returns
-/// (leaving array-to-array conversions uncast).
+/// target, matching `kotlinc`'s `StackValue.coerce` rule for bridge parameters and returns. An
+/// array already is an `Object[]`, so only that conversion is left uncast; an array of another
+/// class (`HolderSlot[]` over `AbstractSlot[]`) is cast.
 pub(super) fn emit_reference_bridge_cast(
     cw: &mut ClassWriter,
     code: &mut CodeBuilder,
@@ -1408,9 +1411,12 @@ pub(super) fn emit_reference_bridge_cast(
 ) {
     if target.is_reference()
         && source.is_reference()
-        && (!target.is_array() || !source.is_array())
         && !krusty::jvm::names::same_type_descriptor(source, target)
-        && krusty::jvm::names::instanceof_internal_name(target) != "java/lang/Object"
+        && match krusty::jvm::names::instanceof_internal_name(target).as_str() {
+            "java/lang/Object" => false,
+            "[Ljava/lang/Object;" => !source.is_array(),
+            _ => true,
+        }
     {
         let class_name = krusty::jvm::names::instanceof_internal_name(target);
         let class_ref = cw.class_ref(&class_name);

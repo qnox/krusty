@@ -193,10 +193,14 @@ impl Checker<'_> {
             }))
     }
 
+    fn checking_pass_two_capture_discovery(&self) -> bool {
+        self.discovers_captures_at_construction && self.discover_anonymous_captures
+    }
+
     pub(super) fn class_method_is_selected(
         &self,
         source_member: crate::libraries::SourceMember,
-        method_span: Span,
+        method: &FunDecl,
         default_owned_class: bool,
     ) -> bool {
         if self.signature_defaults_only {
@@ -204,9 +208,11 @@ impl Checker<'_> {
                 || self.selected_signature_default_source_member(source_member)
                 || self.selected_signature_default_source_member_container(source_member)
         } else {
-            self.selected_body_declarations
-                .as_ref()
-                .is_none_or(|selected| selected.contains(&method_span))
+            (method.is_inline() && self.checking_pass_two_capture_discovery())
+                || self
+                    .selected_body_declarations
+                    .as_ref()
+                    .is_none_or(|selected| selected.contains(&method.span))
         }
     }
 
@@ -238,26 +244,40 @@ impl Checker<'_> {
         if self.signature_defaults_only && !default_owned_class {
             self.selected_signature_default_class_body_property_container(class, bp_index)
         } else {
-            self.selected_body_declarations
-                .as_ref()
-                .is_none_or(|selected| {
-                    selected.contains(&bp.span)
-                        || bp.getter.as_ref().is_some_and(|body| {
-                            fun_body_expr(body)
-                                .and_then(|root| self.file.expr_span(root))
-                                .is_some_and(|span| selected.contains(&span))
-                        })
-                        || bp
-                            .setter
-                            .as_ref()
-                            .and_then(|setter| setter.body.as_ref())
-                            .is_some_and(|body| {
+            ((bp.getter_inline || bp.setter.as_ref().is_some_and(|setter| setter.is_inline))
+                && self.checking_pass_two_capture_discovery())
+                || self
+                    .selected_body_declarations
+                    .as_ref()
+                    .is_none_or(|selected| {
+                        selected.contains(&bp.span)
+                            || bp.getter.as_ref().is_some_and(|body| {
                                 fun_body_expr(body)
                                     .and_then(|root| self.file.expr_span(root))
                                     .is_some_and(|span| selected.contains(&span))
                             })
-                })
+                            || bp
+                                .setter
+                                .as_ref()
+                                .and_then(|setter| setter.body.as_ref())
+                                .is_some_and(|body| {
+                                    fun_body_expr(body)
+                                        .and_then(|root| self.file.expr_span(root))
+                                        .is_some_and(|span| selected.contains(&span))
+                                })
+                    })
         }
+    }
+
+    pub(super) fn class_property_accessor_is_selected(
+        &self,
+        body: &FunBody,
+        accessor_inline: bool,
+    ) -> bool {
+        self.should_check_selected_fun_body(body)
+            || (!self.signature_defaults_only
+                && accessor_inline
+                && self.checking_pass_two_capture_discovery())
     }
 
     pub(super) fn class_ordinary_property_body_is_selected(

@@ -647,6 +647,7 @@ pub(super) struct GenericMemberPlan {
 }
 
 pub(super) struct GenericMemberQuery<'a> {
+    pub(super) args: &'a [ExprId],
     pub(super) partial_args: Option<&'a [Option<Ty>]>,
     pub(super) partial_arg_names: Option<&'a [Option<String>]>,
     pub(super) explicit_type_args: &'a [Ty],
@@ -835,7 +836,7 @@ impl ClassSig {
                     .unwrap_or_else(|| Ty::obj("kotlin/Any"));
                 (crate::types::TyParamName::from(name), bound)
             })
-            .collect::<HashMap<_, _>>();
+            .collect::<crate::types::TyParamBindings>();
         for (name, argument) in self.type_params.iter().zip(applied.type_args()) {
             bindings.insert(crate::types::TyParamName::from(name), *argument);
         }

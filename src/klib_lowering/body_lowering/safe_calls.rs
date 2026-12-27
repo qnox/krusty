@@ -291,11 +291,16 @@ impl BodyLowering<'_> {
             return Ok(None);
         }
         let read = self.ir.add_expr(IrExpr::GetValue(local_index));
-        Ok(Some(self.ir.add_expr(IrExpr::type_op(
+        let selector_receiver_type = target.canonical_semantic();
+        let selector_read = self.ir.add_expr(IrExpr::type_op(
             IrTypeOp::ImplicitCoercion,
             read,
-            target.canonical_semantic(),
-        ))))
+            selector_receiver_type,
+        ));
+        // As FIR lowering records it: the selector's receiver is the non-null read of the temporary.
+        self.ir
+            .set_logical_type(selector_read, selector_receiver_type);
+        Ok(Some(selector_read))
     }
 
     /// The `null` proof the first of a compiler-generated `when`'s two branches gives its `else`:
@@ -365,7 +370,11 @@ impl BodyLowering<'_> {
             return None;
         }
         let proven = non_null.canonical_semantic();
-        if !(super::is_value_of(proven, expected) || self.is_supertype_of(expected, proven)) {
+        let one_representation = super::super::type_evidence::same_representation(proven, expected);
+        if !(super::is_value_of(proven, expected)
+            || self.is_supertype_of(expected, proven)
+            || one_representation)
+        {
             return None;
         }
         let op = IrTypeOp::smart_cast(proven);
@@ -377,6 +386,10 @@ impl BodyLowering<'_> {
         let cast = self.typed(cast, proven);
         if super::is_value_of(proven, expected) {
             return Some(cast);
+        }
+        if one_representation && !self.is_supertype_of(expected, proven) {
+            let coerced = self.coercion(cast, expected);
+            return Some(self.typed(coerced, expected));
         }
         self.upcast(cast, proven, expected)
     }

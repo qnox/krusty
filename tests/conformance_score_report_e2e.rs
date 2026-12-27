@@ -11,7 +11,7 @@ use std::process::Command;
 use std::os::unix::fs::PermissionsExt;
 
 fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    PathBuf::from(krusty::toolchain::checkout_root())
 }
 
 fn scratch_dir(name: &str) -> PathBuf {

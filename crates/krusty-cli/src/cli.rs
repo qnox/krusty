@@ -175,6 +175,9 @@ pub struct Options {
     /// `-Xno-receiver-assertions`: omit those assertions where the platform value is the receiver
     /// of an extension call.
     pub no_receiver_assertions: bool,
+    /// `-Xno-new-java-annotation-targets`: omit Java 8 `ElementType.TYPE_USE` and
+    /// `ElementType.TYPE_PARAMETER` from synthesized `@java.lang.annotation.Target` mirrors.
+    pub no_new_java_annotation_targets: bool,
     /// `-jvm-target <v>`: the emitted class-file major version (kotlinc maps `1.8`→52, `9`→53, …,
     /// `25`→69). `None` keeps krusty's default (Java 8 / major 52), which runs on the test JDK.
     pub jvm_target_major: Option<u16>,
@@ -197,7 +200,8 @@ pub struct Options {
     /// (diagnostic wording, class-file details) this compilation reproduces. `None` leaves the
     /// choice to `KRUSTY_LANGUAGE_VERSION`, then the newest supported release.
     pub kotlin_reference_version: Option<KotlinVersion>,
-    /// Quirks selected by `-Xfix-kotlinc-defects` and `-Xjvm-platform-behavior`.
+    /// Quirks selected by `-Xfix-kotlinc-defects`, `-Xjvm-platform-behavior` and
+    /// `-Xkotlinc-native-runtime`.
     pub quirk_fixes: krusty::kotlin_version::QuirkFixes,
     /// `-Xmetadata-version <major.minor>`: the artifact stamp written as every `@kotlin.Metadata`
     /// `mv` and as the `.kotlin_module` header version (`[X, Y, 0]`). This does not select language
@@ -217,10 +221,15 @@ pub struct Options {
     pub assertions: Option<String>,
     /// `-Xstring-concat`: how a string concatenation is built.
     pub string_concat: StringConcatMode,
+    pub jsr305: krusty::jvm::jsr305::Jsr305Settings,
     pub when_expressions: WhenExpressionMode,
     /// `-Xuse-inline-scopes-numbers` (kotlinc's `USE_INLINE_SCOPES_NUMBERS` configuration): name
     /// inlined locals by their inline scope's number instead of `$iv` suffixes.
     pub inline_scopes_numbers: bool,
+    /// Report IR actualization's diagnostics past frontend errors, as kotlinc's diagnostic test
+    /// pipeline does. Not a command-line argument: kotlinc's command line never reaches IR
+    /// actualization with a frontend error, so a test harness sets it.
+    pub actualizes_past_frontend_errors: bool,
     /// `-opt-in=<fq name>[,<fq name>…]` (also `-opt-in <value>`, repeatable): requirement markers
     /// accepted module-wide, applied to the language settings once they are built.
     pub opt_in: Vec<String>,
@@ -288,14 +297,17 @@ impl Default for Options {
             no_param_assertions: false,
             no_call_assertions: false,
             no_receiver_assertions: false,
+            no_new_java_annotation_targets: false,
             plugins: PluginConfig::default(),
             explicit_api: None,
             explicit_return_types: None,
             return_value_checker: None,
             assertions: None,
             string_concat: StringConcatMode::default(),
+            jsr305: Default::default(),
             when_expressions: WhenExpressionMode::default(),
             inline_scopes_numbers: false,
+            actualizes_past_frontend_errors: false,
             opt_in: Vec::new(),
             suppress_version_warnings: false,
             report_all_warnings: false,
@@ -777,6 +789,7 @@ impl Options {
             .with_when_expressions(self.when_expressions)
             .with_inline_scopes_numbers(self.inline_scopes_numbers)
             .with_param_assertions(!self.no_param_assertions)
+            .with_new_java_annotation_targets(!self.no_new_java_annotation_targets)
             .with_call_assertions(!self.no_call_assertions)
             .with_receiver_assertions(!self.no_receiver_assertions)
             .with_annotations_in_metadata(
@@ -955,6 +968,7 @@ Common options (kotlinc-compatible):
                         (legacy -Xjvm-default=all | all-compatibility)
   -Xno-param-assertions omit JVM entry guards for non-null parameters
   -Xno-call-assertions  omit JVM assertions on platform-typed call results
+  -Xno-new-java-annotation-targets omit Java 8 TYPE_USE/TYPE_PARAMETER target mirrors
   -Xlambdas=indy|class  emit lambdas through LambdaMetafactory, or as kotlin.jvm.internal.Lambda
                         classes
   -Xsam-conversions=indy|class emit SAM conversions through LambdaMetafactory or as classes
@@ -972,13 +986,18 @@ Common options (kotlinc-compatible):
                         behave as kotlinc on the JVM where this platform's kotlinc differs from it
                         (an initialization order, a library function's answer), or only in the
                         quirks named; output then differs from this platform's kotlinc
+  -Xkotlinc-native-runtime[=<quirk>,...]
+                        on Kotlin/Native, reproduce the details of kotlinc-native's runtime that
+                        krusty's faster runtime leaves out (the class behind a List), or only the
+                        ones named
   -help                 print this help and exit
 
 Sources may be .kt, .kts or .java files, or directories (scanned recursively).
 Arguments are parsed by kotlinc's rules for the selected release. A kotlinc argument krusty does not
 implement is an error, as are invalid values; an unknown option is kotlinc's own error or warning.
 krusty never compiles a command line into anything other than what kotlinc would produce, except
-where -Xfix-kotlinc-defects or -Xjvm-platform-behavior asks it to.";
+where -Xfix-kotlinc-defects or -Xjvm-platform-behavior asks it to, and on Kotlin/Native in the
+runtime details -Xkotlinc-native-runtime names.";
 
 #[cfg(test)]
 mod tests {
@@ -1174,6 +1193,20 @@ mod tests {
         assert!(!default.no_param_assertions);
         assert!(!default.no_call_assertions);
         assert!(!default.no_receiver_assertions);
+        assert!(!default.no_new_java_annotation_targets);
+
+        let no_java8_targets = parse_args(&["-Xno-new-java-annotation-targets", "x.kt"]);
+        assert!(no_java8_targets.no_new_java_annotation_targets);
+        assert!(
+            no_java8_targets.errors.is_empty(),
+            "{:?}",
+            no_java8_targets.errors
+        );
+        assert!(
+            no_java8_targets.ignored.is_empty(),
+            "{:?}",
+            no_java8_targets.ignored
+        );
     }
 
     /// `-Xconsistent-data-class-copy-visibility` is genuinely modeled (a `LangFeatures` toggle the

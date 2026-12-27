@@ -129,7 +129,8 @@ fn setup_java_runner(java_home: &str) -> Option<PathBuf> {
     {
         hash = (hash ^ b as u64).wrapping_mul(0x100000001b3);
     }
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("target/java_runner_{hash:016x}"));
+    let dir = Path::new(krusty::toolchain::checkout_root())
+        .join(format!("target/java_runner_{hash:016x}"));
     if dir.join("JavaRunner.class").is_file() {
         return Some(dir);
     }

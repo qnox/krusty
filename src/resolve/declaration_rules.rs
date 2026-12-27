@@ -199,9 +199,10 @@ impl Checker<'_> {
                 // `enum` is four source bytes, and the class span starts on that keyword.
                 crate::diag::Span::new(class.span.lo, class.span.lo.saturating_add(4))
             });
-        self.diags.error(
+        self.diags.error_named(
             keyword,
-            "modifier 'enum' is not applicable to 'local class'.",
+            crate::diag::names::WRONG_MODIFIER_TARGET,
+            "Modifier 'enum' is not applicable to 'local class'.",
         );
     }
 

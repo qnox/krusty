@@ -24,6 +24,7 @@ mod convention;
 pub mod deps;
 pub mod parcelize;
 pub mod plugin_order;
+pub mod powerassert;
 pub mod registry;
 pub mod runtime_declarations;
 pub mod serialization;
@@ -399,6 +400,9 @@ pub struct PluginContext {
     /// `@SerialInfo` meta-annotation.
     serial_info_annotations: crate::fx_hash::HashSet<TypeName>,
     target_type_descriptor: fn(Ty) -> Option<String>,
+    /// The target names the getters a plugin calls by the property they are bound to, so no JVM
+    /// descriptor is spelled for them.
+    property_bound_getters: bool,
     /// Types this compilation does NOT declare, mapped to the serializer that already exists for
     /// them: the one a class names for itself with `@Serializable(with = …)`, or the one another
     /// file's or a dependency's compilation generated for its kind. A plugin can only DERIVE a
@@ -428,6 +432,7 @@ impl Default for PluginContext {
             class_annotations: HashMap::default(),
             serial_info_annotations: crate::fx_hash::HashSet::default(),
             target_type_descriptor: no_target_type_descriptor,
+            property_bound_getters: false,
             external_serializers: crate::fx_hash::HashMap::default(),
             runtime_serializers: crate::fx_hash::HashSet::default(),
             external_serializer_objects: crate::fx_hash::HashMap::default(),
@@ -443,6 +448,7 @@ impl Clone for PluginContext {
             class_annotations: self.class_annotations.clone(),
             serial_info_annotations: self.serial_info_annotations.clone(),
             target_type_descriptor: self.target_type_descriptor,
+            property_bound_getters: self.property_bound_getters,
             external_serializers: self.external_serializers.clone(),
             runtime_serializers: self.runtime_serializers.clone(),
             external_serializer_objects: self.external_serializer_objects.clone(),
@@ -468,6 +474,15 @@ impl PluginContext {
     pub fn with_target_type_descriptor(mut self, f: fn(Ty) -> Option<String>) -> Self {
         self.target_type_descriptor = f;
         self
+    }
+
+    pub fn with_property_bound_getters(mut self) -> Self {
+        self.property_bound_getters = true;
+        self
+    }
+
+    pub fn property_bound_getters(&self) -> bool {
+        self.property_bound_getters
     }
 
     pub fn target_type_descriptor(&self, ty: Ty) -> Option<String> {
@@ -883,6 +898,16 @@ pub trait IrPlugin: Send + Sync {
         false
     }
 
+    /// As [`Self::replaces_dependency_calls_of`], for a plugin that replaces the calls of single
+    /// functions of `owner` and leaves the rest to be inlined.
+    fn replaces_dependency_function(
+        &self,
+        _owner: crate::types::SemanticCallableOwner,
+        _name: &str,
+    ) -> bool {
+        false
+    }
+
     /// Whether this plugin lowers the calls of the inline dependency functions `owner` declares
     /// before they are serialized. A compilation that writes a library keeps other inline calls
     /// for the program that links it, but these it expands from their serialized bodies, so the
@@ -902,6 +927,11 @@ pub trait IrPlugin: Send + Sync {
     /// lists every one it can request in [`Self::record_source_facts`]: resolution reads their
     /// declarations once, and a request for any other function is an error.
     fn runtime_requirements(&self) -> Vec<runtime_declarations::RuntimeRequirement> {
+        Vec::new()
+    }
+
+    /// The functions whose every overload the plugin may choose among when it rewrites a call.
+    fn runtime_overload_requirements(&self) -> Vec<runtime_declarations::RuntimeOverloads> {
         Vec::new()
     }
 
@@ -1151,6 +1181,28 @@ pub fn complete_enabled(
     classifiers: &dyn crate::types::ClassifierFactSource,
 ) {
     let ctx = PluginContext::from_ir(ir).with_target_type_descriptor(target_type_descriptor);
+    complete_in(ir, plugins, module_name, ctx, classifiers);
+}
+
+/// [`complete_enabled`] for a KLIB target, which spells no JVM descriptor: a getter a plugin calls
+/// is named by the property it is bound to.
+pub fn complete_enabled_for_klib(
+    ir: &mut IrFile,
+    plugins: &registry::NativePlugins,
+    module_name: &str,
+    classifiers: &dyn crate::types::ClassifierFactSource,
+) {
+    let ctx = PluginContext::from_ir(ir).with_property_bound_getters();
+    complete_in(ir, plugins, module_name, ctx, classifiers);
+}
+
+fn complete_in(
+    ir: &mut IrFile,
+    plugins: &registry::NativePlugins,
+    module_name: &str,
+    ctx: PluginContext,
+    classifiers: &dyn crate::types::ClassifierFactSource,
+) {
     if !triggered(ir, plugins, &ctx) {
         return;
     }
@@ -1586,6 +1638,13 @@ impl PluginHost {
             .collect()
     }
 
+    pub fn runtime_overload_requirements(&self) -> Vec<runtime_declarations::RuntimeOverloads> {
+        self.plugins
+            .iter()
+            .flat_map(|plugin| plugin.runtime_overload_requirements())
+            .collect()
+    }
+
     pub fn register(&mut self, plugin: Box<dyn IrPlugin>) {
         class_metadata::assert_disjoint_fields(&self.plugins, plugin.as_ref());
         self.plugins.push(plugin);
@@ -1618,6 +1677,18 @@ impl PluginHost {
         self.plugins
             .iter()
             .any(|plugin| plugin.replaces_dependency_calls_of(owner))
+    }
+
+    /// Whether a registered plugin [replaces the calls of the function `name` of
+    /// `owner`](IrPlugin::replaces_dependency_function).
+    pub fn replaces_dependency_function(
+        &self,
+        owner: crate::types::SemanticCallableOwner,
+        name: &str,
+    ) -> bool {
+        self.plugins
+            .iter()
+            .any(|plugin| plugin.replaces_dependency_function(owner, name))
     }
 
     /// Whether a registered plugin [lowers the inline calls of `owner`'s dependency

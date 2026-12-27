@@ -747,7 +747,7 @@ impl ProductionSignatureSemantics<'_> {
             scope.owner,
             origin,
             format!(
-                "no context argument for '{name}: {}' found.",
+                "No context argument for '{name}: {}' found.",
                 ty.source_name()
             ),
         )

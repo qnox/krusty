@@ -242,6 +242,12 @@ pub(super) fn realize(
                         adapter.parameters = parameters;
                     }
                 }
+                // A parameter the supertype member already declares as the value class arrives as
+                // its carrier, which is also what the target takes: `f(V): T` overridden with a
+                // concrete result still calls `f-<hash>(long)`.
+                for parameter in &mut b.concrete_params {
+                    *parameter = erase(parameter, callable_under);
+                }
                 // The supertype member's own value-class parameter (`put(id: Id, value: T)`) mangles
                 // its name and arrives as the carrier, on a box exactly as on any other class: the
                 // bridge answers to `put-<hash>(ILjava/lang/Object;)`, and only the erased `T` slot
@@ -298,7 +304,7 @@ pub(super) fn realize(
                     .filter(|_| b.kind != krusty::ir::BridgeKind::ValueClassInterfaceEntry);
                 if let Some(entry) = entry {
                     b.target_name = Some(entry.clone());
-                    b.target_function = None;
+                    b.forwarded_member = b.target_function.take();
                 }
             }
             adapters.push(((owner_fq_id, bridge_index), adapter));
