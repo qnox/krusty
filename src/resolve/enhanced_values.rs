@@ -190,17 +190,22 @@ impl Checker<'_> {
             // A Java getter read as a property produces the getter's result, marked where the
             // declaration is enhanced not-null, as for the call it stands for. A result over the
             // receiver's type parameters takes its marks from the receiver, which this read does
-            // not bind.
-            if let Some(super::ExprLowering::MemberPropertyRead {
-                accessor: Some(accessor),
-                ..
-            }) = self.expr_lowers.get(&e)
-            {
-                if accessor.enhanced_result.declared.is_none() {
-                    return accessor.enhanced_result.marks.clone();
+            // not bind. A receiver-less read, as of a Java static field, takes its getter's marks.
+            let getter = match self.expr_lowers.get(&e) {
+                Some(super::ExprLowering::MemberPropertyRead {
+                    accessor: Some(accessor),
+                    ..
+                }) => Some(accessor.as_ref()),
+                Some(super::ExprLowering::TopLevelPropertyGet(access)) => {
+                    Some(&access.property.getter)
                 }
-            }
-            return TypeEnhancement::NONE;
+                _ => None,
+            };
+            return getter
+                .filter(|getter| getter.enhanced_result.declared.is_none())
+                .map_or(TypeEnhancement::NONE, |getter| {
+                    getter.enhanced_result.marks.clone()
+                });
         };
         let receiver = self.checked_call_receiver(e).map(|receiver| {
             (
