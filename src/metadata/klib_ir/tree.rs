@@ -14,8 +14,9 @@
 //! The file containing a declaration belongs to the module index. Prepared templates and inlined
 //! blocks also record the original source file their bodies came from.
 
-use super::symbols::KlibIrSymbol;
+use super::symbols::{KlibIrSymbol, KlibIrSymbolKind};
 use super::KlibIrConstant;
+use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::metadata::klib_ir::KlibIrSignature;
 use std::sync::Arc;
 
@@ -61,6 +62,19 @@ impl KlibIrArena {
 
     pub fn ty(&self, id: KlibIrTypeId) -> &KlibIrType {
         &self.types[id.index()]
+    }
+
+    /// The public class the type `id` names, if it names one.
+    pub(crate) fn public_class(&self, id: KlibIrTypeId) -> Option<&KlibPublicIdSignature> {
+        let KlibIrType::Simple { classifier, .. } = self.ty(id) else {
+            return None;
+        };
+        match &classifier.signature {
+            KlibIrSignature::Public(signature) if classifier.kind == KlibIrSymbolKind::Class => {
+                Some(signature)
+            }
+            _ => None,
+        }
     }
 
     pub fn function(&self, id: KlibIrFunctionId) -> &KlibIrFunction {

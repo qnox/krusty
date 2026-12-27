@@ -37,6 +37,8 @@ const FILE_ENTRIES: &str = "fileEntries.knf";
 const FILES: &str = "files.knf";
 const TYPES: &str = "types.knt";
 
+pub(super) mod class_scan;
+
 /// Deepest expression or type nesting a body may have. Real bodies stay far below it; the bound
 /// turns a corrupt, self-nesting message into an error instead of exhausting the stack.
 const MAX_DEPTH: usize = 512;
