@@ -28,7 +28,6 @@ callableReference/funInterfaceConstructor/funInterfaceConstructorEquality.kt
 callableReference/function/local/enumExtendsTrait.kt
 casts/kt80795.kt
 classes/kt2566_2.kt
-collections/inheritFromAbstractMutableListInt.kt
 compileKotlinAgainstKotlin/interfaceDelegationAndBridgesProcessing.kt
 compileKotlinAgainstKotlin/jvm8/defaults/enable/superPropAccess.kt
 compileKotlinAgainstKotlin/jvm8/defaults/enable/superPropAccessFromInterface.kt
