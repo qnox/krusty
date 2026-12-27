@@ -6,6 +6,7 @@ initializersWithoutInvokeInitializers.kt
 javaAnnotationWithInnerEnum.kt
 kt18667.kt
 kt18668.kt
+kt53122.kt
 nestedClass.kt
 sealedClassWithExistingNoargCtor.kt
 simple.kt

@@ -193,6 +193,14 @@ pub enum ClassifierAccess {
     PackagePrivate,
 }
 
+/// One entry of [`LibraryType::hidden_constructors`].
+#[derive(Clone, Debug)]
+pub struct HiddenConstructor {
+    pub primary: bool,
+    /// Per parameter, whether it declares a default.
+    pub parameter_defaults: Vec<bool>,
+}
+
 /// Inheritance capabilities declared by one classifier. This is part of the classifier record, not a
 /// second provider query; core consumes it while walking the class model.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2023,6 +2031,9 @@ pub struct LibraryType {
     /// substitutes an applied receiver into these templates before its single hierarchy BFS.
     pub supertype_templates: Vec<Ty>,
     pub constructors: Vec<LibraryMember>,
+    /// `HIDDEN`-deprecated constructors. They are never resolution candidates, but a rule that
+    /// reads a classifier's declared constructors still sees them.
+    pub hidden_constructors: Vec<HiddenConstructor>,
     /// Physical names that block an inherited Kotlin property without denoting one themselves,
     /// such as a private or static Java field.
     pub hidden_member_properties: HashSet<String>,
@@ -2238,6 +2249,7 @@ impl LibraryType {
             supertype_templates: Vec::new(),
             constructors: Vec::new(),
             hidden_member_properties: HashSet::default(),
+            hidden_constructors: Vec::new(),
             hidden_deprecated_callables: HashSet::default(),
             declared_callables: Default::default(),
             declared_callable_order: Vec::new(),
@@ -2597,6 +2609,7 @@ mod tests {
             supertype_templates: Vec::new(),
             constructors: vec![],
             hidden_member_properties: HashSet::default(),
+            hidden_constructors: Vec::new(),
             hidden_deprecated_callables: HashSet::default(),
             declared_callables: Default::default(),
             declared_callable_order: Vec::new(),
