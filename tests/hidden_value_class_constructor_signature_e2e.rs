@@ -8,9 +8,10 @@ const PROGRAM: &str = include_str!("box_regressions/hiddenValueClassConstructorS
 
 #[test]
 fn hidden_value_class_constructors_record_the_erased_signature_like_kotlinc() {
+    let source = PROGRAM.replace("OPTIONAL_JVM_INLINE_ANNOTATION", "@JvmInline");
     common::assert_classes_identical_to_kotlinc(
         "hiddenValueClassConstructorSignatures",
-        PROGRAM,
+        &source,
         &["Primary", "Secondary", "Hidden"],
     );
 }

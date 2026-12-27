@@ -1,7 +1,8 @@
 // WITH_STDLIB
 // A constructor taking a value class is named in metadata by its marker accessor, except a private
 // one and a sealed class's, which record the erased constructor.
-@JvmInline
+
+OPTIONAL_JVM_INLINE_ANNOTATION
 value class Code(val value: Int)
 
 sealed class Primary(val code: Code)
