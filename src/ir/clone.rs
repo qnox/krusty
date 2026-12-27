@@ -533,6 +533,7 @@ fn copied_lifting_position(
         .max()
         .map_or(0, |order| order.saturating_add(1));
     if let Some(moved) = moved {
+        entry.container = Some(moved.enclosure);
         entry.added_member = Some(match moved.member {
             Some(_) => super::AddedMember::Function,
             None => super::AddedMember::Constructor,
