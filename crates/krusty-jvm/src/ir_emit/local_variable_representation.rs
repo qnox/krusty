@@ -428,12 +428,20 @@ impl Emitter<'_> {
                 IrExpr::Block { value: Some(guard), .. } if self.ir.null_guards.contains(guard)
             )
         });
+        // kotlinc declares the temporary of an elvis over ONE safe call before that call's
+        // receiver temporary; the fold removes their stores, not their slots. A chain of safe
+        // calls folds into nested tests instead, and declares the elvis's temporary last, as does
+        // an elvis whose `Unit` value is dropped.
+        let declared_ahead = is_elvis_temporary
+            && over_safe_call
+            && semantic_ty.non_null() != Ty::Unit
+            && initializer.is_some_and(|initializer| self.safe_call_depth(initializer) == 1);
         let enter_slot = |emitter: &mut Self| {
             if holds_operand {
                 emitter
                     .frame
                     .enter(super::frame_map::FrameKey::CallOperand(index), slot_ty)
-            } else if is_elvis_temporary && !over_safe_call {
+            } else if is_elvis_temporary && (!over_safe_call || declared_ahead) {
                 let slot = emitter
                     .frame
                     .enter_without_peak(super::frame_map::FrameKey::Value(index), slot_ty);
@@ -445,7 +453,8 @@ impl Emitter<'_> {
             }
         };
         let entered = reused.or_else(|| {
-            (!chained_receiver && (!holds_operand || holds_evaluation)).then(|| enter_slot(self))
+            ((!chained_receiver || declared_ahead) && (!holds_operand || holds_evaluation))
+                .then(|| enter_slot(self))
         });
 
         if let Some(cell) = initializer.and_then(|value| self.stored_shared_cell(value)) {
@@ -478,9 +487,14 @@ impl Emitter<'_> {
             if inside_condition {
                 self.in_condition(|emitter| materialize(emitter, code));
             } else if over_safe_call && is_elvis_temporary {
-                let outer = self
-                    .inside_folded_elvis_safe_call
-                    .replace(super::slot_words(slot_ty));
+                // A temporary entered ahead already holds its slot; the bytecode inliner adds one
+                // above the frame for a temporary the fold declares only inside its condition.
+                let held_above_frame = if declared_ahead {
+                    0
+                } else {
+                    super::slot_words(slot_ty)
+                };
+                let outer = self.inside_folded_elvis_safe_call.replace(held_above_frame);
                 materialize(self, code);
                 self.inside_folded_elvis_safe_call = outer;
             } else {
@@ -544,6 +558,29 @@ impl Emitter<'_> {
                 links.push((index, slot_type(self.ir, declaration, ty)));
             }
             _ => {}
+        }
+    }
+
+    /// How many safe calls `expression` chains: each one's receiver is the value of the one before.
+    fn safe_call_depth(&self, expression: ExprId) -> usize {
+        match self.ir.expr(expression) {
+            IrExpr::TypeOp { arg, .. } => self.safe_call_depth(*arg),
+            IrExpr::Block {
+                stmts,
+                value: Some(guard),
+            } if self.ir.null_guards.contains(guard) => {
+                let receiver =
+                    stmts
+                        .first()
+                        .and_then(|&declaration| match self.ir.expr(declaration) {
+                            IrExpr::Variable {
+                                init: Some(init), ..
+                            } => Some(*init),
+                            _ => None,
+                        });
+                1 + receiver.map_or(0, |receiver| self.safe_call_depth(receiver))
+            }
+            _ => 0,
         }
     }
 
