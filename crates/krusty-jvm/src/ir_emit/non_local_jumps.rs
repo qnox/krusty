@@ -283,7 +283,7 @@ impl Emitter<'_> {
                 );
                 return;
             };
-            let slot = self.activate_inline_return_frame_result(value, ty);
+            let slot = self.activate_inline_return_frame_result(value, ty, false);
             store(ty, slot, code);
             self.unassigned_values.remove(&value);
         }
