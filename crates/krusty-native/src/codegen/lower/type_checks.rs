@@ -51,12 +51,12 @@ pub(super) enum ThrowableOperands {
 }
 
 /// Whether the runtime, not this file, constructs `internal`.
-pub(super) fn is_runtime_constructed(file: &FileLowering<'_>, internal: TypeName) -> bool {
+pub(in crate::codegen) fn is_runtime_constructed(internal: TypeName) -> bool {
     super::super::super::intrinsics::throwable_descriptor(internal).is_some()
         || super::classifier_shapes::is_string_builder(internal)
         || super::classifier_shapes::is_pair(internal)
         || super::classifier_shapes::is_indexed_value(internal)
-        || file.standard_collection_implementation(internal).is_some()
+        || super::classifier_shapes::standard_collection_implementation(internal).is_some()
 }
 
 /// A type's spelling for a diagnostic: the class name when it has one, else the debug form.

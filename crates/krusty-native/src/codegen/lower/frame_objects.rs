@@ -169,8 +169,7 @@ impl BodyLowering<'_, '_, '_> {
         else {
             return None;
         };
-        if !defaults.is_empty() || super::type_checks::is_runtime_constructed(self.file, *internal)
-        {
+        if !defaults.is_empty() || super::type_checks::is_runtime_constructed(*internal) {
             return None;
         }
         let class = self.file.ir.class_id_by_name(*internal)?;

@@ -2391,7 +2391,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             let descriptor = self.file.import_data("kt_type_any")?;
             return Ok(Some(self.allocate(descriptor, model::HEADER_SIZE)?));
         }
-        if is_runtime_constructed(self.file, internal) {
+        if is_runtime_constructed(internal) {
             return self.runtime_construction(internal, args, selected);
         }
         if let Some(constructed) = self.value_construction(internal, args) {

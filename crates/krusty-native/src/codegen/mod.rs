@@ -405,7 +405,19 @@ impl Backend for CraneliftBackend {
         }
         // A call of a small function of this file, whose target is exact, becomes the function's
         // body, so the objects it builds and passes are visible to the replacement below.
-        file.ir.expand_known_calls();
+        let not_allocatable: Vec<bool> = (0..file.ir.classes.len())
+            .map(|class| {
+                let classifier = file.ir.classes[class].fq_name;
+                file.ir.classes[class].is_value
+                    || lower::is_runtime_constructed(classifier)
+                    || krusty::backend::address_carriers::native_pointed_class(
+                        &file.classifiers,
+                        classifier,
+                    )
+                    .is_some()
+            })
+            .collect();
+        file.ir.expand_known_calls(&not_allocatable);
         // An object a function only reads and writes through its fields becomes locals.
         file.ir.replace_allocations_by_fields();
         // The common realizations above add type operations; record what each KLIB platform
