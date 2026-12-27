@@ -22950,28 +22950,6 @@ fn class_declaration_label(name: &str) -> &str {
     name.rsplit('.').next().unwrap_or(name)
 }
 
-fn enclosing_enum_entry_context<'a>(
-    file: &'a File,
-    class: &ClassDecl,
-) -> Option<(DeclId, &'a ClassDecl, usize, &'a crate::ast::AstEnumEntry)> {
-    file.decls.iter().find_map(|&declaration| {
-        let Decl::Class(owner) = file.decl(declaration) else {
-            return None;
-        };
-        if !owner.is_enum() {
-            return None;
-        }
-        let tail = class.name.strip_prefix(&format!("{}.", owner.name))?;
-        let entry_name = tail.split('.').next()?;
-        owner
-            .enum_entries
-            .iter()
-            .enumerate()
-            .find(|(_, entry)| entry.name == entry_name)
-            .map(|(entry_index, entry)| (declaration, owner, entry_index, entry))
-    })
-}
-
 fn class_receiver_labels(
     class: &ClassDecl,
     file: &File,
@@ -23007,25 +22985,6 @@ fn class_receiver_labels(
             .and_then(ClassSig::inner_of_name);
     }
     let mut labels = enclosing_receiver_labels(symbols, roots);
-    // A classifier declared in an enum-entry body is physically inner to that anonymous entry
-    // subclass, but its source receiver is the enum value and its explicit label is the ENTRY name
-    // (`this@X`), not the enum declaration (`this@A`). The parser records the enum as `inner_of`
-    // because entries have no `Decl`; replace that one semantic receiver's spelling rather than
-    // inventing a second receiver rung.
-    if let Some((_, owner, _, entry)) = enclosing_enum_entry_context(file, class) {
-        let entry = entry.name.clone();
-        let receiver = Ty::obj_name(type_name(&class_internal(file, &owner.name)));
-        if let Some(label) = labels
-            .iter_mut()
-            .rev()
-            .find(|(_, candidate, _, _)| *candidate == receiver)
-        {
-            label.0 = entry;
-            label.2 = false;
-        } else {
-            labels.push((entry, receiver, false, None));
-        }
-    }
     if let Some(ty) = current {
         // The current AST declaration is the authoritative source spelling for its explicit label;
         // using a reverse symbol-table lookup here would be ambiguous in an already-diagnosed duplicate
@@ -28253,19 +28212,6 @@ impl<'a> Checker<'a> {
                 ))
             })
             .collect::<Vec<_>>();
-        if let Some((_, owner, _, entry)) = enclosing_enum_entry_context(self.file, class) {
-            let receiver = Ty::obj_name(type_name(&class_internal(self.file, &owner.name)));
-            if let Some(label) = labels
-                .iter_mut()
-                .rev()
-                .find(|(_, candidate, _, _)| *candidate == receiver)
-            {
-                label.0 = entry.name.clone();
-                label.2 = false;
-            } else {
-                labels.push((entry.name.clone(), receiver, false, None));
-            }
-        }
         if let Some(current) = current {
             labels.push((
                 class_declaration_label(&class.name).to_owned(),
@@ -31136,11 +31082,6 @@ impl<'a> Checker<'a> {
             let enclosing_label_depth = self.this_labels.len();
             let label_depth = labels.len();
             self.this_labels.extend(labels);
-            // An inner class declared inside one enum entry captures the entry receiver and its
-            // preceding properties. Keep this lexical publication shared with Pass-1 inference.
-            let entry_properties = self.enclosing_enum_entry_properties(scope, cl, &props);
-            props.extend(entry_properties);
-            self.declare_enclosing_enum_entry_methods(scope, cl);
             // The class's type parameters belong to the CLASS rung, so they retire with it rather
             // than staying visible to the next declaration checked from the same enclosing scope.
             // An inner/local classifier also owns semantic formals captured from enclosing
@@ -31781,19 +31722,6 @@ impl<'a> Checker<'a> {
             if body_local_class {
                 self.check_class_abstract_members(d, cl, current_owner);
             }
-            self.check_enum_entry_bodies(
-                scope,
-                enum_entries::EnumEntryCheckContext {
-                    class: cl,
-                    declaration: d,
-                    current_owner,
-                    default_owned_class,
-                    class_tparams: &class_tparams,
-                    class_props: &props,
-                    method_capture_plan,
-                    method_check_index: &mut method_check_index,
-                },
-            );
             // Secondary constructors: check and record one delegation target before the body.
             let collected = match (&self.module, self.active_declarations) {
                 (CheckerModuleSymbols::Legacy(source), None) => current_owner

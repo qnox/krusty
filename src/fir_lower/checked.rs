@@ -1427,7 +1427,7 @@ impl BodyLowering<'_> {
             } => {
                 let target = &super::expect_realization::realized_property(self.index, *target);
                 let (dispatch_receiver, dispatch_class) =
-                    self.module_property_receiver(*target, dispatch_receiver)?;
+                    self.module_property_receiver(dispatch_receiver)?;
                 let operation = IrCheckedOperation::PropertyRead {
                     target: *target,
                     dispatch_receiver,
@@ -1521,7 +1521,7 @@ impl BodyLowering<'_> {
             } => {
                 let target = &super::expect_realization::realized_property(self.index, *target);
                 let (dispatch_receiver, dispatch_class) =
-                    self.module_property_receiver(*target, dispatch_receiver)?;
+                    self.module_property_receiver(dispatch_receiver)?;
                 let operation = IrCheckedOperation::PropertyWrite {
                     target: *target,
                     dispatch_receiver,

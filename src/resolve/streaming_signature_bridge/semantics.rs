@@ -730,40 +730,6 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         );
         self.selected_calls.forget_abbreviation(origin);
         self.forget_selected_result_publication(origin);
-        let entry_candidates = self.enclosing_enum_entry_callables(scope, spelling);
-        if !entry_candidates.is_empty() {
-            let argument_types = arguments
-                .iter()
-                .map(|argument| argument.ty.get())
-                .collect::<Vec<_>>();
-            let resolved_type_arguments = type_arguments
-                .iter()
-                .map(|argument| argument.get())
-                .collect::<Vec<_>>();
-            let module =
-                crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
-            let source = self.source_over(&module);
-            let mut applicable = Vec::new();
-            for declaration in entry_candidates {
-                let signature = demand(declaration)?;
-                let generic =
-                    self.header_only_callable_generic_signature(declaration, &signature)?;
-                if let Some((_, result)) = crate::symbol_resolver::specialize_typed_call_signature(
-                    &source,
-                    &generic,
-                    &argument_types,
-                    &resolved_type_arguments,
-                    expected.map(crate::fir::ResolvedTy::get),
-                ) {
-                    applicable
-                        .push(crate::fir::ResolvedTy::new(result).map_err(|_| Self::failure())?);
-                }
-            }
-            return match applicable.as_slice() {
-                [result] => Ok(*result),
-                [] | [_, _, ..] => Err(Self::failure()),
-            };
-        }
         if let Some(parameter) =
             self.demanded_enclosing_constructor_parameter(scope, spelling, demand)?
         {
@@ -2922,7 +2888,6 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         }
         if self.enclosing_constructor_parameter(scope, root).is_some()
             || self.enclosing_capture_type(scope, root).is_some()
-            || self.enclosing_enum_entry_property(scope, root).is_some()
         {
             return Ok(true);
         }
@@ -2966,7 +2931,6 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         if root == "this"
             || self.enclosing_constructor_parameter(scope, root).is_some()
             || self.enclosing_capture_type(scope, root).is_some()
-            || self.enclosing_enum_entry_property(scope, root).is_some()
         {
             return Ok(true);
         }

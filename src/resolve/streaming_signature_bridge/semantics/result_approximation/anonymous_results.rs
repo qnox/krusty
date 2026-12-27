@@ -38,6 +38,7 @@ pub(super) fn declaration_result(
         owner.kind != DeclarationKind::Classifier
             || owner.flags.has(DeclarationFlags::LOCAL_CLASS)
             || owner.flags.has(DeclarationFlags::ANONYMOUS_OBJECT)
+            || owner.flags.has(DeclarationFlags::ENUM_ENTRY_CLASS)
     });
     // Local members retain their exact result even when written public. A private inline function
     // exposes its result because each call site materializes a distinct anonymous implementation.

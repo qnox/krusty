@@ -162,15 +162,6 @@ impl OwnerSearchContext<'_> {
             .or_else(|| classifier_identity(self.file, self.source, ids, candidate))
     }
 
-    fn enum_entry_anchor(
-        &self,
-        ids: &mut DeclarationIds,
-        class_id: DeclarationId,
-        entries: &[AstEnumEntry],
-        entry_index: usize,
-    ) -> DeclarationId {
-        intern_enum_entry_anchor(self.source, ids, class_id, entries, entry_index)
-    }
 }
 
 fn collect_class_property_owners(
@@ -184,25 +175,13 @@ fn collect_class_property_owners(
         .body_props
         .iter()
         .any(|property| property_contains_anonymous(ctx.file, property, ctx.local));
-    let matching_entries = class
-        .enum_entries
-        .iter()
-        .enumerate()
-        .filter(|(_, entry)| {
-            ctx.file
-                .enum_entry_properties(entry)
-                .iter()
-                .any(|property| property_contains_anonymous(ctx.file, property, ctx.local))
-        })
-        .collect::<Vec<_>>();
-    if !has_body_match && matching_entries.is_empty() {
+    if !has_body_match {
         return;
     }
     let Some(class_id) = ctx.resolve_classifier(ids, candidate) else {
         return;
     };
-    if has_body_match {
-        for (property_sibling, property) in class.body_props.iter().enumerate() {
+for (property_sibling, property) in class.body_props.iter().enumerate() {
             if let Some(found) = anonymous_property_owner(
                 ctx.file,
                 ctx.source,
@@ -215,93 +194,7 @@ fn collect_class_property_owners(
                 out.push(found);
             }
         }
-    }
-    for (entry_index, entry) in matching_entries {
-        let entry_id = ctx.enum_entry_anchor(ids, class_id, &class.enum_entries, entry_index);
-        for (property_sibling, property) in ctx.file.enum_entry_properties(entry).iter().enumerate()
-        {
-            if let Some(found) = anonymous_property_owner(
-                ctx.file,
-                ctx.source,
-                ids,
-                property,
-                Some(entry_id),
-                u32::try_from(property_sibling).expect("too many enum-entry properties"),
-                ctx.local,
-            ) {
-                out.push(found);
-            }
-        }
-    }
-}
 
-fn collect_enum_entry_executable_owners(
-    ctx: &OwnerSearchContext<'_>,
-    ids: &mut DeclarationIds,
-    class_id: DeclarationId,
-    entries: &[AstEnumEntry],
-    entry_index: usize,
-    entry: &AstEnumEntry,
-    out: &mut Vec<(u32, DeclarationId)>,
-) {
-    let methods = ctx
-        .file
-        .enum_entry_methods(entry)
-        .iter()
-        .enumerate()
-        .filter(|(_, method)| ctx.contains(method.span))
-        .collect::<Vec<_>>();
-    let initializers = ctx
-        .file
-        .enum_entry_init_order(entry)
-        .iter()
-        .enumerate()
-        .filter_map(|(order, step)| match step {
-            ClassInit::Block(block) => Some((order, ctx.file.expr_span(*block)?)),
-            ClassInit::PropInit(_) => None,
-        })
-        .filter(|(_, range)| ctx.contains(*range))
-        .collect::<Vec<_>>();
-    let args = entry
-        .args
-        .iter()
-        .filter_map(|arg| ctx.file.expr_span(*arg))
-        .filter(|range| ctx.contains(*range))
-        .collect::<Vec<_>>();
-    if methods.is_empty() && initializers.is_empty() && args.is_empty() {
-        return;
-    }
-    for range in args {
-        out.push((range.hi - range.lo, class_id));
-    }
-    if methods.is_empty() && initializers.is_empty() {
-        return;
-    }
-    let entry_id = ctx.enum_entry_anchor(ids, class_id, entries, entry_index);
-    for (order, range) in initializers {
-        out.push((
-            range.hi - range.lo,
-            ids.intern(DeclarationAnchor {
-                source: ctx.source,
-                range,
-                owner: Some(entry_id),
-                kind: DeclarationKind::Initializer,
-                sibling: u32::try_from(order).expect("too many enum-entry initializers"),
-            }),
-        ));
-    }
-    for (method_sibling, method) in methods {
-        out.push((
-            method.span.hi - method.span.lo,
-            ids.intern(DeclarationAnchor {
-                source: ctx.source,
-                range: method.span,
-                owner: Some(entry_id),
-                kind: DeclarationKind::Function,
-                sibling: u32::try_from(method_sibling).expect("too many enum-entry methods"),
-            }),
-        ));
-    }
 }
 
 fn collect_class_executable_owners(
@@ -344,33 +237,19 @@ fn collect_class_executable_owners(
         .filter_map(|expr| ctx.file.expr_span(expr))
         .filter(|range| ctx.contains(*range))
         .collect::<Vec<_>>();
-    let has_enum_entry_match = class.enum_entries.iter().any(|entry| {
-        ctx.file
-            .enum_entry_methods(entry)
-            .iter()
-            .any(|method| ctx.contains(method.span))
-            || ctx
-                .file
-                .enum_entry_init_order(entry)
-                .iter()
-                .any(|step| match step {
-                    ClassInit::Block(block) => ctx
-                        .file
-                        .expr_span(*block)
-                        .is_some_and(|range| ctx.contains(range)),
-                    ClassInit::PropInit(_) => false,
-                })
-            || entry.args.iter().any(|arg| {
-                ctx.file
-                    .expr_span(*arg)
-                    .is_some_and(|range| ctx.contains(range))
-            })
-    });
+    // An entry's body is a classifier of its own; only its arguments execute in the enum.
+    let entry_args = class
+        .enum_entries
+        .iter()
+        .flat_map(|entry| entry.args.iter().copied())
+        .filter_map(|arg| ctx.file.expr_span(arg))
+        .filter(|range| ctx.contains(*range))
+        .collect::<Vec<_>>();
     if containing_methods.is_empty()
         && containing_initializers.is_empty()
         && containing_secondary_ctors.is_empty()
         && header_expr_ranges.is_empty()
-        && !has_enum_entry_match
+        && entry_args.is_empty()
     {
         return;
     }
@@ -427,18 +306,8 @@ fn collect_class_executable_owners(
     for range in header_expr_ranges {
         out.push((range.hi - range.lo, header_owner));
     }
-    if has_enum_entry_match {
-        for (entry_index, entry) in class.enum_entries.iter().enumerate() {
-            collect_enum_entry_executable_owners(
-                ctx,
-                ids,
-                class_id,
-                &class.enum_entries,
-                entry_index,
-                entry,
-                out,
-            );
-        }
+    for range in entry_args {
+        out.push((range.hi - range.lo, class_id));
     }
 }
 

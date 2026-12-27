@@ -227,14 +227,6 @@ pub(super) fn collect_class_type_names(
     for method in &class.methods {
         collect_fun_type_names(file, method, out);
     }
-    for entry in &class.enum_entries {
-        for method in file.enum_entry_methods(entry) {
-            collect_fun_type_names(file, method, out);
-        }
-        for property in file.enum_entry_properties(entry) {
-            collect_property_type_names(file, property, out);
-        }
-    }
     for constructor in &class.secondary_ctors {
         for parameter in &constructor.params {
             collect_typeref_names(&parameter.ty, out);
@@ -290,24 +282,6 @@ pub(super) fn collect_class_type_names(
                 .flatten()
                 .copied()
                 .chain(entry.args.iter().copied())
-                .chain(
-                    file.enum_entry_methods(entry)
-                        .iter()
-                        .flat_map(fun_expression_roots),
-                )
-                .chain(
-                    file.enum_entry_properties(entry)
-                        .iter()
-                        .flat_map(property_expression_roots),
-                )
-                .chain(
-                    file.enum_entry_init_order(entry)
-                        .iter()
-                        .filter_map(|step| match step {
-                            crate::ast::ClassInit::Block(body) => Some(*body),
-                            crate::ast::ClassInit::PropInit(_) => None,
-                        }),
-                )
         }));
     collect_expression_type_names(file, expression_roots, out);
 }

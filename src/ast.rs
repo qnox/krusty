@@ -1846,6 +1846,9 @@ pub struct File {
     /// stable source range. This transient structural edge is consumed while declaration headers
     /// receive stable identities; it never survives Pass 1 or becomes semantic identity itself.
     pub enum_entry_nested_classifier_owners: crate::fx_hash::HashMap<DeclId, Span>,
+    /// The classifiers that are enum entry bodies. Such a classifier is not a type source can name,
+    /// and the enum constructs it.
+    pub enum_entry_classes: crate::fx_hash::HashSet<DeclId>,
     /// Nested types hoisted out of a local class during its parse, named by the path from that
     /// class (`Local.Inner`). They are requalified with it when it is given its final name.
     pub local_class_nested: crate::fx_hash::HashMap<StmtId, Vec<DeclId>>,

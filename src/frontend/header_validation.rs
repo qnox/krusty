@@ -316,13 +316,6 @@ fn validate_expect_class(file: &File, class: &crate::ast::ClassDecl, diagnostics
             }
         }
     }
-    for entry in &class.enum_entries {
-        for function in file.enum_entry_methods(entry) {
-            if !matches!(function.body, crate::ast::FunBody::None) {
-                diagnostics.error(function.signature_span, body_message());
-            }
-        }
-    }
 }
 
 /// A property header may carry four separable implementations — an initializer, a delegate, and

@@ -2237,10 +2237,7 @@ fn infer_class_member_ty(
     checker
         .this_labels
         .extend(class_receiver_labels(class, file, table, Some(dispatch)));
-    let mut properties = checker.scoped_properties(scope, internal);
-    let entry_properties = checker.enclosing_enum_entry_properties(scope, class, &properties);
-    properties.extend(entry_properties);
-    checker.declare_enclosing_enum_entry_methods(scope, class);
+    let properties = checker.scoped_properties(scope, internal);
     for property in &properties {
         checker.declare_scoped_property(scope, property, true);
     }
@@ -2453,10 +2450,7 @@ fn infer_method_return_ty(
     checker
         .this_labels
         .extend(class_receiver_labels(class, file, table, Some(dispatch)));
-    let mut properties = checker.scoped_properties(scope, internal);
-    let entry_properties = checker.enclosing_enum_entry_properties(scope, class, &properties);
-    properties.extend(entry_properties);
-    checker.declare_enclosing_enum_entry_methods(scope, class);
+    let properties = checker.scoped_properties(scope, internal);
     for property in &properties {
         checker.declare_scoped_property(scope, property, true);
     }

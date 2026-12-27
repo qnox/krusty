@@ -184,11 +184,7 @@ impl BodyFirChecker<'_> {
             let (enclosing_depth, captured_depth, path, receiver) = self
                 .enclosing_receiver_capture(selected.receiver_depth)
                 .ok_or_else(|| self.failure(span, BodyCheckFailureKind::UnsupportedCallShape))?;
-            let receiver_ty = self.receiver_instance_type(
-                receiver.enclosing_owner().map(|owner| owner.declaration),
-                selected_ty,
-                span,
-            )?;
+            let receiver_ty = selected_ty;
             if let Some(span) = span {
                 self.body.add_capture_use(span, "<this>");
             }
@@ -222,7 +218,7 @@ impl BodyFirChecker<'_> {
                 .path_instance_owner(&path, span)
                 .ok()
                 .map(|owner| owner.declaration);
-            let receiver_ty = self.receiver_instance_type(owner, selected_ty, span)?;
+            let receiver_ty = selected_ty;
             let value = self.body.add_expr(FirExpr {
                 origin,
                 ty: receiver_ty,
@@ -235,11 +231,7 @@ impl BodyFirChecker<'_> {
         }
         let ty = ResolvedTy::new(selected.ty)
             .map_err(|error| self.failure(span, BodyCheckFailureKind::UnpublishableType(error)))?;
-        let frame = self.receiver_frame();
-        let dispatch_owner = (frame.dispatch_depth == Some(depth))
-            .then_some(frame.dispatch_owner)
-            .flatten();
-        let ty = self.receiver_instance_type(dispatch_owner, ty, span)?;
+
         let value = self.body.add_expr(FirExpr {
             origin,
             ty,

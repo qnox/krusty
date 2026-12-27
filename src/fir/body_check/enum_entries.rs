@@ -95,7 +95,15 @@ impl BodyFirChecker<'_> {
             if anchor.kind == crate::fir::DeclarationKind::EnumEntry {
                 return None;
             }
-            if anchor.kind == crate::fir::DeclarationKind::Classifier {
+            let entry_body = self
+                .index
+                .declaration_header(current)
+                .is_some_and(|header| {
+                    header
+                        .flags
+                        .has(crate::fir::DeclarationFlags::ENUM_ENTRY_CLASS)
+                });
+            if anchor.kind == crate::fir::DeclarationKind::Classifier && !entry_body {
                 if !self
                     .index
                     .declaration_header(current)

@@ -44,24 +44,7 @@ impl Parser<'_> {
                 while !self.at(TokenKind::RBrace) && !self.at(TokenKind::Eof) {
                     let bmods = self.parse_member_decl_prefix();
                     let entry_owner = format!("{name}.{entry_name}");
-                    let nested_start = self.file.decls.len();
                     if self.parse_and_register_nested_classifier(&entry_owner, &bmods, true) {
-                        if let Some(&declaration) = self.file.decls.get(nested_start) {
-                            self.file
-                                .enum_entry_nested_classifier_owners
-                                .insert(declaration, entry_span);
-                        }
-                        // An `inner` classifier declared by an enum entry captures the entry value,
-                        // whose source type is the enum—not a separately nameable entry-subclass
-                        // type. Keep the JVM/source nesting path (`Enum.ENTRY.Inner`) while recording
-                        // the semantic dispatch receiver (`Enum`) independently.
-                        if bmods.iter().any(|modifier| modifier == "inner") {
-                            if let Some(&declaration) = self.file.decls.get(nested_start) {
-                                if let Decl::Class(nested) = self.file.decl_mut(declaration) {
-                                    nested.inner_of = Some(name.to_string());
-                                }
-                            }
-                        }
                     } else if self.at(TokenKind::KwFun) {
                         body.push(self.parse_fun(&bmods));
                     } else if self.at(TokenKind::KwVal) || self.at(TokenKind::KwVar) {
@@ -93,39 +76,9 @@ impl Parser<'_> {
                 }
                 self.expect(TokenKind::RBrace, "'}'");
                 let body_end = self.t[self.i.saturating_sub(1)].span.hi;
-                // Classifiers are parser-hoisted out of an enum-entry body. Retain the
-                // structural entry boundary for every outermost classifier created while
-                // parsing that body, including anonymous objects in properties, methods,
-                // and init blocks. Descendants remain owned by their containing classifier
-                // through source containment; attaching all newly created declarations
-                // directly to the entry would flatten anonymous/named nesting.
-                let nested = self.file.decls[entry_nested_start..]
-                    .iter()
-                    .copied()
-                    .filter(|declaration| matches!(self.file.decl(*declaration), Decl::Class(_)))
-                    .collect::<Vec<_>>();
-                for &declaration in &nested {
-                    let Decl::Class(class) = self.file.decl(declaration) else {
-                        continue;
-                    };
-                    let has_nested_owner = nested.iter().copied().any(|candidate| {
-                        if candidate == declaration {
-                            return false;
-                        }
-                        matches!(self.file.decl(candidate), Decl::Class(owner)
-                                if owner.span.lo <= class.span.lo
-                                    && class.span.hi <= owner.span.hi)
-                    });
-                    if !has_nested_owner {
-                        self.file
-                            .enum_entry_nested_classifier_owners
-                            .entry(declaration)
-                            .or_insert(entry_span);
-                    }
-                }
-                let synth = anonymous_classes::anonymous_class(
+                let mut synth = anonymous_classes::anonymous_class(
                     anonymous_classes::AnonymousClass {
-                        name: format!("{name}.{entry_name}"),
+                        name: entry_name.clone(),
                         name_span: entry_span,
                         span: Span::new(entry_span.lo, body_end),
                         supertypes: Vec::new(),
@@ -143,7 +96,18 @@ impl Parser<'_> {
                         Vec::new(),
                     ),
                 );
-                entry_class = Some(self.file.add_decl(Decl::Class(synth)));
+                // The entry's arguments construct it, so it declares no constructor of its own.
+                synth.primary_ctor_annotations = None;
+                // The body is a classifier nested in the enum under the entry's own name, hoisted
+                // like every other nested classifier so each phase treats it as one.
+                let declaration = self
+                    .file
+                    .add_hoisted_classifier(synth, name, entry_nested_start);
+                self.file.enum_entry_classes.insert(declaration);
+                self.file
+                    .enum_entry_nested_classifier_owners
+                    .insert(declaration, entry_span);
+                entry_class = Some(declaration);
             }
             let entry_end = comment_binding::trailing_end(
                 self.src,

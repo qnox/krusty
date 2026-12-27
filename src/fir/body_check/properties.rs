@@ -522,7 +522,7 @@ impl BodyFirChecker<'_> {
                 .receiver_frame()
                 .dispatch_depth
                 .ok_or_else(|| self.failure(span, BodyCheckFailureKind::MissingStableCallTarget))?;
-            let receiver_ty = self.receiver_instance_type(current_storage_owner, ty, span)?;
+            let receiver_ty = ty;
             let value = self.body.add_expr(FirExpr {
                 origin,
                 ty: receiver_ty,
@@ -556,13 +556,7 @@ impl BodyFirChecker<'_> {
             binding.ty.get().non_null().kotlin_class_internal() == Some(classifier.classifier)
         }) {
             let kind = self.class_storage_read_kind(binding, origin)?;
-            let receiver_ty = self.receiver_instance_type(
-                binding
-                    .enclosing_instance_owner
-                    .map(|owner| owner.declaration),
-                ty,
-                span,
-            )?;
+            let receiver_ty = ty;
             let value = self.body.add_expr(FirExpr {
                 origin,
                 ty: receiver_ty,
@@ -575,7 +569,7 @@ impl BodyFirChecker<'_> {
         }
 
         if let Some(source) = self.enclosing_storage_receiver_source(owner) {
-            let receiver_ty = self.receiver_instance_type(Some(owner), ty, span)?;
+            let receiver_ty = ty;
             if let Some(span) = span {
                 self.body.add_capture_use(span, "<this>");
             }

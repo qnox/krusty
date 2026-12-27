@@ -207,6 +207,15 @@ impl Checker<'_> {
         // complete path, but its own misses never replace this one.
         let nearest_miss: std::cell::RefCell<Option<ClassifierBinding>> = Default::default();
         let offer = |root: TypeName, alias: Option<SelectedTypeAlias>| {
+            // An entry's body is the entry's own class: its name binds the entry, a value.
+            let names_an_entry_body = root.nested_owner().is_some_and(|owner| {
+                source
+                    .classifier(owner)
+                    .is_some_and(|owner| owner.is_enum_entry(root.nested_segment_ref()))
+            });
+            if names_an_entry_body {
+                return None;
+            }
             let binding = self.commit_classifier_suffix(
                 &source,
                 ResolvedQualifier::Classifier(root),

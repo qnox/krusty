@@ -35,6 +35,10 @@ impl StreamedHeaderModule {
                 package: self.sources.get(stub.source)?.package,
                 name: name.into(),
             }),
+            // The entry's body class is the class its entry names.
+            Some(owner) if stub.flags.has(DeclarationFlags::ENUM_ENTRY_CLASS) => {
+                self.owner_declaration_name(self.stub(owner)?)
+            }
             Some(owner) => {
                 let owner = self.owner_declaration_name(self.stub(owner)?)?;
                 Some(ClassifierDeclarationName::Nested {
@@ -81,6 +85,7 @@ impl StreamedHeaderModule {
             .filter(|stub| {
                 !stub.flags.has(DeclarationFlags::LOCAL_CLASS)
                     && !stub.flags.has(DeclarationFlags::ANONYMOUS_OBJECT)
+                    && !stub.flags.has(DeclarationFlags::ENUM_ENTRY_CLASS)
             })
             .filter_map(|stub| {
                 let declaration = self.classifier_declaration_name(stub)?;

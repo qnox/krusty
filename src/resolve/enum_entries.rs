@@ -1,12 +1,11 @@
 use super::{
-    accessor_bodies, backing_field_binding, class_internal, enclosing_enum_entry_context,
-    enum_entry_member_signature, enum_entry_method_owner, lexical_context_receiver,
-    lexical_receiver_declaration, signature_from_resolved_function, type_name,
-    type_name_nested_child, Checker, CheckerModuleSymbols, CheckerScope, ClassCapturePlan,
-    ClassSig, CtorDelegationCall, EnumEntryStorage, ExprLowering, Ns, PlatformNarrowing,
-    ReceiverDeclarationRole, ResolvedConstructor, ResolvedCtorDelegation,
-    ResolvedCtorDelegationTarget, ResolvedEnumEntry, ScopeBinding, ScopeKind, ScopedProperty,
-    SourceConstructorSelection, TParams,
+    accessor_bodies, backing_field_binding, class_internal, enum_entry_member_signature,
+    enum_entry_method_owner, lexical_context_receiver, lexical_receiver_declaration,
+    signature_from_resolved_function, type_name, type_name_nested_child, Checker,
+    CheckerModuleSymbols, CheckerScope, ClassCapturePlan, ClassSig, CtorDelegationCall,
+    EnumEntryStorage, ExprLowering, Ns, PlatformNarrowing, ReceiverDeclarationRole,
+    ResolvedConstructor, ResolvedCtorDelegation, ResolvedCtorDelegationTarget, ResolvedEnumEntry,
+    ScopeBinding, ScopeKind, ScopedProperty, SourceConstructorSelection, TParams,
 };
 use crate::ast::{
     AstEnumEntry, ClassDecl, ClassInit, Decl, DeclId, ExprId, FunBody, FunDecl, PropDecl,
@@ -164,46 +163,6 @@ impl Checker<'_> {
         signature.stable_declaration = stable_declaration;
         signature.source_member = Some(source_member);
         signature
-    }
-
-    pub(super) fn declare_enclosing_enum_entry_methods(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        class: &ClassDecl,
-    ) {
-        let Some((owner_declaration, owner, entry_index, entry)) =
-            enclosing_enum_entry_context(self.file, class)
-        else {
-            return;
-        };
-        let receiver = Ty::obj_name(type_name(&class_internal(self.file, &owner.name)));
-        let entry_owner = enum_entry_method_owner::for_entry(
-            receiver
-                .obj_internal()
-                .expect("enum receiver has a classifier"),
-            &entry.name,
-        );
-        let entry_tparams = TParams::default();
-        for (method_index, method) in self.file.enum_entry_methods(entry).iter().enumerate() {
-            let (source_member, stable_declaration) = self.enum_entry_method_declaration(
-                owner_declaration,
-                entry_index,
-                method_index,
-                method,
-            );
-            let signature = self.enum_entry_method_signature(
-                scope,
-                method,
-                EnumEntryMemberSignature {
-                    entry_owner,
-                    entry_tparams: &entry_tparams,
-                    source_member,
-                    stable_declaration,
-                    allow_body_fallback: true,
-                },
-            );
-            self.register_lexical_member(scope, &method.name, receiver, entry_owner, signature);
-        }
     }
 
     fn enum_entry_method_is_selected(

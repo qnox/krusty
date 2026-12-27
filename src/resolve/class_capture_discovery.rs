@@ -25,16 +25,7 @@ impl ClassCapturePlan {
         targets: &crate::fx_hash::HashSet<ExprId>,
         declaration_targets: &crate::fx_hash::HashSet<ExprId>,
     ) -> Self {
-        let methods = class
-            .methods
-            .iter()
-            .chain(
-                class
-                    .enum_entries
-                    .iter()
-                    .flat_map(|entry| file.enum_entry_methods(entry).iter()),
-            )
-            .collect::<Vec<_>>();
+        let methods = class.methods.iter().collect::<Vec<_>>();
         let mut method_targets = crate::fx_hash::HashSet::default();
         let mut selected_methods = methods
             .iter()

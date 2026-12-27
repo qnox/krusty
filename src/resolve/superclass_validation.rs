@@ -222,6 +222,8 @@ impl Checker<'_> {
         let cyclic_header = self.has_cyclic_supertype_diagnostic(class);
         let diagnostic = match &shape {
             _ if cyclic_header || class.is_enum() => None,
+            // An entry's body is the one subclass its enum admits.
+            _ if self.file.enum_entry_classes.contains(&declaration) => None,
             Some(shape) if shape.kind == crate::libraries::TypeKind::Object => None,
             Some(shape) if !shape.inheritance.is_extensible => {
                 Some(if shape.kind == crate::libraries::TypeKind::Class {

@@ -133,7 +133,9 @@ impl IrClass {
         Self {
             declaration_context: (!flags.has(crate::fir::DeclarationFlags::COMPILER_GENERATED))
                 .then_some(
-                    if flags.has(crate::fir::DeclarationFlags::CLASSIFIER_MEMBER) {
+                    if flags.has(crate::fir::DeclarationFlags::CLASSIFIER_MEMBER)
+                        || flags.has(crate::fir::DeclarationFlags::ENUM_ENTRY_CLASS)
+                    {
                         super::IrClassDeclarationContext::Member
                     } else if flags.has(crate::fir::DeclarationFlags::LOCAL_CLASS)
                         || flags.has(crate::fir::DeclarationFlags::ANONYMOUS_OBJECT)

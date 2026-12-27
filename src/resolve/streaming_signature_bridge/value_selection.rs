@@ -135,14 +135,6 @@ impl ProductionSignatureSemantics<'_> {
                 return Ok(self.selected_value(origin, receiver));
             }
             if let Some((qualifier, name)) = spelling.rsplit_once('.') {
-                if qualifier
-                    .strip_prefix("this@")
-                    .is_some_and(|label| self.enclosing_enum_entry_receiver(scope, label).is_some())
-                {
-                    if let Some(declaration) = self.enclosing_enum_entry_property(scope, name) {
-                        return demand(declaration).map(SelectedValue::declared);
-                    }
-                }
                 if qualifier == "super"
                     || qualifier.starts_with("super<")
                     || qualifier.starts_with("super@")
@@ -261,28 +253,21 @@ impl ProductionSignatureSemantics<'_> {
             let source = self.source_over(&module);
             let source = &source as &dyn crate::symbol_source::SymbolSource;
             let supertypes = crate::symbol_resolver::direct_supertypes(source, current);
-            let selected = self
-                .enum_entry_direct_super(scope, current)
-                .or_else(|| {
-                    supertypes
-                        .iter()
-                        .copied()
-                        .find(|supertype| {
-                            supertype.kotlin_class_internal().is_some_and(|internal| {
-                                source
-                                    .classifier(internal)
-                                    .is_some_and(|declaration| !declaration.is_interface())
-                            })
-                        })
-                        .or_else(|| supertypes.first().copied())
+            let selected = supertypes
+                .iter()
+                .copied()
+                .find(|supertype| {
+                    supertype.kotlin_class_internal().is_some_and(|internal| {
+                        source
+                            .classifier(internal)
+                            .is_some_and(|declaration| !declaration.is_interface())
+                    })
                 })
+                .or_else(|| supertypes.first().copied())
                 .ok_or_else(Self::failure)?;
             return Self::resolved(selected).map(SelectedValue::plain);
         }
         if let Some(label) = spelling.strip_prefix("this@") {
-            if let Some(receiver) = self.enclosing_enum_entry_receiver(scope, label) {
-                return Self::resolved(receiver).map(SelectedValue::plain);
-            }
             let labels_current_extension = self.headers.stub(scope.owner).is_some_and(|stub| {
                 stub.lookup_name
                     .and_then(|name| self.headers.lookup_names.get(name))
@@ -315,9 +300,6 @@ impl ProductionSignatureSemantics<'_> {
         }
         if let Some(capture) = self.enclosing_capture_type(scope, spelling) {
             return Self::resolved(capture).map(SelectedValue::plain);
-        }
-        if let Some(declaration) = self.enclosing_enum_entry_property(scope, spelling) {
-            return demand(declaration).map(SelectedValue::declared);
         }
         for rung in self.implicit_rungs(scope) {
             let receiver = match rung {

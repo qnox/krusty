@@ -1049,7 +1049,22 @@ impl<'a> CommonIrBodySink<'a> {
             let source_order = index
                 .source_order(declaration)
                 .ok_or(FirFileLoweringFailure::MissingSourceOrder(declaration))?;
+            let entry = declaration_header
+                .flags
+                .has(crate::fir::DeclarationFlags::ENUM_ENTRY_CLASS)
+                .then_some(anchor.owner)
+                .flatten();
+            class.is_enum_entry = entry.is_some();
             let class = self.ir.add_class(class);
+            if let Some(entry) = entry {
+                assert!(
+                    self.ir
+                        .checked_enum_entry_classes
+                        .insert(entry, class)
+                        .is_none(),
+                    "a stable enum entry has one common-IR subclass per file"
+                );
+            }
             self.ir.record_class_source_order(class, source_order);
             if let Some(source_qualified_name) = source_qualified_name {
                 self.ir
@@ -1140,11 +1155,6 @@ impl<'a> CommonIrBodySink<'a> {
                 let subclass = index
                     .enum_entry_has_body(entry)
                     .then(|| header.classifier.nested_child(&name));
-                let subclass_declaration =
-                    subclass.map(|_| crate::types::ClassifierDeclarationName::Nested {
-                        owner: header.classifier,
-                        name: name.clone().into(),
-                    });
                 let source_order = index
                     .source_order(entry)
                     .ok_or(FirFileLoweringFailure::MissingSourceOrder(entry))?;
@@ -1165,46 +1175,6 @@ impl<'a> CommonIrBodySink<'a> {
                         source_order,
                         subclass,
                     });
-                if let Some(subclass) = subclass {
-                    let mut entry_class = crate::ir::IrClass::synthetic(subclass);
-                    entry_class.declaration_context =
-                        Some(crate::ir::IrClassDeclarationContext::Member);
-                    entry_class.declaration_name = subclass_declaration;
-                    entry_class.superclass = header.classifier;
-                    // The selected enum-entry constructor is executable FIR and may be a secondary
-                    // constructor with a different parameter list. Finalization installs that
-                    // already-selected list after the entry body arrives; predeclaration only marks
-                    // this skeleton as an enum-entry subclass.
-                    entry_class.is_enum_entry = true;
-                    let entry_class = self.ir.add_class(entry_class);
-                    // An inner class in the entry body stores this subclass as its enclosing
-                    // instance. That field is authenticated against the declaration's self type.
-                    self.ir.record_declared_class_self_type(
-                        subclass,
-                        crate::types::Ty::obj_name(subclass),
-                    );
-                    assert!(
-                        self.ir
-                            .property_overrides
-                            .insert(subclass, lower_property_override_plans(index, entry))
-                            .is_none(),
-                        "an enum-entry subclass may publish property override edges once"
-                    );
-                    assert!(
-                        self.ir
-                            .function_overrides
-                            .insert(subclass, lower_function_override_plans(index, entry))
-                            .is_none(),
-                        "an enum-entry subclass may publish function override edges once"
-                    );
-                    assert!(
-                        self.ir
-                            .checked_enum_entry_classes
-                            .insert(entry, entry_class)
-                            .is_none(),
-                        "a stable enum entry has one common-IR subclass per file"
-                    );
-                }
             }
         }
         for (class, provenance) in pending_local_names {
@@ -1276,22 +1246,16 @@ impl<'a> CommonIrBodySink<'a> {
                 .get(&declaration)
                 .copied()
                 .ok_or(FirFileLoweringFailure::MissingClassifier(declaration))?;
-            // The stable lexical owner may be an enum-entry declaration rather than a classifier
-            // header. Pass 1 has already made that ownership exact; map it to the entry subclass
-            // skeleton created above instead of walking out to the parent enum or guessing by name.
             // kotlinc types the field as the outer class's default type, its own type parameters
             // applied, so a generic outer gives it a `Signature`. A published classifier header
             // without that semantic self type is an incomplete frontend contract, not a raw-type
-            // fallback. Enum-entry subclasses are the explicit alternate owner shape here.
+            // fallback.
             let (outer_ty, field_ty) = if let Some(outer_header) = index.classifier_header(outer) {
                 let outer_ty = crate::types::Ty::obj_name(outer_header.classifier);
                 let field_ty = index
                     .classifier_self_type(outer)
                     .ok_or(FirFileLoweringFailure::MissingClassifier(outer))?;
                 (outer_ty, field_ty)
-            } else if let Some(outer) = self.ir.checked_enum_entry_classes.get(&outer).copied() {
-                let outer_ty = crate::types::Ty::obj_name(self.ir.classes[outer as usize].fq_name);
-                (outer_ty, outer_ty)
             } else {
                 return Err(FirFileLoweringFailure::MissingClassifier(outer));
             };

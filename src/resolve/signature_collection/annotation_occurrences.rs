@@ -201,6 +201,10 @@ fn extend_static_rung_classifier_names(
         let Decl::Class(nested) = file.decl(declaration) else {
             continue;
         };
+        // An entry's body is named by its entry, a value, never by a classifier name.
+        if file.enum_entry_classes.contains(&declaration) {
+            continue;
+        }
         let Some((owner, simple)) = nested.name.rsplit_once('.') else {
             continue;
         };

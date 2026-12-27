@@ -324,8 +324,7 @@ impl BodyLowering<'_> {
                 target,
                 dispatch_receiver,
             } => {
-                let (dispatch_receiver, _) =
-                    self.module_property_receiver(*target, *dispatch_receiver)?;
+                let (dispatch_receiver, _) = self.module_property_receiver(*dispatch_receiver)?;
                 self.ir.add_expr(IrExpr::Checked(Box::new(
                     crate::ir::IrCheckedOperation::LateinitFieldRead {
                         target: *target,
@@ -337,8 +336,7 @@ impl BodyLowering<'_> {
                 target,
                 dispatch_receiver,
             } => {
-                let (dispatch_receiver, _) =
-                    self.module_property_receiver(*target, *dispatch_receiver)?;
+                let (dispatch_receiver, _) = self.module_property_receiver(*dispatch_receiver)?;
                 self.ir.add_expr(IrExpr::Checked(Box::new(
                     crate::ir::IrCheckedOperation::BackingFieldRead {
                         target: *target,
@@ -352,8 +350,7 @@ impl BodyLowering<'_> {
                 value,
                 conversion,
             } => {
-                let (dispatch_receiver, _) =
-                    self.module_property_receiver(*target, *dispatch_receiver)?;
+                let (dispatch_receiver, _) = self.module_property_receiver(*dispatch_receiver)?;
                 let value = self.expression_with_conversion(*value, *conversion)?;
                 self.ir.add_expr(IrExpr::Checked(Box::new(
                     crate::ir::IrCheckedOperation::BackingFieldWrite {
@@ -2579,9 +2576,6 @@ impl BodyLowering<'_> {
             });
         }
         let class = self.storage_class(owner)?;
-        if self.ir.checked_enum_entry_classes.contains_key(&owner) {
-            receiver = self.apply_enum_entry_receiver(owner, receiver)?.0;
-        }
         self.capture_field_read(receiver, class, field)
     }
 
