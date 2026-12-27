@@ -418,7 +418,6 @@ inlineClasses/kt27096_enumGeneric.kt
 inlineClasses/kt27096_functional.kt
 inlineClasses/kt27096_functionalGeneric.kt
 inlineClasses/kt27096_innerClass.kt
-inlineClasses/kt27096_reference.kt
 inlineClasses/kt27096_referenceGeneric.kt
 inlineClasses/kt27132Generic.kt
 inlineClasses/kt44141.kt
@@ -429,7 +428,6 @@ inlineClasses/kt47762Generic.kt
 inlineClasses/kt47823.kt
 inlineClasses/kt70461.kt
 inlineClasses/kt71649.kt
-inlineClasses/nullableWrapperEquality.kt
 inlineClasses/nullableWrapperEqualityGeneric.kt
 inlineClasses/nullableWrapperEqualityGeneric2.kt
 inlineClasses/privateConstructorFunInterfaceMultiModuleGeneric.kt
@@ -580,7 +578,6 @@ regressions/unsignedValueBoxes.kt
 regressions/unsignedVarargReferenceInvoke.kt
 regressions/valueClassBoxDispatchAcrossSupportUnits.kt
 regressions/valueClassMemberCallBoundaries.kt
-regressions/valueClassNullableNestedToString.kt
 regressions/valueClassWritableComputedProperty.kt
 regressions/valueClassWritablePropertyAcrossFiles.kt
 regressions/varargReferenceTypeVariableInput.kt
