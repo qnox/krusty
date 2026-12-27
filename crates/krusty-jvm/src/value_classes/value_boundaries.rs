@@ -54,6 +54,21 @@ pub(super) fn record_receiver_boundary(
     }
 }
 
+/// The boundary of an operand a value-class member or extension takes as its carrier: a boxed one
+/// is unboxed where [`record_value_boundary`] would, so the two name the same value and apply once.
+pub(super) fn record_carried_operand(
+    ops: &mut Vec<(ExprId, BoxOp)>,
+    exprs: &[IrExpr],
+    repr_ctx: &ReprCtx<'_>,
+    operand: ExprId,
+    under: &Under,
+) {
+    if let Repr::Boxed(value_class) = repr_ctx.repr(operand) {
+        let carried = Ty::obj_name(value_class);
+        record_value_boundary(ops, exprs, repr_ctx, operand, carried, under);
+    }
+}
+
 pub(super) fn record_value_boundary(
     ops: &mut Vec<(ExprId, BoxOp)>,
     exprs: &[IrExpr],

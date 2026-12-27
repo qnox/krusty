@@ -650,12 +650,39 @@ fn coroutine(facts: &BuiltinFunctionDeclaration<'_>) -> Option<CompilerIntrinsic
     None
 }
 
+/// `fun <T : Comparable<*>> compareValues(a: T?, b: T?): Int` of `kotlin.comparisons`: both
+/// parameters are the nullable form of the declaration's one type parameter, whose bound is
+/// `Comparable<*>`.
+fn compare_values(facts: &BuiltinFunctionDeclaration<'_>) -> bool {
+    let [left, right] = facts.params else {
+        return false;
+    };
+    let value = left.non_null();
+    facts.name == "compareValues"
+        && facts.package.matches("kotlin/comparisons")
+        && plain(facts, FnKind::TopLevel)
+        && facts.receiver.is_none()
+        && facts.vararg.is_none()
+        && !facts.is_operator
+        && facts.type_parameter_count == 1
+        && left == right
+        && *left == Ty::nullable(value)
+        && value.is_ty_param()
+        && value
+            .ty_param_bound()
+            .and_then(Ty::obj_internal)
+            .is_some_and(|bound| bound.matches("kotlin/Comparable"))
+        && facts.ret == Ty::Int
+}
+
 fn function_realization_with_stdlib_owner(
     facts: BuiltinFunctionDeclaration<'_>,
     compiler_builtin_owner: bool,
 ) -> Option<CompilerIntrinsic> {
     if let Some(intrinsic) = with_index(&facts) {
         Some(intrinsic)
+    } else if compare_values(&facts) {
+        Some(CompilerIntrinsic::CompareValues)
     } else if facts.package.matches("kotlin") {
         kotlin_function(&facts, compiler_builtin_owner)
     } else if facts.package.matches("kotlin/io") {
@@ -1401,6 +1428,82 @@ mod tests {
             is_suspend: false,
             is_operator: false,
             is_infix: false,
+        }
+    }
+
+    fn compare_values_declaration<'a>(
+        name: &'a str,
+        params: &'a [Ty],
+        type_parameter_count: usize,
+        ret: Ty,
+    ) -> BuiltinFunctionDeclaration<'a> {
+        BuiltinFunctionDeclaration {
+            package: type_name("kotlin/comparisons"),
+            name,
+            kind: FnKind::TopLevel,
+            receiver: None,
+            params,
+            ret,
+            context_count: 0,
+            type_parameter_count,
+            vararg: None,
+            is_suspend: false,
+            is_operator: false,
+            is_infix: false,
+        }
+    }
+
+    /// Only `fun <T : Comparable<*>> compareValues(a: T?, b: T?): Int` is the order a target may
+    /// answer for two scalars itself: not a same-named function of another package, name, bound,
+    /// nullability, arity or result.
+    #[test]
+    fn compare_values_matches_only_the_complete_declaration() {
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let comparable = Ty::obj_args("kotlin/Comparable", &[Ty::star_projection(any)]);
+        let t = Ty::ty_param("T", comparable);
+        let nullable = Ty::nullable(t);
+        assert_eq!(
+            function_realization(compare_values_declaration(
+                "compareValues",
+                &[nullable, nullable],
+                1,
+                Ty::Int
+            )),
+            Some(CompilerIntrinsic::CompareValues)
+        );
+        let unbounded = Ty::nullable(Ty::ty_param("T", any));
+        for other in [
+            compare_values_declaration("maxOf", &[nullable, nullable], 1, Ty::Int),
+            compare_values_declaration("compareValues", &[t, t], 1, Ty::Int),
+            compare_values_declaration("compareValues", &[nullable, t], 1, Ty::Int),
+            compare_values_declaration("compareValues", &[unbounded, unbounded], 1, Ty::Int),
+            compare_values_declaration(
+                "compareValues",
+                &[nullable, nullable, nullable],
+                1,
+                Ty::Int,
+            ),
+            compare_values_declaration("compareValues", &[nullable, nullable], 1, Ty::Long),
+            compare_values_declaration(
+                "compareValues",
+                &[Ty::nullable(comparable), Ty::nullable(comparable)],
+                0,
+                Ty::Int,
+            ),
+            BuiltinFunctionDeclaration {
+                package: type_name("kotlin/collections"),
+                ..compare_values_declaration("compareValues", &[nullable, nullable], 1, Ty::Int)
+            },
+            BuiltinFunctionDeclaration {
+                kind: FnKind::Extension,
+                receiver: Some(nullable),
+                ..compare_values_declaration("compareValues", &[nullable, nullable], 1, Ty::Int)
+            },
+        ] {
+            assert_ne!(
+                function_realization(other),
+                Some(CompilerIntrinsic::CompareValues)
+            );
         }
     }
 

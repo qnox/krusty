@@ -978,6 +978,10 @@ pub struct LibraryCallable {
     /// semantics from their physical target spelling.
     pub declaration_owner: Option<SemanticCallableOwner>,
     pub owner: TypeName,
+    /// The public multifile facade named by `owner`'s own Kotlin metadata, when `owner` is a
+    /// package-private multifile part that only an inliner can read. A reference to the function
+    /// reflects on this facade, as kotlinc does. `None` when `owner` is the owner a call names.
+    pub multifile_facade: Option<TypeName>,
     /// Kotlin/source name used for selection.
     pub name: String,
     /// Target method/field spelling when it differs from [`Self::name`]. Backends consume this only
@@ -1256,6 +1260,9 @@ pub struct CallSig {
     pub enhanced_params: ParamFlags,
     /// Per logical parameter, whether its Java declaration enhances its head to non-null.
     pub java_declared_nonnull_params: ParamFlags,
+    /// Per logical parameter, whether its Java declaration asks for a warning when a nullable
+    /// value is passed, while the type stays flexible.
+    pub java_warning_nonnull_params: ParamFlags,
     /// Java signature enhancement of the declared result's nullability.
     pub result_enhancement: ResultEnhancement,
     /// Minimum arguments a caller must supply (params beyond this have defaults). 0 by default.
@@ -1663,6 +1670,11 @@ pub struct FnFlags {
     /// The declaration remains available to override matching but is absent from ordinary call
     /// resolution because it is `@Deprecated(level = HIDDEN)`.
     pub deprecated_hidden: bool,
+    /// A Java method a builtin's rename covers (`remove(int)` for `removeAt`, `charAt` for `get`),
+    /// kept only as a hidden declaration because its class also declares the builtin's Kotlin name.
+    /// The declaration still overrides the builtin and occupies its own JVM signature, so a Kotlin
+    /// override of the Kotlin name collides with it.
+    pub hidden_renamed: bool,
     /// See [`LibraryMember::inherited_by_delegation`].
     pub inherited_by_delegation: bool,
     /// See [`LibraryMember::is_signature_polymorphic`].

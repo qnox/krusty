@@ -3,6 +3,16 @@
 use super::*;
 
 impl Parser<'_> {
+    /// The source range of a `super` reference through its `<Type>` and `@label` qualifiers, as
+    /// kotlinc's `KtSuperExpression` covers them. Every other name keeps its own token.
+    fn super_reference_span(&self, name: &str, token: Span) -> Span {
+        if !name.starts_with("super") {
+            return token;
+        }
+        let last = self.t[self.i.saturating_sub(1)].span;
+        Span::new(token.lo, last.hi.max(token.hi))
+    }
+
     fn parse_call_type_args(&mut self) -> Option<(Vec<TypeRef>, Span)> {
         (self.at(TokenKind::Lt) && self.lookahead_is_type_args_call())
             .then(|| self.parse_type_argument_list())
@@ -207,6 +217,31 @@ impl Parser<'_> {
             },
             |parser| parser.parse_bp_inner(min_bp),
         )
+    }
+
+    /// Continue `lo` with the range operators that follow it: `lo..hi` and `lo..<hi`, whose bounds
+    /// are additive expressions.
+    fn parse_range_tail(&mut self, mut lo: ExprId) -> ExprId {
+        loop {
+            let kind = if self.at(TokenKind::DotDot) {
+                RangeKind::Through
+            } else if self.at(TokenKind::DotDotLt) {
+                RangeKind::OpenEnd
+            } else {
+                return lo;
+            };
+            let lspan = self.file.expr_spans[lo.0 as usize];
+            let operator = self.tok().span;
+            self.bump(); // '..' / '..<'
+            self.skip_semicolons();
+            let hi = self.with_lambda_label(None, |parser| parser.parse_bp(9));
+            let rspan = self.file.expr_spans[hi.0 as usize];
+            lo = self.file.add_expr(
+                Expr::RangeTo { lo, hi, kind },
+                Span::new(lspan.lo, rspan.hi),
+            );
+            self.file.operator_token_spans.insert(lo.0, operator);
+        }
     }
 
     fn parse_bp_inner(&mut self, min_bp: u8) -> ExprId {
@@ -444,6 +479,9 @@ impl Parser<'_> {
                     // operand binds at additive precedence or tighter
                     let label = Some(name.clone());
                     let rhs = self.with_lambda_label(label, |parser| parser.parse_bp(9));
+                    // The operand of an infix call is a range expression: `a to b..c` is
+                    // `a to (b..c)`, as the range operator binds tighter than an infix call.
+                    let rhs = self.parse_range_tail(rhs);
                     let rspan = self.file.expr_spans[rhs.0 as usize];
                     let callee = self.file.add_expr(
                         Expr::Member {
@@ -1224,14 +1262,18 @@ impl Parser<'_> {
                 self.file.add_expr(Expr::ULongLit(v), span)
             }
             TokenKind::DoubleLit => {
-                let v = self.text().parse::<f64>().unwrap_or(0.0);
+                let v = crate::lexer::without_digit_separators(self.text())
+                    .parse::<f64>()
+                    .unwrap_or(0.0);
                 self.bump();
                 self.file.add_expr(Expr::DoubleLit(v), span)
             }
             TokenKind::FloatLit => {
                 // strip the trailing `f`/`F` suffix
                 let t = self.text();
-                let v = t[..t.len() - 1].parse::<f32>().unwrap_or(0.0);
+                let v = crate::lexer::without_digit_separators(&t[..t.len() - 1])
+                    .parse::<f32>()
+                    .unwrap_or(0.0);
                 self.bump();
                 self.file.add_expr(Expr::FloatLit(v), span)
             }
@@ -1320,11 +1362,13 @@ impl Parser<'_> {
                     self.bump(); // '@'
                     let label = self.text().to_string();
                     self.bump(); // label
+                    let span = self.super_reference_span(&n, span);
                     return self.file.add_expr(Expr::Name(format!("{n}@{label}")), span);
                 }
+                let span = self.super_reference_span(&n, span);
                 let name = self.file.add_expr(Expr::Name(n), span);
                 if reserved_underscores {
-                    self.file.unescaped_underscore_names.insert(name.0);
+                    self.file.unescaped_underscore_names.record_reference(name);
                 }
                 name
             }
@@ -1931,48 +1975,6 @@ impl Parser<'_> {
                         return Some(j + 1);
                     }
                 }
-                _ => {}
-            }
-            j += 1;
-        }
-    }
-
-    /// Whether a top-level `->` (a lambda's parameter arrow) precedes the matching `}`, scanning from
-    /// token index `from`. Distinguishes a lambda `{ p -> … }` from a statement block. A lambda's
-    /// parameter list (everything before its arrow) is only names, `:`, commas, destructuring parens,
-    /// and parameter TYPES — never a `val`/`var`/`=`/statement keyword. Hitting one at depth 0 before
-    /// any arrow means the arrow belongs to a nested function TYPE inside a statement
-    /// (`{ val u: (Int) -> Unit = … }`), so this is a BLOCK, not a lambda.
-    pub(super) fn lambda_arrow_before_close(&self, from: usize) -> bool {
-        let mut j = from;
-        let mut depth = 0i32;
-        loop {
-            match self.t.get(j).map(|t| t.kind) {
-                None => return false,
-                Some(
-                    TokenKind::KwVal
-                    | TokenKind::KwVar
-                    | TokenKind::KwReturn
-                    | TokenKind::KwWhile
-                    | TokenKind::KwFor
-                    | TokenKind::KwDo
-                    | TokenKind::KwIf
-                    | TokenKind::KwWhen
-                    | TokenKind::KwClass
-                    | TokenKind::KwFun
-                    | TokenKind::KwPackage
-                    | TokenKind::Eq,
-                ) if depth == 0 => return false,
-                // An `object` expression (`{ object : () -> Unit { … } }`): `object` is a hard keyword,
-                // never a lambda parameter name, so a `->` reached inside its supertype/body belongs to a
-                // function-type supertype — the brace is a BLOCK, not a lambda.
-                Some(TokenKind::Ident) if depth == 0 && self.t[j].text(self.src) == "object" => {
-                    return false;
-                }
-                Some(TokenKind::Arrow) if depth == 0 => return true,
-                Some(TokenKind::RBrace) if depth == 0 => return false,
-                Some(TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace) => depth += 1,
-                Some(TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace) => depth -= 1,
                 _ => {}
             }
             j += 1;

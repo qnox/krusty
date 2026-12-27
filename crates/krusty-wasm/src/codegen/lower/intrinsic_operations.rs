@@ -12,6 +12,8 @@ pub(super) fn member_operation(
 ) -> Option<IrIntrinsic> {
     match operation {
         krusty::libraries::CompilerIntrinsic::StringGet => Some(IrIntrinsic::StringGet),
+        // A forwarder that delegates `CharSequence` to a `String` calls the getter as it stands.
+        krusty::libraries::CompilerIntrinsic::StringLength => Some(IrIntrinsic::StringLength),
         // `toString` of a primitive or `Any?` is the string a template makes of its operand.
         krusty::libraries::CompilerIntrinsic::NullableAnyToString => {
             Some(IrIntrinsic::NullableAnyToString {
@@ -64,6 +66,13 @@ pub(super) fn call_frame(
                 Ok(())
             } else {
                 Err("an authenticated `toString` with a mismatched call frame".into())
+            }
+        }
+        IrIntrinsic::StringLength => {
+            if params.is_empty() && ret == Ty::Int && defaults.is_empty() && extension.is_none() {
+                Ok(())
+            } else {
+                Err("an authenticated `String.length` with a mismatched call frame".into())
             }
         }
         _ => string_get_frame(params, ret, defaults, extension),

@@ -1400,8 +1400,9 @@ fn emit_inherited_collection_bridge(
 }
 
 /// Emit a `checkcast` from one reference bridge value to a distinct, non-`Object` reference
-/// target, matching `kotlinc`'s `StackValue.coerce` rule for bridge parameters and returns
-/// (leaving array-to-array conversions uncast).
+/// target, matching `kotlinc`'s `StackValue.coerce` rule for bridge parameters and returns. An
+/// array already is an `Object[]`, so only that conversion is left uncast; an array of another
+/// class (`HolderSlot[]` over `AbstractSlot[]`) is cast.
 pub(super) fn emit_reference_bridge_cast(
     cw: &mut ClassWriter,
     code: &mut CodeBuilder,
@@ -1410,9 +1411,12 @@ pub(super) fn emit_reference_bridge_cast(
 ) {
     if target.is_reference()
         && source.is_reference()
-        && (!target.is_array() || !source.is_array())
         && !krusty::jvm::names::same_type_descriptor(source, target)
-        && krusty::jvm::names::instanceof_internal_name(target) != "java/lang/Object"
+        && match krusty::jvm::names::instanceof_internal_name(target).as_str() {
+            "java/lang/Object" => false,
+            "[Ljava/lang/Object;" => !source.is_array(),
+            _ => true,
+        }
     {
         let class_name = krusty::jvm::names::instanceof_internal_name(target);
         let class_ref = cw.class_ref(&class_name);

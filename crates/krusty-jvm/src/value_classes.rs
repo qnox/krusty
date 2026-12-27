@@ -101,7 +101,9 @@ use tail_boxing::{
     box_lambda_tail, box_nullable_vc_tail, box_ref_tail, box_tail, restore_boxed_suspension_tails,
 };
 use unboxing_rewrites::{narrow_wrap, unbox_call, unbox_wrap, unbox_wrap_nullable};
-use value_boundaries::{record_reference_array_element_boundary, record_value_boundary};
+use value_boundaries::{
+    record_carried_operand, record_reference_array_element_boundary, record_value_boundary,
+};
 
 /// The stdlib value classes whose underlying is JVM-native unsigned (no synthesized `-impl` members —
 /// their box/unbox lives on the classpath). All erase to a signed primitive, so they contribute nothing
@@ -872,10 +874,7 @@ pub(crate) fn lower_value_classes(
                 let physical_is_ref = f
                     .params
                     .get(k)
-                    .and_then(|parameter| {
-                        jvm_tys(std::slice::from_ref(parameter)).into_iter().next()
-                    })
-                    .is_some_and(|parameter| is_ref(&parameter));
+                    .is_some_and(parameter_guards::holds_reference);
                 if chk.is_some() && (!physical_is_ref || declared_drops_guard) {
                     *chk = None;
                 }
@@ -2402,10 +2401,9 @@ pub(crate) fn lower_value_classes(
                 rhs,
                 owner,
                 carrier,
-            }) => {
-                let call = equality::compare(ir, owner, &carrier, true, lhs, rhs);
-                Some(equality::negated_if(ir, call, ne))
-            }
+            }) => Some(equality::same_class_comparison(
+                ir, id, owner, &carrier, lhs, rhs, ne,
+            )),
             None => None,
         };
         if let Some(r) = rewrite {
@@ -2893,9 +2891,7 @@ pub(crate) fn lower_value_classes(
                         && name.contains("-impl")
                         && name != "constructor-impl"
                     {
-                        if let Repr::Boxed(x) = repr_ctx.repr(*recv) {
-                            ops.push((*recv, BoxOp::Unbox(x)));
-                        }
+                        record_carried_operand(&mut ops, &ir.exprs, &repr_ctx, *recv, &under);
                     }
                 }
             }
@@ -2919,9 +2915,7 @@ pub(crate) fn lower_value_classes(
             if recv_is_ref_vc {
                 if let IrExpr::Call { args, .. } = &ir.exprs[id as usize] {
                     if let Some(&a0) = args.first() {
-                        if let Repr::Boxed(x) = repr_ctx.repr(a0) {
-                            ops.push((a0, BoxOp::Unbox(x)));
-                        }
+                        record_carried_operand(&mut ops, &ir.exprs, &repr_ctx, a0, &under);
                     }
                 }
             }

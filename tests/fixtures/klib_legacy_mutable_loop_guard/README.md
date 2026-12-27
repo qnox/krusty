@@ -5,10 +5,4 @@ and repeating that read in the assignment's right operand. The serialized
 receivers still carry the nullable type. The consumer checks an initially
 null link, traversal to a live node, and traversal whose last link is null.
 
-Regenerate in this directory with Kotlin 2.0.0 and its Wasm JS standard library.
-
-```sh
-kotlinc-js -Xwasm -Xwasm-target=wasm-js -Xir-produce-klib-file \
-  -Xklib-relative-path-base="$PWD" -ir-output-name mutableLoopGuard \
-  -ir-output-dir "$PWD" -libraries "$stdlib" "$PWD/Producer.kt"
-```
+The test builds the archive at run time from the sources here (or the shared program's library module) with Kotlin 2.0.0, `kotlinc-js -Xwasm` and that release's Wasm JS standard library (`tests/common/reference_targets/fixture_klib.rs`). No archive is committed.

@@ -143,7 +143,7 @@ pub(crate) fn splice_inline_body(
             }
             ir.set_debug_local_provenance(
                 declaration,
-                IrDebugLocalProvenance::inline_value(role, 1),
+                IrDebugLocalProvenance::inline_value_for(role, 1, function),
             );
         }
         statements.push(declaration);

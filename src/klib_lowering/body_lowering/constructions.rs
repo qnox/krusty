@@ -134,10 +134,7 @@ impl BodyLowering<'_> {
                         linked.declaration,
                         None,
                         None,
-                        Some(super::super::same_library_class::construction_target(
-                            linked.access,
-                            linked.ordinal,
-                        )),
+                        Some(linked.target),
                         None,
                         None,
                     )

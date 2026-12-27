@@ -348,7 +348,9 @@ impl MachineStorage for ContinuationFields {
         };
         let source_declaration = if ir.suspend_calls.contains_key(&call) {
             match ir.expr(call) {
-                IrExpr::Call { callee, .. } if matches!(&**callee, Callee::External { .. }) => {
+                IrExpr::Call { callee, .. }
+                    if matches!(&**callee, Callee::External { .. } | Callee::Super { .. }) =>
+                {
                     Some((**callee).clone())
                 }
                 _ => None,

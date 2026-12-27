@@ -89,6 +89,9 @@ pub(crate) fn expect_actual_ir_incompatibility(
 /// `expect` member without an implementation.
 pub(crate) const CLASS_SCOPES_REASON: &str = "some 'expect' members have no 'actual' ones";
 
+/// Why a pair whose written result types differ is incompatible.
+pub(crate) const RETURN_TYPE_REASON: &str = "the return types are different";
+
 /// `EXPECT_ACTUAL_IR_MISMATCH`, which kotlinc's IR actualizer reports for an `expect` callable whose
 /// same-named `actual` cannot be its counterpart at all. The text follows the actualizer's own
 /// template, with each declaration rendered as it renders the symbols of `NO_ACTUAL_FOR_EXPECT`.
@@ -260,6 +263,14 @@ pub(crate) fn no_context_argument(parameter: &str) -> NamedMessage {
     NamedMessage {
         name: names::NO_CONTEXT_ARGUMENT,
         message: format!("No context argument for '{parameter}' found."),
+    }
+}
+
+/// `NOT_YET_SUPPORTED_IN_INLINE` for a function declared inside an `inline` body.
+pub(crate) fn local_function_in_inline() -> NamedMessage {
+    NamedMessage {
+        name: names::NOT_YET_SUPPORTED_IN_INLINE,
+        message: "Local functions are not yet supported in inline functions.".to_owned(),
     }
 }
 
@@ -495,6 +506,23 @@ pub(crate) fn return_for_built_in_suspend() -> NamedMessage {
     NamedMessage {
         name: names::RETURN_FOR_BUILT_IN_SUSPEND,
         message: "Using implicit label for this lambda is prohibited.".to_string(),
+    }
+}
+
+/// `UNDERSCORE_IS_RESERVED`: a declaration named with underscores only and without back-ticks.
+pub(crate) fn underscore_is_reserved() -> NamedMessage {
+    NamedMessage {
+        name: names::UNDERSCORE_IS_RESERVED,
+        message: "Names _, __, ___, ... are reserved in Kotlin.".to_string(),
+    }
+}
+
+/// `UNDERSCORE_USAGE_WITHOUT_BACKTICKS`: a use of an underscore-only name written without back-ticks.
+pub(crate) fn underscore_usage_without_backticks() -> NamedMessage {
+    NamedMessage {
+        name: names::UNDERSCORE_USAGE_WITHOUT_BACKTICKS,
+        message: "Names _, __, ___, ... can only be used in back-ticks (`_`, `__`, `___`, ...)."
+            .to_string(),
     }
 }
 

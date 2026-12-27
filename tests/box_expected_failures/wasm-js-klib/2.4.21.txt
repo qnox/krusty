@@ -30,7 +30,6 @@ bridges/test23.kt
 bridges/test24.kt
 bridges/test3.kt
 bridges/test5.kt
-callableReference/callableReferenceOfCompanionConst.kt
 callableReference/function/booleanNotIntrinsic.kt
 callableReference/function/local/enumExtendsTrait.kt
 casts/asForConstants.kt
@@ -48,14 +47,10 @@ coroutines/defaultParameterLambdaInSuspend.kt
 coroutines/featureIntersection/breakWithNonEmptyStack.kt
 coroutines/featureIntersection/suspendInlineSuspendFinally.kt
 coroutines/inlineGenericFunCalledFromSubclass.kt
-coroutines/inlinedTryCatchFinally.kt
 coroutines/kt45377.kt
 coroutines/longRangeInSuspendCall.kt
 coroutines/tailCallOptimizations/crossinline.kt
-coroutines/tailCallToNothing.kt
-coroutines/tryFinallyWithHandleResult.kt
 coroutines/varSpilling/fakeInlinerVariables.kt
-delegatedProperty/delegateToConstVal.kt
 delegatedProperty/delegatedOverride.kt
 delegatedProperty/genericDelegateUncheckedCast1.kt
 delegatedProperty/genericDelegateUncheckedCast2.kt
@@ -64,7 +59,6 @@ delegatedProperty/valByMapDelegatedProperty.kt
 delegation/kt30102_comparable.kt
 enum/defaultCtor/noPrimaryConstructor.kt
 enum/enumEntriesNameClashes.kt
-extensionProperties/genericContextOverride.kt
 fakeOverride/intersectionInLocal.kt
 fir/multipleDefaultsFalsePositiveDelegation.kt
 fullValueClasses/construction.kt
@@ -90,12 +84,7 @@ innerClass/noPrimaryConstructor.kt
 ir/recursiveGeneric.kt
 ir/serializationRegressions/anonFakeOverride.kt
 ir/serializationRegressions/useImportedMember.kt
-ktype/ktype1_inner.kt
-ktype/nonReified_class.kt
 ktype/nonReified_equality.kt
-ktype/nonReified_fun.kt
-ktype/nonReified_recursionInReified.kt
-ktype/nonReified_reifiedUpperBound.kt
 literals/strdedup1.kt
 localClass/noPrimaryConstructor.kt
 multiplatform/k2/hmpp/inheritanceFromLibraryExpectClass.kt
@@ -106,11 +95,9 @@ multiplatform/k2/hmpp/propertyAlias3-3.kt
 multiplatform/k2/hmpp/propertyAliasTwoLibs.kt
 multiplatform/k2/internalOverride2.kt
 nothingValue/nothingValueException.kt
-operatorConventions/kt44647.kt
 primitiveTypes/kt46864_double.kt
 primitiveTypes/kt6590_identityEquals.kt
 primitiveTypes/smartCastOnNullableDoubleIdentityEquals.kt
-privateConstructors/inline.kt
 properties/accessorForProtectedPropertyWithPrivateSetterViaSuper.kt
 properties/eagerInitializationGlobal2.kt
 properties/kt4383.kt
@@ -119,15 +106,8 @@ ranges/forInCharSequenceWithCustomIterator.kt
 reflection/typeOf/ktype1_anonymousObject.kt
 reflection/typeOf/localClass.kt
 reflection/typeOf/multiModuleNullCheck.kt
-reflection/typeOf/noReflect/nonReifiedTypeParameters/equalsOnClassParameters.kt
 reflection/typeOf/noReflect/nonReifiedTypeParameters/equalsOnFunctionParameters.kt
-reflection/typeOf/nonReifiedTypeParameters/defaultUpperBound.kt
-reflection/typeOf/nonReifiedTypeParameters/equalsOnClassParameters.kt
 reflection/typeOf/nonReifiedTypeParameters/equalsOnFunctionParameters.kt
-reflection/typeOf/nonReifiedTypeParameters/innerGeneric.kt
-reflection/typeOf/nonReifiedTypeParameters/typeParameterFlags.kt
-reflection/typeOf/nonReifiedTypeParameters/upperBoundUsesOuterClassParameter.kt
-reflection/typeOf/nonReifiedTypeParameters/upperBounds.kt
 reified/callableReferenceInlinedFunFromOtherModule.kt
 reified/reifiedIntersectionTypeArgumentCrossModule.kt
 sam/constructors/sameWrapperClass2.kt
@@ -143,8 +123,6 @@ size/helloWorldPromise.kt
 specialBuiltins/enumAsOrdinaled.kt
 specialBuiltins/throwableComplex.kt
 stringTrim/stringTrim.kt
-strings/charSequenceGet.kt
-strings/charSequenceSubSequence.kt
 super/innerClassLabeledSuperProperty2.kt
 super/innerClassQualifiedFunctionCall.kt
 super/innerClassQualifiedPropertyAccess.kt
@@ -157,5 +135,3 @@ traits/kt5393_property.kt
 typeErasure/outerClassWithTypeParameterAndChainOfInnerClassesWithTypeParameters.kt
 typeErasure/outerClassWithTypeParameterAndInnerClassWithTypeParameter.kt
 unit/kt3634.kt
-wasm-new-exception-handling/tryFinallyWithHandleResult.kt
-wasm-old-exception-handling/tryFinallyWithHandleResult.kt

@@ -103,5 +103,13 @@ impl BodyLowering<'_> {
         if is_read {
             self.ir.call_declared_ret.insert(read, declared);
         }
+        // The read itself has the declaration's result: the conversion above it narrows it.
+        if matches!(
+            self.ir.expr(read),
+            IrExpr::Checked(operation)
+                if matches!(**operation, crate::ir::IrCheckedOperation::PropertyRead { .. })
+        ) {
+            self.ir.set_logical_type_if_absent(read, declared);
+        }
     }
 }
