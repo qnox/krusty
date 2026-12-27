@@ -95,7 +95,6 @@ classes/kt1247.kt
 classes/kt2224.kt
 classes/kt471.kt
 classes/kt5347.kt
-classes/kt723.kt
 classes/nestedInitBlocksWithLambda.kt
 closures/captureInSuperConstructorCall/constructorParameterAndLocalCapturedInLambdaInLocalClass.kt
 closures/captureInSuperConstructorCall/localCapturedInAnonymousObjectInLocalClass2.kt
@@ -659,7 +658,6 @@ sam/constructors/suspendSamConstructorAdaptation.kt
 sam/kt64116.kt
 sam/samWithNullableUpperBound.kt
 secondaryConstructors/localClasses.kt
-smartCasts/implicitMemberReceiver.kt
 smartCasts/kt44932.kt
 smartCasts/multipleSmartCast.kt
 smartCasts/smartCastOnSuper.kt
