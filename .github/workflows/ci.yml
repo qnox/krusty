@@ -142,7 +142,9 @@ jobs:
       # wrapper validation; every committed wrapper is checked here instead.
       - name: validate Gradle wrappers
         id: gradle_wrappers
-        run: scripts/check-gradle-wrappers.sh
+        env:
+          BASE: ${{ steps.base.outputs.sha }}
+        run: scripts/check-gradle-wrappers.sh "$BASE"
       - name: no unlisted binary files
         id: binary_files
         run: scripts/check-binary-files.sh
