@@ -560,9 +560,7 @@ use capture_analysis::{
     collect_closure_reassigned, local_class_declarations, local_fun_body_uses_any, used_names,
     ClosureWrite,
 };
-use capture_storage::{
-    anonymous_descendant_writes_name, local_class_capture_expressions, AnonymousSuperReadProvenance,
-};
+use capture_storage::{anonymous_descendant_writes_name, local_class_capture_expressions};
 use class_literal_receiver::class_literal_type;
 use collection_literals::{default_factory, standard_factory};
 use constant_evaluation::source_literal_constant;
@@ -22847,7 +22845,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         local_properties: Default::default(),
         local_initialization: Default::default(),
         read_callable_reference_types: HashMap::default(),
-        anonymous_super_read_provenance: HashMap::default(),
+        anonymous_super_lexical_reads: crate::fx_hash::HashSet::default(),
         member_property_read_stability: HashMap::default(),
         implicit_receiver_identity_uses: receiver_uses::ReceiverUses::default(),
         resolved_source_calls: HashMap::default(),
@@ -24783,7 +24781,7 @@ struct Checker<'a> {
     /// Exact selected value/receiver identity for a bare read that an anonymous object's constructor
     /// may keep. This is recorded when the scope tower binds the expression; capture publication
     /// consumes the decision without rescanning a later scope or comparing source spellings.
-    anonymous_super_read_provenance: HashMap<ExprId, AnonymousSuperReadProvenance>,
+    anonymous_super_lexical_reads: crate::fx_hash::HashSet<ExprId>,
     /// Member property reads whose selected declaration reads the same value twice.
     member_property_read_stability: HashMap<ExprId, scope::PropertyPathStability>,
     /// Semantic uses of exact lexical receiver bindings; see [`receiver_uses`].
@@ -37762,7 +37760,7 @@ impl<'a> Checker<'a> {
         self.postponed_context_sensitive_names.remove(&e);
         // Expression checking can be revisited while inference settles. Only the binding selected
         // by this check may provide anonymous-super capture provenance.
-        self.anonymous_super_read_provenance.remove(&e);
+        self.anonymous_super_lexical_reads.remove(&e);
         let mut lookup = self.lookup(scope, &n);
         // A binding whose type is not determined YET — a sibling member, or one inherited from a
         // base class, that the engine has not resolved. Ask for it at the READ, where it is
@@ -37853,10 +37851,7 @@ impl<'a> Checker<'a> {
                         .insert(e, ExprLowering::ClassStorageRead(storage));
                     self.read_flow_roots
                         .insert(e, scope::PathRoot::Value(l.flow_identity));
-                    self.anonymous_super_read_provenance.insert(
-                        e,
-                        AnonymousSuperReadProvenance::LexicalBinding(l.flow_identity),
-                    );
+                    self.anonymous_super_lexical_reads.insert(e);
                     return self.set(e, self.local_narrowing(scope, &n).unwrap_or(l.ty));
                 }
                 if let ReceiverFnValueOrigin::DispatchProperty {
@@ -37987,10 +37982,7 @@ impl<'a> Checker<'a> {
                         .insert(e, scope::PathRoot::Value(l.flow_identity));
                 }
                 if matches!(l.origin, ReceiverFnValueOrigin::Local) {
-                    self.anonymous_super_read_provenance.insert(
-                        e,
-                        AnonymousSuperReadProvenance::LexicalBinding(l.flow_identity),
-                    );
+                    self.anonymous_super_lexical_reads.insert(e);
                 }
                 if matches!(l.origin, ReceiverFnValueOrigin::Local)
                     && self.closure_reassigned_before(&n, self.span(e))

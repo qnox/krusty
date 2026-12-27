@@ -640,21 +640,11 @@ impl Checker<'_> {
         if self.is_script_receiver(receiver.declared_ty) {
             self.script_receiver_members.insert(expression);
         }
-        let current = selection.current;
-        let receiver_depth = selection.receiver_depth;
         let record_use = selection.singleton.is_none();
         self.implicit_receiver_selections
             .insert(expression, selection);
         self.implicit_receiver_identities
             .insert(expression, receiver.identity);
-        self.anonymous_super_read_provenance.insert(
-            expression,
-            AnonymousSuperReadProvenance::ImplicitReceiver {
-                identity: receiver.identity,
-                current,
-                receiver_depth,
-            },
-        );
         self.record_dsl_scope_use(expression, receiver);
         if record_use {
             self.mark_extension_receiver_used(expression, receiver);
