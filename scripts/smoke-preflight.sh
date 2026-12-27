@@ -32,3 +32,34 @@ require_smoke_tools() { # <lanes>
   fi
   require_jdk smoke || exit 2
 }
+
+# A toolchain that could not be provisioned stops the run here: the tests that need it would
+# otherwise fail many minutes in, and read like failures of the change.
+require_provisioned() { # <variable> <command...>
+  local variable=$1 value
+  shift
+  if [ -z "${!variable:-}" ]; then
+    if ! value="$("$@")" || [ -z "$value" ]; then
+      echo "smoke: environment: could not provision $variable ('$*' failed, see above);" >&2
+      echo "smoke: environment: restore the download and start again, or set $variable" >&2
+      exit 2
+    fi
+    printf -v "$variable" '%s' "$value"
+  fi
+  export "${variable?}"
+}
+
+# The JDKs the tests look for (8, 11, 17, 21 and the box runner's 25), downloaded into
+# target/cache/jdks when no installed home provides them. Reference classes are built for JVM
+# target 25, so the tests that run them need it from the first test step on. Every download is
+# checked before any export, so a failed one leaves nothing half set.
+provision_smoke_jdks() {
+  local homes name home
+  if ! homes="$(scripts/provision-jdks.sh 8 11 17 21 25)"; then
+    echo "smoke: environment: could not provision the JDKs the tests run on (see above)" >&2
+    exit 2
+  fi
+  while IFS='=' read -r name home; do
+    export "$name=$home"
+  done <<<"$homes"
+}

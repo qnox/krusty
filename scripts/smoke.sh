@@ -11,7 +11,8 @@
 # nothing here.
 #
 # What would fail a run late is checked first (scripts/smoke-preflight.sh): a shallow clone is
-# completed, and a missing tool or JDK stops the run before any build.
+# completed, and a missing tool or JDK stops the run before any build. The reference toolchain and
+# the JDKs the tests use are provisioned before the build, and a failed download stops the run.
 #
 # In order, stopping at the first failure:
 #   1. attribution and outcome lists of the commits in base..HEAD;
@@ -268,9 +269,10 @@ budget_rustc_memory
 # The lanes and the target lib tests read the exact reference toolchain of the version under test.
 v="${KRUSTY_LANGUAGE_VERSION:-$(just max-version)}"
 export KRUSTY_LANGUAGE_VERSION="$v"
-export KRUSTY_KOTLINC="${KRUSTY_KOTLINC:-$(just kotlinc "$v")}"
-export KRUSTY_KOTLIN_BOX_DIR="${KRUSTY_KOTLIN_BOX_DIR:-$(just box-corpus "$v")}"
-export KRUSTY_KOTLIN_NATIVE="${KRUSTY_KOTLIN_NATIVE:-$(just kotlin-native "$v")}"
+require_provisioned KRUSTY_KOTLINC just kotlinc "$v"
+require_provisioned KRUSTY_KOTLIN_BOX_DIR just box-corpus "$v"
+require_provisioned KRUSTY_KOTLIN_NATIVE just kotlin-native "$v"
+provision_smoke_jdks
 just platform-libraries "$v" >/dev/null
 export KRUSTY_DEPS_CACHE="${KRUSTY_DEPS_CACHE:-$PWD/target/cache/krusty-deps}"
 export RUST_MIN_STACK="${RUST_MIN_STACK:-134217728}"
@@ -435,14 +437,6 @@ export KRUSTY_TARGET_CONFORMANCE_TIMEOUT_SECONDS="${KRUSTY_SMOKE_TARGET_TIMEOUT_
 # regression first runs the target's reference compiler as its oracle (5 to 8 seconds a case), and
 # the 2,384 wasm cases took over an hour on a 4-CPU host, so that run has a deadline of its own.
 regressions_timeout_seconds="${KRUSTY_SMOKE_REGRESSIONS_TIMEOUT_SECONDS:-7200}"
-
-# The JDKs the CLI corpus names (8, 11, 17, 21) and the box runner's 25, downloaded into
-# target/cache/jdks when no installed home provides them (scripts/provision-jdks.sh).
-# The helper's status is checked before any export, so a failed download leaves nothing half set.
-jdk_homes="$(scripts/provision-jdks.sh 8 11 17 21 25)" || exit 1
-while IFS='=' read -r name home; do
-  export "$name=$home"
-done <<<"$jdk_homes"
 
 export KRUSTY_BOX_CASE_TIMEOUT_MS="${KRUSTY_BOX_CASE_TIMEOUT_MS:-8000}"
 export KRUSTY_REQUIRE_SERIALIZATION_CONFORMANCE=1
