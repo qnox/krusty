@@ -65,6 +65,9 @@ pub struct MethodSig {
     /// Per descriptor parameter: a non-null qualifier read at kotlinc's `warn` level, which leaves
     /// the type flexible and only reports a nullable argument. Written by the qualifier pass.
     pub parameter_warns_on_null: Vec<bool>,
+    /// A nullable qualifier on the result read at kotlinc's `warn` level: the type stays flexible
+    /// and only a use that rejects `null` is reported. Written by the qualifier pass.
+    pub return_warns_nullable: bool,
     /// The qualifiers on the types written inside the return and parameter types
     /// (`Pair<@Nullable T, String>`), in the same frames as the two fields above.
     pub type_argument_nullability: TypeArgumentQualifiers,
@@ -176,6 +179,9 @@ pub struct FieldSig {
     /// The deprecation the declaration states: Kotlin's `@Deprecated`, or a Java field's
     /// `Deprecated` attribute.
     pub deprecation: Option<Box<crate::types::DeclaredDeprecation>>,
+    /// A nullable qualifier on the field read at kotlinc's `warn` level. Written by the
+    /// qualifier pass.
+    pub warns_nullable: bool,
     /// The classes of the field's declaration annotations other than the nullability qualifiers.
     pub annotations: Box<[crate::types::TypeName]>,
 }
@@ -1237,6 +1243,7 @@ pub fn parse_class(bytes: &[u8]) -> Result<ClassInfo, ReadError> {
             signature: member.attributes.signature,
             nullability: member.attributes.declaration_nullability.value,
             type_argument_nullability: member.attributes.type_argument_nullability.result,
+            warns_nullable: false,
             deprecation: member.attributes.deprecation.declared(kotlin_class),
             annotations: member.attributes.annotations.identities.into_boxed_slice(),
         })
@@ -1308,6 +1315,7 @@ pub fn parse_class(bytes: &[u8]) -> Result<ClassInfo, ReadError> {
             parameter_names: member.attributes.parameter_names,
             parameter_annotations: member.attributes.parameter_annotations,
             parameter_warns_on_null: Vec::new(),
+            return_warns_nullable: false,
             return_nullability: member.attributes.declaration_nullability.value,
             type_argument_nullability: member.attributes.type_argument_nullability,
             deprecated_hidden: member.attributes.deprecated_hidden,
@@ -1330,8 +1338,13 @@ pub fn parse_class(bytes: &[u8]) -> Result<ClassInfo, ReadError> {
         package_name: attrs.pn,
     };
     let this_class_name = intern_classfile_name(&this_class, &attrs.inner_classes);
-    let meta = crate::jvm::metadata::decode_metadata_within(&raw_metadata, this_class_name, &[])
-        .map_err(ReadError::BadKotlinMetadata)?;
+    let mut meta =
+        crate::jvm::metadata::decode_metadata_within(&raw_metadata, this_class_name, &[])
+            .map_err(ReadError::BadKotlinMetadata)?;
+    // A multifile part (`k = 5`) names the public facade its functions are reached through.
+    if attrs.k == Some(5) {
+        meta.multifile_facade = attrs.xs.filter(|facade| !facade.is_empty());
+    }
     let inner_metadata = meta.is_inner.then(|| std::sync::Arc::new(raw_metadata));
     Ok(ClassInfo {
         major,
@@ -1408,6 +1421,8 @@ struct ClassAttrs {
     /// facade emitted to `kotlin/test/junit5/annotations/AnnotationsKt`). Absent on every
     /// unrelocated class, where the JVM parent package IS the declared one.
     pn: Option<String>,
+    /// `@Metadata`'s `xs`: the public multifile facade a part class (`k = 5`) belongs to.
+    xs: Option<String>,
     signature: Option<String>,
     class_type_nullability: Option<Box<ClassTypeNullability>>,
     retention: Option<String>,
@@ -1600,6 +1615,18 @@ fn read_class_attrs(r: &mut Reader, cp: &[C]) -> ClassAttrs {
                         }
                     } else {
                         // Unexpected shape — stop parsing this class's attributes rather than desync.
+                        return out;
+                    }
+                    continue;
+                }
+                // `@Metadata`'s `xs` (extra string): a multifile part names its public facade here.
+                if is_kotlin_meta && ename == "xs" {
+                    let Ok(tag) = attr.u1() else { break };
+                    if tag == b's' {
+                        if let Ok(vi) = attr.u2() {
+                            out.xs = Some(utf8(vi).to_string());
+                        }
+                    } else {
                         return out;
                     }
                     continue;

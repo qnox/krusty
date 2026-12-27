@@ -1,199 +1,168 @@
-//! The platform libraries carried inside krusty, and where they are written out to be read.
+//! The platform libraries krusty makes, and where it finds them.
 //!
-//! Each is a packed KLIB, checked in under `crates/krusty-native/platform/` and embedded in the
-//! binary, keyed by the exact Kotlin release whose stock library it stands in for and by the
-//! Kotlin/Native target. `just platform-libraries` regenerates them and CI checks the checked-in
-//! bytes are what it produces. This module is only the carrier: how the bytes reach a compilation.
+//! Each is a packed KLIB made from readable sources by `scripts/platform-libraries.sh` (`krusty
+//! cinterop` over the Kotlin/Native distribution's own `.def` files); none is checked in. They sit
+//! in a directory laid out as `<release>/<target>/<module>.klib`, keyed by the exact Kotlin release
+//! whose stock library each stands in for and by the Kotlin/Native target. A release archive
+//! carries that directory beside the executable; a checkout makes it with `just platform-libraries`.
+//! This module is only the finder: how the files reach a compilation.
 //!
-//! The KLIB reader opens a path, so a library is written once to krusty's cache directory under a
-//! name made from its content, and rewritten whenever what is there is not those bytes.
+//! A release and target krusty makes libraries for, whose directory cannot be found, is an error
+//! naming where it looked. It is never read as the stock library instead.
 
 use super::PlatformLibrariesError;
 use crate::NativeTarget;
 use krusty::kotlin_version::KotlinVersion;
 use std::path::{Path, PathBuf};
 
-/// One carried library: the Kotlin release and Kotlin/Native target it is for, and its bytes.
-type CarriedLibrary = (&'static str, &'static str, &'static [u8]);
+/// The directory that holds the libraries, overriding every other place.
+const DIRECTORY_VARIABLE: &str = "KRUSTY_PLATFORM_LIBRARIES";
 
-/// Every platform library krusty carries; a library not listed here is read as the stock one.
-const CARRIED: &[CarriedLibrary] = &[
-    (
-        "2.4.21",
-        "linux_x64",
-        include_bytes!(
-            "../../platform/2.4.21/linux_x64/org.jetbrains.kotlin.native.platform.iconv.klib"
-        ),
-    ),
-    (
-        "2.4.21",
-        "linux_x64",
-        include_bytes!(
-            "../../platform/2.4.21/linux_x64/org.jetbrains.kotlin.native.platform.posix.klib"
-        ),
-    ),
-    (
-        "2.5.0",
-        "linux_x64",
-        include_bytes!(
-            "../../platform/2.5.0/linux_x64/org.jetbrains.kotlin.native.platform.iconv.klib"
-        ),
-    ),
-    (
-        "2.5.0",
-        "linux_x64",
-        include_bytes!(
-            "../../platform/2.5.0/linux_x64/org.jetbrains.kotlin.native.platform.posix.klib"
-        ),
-    ),
-];
+/// The releases and Kotlin/Native targets `scripts/platform-libraries.sh` makes libraries for; a
+/// pair not listed here reads the stock library as given.
+const MADE_FOR: &[(&str, &str)] = &[("2.4.21", "linux_x64"), ("2.5.0", "linux_x64")];
 
-/// Paths of the libraries carried for `release` on `target`, written out under krusty's cache.
+/// Paths of the libraries made for `release` on `target`, if krusty makes any.
 pub(super) fn materialized(
     release: KotlinVersion,
     target: NativeTarget,
 ) -> Result<Vec<PathBuf>, PlatformLibrariesError> {
-    let libraries = carried(CARRIED, release, target);
-    if libraries.is_empty() {
-        return Ok(Vec::new());
-    }
-    let directory = cache_directory().ok_or_else(|| {
-        PlatformLibrariesError::Unreadable(
-            "krusty's platform libraries need a cache directory: set XDG_CACHE_HOME or HOME"
-                .to_owned(),
-        )
-    })?;
-    libraries
-        .into_iter()
-        .map(|bytes| write_out(&directory, bytes))
-        .collect()
-}
-
-/// The bytes in `table` carried for exactly `release` and `target`.
-fn carried(
-    table: &[CarriedLibrary],
-    release: KotlinVersion,
-    target: NativeTarget,
-) -> Vec<&'static [u8]> {
     let release = release.to_string();
     let Some(konan_target) = target.konan_name() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    table
+    if !MADE_FOR.contains(&(release.as_str(), konan_target)) {
+        return Ok(Vec::new());
+    }
+    let variable = std::env::var_os(DIRECTORY_VARIABLE).filter(|value| !value.is_empty());
+    let roots = match variable {
+        Some(directory) => vec![PathBuf::from(directory)],
+        None => default_roots(),
+    };
+    libraries_in(&roots, &release, konan_target)
+}
+
+/// The places a made library directory is looked for when the variable names none: beside the
+/// executable (a release archive; also a test binary's profile directory), then the checkout's
+/// `target/cache/platform-libraries`.
+fn default_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(directory) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+    {
+        roots.extend(
+            directory
+                .ancestors()
+                .take(2)
+                .map(|ancestor| ancestor.join("platform-libraries")),
+        );
+    }
+    roots.extend(krusty::toolchain::provisioned_platform_libraries());
+    roots
+}
+
+/// The `.klib` files of the first of `roots` that holds `<release>/<target>`, sorted by name.
+fn libraries_in(
+    roots: &[PathBuf],
+    release: &str,
+    target: &str,
+) -> Result<Vec<PathBuf>, PlatformLibrariesError> {
+    let Some(directory) = roots
         .iter()
-        .filter(|(for_release, for_target, _)| {
-            *for_release == release && *for_target == konan_target
-        })
-        .map(|(_, _, bytes)| *bytes)
-        .collect()
-}
-
-fn cache_directory() -> Option<PathBuf> {
-    let variable = |name| std::env::var_os(name).filter(|value| !value.is_empty());
-    let root = variable("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| variable("HOME").map(|home| PathBuf::from(home).join(".cache")))?;
-    Some(root.join("krusty").join("platform-libraries"))
-}
-
-/// `bytes` as the file `<digest>.klib` in `directory`, written there unless it already holds
-/// exactly these bytes. The file is replaced whole, never rewritten in place, so a concurrent
-/// reader sees one complete library.
-fn write_out(directory: &Path, bytes: &[u8]) -> Result<PathBuf, PlatformLibrariesError> {
-    let unwritable = |error: std::io::Error, path: &Path| {
+        .map(|root| root.join(release).join(target))
+        .find(|directory| directory.is_dir())
+    else {
+        let searched = roots
+            .iter()
+            .map(|root| root.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(PlatformLibrariesError::Unreadable(format!(
+            "krusty's platform libraries for Kotlin {release} on {target} are not made: looked in \
+             [{searched}]; run `just platform-libraries {release}` in a checkout, or set \
+             {DIRECTORY_VARIABLE} to a directory laid out as <release>/<target>/<module>.klib"
+        )));
+    };
+    let unreadable = |error: std::io::Error| {
         PlatformLibrariesError::Unreadable(format!(
-            "cannot write krusty's platform library to {}: {error}",
-            path.display()
+            "cannot read krusty's platform libraries in {}: {error}",
+            directory.display()
         ))
     };
-    let path = directory.join(format!("{:016x}.klib", content_name(bytes)));
-    if std::fs::read(&path).is_ok_and(|present| present == bytes) {
-        return Ok(path);
+    let mut libraries = Vec::new();
+    for entry in std::fs::read_dir(&directory).map_err(unreadable)? {
+        let path = entry.map_err(unreadable)?.path();
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "klib")
+        {
+            libraries.push(path);
+        }
     }
-    std::fs::create_dir_all(directory).map_err(|error| unwritable(error, directory))?;
-    // Threads of one process write the same library concurrently, so each stages its own file.
-    static STAGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let staging = directory.join(format!(
-        ".{}.{}.{}.tmp",
-        path.file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or_default(),
-        std::process::id(),
-        STAGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    std::fs::write(&staging, bytes).map_err(|error| unwritable(error, &staging))?;
-    std::fs::rename(&staging, &path).map_err(|error| {
-        let _ = std::fs::remove_file(&staging);
-        unwritable(error, &path)
-    })?;
-    Ok(path)
-}
-
-/// FNV-1a over `bytes`: a file name that differs between two krusty builds carrying different
-/// bytes, so neither rewrites the other's library. The bytes themselves are what is checked.
-fn content_name(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
-    })
+    if libraries.is_empty() {
+        return Err(PlatformLibrariesError::Unreadable(format!(
+            "krusty's platform library directory {} holds no .klib",
+            directory.display()
+        )));
+    }
+    libraries.sort();
+    Ok(libraries)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Arch, Os};
 
-    const LINUX_X64: NativeTarget = NativeTarget {
-        arch: Arch::X86_64,
-        os: Os::Linux,
-    };
-
-    #[test]
-    fn a_library_is_carried_for_its_exact_release_and_target_only() {
-        let table: &[CarriedLibrary] = &[
-            ("2.4.21", "linux_x64", b"posix 2.4.21"),
-            ("2.4.20", "linux_x64", b"posix 2.4.20"),
-            ("2.4.21", "linux_arm64", b"posix arm64"),
-        ];
-        assert_eq!(
-            carried(table, KotlinVersion::V2_4_21, LINUX_X64),
-            vec![b"posix 2.4.21".as_slice()]
-        );
-        assert_eq!(
-            carried(table, KotlinVersion::V2_5_0, LINUX_X64),
-            Vec::<&[u8]>::new()
-        );
+    fn scratch(name: &str) -> PathBuf {
+        let directory = std::env::temp_dir().join(format!(
+            "krusty-platform-libraries-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).expect("create the scratch directory");
+        directory
     }
 
     #[test]
-    fn a_library_is_written_once_and_rewritten_when_its_file_changed() {
-        let directory =
-            std::env::temp_dir().join(format!("krusty-platform-libraries-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&directory);
-        let path = write_out(&directory, b"library bytes").expect("write the library");
+    fn the_libraries_of_the_exact_release_and_target_are_listed_by_name() {
+        let root = scratch("listed");
+        let wanted = root.join("2.4.21").join("linux_x64");
+        std::fs::create_dir_all(&wanted).expect("create the directory");
+        std::fs::create_dir_all(root.join("2.5.0").join("linux_x64")).expect("another release");
+        std::fs::write(wanted.join("b.klib"), b"b").expect("write b");
+        std::fs::write(wanted.join("a.klib"), b"a").expect("write a");
+        std::fs::write(wanted.join("notes.txt"), b"x").expect("write a stray file");
         assert_eq!(
-            std::fs::read(&path).expect("read it back"),
-            b"library bytes"
+            libraries_in(std::slice::from_ref(&root), "2.4.21", "linux_x64")
+                .expect("find the libraries"),
+            vec![wanted.join("a.klib"), wanted.join("b.klib")]
         );
-        assert_eq!(
-            write_out(&directory, b"library bytes").expect("find the library"),
-            path
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_directory_that_is_not_made_is_an_error_naming_where_it_looked() {
+        let root = scratch("missing");
+        let error = libraries_in(std::slice::from_ref(&root), "2.4.21", "linux_x64")
+            .expect_err("nothing is made here");
+        let message = error.to_string();
+        assert!(
+            message.contains("are not made")
+                && message.contains(&root.display().to_string())
+                && message.contains("just platform-libraries 2.4.21"),
+            "{message}"
         );
-        std::fs::write(&path, b"tampered").expect("change the written library");
-        assert_eq!(
-            write_out(&directory, b"library bytes").expect("rewrite the library"),
-            path
-        );
-        assert_eq!(
-            std::fs::read(&path).expect("read it back"),
-            b"library bytes"
-        );
-        assert_eq!(
-            std::fs::read_dir(&directory)
-                .expect("list the cache")
-                .count(),
-            1,
-            "no staging file is left behind"
-        );
-        let _ = std::fs::remove_dir_all(&directory);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_directory_without_a_klib_is_an_error() {
+        let root = scratch("empty");
+        std::fs::create_dir_all(root.join("2.4.21").join("linux_x64")).expect("create");
+        let error = libraries_in(std::slice::from_ref(&root), "2.4.21", "linux_x64")
+            .expect_err("no library");
+        assert!(error.to_string().contains("holds no .klib"), "{error}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

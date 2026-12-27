@@ -11,6 +11,7 @@
 use super::collect_reachable;
 use krusty::fx_hash::{HashMap, HashSet};
 use krusty::ir::{CtorDelegateTarget, ExprId, IrExpr, IrFile};
+use krusty::jvm::physical_type::ir_ty_to_jvm;
 use krusty::types::Ty;
 
 pub(super) type SlotTypes = HashMap<u32, Ty>;
@@ -191,19 +192,48 @@ impl ConstructorSlots {
 /// positions are rewritten to their holder types by the following JVM pass from their separate
 /// exact coordinate map.
 pub(super) fn erase_delegation_targets(ir: &mut IrFile, under: &super::Under) {
+    let mut passed_to_scalars = Vec::new();
     for class in &mut ir.classes {
-        let delegations = class.secondary_ctors.iter_mut().filter_map(|constructor| {
-            match &mut constructor.delegate {
-                CtorDelegateTarget::This { target_params, .. }
-                | CtorDelegateTarget::Super { target_params, .. } => Some(target_params),
-                CtorDelegateTarget::ImplicitEnumBase => None,
-            }
-        });
-        for parameter in delegations
-            .flatten()
-            .chain(class.super_ctor_params.iter_mut())
-        {
+        for parameter in &mut class.super_ctor_params {
             *parameter = super::erase(parameter, under);
         }
+        collect_scalar_operands(
+            &class.super_args,
+            &class.super_ctor_params,
+            &mut passed_to_scalars,
+        );
+        for constructor in &mut class.secondary_ctors {
+            let (CtorDelegateTarget::This { target_params, .. }
+            | CtorDelegateTarget::Super { target_params, .. }) = &mut constructor.delegate
+            else {
+                continue;
+            };
+            for parameter in target_params.iter_mut() {
+                *parameter = super::erase(parameter, under);
+            }
+            collect_scalar_operands(
+                &constructor.delegate_args,
+                target_params,
+                &mut passed_to_scalars,
+            );
+        }
     }
+    // The stand-in for an omitted argument was typed as the value class, so it is `null`; where
+    // the parameter is the class's scalar carrier it is that carrier's zero.
+    for (argument, carrier) in passed_to_scalars {
+        let expression = &mut ir.exprs[argument as usize];
+        if matches!(expression, IrExpr::Const(krusty::ir::IrConst::Null)) {
+            *expression = IrExpr::Const(krusty::ir::IrConst::zero_for_value_type(carrier));
+        }
+    }
+}
+
+fn collect_scalar_operands(arguments: &[ExprId], parameters: &[Ty], out: &mut Vec<(ExprId, Ty)>) {
+    out.extend(
+        arguments
+            .iter()
+            .zip(parameters)
+            .filter(|(_, parameter)| ir_ty_to_jvm(parameter).is_jvm_scalar())
+            .map(|(&argument, &parameter)| (argument, parameter)),
+    );
 }

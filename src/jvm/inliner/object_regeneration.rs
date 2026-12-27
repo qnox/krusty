@@ -28,6 +28,7 @@ const GETSTATIC: u8 = 0xb2;
 const INTRINSICS: &str = "kotlin/jvm/internal/Intrinsics";
 
 /// The class an inlined call site got back from regenerating one anonymous object.
+#[derive(Clone)]
 pub struct RegeneratedObject {
     pub name: String,
     pub constructor_desc: String,
