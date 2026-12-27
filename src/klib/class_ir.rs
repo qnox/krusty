@@ -721,11 +721,9 @@ fn supertypes(ir: &IrFile, class: &IrClass) -> Option<Vec<Ty>> {
         .iter()
         .map(|interface| applied_supertype(class, interface))
         .collect::<Option<_>>()?;
-    if !class.superclass.matches("kotlin/Any") || supertypes.is_empty() {
-        let position = ir
-            .class_superclass_positions
-            .get(&class.fq_name_id())
-            .map_or(0, |position| *position as usize);
+    let written = ir.class_superclass_positions.get(&class.fq_name_id());
+    if !class.superclass.matches("kotlin/Any") || written.is_some() || supertypes.is_empty() {
+        let position = written.map_or(0, |position| *position as usize);
         supertypes.insert(
             position.min(supertypes.len()),
             applied_supertype(class, class.superclass)?,
