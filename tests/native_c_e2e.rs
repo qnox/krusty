@@ -8,6 +8,8 @@ mod abi;
 mod dependency_bodies;
 #[path = "native_c_e2e/dynamic_c_library.rs"]
 mod dynamic_c_library;
+#[path = "native_c_e2e/iconv.rs"]
+mod iconv;
 #[path = "native_c_e2e/interop.rs"]
 mod interop;
 #[path = "native_c_e2e/target_c_library.rs"]
