@@ -1324,12 +1324,9 @@ impl<'w, 'c> FirstUses<'w, 'c> {
                 .declarations
                 .contains(&declaration)
         });
-        // Named-class delegates run in its constructor. Anonymous delegates are explicit
-        // construction operands, evaluated on the enclosing rung by `expression`.
-        if !anonymous {
-            for delegation in &class.interface_delegations {
-                self.expression(delegation.value, uses);
-            }
+        // The constructor evaluates the delegate expressions, ahead of its initializers.
+        for delegation in &class.interface_delegations {
+            self.expression(delegation.value, uses);
         }
         for step in &class.init_order {
             match step {
@@ -1416,16 +1413,6 @@ impl<'w, 'c> FirstUses<'w, 'c> {
                 .local_superclass_declaration(declaration, class)
         }) {
             uses.nested.push((0, Closure::Superclass(superclass)));
-        }
-        // The constructor evaluates each delegate expression after its superclass call.
-        let delegates = class
-            .interface_delegations
-            .iter()
-            .map(|delegation| delegation.value)
-            .collect::<Vec<_>>();
-        if !delegates.is_empty() {
-            uses.nested
-                .push((0, constructor_code(declaration, delegates, namespace)));
         }
         for method in &class.methods {
             let roots = callable_roots(&method.params, &method.body);

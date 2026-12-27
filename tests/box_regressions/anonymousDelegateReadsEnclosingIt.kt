@@ -14,4 +14,12 @@ fun wrap(it: I): I = object : I by make({ it }) {}
 
 fun fromLambda(source: I): I = source.let { object : I by make({ it }) {} }
 
-fun box(): String = wrap(Impl("O")).value() + fromLambda(Impl("K")).value()
+// The delegate's captures are the constructor's first, before what the body reads.
+fun <T : I> delegateFirst(t: T, suffix: String): I = object : I by t {
+    val kept = suffix
+}
+
+fun box(): String {
+    val result = wrap(Impl("O")).value() + fromLambda(Impl("K")).value()
+    return delegateFirst(Impl(result), "unused").value()
+}

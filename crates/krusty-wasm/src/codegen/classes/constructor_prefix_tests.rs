@@ -1298,6 +1298,9 @@ fn enclosing_receivers_stay_stored_for_initializer_and_member_reads() {
     );
 }
 
+/// A state machine's frame is no closure: it has no constructor prefix. It may keep a shared
+/// holder in a field its own code fills, or one an ordinary constructor parameter stores. Any
+/// other transport of a holder into such a field still declines.
 #[test]
 fn a_frame_keeps_shared_holders_it_fills_or_its_parameters_store() {
     let element = Ty::Int;
