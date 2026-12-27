@@ -957,6 +957,9 @@ enum Closure<'w> {
     /// A local superclass whose constructor receives this class's constructor-prefix parameters
     /// directly, without reading backing fields of this class.
     Superclass(DeclId),
+    /// Enclosing-instance receiver forwarded to an inner superclass constructor between default
+    /// parameters and explicit super-constructor arguments.
+    SuperOuter(u32, bool),
     /// A local function referenced or called in constructor code: its captures follow the
     /// enclosing closure's own reads, and unshared value captures come from the constructor
     /// parameters rather than storage fields.
@@ -1207,6 +1210,13 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             Closure::Superclass(superclass) => {
                 self.superclass_captures(superclass, &mut closure_uses);
             }
+            Closure::SuperOuter(field, in_constructor) => {
+                if in_constructor {
+                    closure_uses.direct.push(field);
+                } else {
+                    self.stored_use(field, &mut closure_uses);
+                }
+            }
             Closure::DelegateDispatch(field) => self.stored_use(field, &mut closure_uses),
         }
         closure_uses.nested.sort_by_key(|(position, _)| *position);
@@ -1352,11 +1362,16 @@ impl<'w, 'c> FirstUses<'w, 'c> {
         self.use_site = CaptureUseSite::Body;
         // The primary constructor is the class's first declaration. Its superclass constructor
         // call includes a local superclass.
-        let primary = class
+        let defaults = class
             .props
             .iter()
             .filter_map(|property| property.default)
-            .chain(class.base_args.iter().copied().filter(|argument| {
+            .collect::<Vec<_>>();
+        let base_args = class
+            .base_args
+            .iter()
+            .copied()
+            .filter(|argument| {
                 !declaration
                     .and_then(|declaration| {
                         self.checker
@@ -1364,15 +1379,38 @@ impl<'w, 'c> FirstUses<'w, 'c> {
                             .get(&declaration)
                     })
                     .is_some_and(|forwarded| forwarded.contains(argument))
-            }))
-            .collect();
+            })
+            .collect::<Vec<_>>();
         let namespace = if anonymous {
             CaptureReadNamespace::ConstructionStorage
         } else {
             CaptureReadNamespace::OwnStorage
         };
-        uses.nested
-            .push((0, constructor_code(declaration, primary, namespace)));
+        if !defaults.is_empty() {
+            uses.nested
+                .push((0, constructor_code(declaration, defaults, namespace)));
+        }
+        if let Some(field) = declaration
+            .and_then(|declaration| {
+                self.checker
+                    .resolved_primary_ctor_delegations
+                    .get(&declaration)
+            })
+            .and_then(|delegation| match delegation.target {
+                super::ResolvedCtorDelegationTarget::Super {
+                    implicit_outer: Some(super_outer),
+                    ..
+                } => enclosing_classifier_capture_field(self.captures, super_outer),
+                _ => None,
+            })
+        {
+            uses.nested
+                .push((0, Closure::SuperOuter(field, declaration.is_some())));
+        }
+        if !base_args.is_empty() {
+            uses.nested
+                .push((0, constructor_code(declaration, base_args, namespace)));
+        }
         if let Some(superclass) = declaration.and_then(|declaration| {
             self.checker
                 .local_superclass_declaration(declaration, class)
@@ -1850,6 +1888,19 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             }
             _ => {}
         }
+        if let Some(super::StmtLowering::SuperPropertyWrite { target }) =
+            checker.stmt_lowers.get(&statement)
+        {
+            if let Some(field) = target.receiver.classifier.and_then(|declaration| {
+                enclosing_class_capture_field(checker, self.captures, declaration)
+            }) {
+                if self.use_site == CaptureUseSite::Constructor {
+                    uses.direct.push(field);
+                } else {
+                    self.stored_use(field, uses);
+                }
+            }
+        }
         if let Some(field) = checker
             .class_capture_uses
             .writes
@@ -1890,6 +1941,39 @@ impl<'w, 'c> FirstUses<'w, 'c> {
     }
 }
 
+fn enclosing_class_capture_field(
+    checker: &super::Checker<'_>,
+    captures: &[AnonymousObjectCapture],
+    declaration: crate::fir::DeclarationId,
+) -> Option<u32> {
+    let classifier = checker
+        .resolved_index?
+        .classifier_header(declaration)?
+        .classifier;
+    enclosing_classifier_capture_field(captures, classifier)
+}
+
+fn enclosing_classifier_capture_field(
+    captures: &[AnonymousObjectCapture],
+    classifier: crate::types::TypeName,
+) -> Option<u32> {
+    let role = super::ReceiverDeclarationRole::EnclosingClass(classifier);
+    let field = captures.iter().position(|capture| {
+        matches!(
+            capture.source,
+            AnonymousObjectCaptureSource::EnclosingInstance { .. }
+        ) && capture.receiver_role == Some(role)
+    })?;
+    u32::try_from(field).ok()
+}
+
+fn push_unique_capture_field(uses: &mut HashMap<ExprId, Vec<u32>>, expression: ExprId, field: u32) {
+    let fields = uses.entry(expression).or_default();
+    if !fields.contains(&field) {
+        fields.push(field);
+    }
+}
+
 /// Implicit-receiver reads whose declaration role is one of `captures`, at the expression that
 /// reads the receiver. A local delegate's `by` expression is the accessor's body, not a direct
 /// read of the enclosing closure, so its dispatch receiver is left out.
@@ -1924,7 +2008,17 @@ fn receiver_expression_uses(
         uses.entry(expression).or_default().push(field);
     }
     for (&expression, &identity) in &checker.implicit_receiver_identities {
-        let Some(role) = scope.implicit_receiver_role(identity) else {
+        let Some(role) = scope.implicit_receiver_role(identity).or_else(|| {
+            let declaration = checker
+                .implicit_receiver_selections
+                .get(&expression)?
+                .classifier?;
+            let classifier = checker
+                .resolved_index?
+                .classifier_header(declaration)?
+                .classifier;
+            Some(super::ReceiverDeclarationRole::EnclosingClass(classifier))
+        }) else {
             continue;
         };
         if delegate_dispatch_matches(checker, expression, captures, Some(role)) {
@@ -1934,6 +2028,7 @@ fn receiver_expression_uses(
             matches!(
                 capture.source,
                 AnonymousObjectCaptureSource::ImplicitReceiver { .. }
+                    | AnonymousObjectCaptureSource::EnclosingInstance { .. }
             ) && capture.receiver_role == Some(role)
         }) else {
             continue;
@@ -1941,7 +2036,16 @@ fn receiver_expression_uses(
         let Some(field) = u32::try_from(field).ok() else {
             continue;
         };
-        uses.entry(expression).or_default().push(field);
+        push_unique_capture_field(&mut uses, expression, field);
+    }
+    for (&expression, target) in checker.resolved_super_calls.iter() {
+        let Some(declaration) = target.receiver.classifier else {
+            continue;
+        };
+        let Some(field) = enclosing_class_capture_field(checker, captures, declaration) else {
+            continue;
+        };
+        push_unique_capture_field(&mut uses, expression, field);
     }
     uses
 }
