@@ -237,7 +237,10 @@ impl Emitter<'_> {
             ..
         } = *self.ir.expr(value)
         {
-            if let Some(boxed) = self.reboxed_smart_cast_operand(value, arg) {
+            if let Some(boxed) = self
+                .reboxed_smart_cast_operand(value, arg)
+                .filter(|_| !ir_ty_to_jvm(&ret).is_jvm_scalar())
+            {
                 let source = self.emit_consumed_operand(boxed, code);
                 self.adapt_physical_operand_for(value, source, ret, code);
                 return;

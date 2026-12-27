@@ -53,6 +53,16 @@ fun returnedArm(value: Any?): Int? {
     return null
 }
 
+fun convertedToChar(value: Any): Char {
+    if (value is Int) return value.toChar()
+    return '?'
+}
+
+fun convertedToBoxedLong(value: Any): Long? {
+    if (value is Int) return value.toLong()
+    return null
+}
+
 fun box(): String {
     val described = listOf(
         argumentOfWhen(true),
@@ -77,5 +87,7 @@ fun box(): String {
     if (charArm('q') != 'q' || charArm(1) != null) return "char arm"
     if (ifArm(false) != false || ifArm(null) != null) return "if arm"
     if (returnedArm(9) != 9 || returnedArm("x") != null) return "returned arm"
+    if (convertedToChar(65) != 'A' || convertedToChar("x") != '?') return "converted to char"
+    if (convertedToBoxedLong(4) != 4L || convertedToBoxedLong("x") != null) return "converted to long"
     return "OK"
 }
