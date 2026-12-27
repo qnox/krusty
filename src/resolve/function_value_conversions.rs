@@ -21,6 +21,16 @@ use crate::types::{FnSig, Ty, TyKind};
 
 use super::{Checker, CheckerScope};
 
+/// The function-value conversion a value takes before a functional interface wraps it: kotlinc
+/// converts `value` to the interface method's function type first, so what the interface wraps is
+/// the converted value.
+#[derive(Clone, Copy, Debug)]
+pub struct SamOperandConversion {
+    pub from: Ty,
+    pub to: Ty,
+    pub keeps_null: bool,
+}
+
 impl Checker<'_> {
     pub(super) fn sam_argument_allows_unit_coercion(&self, argument: ExprId) -> bool {
         matches!(
@@ -98,6 +108,36 @@ impl Checker<'_> {
             }
             None => self.recorded_expression_type_for_expected(scope, argument, nominal, expected),
         }
+    }
+
+    /// The conversion `argument`, of type `nominal`, takes before `sam` wraps it. A literal or a
+    /// callable reference takes the method's shape where it is checked, so neither is converted.
+    pub(super) fn sam_operand_conversion(
+        &self,
+        scope: &CheckerScope<'_>,
+        argument: ExprId,
+        nominal: Ty,
+        sam: &crate::symbol_resolver::SamSignature,
+    ) -> Option<SamOperandConversion> {
+        if matches!(
+            self.file.expr(argument),
+            Expr::Lambda { .. } | Expr::CallableRef { .. }
+        ) {
+            return None;
+        }
+        let method = sam.argument_function_shape();
+        let expected = if nominal.admits_null() {
+            Ty::nullable(method)
+        } else {
+            method
+        };
+        let from = self.function_value_conversion_source(scope, argument, nominal, expected)?;
+        let keeps_null = from.admits_null();
+        Some(SamOperandConversion {
+            from,
+            to: if keeps_null { expected } else { method },
+            keeps_null,
+        })
     }
 
     /// Whether a function type returning `expected` admits a value whose result is not `Unit`
