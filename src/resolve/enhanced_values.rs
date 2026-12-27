@@ -14,8 +14,11 @@
 //! after typing, so they never take part in selection or inference;
 //! [`super::platform_value_narrowing`] consumes them to decide kotlinc's implicit not-null casts.
 
-use super::{Checker, Local, ReceiverFnValueOrigin, ResolvedCall, ResolvedConstructor};
-use crate::ast::ExprId;
+use super::scope::{NarrowPath, PathRoot};
+use super::{
+    Checker, CheckerScope, Local, ReceiverFnValueOrigin, ResolvedCall, ResolvedConstructor,
+};
+use crate::ast::{Expr, ExprId};
 use crate::fx_hash::HashMap;
 use crate::libraries::{GenericSig, TypeEnhancement};
 use crate::types::{Ty, TyKind, TypeName};
@@ -112,7 +115,12 @@ impl Checker<'_> {
     }
 
     /// Record that `read` reads `local` at its declared type.
-    pub(super) fn record_enhanced_local_read(&mut self, read: ExprId, local: &Local) {
+    pub(super) fn record_enhanced_local_read(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        read: ExprId,
+        local: &Local,
+    ) {
         if !matches!(local.origin, ReceiverFnValueOrigin::Local) || local.ty != local.declared_ty {
             self.enhanced_locals.reads.remove(&read);
             return;
@@ -123,7 +131,34 @@ impl Checker<'_> {
             .get(&local.flow_identity)
             .filter(|fact| fact.declared == local.declared_ty)
         {
-            self.enhanced_locals.reads.insert(read, fact.value.clone());
+            let mut marks = fact.value.clone();
+            let path = NarrowPath::root_only(PathRoot::Value(local.flow_identity));
+            if self.lookup_path_narrowing(scope, &path).is_some() {
+                marks = marks.proven_present();
+            }
+            self.enhanced_locals.reads.insert(read, marks);
+        } else {
+            self.enhanced_locals.reads.remove(&read);
+        }
+    }
+
+    /// A read of a property typed by its class's type parameter may be `null` according to Java
+    /// when the receiver's type argument may (`Box(javaValue()).item`). A getter the provider
+    /// already marks carries its own marks.
+    pub(super) fn record_property_use_warning(&mut self, read: ExprId, property: &ResolvedCall) {
+        let receiver = self.checked_call_receiver(read).map(|receiver| {
+            (
+                self.expr_types[receiver.0 as usize],
+                self.value_enhancement(receiver),
+            )
+        });
+        if self
+            .call_result_enhancement(property, receiver, None)
+            .warns_on_use()
+        {
+            self.enhanced_locals
+                .reads
+                .insert(read, TypeEnhancement::NONE.with_use_warning(true));
         } else {
             self.enhanced_locals.reads.remove(&read);
         }
@@ -170,6 +205,12 @@ impl Checker<'_> {
         if let Some(result) = self.enhanced_locals.lambda_results.get(&e) {
             return function_result_enhancement(self.expr_types[e.0 as usize], result);
         }
+        if let Some(marks) = self.branch_value_enhancement(e) {
+            return marks;
+        }
+        if let Expr::Index { array, .. } = self.file.expr(e) {
+            return self.indexed_value_enhancement(e, *array);
+        }
         if let Some(constructor) = self.resolved_constructors.get(&e) {
             return self.constructor_result_enhancement(e, constructor);
         }
@@ -177,17 +218,22 @@ impl Checker<'_> {
             // A Java getter read as a property produces the getter's result, marked where the
             // declaration is enhanced not-null, as for the call it stands for. A result over the
             // receiver's type parameters takes its marks from the receiver, which this read does
-            // not bind.
-            if let Some(super::ExprLowering::MemberPropertyRead {
-                accessor: Some(accessor),
-                ..
-            }) = self.expr_lowers.get(&e)
-            {
-                if accessor.enhanced_result.declared.is_none() {
-                    return accessor.enhanced_result.marks.clone();
+            // not bind. A receiver-less read, as of a Java static field, takes its getter's marks.
+            let getter = match self.expr_lowers.get(&e) {
+                Some(super::ExprLowering::MemberPropertyRead {
+                    accessor: Some(accessor),
+                    ..
+                }) => Some(accessor.as_ref()),
+                Some(super::ExprLowering::TopLevelPropertyGet(access)) => {
+                    Some(&access.property.getter)
                 }
-            }
-            return TypeEnhancement::NONE;
+                _ => None,
+            };
+            return getter
+                .filter(|getter| getter.enhanced_result.declared.is_none())
+                .map_or(TypeEnhancement::NONE, |getter| {
+                    getter.enhanced_result.marks.clone()
+                });
         };
         let receiver = self.checked_call_receiver(e).map(|receiver| {
             (
@@ -200,6 +246,46 @@ impl Checker<'_> {
             .then(|| self.resolved_call_arg_slots.get(&e))
             .flatten();
         self.call_result_enhancement(call, receiver, arguments)
+    }
+
+    /// The marks of `array[...]`: those of the selected `get` on `array`, or of the element where
+    /// the array itself is indexed.
+    fn indexed_value_enhancement(&self, e: ExprId, array: ExprId) -> TypeEnhancement {
+        let receiver = (
+            self.expr_types[array.0 as usize],
+            self.value_enhancement(array),
+        );
+        match self.resolved_calls.get(&e) {
+            Some(call) => self.call_result_enhancement(call, Some(receiver), None),
+            None if receiver.0.non_null().array_elem().is_some() => receiver.1.argument(0).clone(),
+            None => TypeEnhancement::NONE,
+        }
+    }
+
+    /// The marks of a block, `if`, `when` or `try`, `None` for any other expression. Its type is
+    /// the common supertype of what its branches produce, so it may be `null` according to Java
+    /// only where every branch may, a branch that only jumps included. It carries no enhancement
+    /// to guard: each branch value is committed to the expected type on its own. An elvis keeps no
+    /// mark, as in kotlinc.
+    fn branch_value_enhancement(&self, e: ExprId) -> Option<TypeEnhancement> {
+        let branches = match self.file.expr(e) {
+            Expr::Block { trailing, .. } => trailing.iter().copied().collect(),
+            Expr::If {
+                then_branch,
+                else_branch: Some(else_branch),
+                ..
+            } => vec![*then_branch, *else_branch],
+            Expr::When { arms, .. } => arms.iter().map(|arm| arm.body).collect(),
+            Expr::Try { body, catches, .. } => std::iter::once(*body)
+                .chain(catches.iter().map(|catch| catch.body))
+                .collect::<Vec<_>>(),
+            _ => return None,
+        };
+        let warns = !branches.is_empty()
+            && branches
+                .into_iter()
+                .all(|branch| self.value_enhancement(branch).warns_on_use());
+        Some(TypeEnhancement::NONE.with_use_warning(warns))
     }
 
     /// Whether the value passed to `parameter` of the member call `call` is expected at a type
@@ -373,7 +459,7 @@ impl Checker<'_> {
             .into_iter()
             .find(|(owner, _, _)| *owner == target)?;
         if !marks.has_marked_arguments() {
-            return Some((applied, TypeEnhancement::new(marks.head(), Vec::new())));
+            return Some((applied, marks.with_arguments(Vec::new())));
         }
         let declaration = self.resolver().classifier(class)?;
         let parameters = declaration.type_params();
@@ -394,8 +480,7 @@ impl Checker<'_> {
                 .position(|parameter| parameter == name)
                 .map(|index| marks.argument(index).clone())
         };
-        let view_marks = TypeEnhancement::new(
-            marks.head(),
+        let view_marks = marks.with_arguments(
             symbolic_view
                 .type_args()
                 .iter()
