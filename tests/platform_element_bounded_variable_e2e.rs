@@ -24,9 +24,9 @@ val propertyResult = id(System.lineSeparator())
 
 fun constructed() = C(System.lineSeparator())
 
-fun boxedInt() = id(Integer.valueOf(1))
+fun boxedInt() = id(Integer.decode("1"))
 
-fun constructedInt() = C(Integer.valueOf(1))
+fun constructedInt() = C(Integer.decode("1"))
 
 fun orderedNames(dir: File): List<String>? = dir.listFiles()?.ordered()?.map { nameOf(it) }
 
