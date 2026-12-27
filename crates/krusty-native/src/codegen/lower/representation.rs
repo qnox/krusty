@@ -579,7 +579,25 @@ impl BodyLowering<'_, '_, '_> {
             (Some(Carrier::Ref), Carrier::Scalar(_, _)) => {
                 // The TARGET's own type, not one recovered from its carrier: a carrier cannot tell
                 // a `UByte` from a `Boolean`, and each unboxes through its own descriptor.
-                let ty = target_ty.non_null();
+                let mut ty = target_ty.non_null();
+                // A value whose type is a type parameter bounded by a primitive or unsigned type
+                // (`T : Byte`, `T : UInt`) is read at another width by a conversion or a widening
+                // (`UInt.toInt()`, `a..b`). The box in hand is the bound's: it is unboxed as that
+                // type, which checks it, and the number is converted from there. Unboxing it as the
+                // target would reject a box that is exactly what it should be.
+                let mut converts_from = None;
+                if let Some(krusty::types::TyKind::TyParam(_, bound)) =
+                    source.map(|source| source.non_null().kind())
+                {
+                    let bound = bound.non_null();
+                    if bound != ty
+                        && box_suffix(bound).is_some()
+                        && self.carrier(bound) != Carrier::Ref
+                    {
+                        converts_from = Some(bound);
+                        ty = bound;
+                    }
+                }
                 let Some(suffix) = box_suffix(ty) else {
                     return Err(declined!("an unboxing to `{ty:?}`"));
                 };
@@ -592,7 +610,12 @@ impl BodyLowering<'_, '_, '_> {
                 if let Some(scalar) = unboxed {
                     self.unboxed_from.insert(scalar, (value, ty));
                 }
-                Ok(unboxed)
+                match (converts_from, unboxed) {
+                    (Some(bound), Some(unboxed)) if !self.terminated => {
+                        self.convert_carriers(unboxed, Some(bound), target_ty)
+                    }
+                    _ => Ok(unboxed),
+                }
             }
             (Some(Carrier::Scalar(from, signed)), Carrier::Scalar(to, _)) => {
                 Ok(Some(self.resize(value, from, signed, to)))

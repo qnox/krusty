@@ -1391,6 +1391,8 @@ KRef kt_box_ulong(kt_long value);
 
 kt_byte    kt_unbox_byte(KRef value);
 kt_short   kt_unbox_short(KRef value);
+/* Throws `ClassCastException`: `object` is not an instance of `type`. */
+void       kt_fail_cast(KRef object, const KType *type);
 kt_int     kt_unbox_int(KRef value);
 kt_long    kt_unbox_long(KRef value);
 kt_char    kt_unbox_char(KRef value);
