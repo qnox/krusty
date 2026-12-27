@@ -653,12 +653,32 @@ mod tests {
     fn kotlin_wasm_2_4_keeps_a_companion_lazy_with_only_default_storage() {
         let (class, steps) = leaf();
         let profile = ReferenceProfile::of_release(KotlinVersion::V2_4_21);
-        let triggers = wasm_triggers(profile, class, &steps, |owner| {
-            owner != class && steps.contains(&OwnStatics(owner))
-        });
+        let triggers = wasm_triggers(
+            profile,
+            class,
+            &steps,
+            |owner| owner != class && steps.contains(&OwnStatics(owner)),
+            false,
+        );
         assert!(triggers.on_static_use.contains(&OwnStatics(class)));
         assert!(!triggers.on_static_use.contains(&Companion(class)));
         assert!(triggers.on_constructor_entry.contains(&Companion(class)));
+    }
+
+    #[test]
+    fn kotlin_wasm_2_4_constructs_a_value_class_without_starting_its_companion() {
+        let (class, steps) = leaf();
+        let has_initializers = |owner| owner != class && steps.contains(&OwnStatics(owner));
+        let old = ReferenceProfile::of_release(KotlinVersion::V2_4_21);
+        let triggers = wasm_triggers(old, class, &steps, has_initializers, true);
+        assert!(!triggers.on_constructor_entry.contains(&Companion(class)));
+        assert!(!triggers.before_arguments.contains(&Companion(class)));
+        let fixed = ReferenceProfile::of_release(KotlinVersion::V2_5_0);
+        let triggers = wasm_triggers(fixed, class, &steps, has_initializers, true);
+        assert!(
+            triggers.before_arguments.contains(&Companion(class))
+                || triggers.on_constructor_entry.contains(&Companion(class))
+        );
     }
 
     #[test]
