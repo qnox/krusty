@@ -812,6 +812,9 @@ impl Checker<'_> {
         let written = collect_loop_entry_writes(self.file, parts, &entry);
         for (name, binding) in entry {
             let definite = written.definite.contains(&binding.flow_identity);
+            // Only a plain assignment ends the variable's own smart cast at the loop's entry and
+            // exit; an operator write (`i++`, `s += x`) leaves it, as in kotlinc. Proofs about
+            // members of the value it may replace are dropped either way.
             if definite || written.compound.contains(&binding.flow_identity) {
                 scope.forget_paths_rooted_at(&PathRoot::Value(binding.flow_identity));
                 if definite {
@@ -831,10 +834,14 @@ impl Checker<'_> {
                         )
                     });
                     self.record_local_read_fact(scope, &name, proved);
-                } else {
-                    // Only a plain assignment ends the variable's smart cast at the loop entry; an
-                    // operator write (`i++`, `i += 1`) leaves the proof in place, as in kotlinc.
-                    scope.narrow_local(&name, None);
+                } else if let Some(exit) = &exit {
+                    // The write checked inside the body ended the entry's proof; past the loop
+                    // the variable still reads as it did at the entry.
+                    let proved = exit.entry_reads.get(&binding.flow_identity).copied();
+                    let declared = self.lookup(scope, &name).map(|local| local.declared_ty);
+                    if proved != declared {
+                        self.record_local_read_fact(scope, &name, proved);
+                    }
                 }
             }
         }
