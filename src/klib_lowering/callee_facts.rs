@@ -981,6 +981,20 @@ impl<'a> KlibCalleeFacts<'a> {
         }
     }
 
+    /// Whether `identity` is the `coroutineContext` intrinsic, which body lowering realizes as a
+    /// read of the context of the body's own continuation: no declaration of it is emitted.
+    pub(crate) fn coroutine_context(
+        &self,
+        identity: &KlibDependencyCallable,
+    ) -> Result<bool, super::decline::KlibBodyDeclineReason> {
+        match self.get(identity) {
+            Some(KlibCalleeFact::Selected(callables)) => {
+                super::continuation_intrinsics::is_coroutine_context(callables[0])
+            }
+            Some(KlibCalleeFact::Ambiguous) | None => Ok(false),
+        }
+    }
+
     /// The `suspendCoroutineUninterceptedOrReturn` call shape `identity` is, authenticated against
     /// its serialized declaration; `None` for any other declaration.
     pub(super) fn unintercepted_suspension(

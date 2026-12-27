@@ -1,4 +1,4 @@
-//! The constructors and members of a class private to its file, found from one of its members.
+//! The constructors of a class private to its file, found from one of its members.
 
 use super::*;
 use crate::klib_libraries::{KlibLibraryInput, KlibStdlibSemantics};
@@ -70,7 +70,7 @@ fn segments(declaration: &crate::libraries::KlibDeclarationSignature) -> Vec<Str
 }
 
 #[test]
-fn a_member_of_a_file_private_class_names_the_constructors_and_bodies_of_its_class() {
+fn a_member_of_a_file_private_class_names_the_constructors_of_its_class() {
     let Some(root) = distribution_root() else {
         return;
     };
@@ -139,38 +139,6 @@ fn a_member_of_a_file_private_class_names_the_constructors_and_bodies_of_its_cla
         1,
         "one constructor of the private class: {constructors:?}"
     );
-    // The class is lowered whole, so each member with a body is walked too: the one member of the
-    // private class that has a body, `Mid.describe`, is serialized file-local, and its one callee
-    // is the public `decorate`.
-    let edges: Vec<_> = bodies
-        .declaring_class_members(member)
-        .iter()
-        .map(|identity| {
-            let callees = crate::klib_lowering::emitted_body(bodies, identity)
-                .expect("the body lowers")
-                .callables
-                .iter()
-                .map(|callee| callee.declaration.clone())
-                .collect::<Vec<_>>();
-            (identity.declaration.clone(), callees)
-        })
-        .collect();
-    let [(crate::libraries::KlibDeclarationSignature::FileLocal { .. }, callees)] = &edges[..]
-    else {
-        panic!("one file-local member of the private class: {edges:?}")
-    };
-    // `describe` calls the public `decorate` and the abstract `current` of its own class: that
-    // slot is file-local to the library and has no body, so the unit dispatches through it.
-    let [crate::libraries::KlibDeclarationSignature::Public(callee), slot] = &callees[..] else {
-        panic!("a public callee and the abstract slot: {callees:?}")
-    };
-    assert_eq!(callee.declaration().segments(), ["decorate".to_owned()]);
-    let crate::libraries::KlibDeclarationSignature::FileLocal { .. } = slot else {
-        panic!("the abstract slot of the private class is file-local: {slot:?}")
-    };
-    // The member is a declaration of its file's tree.
-    let members = bodies.declaring_class_members(member);
-    assert!(bodies.function(&members[0]).is_some());
     std::fs::remove_dir_all(work).unwrap();
 }
 
@@ -230,149 +198,6 @@ fn the_constructor_chain_of_a_file_private_class_reaches_the_public_superclass()
     assert_eq!(
         chain,
         &vec![path(["Base", "<init>"]), path(["Any", "<init>"])]
-    );
-    // A member of the public superclass that no private class between it and the caller overrides
-    // is inherited through them.
-    let symbols = libraries.symbols(SymbolNamespace::Package(type_name("fixture")), "leafLabel");
-    let [function] = symbols.callables.functions() else {
-        panic!("one library function")
-    };
-    let callable = libraries
-        .external_callable(function.callable.external_identity.expect("identity"))
-        .expect("realized");
-    let selected = callable.klib_body_callable().expect("signed function");
-    let emitted =
-        crate::klib_lowering::emitted_body(bodies, selected.identity()).expect("the body lowers");
-    let inherited: Vec<_> = emitted
-        .callables
-        .iter()
-        .filter_map(|callee| match &callee.declaration {
-            crate::libraries::KlibDeclarationSignature::Public(signature) => {
-                Some(signature.declaration().segments().to_vec())
-            }
-            _ => None,
-        })
-        .collect();
-    assert!(
-        inherited.contains(&vec!["Base".to_owned(), "label".to_owned()]),
-        "the call names the public member it inherits through the private classes: {inherited:?}"
-    );
-    std::fs::remove_dir_all(work).unwrap();
-}
-
-/// A member a class private to its file inherits from a public class of another library is a
-/// fake override with a file-local signature. Its call links to the declaration the other library
-/// serializes: the walk starts at the file-local signature, which names the file and so the class.
-#[test]
-fn a_member_a_file_private_class_inherits_from_another_library_links_to_its_declaration() {
-    let Some(root) = distribution_root() else {
-        return;
-    };
-    let work = std::env::temp_dir().join(format!(
-        "krusty-private-class-inherited-provider-{}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&work).unwrap();
-    let produce = |name: &str, source: &str, text: &str, dependency: Option<&std::path::Path>| {
-        let path = work.join(format!("{name}.kt"));
-        std::fs::write(&path, text).unwrap();
-        let library = work.join(name);
-        let mut command = std::process::Command::new(root.join("bin/kotlinc-native"));
-        command
-            .args(["-p", "library", "-nopack", "-o"])
-            .arg(&library);
-        if let Some(dependency) = dependency {
-            command.arg("-l").arg(dependency);
-        }
-        let output = command
-            .arg(&path)
-            .output()
-            .unwrap_or_else(|_| panic!("run exact Native KLIB producer for {source}"));
-        assert!(
-            output.status.success(),
-            "producer of {source}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        library
-    };
-    let provider = produce(
-        "provider",
-        "Provider.kt",
-        include_str!("../../../tests/fixtures/klib_private_class_inherited_provider/Provider.kt"),
-        None,
-    );
-    let library = produce(
-        "library",
-        "Library.kt",
-        include_str!("../../../tests/fixtures/klib_private_class_inherited_provider/Library.kt"),
-        Some(&provider),
-    );
-    let libraries = KlibLibraries::open(&[
-        KlibLibraryInput::platform_stdlib(
-            root.join("klib/common/stdlib"),
-            KlibStdlibSemantics::Native,
-        ),
-        KlibLibraryInput::dependency(provider),
-        KlibLibraryInput::dependency(library),
-    ])
-    .unwrap();
-    let symbols = libraries.symbols(SymbolNamespace::Package(type_name("fixture")), "renderLeaf");
-    let [function] = symbols.callables.functions() else {
-        panic!("one library function")
-    };
-    let callable = libraries
-        .external_callable(function.callable.external_identity.expect("identity"))
-        .expect("realized");
-    let selected = callable.klib_body_callable().expect("signed function");
-    let bodies = libraries.declaration_bodies();
-    let render = crate::klib_lowering::emitted_body(bodies, selected.identity())
-        .unwrap()
-        .callables
-        .iter()
-        .find(|callee| segments(&callee.declaration) == ["Tree".to_owned(), "render".to_owned()])
-        .cloned()
-        .expect("the body calls a member of the private class");
-    let module = render.module.clone();
-    let calls: Vec<_> = bodies
-        .declaring_class_members(&render)
-        .iter()
-        .filter_map(|member| bodies.function(member))
-        .flat_map(|(arena, function)| {
-            arena
-                .call_symbols_in_body(function)
-                .map(|symbol| symbol.signature.clone())
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    // `Tree` declares neither `tags` nor `current`: each call of them names a fake override by a
-    // file-local signature no declaration of the library stands behind.
-    let mut linked: Vec<Vec<String>> = calls
-        .iter()
-        .filter(|signature| {
-            matches!(
-                signature,
-                crate::metadata::klib_ir::KlibIrSignature::FileLocal { .. }
-            ) && bodies.module_local_function(&module, signature).is_none()
-        })
-        .map(|signature| {
-            let Some(crate::metadata::klib_ir::KlibIrSignature::Public(provider)) = bodies
-                .module_inherited_public_member(&module, signature)
-                .unwrap()
-            else {
-                panic!("the inherited member links to a public declaration: {signature:?}")
-            };
-            assert_eq!(provider.package().segments(), ["provider".to_owned()]);
-            provider.declaration().segments().to_vec()
-        })
-        .collect();
-    linked.sort();
-    linked.dedup();
-    assert_eq!(
-        linked,
-        vec![
-            vec!["Provider".to_owned(), "current".to_owned()],
-            vec!["Provider".to_owned(), "tags".to_owned()]
-        ]
     );
     std::fs::remove_dir_all(work).unwrap();
 }

@@ -107,50 +107,6 @@ pub(super) fn emitted_dependency_callables(
         .collect())
 }
 
-/// The members `source` calls with arguments left out whose defaults a declaration owns, by the
-/// identity of that declaration: each is reached through the entry that fills the defaults in,
-/// then dispatches on the receiver, as kotlinc's caller-side module builds it from the defaults
-/// the KLIB declares.
-pub(super) fn omitted_default_members(
-    source: &CheckedIrFile<'_>,
-) -> Result<Vec<KlibDependencyCallable>, String> {
-    let mut members = Vec::new();
-    for expression in crate::ir::emitted_body_roots(&source.ir)
-        .into_iter()
-        .flat_map(|root| crate::ir::value_namespace_expressions(&source.ir, root))
-    {
-        let IrExpr::Call { callee, .. } = source.ir.expr(expression) else {
-            continue;
-        };
-        let Callee::External {
-            target,
-            default_provider,
-            defaults,
-            ..
-        } = &**callee
-        else {
-            continue;
-        };
-        if defaults.is_empty() {
-            continue;
-        }
-        let provider = source
-            .callables
-            .callable(default_provider.unwrap_or(*target))
-            .ok_or("a call omitting arguments has no frozen provider fact")?;
-        if !provider.is_member_function() {
-            continue;
-        }
-        let Some(identity) = provider.dependency_callable.clone() else {
-            continue;
-        };
-        if !members.contains(&identity) {
-            members.push(identity);
-        }
-    }
-    Ok(members)
-}
-
 /// The dependency interface members the classes of `ir` inherit with a body and do not override.
 /// A target that dispatches through interface records calls each of them from its class's record,
 /// so they are emitted uses even though no expression of the file calls them.
@@ -230,9 +186,6 @@ pub(super) struct ClosureRoots<'r, 'a> {
     /// The dependency members the emitted source calls through dispatch, which release the
     /// inherited defaults implementing them as a walked body's call does.
     pub(super) dispatched_calls: &'r HashSet<KlibDependencyCallable>,
-    /// The bodyless members whose omitted defaults the unit reaches through a forwarder: each is
-    /// declared like a callee, so lowering finds its frozen declaration.
-    pub(super) forwarded: &'r [KlibDependencyCallable],
 }
 
 /// Freeze declaration contracts along the exact producer graph before ordinary body lowering.
@@ -281,23 +234,6 @@ pub(super) fn declarations(
         dispatched_calls: roots.dispatched_calls,
         capabilities,
     };
-    // A forwarded member is called by the forwarder entry, never walked: its declaration is
-    // evidence the unit needs, as a class's declaration evidence is.
-    for member in roots.forwarded {
-        let provided = platform
-            .external_callable_by_dependency(member)
-            .ok_or_else(|| format!("a forwarded KLIB member has no provider: {member:?}"))?;
-        // An interface member is reached through the interface's own dispatch declaration, which
-        // must still find it undeclared.
-        let of_interface = provided
-            .1
-            .klib_body_callable()
-            .and_then(|callable| callable.class_contract())
-            .is_some_and(|class| class.kind == crate::libraries::TypeKind::Interface);
-        if !of_interface && state.declared.insert(member.clone()) {
-            state.declarations.push(provided);
-        }
-    }
     // An object the emitted source reads as a value is materialized as one a body reads.
     for class in root_objects {
         walk_declared_instances(
@@ -470,14 +406,8 @@ pub(super) fn declarations(
             hold_local_class_defaults(&mut state, &emitted.inherited_defaults);
             continue;
         }
-        // A private member the provider published (the storage a target lays out itself, or an
-        // external its runtime implements) is not emitted from its body: its declaration is the
-        // leaf the walk records below.
         if (bodies.is_library_private(&identity) || unpublished_internal)
             && !externals.contains_key(&identity)
-            && platform
-                .external_callable_by_dependency(&identity)
-                .is_none()
         {
             let emitted = crate::klib_lowering::emitted_body(bodies, &identity)?;
             state.pending.extend(
@@ -499,12 +429,6 @@ pub(super) fn declarations(
                 crate::klib_lowering::declaring_class_constructors(bodies, &identity)
                     .into_iter()
                     .map(|constructor| (constructor, None)),
-            );
-            // And the class's own members, which it is lowered with whole.
-            state.pending.extend(
-                crate::klib_lowering::declaring_class_members(bodies, &identity)
-                    .into_iter()
-                    .map(|member| (member, None)),
             );
             read_values(
                 platform,
@@ -754,6 +678,11 @@ pub(super) fn declarations(
         let callable = facts
             .target_callable(&identity, bodies, capabilities.target_realizes_callable)
             .map_err(|reason| format!("an invalid target declaration: {reason:?}"))?;
+        // Body lowering realizes a read of `coroutineContext` as the context intrinsic, so the
+        // getter's own body (it throws) is neither emitted nor a dependency.
+        let coroutine_context = facts
+            .coroutine_context(&identity)
+            .map_err(|reason| format!("an invalid coroutine context declaration: {reason:?}"))?;
         let getter = !externals.contains_key(&identity)
             && primitive.is_none()
             && target.is_none()
@@ -799,12 +728,10 @@ pub(super) fn declarations(
         }
         // A final member of a class the target lays out is emitted from its body as a function of
         // its receiver; the target realizes only what has no body of its own to emit.
-        let represented_final_member = facts
-            .left_member(&identity, capabilities.target_represents_classifier)
-            || (member
-                && selected.class_contract().is_some_and(|class| {
-                    crate::klib_lowering::emits_represented_final_member(selected, class, bodies)
-                }));
+        let represented_final_member = member
+            && selected.class_contract().is_some_and(|class| {
+                crate::klib_lowering::emits_represented_final_member(selected, class, bodies)
+            });
         let emits_body = !externals.contains_key(&identity)
             && (!member || represented_final_member)
             && (!external_member || object_default || represented_final_member)
@@ -816,6 +743,7 @@ pub(super) fn declarations(
             && target.is_none()
             && !callable
             && !getter
+            && !coroutine_context
             && intrinsics.get(&identity).is_none()
             && bodies.function_has_body(&identity) == Some(true);
         if requires_ordinary
@@ -1498,10 +1426,9 @@ pub(super) fn ordinary_roots<'a>(
         // one the target lays out itself (an array's `IntIterator`), which only a class the target
         // represents has; every instance of any other class is built by a constructor of the
         // program.
-        let represented_final = callees.leaves_member(selected)
-            || selected.class_contract().is_some_and(|class| {
-                crate::klib_lowering::emits_represented_final_member(selected, class, bodies)
-            });
+        let represented_final = selected.class_contract().is_some_and(|class| {
+            crate::klib_lowering::emits_represented_final_member(selected, class, bodies)
+        });
         if !callable.is_top_level()
             && !represented_final
             && selected.class_contract().is_some_and(|class| {
@@ -2152,39 +2079,6 @@ fn walk_value_class_overrides(
         }
     }
     Ok(())
-}
-
-/// Whether a body reachable from `roots` makes a call the target rewrites into a construction of
-/// the constructors it adds. The rewrite introduces them after the body's serialized edges were
-/// read, so the unit roots them like any other constructor, which lays out their superclasses
-/// beside them.
-pub(super) fn reads_rewritten_call(
-    platform: &dyn SemanticPlatform,
-    bodies: &KlibDeclarationBodies,
-    roots: &[KlibBodyCallable<'_>],
-    rewrites: &dyn Fn(&ExternalCallableRealization) -> bool,
-) -> bool {
-    let mut seen: HashSet<KlibDependencyCallable> = HashSet::default();
-    let mut pending: Vec<KlibDependencyCallable> =
-        roots.iter().map(|root| root.identity().clone()).collect();
-    while let Some(identity) = pending.pop() {
-        if !seen.insert(identity.clone()) {
-            continue;
-        }
-        let Ok(body) = crate::klib_lowering::emitted_body(bodies, &identity) else {
-            continue;
-        };
-        for callee in &body.callables {
-            if platform
-                .external_callable_by_dependency(callee)
-                .is_some_and(|(_, realization)| rewrites(&realization))
-            {
-                return true;
-            }
-        }
-        pending.extend(body.callables.iter().cloned());
-    }
-    false
 }
 
 /// The objects the target reads for the classes the `typeOf` calls reachable from `roots` and

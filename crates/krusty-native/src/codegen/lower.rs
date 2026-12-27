@@ -376,9 +376,11 @@ pub fn lower_file(
         statics: Vec::new(),
         file_init: None,
         leaves: leaf_inlining::LeafBodies::default(),
+        cannot_throw: Default::default(),
         file_init_flag: None,
         class_statics: class_statics::FileClassStatics::plan(ir)?,
         file_initialization: krusty::backend::file_initialization::FileInitializationPlan::new(ir),
+        class_vtables: HashMap::default(),
         lambdas: HashMap::default(),
         local_delegate_helpers: HashMap::default(),
         reference_identities: HashMap::default(),
@@ -649,6 +651,10 @@ struct FileLowering<'a> {
     file_init: Option<FuncId>,
     /// The lowered bodies of this unit's leaf functions, which their callers paste.
     leaves: leaf_inlining::LeafBodies,
+    /// The functions no exception leaves: a call to one needs no check of the pending slot. A runtime
+    /// helper is listed by [`crate::runtime::never_throws`], a function of this unit joins once
+    /// its body is lowered and no path of it propagates an exception.
+    cannot_throw: krusty::fx_hash::HashSet<FuncId>,
     /// The byte `kt_fileinit_<source>` keeps its state in: 0 before it ran, 1 once it started (running
     /// or done), 2 once it failed. Declared with the function so a body of this file can skip the
     /// call while the state is 1, which is every access after the first.
@@ -657,6 +663,9 @@ struct FileLowering<'a> {
     class_statics: class_statics::FileClassStatics,
     /// Which accesses initialize this file, and whether the program's start does.
     file_initialization: krusty::backend::file_initialization::FileInitializationPlan,
+    /// The function in each slot of the vtable of each class this unit laid out, once its
+    /// descriptor is defined.
+    class_vtables: HashMap<ClassId, Vec<FuncId>>,
     /// The emitted pieces of each lambda, by the expression that creates it.
     lambdas: HashMap<u32, functions::LambdaItems>,
     /// Native-local accessor helper per checked local-delegate plan and accessor side.
@@ -891,6 +900,9 @@ impl<'a> FileLowering<'a> {
             .declare_function(symbol, Linkage::Import, &signature)
             .map_err(|error| format!("importing `{symbol}` ({error})"))?;
         self.imports.insert(symbol, id, signature);
+        if crate::runtime::never_throws(symbol) {
+            self.cannot_throw.insert(id);
+        }
         Ok(id)
     }
 
@@ -995,6 +1007,7 @@ impl<'a> FileLowering<'a> {
         // converted into it — a carrier cannot, because `Boolean` and `UByte` share one.
         let carried = self.carrier(result);
         let frontend_config = self.module.target_config();
+        let propagates;
         let mut context = self.module.make_context();
         context.func.signature = signature;
         let mut builder_context = FunctionBuilderContext::new();
@@ -1051,6 +1064,7 @@ impl<'a> FileLowering<'a> {
                 }
                 // After the body, because only the body knows whether any call was made: a frame
                 // with nothing to propagate through never creates the block at all.
+                propagates = body.propagate.is_some();
                 body.seal_propagation();
                 // Last, because the two above may still be emitting into a dead block — the final
                 // `trap` just above is emitted into one whenever the body ended terminated.
@@ -1071,6 +1085,9 @@ impl<'a> FileLowering<'a> {
             ));
         }
         self.module.clear_context(&mut context);
+        if !propagates {
+            self.cannot_throw.insert(id);
+        }
         Ok(())
     }
 

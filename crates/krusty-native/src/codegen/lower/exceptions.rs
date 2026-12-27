@@ -37,7 +37,11 @@ impl BodyLowering<'_, '_, '_> {
         arguments: &[Value],
     ) -> Result<Inst, Unsupported> {
         let call = self.builder.ins().call(func_ref, arguments);
-        self.check_pending()?;
+        let cannot_throw = super::leaf_inlining::callee_id(self.builder.func, func_ref)
+            .is_some_and(|callee| self.file.cannot_throw.contains(&callee));
+        if !cannot_throw {
+            self.check_pending()?;
+        }
         Ok(call)
     }
 

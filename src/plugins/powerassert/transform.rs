@@ -68,6 +68,14 @@ fn written_constant(text: &str) -> Option<WrittenConstant> {
     }
 }
 
+/// The parts of a written `x in c`.
+struct Containment {
+    container: ExprId,
+    element: ExprId,
+    operator: u32,
+    negated: bool,
+}
+
 /// What a node contributes to the diagram.
 enum Draw {
     /// Nothing, and it can be evaluated where it is used.
@@ -348,9 +356,19 @@ impl<'a, 'b> Extraction<'a, 'b> {
                 ..
             } => {
                 if self.ir.negations.contains(&expression) {
-                    // `!x`, drawn under the `!`.
-                    self.extract(lhs)?;
-                    Draw::At(self.start(expression)?)
+                    match self.containment(lhs)? {
+                        // `x !in c` is one operation: the `contains` result is not drawn.
+                        Some(contains) if contains.negated => {
+                            self.extract(contains.container)?;
+                            self.extract(contains.element)?;
+                            Draw::At(contains.operator)
+                        }
+                        // `!x`, drawn under the `!`.
+                        _ => {
+                            self.extract(lhs)?;
+                            Draw::At(self.start(expression)?)
+                        }
+                    }
                 } else if source_operator {
                     self.extract(lhs)?;
                     self.extract(rhs)?;
@@ -386,6 +404,13 @@ impl<'a, 'b> Extraction<'a, 'b> {
                 args,
                 ..
             } => {
+                if let Some(contains) = self.containment(expression)? {
+                    // The container is evaluated before the element, and the result is drawn
+                    // under the `in`.
+                    self.extract(contains.container)?;
+                    self.extract(contains.element)?;
+                    return Ok(Draw::At(contains.operator));
+                }
                 if let Some(receiver) = dispatch_receiver {
                     self.receiver(expression, receiver)?;
                 }
@@ -576,6 +601,37 @@ impl<'a, 'b> Extraction<'a, 'b> {
         Ok(())
     }
 
+    /// The `x in c` or `x !in c` that the `contains` call at `expression` was written as.
+    fn containment(&self, expression: ExprId) -> Result<Option<Containment>, &'static str> {
+        let IrExpr::Call {
+            dispatch_receiver,
+            args,
+            ..
+        } = &self.ir.exprs[expression as usize]
+        else {
+            return Ok(None);
+        };
+        let (container, element) = match (*dispatch_receiver, args.as_slice()) {
+            (Some(container), &[element]) => (container, element),
+            (None, &[container, element]) => (container, element),
+            _ => return Ok(None),
+        };
+        if self.source.expression_span(self.ir, element).is_none() {
+            return Ok(None);
+        }
+        for (token, negated) in [("in", false), ("!in", true)] {
+            if let Some(operator) = self.token_after(element, expression, token)? {
+                return Ok(Some(Containment {
+                    container,
+                    element,
+                    operator,
+                    negated,
+                }));
+            }
+        }
+        Ok(None)
+    }
+
     /// Where `token` is written after `operand`, inside `expression`.
     fn token_after(
         &self,
@@ -599,7 +655,13 @@ impl<'a, 'b> Extraction<'a, 'b> {
             }
             at += 1;
         }
-        Ok((at < to && text[at..].starts_with(token.as_bytes())).then_some(at as u32))
+        // A word operator is not the start of a longer name.
+        let word = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_';
+        let written = at < to
+            && text[at..].starts_with(token.as_bytes())
+            && !(token.ends_with(|c: char| c.is_ascii_alphabetic())
+                && text.get(at + token.len()).is_some_and(word));
+        Ok(written.then_some(at as u32))
     }
 
     fn type_of(&self, expression: ExprId) -> Result<Ty, &'static str> {
