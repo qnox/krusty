@@ -7,7 +7,7 @@ use crate::ir::{
     IrExpr, IrFile,
 };
 use crate::libraries::AnnotationArgumentProvenance;
-use crate::types::{AnnotationClassShape, AnnotationValue, Ty, TypeName};
+use crate::types::{AnnotationClassOrigin, AnnotationClassShape, AnnotationValue, Ty, TypeName};
 
 use crate::plugins::PluginContext;
 
@@ -68,7 +68,10 @@ fn shape_of(ir: &IrFile, ctx: &PluginContext, annotation: TypeName) -> Option<Sh
             .iter()
             .map(|default| default.clone().map(ElementDefault::Recorded))
             .collect(),
-        constructor: Constructor::Dependency(shape.constructor),
+        constructor: match shape.origin {
+            AnnotationClassOrigin::Module => Constructor::Declared,
+            AnnotationClassOrigin::Dependency(identity) => Constructor::Dependency(identity),
+        },
     })
 }
 
@@ -146,15 +149,26 @@ fn assemble(
         .filter(|ordinal| !written.contains(ordinal))
         .collect::<Vec<_>>();
     let mut defaults = Vec::with_capacity(shape.defaults.len());
-    for (default, (_, ty)) in shape.defaults.iter().zip(&shape.members) {
+    for (ordinal, (default, (_, ty))) in shape.defaults.iter().zip(&shape.members).enumerate() {
         defaults.push(match default {
             Some(ElementDefault::Checked(expression)) => Some(*expression),
-            Some(ElementDefault::Recorded(value)) => Some(recorded(ir, ctx, value, *ty, scope)?),
+            Some(ElementDefault::Recorded(value)) => {
+                let expression = recorded(ir, ctx, value, *ty, scope)?;
+                let line = ir
+                    .module_constructions
+                    .copied_annotation_default_lines
+                    .get(&annotation)
+                    .and_then(|lines| lines.get(ordinal).copied().flatten());
+                if let Some(line) = line {
+                    ir.set_source_line(expression, line);
+                }
+                Some(expression)
+            }
             None => None,
         });
     }
     // A dependency's constructor evaluates its own defaults, so their values need not be known
-    // here; a construction of this file's class evaluates the checked expression.
+    // here; a construction of this module's class evaluates the declared one.
     if matches!(shape.constructor, Constructor::Declared)
         && omitted
             .iter()

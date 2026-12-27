@@ -36,7 +36,7 @@ pub use semantic_callable_owner::SemanticCallableOwner;
 pub use suspension::continuation_passing;
 pub use value_conversion::{value_conversion, ValueConversion};
 mod annotation_facts;
-pub use annotation_facts::{AnnotationClassShape, WrittenAnnotation};
+pub use annotation_facts::{AnnotationClassOrigin, AnnotationClassShape, WrittenAnnotation};
 mod annotation_targets;
 mod interning;
 pub use annotation_targets::PropertyAnnotationHost;

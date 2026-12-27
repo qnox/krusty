@@ -1,6 +1,6 @@
 //! File-independent closed default values attached to callable metadata.
 
-use crate::types::{Ty, TypeName};
+use crate::types::{AnnotationValue, Ty, TypeName};
 
 /// A source default value captured without an AST/file identity. Providers attach these directly to
 /// callable metadata so any selected source callable can be lowered without looking its declaration
@@ -43,6 +43,64 @@ pub enum DefaultValue {
 }
 
 impl DefaultValue {
+    /// This value as the annotation element value of an element declared `ty`. A singleton object
+    /// or `null` is no element value.
+    pub(crate) fn annotation_value(&self, ty: Ty) -> Option<AnnotationValue> {
+        let ty = ty.non_null();
+        Some(match self {
+            Self::Int(value) if ty == Ty::Byte => AnnotationValue::Byte(*value as i8),
+            Self::Int(value) if ty == Ty::Short => AnnotationValue::Short(*value as i16),
+            Self::Int(value) if ty == Ty::UByte => AnnotationValue::UByte(*value as u8),
+            Self::Int(value) if ty == Ty::UShort => AnnotationValue::UShort(*value as u16),
+            Self::Int(value) if ty == Ty::UInt => AnnotationValue::UInt(*value as u32),
+            Self::Int(value) => AnnotationValue::Int(*value as i32),
+            Self::Long(value) if ty == Ty::ULong => AnnotationValue::ULong(*value as u64),
+            Self::Long(value) => AnnotationValue::Long(*value),
+            Self::Double(value) => AnnotationValue::Double(*value),
+            Self::Float(value) => AnnotationValue::Float(*value),
+            Self::Bool(value) => AnnotationValue::Boolean(*value),
+            Self::Char(value) => AnnotationValue::Char(*value),
+            Self::Str(value) => AnnotationValue::String(value.clone()),
+            Self::EnumEntry { classifier, name } => {
+                AnnotationValue::Enum(*classifier, name.clone())
+            }
+            Self::KClass(literal) => AnnotationValue::Class(*literal),
+            Self::Array {
+                array_type,
+                elements,
+            } => {
+                let element = array_type.array_read_elem()?;
+                AnnotationValue::Array(
+                    elements
+                        .iter()
+                        .map(|value| value.annotation_value(element))
+                        .collect::<Option<_>>()?,
+                )
+            }
+            Self::Annotation {
+                classifier,
+                members,
+                values,
+                arguments,
+                ..
+            } => AnnotationValue::Annotation {
+                internal: *classifier,
+                // What the nested construction left to its own declaration stays left to it.
+                values: members
+                    .iter()
+                    .zip(values)
+                    .enumerate()
+                    .filter(|&(ordinal, _)| !arguments.omits(ordinal as u32))
+                    .map(|(_, ((name, ty), value))| {
+                        Some((name.clone(), value.annotation_value(*ty)?))
+                    })
+                    .collect::<Option<_>>()?,
+                written: None,
+            },
+            Self::Null | Self::Object(_) => return None,
+        })
+    }
+
     pub fn fills_param_ty(&self, ty: Ty) -> bool {
         match self {
             Self::Int(_) => ty.int_arithmetic_repr() == Ty::Int,

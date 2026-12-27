@@ -4,13 +4,21 @@ use super::{AnnotationValue, PropertyAnnotationSite, Ty};
 
 /// What constructing an annotation needs of its class: its elements in declaration order, and the
 /// value each element with a recorded default takes.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AnnotationClassShape {
     pub members: Vec<(String, Ty)>,
     pub defaults: Vec<Option<AnnotationValue>>,
-    /// The provider's identity of the class's constructor, as the raw dependency callable id a
-    /// construction of it targets.
-    pub constructor: Option<u32>,
+    pub origin: AnnotationClassOrigin,
+}
+
+/// Which compilation declares an annotation class, and so how a construction of it is completed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnnotationClassOrigin {
+    /// Another file of this module: the construction evaluates the declared defaults itself.
+    Module,
+    /// A dependency, whose constructor evaluates its own defaults: the raw dependency callable id a
+    /// construction targets, when the provider published one.
+    Dependency(Option<u32>),
 }
 
 /// How a checked source application was written, beyond the values it folded to.
