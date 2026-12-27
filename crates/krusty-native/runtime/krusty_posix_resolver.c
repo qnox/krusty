@@ -58,6 +58,7 @@ typedef struct {
     int family;
     unsigned char bytes[16];
     int reachable;
+    unsigned scope; /* sin6_scope_id of a numeric `fe80::1%lo` */
 } KAddress;
 
 #define KT_MAX_ADDRESSES 64
@@ -152,6 +153,149 @@ static long parse_number(const char *text, int *ok) {
 
 /* ---- results ---------------------------------------------------------------------------------- */
 
+/* An IPv4 host in the forms `inet_aton` reads: one to four parts, each decimal, `0` octal or `0x`
+   hexadecimal, the last part filling every remaining byte (`127.1`, `0x7f000001`, `1`). */
+static int parse_ipv4_numeric(const char *text, unsigned char out[4]) {
+    unsigned long parts[4];
+    int count = 0;
+    const char *at = text;
+    for (;;) {
+        unsigned long base = 10, value = 0;
+        int digits = 0;
+        if (at[0] == '0' && (at[1] == 'x' || at[1] == 'X')) {
+            base = 16;
+            at += 2;
+        } else if (at[0] == '0' && at[1] != 0 && at[1] != '.') {
+            base = 8;
+            at++;
+        }
+        for (;; at++) {
+            int digit;
+            if (*at >= '0' && *at <= '9') {
+                digit = *at - '0';
+            } else if (base == 16 && lower(*at) >= 'a' && lower(*at) <= 'f') {
+                digit = lower(*at) - 'a' + 10;
+            } else {
+                break;
+            }
+            if ((unsigned long)digit >= base) {
+                return 0;
+            }
+            value = value * base + (unsigned long)digit;
+            if (value > 0xFFFFFFFFul) {
+                return 0;
+            }
+            digits++;
+        }
+        if (digits == 0 && !(base == 8 && at[-1] == '0')) {
+            return 0;
+        }
+        if (count == 4) {
+            return 0;
+        }
+        parts[count++] = value;
+        if (*at == '.') {
+            at++;
+            continue;
+        }
+        break;
+    }
+    if (*at != 0) {
+        return 0;
+    }
+    unsigned long last = parts[count - 1];
+    unsigned long limit = count == 4 ? 0xFFul : 0xFFFFFFFFul >> (8 * (count - 1));
+    if (last > limit) {
+        return 0;
+    }
+    for (int at_part = 0; at_part < count - 1; at_part++) {
+        if (parts[at_part] > 0xFF) {
+            return 0;
+        }
+        out[at_part] = (unsigned char)parts[at_part];
+    }
+    for (int byte = 3; byte >= count - 1; byte--) {
+        out[byte] = (unsigned char)(last & 0xFF);
+        last >>= 8;
+    }
+    return 1;
+}
+
+/* An IPv6 host with an optional `%scope`, a number or an interface name of this machine. */
+static int parse_ipv6_numeric(const char *text, unsigned char out[16], unsigned *scope) {
+    char address[64];
+    const char *percent = strchr(text, '%');
+    size_t length = percent != NULL ? (size_t)(percent - text) : strlen(text);
+    if (length == 0 || length >= sizeof(address)) {
+        return 0;
+    }
+    memcpy(address, text, length);
+    address[length] = 0;
+    if (inet_pton(KT_AF_INET6, address, out) != 1) {
+        return 0;
+    }
+    *scope = 0;
+    if (percent == NULL) {
+        return 1;
+    }
+    const char *name = percent + 1;
+    if (*name == 0) {
+        return 0;
+    }
+    int ok = 0;
+    long number = parse_number(name, &ok);
+    if (ok && name[0] >= '0' && name[0] <= '9') {
+        const char *end = name;
+        while (*end >= '0' && *end <= '9') {
+            end++;
+        }
+        if (*end != 0) {
+            return 0;
+        }
+        *scope = (unsigned)number;
+        return 1;
+    }
+    char path[48];
+    size_t name_length = strlen(name);
+    if (name_length > 15) {
+        return 0;
+    }
+    memcpy(path, "/sys/class/net/", 15);
+    memcpy(path + 15, name, name_length);
+    memcpy(path + 15 + name_length, "/ifindex", 9);
+    char index[16];
+    long index_length = read_file(path, index, sizeof(index));
+    if (index_length <= 0) {
+        return 0;
+    }
+    if (index[index_length - 1] == '\n') {
+        index[index_length - 1] = 0;
+    }
+    number = parse_number(index, &ok);
+    if (!ok || number <= 0) {
+        return 0;
+    }
+    *scope = (unsigned)number;
+    return 1;
+}
+
+/* The query id: unpredictable, from the kernel's random source; the clock and process id only if
+   that source cannot be read. */
+static unsigned query_id(void) {
+    unsigned char random[2];
+    int fd = open("/dev/urandom", KT_O_RDONLY);
+    if (fd >= 0) {
+        long got = read(fd, random, sizeof(random));
+        close(fd);
+        if (got == (long)sizeof(random)) {
+            return (unsigned)random[0] << 8 | random[1];
+        }
+    }
+    long now[2] = {0, 0};
+    clock_gettime(0, now);
+    return (unsigned)(now[1] ^ (now[0] << 7) ^ ((long)getpid() << 3)) & 0xFFFF;
+}
+
 static void add_address(KResolved *out, int family, const void *bytes) {
     size_t size = family == KT_AF_INET ? 4 : 16;
     for (int at = 0; at < out->count; at++) {
@@ -162,6 +306,7 @@ static void add_address(KResolved *out, int family, const void *bytes) {
     if (out->count < KT_MAX_ADDRESSES) {
         out->addresses[out->count].family = family;
         out->addresses[out->count].reachable = 1;
+        out->addresses[out->count].scope = 0;
         memset(out->addresses[out->count].bytes, 0, 16);
         memcpy(out->addresses[out->count].bytes, bytes, size);
         out->count++;
@@ -381,9 +526,7 @@ static int dns_query(const KResolverConfig *config, const char *name, int type, 
     unsigned char query[300];
     size_t size = 12;
     memset(query, 0, 12);
-    long now[2] = {0, 0};
-    clock_gettime(0, now);
-    unsigned id = (unsigned)(now[1] ^ (now[0] << 7) ^ ((long)getpid() << 3)) & 0xFFFF;
+    unsigned id = query_id();
     query[0] = (unsigned char)(id >> 8);
     query[1] = (unsigned char)id;
     query[2] = 0x01; /* recursion desired */
@@ -689,6 +832,7 @@ static KAddrInfo *make_entry(const KAddress *address, int socktype, int protocol
         memcpy(socket_address + 20, address->bytes, 4);
     } else {
         memcpy(socket_address + 8, address->bytes, 16);
+        memcpy(socket_address + 24, &address->scope, 4);
     }
     entry->flags = flags;
     entry->family = family;
@@ -824,18 +968,24 @@ int getaddrinfo(const char *node, const char *service, const KAddrInfo *hints, K
         }
     } else {
         unsigned char bytes[16];
-        if (inet_pton(KT_AF_INET, node, bytes) == 1) {
+        unsigned scope = 0;
+        if (parse_ipv4_numeric(node, bytes)) {
             if (family == KT_AF_INET6 && (flags & KT_AI_V4MAPPED) == 0) {
                 status = KT_EAI_ADDRFAMILY;
             } else {
                 add_address(resolved, KT_AF_INET, bytes);
                 numeric_found = 1;
             }
-        } else if (inet_pton(KT_AF_INET6, node, bytes) == 1) {
-            if (family == KT_AF_INET) {
+        } else if (parse_ipv6_numeric(node, bytes, &scope)) {
+            static const unsigned char mapped_prefix[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF};
+            if (family == KT_AF_INET && memcmp(bytes, mapped_prefix, 12) == 0) {
+                add_address(resolved, KT_AF_INET, bytes + 12);
+                numeric_found = 1;
+            } else if (family == KT_AF_INET) {
                 status = KT_EAI_ADDRFAMILY;
             } else {
                 add_address(resolved, KT_AF_INET6, bytes);
+                resolved->addresses[resolved->count - 1].scope = scope;
                 numeric_found = 1;
             }
         } else if ((flags & KT_AI_NUMERICHOST) != 0) {
