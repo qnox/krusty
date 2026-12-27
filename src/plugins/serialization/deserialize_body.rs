@@ -2,8 +2,8 @@
 
 use super::element_serializer::unsupported_element_serializer;
 use super::{
-    build_field_serializer_instance, class_ty, contextual_serializer_for, decode_element_method,
-    is_nullable, value_class_underlying,
+    build_field_serializer_instance, class_ty, decode_element_method, is_nullable,
+    value_class_underlying,
 };
 use crate::ir::{ClassId, ExprId, IrConst, IrExpr, IrFile, IrTypeOp};
 use crate::kt_string::KtString;
@@ -108,6 +108,10 @@ impl ElementDecode<'_> {
             cdk,
             vec![dk, idxc, inst, prev],
         );
+        // A `Unit` result has one value, so the runtime's is discarded rather than cast.
+        if ty.canonical_semantic() == Ty::Unit {
+            return ir.add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, raw, Ty::Unit));
+        }
         // A primitive local takes the decoded box's value, not the box.
         let local_ty = decode_local_ty(ir, ty);
         ir.add_expr(IrExpr::type_op(
@@ -115,6 +119,22 @@ impl ElementDecode<'_> {
             raw,
             local_ty,
         ))
+    }
+
+    /// The serializer of an uncached contextual element: its type mentions a class type
+    /// parameter, so it is built here from the serializers the `$serializer` holds. A nullable
+    /// element's is the same one, since the decoding call itself admits `null`.
+    fn contextual_serializer(&self, ir: &mut IrFile, ctx: &PluginContext, k: usize) -> ExprId {
+        let element = &self.fields[k];
+        let annotated = element.type_spelling(ctx, ir);
+        super::element_serializer::contextual_property_serializer(
+            ir,
+            ctx,
+            &element.serializer_ty,
+            self.type_parameter_serializers,
+            &annotated,
+        )
+        .unwrap_or_else(|| unsupported_element_serializer(ir, element.serializer_ty))
     }
 
     fn block(&self, ir: &mut IrFile, ctx: &PluginContext, k: usize) -> ExprId {
@@ -125,7 +145,7 @@ impl ElementDecode<'_> {
         let contextual = self.fields[k].is_contextual(ctx, ir);
         let contextual = if contextual {
             self.cached_slot(ir, k)
-                .or_else(|| contextual_serializer_for(ir, true, &ty))
+                .or_else(|| Some(self.contextual_serializer(ir, ctx, k)))
         } else {
             None
         };

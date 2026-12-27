@@ -987,6 +987,14 @@ impl Emitter<'_> {
         })
     }
 
+    /// Whether `expression` is a call's or property read's result: the call, or the coercion from
+    /// the declared result of either to its use-site type.
+    fn is_call_result(&self, expression: ExprId) -> bool {
+        matches!(self.ir.expr(expression), IrExpr::Call { .. })
+            || self.ir.declaration_result_coercions.contains(&expression)
+            || self.ir.jvm_external_result_coercions.contains(&expression)
+    }
+
     pub(super) fn emit_implicit_coercion(
         &mut self,
         arg: ExprId,
@@ -1009,7 +1017,7 @@ impl Emitter<'_> {
             code.getstatic(unit, 1);
         } else if type_operand == Ty::Unit
             && physical_arg.is_reference()
-            && matches!(self.ir.expr(arg), IrExpr::Call { .. })
+            && self.is_call_result(arg)
         {
             // A `Unit` call's value is `V` to kotlinc whatever its callee returns: the erased
             // result is popped and `Unit.INSTANCE` read in its place (`StackValue.coerce` to
