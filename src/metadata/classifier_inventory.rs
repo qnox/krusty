@@ -14,7 +14,11 @@ impl<'ir> NestedClassifierInventory<'ir> {
         let local_owners = super::local_classifiers::potential_local_owners(ir);
         let mut children: HashMap<_, Vec<_>> = HashMap::default();
         for (index, child) in ir.classes.iter().enumerate() {
-            if !child.is_source_declared || child.is_compiler_generated || child.enclosure.is_some()
+            // An entry's body is the entry's class, not a classifier its enum declares.
+            if !child.is_source_declared
+                || child.is_compiler_generated
+                || child.enclosure.is_some()
+                || child.is_enum_entry
             {
                 continue;
             }
