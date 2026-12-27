@@ -19,17 +19,23 @@ async function assertOutput(compiler, source, expected) {
 }
 
 test("the browser compiler runs a Compose program and reports the next edit's diagnostics", {
-    skip: !process.env.KRUSTY_BROWSER_TEST,
+    skip: !process.env.KRUSTY_BROWSER_TEST || typeof WebAssembly.Suspending !== "function"
+        ? "needs KRUSTY_BROWSER_TEST and an engine with WebAssembly JSPI"
+        : false,
 }, async (context) => {
-    const { default: init, Archive, Compiler } = await import(new URL("compiler.js", assets));
-    await init({ module_or_path: gunzipSync(await readFile(new URL("compiler_bg.wasm.gz", assets))) });
+    const archiveHost = await import(new URL("archive-host.mjs", assets));
+    const { default: init, Archive, Compiler, stage_archive } = await import(new URL("compiler.js", assets));
+    const exports = await init({ module_or_path: gunzipSync(await readFile(new URL("compiler_bg.wasm.gz", assets))) });
+    archiveHost.useMemory(exports.memory);
     const { readLibraries } = await import("../src/demo/libraries.mjs");
     const manifest = JSON.parse(await readFile(new URL("libraries.json", assets), "utf8"));
     const { stdlib, dependencies } = await readLibraries(manifest, async (name) => {
         const bytes = await readFile(new URL(name, assets));
         return new Archive(name, bytes);
     });
-    const compiler = new Compiler(stdlib, dependencies);
+    for (const archive of [stdlib, ...dependencies]) stage_archive(archive);
+    assert.equal(await WebAssembly.promising(exports.krusty_open)(), 0);
+    const compiler = Compiler.opened();
     try {
         await context.test("the browser loader captures Kotlin standard output", () =>
             assertOutput(compiler, 'fun main() { println("from Kotlin") }', "from Kotlin"));
