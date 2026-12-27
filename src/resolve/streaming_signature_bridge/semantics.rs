@@ -846,6 +846,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             // through those namespaces are folded into a receiver only after namespace resolution.
             let package_call = self.select_qualified_package_call(
                 scope,
+                origin,
                 spelling,
                 arguments,
                 type_arguments,
