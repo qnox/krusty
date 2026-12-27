@@ -224,6 +224,68 @@ fn complete_class_receivers(
 }
 
 impl Checker<'_> {
+    /// Resolve `this_labels[idx]` to the live semantic receiver rung in `scope`.
+    pub(super) fn resolve_this_label_receiver(
+        &self,
+        scope: &CheckerScope<'_>,
+        idx: usize,
+    ) -> ImplicitReceiver {
+        let ty = self.this_labels[idx].1;
+        let top = self.this_labels.len() - 1;
+        let label_depth = top - idx;
+        let extension_declaration = self
+            .extension_receiver_labels
+            .iter()
+            .rev()
+            .find_map(|(index, span)| (*index == idx).then_some(*span));
+        let semantic_receivers = self.implicit_receivers(scope);
+        let receiver_role = self.this_labels[idx].3;
+        // Named context parameters occupy receiver-tower rungs but do not enter the `this@label`
+        // stack. Therefore label ordinal is not a receiver depth. Bind extension/receiver-lambda
+        // labels through their exact declaration identity; only class labels, which have no source
+        // receiver declaration, use the structural label depth completed by `implicit_receivers`.
+        let receiver = match receiver_role {
+            Some(role) => semantic_receivers
+                .iter()
+                .find(|receiver| receiver.receiver_role == Some(role)),
+            None => semantic_receivers
+                .iter()
+                .find(|receiver| {
+                    self.this_labels[idx].2 && receiver.identity == receiver_label_identity(idx)
+                })
+                .or_else(|| {
+                    semantic_receivers.iter().find(|receiver| {
+                        self.this_labels[idx].2
+                            && receiver.class_receiver
+                            && receiver.declared_ty.canonical_semantic() == ty.canonical_semantic()
+                    })
+                })
+                .or_else(|| {
+                    semantic_receivers
+                        .iter()
+                        .find(|receiver| receiver.receiver_depth == label_depth)
+                }),
+        }
+        .copied();
+        match (receiver, receiver_role) {
+            (Some(receiver), _) => receiver,
+            (None, Some(_)) => {
+                panic!("a recorded labeled receiver remains in its declaration's tower")
+            }
+            (None, None) => ImplicitReceiver {
+                receiver_role: None,
+                ty,
+                declared_ty: ty,
+                identity: (0, label_depth),
+                extension_receiver: extension_declaration,
+                class_receiver: self.this_labels[idx].2,
+                current: idx == top,
+                receiver_depth: label_depth,
+                dsl_shadowed: false,
+            },
+        }
+    }
+
     /// The receiver tower with each receiver's declared type.
     pub(super) fn declared_implicit_receivers(
         &self,
@@ -525,6 +587,10 @@ pub struct ImplicitReceiverSelection {
     pub(crate) context_receiver_role: Option<ReceiverDeclarationRole>,
     /// Role-authenticated frame changes, consumed only for construction-site forwards.
     pub(crate) construction_sites: Vec<constructor_receiver_frames::ConstructorReceiverProjection>,
+    /// The classifier a smart cast narrowed the receiver to, where the access that selected it has
+    /// no expression of its own to key the cast (a write through a bare name). The receiver is
+    /// loaded as `ty` and cast to this.
+    pub narrowed_to: Option<TypeName>,
 }
 
 impl ImplicitReceiverSelection {
@@ -540,6 +606,7 @@ impl ImplicitReceiverSelection {
             object_receiver: None,
             context_parameter: false,
             context_receiver_role: None,
+            narrowed_to: None,
             construction_sites: Vec::new(),
         }
     }
@@ -607,6 +674,22 @@ impl Checker<'_> {
             .classifier_declaration(receiver.declared_ty.non_null().kotlin_class_internal()?)
     }
 
+    /// [`Self::implicit_receiver_selection`] for a write through a bare name: a narrowed receiver
+    /// is selected at its declared type with the cast recorded on the selection itself.
+    pub(super) fn implicit_write_receiver_selection(
+        &self,
+        receiver: ImplicitReceiver,
+    ) -> ImplicitReceiverSelection {
+        let mut selection = self.implicit_receiver_selection(receiver);
+        if receiver.ty != receiver.declared_ty {
+            if let Some(owner) = receiver.ty.non_null().obj_internal() {
+                selection.ty = receiver.declared_ty;
+                selection.narrowed_to = Some(owner);
+            }
+        }
+        selection
+    }
+
     pub(super) fn implicit_receiver_selection(
         &self,
         receiver: ImplicitReceiver,
@@ -633,6 +716,7 @@ impl Checker<'_> {
             context_receiver_role: receiver
                 .receiver_role
                 .filter(|role| role.is_context_parameter()),
+            narrowed_to: None,
             construction_sites: self
                 .constructor_receiver_frames
                 .iter()

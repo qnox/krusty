@@ -129,6 +129,33 @@ impl Body<'_> {
         Ok(())
     }
 
+    /// The slot of the cell `read` reads as a holder: an inlined body binds a cell its caller
+    /// declared to a local of its own by reading the caller's slot.
+    pub(super) fn shared_cell_slot_read(&self, read: u32) -> Option<u32> {
+        match self.ir.expr(read) {
+            IrExpr::GetValue(slot) if self.cells.contains_key(slot) => Some(*slot),
+            _ => None,
+        }
+    }
+
+    /// Declare value `index` as another name of the cell the slot `init` reads holds.
+    pub(super) fn shared_cell_alias(&mut self, index: u32, init: u32) -> Result<(), Unsupported> {
+        let slot = self
+            .shared_cell_slot_read(init)
+            .ok_or("a shared cell alias without its cell")?;
+        let cell = self.cells[&slot];
+        let &(source, elem) = self
+            .values
+            .get(&slot)
+            .ok_or("a shared cell alias of an undeclared cell")?;
+        let local = self.local(ValType::nullable(cell));
+        self.code.local_get(source);
+        self.code.local_set(local);
+        self.values.insert(index, (local, elem));
+        self.cells.insert(index, cell);
+        Ok(())
+    }
+
     /// Push the cell the [`IrExpr::RefNew`] `cell` creates, returning its struct type.
     fn new_cell(&mut self, cell: u32) -> Result<u32, Unsupported> {
         let IrExpr::RefNew { elem, init } = self.ir.expr(cell).clone() else {
