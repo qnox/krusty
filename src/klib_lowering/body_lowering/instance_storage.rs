@@ -521,33 +521,7 @@ impl<'a> BodyLowering<'a> {
         initializer: KlibIrExprId,
     ) -> Lowered<ExprId> {
         let value = self.operand(initializer, field.ty)?;
-        let store = match field.storage {
-            super::StaticStorage::Local(index) => {
-                self.ir.add_expr(IrExpr::SetStatic { index, value })
-            }
-            super::StaticStorage::External { module, file, slot } => {
-                self.ir.add_expr(IrExpr::Call {
-                    callee: Box::new(crate::ir::Callee::DependencySupportEntry {
-                        entry: crate::ir::DependencySupportEntry::StaticWrite {
-                            module,
-                            file,
-                            slot,
-                        },
-                        params: vec![field.ty],
-                        ret: Ty::Unit,
-                    }),
-                    dispatch_receiver: None,
-                    args: vec![value],
-                })
-            }
-        };
-        self.ir.set_logical_type(store, Ty::Unit);
-        let body = self.ir.add_expr(IrExpr::Block {
-            stmts: vec![store],
-            value: None,
-        });
-        self.ir.callable_scopes.insert(body);
-        Ok(body)
+        Ok(super::static_store_body(&mut *self.ir, field, value))
     }
 
     /// The target stdlib's atomic access `operation` through a reference to a property of this
