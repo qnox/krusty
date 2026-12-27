@@ -40,7 +40,7 @@ use crate::{cli, kotlinc_arguments};
 const FORMAT: &str = "krusty compilation fingerprint 4";
 
 /// [`FORMAT`] for [`classpath_fingerprint`].
-const CLASSPATH_FORMAT: &str = "krusty classpath fingerprint 2";
+const CLASSPATH_FORMAT: &str = "krusty classpath fingerprint 3";
 
 /// The fingerprint of the compilation `argv` describes in this process's environment, or why it
 /// cannot be taken. A command line the compilation itself would reject has no fingerprint.
@@ -221,7 +221,7 @@ enum Reading {
 }
 
 /// Bumped whenever a cached archive view's meaning changes, so an older cache entry never matches.
-const VIEW_CACHE_FORMAT: &str = "krusty archive view cache 1";
+const VIEW_CACHE_FORMAT: &str = "krusty archive view cache 2";
 
 /// The directory of a view cache that holds the digests remembered per file.
 const DIGEST_RECORDS: &str = "files";
