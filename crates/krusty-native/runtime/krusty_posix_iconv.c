@@ -380,23 +380,17 @@ size_t iconv(void *descriptor, char **input, size_t *input_left, char **output,
     }
     KIconv *state = (KIconv *)descriptor;
     if (input == NULL || *input == NULL) {
-        /* A reset, or a flush: nothing is held back, and a mark is written for an empty input too. */
+        /* A reset, or a flush: the next call starts a new stream, which writes its own byte order
+           mark with its first character; nothing is held back, so nothing is written here. */
         state->from_order = 0;
-        if (output != NULL && *output != NULL && !state->mark_written) {
-            unsigned char bytes[4];
-            int size = mark(state, bytes);
-            if ((size_t)size > *output_left) {
-                *__errno_location() = KT_E2BIG;
-                return (size_t)-1;
-            }
-            memcpy(*output, bytes, (size_t)size);
-            *output += size;
-            *output_left -= (size_t)size;
-            state->mark_written = size != 0;
-        }
+        state->mark_written = 0;
         return 0;
     }
     const unsigned char *at = (const unsigned char *)*input;
+    /* Where the input stood after the last character written: glibc takes back what //IGNORE
+       skipped since then when the output fills up. */
+    char *committed_input = *input;
+    size_t committed_left = *input_left;
     int skipped = 0; /* something //IGNORE dropped */
     while (*input_left > 0) {
         uint32_t point;
@@ -422,6 +416,8 @@ size_t iconv(void *descriptor, char **input, size_t *input_left, char **output,
             at += used;
             *input += used;
             *input_left -= used;
+            committed_input = *input;
+            committed_left = *input_left;
             continue;
         }
         /* The order glibc keeps: the input must read, then the mark goes out (and stays out even
@@ -432,6 +428,8 @@ size_t iconv(void *descriptor, char **input, size_t *input_left, char **output,
             int size = mark(state, mark_bytes);
             if ((size_t)size > *output_left) {
                 *__errno_location() = KT_E2BIG;
+                *input = committed_input;
+                *input_left = committed_left;
                 return (size_t)-1;
             }
             memcpy(*output, mark_bytes, (size_t)size);
@@ -441,6 +439,8 @@ size_t iconv(void *descriptor, char **input, size_t *input_left, char **output,
         }
         if (*output_left < minimum(state->to)) {
             *__errno_location() = KT_E2BIG;
+            *input = committed_input;
+            *input_left = committed_left;
             return (size_t)-1;
         }
         unsigned char bytes[8];
@@ -459,6 +459,8 @@ size_t iconv(void *descriptor, char **input, size_t *input_left, char **output,
         }
         if ((size_t)written > *output_left) {
             *__errno_location() = KT_E2BIG;
+            *input = committed_input;
+            *input_left = committed_left;
             return (size_t)-1;
         }
         memcpy(*output, bytes, (size_t)written);
@@ -467,6 +469,8 @@ size_t iconv(void *descriptor, char **input, size_t *input_left, char **output,
         at += used;
         *input += used;
         *input_left -= used;
+        committed_input = *input;
+        committed_left = *input_left;
     }
     /* glibc reports what //IGNORE skipped only once the input is used up: -1 with EILSEQ. */
     if (skipped) {

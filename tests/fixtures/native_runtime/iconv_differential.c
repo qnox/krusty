@@ -57,6 +57,39 @@ static Outcome runtime(const char *to, const char *from, const unsigned char *in
     return r;
 }
 
+/* A descriptor reused after a reset starts a new stream: `A`, a reset (with and without an output
+   buffer), then `A` again, and the bytes of both together. */
+#define STREAMS(NAME, OPEN, CONVERT, CLOSE, TYPE)                                                 \
+    static int NAME(const char *to, const char *from, int with_output, unsigned char *out,        \
+                    size_t *written, int *errors) {                                               \
+        TYPE cd = OPEN(to, from);                                                                 \
+        if (cd == (TYPE)-1) {                                                                     \
+            return -1;                                                                            \
+        }                                                                                         \
+        char *output = (char *)out;                                                               \
+        size_t room = 32;                                                                         \
+        for (int round = 0; round < 2; round++) {                                                 \
+            char text[1] = {'A'};                                                                 \
+            char *input = text;                                                                   \
+            size_t left = 1;                                                                      \
+            if (CONVERT(cd, &input, &left, &output, &room) == (size_t)-1) {                       \
+                (*errors)++;                                                                      \
+            }                                                                                     \
+            if (with_output) {                                                                    \
+                if (CONVERT(cd, NULL, NULL, &output, &room) == (size_t)-1) {                      \
+                    (*errors)++;                                                                  \
+                }                                                                                 \
+            } else {                                                                              \
+                CONVERT(cd, NULL, NULL, NULL, NULL);                                              \
+            }                                                                                     \
+        }                                                                                         \
+        CLOSE(cd);                                                                                \
+        *written = 32 - room;                                                                     \
+        return 0;                                                                                 \
+    }
+STREAMS(host_stream, iconv_open, iconv, iconv_close, iconv_t)
+STREAMS(runtime_stream, kt_iconv_open, kt_iconv, kt_iconv_close, void *)
+
 int main(void) {
     const char *names[] = {"UTF-8",    "utf8",       "ASCII",         "ISO-8859-1",    "latin1",
                            "UTF-16",   "UTF-16LE",   "UTF-16BE",      "UTF-32",        "UTF-32LE",
@@ -97,6 +130,26 @@ int main(void) {
                                    g.input_left, gw, (long)k.result, k.error, k.input_left, kw);
                         }
                     }
+                }
+            }
+        }
+    }
+    for (unsigned to = 0; to < sizeof names / sizeof *names; to++) {
+        for (int with_output = 0; with_output < 2; with_output++) {
+            unsigned char host_out[32] = {0};
+            unsigned char runtime_out[32] = {0};
+            size_t host_written = 0;
+            size_t runtime_written = 0;
+            int host_errors = 0;
+            int runtime_errors = 0;
+            int host_opened = host_stream(names[to], "UTF-8", with_output, host_out, &host_written, &host_errors);
+            int runtime_opened = runtime_stream(names[to], "UTF-8", with_output, runtime_out, &runtime_written, &runtime_errors);
+            cases++;
+            if (host_opened != runtime_opened || host_written != runtime_written ||
+                host_errors != runtime_errors || memcmp(host_out, runtime_out, host_written) != 0) {
+                if (different++ < 20) {
+                    printf("DIFF reuse to=%s flush_with_output=%d: host wrote %zu (errors %d); runtime wrote %zu (errors %d)\n",
+                           names[to], with_output, host_written, host_errors, runtime_written, runtime_errors);
                 }
             }
         }
