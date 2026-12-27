@@ -14,6 +14,21 @@ pub(super) struct FinalizerTransfer {
 }
 
 impl FinalizerTransfer {
+    /// Whether the transfer leaves an inline frame that opened inside a `finally`'s `try`. The
+    /// inliner, not the return, then writes the instructions after the frame's own, so they carry
+    /// no line of their own.
+    pub(super) fn leaves_inline_frame(&self) -> bool {
+        !self.cuts.is_empty()
+    }
+
+    /// Start every frame cut where the returned value was spilled: an inlined return becomes that
+    /// store, so the frame's locals end there rather than at the first `finally` copy.
+    fn begin_cuts_at(&mut self, begin: usize) {
+        for (_, start) in &mut self.cuts {
+            *start = (*start).min(begin);
+        }
+    }
+
     pub(super) fn finish(self, code: &mut CodeBuilder) {
         let end = code.bytes.len();
         for (frame, start) in self.cuts {
@@ -250,9 +265,10 @@ impl Emitter<'_> {
         }
         let transfer = self.emit_finalizers_before_return(code);
         // The cleanup an inlined call carries ends under that call's line: the return states no
-        // line of its own after it.
+        // line of its own after it. Nor does a return that leaves an inline frame.
         let through_inlined_cleanup = self.returns_through_inlined_cleanup();
-        if !completes_without_result && !through_inlined_cleanup {
+        if !completes_without_result && !transfer.leaves_inline_frame() && !through_inlined_cleanup
+        {
             self.mark_return(returned, code);
         }
         if transfer.survives {
@@ -317,19 +333,15 @@ impl Emitter<'_> {
             .last()
             .and_then(|finalizer| self.inlined_finalizer_lines.get(finalizer))
             .copied();
-        let spill_start = code.bytes.len();
+        let spill = code.bytes.len();
         if let Some(line) = inlined_cleanup_line {
             code.mark_line(line);
         }
         store(ret, slot, code);
         let parked = self.lease_frame_temporary(temp, ret);
         let mut transfer = self.emit_transfer_finalizers(floor, code);
-        if inlined_cleanup_line.is_some() {
-            // The spill belongs to the inlined call, outside the lambda's locals.
-            for (_, start) in &mut transfer.cuts {
-                *start = spill_start;
-            }
-        }
+        // The frames the return leaves end at the spill, which belongs to the code around them.
+        transfer.begin_cuts_at(spill);
         if transfer.survives {
             load(ret, slot, code);
         }
