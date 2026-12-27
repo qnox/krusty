@@ -13,7 +13,6 @@ class AliasedGeneric<T> : Base(), Named
 class Listed : Named, Base()
 class Chained : Spelled()
 class Both : Base(), Alias
-interface Widened : Base
 
 object Single : Base()
 
