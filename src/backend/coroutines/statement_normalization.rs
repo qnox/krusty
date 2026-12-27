@@ -6,6 +6,71 @@
 use crate::ir::{for_each_child, ExprId, IrExpr, IrFile};
 use crate::types::Ty;
 
+/// Whether the statement holds an inlined suspension primitive, whose block ends in a return that
+/// hands control to the caller but is resumed after: it does not end the code that follows it.
+fn holds_intrinsic_suspension(ir: &IrFile, statement: ExprId) -> bool {
+    if ir.intrinsic_suspension_points.contains_key(&statement) {
+        return true;
+    }
+    if matches!(ir.exprs[statement as usize], IrExpr::Lambda { .. }) {
+        return false;
+    }
+    let mut found = false;
+    for_each_child(&ir.exprs, statement, &mut |child| {
+        found = found || holds_intrinsic_suspension(ir, child);
+    });
+    found
+}
+
+/// A statement that assigns a block that always returns or throws is that block: the assignment
+/// never runs. Inline expansion leaves such a statement when the expanded lambda returns from the
+/// enclosing function and the inline function's result is `Nothing`; the block's suspensions then
+/// belong to statement positions of their own. Traversal stops at lambdas, which own another
+/// value namespace.
+pub fn unwrap_diverging_assignments(ir: &mut IrFile, expression: ExprId) {
+    let unwrap = |ir: &IrFile, statement: ExprId| match ir.exprs[statement as usize] {
+        IrExpr::SetValue { value, .. }
+            if matches!(ir.exprs[value as usize], IrExpr::Block { .. })
+                && super::control_flow::stmt_diverges(ir, value)
+                && !holds_intrinsic_suspension(ir, value) =>
+        {
+            value
+        }
+        _ => statement,
+    };
+    match ir.exprs[expression as usize].clone() {
+        IrExpr::Lambda { .. } => {}
+        IrExpr::Block { mut stmts, value } => {
+            let mut leaves = false;
+            for (position, child) in stmts.iter_mut().enumerate() {
+                *child = unwrap(ir, *child);
+                unwrap_diverging_assignments(ir, *child);
+                if super::control_flow::stmt_diverges(ir, *child)
+                    && !holds_intrinsic_suspension(ir, *child)
+                {
+                    // What follows a statement that always leaves is never reached. A target
+                    // with no representation of it (a read of a `Nothing` local) must not see it.
+                    stmts.truncate(position + 1);
+                    leaves = true;
+                    break;
+                }
+            }
+            let value = if leaves { None } else { value };
+            if let Some(value) = value {
+                unwrap_diverging_assignments(ir, value);
+            }
+            ir.exprs[expression as usize] = IrExpr::Block { stmts, value };
+        }
+        _ => {
+            let mut children = Vec::new();
+            for_each_child(&ir.exprs, expression, &mut |child| children.push(child));
+            for child in children {
+                unwrap_diverging_assignments(ir, child);
+            }
+        }
+    }
+}
+
 /// Common IR retains the inferred expression type even when a `try` occurs in a statement region.
 /// Suspension normalization needs the consumer fact explicitly: only statement-position tries may
 /// discard branch values and become `Unit`; a try used by a return, assignment, call argument, or

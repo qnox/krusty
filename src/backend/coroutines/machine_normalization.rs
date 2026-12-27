@@ -69,6 +69,7 @@ pub(super) fn normalize(
     owned_type_parameters: &[IrTypeParameter],
 ) {
     splice_return_blocks(ir, body);
+    super::statement_normalization::unwrap_diverging_assignments(ir, body);
     demote_unobserved_tail(ir, body, &function_result);
     // Every function's declared result, before the continuation pass gave a suspend one `Any?`.
     let orig_rets = (0..ir.functions.len() as u32)
@@ -131,6 +132,16 @@ fn demote_unobserved_tail(ir: &mut IrFile, body: ExprId, function_result: &Ty) {
         || ir.logical_type(value) == Some(Ty::Nothing)
     {
         demote_block_value_to_statement(ir, body);
+    } else if matches!(ir.exprs[value as usize], IrExpr::BottomValue { .. }) {
+        // A bottom value that falls through when discarded (a generic call whose type argument was
+        // inferred as `Nothing`) can still complete, and as the tail its value is the function's
+        // result: return it, so it is a statement of the body like any other.
+        let returned = ir.add_expr(IrExpr::Return(Some(value)));
+        let IrExpr::Block { mut stmts, .. } = ir.exprs[body as usize].clone() else {
+            return;
+        };
+        stmts.push(returned);
+        ir.exprs[body as usize] = IrExpr::Block { stmts, value: None };
     }
 }
 
