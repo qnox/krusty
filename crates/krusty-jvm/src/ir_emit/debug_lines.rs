@@ -845,7 +845,12 @@ impl Emitter<'_> {
         {
             return;
         }
-        code.line_after_inline(self.inside_condition);
+        // Past a body that left by `return`, `break` or `throw`, the mark is dead code kotlinc
+        // still writes, and its line can survive (see `line_numbers::DeadLine`).
+        match self.ir.source_line(expression).filter(|_| code.is_dead()) {
+            Some(line) if line != 0 => code.line_after_inlined_exit(self.inside_condition, line),
+            _ => code.line_after_inline(self.inside_condition),
+        }
     }
 
     /// Mark the site of an INLINE call, at the first instruction its expansion emits.

@@ -1336,7 +1336,7 @@ impl Emitter<'_> {
                 && !code.can_fall_through()
                 && self.value_ty(call_expression) == Ty::Nothing
         }) {
-            code.line_after_inlined_bottom(restores_line, line);
+            code.line_after_inlined_exit(restores_line, line);
         } else {
             code.line_after_inline(restores_line);
         }
