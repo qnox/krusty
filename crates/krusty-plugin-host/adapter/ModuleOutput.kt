@@ -9,10 +9,12 @@ import org.jetbrains.kotlin.ir.IrStatement
 import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrConstructor
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationParent
+import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin
 import org.jetbrains.kotlin.ir.declarations.IrFile
 import org.jetbrains.kotlin.ir.declarations.IrFunction
 import org.jetbrains.kotlin.ir.declarations.IrPackageFragment
 import org.jetbrains.kotlin.ir.declarations.IrParameterKind
+import org.jetbrains.kotlin.ir.declarations.IrProperty
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
 import org.jetbrains.kotlin.ir.declarations.IrValueDeclaration
 import org.jetbrains.kotlin.ir.declarations.IrVariable
@@ -75,6 +77,8 @@ internal class ModuleWriter(
     private val functions = HashMap<IrSimpleFunction, ModuleCallee>()
     private val fileTopLevelFunctions = HashMap<IrFile, List<IrSimpleFunction>>()
     private val fileClasses = HashMap<IrFile, List<Pair<IrClass, List<IrSimpleFunction>>>>()
+    private val fileProperties = HashMap<IrFile, List<IrProperty>>()
+    private val classProperties = HashMap<IrClass, List<IrProperty>>()
 
     fun write(files: List<IrFile>): ByteArray {
         val added = files.filter { it !in sent }
@@ -86,6 +90,7 @@ internal class ModuleWriter(
         files.forEachIndexed { fileIndex, file ->
             val topFunctions = mutableListOf<IrSimpleFunction>()
             val classes = mutableListOf<Pair<IrClass, List<IrSimpleFunction>>>()
+            val properties = mutableListOf<IrProperty>()
             for (declaration in file.declarations) {
                 when (declaration) {
                     is IrSimpleFunction -> {
@@ -100,11 +105,13 @@ internal class ModuleWriter(
                         }
                         classes += declaration to memberFunctions
                     }
-                    else -> throw uncovered(declaration, "a top-level declaration other than a function or class")
+                    is IrProperty -> properties += declaration
+                    else -> throw uncovered(declaration, "a top-level declaration other than a function, property or class")
                 }
             }
             fileTopLevelFunctions[file] = topFunctions
             fileClasses[file] = classes
+            fileProperties[file] = properties
         }
         val bytes = java.io.ByteArrayOutputStream()
         DataOutputStream(bytes).apply {
@@ -128,6 +135,8 @@ internal class ModuleWriter(
         )
         if (flags.isNotEmpty()) throw uncovered(irClass, "a class with the ${flags.joinToString(" ")} modifier")
         val memberFunctions = mutableListOf<IrSimpleFunction>()
+        val properties = mutableListOf<IrProperty>()
+        classProperties[irClass] = properties
         var seenDefaultCtor = false
         for (declaration in irClass.declarations) {
             when (declaration) {
@@ -142,7 +151,8 @@ internal class ModuleWriter(
                     }
                     seenDefaultCtor = true
                 }
-                else -> throw uncovered(declaration, "a class member other than a function")
+                is IrProperty -> if (!declaration.isFakeOverride) properties += declaration
+                else -> throw uncovered(declaration, "a class member other than a function or property")
             }
         }
         return memberFunctions
@@ -169,6 +179,9 @@ internal class ModuleWriter(
         val topFunctions = fileTopLevelFunctions.getValue(file)
         writeInt(topFunctions.size)
         for (declaration in topFunctions) writeFunction(declaration, ownerClass = null)
+        val properties = fileProperties.getValue(file)
+        writeInt(properties.size)
+        for (property in properties) writeProperty(property, ownerClass = null)
         val classes = fileClasses.getValue(file)
         writeInt(classes.size)
         for ((irClass, memberFunctions) in classes) writeClass(irClass, memberFunctions)
@@ -198,6 +211,52 @@ internal class ModuleWriter(
         for (superType in irClass.superTypes) writeType(superType, null)
         writeInt(memberFunctions.size)
         for (function in memberFunctions) writeFunction(function, ownerClass = irClass)
+        val properties = classProperties.getValue(irClass)
+        writeInt(properties.size)
+        for (property in properties) writeProperty(property, ownerClass = irClass)
+    }
+
+    private fun DataOutputStream.writeProperty(property: IrProperty, ownerClass: IrClass?) {
+        if (property.annotations.isNotEmpty()) throw uncovered(property, "an annotated property")
+        val flags = listOfNotNull(
+            "const".takeIf { property.isConst },
+            "lateinit".takeIf { property.isLateinit },
+            "delegated".takeIf { property.isDelegated },
+            "external".takeIf { property.isExternal },
+            "expect".takeIf { property.isExpect },
+        )
+        if (flags.isNotEmpty()) throw uncovered(property, "a ${flags.joinToString(" ")} property")
+        val expectedModality =
+            if (ownerClass != null && ownerClass.kind == ClassKind.INTERFACE) Modality.OPEN else Modality.FINAL
+        if (property.modality != expectedModality) throw uncovered(property, "a ${property.modality} property")
+        val field = property.backingField ?: throw uncovered(property, "a property without a backing field")
+        if (field.annotations.isNotEmpty()) throw uncovered(field, "an annotated backing field")
+        for (accessor in listOfNotNull(property.getter, property.setter)) {
+            if (accessor.origin != IrDeclarationOrigin.DEFAULT_PROPERTY_ACCESSOR ||
+                accessor.visibility != property.visibility ||
+                accessor.annotations.isNotEmpty() ||
+                accessor.overriddenSymbols.isNotEmpty()
+            ) {
+                throw uncovered(accessor, "an accessor other than the default one")
+            }
+        }
+        if (property.getter == null || (property.setter != null) != property.isVar) {
+            throw uncovered(property, "a property without its default accessors")
+        }
+        val initializer = field.initializer?.expression
+            ?: throw uncovered(property, "a property without an initializer")
+        val getter = property.getter!!
+        val setter = property.setter
+        if (setter != null && (setter.startOffset != getter.startOffset || setter.endOffset != getter.endOffset)) {
+            throw uncovered(setter, "a setter at another place than the getter")
+        }
+        writeOffsets(property)
+        writeOffsets(getter)
+        writeString(property.name.asString())
+        writeVisibility(property, property.visibility)
+        writeBoolean(property.isVar)
+        writeType(field.type, getter)
+        writeExpression(initializer, getter, mutableListOf())
     }
 
     private fun DataOutputStream.writeVisibility(at: IrElement, visibility: DescriptorVisibility) {
