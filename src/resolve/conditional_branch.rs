@@ -513,7 +513,17 @@ impl Checker<'_> {
         let Some(expected) = expected else {
             return actual;
         };
-        let projected = self.recorded_branch_type_for_expected(scope, branch, actual, expected);
+        // A smart-cast stable value is read at its declared type under a declared expectation
+        // that accepts it.
+        let projected = match self.declared_branch_read(scope, branch, actual, expected) {
+            Some(declared) => {
+                if declared != actual {
+                    self.record_branch_flow_type(branch, actual);
+                }
+                declared
+            }
+            None => self.recorded_branch_type_for_expected(scope, branch, actual, expected),
+        };
         if projected == actual {
             return actual;
         }

@@ -1015,6 +1015,11 @@ fn posix_memmove_copies_between_objects_and_within_one_either_way() {
     run_driver_everywhere("posix_string");
 }
 
+#[test]
+fn posix_qsort_orders_elements_of_any_width_in_place() {
+    run_driver_everywhere("posix_sort");
+}
+
 /// `abort` with SIGABRT blocked still ends the process ON SIGABRT: the status is the signal, not an
 /// exit code, and nothing is written.
 #[test]
@@ -2410,6 +2415,7 @@ const NATIVE_RUNTIME_BUILD_DIRECTIVES: &str = "\
     cargo:rerun-if-changed=runtime/krusty_posix_net.c\n\
     cargo:rerun-if-changed=runtime/krusty_posix_process.c\n\
     cargo:rerun-if-changed=runtime/krusty_posix_string.c\n\
+    cargo:rerun-if-changed=runtime/krusty_posix_sort.c\n\
     cargo:rerun-if-changed=runtime/krusty_sys.h\n\
     cargo:rerun-if-changed=runtime/krusty_darwin_sys.h\n\
     cargo:rerun-if-changed=runtime/krusty_windows_sys.h\n\
@@ -2488,7 +2494,7 @@ fn a_missing_runtime_compiler_leaves_the_native_target_unavailable() {
          /// The runtime sources every target's objects were compiled from, in the table's order. Only\n\
          /// the test that checks the table against them reads it.\n\
          #[cfg(test)]\n\
-         pub const SOURCES: &[&str] = &[\"krusty_rt.c\", \"krusty_string_search.c\", \"krusty_string_builder_insert.c\", \"krusty_unsigned_arrays.c\", \"krusty_collections.c\", \"krusty_maps.c\", \"krusty_classes.c\", \"krusty_type_reflection.c\", \"krusty_lang.c\", \"krusty_appendable.c\", \"krusty_fp.c\", \"krusty_regex_decomposition.c\", \"krusty_regex_decomposition_data.c\", \"krusty_math_data.c\", \"krusty_math_exp.c\", \"krusty_math_expf.c\", \"krusty_math_pow.c\", \"krusty_math_powf.c\", \"krusty_math_atan.c\", \"krusty_math_round.c\", \"krusty_gc.c\", \"krusty_threads.c\", \"krusty_workers.c\", \"krusty_platform.c\", \"krusty_start.c\", \"krusty_posix_thread.c\", \"krusty_posix_io.c\", \"krusty_posix_net.c\", \"krusty_posix_process.c\", \"krusty_posix_string.c\"];\n"
+         pub const SOURCES: &[&str] = &[\"krusty_rt.c\", \"krusty_string_search.c\", \"krusty_string_builder_insert.c\", \"krusty_unsigned_arrays.c\", \"krusty_collections.c\", \"krusty_maps.c\", \"krusty_classes.c\", \"krusty_type_reflection.c\", \"krusty_lang.c\", \"krusty_appendable.c\", \"krusty_fp.c\", \"krusty_regex_decomposition.c\", \"krusty_regex_decomposition_data.c\", \"krusty_math_data.c\", \"krusty_math_exp.c\", \"krusty_math_expf.c\", \"krusty_math_pow.c\", \"krusty_math_powf.c\", \"krusty_math_atan.c\", \"krusty_math_round.c\", \"krusty_gc.c\", \"krusty_threads.c\", \"krusty_workers.c\", \"krusty_platform.c\", \"krusty_start.c\", \"krusty_posix_thread.c\", \"krusty_posix_io.c\", \"krusty_posix_net.c\", \"krusty_posix_process.c\", \"krusty_posix_string.c\", \"krusty_posix_sort.c\"];\n"
     );
 }
 

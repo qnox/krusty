@@ -191,6 +191,25 @@ pub(super) fn negated_if(ir: &mut IrFile, value: ExprId, negate: bool) -> IrExpr
     IrExpr::primitive_bin_op(IrBinOp::Eq, value, zero)
 }
 
+/// The `equals-impl0` comparison of two non-null unboxed operands of one value class, negated for
+/// `!=`. kotlinc builds it at the `==`'s offsets, so the nodes built here take its position.
+pub(super) fn same_class_comparison(
+    ir: &mut IrFile,
+    id: ExprId,
+    owner: TypeName,
+    carrier: &Ty,
+    left: ExprId,
+    right: ExprId,
+    negate: bool,
+) -> IrExpr {
+    let built = ir.exprs.len();
+    let position = ir.position(id);
+    let call = compare(ir, owner, carrier, true, left, right);
+    let comparison = negated_if(ir, call, negate);
+    ir.settle_positions(built..ir.exprs.len(), position);
+    comparison
+}
+
 /// `equals-impl0(left, right)` over two carriers, or `equals-impl(left, right)` with a reference.
 pub(super) fn compare(
     ir: &mut IrFile,

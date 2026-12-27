@@ -315,6 +315,10 @@ impl Checker<'_> {
                 expected,
                 arm_results.iter().map(|record| (record.ty, record.body)),
             );
+            self.record_conditional_flow_type(
+                e,
+                arm_results.iter().map(|record| (record.body, record.ty)),
+            );
             self.complete_conditional_branches(
                 scope,
                 e,
