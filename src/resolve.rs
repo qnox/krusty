@@ -5081,7 +5081,7 @@ impl<'a> Checker<'a> {
             if property_ty != Ty::Error {
                 {
                     let message = crate::diagnostic_wording::function_expected(
-                        &name,
+                        name,
                         &property_ty.source_name(),
                     );
                     self.diags.error_named(
