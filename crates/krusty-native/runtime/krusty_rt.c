@@ -1618,6 +1618,24 @@ void kt_string_builder_set_length(KRef self, kt_int length) {
     kt_builder_text_replaced(builder);
 }
 
+/* `sb[index] = value`: the UTF-16 unit at `index` replaced. An index outside `0 until length`
+   raises with the builder unchanged. The tail is cut and put back as `deleteAt` does, so a unit
+   written over half of a pair leaves the other half as the lone unit it becomes. */
+void kt_string_builder_set(KRef self, kt_int index, kt_char value) {
+    kt_int units = kt_string_length(self);
+    if (index < 0 || index >= units) {
+        kt_index_out_of_bounds(index, units);
+        return;
+    }
+    KRef tail = kt_string_substring_from(self, index + 1);
+    kt_string_builder_set_length(self, index);
+    char encoded[3];
+    kt_int width = kt_render_char(value, encoded);
+    kt_string_builder_reserve(self, width);
+    kt_string_builder_append_bytes(self, encoded, width);
+    (void)kt_string_builder_append(self, tail);
+}
+
 /* Whether `bytes` is the three-byte encoding of a surrogate code unit, and which half: `ED A0..AF`
    starts a HIGH (leading) one, `ED B0..BF` a LOW (trailing) one. */
 static kt_boolean kt_is_encoded_surrogate(const char *bytes, unsigned char second_high_bits) {

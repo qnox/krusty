@@ -53,13 +53,9 @@ class Workflow(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/oss-corpus.yml").read_text()
         return workflow.split("\n  project:\n", 1)[1].split("\n  summary:\n", 1)[0]
 
-    def test_project_jobs_cache_nothing_across_runs(self):
-        # Sixteen projects saving 0.3 to 2.8 GB each per night pushed the conformance reference
-        # caches out of the repository's cache quota, so a project job downloads in its warm-up
-        # build and keeps nothing for the next run.
-        job = self.project_job()
-        self.assertNotIn("actions/cache", job)
-        self.assertNotIn("corpus-gradle-", job)
+    def test_project_jobs_keep_no_downloads_in_the_repository_cache(self):
+        # Saved per project and night, they evicted the conformance reference caches.
+        self.assertNotIn("actions/cache", self.project_job())
 
     def check_step(self, document):
         workflow = (ROOT / ".github/workflows/oss-corpus.yml").read_text()

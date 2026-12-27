@@ -277,6 +277,7 @@ conformance-one VERSION:
     export KRUSTY_KOTLINC="$kc"
     export KRUSTY_KOTLIN_BOX_DIR="${KRUSTY_KOTLIN_BOX_DIR:-$(just box-corpus "$v")}"
     export KRUSTY_KOTLIN_NATIVE="${KRUSTY_KOTLIN_NATIVE:-$(just kotlin-native "$v")}"
+    just platform-libraries "$v" >/dev/null
     bin="$(just conformance-bin)"
     just conformance-run "$bin" "$v"
     bash scripts/native-conformance-run.sh "$bin"
@@ -336,28 +337,35 @@ mutants *ARGS:
 kotlinc VERSION=`just max-version`:
     @scripts/provision-kotlinc.sh "{{VERSION}}" "$PWD/target/cache/kotlinc/{{VERSION}}"
 
-# Regenerate krusty's platform libraries (its direct-mode builds of Kotlin/Native's `platform.*`
-# interop libraries) for one release into crates/krusty-native/platform, the bytes the compiler
-# carries. The second recipe is CI's check that the carried bytes are what the first makes.
+# Make krusty's platform libraries (its direct-mode builds of Kotlin/Native's `platform.*` interop
+# libraries) for one release into target/cache/platform-libraries/<release>/<target>/, where the
+# compiler and the tests find them. They are made from the distribution's `.def` files by the krusty
+# this checkout builds, and are never checked in. Made again whenever the krusty binary or the script that
+# makes them changes (a recorded digest of both), so a changed generator never leaves stale libraries.
 platform-libraries VERSION=`just max-version`:
     #!/usr/bin/env bash
     set -euo pipefail
-    root="$(just kotlin-native "{{VERSION}}")"
-    cargo build --profile gate -p krusty-cli --bin krusty
-    scripts/platform-libraries.sh make "{{VERSION}}" "$PWD/target/gate/krusty" "$root" \
-      "$PWD/crates/krusty-native/platform"
-
-platform-libraries-check VERSION=`just max-version`:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    if [ ! -d "crates/krusty-native/platform/{{VERSION}}" ]; then
-      echo "krusty carries no platform libraries for {{VERSION}}"
+    # KRUSTY_BIN names a krusty binary built elsewhere (CI's tool-bins artifact), so a job that
+    # already has one never compiles the compiler again just to make libraries.
+    if [ -n "${KRUSTY_BIN:-}" ]; then
+      krusty="$KRUSTY_BIN"
+      [ -x "$krusty" ] || { echo "KRUSTY_BIN $krusty is not an executable krusty" >&2; exit 1; }
+    else
+      cargo build --profile gate -p krusty-cli --bin krusty
+      krusty="$PWD/target/gate/krusty"
+    fi
+    out="$PWD/target/cache/platform-libraries"
+    stamp="$out/{{VERSION}}/.made"
+    digest="$(cat "$krusty" scripts/platform-libraries.sh | sha256sum | cut -d' ' -f1)"
+    if [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$digest" ]; then
+      echo "$out/{{VERSION}}"
       exit 0
     fi
     root="$(just kotlin-native "{{VERSION}}")"
-    cargo build --profile gate -p krusty-cli --bin krusty
-    scripts/platform-libraries.sh check "{{VERSION}}" "$PWD/target/gate/krusty" "$root" \
-      "$PWD/crates/krusty-native/platform"
+    rm -rf "$out/{{VERSION}}"
+    KRUSTY_LANGUAGE_VERSION="{{VERSION}}" scripts/platform-libraries.sh make "{{VERSION}}" "$krusty" "$root" "$out" >&2
+    echo "$digest" > "$stamp"
+    echo "$out/{{VERSION}}"
 
 # Regenerate krusty's copy of one kotlinc release's argument table, language feature table and
 # diagnostic names from that release's distribution (crates/krusty-cli/src/kotlinc_arguments/releases/<ver>.tsv,
@@ -927,17 +935,36 @@ package TARGET PRODUCT="krusty":
     bindir="target/{{TARGET}}/release"
     name="${product}-${ver}-{{TARGET}}"
     mkdir -p dist
+    # The compiler reads its platform libraries from `platform-libraries/` beside the executable,
+    # so a user's build needs no Kotlin/Native distribution. They are made here from sources, for
+    # every supported release; they do not depend on the host the archive is for.
+    staging="$(mktemp -d)"
+    trap 'rm -rf "$staging"' EXIT
+    if [[ "{{TARGET}}" == *windows* ]]; then binary="${product}.exe"; else binary="$product"; fi
+    cp "$bindir/$binary" "$staging/"
+    if [ "$product" = krusty ]; then
+        mkdir -p "$staging/platform-libraries"
+        for release in $(just supported-kotlin | tr , ' '); do
+            # Release CI makes them once and hands every host the same directory; elsewhere they
+            # are made here.
+            made="$PWD/target/cache/platform-libraries/$release"
+            [ -d "$made/linux_x64" ] || just platform-libraries "$release" >/dev/null
+            mkdir -p "$staging/platform-libraries/$release"
+            cp -R "$made/." "$staging/platform-libraries/$release/"
+            rm -f "$staging/platform-libraries/$release/.made"
+        done
+    fi
     if [[ "{{TARGET}}" == *windows* ]]; then
         out="$PWD/dist/${name}.zip"
         rm -f "$out"
         if command -v 7z >/dev/null 2>&1; then
-            ( cd "$bindir" && 7z a -tzip "$out" "${product}.exe" >/dev/null )
+            ( cd "$staging" && 7z a -tzip "$out" * >/dev/null )
         else
-            ( cd "$bindir" && zip -q "$out" "${product}.exe" )
+            ( cd "$staging" && zip -qr "$out" * )
         fi
         echo "dist/${name}.zip"
     else
-        tar -C "$bindir" -czf "dist/${name}.tar.gz" "$product"
+        tar -C "$staging" -czf "dist/${name}.tar.gz" "$binary" $([ "$product" = krusty ] && echo platform-libraries)
         echo "dist/${name}.tar.gz"
     fi
 
