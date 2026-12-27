@@ -91,7 +91,8 @@ use inline_capability::{metadata_inline, property_accessor_inline, property_gett
 use java_field_types::parse_declared_concrete_field_gsig;
 use java_nullability::{java_type_nullability, supertype_template_nullability};
 use mapped_builtin_member_status::{
-    mapped_builtin_member_status, retain_joined_mapped_members, MappedBuiltinMemberStatus,
+    mapped_builtin_member_status, retain_joined_mapped_members, retain_visible_mapped_constructors,
+    MappedBuiltinMemberStatus,
 };
 
 use super::classpath::{
@@ -1636,6 +1637,7 @@ impl JvmLibraries {
                 Vec::new()
             };
             if is_mapped_builtin {
+                retain_visible_mapped_constructors(internal_name, ci.this_class, &mut constructors);
                 super::mapped_builtin_declarations::overlay_constructor_semantics(
                     &mut constructors,
                     self.cp.builtin_constructors_name(internal_name),
