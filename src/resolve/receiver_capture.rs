@@ -8,15 +8,15 @@
 //! one capture, while any other receiver expression (`h!!`, a call, a property of another value)
 //! captures anew each time it is evaluated, so two reads of it are unrelated types.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 
-use crate::fx_hash::HashMap;
+use crate::fx_hash::{HashMap, HashSet};
 use crate::types::{CaptureId, Ty, TyKind, TypeName};
 
 pub(in crate::resolve) mod projection_capture;
 
 use super::scope::PathRoot;
-use crate::ast::Expr;
+use crate::ast::{Expr, File};
 
 use super::{Checker, CheckerScope, ExprId};
 
@@ -34,7 +34,7 @@ enum CaptureSite {
 /// The captures made while checking one file, so a re-check of the same receiver finds the capture
 /// the first check made.
 #[derive(Default)]
-pub(super) struct ReceiverCaptures(RefCell<Made>);
+pub(super) struct ReceiverCaptures(RefCell<Made>, OnceCell<HashSet<ExprId>>);
 
 #[derive(Default)]
 struct Made {
@@ -51,6 +51,24 @@ impl ReceiverCaptures {
         declaration: super::lexical_bindings::LexicalValueDeclaration,
     ) {
         self.0.borrow_mut().declarations.insert(flow, declaration);
+    }
+
+    /// Whether `expression` is written as a value argument of a call in `file`.
+    pub(super) fn is_argument(&self, file: &File, expression: ExprId) -> bool {
+        self.1
+            .get_or_init(|| {
+                file.expr_arena
+                    .iter()
+                    .filter_map(|expression| match expression {
+                        Expr::Call { args, .. } => Some(args),
+                        Expr::SafeCall { args, .. } => args.as_ref(),
+                        _ => None,
+                    })
+                    .flatten()
+                    .copied()
+                    .collect()
+            })
+            .contains(&expression)
     }
 
     fn declaration(&self, flow: u32) -> Option<super::lexical_bindings::LexicalValueDeclaration> {
