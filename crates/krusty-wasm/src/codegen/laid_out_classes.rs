@@ -112,6 +112,9 @@ pub(super) struct LaidOutClass {
     pub(super) constructor_entries: Vec<Option<(u32, u32)>>,
     /// Exact KLIB identities published for each constructor ordinal, when one is visible.
     pub(super) constructor_identities: Vec<Option<KlibDependencyCallable>>,
+    /// For each constructor ordinal, the ordinal of the constructor that is its default-argument
+    /// entry: the initializer taking its whole frame and the omission masks.
+    pub(super) constructor_default_ordinals: Vec<Option<usize>>,
     /// Every method of it and its superclasses that has a body, by identity: its function and that
     /// function's type, which a `super` call of a subclass calls directly.
     pub(super) methods: HashMap<CallableId, (u32, u32)>,
@@ -202,7 +205,7 @@ impl LaidOutClasses {
         classifiers: &dyn krusty::backend::BackendClassifierSource,
         module: &mut Module,
     ) {
-        for (class_id, target) in super_constructor_edges(ir) {
+        for (class_id, target, prefix) in super_constructor_edges(ir) {
             let parent = ir.classes[class_id as usize].superclass;
             let Some(fact) = callables.callable(target) else {
                 continue;
@@ -233,7 +236,8 @@ impl LaidOutClasses {
             let Some(published) = self.published_source.get(class_identity) else {
                 continue;
             };
-            let Ok(Some((_, _, signature))) = self.published_initializer(identity, module) else {
+            let Ok(Some((_, _, signature))) = self.published_initializer(identity, false, module)
+            else {
                 continue;
             };
             let current = self.active_source.entry(parent).or_insert_with(|| {
@@ -242,8 +246,17 @@ impl LaidOutClasses {
                 current.constructors.fill(None);
                 current
             });
-            let parameters = fact.declared_params.as_deref().unwrap_or(&fact.params);
-            if !constructor_frame_matches(module, parameters, signature) {
+            // The enclosing instance of an inner superclass leads the frame; it is one reference.
+            let parameters = std::iter::repeat_n(Ty::obj_name(parent), prefix as usize)
+                .chain(
+                    fact.declared_params
+                        .as_deref()
+                        .unwrap_or(&fact.params)
+                        .iter()
+                        .copied(),
+                )
+                .collect::<Vec<_>>();
+            if !constructor_frame_matches(module, &parameters, signature) {
                 current.refusal = Some(
                     "a selected constructor differing from its producer physical frame".into(),
                 );
@@ -370,10 +383,12 @@ impl LaidOutClasses {
         }
     }
 
-    /// Resolve the selected canonical initializer to its already-defined producer function.
+    /// Resolve the selected canonical initializer to its already-defined producer function, or,
+    /// for `default_entry`, the initializer that fills the constructor's omitted defaults.
     pub(super) fn published_initializer(
         &self,
         identity: &KlibDependencyCallable,
+        default_entry: bool,
         module: &Module,
     ) -> Result<Option<(&KlibClassIdentity, u32, u32)>, String> {
         let Some((owner, ordinal)) = self.published_constructor(identity)? else {
@@ -382,6 +397,15 @@ impl LaidOutClasses {
         let layout = self
             .published_layout(owner)?
             .ok_or("a selected superclass initializer without its producer layout")?;
+        let ordinal = match default_entry {
+            true => layout
+                .constructor_default_ordinals
+                .get(ordinal)
+                .copied()
+                .flatten()
+                .ok_or("a selected superclass initializer without its default-argument entry")?,
+            false => ordinal,
+        };
         let (function, signature) = layout
             .constructor_entries
             .get(ordinal)
@@ -439,14 +463,14 @@ pub(super) fn constructor_frame_matches(
 }
 
 /// Actual checked super-constructor declarations; consumer ordinals are not producer identities.
-fn super_constructor_edges(ir: &IrFile) -> Vec<(ClassId, krusty::fir::ExternalCallableId)> {
+fn super_constructor_edges(ir: &IrFile) -> Vec<(ClassId, krusty::fir::ExternalCallableId, u32)> {
     let mut selected = Vec::new();
     selected.extend(
         ir.external_super_constructors
             .iter()
             .filter_map(|(&child, target)| {
                 let class = ir.class_id_by_name(child)?;
-                Some((class, target.declaration))
+                Some((class, target.declaration, target.prefix))
             }),
     );
     selected.extend(ir.external_secondary_super_constructors.iter().filter_map(
@@ -458,10 +482,10 @@ fn super_constructor_edges(ir: &IrFile) -> Vec<(ClassId, krusty::fir::ExternalCa
             let CtorDelegateTarget::Super { .. } = &secondary.delegate else {
                 return None;
             };
-            Some((class, target.declaration))
+            Some((class, target.declaration, target.prefix))
         },
     ));
-    selected.sort_unstable_by_key(|(class, target)| (*class, target.raw()));
+    selected.sort_unstable_by_key(|(class, target, _)| (*class, target.raw()));
     selected
 }
 
@@ -560,6 +584,7 @@ mod tests {
                 Some(identities[0].clone()),
                 Some(identities[1].clone()),
             ],
+            constructor_default_ordinals: vec![None; 3],
             methods: HashMap::default(),
             activation: Vec::new(),
             table: LaidOutSuperclass::default(),
@@ -611,7 +636,7 @@ mod tests {
                     .active_source
                     .insert(krusty::types::type_name("sample/Parent"), consumer.clone());
                 let resolved = layouts
-                    .published_initializer(&identities[index], &module)
+                    .published_initializer(&identities[index], false, &module)
                     .unwrap();
                 assert_eq!(
                     resolved,
@@ -621,7 +646,7 @@ mod tests {
             for index in 0..2 {
                 assert_eq!(
                     layouts
-                        .published_initializer(&identities[index], &module)
+                        .published_initializer(&identities[index], false, &module)
                         .unwrap(),
                     Some((&owner, functions[index], signatures[index]))
                 );
@@ -633,7 +658,7 @@ mod tests {
                 .unwrap()
                 .constructor_entries[1] = Some((reserved, signatures[0]));
             assert_eq!(
-                layouts.published_initializer(&identities[0], &module),
+                layouts.published_initializer(&identities[0], false, &module),
                 Err("a selected superclass initializer without its defined producer frame".into())
             );
         }

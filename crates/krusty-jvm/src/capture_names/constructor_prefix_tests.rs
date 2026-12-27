@@ -356,6 +356,7 @@ fn value_class_constructor_and_member_receiver_captures() {
             explicit_suspend: false,
             restricted_receiver: false,
             class_provenance: None,
+            deep_copy: false,
         },
     );
     let anon_fn = add_static(&mut ir, vec![Ty::String]);
@@ -375,6 +376,7 @@ fn value_class_constructor_and_member_receiver_captures() {
             explicit_suspend: false,
             restricted_receiver: false,
             class_provenance: None,
+            deep_copy: false,
         },
     );
     let local_fn = add_static(&mut ir, vec![Ty::String]);

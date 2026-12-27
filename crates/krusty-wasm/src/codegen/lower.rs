@@ -54,7 +54,6 @@ mod string_slices;
 pub(super) use shared_cells::cell_reference;
 pub(super) use string_builders::{declared_by_string_builder, is_string_builder};
 mod string_conversion;
-mod type_of;
 mod type_operations;
 
 #[cfg(test)]
@@ -1767,6 +1766,7 @@ impl<'a> Body<'a> {
                 provider,
                 params,
                 dispatch_receiver_ty,
+                continuation,
                 ..
             } = &**call_callee =>
             {
@@ -1783,6 +1783,8 @@ impl<'a> Body<'a> {
                     Ty::Int,
                     krusty::backend::default_arguments::mask_words(params.len()),
                 ));
+                // A suspend entry's continuation follows the masks.
+                frame.extend(*continuation);
                 self.direct_call(function, &frame, &args)?;
             }
             // Only the file that declares the class lays its object out, so its entry for the
@@ -1849,23 +1851,6 @@ impl<'a> Body<'a> {
                 return Err("a `js(…)` call that is not its function's whole body".into());
             }
             // The target stdlib's own `typeOf` body only says it is a compiler intrinsic.
-            IrExpr::Call {
-                callee: ref call_callee,
-                dispatch_receiver: None,
-                args,
-            } if let Callee::External {
-                target,
-                substitutions,
-                ..
-            } = &**call_callee
-                && args.is_empty()
-                && self.callables.callable(*target).is_some_and(|fact| {
-                    fact.compiler_operation()
-                        == Some(krusty::backend::BackendCompilerIntrinsic::TypeOf)
-                }) =>
-            {
-                self.type_of_call(*target, substitutions)?;
-            }
             IrExpr::Call {
                 callee: ref call_callee,
                 dispatch_receiver: None,

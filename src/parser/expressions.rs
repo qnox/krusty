@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod value_use;
+
 impl Parser<'_> {
     /// The source range of a `super` reference through its `<Type>` and `@label` qualifiers, as
     /// kotlinc's `KtSuperExpression` covers them. Every other name keeps its own token.
@@ -1262,14 +1264,18 @@ impl Parser<'_> {
                 self.file.add_expr(Expr::ULongLit(v), span)
             }
             TokenKind::DoubleLit => {
-                let v = self.text().parse::<f64>().unwrap_or(0.0);
+                let v = crate::lexer::without_digit_separators(self.text())
+                    .parse::<f64>()
+                    .unwrap_or(0.0);
                 self.bump();
                 self.file.add_expr(Expr::DoubleLit(v), span)
             }
             TokenKind::FloatLit => {
                 // strip the trailing `f`/`F` suffix
                 let t = self.text();
-                let v = t[..t.len() - 1].parse::<f32>().unwrap_or(0.0);
+                let v = crate::lexer::without_digit_separators(&t[..t.len() - 1])
+                    .parse::<f32>()
+                    .unwrap_or(0.0);
                 self.bump();
                 self.file.add_expr(Expr::FloatLit(v), span)
             }
@@ -1478,6 +1484,7 @@ impl Parser<'_> {
                 cond,
                 then_branch,
                 else_branch,
+                used_as_expression: true,
             },
             Span::new(start.lo, end.hi),
         )
@@ -1681,6 +1688,7 @@ impl Parser<'_> {
                 subject,
                 arms,
                 keyword_span: start,
+                used_as_expression: true,
             },
             span,
         );
@@ -1977,49 +1985,16 @@ impl Parser<'_> {
         }
     }
 
-    /// Whether a top-level `->` (a lambda's parameter arrow) precedes the matching `}`, scanning from
-    /// token index `from`. Distinguishes a lambda `{ p -> … }` from a statement block. A lambda's
-    /// parameter list (everything before its arrow) is only names, `:`, commas, destructuring parens,
-    /// and parameter TYPES — never a `val`/`var`/`=`/statement keyword. Hitting one at depth 0 before
-    /// any arrow means the arrow belongs to a nested function TYPE inside a statement
-    /// (`{ val u: (Int) -> Unit = … }`), so this is a BLOCK, not a lambda.
-    pub(super) fn lambda_arrow_before_close(&self, from: usize) -> bool {
-        let mut j = from;
-        let mut depth = 0i32;
-        loop {
-            match self.t.get(j).map(|t| t.kind) {
-                None => return false,
-                Some(
-                    TokenKind::KwVal
-                    | TokenKind::KwVar
-                    | TokenKind::KwReturn
-                    | TokenKind::KwWhile
-                    | TokenKind::KwFor
-                    | TokenKind::KwDo
-                    | TokenKind::KwIf
-                    | TokenKind::KwWhen
-                    | TokenKind::KwClass
-                    | TokenKind::KwFun
-                    | TokenKind::KwPackage
-                    | TokenKind::Eq,
-                ) if depth == 0 => return false,
-                // An `object` expression (`{ object : () -> Unit { … } }`): `object` is a hard keyword,
-                // never a lambda parameter name, so a `->` reached inside its supertype/body belongs to a
-                // function-type supertype — the brace is a BLOCK, not a lambda.
-                Some(TokenKind::Ident) if depth == 0 && self.t[j].text(self.src) == "object" => {
-                    return false;
-                }
-                Some(TokenKind::Arrow) if depth == 0 => return true,
-                Some(TokenKind::RBrace) if depth == 0 => return false,
-                Some(TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace) => depth += 1,
-                Some(TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace) => depth -= 1,
-                _ => {}
-            }
-            j += 1;
+    pub(super) fn parse_branch(&mut self, trailing_is_value: bool) -> ExprId {
+        let branch = self.parse_branch_value(trailing_is_value);
+        if !trailing_is_value {
+            // A loop body evaluates for effect.
+            self.mark_value_unused(branch);
         }
+        branch
     }
 
-    pub(super) fn parse_branch(&mut self, trailing_is_value: bool) -> ExprId {
+    fn parse_branch_value(&mut self, trailing_is_value: bool) -> ExprId {
         if self.at(TokenKind::LBrace) {
             // A branch body `{ … }` is a BLOCK — unless it is a LAMBDA (`when (x) { … -> { _ -> body } }`
             // returning a function type), detected by a top-level `->` before the closing `}`.
