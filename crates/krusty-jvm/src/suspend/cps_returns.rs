@@ -5,10 +5,23 @@ use super::{object_ty, stmt_diverges};
 use krusty::ir::{for_each_child, ExprId, IrExpr, IrFile, IrTypeOp};
 use krusty::types::Ty;
 
-/// kotlinc's result of a suspend body that ends in a call that `returns_erased_generic_unit`
-/// describes: the call's erased result is what the function returns, where the lowering left it
-/// as a statement ahead of the `Unit` return, or under the `Unit` that widens it.
-pub(super) fn return_erased_generic_unit_call(
+/// [`return_erased_generic_unit_call`] for every function body: the call need not be a suspension
+/// (`fun f(): Any? = run { save() }` returns the erased result as well).
+pub(crate) fn return_erased_generic_unit_calls(
+    ir: &mut IrFile,
+    defaults: &crate::default_call_operands::DefaultCallOperands,
+) {
+    for function in 0..ir.functions.len() {
+        if let Some(body) = ir.functions[function].body {
+            return_erased_generic_unit_call(ir, body, defaults);
+        }
+    }
+}
+
+/// kotlinc's result of a body that ends in a call that `returns_erased_generic_unit` describes:
+/// the call's erased result is what the function returns, where the lowering left it as a
+/// statement ahead of the `Unit` return, or under the `Unit` that widens it.
+fn return_erased_generic_unit_call(
     ir: &mut IrFile,
     body: ExprId,
     defaults: &crate::default_call_operands::DefaultCallOperands,
