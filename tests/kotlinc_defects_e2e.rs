@@ -1137,8 +1137,8 @@ fn runtime_detail(quirk: Quirk) -> Option<RuntimeDetail> {
         }),
         Quirk::NativeUnboxedScalarIsReboxed => Some(RuntimeDetail {
             source: include_str!("kotlinc_native_runtime/unboxedScalarIsReboxed.kt"),
-            kotlinc_native: "new box; new box",
-            krusty: "same box; same box",
+            kotlinc_native: "new box; new box; filter same box; filterTo same box; map new box",
+            krusty: "same box; same box; filter same box; filterTo same box; map new box",
         }),
         _ => None,
     }

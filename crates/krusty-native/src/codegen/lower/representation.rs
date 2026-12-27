@@ -556,12 +556,12 @@ impl BodyLowering<'_, '_, '_> {
                 // Kotlin promises no identity for a box, so the box a scalar was read out of is
                 // handed back rather than a second one allocated. `-Xjvm-platform-behavior` asks
                 // for the JVM's answers (`Quirk::NativeSmartCastReusesGuardedPrimitiveBox`) and
-                // `-Xkotlinc-native-runtime` for kotlinc-native's, which box again
-                // (`Quirk::NativeUnboxedScalarIsReboxed`).
+                // `-Xkotlinc-native-runtime` for kotlinc-native's, which box again a scalar a
+                // primitive-typed declaration held (`Quirk::NativeUnboxedScalarIsReboxed`, see
+                // `bind_scalar_to_declaration`).
                 let reference = self.file.ir.reference;
                 if reference
                     .has(krusty::kotlin_version::Quirk::NativeSmartCastReusesGuardedPrimitiveBox)
-                    && !reference.has(krusty::kotlin_version::Quirk::NativeUnboxedScalarIsReboxed)
                 {
                     if let Some(&(boxed, unboxed_ty)) = self.unboxed_from.get(&value) {
                         if unboxed_ty == ty {
