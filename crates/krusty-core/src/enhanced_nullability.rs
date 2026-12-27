@@ -21,15 +21,20 @@ use crate::types::{Ty, TyKind, TypeName};
 /// Which positions of one type carry `EnhancedNullability`: the type itself (`head`) and, in the
 /// type's own argument order, each of its type arguments. Positions with no marked descendant are
 /// left out, so an unmarked type is [`TypeEnhancement::NONE`] whatever its shape.
+///
+/// The layout also records where a Java declaration states a possible `null` that kotlinc only
+/// reports (a nullable qualifier read at the `warn` level). The type stays flexible there.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TypeEnhancement {
     head: bool,
+    warns_on_use: bool,
     arguments: Vec<TypeEnhancement>,
 }
 
 impl TypeEnhancement {
     pub const NONE: TypeEnhancement = TypeEnhancement {
         head: false,
+        warns_on_use: false,
         arguments: Vec::new(),
     };
 
@@ -39,11 +44,37 @@ impl TypeEnhancement {
         } else {
             arguments
         };
-        TypeEnhancement { head, arguments }
+        TypeEnhancement {
+            head,
+            warns_on_use: false,
+            arguments,
+        }
     }
 
     pub fn is_none(&self) -> bool {
-        !self.head && self.arguments.is_empty()
+        !self.head && !self.warns_on_use && self.arguments.is_empty()
+    }
+
+    /// Whether the value may be `null` according to a Java qualifier that is only reported.
+    pub fn warns_on_use(&self) -> bool {
+        self.warns_on_use
+    }
+
+    /// The same layout, reported as possibly `null` at its head as well when `warns` is.
+    pub fn with_use_warning(mut self, warns: bool) -> Self {
+        self.warns_on_use |= warns;
+        self
+    }
+
+    /// The same layout for a value data flow has proven not `null`.
+    pub fn proven_present(mut self) -> Self {
+        self.warns_on_use = false;
+        self
+    }
+
+    /// The same head facts over other type arguments.
+    pub fn with_arguments(&self, arguments: Vec<TypeEnhancement>) -> Self {
+        TypeEnhancement::new(self.head, arguments).with_use_warning(self.warns_on_use)
     }
 
     /// Whether the type itself carries the attribute.
@@ -71,6 +102,7 @@ impl TypeEnhancement {
     pub fn with_head(&self, head: bool) -> Self {
         TypeEnhancement {
             head: self.head || head,
+            warns_on_use: self.warns_on_use,
             arguments: self.arguments.clone(),
         }
     }
@@ -79,7 +111,7 @@ impl TypeEnhancement {
     /// declaration's type is the value's type without the attribute on its head; its arguments keep
     /// theirs (`val entries = hashMap.entries` is a set of marked entries).
     pub fn declared(&self) -> Self {
-        TypeEnhancement::new(false, self.arguments.clone())
+        TypeEnhancement::new(false, self.arguments.clone()).with_use_warning(self.warns_on_use)
     }
 
     /// The layout a type variable is fixed to from several constraints: a position is marked only
@@ -93,6 +125,7 @@ impl TypeEnhancement {
                 .map(|index| self.arguments[index].meet(&other.arguments[index]))
                 .collect(),
         )
+        .with_use_warning(self.warns_on_use && other.warns_on_use)
     }
 
     /// Qualifiers contributed by independent overridden declarations at the same indexed type
@@ -105,6 +138,7 @@ impl TypeEnhancement {
                 .map(|index| self.argument(index).union(other.argument(index)))
                 .collect(),
         )
+        .with_use_warning(self.warns_on_use || other.warns_on_use)
     }
 
     /// Substitute the type parameters of the `declared` type this layout describes:
@@ -118,7 +152,9 @@ impl TypeEnhancement {
     ) -> TypeEnhancement {
         match declared.kind() {
             TyKind::TyParam(name, _) | TyKind::Var(name, _) => match binding(name.as_str()) {
-                Some(argument) => argument.with_head(self.head),
+                Some(argument) => argument
+                    .with_head(self.head)
+                    .with_use_warning(self.warns_on_use),
                 None => self.clone(),
             },
             TyKind::Nullable(inner)
@@ -127,8 +163,7 @@ impl TypeEnhancement {
             | TyKind::DefinitelyNotNull(inner)
             | TyKind::InProjection(inner)
             | TyKind::OutProjection(inner) => self.substitute(inner, binding),
-            TyKind::Obj(_, arguments) => TypeEnhancement::new(
-                self.head,
+            TyKind::Obj(_, arguments) => self.with_arguments(
                 arguments
                     .iter()
                     .enumerate()
