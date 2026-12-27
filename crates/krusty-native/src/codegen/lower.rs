@@ -1303,6 +1303,21 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         Ok(())
     }
 
+    /// Under `-Xkotlinc-native-runtime`, a scalar a primitive-typed declaration holds no longer
+    /// remembers the box it was read out of, so storing it into a generic position boxes it again
+    /// as kotlinc-native does (`Quirk::NativeUnboxedScalarIsReboxed`). A generic result handed
+    /// straight to a generic position never reaches a declaration and keeps its box.
+    fn bind_scalar_to_declaration(&mut self, value: Value) {
+        if self
+            .file
+            .ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::NativeUnboxedScalarIsReboxed)
+        {
+            self.unboxed_from.remove(&value);
+        }
+    }
+
     fn declare_value(&mut self, slot: u32, ty: Ty) -> Result<Variable, Unsupported> {
         let Some(clif) = self.carrier(ty).clif() else {
             return Err("a `Unit`-typed local".into());
@@ -1613,6 +1628,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     let Some(value) = value else {
                         return Err("a local initialized from a `Unit` value".into());
                     };
+                    self.bind_scalar_to_declaration(value);
                     self.builder.def_var(variable, value);
                 } else {
                     // Kotlin forbids reading an unassigned local, so any definition will do; zero
@@ -1638,6 +1654,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 let Some(value) = value else {
                     return Err("an assignment of a `Unit` value".into());
                 };
+                self.bind_scalar_to_declaration(value);
                 self.builder.def_var(variable, value);
             }
             // A debug-frame boundary has no native machine effect. This backend does not emit a
