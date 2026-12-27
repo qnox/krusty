@@ -475,12 +475,18 @@ impl Emitter<'_> {
                     code,
                 );
             };
+            if over_safe_call && (chained_receiver || is_elvis_temporary) {
+                if let IrExpr::Block {
+                    value: Some(guard), ..
+                } = self.ir.expr(initializer)
+                {
+                    self.selector_result_holds.insert(*guard, (index, slot_ty));
+                }
+            }
             if inside_condition {
                 self.in_condition(|emitter| materialize(emitter, code));
             } else if over_safe_call && is_elvis_temporary {
-                let outer = self
-                    .inside_folded_elvis_safe_call
-                    .replace(super::slot_words(slot_ty));
+                let outer = std::mem::replace(&mut self.inside_folded_elvis_safe_call, true);
                 materialize(self, code);
                 self.inside_folded_elvis_safe_call = outer;
             } else {
@@ -541,7 +547,9 @@ impl Emitter<'_> {
                 if self.is_chained_receiver(index) {
                     self.chained_receiver_links(init, links);
                 }
-                links.push((index, slot_type(self.ir, declaration, ty)));
+                if !self.safe_call_chains.is_aliased_receiver(index) {
+                    links.push((index, slot_type(self.ir, declaration, ty)));
+                }
             }
             _ => {}
         }
