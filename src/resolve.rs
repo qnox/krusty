@@ -353,6 +353,7 @@ mod local_class_scope;
 use local_call_arguments::LocalArguments;
 mod local_extension_applicability;
 mod local_initialization;
+mod uninitialized_enum_access;
 mod local_method_dependencies;
 mod local_properties;
 mod loop_flow;
@@ -32472,6 +32473,7 @@ impl<'a> Checker<'a> {
             self.check_class_variance(scope, cl, d, current_owner);
         }
         self.check_enum_entry_constructors(scope, cl, d, current_owner, default_owned_class);
+        self.check_uninitialized_enum_accesses(cl, current_owner);
         if current_owner.is_some() {
             self.lexical_class_context.remove(0);
         }
