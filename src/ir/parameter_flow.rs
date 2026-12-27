@@ -28,6 +28,9 @@ pub struct ParamFlow {
     pub written: bool,
     /// A field of the object may be read.
     pub read: bool,
+    /// For a collection: its size may change (add, remove, clear). Never set for an array, whose
+    /// elements are all `written` can do.
+    pub resized: bool,
 }
 
 impl ParamFlow {
@@ -36,17 +39,20 @@ impl ParamFlow {
         escape: Escape::Yes,
         written: true,
         read: true,
+        resized: true,
     };
     const NOTHING: ParamFlow = ParamFlow {
         escape: Escape::Never,
         written: false,
         read: false,
+        resized: false,
     };
 
     fn join(&mut self, other: ParamFlow) {
         self.escape = self.escape.max(other.escape);
         self.written |= other.written;
         self.read |= other.read;
+        self.resized |= other.resized;
     }
 }
 
@@ -66,6 +72,23 @@ pub struct FunctionFlow {
     pub params: Vec<ParamFlow>,
 }
 
+/// What a target knows about a call the checked IR cannot see into: a library function, or a member
+/// the runtime answers. The answer is exact or absent; an absent one reads as [`ParamFlow::UNKNOWN`].
+pub trait ExternalFlows {
+    /// What `call`, a call of `Callee::External`, does with `held`, one of its operands (the
+    /// receiver or an argument). `None` when nothing is known.
+    fn parameter(&self, ir: &IrFile, call: ExprId, held: ExprId) -> Option<ParamFlow>;
+}
+
+/// No call outside the file is known.
+pub struct NoExternalFlows;
+
+impl ExternalFlows for NoExternalFlows {
+    fn parameter(&self, _: &IrFile, _: ExprId, _: ExprId) -> Option<ParamFlow> {
+        None
+    }
+}
+
 impl IrFile {
     /// The flow of `function`'s parameters, when the pass has analyzed it.
     pub fn function_flow(&self, function: FunId) -> Option<&FunctionFlow> {
@@ -76,6 +99,11 @@ impl IrFile {
     /// body. Calls are followed only through a callee the checker selected as one function of this
     /// file; recursion starts from "nothing happens" and rises to a fixed point.
     pub fn compute_function_flows(&mut self) {
+        self.compute_function_flows_with(&NoExternalFlows);
+    }
+
+    /// [`Self::compute_function_flows`], reading what `externals` knows of calls outside the file.
+    pub fn compute_function_flows_with(&mut self, externals: &dyn ExternalFlows) {
         let suspend: HashSet<u32> = self.suspend_funs.iter().copied().collect();
         let mut sites: HashMap<FunId, Sites> = HashMap::default();
         for (index, function) in self.functions.iter().enumerate() {
@@ -97,7 +125,7 @@ impl IrFile {
         loop {
             let mut changed = false;
             for (&function, function_sites) in &sites {
-                let next = function_sites.flow(self, &flows);
+                let next = function_sites.flow(self, &flows, externals);
                 if flows[&function] != next {
                     flows.insert(function, next);
                     changed = true;
@@ -118,6 +146,15 @@ impl IrFile {
     /// read or size). Needs the flows of this file's functions ([`Self::compute_function_flows`]):
     /// without them a local handed to a call reads as escaping. Parameters are not locals here.
     pub fn single_write_locals(&self, function: FunId) -> Vec<SingleWriteLocal> {
+        self.single_write_locals_with(function, &NoExternalFlows)
+    }
+
+    /// [`Self::single_write_locals`], reading what `externals` knows of calls outside the file.
+    pub fn single_write_locals_with(
+        &self,
+        function: FunId,
+        externals: &dyn ExternalFlows,
+    ) -> Vec<SingleWriteLocal> {
         if self.functions[function as usize].body.is_none() {
             return Vec::new();
         }
@@ -132,7 +169,7 @@ impl IrFile {
             .map(|(&slot, &init)| {
                 let mut flow = ParamFlow::NOTHING;
                 for &read in sites.reads.get(&slot).into_iter().flatten() {
-                    flow.join(sites.classify(self, &known, read, 0));
+                    flow.join(sites.classify(self, &known, externals, read, 0));
                 }
                 SingleWriteLocal {
                     slot: slot as u32,
@@ -209,7 +246,12 @@ impl Sites {
         sites
     }
 
-    fn flow(&self, ir: &IrFile, known: &HashMap<FunId, Vec<ParamFlow>>) -> Vec<ParamFlow> {
+    fn flow(
+        &self,
+        ir: &IrFile,
+        known: &HashMap<FunId, Vec<ParamFlow>>,
+        externals: &dyn ExternalFlows,
+    ) -> Vec<ParamFlow> {
         (0..self.arity)
             .map(|slot| {
                 // A parameter is declared by the signature: any `Variable` of its slot is another
@@ -219,7 +261,7 @@ impl Sites {
                 }
                 let mut flow = ParamFlow::NOTHING;
                 for &read in self.reads.get(&slot).into_iter().flatten() {
-                    flow.join(self.classify(ir, known, read, 0));
+                    flow.join(self.classify(ir, known, externals, read, 0));
                 }
                 flow
             })
@@ -232,6 +274,7 @@ impl Sites {
         &self,
         ir: &IrFile,
         known: &HashMap<FunId, Vec<ParamFlow>>,
+        externals: &dyn ExternalFlows,
         value: ExprId,
         depth: u32,
     ) -> ParamFlow {
@@ -243,7 +286,7 @@ impl Sites {
         }
         let mut flow = ParamFlow::NOTHING;
         for &holder in holders {
-            flow.join(self.classify_holder(ir, known, value, holder, depth));
+            flow.join(self.classify_holder(ir, known, externals, value, holder, depth));
         }
         flow
     }
@@ -252,6 +295,7 @@ impl Sites {
         &self,
         ir: &IrFile,
         known: &HashMap<FunId, Vec<ParamFlow>>,
+        externals: &dyn ExternalFlows,
         value: ExprId,
         holder: ExprId,
         depth: u32,
@@ -262,11 +306,12 @@ impl Sites {
         let mut through = |callee_param: ParamFlow| {
             flow.read |= callee_param.read;
             flow.written |= callee_param.written;
+            flow.resized |= callee_param.resized;
             match callee_param.escape {
                 Escape::Never => {}
                 Escape::Yes => flow.escape = Escape::Yes,
                 Escape::IntoResult => {
-                    flow.join(self.classify(ir, known, holder, depth + 1));
+                    flow.join(self.classify(ir, known, externals, holder, depth + 1));
                     flow.escape = flow.escape.max(Escape::IntoResult);
                 }
             }
@@ -293,7 +338,7 @@ impl Sites {
             } if *init == value && !self.reassigned.contains(&(*index as usize)) => {
                 let mut flow = ParamFlow::NOTHING;
                 for &read in self.reads.get(&(*index as usize)).into_iter().flatten() {
-                    flow.join(self.classify(ir, known, read, depth + 1));
+                    flow.join(self.classify(ir, known, externals, read, depth + 1));
                 }
                 flow
             }
@@ -329,6 +374,23 @@ impl Sites {
                     escape: Escape::Never,
                     written: stores,
                     read: !stores,
+                    resized: false,
+                }
+            }
+            // A call the file cannot see into: the target says what it does with the operand.
+            IrExpr::Call {
+                callee,
+                dispatch_receiver,
+                args,
+            } if matches!(**callee, Callee::External { .. }) => {
+                let held = usize::from(*dispatch_receiver == Some(value))
+                    + args.iter().filter(|&&arg| arg == value).count();
+                if held != 1 {
+                    return ParamFlow::UNKNOWN;
+                }
+                match externals.parameter(ir, holder, value) {
+                    Some(callee_param) => through(callee_param),
+                    None => ParamFlow::UNKNOWN,
                 }
             }
             IrExpr::Call {
@@ -625,5 +687,74 @@ mod tests {
         assert_eq!(flow(passed_to_read), [(Escape::Never, false, true)]);
         assert_eq!(flow(passed_to_store), [(Escape::Never, true, false)]);
         assert!(flow(reassigned).is_empty());
+    }
+
+    /// An oracle that answers one fixed flow for every external call.
+    struct Fixed(ParamFlow);
+
+    impl ExternalFlows for Fixed {
+        fn parameter(&self, _: &IrFile, _: ExprId, _: ExprId) -> Option<ParamFlow> {
+            Some(self.0)
+        }
+    }
+
+    fn external_call(ir: &mut IrFile, receiver: ExprId, args: Vec<ExprId>) -> ExprId {
+        ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::External {
+                target: crate::fir::ExternalCallableId::from_raw(7),
+                default_provider: None,
+                params: Vec::new(),
+                ret: Ty::Unit,
+                substitutions: Vec::new(),
+                defaults: Vec::new(),
+                extension_receiver_parameter: None,
+                operator: None,
+                delegated_forwarder: None,
+            }),
+            dispatch_receiver: Some(receiver),
+            args,
+        })
+    }
+
+    #[test]
+    fn a_call_outside_the_file_is_what_the_target_says_and_nothing_otherwise() {
+        let build = |ir: &mut IrFile| {
+            let read = ir.add_expr(IrExpr::GetValue(0));
+            let call = external_call(ir, read, Vec::new());
+            function(ir, "f", vec![array_ty()], vec![call])
+        };
+        let mut unknown = IrFile::default();
+        let f = build(&mut unknown);
+        unknown.compute_function_flows();
+        assert_eq!(
+            unknown.function_flow(f).unwrap().params,
+            [ParamFlow::UNKNOWN]
+        );
+
+        let mut grows = IrFile::default();
+        let f = build(&mut grows);
+        let says = ParamFlow {
+            escape: Escape::Never,
+            written: false,
+            read: true,
+            resized: true,
+        };
+        grows.compute_function_flows_with(&Fixed(says));
+        assert_eq!(grows.function_flow(f).unwrap().params, [says]);
+    }
+
+    #[test]
+    fn a_receiver_held_twice_by_an_external_call_is_unknown() {
+        let mut ir = IrFile::default();
+        let receiver = ir.add_expr(IrExpr::GetValue(0));
+        let call = external_call(&mut ir, receiver, vec![receiver]);
+        let f = function(&mut ir, "f", vec![array_ty()], vec![call]);
+        ir.compute_function_flows_with(&Fixed(ParamFlow {
+            escape: Escape::Never,
+            written: false,
+            read: false,
+            resized: false,
+        }));
+        assert_eq!(ir.function_flow(f).unwrap().params, [ParamFlow::UNKNOWN]);
     }
 }
