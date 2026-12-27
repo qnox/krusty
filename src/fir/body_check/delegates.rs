@@ -492,7 +492,7 @@ impl BodyFirChecker<'_> {
     ) -> Result<FirExprId, BodyCheckFailure> {
         let kind = match delegate.storage {
             DelegateStorage::ClassField(binding) => {
-                self.class_storage_read_kind(binding, origin)?
+                self.delegate_class_storage_read_kind(binding, origin)?
             }
             DelegateStorage::Local(storage) if depth == u32::MAX => {
                 FirExprKind::ValueRead(storage.value)

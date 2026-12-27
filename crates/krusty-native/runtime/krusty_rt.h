@@ -603,11 +603,13 @@ KRef kt_mutable_list_with_capacity(kt_int capacity);
 KRef kt_mutable_list_build(KRef self);
 /* A growable list holding a COPY of an array's elements. */
 KRef kt_mutable_list_of(KRef elements);
+KRef kt_mutable_list_single(KRef value);
 /* `ArrayList(elements)`: a growable list holding a copy of any collection's elements. */
 KRef kt_mutable_list_copy_of(KRef elements);
 kt_boolean kt_mutable_list_add(KRef self, KRef value);
 void kt_mutable_list_add_at(KRef self, kt_int index, KRef value);
 void kt_mutable_list_ensure_capacity(KRef self, kt_int minimum);
+void kt_mutable_list_trim_to_size(KRef self);
 /* Answers the element that was there, as Kotlin's `set` does. */
 KRef kt_mutable_list_set(KRef self, kt_int index, KRef value);
 KRef kt_mutable_list_remove_at(KRef self, kt_int index);
@@ -1075,6 +1077,10 @@ KRef kt_string_builder_delete_at(KRef self, kt_int index);
 
 /* `sb.setLength(n)`, by UTF-16 unit as Kotlin counts: shorter truncates, longer pads with NUL. */
 void kt_string_builder_set_length(KRef self, kt_int length);
+
+/* `sb[index] = value`: the UTF-16 unit at `index` replaced; an index outside `0 until length`
+   raises with the builder unchanged. */
+void kt_string_builder_set(KRef self, kt_int index, kt_char value);
 KRef kt_string_builder_reverse(KRef self);
 
 /* Whether a value is one, for the entry points that serve both shapes. */
@@ -1461,6 +1467,8 @@ kt_float Kotlin_math_ceilf(kt_float x);
 
 /* `countLeadingZeroBits`: the zero bits above the highest set one; the whole width for zero. */
 kt_int kt_count_leading_zero_bits_int(kt_int value);
+kt_int kt_count_one_bits_int(kt_int value);
+kt_int kt_count_one_bits_long(kt_long value);
 kt_int kt_count_leading_zero_bits_long(kt_long value);
 kt_int Kotlin_Int_countTrailingZeroBits(kt_int value);
 kt_int Kotlin_Long_countTrailingZeroBits(kt_long value);

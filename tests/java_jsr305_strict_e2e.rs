@@ -22,7 +22,7 @@ fn annotation(name: &str, meta: &str, members: &str) -> (String, String) {
 }
 
 /// The JSR-305 annotations and the annotations `kotlin-annotations-jvm` adds to them.
-fn jsr305() -> PathBuf {
+pub(super) fn jsr305() -> PathBuf {
     let sources = [
         (
             "javax/annotation/meta/When.java".to_string(),
@@ -60,7 +60,7 @@ fn jsr305() -> PathBuf {
         .0
 }
 
-fn compile_java(sources: &[(&str, &str)]) -> Vec<PathBuf> {
+pub(super) fn compile_java(sources: &[(&str, &str)]) -> Vec<PathBuf> {
     let mut classpath = vec![jsr305()];
     let sources: Vec<_> = sources
         .iter()

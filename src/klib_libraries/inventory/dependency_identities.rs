@@ -35,6 +35,11 @@ pub(super) enum FunctionStore {
     PrivateExternal {
         index: usize,
     },
+    /// The `index`th `external` function private to `classifier`.
+    PrivateMember {
+        classifier: TypeName,
+        index: usize,
+    },
 }
 
 /// Entries by a declaration's exact identity: its declaring module, then its serialized signature.
@@ -123,6 +128,13 @@ impl DependencyIdentities {
                     FunctionStore::Shared(Store::Associated { classifier, index }),
                 );
             }
+            for (index, loaded) in class.private_externals.iter().enumerate() {
+                function(
+                    &loaded.module,
+                    &loaded.signature,
+                    FunctionStore::PrivateMember { classifier, index },
+                );
+            }
         }
 
         let mut property =
@@ -192,6 +204,7 @@ impl DependencyIdentities {
             let signatures = class
                 .functions
                 .iter()
+                .chain(&class.private_externals)
                 .map(|function| &function.signature)
                 .chain(
                     class

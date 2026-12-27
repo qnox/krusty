@@ -940,6 +940,31 @@ fn an_interface_delegate_store_is_marked_at_its_delegate_expression() {
 const INTERFACE_DELEGATE_STORE_LINE: &str =
     include_str!("box_regressions/interfaceDelegateStoreLine.kt");
 
+/// A reified class literal is a class reference: it marks no line, so the member read on it marks
+/// its own line at its invoke.
+// PLATFORM-SPECIFIC: complete JVM class bytes and line tables; the whole runtime program is shared.
+#[test]
+fn a_reified_class_literal_leaves_its_line_to_the_member_read() {
+    let source = CLASS_LITERAL_RECEIVER_LINE;
+    for class in [
+        "ClassLiteralReceiverLineKt",
+        "ClassLiteralReceiverLineKt$a$1",
+    ] {
+        common::byte_diff_against_kotlinc_cp(
+            "ClassLiteralReceiverLine",
+            source,
+            class,
+            &[common::stdlib_jar()],
+        )
+        .expect("the reference kotlinc is provisioned")
+        .unwrap_or_else(|why| panic!("{why}"));
+    }
+    common::expect_box_same_as_kotlinc(source, "ClassLiteralReceiverLineBox");
+}
+
+const CLASS_LITERAL_RECEIVER_LINE: &str =
+    include_str!("box_regressions/classLiteralReceiverLine.kt");
+
 /// A local function's `$default` stub maps to the line its declaration starts on, as a top-level
 /// function's does, not to the line of an expression body that starts later.
 // PLATFORM-SPECIFIC: complete JVM class bytes and line tables; the whole runtime program is shared.

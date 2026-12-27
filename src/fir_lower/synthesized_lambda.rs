@@ -2,17 +2,20 @@
 //! source literal, so it is declared and finalized with a source literal's facts: it can be spliced
 //! at an inline call, and its classes and variables are named from the enclosing declaration.
 
-use crate::fir::OriginId;
+use crate::fir::{BodyOwnerId, FirBody, OriginId, ResolvedModuleIndex};
 use crate::ir::{
-    EnclosingDeclaration, ExprId, FnParamInfo, IrFile, IrFunction, IrLambdaForm,
-    IrLocalClassNameProvenance, IrLocalClassNameRoot, IrModuleSource, IrParameterIdentity,
+    EnclosingDeclaration, ExprId, FnParamInfo, IrExpr, IrFile, IrFunction, IrLambdaForm,
+    IrLocalClassNameProvenance, IrLocalClassNameRoot, IrLocalClassOwner, IrModuleSource,
+    IrParameterIdentity, IrTypeOp,
 };
 use crate::types::{Ty, Visibility};
 
+use super::dependency_templates::DependencyTemplateCache;
+use super::inlining::splice_immediate_lambda;
 use super::{
     create_lambda_expression, finalize_lambda_bodies, next_local_class_name_ordinal,
-    record_lambda_origin, record_lambda_provenance, FirLoweringFailure, LambdaBodySpec,
-    LambdaExprSpec, LambdaOriginSpec,
+    record_lambda_origin, record_lambda_provenance, BodyLowering, BodyScopes, FirLoweringFailure,
+    LambdaBodySpec, LambdaExprSpec, LambdaOriginSpec,
 };
 
 /// Where a plugin's lambda is written, and what its implementation function takes and returns.
@@ -22,6 +25,8 @@ pub(crate) struct SynthesizedLambdaDeclaration {
     pub params: Vec<Ty>,
     pub identities: Vec<IrParameterIdentity>,
     pub ret: Ty,
+    /// The classifier whose member the enclosing declaration is.
+    pub lexical_owner: Option<IrLocalClassOwner>,
     pub enclosing_name: String,
     /// How many plugin lambdas enclose this one.
     pub parent_lambdas: usize,
@@ -38,6 +43,7 @@ pub(crate) fn declare_synthesized_lambda(
         params,
         identities,
         ret,
+        lexical_owner,
         enclosing_name,
         parent_lambdas,
         source,
@@ -70,8 +76,12 @@ pub(crate) fn declare_synthesized_lambda(
         },
     );
     let segments = vec![enclosing_name.clone()];
-    let ordinal =
-        next_local_class_name_ordinal(ir, IrLocalClassNameRoot::Source(source), None, &segments);
+    let ordinal = next_local_class_name_ordinal(
+        ir,
+        IrLocalClassNameRoot::Source(source),
+        lexical_owner,
+        &segments,
+    );
     let mut parents = Vec::with_capacity(1 + parent_lambdas);
     parents.push(EnclosingDeclaration::Function(enclosing_name));
     parents.extend(std::iter::repeat_n(
@@ -80,13 +90,67 @@ pub(crate) fn declare_synthesized_lambda(
     ));
     let provenance = IrLocalClassNameProvenance {
         source: IrLocalClassNameRoot::Source(source),
-        lexical_owner: None,
+        lexical_owner,
         segments: segments.into_boxed_slice(),
         ordinal: Some(ordinal),
         parents: parents.into_boxed_slice(),
     };
     record_lambda_provenance(ir, function, Some(provenance), Vec::new(), Vec::new());
     function
+}
+
+/// A literal that is expanded where it is invoked writes no class, so it takes no ordinal from the
+/// lambdas declared beside it. Called before the lambda it now stands in is named.
+pub(crate) fn release_expanded_lambda_name(ir: &mut IrFile, invocation: ExprId) {
+    let IrExpr::InvokeFunction { func, .. } = ir.expr(invocation) else {
+        return;
+    };
+    let func = *func;
+    let IrExpr::Lambda { impl_fn, .. } = *ir.expr(func) else {
+        return;
+    };
+    ir.callable_reference_provenance.remove(&func);
+    if let Some(origin) = ir.lambda_origins.get_mut(&impl_fn) {
+        origin.class_provenance = None;
+    }
+}
+
+/// Expand the invocation of a lambda literal inside the body of a declared plugin lambda, as a
+/// source body's immediately invoked literal is expanded. `values` is how many value slots the
+/// body already reads.
+pub(crate) fn expand_synthesized_invocation(
+    ir: &mut IrFile,
+    invocation: ExprId,
+    values: u32,
+    origin: OriginId,
+) -> Result<(), FirLoweringFailure> {
+    // The plugin's lambda has no checked body: the expansion reads only common IR.
+    let body = FirBody::new(BodyOwnerId::from_raw(0));
+    let index = ResolvedModuleIndex::default();
+    let mut templates = DependencyTemplateCache::default();
+    let mut lowering = BodyLowering::new(
+        &body,
+        &index,
+        ir,
+        false,
+        BodyScopes {
+            capture_slots: Default::default(),
+            local_callable_scopes: Vec::new(),
+            published_local_callables: Default::default(),
+        },
+        &mut templates,
+    );
+    lowering.next_temporary = values;
+    splice_immediate_lambda(&mut lowering, invocation, origin, true)?;
+    // The invocation keeps the type its function type declares, not the body's narrower one.
+    let expanded = ir.expr(invocation).clone();
+    let expanded = ir.add_expr(expanded);
+    ir.copy_types(invocation, expanded);
+    ir.copy_position(invocation, expanded);
+    ir.exprs[invocation as usize] =
+        IrExpr::type_op(IrTypeOp::ImplicitCoercion, expanded, Ty::obj("kotlin/Any"));
+    ir.set_logical_type(invocation, Ty::obj("kotlin/Any"));
+    Ok(())
 }
 
 /// The body of a declared plugin lambda and the values its expression captures.

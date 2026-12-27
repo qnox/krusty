@@ -549,6 +549,20 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             } else {
                 evaluate_expression(semantics, owner, result, graph, demand, memo, computing)
             };
+            // A tail whose expectation still names this builder frame's variables is typed once,
+            // on its own: its type is a lower bound of those variables, which the frame solves
+            // from the whole body. The tail then publishes the frame's solution, as kotlinc
+            // completes the postponed call once its variables are fixed.
+            let evaluated_result = match evaluated_result {
+                Ok(tail) if !thread_expected && expected_result.get() != Ty::Unit => Ok(semantics
+                    .contextual_function_result(contextual_declaration, tail, expected_result)
+                    .ok()
+                    .and_then(|_| {
+                        semantics.solved_scoped_expectation(contextual_declaration, expected_result)
+                    })
+                    .unwrap_or(tail)),
+                evaluated => evaluated,
+            };
             // The result is related to the expected one while the lambda's constraint frame is
             // still active: a discarded tail typed by a postponed variable constrains it to `Unit`.
             let result = match evaluated_result {
