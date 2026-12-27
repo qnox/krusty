@@ -206,7 +206,7 @@ fun describe(host: String?, service: String?, flags: Int, family: Int, socktype:
             port = ((v4.sin_port.toInt() and 0xFF) shl 8) or ((v4.sin_port.toInt() shr 8) and 0xFF)
         } else {
             val v6 = address.reinterpret<sockaddr_in6>().pointed
-            rendered = bytesOf(v6.sin6_addr.ptr, 16)
+            rendered = bytesOf(v6.sin6_addr.ptr, 16) + \"%${v6.sin6_scope_id}\"
             port = ((v6.sin6_port.toInt() and 0xFF) shl 8) or ((v6.sin6_port.toInt() shr 8) and 0xFF)
         }
         text.append(\"${info.ai_family}/${info.ai_socktype}/${info.ai_protocol}/${info.ai_addrlen} $rendered:$port ${info.ai_canonname?.toKString()};\")
@@ -219,6 +219,12 @@ fun describe(host: String?, service: String?, flags: Int, family: Int, socktype:
 fun resolved(): String {
     val rows = ArrayList<String>()
     rows += describe(\"127.0.0.1\", \"80\", 0, 0, 0)
+    for (host in listOf(\"127.1\", \"0x7f000001\", \"1\", \"0177.0.0.1\", \"1.2.3\", \"4294967295\", \"4294967296\", \"08\", \"1..2\", \"fe80::1%1\", \"fe80::1%lo\", \"fe80::1%no-such-interface\")) {
+        rows += describe(host, \"80\", 0, 0, SOCK_STREAM)
+    }
+    rows += describe(\"::ffff:1.2.3.4\", \"80\", 0, AF_INET, SOCK_STREAM)
+    rows += describe(\"::ffff:1.2.3.4\", \"80\", 0, AF_INET6, SOCK_STREAM)
+    rows += describe(\"::1\", \"80\", 0, AF_INET, SOCK_STREAM)
     rows += describe(\"::1\", \"8080\", 0, 0, SOCK_STREAM)
     rows += describe(\"localhost\", \"8080\", 0, AF_INET, SOCK_STREAM)
     rows += describe(\"localhost\", \"http\", AI_CANONNAME, AF_INET, SOCK_STREAM)
