@@ -94,31 +94,19 @@ impl ProductionSignatureSemantics<'_> {
                             )?
                         }
                     };
-                    let (contextual, bounds) =
-                        crate::resolve::signature_call_expectations::contextual_candidate_parameters(
-                            resolver,
-                            &selected,
-                            &kinds,
-                            &resolved_type_arguments,
-                            arguments,
-                        );
-                    let parameters = contextual.unwrap_or_else(|| selected.applied_params().to_vec());
-                    let parameters = parameters
-                        .get(selected.context_count.min(parameters.len())..)
-                        .unwrap_or_default()
-                        .iter()
-                        .copied();
-                    let (shapes, inlined) =
-                        crate::resolve::signature_call_expectations::functional_parameters_and_inlined(
-                            resolver, &selected, parameters,
-                        );
-                    crate::resolve::signature_call_expectations::postponed_call_expectations_beside(
+                    let shape = crate::resolve::signature_call_expectations::CandidateShape::new(
+                        resolver,
+                        &selected,
+                        (&kinds, &resolved_type_arguments, arguments),
+                        selected.applied_params().to_vec(),
+                        selected.context_count,
+                        None,
+                    );
+                    shape.expectations(
                         arguments,
-                        &shapes,
                         &selected.call_sig,
-                        &inlined,
+                        None,
                         trailing_lambda,
-                        &bounds,
                         refresh_typed_postponed,
                     )
                 });

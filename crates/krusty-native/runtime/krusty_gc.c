@@ -20,8 +20,6 @@ typedef struct KChunk {
     uint8_t *objects;
     uint64_t *allocated;
     uint64_t *marked;
-    /* Reuse list threaded through the free objects themselves. */
-    void *free_list;
     size_t mapped_bytes;
     uint32_t object_size;
     /* `2^32 / (object_size / 16)`, rounded up: which slot an offset falls in, by a multiply
@@ -29,9 +27,13 @@ typedef struct KChunk {
        need `2^32` itself. */
     uint64_t slot_magic;
     uint32_t object_count;
-    /* Objects never yet handed out; cheaper than seeding the free list at chunk creation. */
-    uint32_t high_water;
-    uint32_t live;
+    /* The first word of `allocated` that may still hold a free slot. Only a sweep frees a slot, so
+       every word before this one is full until the next sweep resets it to zero. */
+    uint32_t scan_word;
+    /* The slots of `allocated[scan_word]` that were free when the word was reached and are still
+       unclaimed. Allocation takes the lowest, so it needs no search of its own. */
+    uint64_t free_mask;
+    uint32_t bitmap_words;
     /* A chunk holding one large object. Unmapped, not kept, once that object dies. */
     bool large;
 } KChunk;
@@ -43,11 +45,16 @@ static KChunk *kt_class_chunks[KT_CLASS_COUNT];
 static KChunk *kt_class_cursor[KT_CLASS_COUNT];
 static KChunk *kt_all_chunks;
 
-/* Chunks sorted by address, so a candidate root resolves by binary search. Kept in raw mapped
-   memory rather than the collected heap, for the obvious reason. */
-static KChunk **kt_sorted;
-static size_t kt_sorted_count;
-static size_t kt_sorted_capacity;
+/* The chunk owning each page of the heap, so a candidate root resolves with two loads instead of a
+   search. Every chunk is its own mapping, so a page belongs to at most one chunk, and a large chunk
+   fills one entry per page. The table is two levels over the page number of a 48-bit address and
+   lives in raw mapped memory, which is zero-filled and only touched where the heap is. */
+#define KT_PAGE_SHIFT 12u
+#define KT_TABLE_BITS 18u
+#define KT_TABLE_ENTRIES ((size_t)1 << KT_TABLE_BITS)
+#define KT_ADDRESS_BITS 48u
+
+static KChunk ***kt_page_table;
 
 static size_t kt_heap_bytes;
 static size_t kt_allocated_since_collect;
@@ -55,79 +62,75 @@ static size_t kt_next_collect_at = KT_MIN_COLLECT_BYTES;
 
 /* ---- chunk registry -------------------------------------------------------------------------- */
 
-static void kt_register_chunk(KChunk *chunk) {
-    if (kt_sorted_count == kt_sorted_capacity) {
-        size_t capacity = kt_sorted_capacity == 0 ? 256 : kt_sorted_capacity * 2;
-        KChunk **grown = (KChunk **)kt_map(capacity * sizeof(KChunk *));
-        for (size_t i = 0; i < kt_sorted_count; i++) {
-            grown[i] = kt_sorted[i];
+static KChunk **kt_page_slot(uintptr_t address, bool create) {
+    uintptr_t page = address >> KT_PAGE_SHIFT;
+    size_t high = (size_t)(page >> KT_TABLE_BITS);
+    size_t low = (size_t)(page & (KT_TABLE_ENTRIES - 1));
+    if (kt_page_table == NULL) {
+        if (!create) {
+            return NULL;
         }
-        if (kt_sorted != NULL) {
-            kt_unmap(kt_sorted, kt_sorted_capacity * sizeof(KChunk *));
+        kt_page_table = (KChunk ***)kt_map(KT_TABLE_ENTRIES * sizeof(KChunk **));
+    }
+    KChunk **leaf = kt_page_table[high];
+    if (leaf == NULL) {
+        if (!create) {
+            return NULL;
         }
-        kt_sorted = grown;
-        kt_sorted_capacity = capacity;
+        leaf = (KChunk **)kt_map(KT_TABLE_ENTRIES * sizeof(KChunk *));
+        kt_page_table[high] = leaf;
     }
-    size_t at = kt_sorted_count;
-    while (at > 0 && (uintptr_t)kt_sorted[at - 1] > (uintptr_t)chunk) {
-        kt_sorted[at] = kt_sorted[at - 1];
-        at--;
-    }
-    kt_sorted[at] = chunk;
-    kt_sorted_count++;
+    return &leaf[low];
 }
 
-static void kt_unregister_chunk(KChunk *chunk) {
-    size_t at = 0;
-    while (at < kt_sorted_count && kt_sorted[at] != chunk) {
-        at++;
+static void kt_set_chunk_pages(KChunk *chunk, KChunk *owner) {
+    uintptr_t start = (uintptr_t)chunk;
+    for (uintptr_t at = start; at < start + chunk->mapped_bytes; at += KT_PAGE_BYTES) {
+        *kt_page_slot(at, true) = owner;
     }
-    for (; at + 1 < kt_sorted_count; at++) {
-        kt_sorted[at] = kt_sorted[at + 1];
-    }
-    kt_sorted_count--;
 }
+
+static void kt_register_chunk(KChunk *chunk) { kt_set_chunk_pages(chunk, chunk); }
+
+static void kt_unregister_chunk(KChunk *chunk) { kt_set_chunk_pages(chunk, NULL); }
 
 /* The chunk whose object area contains `address`, or NULL. Anything outside the heap — static
    storage, the stack, an integer that looks like nothing — resolves to NULL here, which is the one
-   place that decides an address is not an object. */
+   place that decides an address is not an object. A chunk's header and bitmaps share its first
+   pages with the objects, so the page says which chunk to ask and the object area decides. */
 static KChunk *kt_chunk_of(uintptr_t address) {
-    size_t low = 0;
-    size_t high = kt_sorted_count;
-    while (low < high) {
-        size_t mid = low + (high - low) / 2;
-        KChunk *chunk = kt_sorted[mid];
-        uintptr_t start = (uintptr_t)chunk->objects;
-        uintptr_t end = start + (uintptr_t)chunk->object_size * chunk->object_count;
-        if (address < start) {
-            high = mid;
-        } else if (address >= end) {
-            low = mid + 1;
-        } else {
-            return chunk;
-        }
+    if ((address >> KT_ADDRESS_BITS) != 0) {
+        return NULL;
     }
-    return NULL;
+    KChunk **slot = kt_page_slot(address, false);
+    if (slot == NULL) {
+        return NULL;
+    }
+    KChunk *chunk = *slot;
+    if (chunk == NULL) {
+        return NULL;
+    }
+    uintptr_t start = (uintptr_t)chunk->objects;
+    uintptr_t end = start + (uintptr_t)chunk->object_size * chunk->object_count;
+    return address >= start && address < end ? chunk : NULL;
 }
 
-/* The smallest size class holding `size` bytes, or KT_CLASS_COUNT for a large object.
+/* The smallest size class holding a request of `granules` 16-byte granules, for the 1 to 128 the
+   classes cover. In granules the classes are 1, 2, 3, 4 and then two per power of two: 6 and 8, 12
+   and 16, up to 96 and 128. */
+static const uint8_t kt_class_by_granules[129] = {
+    [0] = 0,        [1] = 0,        [2] = 1,        [3] = 2,        [4] = 3,
+    [5 ... 6] = 4,  [7 ... 8] = 5,  [9 ... 12] = 6, [13 ... 16] = 7, [17 ... 24] = 8,
+    [25 ... 32] = 9, [33 ... 48] = 10, [49 ... 64] = 11, [65 ... 96] = 12, [97 ... 128] = 13,
+};
 
-   In 16-byte granules the classes are 1, 2, 3, 4 and then two per power of two: 6 and 8, 12 and
-   16, … up to 96 and 128. Above 4 granules, `g - 1` has its top bit at `p` and the bit below it
-   picks the lower or upper class of that pair, so the class follows from a count of leading zeros
-   instead of a walk over the table. */
+/* The smallest size class holding `size` bytes, or KT_CLASS_COUNT for a large object. */
 static uint32_t kt_class_for(uint32_t size) {
     /* Checked before rounding, which would wrap a size near the 32-bit limit to a small class. */
     if (size > kt_size_classes[KT_CLASS_COUNT - 1]) {
         return KT_CLASS_COUNT;
     }
-    uint32_t granules = (size + 15u) >> 4;
-    if (granules <= 4u) {
-        return granules == 0 ? 0 : granules - 1u;
-    }
-    uint32_t below = granules - 1u;
-    uint32_t top = 31u - (uint32_t)__builtin_clz(below);
-    return 2u * top + ((below >> (top - 1u)) & 1u);
+    return kt_class_by_granules[(size + 15u) >> 4];
 }
 
 /* The slot of `chunk` that `offset` bytes into its object area falls in.
@@ -164,6 +167,8 @@ static KChunk *kt_new_chunk(uint32_t object_size, uint32_t object_count, bool la
     /* Page rounding may leave room past `object_count` objects; the bitmaps were sized for
        exactly that many, so the slack stays unused rather than unaccounted for. */
     chunk->object_count = object_count;
+    chunk->bitmap_words = (uint32_t)bitmap_words;
+    chunk->free_mask = ~(uint64_t)0;
     chunk->mapped_bytes = total;
     chunk->large = large;
     chunk->next_in_heap = kt_all_chunks;
@@ -171,6 +176,16 @@ static KChunk *kt_new_chunk(uint32_t object_size, uint32_t object_count, bool la
     kt_heap_bytes += total;
     kt_register_chunk(chunk);
     return chunk;
+}
+
+/* How many slots of `chunk` hold an allocated object: the set bits of its allocation bitmap. Counted
+   when asked rather than on every allocation, because only a collection and the statistics ask. */
+static uint32_t kt_chunk_live(const KChunk *chunk) {
+    uint32_t live = 0;
+    for (uint32_t word = 0; word < chunk->bitmap_words; word++) {
+        live += (uint32_t)__builtin_popcountll(chunk->allocated[word]);
+    }
+    return live;
 }
 
 static bool kt_bit(const uint64_t *bits, uint32_t index) {
@@ -482,34 +497,29 @@ static void kt_weak_register(KRef impl, KRef referent) {
 
 /* Returns the bytes held by surviving objects. Dead small objects go on their chunk's reuse list;
    a dead large object's chunk is returned to the kernel. */
-static size_t kt_sweep(void) {
+static size_t kt_sweep(size_t *survivors_out) {
     size_t live_bytes = 0;
+    size_t survivors_total = 0;
     KChunk **link = &kt_all_chunks;
     while (*link != NULL) {
         KChunk *chunk = *link;
-        chunk->live = 0;
+        uint32_t survived = 0;
         /* A word of the bitmaps at a time: what was allocated and marked survives, what was
-           allocated and not marked dies, and every mark is cleared for the next collection. Bits
-           at and past `high_water` were never allocated, so they are zero in both. */
-        uint32_t words = (chunk->high_water + 63u) / 64u;
+           allocated and not marked dies by its bit going clear, and every mark is cleared for the
+           next collection. A dead object is not touched: allocation finds its slot by the clear
+           bit. */
+        uint32_t words = chunk->bitmap_words;
         for (uint32_t word = 0; word < words; word++) {
-            uint64_t allocated = chunk->allocated[word];
-            uint64_t survivors = allocated & chunk->marked[word];
-            uint64_t dead = allocated & ~survivors;
+            uint64_t survivors = chunk->allocated[word] & chunk->marked[word];
             chunk->allocated[word] = survivors;
             chunk->marked[word] = 0;
-            chunk->live += (uint32_t)__builtin_popcountll(survivors);
-            while (dead != 0) {
-                uint32_t index = word * 64u + (uint32_t)__builtin_ctzll(dead);
-                dead &= dead - 1u;
-                void *object = chunk->objects + (size_t)index * chunk->object_size;
-                /* Thread the reuse list through the dead object itself. */
-                *(void **)object = chunk->free_list;
-                chunk->free_list = object;
-            }
+            survived += (uint32_t)__builtin_popcountll(survivors);
         }
-        live_bytes += (size_t)chunk->live * chunk->object_size;
-        if (chunk->large && chunk->live == 0) {
+        chunk->scan_word = 0;
+        chunk->free_mask = ~chunk->allocated[0];
+        live_bytes += (size_t)survived * chunk->object_size;
+        survivors_total += survived;
+        if (chunk->large && survived == 0) {
             *link = chunk->next_in_heap;
             kt_unregister_chunk(chunk);
             kt_heap_bytes -= chunk->mapped_bytes;
@@ -518,6 +528,7 @@ static size_t kt_sweep(void) {
         }
         link = &chunk->next_in_heap;
     }
+    *survivors_out = survivors_total;
     return live_bytes;
 }
 
@@ -567,8 +578,14 @@ void kt_gc_collect(void) {
     }
     kt_collecting = true;
     int64_t started = kt_monotonic_ns();
-    int64_t bytes_before = (int64_t)kt_gc_live_bytes();
-    size_t objects_before = kt_gc_live_objects();
+    size_t objects_before = 0;
+    size_t bytes_before_total = 0;
+    for (KChunk *chunk = kt_all_chunks; chunk != NULL; chunk = chunk->next_in_heap) {
+        uint32_t live = kt_chunk_live(chunk);
+        objects_before += live;
+        bytes_before_total += (size_t)live * chunk->object_size;
+    }
+    int64_t bytes_before = (int64_t)bytes_before_total;
     for (size_t i = 0; i < kt_global_count; i++) {
         uintptr_t value = kt_load_word(kt_globals[i]);
         if (value != 0) {
@@ -581,8 +598,8 @@ void kt_gc_collect(void) {
     kt_threads_scan_released();
     kt_trace();
     kt_weak_clear_dead();
-    size_t live_bytes = kt_sweep();
-    size_t objects_after = kt_gc_live_objects();
+    size_t objects_after;
+    size_t live_bytes = kt_sweep(&objects_after);
     kt_last_collection.epoch++;
     kt_last_collection.start_ns = started;
     kt_last_collection.end_ns = kt_monotonic_ns();
@@ -605,30 +622,39 @@ void kt_gc_collect(void) {
 /* ---- allocation ------------------------------------------------------------------------------ */
 
 static void *kt_take_from(KChunk *chunk) {
-    if (chunk->free_list != NULL) {
-        void *object = chunk->free_list;
-        chunk->free_list = *(void **)object;
-        uint32_t index = kt_slot_of(chunk, (uintptr_t)((uint8_t *)object - chunk->objects));
-        kt_set_bit(chunk->allocated, index);
-        chunk->live++;
-        return object;
+    for (;;) {
+        if (chunk->free_mask != 0) {
+            uint64_t slot = chunk->free_mask & -chunk->free_mask;
+            uint32_t index = chunk->scan_word * 64u + (uint32_t)__builtin_ctzll(chunk->free_mask);
+            chunk->free_mask &= chunk->free_mask - 1u;
+            if (index >= chunk->object_count) {
+                /* The padding bits of the last word are never slots. */
+                chunk->free_mask = 0;
+                chunk->scan_word = chunk->bitmap_words;
+                return NULL;
+            }
+            chunk->allocated[chunk->scan_word] |= slot;
+            return chunk->objects + (size_t)index * chunk->object_size;
+        }
+        if (chunk->scan_word + 1u >= chunk->bitmap_words) {
+            chunk->scan_word = chunk->bitmap_words;
+            return NULL;
+        }
+        chunk->scan_word++;
+        chunk->free_mask = ~chunk->allocated[chunk->scan_word];
     }
-    if (chunk->high_water < chunk->object_count) {
-        uint32_t index = chunk->high_water++;
-        kt_set_bit(chunk->allocated, index);
-        chunk->live++;
-        return chunk->objects + (size_t)index * chunk->object_size;
-    }
-    return NULL;
 }
 
 /* A taken slot, cleared and stamped with its type. Every slot size is a multiple of 16, so
    clearing by words covers it exactly. */
 static void *kt_initialize(uint8_t *object, uint32_t object_size, const KType *type) {
     kt_allocated_since_collect += object_size;
-    uint64_t *words = (uint64_t *)object;
-    for (uint32_t i = 0; i < object_size / sizeof(uint64_t); i++) {
-        words[i] = 0;
+    typedef long long KZeroGranule __attribute__((vector_size(16), aligned(16), may_alias));
+    KZeroGranule *granules = (KZeroGranule *)object;
+    /* Objects are mostly two to four granules, so a plain loop beats an unrolled one with a remainder. */
+#pragma clang loop unroll(disable) vectorize(disable) interleave(disable)
+    for (uint32_t i = 0; i < object_size / 16u; i++) {
+        granules[i] = (KZeroGranule){0, 0};
     }
     ((KObjectHeader *)object)->type = type;
     return object;
@@ -742,7 +768,7 @@ size_t kt_gc_global_roots(void) { return kt_global_count; }
 size_t kt_gc_live_objects(void) {
     size_t objects = 0;
     for (KChunk *chunk = kt_all_chunks; chunk != NULL; chunk = chunk->next_in_heap) {
-        objects += chunk->live;
+        objects += kt_chunk_live(chunk);
     }
     return objects;
 }
@@ -752,7 +778,7 @@ size_t kt_gc_heap_bytes(void) { return kt_heap_bytes; }
 size_t kt_gc_live_bytes(void) {
     size_t bytes = 0;
     for (KChunk *chunk = kt_all_chunks; chunk != NULL; chunk = chunk->next_in_heap) {
-        bytes += (size_t)chunk->live * chunk->object_size;
+        bytes += (size_t)kt_chunk_live(chunk) * chunk->object_size;
     }
     return bytes;
 }

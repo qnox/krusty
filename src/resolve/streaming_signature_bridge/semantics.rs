@@ -1856,11 +1856,9 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             }
         }
         type TopLevelCallExpectation = (
-            Vec<Ty>,
+            crate::resolve::signature_call_expectations::CandidateShape,
             Vec<Option<usize>>,
             crate::libraries::CallSig,
-            Vec<bool>,
-            crate::fir::IntegerLiteralBounds,
         );
         let parameters_and_slots: Result<TopLevelCallExpectation, _> =
             self.with_resolver(scope, |resolver| {
@@ -1890,7 +1888,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             );
             let MappedTopLevelSelection {
                 selected,
-                value_parameters: mut specialized_parameters,
+                value_parameters: specialized_parameters,
                 kinds,
                 slots,
             } = Self::mapped_top_level_expectation(
@@ -1908,42 +1906,18 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 // arguments instead of rebuilding inference in the signature graph. The
                 // unique-candidate branch is only a provisional shape used when postponed
                 // arguments prevent applicability from being decided yet.
-                let (contextual, integer_literal_bounds) =
-                    crate::resolve::signature_call_expectations::contextual_candidate_parameters(
-                        resolver,
-                        &selected,
-                        &kinds,
-                        &resolved_type_arguments,
-                        arguments,
-                    );
-                if let Some(parameters) = contextual {
-                    specialized_parameters = parameters;
-                }
-                crate::trace_compiler!(
-                    "signature",
-                    "call expectation specialization {spelling} type_arguments={resolved_type_arguments:?} arguments={kinds:?} parameters={specialized_parameters:?}",
+                let shape = crate::resolve::signature_call_expectations::CandidateShape::new(
+                    resolver,
+                    &selected,
+                    (&kinds, &resolved_type_arguments, arguments),
+                    specialized_parameters,
+                    0,
+                    expected.map(crate::fir::ResolvedTy::get),
                 );
-                let (parameters, inlined) =
-                    crate::resolve::signature_call_expectations::functional_parameters_and_inlined(
-                        resolver,
-                        &selected,
-                        specialized_parameters,
-                    );
-                crate::trace_compiler!(
-                    "signature",
-                    "call expectation {spelling} type_arguments={resolved_type_arguments:?} generic={:?} parameters={parameters:?}",
-                    selected.generic_sig,
-                );
-                (
-                    parameters,
-                    slots,
-                    selected.call_sig.clone(),
-                    inlined,
-                    integer_literal_bounds,
-                )
+                (shape, slots, selected.call_sig.clone())
             })
         });
-        let (parameters, slots, call_sig, inlined, bounds) = match parameters_and_slots {
+        let (shape, slots, call_sig) = match parameters_and_slots {
             Ok(selected) => selected,
             // A bare call can also name a MEMBER of an implicit receiver
             // (`fun call() = higherOrder(::method)` inside the class declaring `higherOrder`).
@@ -2092,31 +2066,15 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 return Probe::unshaped(arguments, Self::failure);
             }
         };
-        if call_sig.param_names.is_empty()
-            && call_sig.param_defaults.is_empty()
-            && call_sig.vararg_index.is_none()
-        {
-            return Ok(
-                crate::resolve::signature_call_expectations::postponed_expectations_beside(
-                    arguments,
-                    &slots,
-                    &parameters,
-                    &inlined,
-                    &bounds,
-                    refresh_typed_postponed,
-                ),
-            );
-        }
-        crate::resolve::signature_call_expectations::postponed_call_expectations_beside(
-            arguments,
-            &parameters,
-            &call_sig,
-            &inlined,
-            trailing_lambda,
-            &bounds,
-            refresh_typed_postponed,
-        )
-        .ok_or_else(Self::failure)
+        shape
+            .expectations(
+                arguments,
+                &call_sig,
+                Some(&slots),
+                trailing_lambda,
+                refresh_typed_postponed,
+            )
+            .ok_or_else(Self::failure)
     }
 
     fn select_callable_reference(
@@ -3478,7 +3436,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             scope,
             origin,
             &type_arguments,
-            expected,
+            declared_expected,
             selected,
             demand,
         )

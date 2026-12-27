@@ -30,7 +30,6 @@ bridges/test23.kt
 bridges/test24.kt
 bridges/test3.kt
 bridges/test5.kt
-callableReference/callableReferenceOfCompanionConst.kt
 callableReference/function/booleanNotIntrinsic.kt
 callableReference/function/local/enumExtendsTrait.kt
 casts/asForConstants.kt
@@ -53,7 +52,6 @@ coroutines/longRangeInSuspendCall.kt
 coroutines/tailCallOptimizations/crossinline.kt
 coroutines/tryFinallyWithHandleResult.kt
 coroutines/varSpilling/fakeInlinerVariables.kt
-delegatedProperty/delegateToConstVal.kt
 delegatedProperty/delegatedOverride.kt
 delegatedProperty/genericDelegateUncheckedCast1.kt
 delegatedProperty/genericDelegateUncheckedCast2.kt
@@ -62,7 +60,6 @@ delegatedProperty/valByMapDelegatedProperty.kt
 delegation/kt30102_comparable.kt
 enum/defaultCtor/noPrimaryConstructor.kt
 enum/enumEntriesNameClashes.kt
-extensionProperties/genericContextOverride.kt
 fakeOverride/intersectionInLocal.kt
 fir/multipleDefaultsFalsePositiveDelegation.kt
 fullValueClasses/construction.kt
@@ -103,7 +100,6 @@ multiplatform/k2/hmpp/propertyAlias3-3.kt
 multiplatform/k2/hmpp/propertyAliasTwoLibs.kt
 multiplatform/k2/internalOverride2.kt
 nothingValue/nothingValueException.kt
-operatorConventions/kt44647.kt
 primitiveTypes/kt46864_double.kt
 primitiveTypes/kt6590_identityEquals.kt
 primitiveTypes/smartCastOnNullableDoubleIdentityEquals.kt
@@ -137,8 +133,6 @@ secondaryConstructors/localClasses.kt
 specialBuiltins/enumAsOrdinaled.kt
 specialBuiltins/throwableComplex.kt
 stringTrim/stringTrim.kt
-strings/charSequenceGet.kt
-strings/charSequenceSubSequence.kt
 super/innerClassLabeledSuperProperty2.kt
 super/innerClassQualifiedFunctionCall.kt
 super/innerClassQualifiedPropertyAccess.kt

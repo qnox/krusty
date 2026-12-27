@@ -117,6 +117,30 @@ pub fn enhance_classpath_jdk_signature(
     Some(apply_enhancement(Some(enhancement), parameters, result))
 }
 
+/// The class whose row enhances the Java method `physical_name` `descriptor` declared by `class`:
+/// `class` itself when the table lists it, otherwise the listed owner `class` inherits from. kotlinc
+/// enhances a Java override with the row of the declaration it overrides, so
+/// `ConcurrentHashMap.computeIfAbsent` reads `Map.computeIfAbsent`'s row. `inherits(class, owner)`
+/// answers whether `class` is `owner` or one of its subtypes.
+pub fn enhancement_owner(
+    class: TypeName,
+    physical_name: &str,
+    descriptor: &str,
+    inherits: impl Fn(TypeName, TypeName) -> bool,
+) -> TypeName {
+    if listed_enhancement(class, physical_name, descriptor).is_some() {
+        return class;
+    }
+    predefined_enhancements()
+        .iter()
+        .find(|row| {
+            row.physical_name == physical_name
+                && row.descriptor == descriptor
+                && inherits(class, row.jvm_owner)
+        })
+        .map_or(class, |row| row.jvm_owner)
+}
+
 /// Whether the classpath JDK method's result is enhanced to a not-null type. Java never checked
 /// that result, so a use whose declared type rejects null is guarded. A nullable result admits
 /// null, and a primitive result has no nullability.
@@ -177,7 +201,7 @@ fn apply_enhancement(
         .enumerate()
         .map(|(index, parameter)| {
             let position = enhancement.and_then(|enhancement| enhancement.parameters.get(index));
-            enhance(*parameter, qualifiers(position), &mut 0)
+            enhance_component(*parameter, qualifiers(position), &mut 0, true)
         })
         .collect();
     let result = enhance(
@@ -190,6 +214,17 @@ fn apply_enhancement(
 
 /// Enhance the type component at `next` and, before it is qualified, each of its type arguments.
 fn enhance(ty: Ty, qualifiers: &[Option<Qualifier>], next: &mut usize) -> Ty {
+    enhance_component(ty, qualifiers, next, false)
+}
+
+/// [`enhance`], where `consumed` marks a component a callee receives (a function type's parameter,
+/// written `in T`): its type variable stays flexible only when the table leaves the component so.
+fn enhance_component(
+    ty: Ty,
+    qualifiers: &[Option<Qualifier>],
+    next: &mut usize,
+    consumed: bool,
+) -> Ty {
     let qualifier = qualifiers.get(*next).copied().flatten();
     *next += 1;
     let ty = match ty.kind() {
@@ -208,7 +243,18 @@ fn enhance(ty: Ty, qualifiers: &[Option<Qualifier>], next: &mut usize) -> Ty {
     }
     match qualifier {
         Some(Qualifier::Nullable) => Ty::nullable(ty),
-        Some(Qualifier::NotPlatform) => ty,
+        // A consumed type variable the table leaves not-platform keeps its identity but not Java's
+        // flexible bound: substituting a Kotlin argument for it yields that argument, not
+        // `Argument!`, so a lambda written for the function type guards its parameter. A produced
+        // one keeps the flexible bound, which keeps a generic result boxed.
+        Some(Qualifier::NotPlatform) => match ty.kind() {
+            TyKind::TyParam(name, bound)
+                if consumed && matches!(bound.kind(), TyKind::PlatformNullable(_)) =>
+            {
+                Ty::ty_param(name.as_str(), Ty::nullable(bound.non_null()))
+            }
+            _ => ty,
+        },
         Some(Qualifier::DefinitelyNotNull) => match ty.kind() {
             // Substitution reads a definitely non-null occurrence as its argument's non-null form.
             TyKind::TyParam(..) => Ty::from(TyKind::DefinitelyNotNull(ty)),
@@ -222,7 +268,9 @@ fn enhance(ty: Ty, qualifiers: &[Option<Qualifier>], next: &mut usize) -> Ty {
 /// star projection has no type to enhance.
 fn enhance_argument(argument: Ty, qualifiers: &[Option<Qualifier>], next: &mut usize) -> Ty {
     match argument.kind() {
-        TyKind::InProjection(bound) => Ty::in_projection(enhance(bound, qualifiers, next)),
+        TyKind::InProjection(bound) => {
+            Ty::in_projection(enhance_component(bound, qualifiers, next, true))
+        }
         TyKind::OutProjection(bound) => Ty::out_projection(enhance(bound, qualifiers, next)),
         TyKind::StarProjection(_) => {
             *next += 1;

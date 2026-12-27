@@ -17,6 +17,7 @@ pub(crate) fn contextual_candidate_parameters(
     kinds: &[CallArgKind],
     type_arguments: &[Ty],
     arguments: &[SigCallArgumentProbe<'_>],
+    expected: Option<Ty>,
 ) -> (Option<Vec<Ty>>, IntegerLiteralBounds) {
     let beside_reference = arguments.iter().any(|argument| {
         matches!(
@@ -25,13 +26,99 @@ pub(crate) fn contextual_candidate_parameters(
         )
     });
     (
-        resolver.contextual_call_parameters(selected, kinds, type_arguments, beside_reference),
+        resolver.contextual_call_parameters(
+            selected,
+            kinds,
+            type_arguments,
+            beside_reference,
+            expected,
+        ),
         crate::symbol_resolver::contextual_call_parameters::integer_literal_lower_bounds_beside(
             selected,
             kinds,
             beside_reference,
         ),
     )
+}
+
+/// A selected candidate's functional parameter shapes, which of them run in the caller's frame, and
+/// the lower bounds its integer-literal arguments give its formals: everything the postponed
+/// arguments of one call are contextualized from.
+pub(crate) struct CandidateShape {
+    parameters: Vec<Ty>,
+    inlined: Vec<bool>,
+    bounds: IntegerLiteralBounds,
+}
+
+impl CandidateShape {
+    /// The shape of `selected` for a call with `arguments`. Its contextual parameters, when it has
+    /// any, replace the `provisional` ones; the first `skipped` are not value parameters.
+    pub(crate) fn new(
+        resolver: &SymbolResolver<'_>,
+        selected: &FunctionInfo,
+        call: (&[CallArgKind], &[Ty], &[SigCallArgumentProbe<'_>]),
+        provisional: Vec<Ty>,
+        skipped: usize,
+        expected: Option<Ty>,
+    ) -> Self {
+        let (kinds, type_arguments, arguments) = call;
+        let (contextual, bounds) = contextual_candidate_parameters(
+            resolver,
+            selected,
+            kinds,
+            type_arguments,
+            arguments,
+            expected,
+        );
+        let parameters = contextual.unwrap_or(provisional);
+        let value_parameters = parameters
+            .get(skipped.min(parameters.len())..)
+            .unwrap_or_default();
+        let (parameters, inlined) =
+            functional_parameters_and_inlined(resolver, selected, value_parameters.iter().copied());
+        Self {
+            parameters,
+            inlined,
+            bounds,
+        }
+    }
+
+    /// The expectations of the call's postponed arguments. A candidate without named, defaulted or
+    /// variadic parameters maps by the caller's `slots` when it has them.
+    pub(crate) fn expectations(
+        &self,
+        arguments: &[SigCallArgumentProbe<'_>],
+        call_sig: &CallSig,
+        slots: Option<&[Option<usize>]>,
+        trailing_lambda: bool,
+        refresh_typed_postponed: bool,
+    ) -> Option<Box<[SigCallArgumentExpectation]>> {
+        match slots {
+            Some(slots)
+                if call_sig.param_names.is_empty()
+                    && call_sig.param_defaults.is_empty()
+                    && call_sig.vararg_index.is_none() =>
+            {
+                Some(postponed_expectations_beside(
+                    arguments,
+                    slots,
+                    &self.parameters,
+                    &self.inlined,
+                    &self.bounds,
+                    refresh_typed_postponed,
+                ))
+            }
+            _ => postponed_call_expectations_beside(
+                arguments,
+                &self.parameters,
+                call_sig,
+                &self.inlined,
+                trailing_lambda,
+                &self.bounds,
+                refresh_typed_postponed,
+            ),
+        }
+    }
 }
 
 /// The name each probed source argument carries, in source order.
