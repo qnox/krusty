@@ -632,6 +632,15 @@ impl Emitter<'_> {
             }
         }
         if discarded || jvm_declared_ty(&result) == Ty::Unit {
+            // A value class result is the carrier its unboxing left, which kotlinc casts to
+            // before dropping it.
+            if let Some(&(_, carrier)) = self.transformed_suspensions.resumed_boxes.get(&e) {
+                let class = krusty::jvm::names::instanceof_internal_name(
+                    super::ir_ty_to_jvm(&carrier).non_null(),
+                );
+                let class = self.cw.class_ref(&class);
+                code.checkcast(class);
+            }
             code.pop();
         } else {
             self.coerce_erased_suspension_result(result, code);

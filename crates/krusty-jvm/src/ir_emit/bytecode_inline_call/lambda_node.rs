@@ -797,6 +797,7 @@ impl Emitter<'_> {
         callee: &str,
         crossinline: bool,
         result_erased_by_callee: bool,
+        call_expression: u32,
     ) -> Result<LambdaArgument, &'static str> {
         let is_callable_reference = matches!(self.ir.expr(argument), IrExpr::CallableReference(_));
         let bound_receiver_index = match self.ir.expr(argument) {
@@ -881,6 +882,21 @@ impl Emitter<'_> {
             std::mem::replace(&mut self.next_inline_frame_identity, 0);
         // It numbers its own inline scopes, as kotlinc's lambda method has a codegen of its own.
         let caller_inline_scopes = self.inline_scopes;
+        // A lambda written inside an expansion's copy is inlined once more with it, and kotlinc
+        // suffixes its own locals with one more `$iv` per such level. One written in the caller's
+        // own code, handed through the copy, is not part of it and keeps the names it was written
+        // with. The locals its body declares carry that depth already, from the copy; the marker
+        // and the parameters are the ones the node itself names.
+        let copy_suffix = if caller_inline_scopes.is_some() {
+            String::new()
+        } else {
+            let copies = |expression| {
+                self.ir
+                    .inline_copy_provenance(expression)
+                    .map_or(0, <[_]>::len)
+            };
+            "$iv".repeat(copies(call_expression).min(copies(argument)))
+        };
         self.inline_scopes =
             caller_inline_scopes.map(|caller| krusty::jvm::inliner::InlineScopes {
                 reference: caller.reference,
@@ -1056,21 +1072,31 @@ impl Emitter<'_> {
                 tail = *value;
                 expression_end = self.ir.end_line(tail).or(expression_end);
             }
-            if let Some(line) = self
+            let end_mark = self
                 .ir
                 .end_line(tail)
                 .or(expression_end)
-                .filter(|_| !is_callable_reference)
-            {
-                self.mark_expression_line(tail, line, &mut scratch);
-            }
-            // A body that ends in an inlined call leaves the callee's erased result to the cast
-            // after that call's frame closes (its `nop`s come first); any other body is cast to
-            // its declared result inside the lambda, ahead of its own closing `nop`.
-            if result_erased_by_callee && scratch.line_forgotten() {
-                result
+                .filter(|_| !is_callable_reference);
+            if result_erased_by_callee {
+                if let Some(line) = end_mark {
+                    self.mark_expression_line(tail, line, &mut scratch);
+                }
+                // A body that ends in an inlined call leaves the callee's erased result to the
+                // cast after that call's frame closes (its `nop`s come first).
+                if scratch.line_forgotten() {
+                    result
+                } else {
+                    self.cast_lambda_result(declared_result, result, &mut scratch)
+                }
             } else {
-                self.cast_lambda_result(declared_result, result, &mut scratch)
+                // Any other body is cast to its declared result inside the lambda, ahead of its
+                // own closing `nop`: kotlinc's `visitReturn` marks the return's line once the
+                // value is coerced, so the cast stays on the line the body's last instruction had.
+                let result = self.cast_lambda_result(declared_result, result, &mut scratch);
+                if let Some(line) = end_mark {
+                    self.mark_expression_line(tail, line, &mut scratch);
+                }
+                result
             }
         };
         // A `Unit` body may or may not leave `Unit.INSTANCE`; any other body leaves its value. A
@@ -1134,6 +1160,7 @@ impl Emitter<'_> {
                 local.explicit_end = None;
                 local
             }));
+            let marker = format!("{marker}{copy_suffix}");
             let add_marker = |scratch: &mut CodeBuilder| {
                 if let Some((start, slot, name)) = &reference_frame_entry {
                     scratch.add_local_entry(*start, Some(end - *start), *slot, name, "I");
@@ -1225,6 +1252,7 @@ impl Emitter<'_> {
                         })
                 };
                 if let Some(name) = name {
+                    let name = format!("{name}{copy_suffix}");
                     let (slot, _) = parameter_slots[own_captures + index];
                     scratch.add_local_entry(0, Some(end), slot, &name, &type_descriptor(ty));
                 }

@@ -921,6 +921,7 @@ fn remap_expression(
             cond,
             then_branch,
             else_branch,
+            ..
         } => {
             *cond = map(*cond);
             *then_branch = map(*then_branch);

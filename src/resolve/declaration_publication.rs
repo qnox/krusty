@@ -1249,6 +1249,7 @@ impl Checker<'_> {
         self.stage_selected_abbreviation(expression, &selected);
         let fact = self.selected_call_flexible_publication(expression, &selected);
         self.stage_flexible_value(expression, fact);
+        self.record_property_use_warning(expression, &selected);
     }
 
     pub(super) fn record_flexible_member_extension_property(
