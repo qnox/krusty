@@ -822,9 +822,8 @@ pub struct ExtCandidate {
     /// the bytecode inliner can splice it, but the resolver admits it only for inline-only selection,
     /// never as a callable (an `invokestatic` to a package-private method would `IllegalAccessError`).
     pub public: bool,
-    /// This physical callable comes from the JVM library paired with the selected common KLIB.
-    /// Only that pairing may actualize a common declaration identity; another jar with the same
-    /// owner or method shape remains unrelated.
+    /// This physical callable comes from the compiler's stdlib. Only its declarations are compiler
+    /// operations; another jar with the same owner or method shape remains unrelated.
     pub(super) compiler_stdlib: bool,
 }
 
