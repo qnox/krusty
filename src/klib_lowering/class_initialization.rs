@@ -639,8 +639,22 @@ fn superclass_delegation(
             )
         } else {
             let Some(superclass) = callees.admitted_superclass(&constructor_identity, || {
+                // A class with a primary constructor is initialized by that one alone, whichever
+                // of its constructors a subclass delegates to: a secondary one reaches it through
+                // its own delegation.
+                let initializing = match selected[0]
+                    .class_contract()
+                    .and_then(|class| class.primary_constructor_dependency())
+                    .filter(|primary| *primary != selected[0].identity().clone())
+                {
+                    Some(primary) => match callees.get(&primary) {
+                        Some(super::callee_facts::KlibCalleeFact::Selected(primary)) => primary[0],
+                        _ => return Ok(None),
+                    },
+                    None => selected[0],
+                };
                 Ok(
-                    plan(selected[0], bodies, callees)?.map(|plan| AdmittedSuperclass {
+                    plan(initializing, bodies, callees)?.map(|plan| AdmittedSuperclass {
                         classifier: plan.header.contract.classifier,
                         is_final: plan.header.contract.modality == KotlinModality::Final,
                     }),
