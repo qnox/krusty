@@ -31,6 +31,8 @@ pub struct DirectCFunction {
     abi: CFunctionAbi,
     variadic: bool,
     dereferenced: bool,
+    global: bool,
+    address: Option<i64>,
 }
 
 /// A member accessor of a C struct class an interop library declares. The accessor reads or
@@ -76,6 +78,8 @@ impl DirectCFunction {
             abi,
             variadic: false,
             dereferenced: false,
+            global: false,
+            address: None,
         }
     }
 
@@ -86,6 +90,33 @@ impl DirectCFunction {
             dereferenced: true,
             ..Self::new(symbol)
         }
+    }
+
+    /// A C global variable the symbol names: the property's value is what its address holds.
+    pub(crate) fn global(symbol: &str) -> Self {
+        Self {
+            global: true,
+            ..Self::new(symbol)
+        }
+    }
+
+    /// A pointer constant, the address a header macro such as `SIG_IGN` casts an integer to: the
+    /// property's value is the address itself, and no symbol is involved.
+    pub(crate) fn address(value: i64) -> Self {
+        Self {
+            address: Some(value),
+            ..Self::new("")
+        }
+    }
+
+    /// The constant address the property's value is, when it is one.
+    pub fn constant_address(&self) -> Option<i64> {
+        self.address
+    }
+
+    /// Whether the symbol is a C variable rather than a function.
+    pub fn is_global(&self) -> bool {
+        self.global
     }
 
     /// Whether the value is what the call's result points to rather than the result itself.

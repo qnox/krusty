@@ -93,11 +93,19 @@ impl DependencyCallableSignature<'_> {
             && signature.declaration().segments() == ["getPointerSize"]
     }
 
-    /// The declared shape of `kotlinx.cinterop.staticCFunction(function: FunctionN<…>):
-    /// CPointer<CFunction<FunctionN<…>>>`, which a Kotlin/Native build answers with the address of
-    /// a C-callable entry for `function`. Every arity is its own declaration; each takes exactly
-    /// the one function. The frontend checks the argument by this shape; a target authenticates
-    /// the serialized identity before it realizes the call.
+    /// `kotlinx.cinterop.staticCFunction(function: FunctionN<…>): CPointer<CFunction<FunctionN<…>>>`,
+    /// which a Kotlin/Native build answers with the address of a C-callable entry for `function`.
+    /// Every arity is its own declaration; each takes exactly the one function.
+    pub fn is_static_c_function(self) -> bool {
+        matches!(self.declaration, Some(KlibDeclarationSignature::Public(signature))
+            if signature.package().segments() == ["kotlinx", "cinterop"]
+                && signature.declaration().segments() == ["staticCFunction"])
+            && self.has_static_c_function_shape()
+    }
+
+    /// The declared shape of `staticCFunction`, without its serialized identity. The frontend
+    /// checks the argument by this shape; a target authenticates the identity
+    /// ([`Self::is_static_c_function`]) before it realizes the call.
     pub fn has_static_c_function_shape(self) -> bool {
         let [function] = self.parameters else {
             return false;

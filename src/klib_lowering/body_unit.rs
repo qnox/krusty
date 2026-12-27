@@ -53,7 +53,6 @@ pub(crate) use fake_overrides::emitted_body;
 mod initializer_capability_tests;
 pub(super) mod inline_functions;
 mod local_class;
-mod local_secondaries;
 mod member_accessors;
 mod metadata_functions;
 mod outside_members;

@@ -565,6 +565,7 @@ impl Checker<'_> {
                 )
             };
             candidates.push(CtorDelegationCandidate {
+                visible: true,
                 target: if primary {
                     ResolvedCtorDelegationTarget::ThisPrimary {
                         params: params.clone(),
@@ -832,6 +833,7 @@ impl Checker<'_> {
                 .as_deref()
                 .unwrap_or(class.ctor_param_shapes.as_slice());
             candidates.push(CtorDelegationCandidate {
+                visible: true,
                 target: ResolvedCtorDelegationTarget::ThisPrimary {
                     params: primary_params.clone(),
                 },
@@ -907,6 +909,7 @@ impl Checker<'_> {
             let stable_facts =
                 self.stable_constructor_parameter_facts(stable_declaration, params.len());
             candidates.push(CtorDelegationCandidate {
+                visible: true,
                 target: ResolvedCtorDelegationTarget::ThisSecondary {
                     index,
                     params: params.clone(),
