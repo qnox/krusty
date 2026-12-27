@@ -176,14 +176,21 @@ interface Ids {\n\
         get() = first()\n\
         set(value) {}\n\
 }\n\
+\n\
+interface Bounded<E> {\n\
+    val <T : E> T.same: T get() = this\n\
+}\n\
 ";
 
 const PROPERTY_CONSUMER: &str = "\
 package app\n\
 \n\
+import lib.Bounded\n\
 import lib.Ids\n\
 \n\
 object Held : Ids\n\
+\n\
+object Texts : Bounded<String>\n\
 ";
 
 const PROPERTY_PROGRAM: &str = include_str!("box_regressions/genericExtensionPropertyForwarders.kt");
@@ -193,7 +200,11 @@ fn a_generic_extension_property_forwarder_declares_the_property_type_parameters(
     common::assert_classes_identical_to_kotlinc(
         "genericExtensionPropertyForwarders",
         PROPERTY_PROGRAM,
-        &["Held", "GenericExtensionPropertyForwardersKt$box$first$1"],
+        &[
+            "Held",
+            "Texts",
+            "GenericExtensionPropertyForwardersKt$box$first$1",
+        ],
     );
 }
 
@@ -211,7 +222,7 @@ fn a_dependency_generic_extension_property_forwarder_declares_the_property_type_
     common::assert_classes_identical_to_kotlinc_over_own_libraries(
         "DependencyGenericPropertyForwarder",
         PROPERTY_CONSUMER,
-        &["app/Held"],
+        &["app/Held", "app/Texts"],
         &[reference],
         &[library.krusty_out().to_path_buf()],
     );

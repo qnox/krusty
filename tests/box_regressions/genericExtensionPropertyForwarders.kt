@@ -10,7 +10,13 @@ interface Ids {
 
 object Held : Ids
 
+interface Bounded<E> {
+    val <T : E> T.same: T get() = this
+}
+
+object Texts : Bounded<String>
+
 fun box(): String {
     val first = with(object : Ids {}) { "O".id }
-    return with(Held) { first + listOf("K").head }
+    return with(Held) { first + with(Texts) { listOf("K").head.same } }
 }

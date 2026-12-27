@@ -20,7 +20,7 @@ use crate::fir::{
     ResolvedFunctionOverride, ResolvedInheritedDefault, ResolvedModuleIndex,
     ResolvedParameterIdentity, ResolvedPropertyOverride,
 };
-use crate::libraries::{FnKind, FunctionInfo, LibraryCallable, PropKind, PropertyInfo};
+use crate::libraries::{FnKind, FunctionInfo, GenericSig, LibraryCallable, PropKind, PropertyInfo};
 use crate::symbol_source::SymbolSource;
 use crate::types::{Ty, TypeName, Visibility};
 
@@ -908,74 +908,50 @@ fn type_parameters(
     source: &dyn SymbolSource,
     function: &FunctionInfo,
 ) -> Box<[crate::fir::InheritedTypeParameter]> {
-    let Some(signature) = &function.generic_sig else {
+    signature_type_parameters(source, function.generic_sig.as_ref(), |_| true)
+}
+
+/// The type parameters `property` declares, bounded as its applied view substitutes them.
+fn property_type_parameters(
+    source: &dyn SymbolSource,
+    property: &PropertyInfo,
+) -> Box<[crate::fir::InheritedTypeParameter]> {
+    signature_type_parameters(source, property.getter.generic_sig.as_deref(), |name| {
+        property.formals.contains(name)
+    })
+}
+
+fn signature_type_parameters(
+    source: &dyn SymbolSource,
+    signature: Option<&GenericSig>,
+    declares: impl Fn(&crate::types::TyParamName) -> bool,
+) -> Box<[crate::fir::InheritedTypeParameter]> {
+    let Some(signature) = signature else {
         return Box::default();
     };
     signature
         .formals
         .iter()
         .enumerate()
-        .map(|(ordinal, name)| {
-            inherited_type_parameter(
-                source,
-                name.as_str(),
-                signature
-                    .formal_bounds
-                    .get(ordinal)
-                    .into_iter()
-                    .flatten()
-                    .copied(),
-            )
+        .filter(|(_, name)| declares(name))
+        .map(|(ordinal, name)| crate::fir::InheritedTypeParameter {
+            semantic_name: name.as_str().into(),
+            bounds: signature
+                .formal_bounds
+                .get(ordinal)
+                .into_iter()
+                .flatten()
+                .map(|&bound| crate::fir::ResolvedTypeParameterBound {
+                    ty: crate::fir::ResolvedTy::new(bound)
+                        .expect("an applied member's formal bound is a published type"),
+                    is_interface: crate::fir::ResolvedTypeParameterBound::is_interface_type(
+                        bound,
+                        |owner| is_interface(source, owner),
+                    ),
+                })
+                .collect(),
         })
         .collect()
-}
-
-/// The type parameters `property` declares, bounded as its applied view substitutes them. A single
-/// bound travels on each occurrence; several are recorded by their declaration's provider.
-fn property_type_parameters(
-    source: &dyn SymbolSource,
-    property: &PropertyInfo,
-) -> Box<[crate::fir::InheritedTypeParameter]> {
-    property
-        .formals
-        .iter()
-        .map(|name| {
-            let bounds = source
-                .type_variable_bounds(name.as_str())
-                .unwrap_or_else(|| {
-                    property
-                        .receiver
-                        .iter()
-                        .chain(&property.getter.params)
-                        .chain(std::iter::once(&property.ty))
-                        .find_map(|ty| occurrence_bound(*ty, name.as_str()))
-                        .into_iter()
-                        .collect()
-                });
-            inherited_type_parameter(source, name.as_str(), bounds)
-        })
-        .collect()
-}
-
-fn inherited_type_parameter(
-    source: &dyn SymbolSource,
-    name: &str,
-    bounds: impl IntoIterator<Item = Ty>,
-) -> crate::fir::InheritedTypeParameter {
-    crate::fir::InheritedTypeParameter {
-        semantic_name: name.into(),
-        bounds: bounds
-            .into_iter()
-            .map(|bound| crate::fir::ResolvedTypeParameterBound {
-                ty: crate::fir::ResolvedTy::new(bound)
-                    .expect("an applied member's formal bound is a published type"),
-                is_interface: crate::fir::ResolvedTypeParameterBound::is_interface_type(
-                    bound,
-                    |owner| is_interface(source, owner),
-                ),
-            })
-            .collect(),
-    }
 }
 
 fn dependency_function(
