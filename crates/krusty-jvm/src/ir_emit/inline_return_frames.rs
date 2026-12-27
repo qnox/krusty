@@ -325,13 +325,22 @@ impl Emitter<'_> {
 
     /// Claim a deferred result slot after the expression producing its first value has closed its
     /// nested local scopes. Ordinary locals already occupy their frame entry and keep their slot.
-    pub(super) fn activate_inline_return_frame_result(&mut self, value: u32, ty: Ty) -> u16 {
+    ///
+    /// `on_empty_stack` tells that nothing but the stored value is on the operand stack: kotlinc's
+    /// inliner then leaves the returned value on the stack at the lambda's end label, and the
+    /// optimizer folds the store away, so the result takes no slot a later local could use.
+    pub(super) fn activate_inline_return_frame_result(
+        &mut self,
+        value: u32,
+        ty: Ty,
+        on_empty_stack: bool,
+    ) -> u16 {
         if self.inline_return_frame_result_type(value).is_none() {
             return self.slots[&value].0;
         }
         let slot = self
             .frame
-            .activate_deferred(super::frame_map::FrameKey::Value(value));
+            .activate_deferred(super::frame_map::FrameKey::Value(value), on_empty_stack);
         self.slots.insert(value, (slot, ty));
         slot
     }
@@ -433,7 +442,7 @@ impl Emitter<'_> {
         if !self.diverges(value) && self.leave_lambda_node_with_result(frame, code) {
             return;
         }
-        let slot = self.activate_inline_return_frame_result(result, ty);
+        let slot = self.activate_inline_return_frame_result(result, ty, false);
         store(ty, slot, code);
         self.unassigned_values.remove(&result);
     }
