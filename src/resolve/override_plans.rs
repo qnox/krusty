@@ -400,35 +400,8 @@ pub(super) fn dependency_declaration_signature(
     source: &dyn SymbolSource,
     identity: crate::fir::ExternalCallableId,
 ) -> (Box<[Ty]>, Ty) {
-    realized_dependency_declaration_signature(source, identity)
+    crate::symbol_source::realized_declaration_signature(source, identity)
         .expect("the provider that assigned a dependency identity answers for it")
-}
-
-/// [`dependency_declaration_signature`], or `None` when the provider cannot realize `identity`.
-fn realized_dependency_declaration_signature(
-    source: &dyn SymbolSource,
-    identity: crate::fir::ExternalCallableId,
-) -> Option<(Box<[Ty]>, Ty)> {
-    let realization = source.external_callable(identity)?;
-    let callable = &realization.callable;
-    let parameters = callable
-        .declared_params
-        .clone()
-        .or_else(|| {
-            callable.generic_sig.as_ref().map(|signature| {
-                if realization.kind == crate::libraries::ExternalCallableKind::Extension {
-                    signature.parameters_with_receiver(callable.context_count)
-                } else {
-                    signature.params.clone().into_boxed_slice()
-                }
-            })
-        })
-        .unwrap_or_else(|| callable.params.clone().into_boxed_slice());
-    let result = callable
-        .declared_ret
-        .or_else(|| callable.generic_sig.as_ref().map(|signature| signature.ret))
-        .unwrap_or(callable.ret);
-    Some((parameters, result))
 }
 
 /// The overridden declaration's own parameters and result, before any substitution. A backend
@@ -455,7 +428,7 @@ fn realized_overridden_declaration_signature(
             declared.ret.apply(declared.callable.ret),
         ),
         ResolvedFunctionOverrideTarget::External(identity) => {
-            realized_dependency_declaration_signature(source, identity)?
+            crate::symbol_source::realized_declaration_signature(source, identity)?
         }
     };
     Some((
