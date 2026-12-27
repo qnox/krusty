@@ -254,6 +254,49 @@ impl IrFile {
         );
     }
 
+    /// The type parameters of the callables the class `owner` is lexically declared in: the
+    /// callable it is declared in, that callable's own dispatch class's, and so on outward.
+    pub(crate) fn enclosing_callable_type_parameters(
+        &self,
+        owner: crate::types::TypeName,
+    ) -> Vec<&IrTypeParameter> {
+        let mut declared = Vec::new();
+        let mut seen = crate::fx_hash::HashSet::default();
+        let mut owner = Some(owner);
+        while let Some(current) = owner.take() {
+            if !seen.insert(current) {
+                break;
+            }
+            let Some(class) = self
+                .classes
+                .iter()
+                .find(|class| class.fq_name_id() == current)
+            else {
+                break;
+            };
+            let enclosing = match class.enclosure {
+                Some(
+                    super::IrEnclosure::Function(enclosing)
+                    | super::IrEnclosure::DefaultFunction(enclosing)
+                    | super::IrEnclosure::Lambda(enclosing)
+                    | super::IrEnclosure::VersionWrapper {
+                        function: enclosing,
+                        ..
+                    },
+                ) => enclosing,
+                _ => break,
+            };
+            if let Some(signature) = self.signatures.get(&enclosing) {
+                declared.extend(signature.type_params.iter());
+            }
+            owner = self
+                .functions
+                .get(enclosing as usize)
+                .and_then(|function| function.dispatch_receiver);
+        }
+        declared
+    }
+
     /// The type parameters `lambda`'s closure mentions, when lowering published them.
     pub fn recorded_lambda_closure_type_parameters(
         &self,
