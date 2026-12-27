@@ -673,12 +673,15 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
                     span,
                 )?;
                 // A write through a written receiver starts at the property's name, as a read does.
-                let explicit_receiver = dispatch_receiver.as_ref().is_some_and(|receiver| {
-                    !matches!(
-                        body.expr(receiver.value).map(|value| &value.kind),
-                        Some(FirExprKind::ImplicitReceiver { .. })
-                    )
-                });
+                // A written `this` is one, unlike the receiver a bare name implies.
+                let explicit_receiver = dispatch_receiver.is_some()
+                    && !matches!(
+                        call.arguments.first(),
+                        Some(Some(ExpressionIr {
+                            kind: ExpressionKind::GetImplicitArgument(_),
+                            ..
+                        }))
+                    );
                 let written = if explicit_receiver {
                     self.calls
                         .get(span)
