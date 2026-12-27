@@ -2697,6 +2697,9 @@ impl<'s> Linker<'_, 's> {
             if let Some(formals) = self.private_members.get_mut(identity) {
                 *formals = header.own_formals(function);
             }
+            if let Some(receiver) = header.value_receiver() {
+                self.member_receivers.insert(identity.clone(), receiver);
+            }
             return Ok(declared);
         }
         let statements = block_statements(function)?;
