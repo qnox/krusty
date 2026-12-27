@@ -664,9 +664,12 @@ impl Checker<'_> {
                             &source,
                             signature,
                             explicit_type_arguments.as_slice(),
+                            &crate::symbol_resolver::GSigBinds::default(),
                             &mut bindings,
-                            &expected_bindings,
-                            expected,
+                            crate::symbol_resolver::ExpectedResult::new(
+                                &expected_bindings,
+                                expected,
+                            ),
                             |actual, bound| self.receiver_is_assignable(actual, bound),
                         );
                     }
@@ -815,6 +818,11 @@ impl Checker<'_> {
             }
             member.call_sig = call_sig;
             candidates.push(CtorDelegationCandidate {
+                visible: self.constructor_visible(
+                    internal,
+                    member.visibility,
+                    member.external_identity,
+                ),
                 target: ResolvedCtorDelegationTarget::Super {
                     owner: internal,
                     params: member.params.clone(),

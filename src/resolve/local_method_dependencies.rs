@@ -84,6 +84,19 @@ pub(super) enum LocalMethodDemand {
 }
 
 impl Checker<'_> {
+    /// The return type inferred so far for the method `receiver` declares with `params`.
+    pub(super) fn inferred_member_ret(
+        &self,
+        receiver: Ty,
+        name: &str,
+        params: &[Ty],
+    ) -> Option<Ty> {
+        let internal = receiver.obj_internal()?;
+        self.inferred_method_rets
+            .get(&(internal, name.to_string(), params.to_vec()))
+            .copied()
+    }
+
     fn hierarchy_has_active_local_members(&self, receiver: Ty) -> bool {
         let source = self.fed_source();
         let mut pending = vec![crate::symbol_resolver::member_scope_receiver(receiver)];
@@ -984,7 +997,7 @@ impl Checker<'_> {
             "resolve",
             "force local method dependency declaration={declaration:?}",
         );
-        let saved_body = self.take_body_state();
+        let saved_body = self.take_body_state(false);
         let saved_this_labels =
             std::mem::replace(&mut self.this_labels, dependency.this_labels.clone());
         let saved_extension_receiver_labels = std::mem::replace(

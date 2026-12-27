@@ -239,6 +239,9 @@ pub(super) fn emit_dependency_roots<B: Backend>(
     }
     let target_represents_classifier =
         |classifier| backend.represents_dependency_classifier(classifier);
+    let target_leaves_member = |signature: crate::backend::DependencyCallableSignature<'_>| {
+        backend.leaves_represented_member_to_library(signature)
+    };
     let dispatched_classes = backend.dispatched_dependency_classes();
     // The compilation's checked graph answers for the classes every file reaches; a program of
     // several files, or with runtime exports no file selects, extends it with every selected
@@ -280,7 +283,8 @@ pub(super) fn emit_dependency_roots<B: Backend>(
     let callees = KlibCalleeFacts::new(selected.iter().copied())
         .with_checked_dependency_facts(checked_facts)
         .with_enum_entries_factory(entries_factory.clone())
-        .with_target_classifiers(&target_represents_classifier);
+        .with_target_classifiers(&target_represents_classifier)
+        .with_target_left_members(&target_leaves_member);
     let mut roots: Vec<crate::libraries::KlibBodyCallable<'_>> = Vec::new();
     for callable in selected.iter().copied().filter(|callable| {
         emitted_dependency_callables.contains(callable.identity())
@@ -547,7 +551,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
     let target_bound_objects = backend
         .common_ir_preparation()
         .and_then(|preparation| preparation.target_calls)
-        .map(|calls| calls.bound_objects);
+        .and_then(|calls| calls.bound_objects);
     let bound_objects_of = |classes: &[crate::types::TypeName]| {
         target_bound_objects
             .map(|bound| bound(&getter_classifiers, classes))
@@ -699,6 +703,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         .with_object_defaults(object_defaults)
         .with_enum_entries_factory(entries_factory.clone())
         .with_target_classifiers(&target_represents_classifier)
+        .with_target_left_members(&target_leaves_member)
         .with_expansion_copies(facts.inline_bodies());
         let callees = emitted_roots::with_realized_declarations(callees, &delegation_chains);
         let capabilities = DependencyLeafCapabilities {
@@ -1675,7 +1680,14 @@ fn prepare_bodyless_externals(
                     return false;
                 }
             }
-            emitted.callables.clone()
+            // A constructor of a class private to its library delegates through constructors no
+            // call of its body names; each is an edge, so it is authenticated and given its
+            // external like any other.
+            let mut callables = emitted.callables.clone();
+            callables.extend(crate::klib_lowering::delegated_constructor_chain(
+                bodies, &identity,
+            ));
+            callables
         };
         let mut edges = edges;
         // The objects the body reads are materialized with the members dispatch reaches on them.
@@ -1724,6 +1736,15 @@ fn prepare_bodyless_externals(
             }
         }
         for callee in edges {
+            // A member of a class private to its library is lowered with the constructors of that
+            // class, which no call names and no provider publishes.
+            let constructors = crate::klib_lowering::declaring_class_constructors(bodies, &callee);
+            prep.pending
+                .extend(constructors.into_iter().filter(|constructor| {
+                    platform
+                        .external_callable_by_dependency(constructor)
+                        .is_none()
+                }));
             if !prep.prepare_edge(callee) {
                 return false;
             }
@@ -1799,6 +1820,17 @@ impl BodylessExternalPreparation<'_, '_> {
                 self.diags.error(
                     Span::new(0, 0),
                     format!("invalid KLIB continuation intrinsic: {reason:?}"),
+                );
+                return false;
+            }
+        }
+        match self.capabilities.callees.coroutine_context(&callee) {
+            Ok(true) => return true,
+            Ok(false) => {}
+            Err(reason) => {
+                self.diags.error(
+                    Span::new(0, 0),
+                    format!("invalid KLIB coroutine context intrinsic: {reason:?}"),
                 );
                 return false;
             }

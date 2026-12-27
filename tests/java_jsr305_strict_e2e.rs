@@ -22,7 +22,7 @@ fn annotation(name: &str, meta: &str, members: &str) -> (String, String) {
 }
 
 /// The JSR-305 annotations and the annotations `kotlin-annotations-jvm` adds to them.
-fn jsr305() -> PathBuf {
+pub(super) fn jsr305() -> PathBuf {
     let sources = [
         (
             "javax/annotation/meta/When.java".to_string(),
@@ -60,7 +60,7 @@ fn jsr305() -> PathBuf {
         .0
 }
 
-fn compile_java(sources: &[(&str, &str)]) -> Vec<PathBuf> {
+pub(super) fn compile_java(sources: &[(&str, &str)]) -> Vec<PathBuf> {
     let mut classpath = vec![jsr305()];
     let sources: Vec<_> = sources
         .iter()
@@ -299,5 +299,39 @@ fn java_sources_declare_nicknames_and_defaults_too() {
     assert_eq!(
         common::rendered_error_blocks(&result.krusty_stderr, true),
         expected
+    );
+}
+
+/// A default qualifier written on a field itself applies to it, as one on a method does.
+#[test]
+fn a_default_written_on_a_field_applies_to_it() {
+    let classpath = compile_java(&[
+        (
+            "lib/MaybeFields.java",
+            "package lib;\n\
+             import java.lang.annotation.*;\n\
+             @javax.annotation.Nonnull(when = javax.annotation.meta.When.MAYBE)\n\
+             @javax.annotation.meta.TypeQualifierDefault(ElementType.FIELD)\n\
+             @Retention(RetentionPolicy.RUNTIME)\n\
+             public @interface MaybeFields {}\n",
+        ),
+        (
+            "lib/Fields.java",
+            "package lib;\n\
+             public class Fields {\n\
+             \x20   @MaybeFields public String text;\n\
+             \x20   @MaybeFields public static String shared;\n\
+             }\n",
+        ),
+    ]);
+    let kotlin = "import lib.Fields\n\
+        \n\
+        fun text(fields: Fields): Int = fields.text.length\n\
+        fun shared(): Int = Fields.shared.length\n";
+    assert_rejected_like_kotlinc(
+        kotlin,
+        &classpath,
+        &["-Xjsr305=strict"],
+        &[&unsafe_call("3:44"), &unsafe_call("4:34")],
     );
 }

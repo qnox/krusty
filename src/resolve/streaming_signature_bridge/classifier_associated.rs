@@ -105,6 +105,7 @@ impl ProductionSignatureSemantics<'_> {
                             &kinds,
                             &resolved_type_arguments,
                             beside_reference,
+                            None,
                         )
                         .unwrap_or_else(|| selected.applied_params().to_vec());
                     let parameters = parameters

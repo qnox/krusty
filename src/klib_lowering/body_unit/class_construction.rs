@@ -488,6 +488,7 @@ impl<'u, 's> Linker<'u, 's> {
                 super::PendingInitialization::OwnDelegation {
                     secondary,
                     arguments: delegation.arguments,
+                    prefix: delegation.prefix,
                 },
             )),
             value_member: Some(super::MemberClass {
@@ -1108,6 +1109,9 @@ impl<'u, 's> Linker<'u, 's> {
         for identity in &constructors {
             let constructor = match self.sources.callees.get(identity) {
                 Some(KlibCalleeFact::Selected(callables)) => callables[0],
+                // A class without a primary constructor lists each initializing constructor; one
+                // the program's closure never reaches is called by nothing, so it is not laid out.
+                None => continue,
                 _ => {
                     return Err(KlibBodyDeclineReason::SignatureMismatch(
                         "a class member's constructor has no unique provider declaration"
@@ -1128,7 +1132,9 @@ impl<'u, 's> Linker<'u, 's> {
             }
             class = Some(materialized);
         }
-        Ok(class.expect("a class has an initializing constructor"))
+        class.ok_or(KlibBodyDeclineReason::UnsupportedDeclaration(
+            "a class member whose constructors the program never reaches",
+        ))
     }
 
     /// Whether this unit emits the override `function` of a class of `module`: the program's
@@ -1407,7 +1413,11 @@ impl<'u, 's> Linker<'u, 's> {
                 implementation_parameter_identities: parameter_identities.clone(),
                 overridden_parameter_identities: signature.identities,
                 implementation_result: result,
-                suspend: false,
+                // The overridden member's carriers end with its continuation, which the edge's
+                // own parameters leave out; an override of a suspend member is a suspend member.
+                suspend: overridden_declaration
+                    .declaration_modifiers()
+                    .is_some_and(|modifiers| modifiers.is_suspend()),
                 has_kotlin_superclass_override: false,
                 depth: 0,
             });
@@ -1615,7 +1625,7 @@ impl<'u, 's> Linker<'u, 's> {
                         .clone(),
                     overridden_parameter_identities: declaration_signature.identities,
                     implementation_result: result,
-                    suspend: false,
+                    suspend: ir.suspend_funs.contains(&declared),
                     has_kotlin_superclass_override: false,
                     depth: 0,
                 });
