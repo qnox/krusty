@@ -73,22 +73,34 @@ fn shape_of(ir: &IrFile, ctx: &PluginContext, annotation: TypeName) -> Option<Sh
     })
 }
 
-/// The shapes of the serial-info annotation classes `ir` applies and does not declare.
+/// The shapes of the annotation classes constructing `applied` can need and `ir` does not declare:
+/// the applied ones, and those their elements hold, transitively.
 pub(crate) fn external_shapes(
     ir: &IrFile,
     applied: impl Iterator<Item = TypeName>,
     classifiers: &dyn crate::types::ClassifierFactSource,
 ) -> HashMap<TypeName, AnnotationClassShape> {
-    applied
-        .filter(|&annotation| {
-            !ir.classes
+    let mut shapes = HashMap::default();
+    let mut pending = applied.collect::<Vec<_>>();
+    while let Some(annotation) = pending.pop() {
+        if shapes.contains_key(&annotation)
+            || ir
+                .classes
                 .iter()
                 .any(|class| class.fq_name_id() == annotation)
-        })
-        .filter_map(|annotation| {
-            Some((annotation, classifiers.annotation_class_shape(annotation)?))
-        })
-        .collect()
+        {
+            continue;
+        }
+        let Some(shape) = classifiers.annotation_class_shape(annotation) else {
+            continue;
+        };
+        pending.extend(shape.members.iter().filter_map(|(_, ty)| {
+            let ty = ty.non_null();
+            ty.array_read_elem().unwrap_or(ty).kotlin_class_internal()
+        }));
+        shapes.insert(annotation, shape);
+    }
+    shapes
 }
 
 /// Construct the annotation `application` states, in the code of `scope`. `None` when the
@@ -101,14 +113,34 @@ pub(super) fn instance(
     scope: TypeName,
 ) -> Option<ExprId> {
     let shape = shape_of(ir, ctx, application.internal)?;
-    let mut args = Vec::new();
-    let mut omitted = Vec::new();
+    let mut stated = Vec::new();
     for (ordinal, (name, ty)) in shape.members.iter().enumerate() {
-        match application.values.iter().find(|(stated, _)| stated == name) {
-            Some((_, value)) => args.push(expression(ir, ctx, value, *ty, scope)?),
-            None => omitted.push(ordinal),
+        if let Some((_, value)) = application.values.iter().find(|(given, _)| given == name) {
+            stated.push((ordinal, expression(ir, ctx, value, *ty, scope)?));
         }
     }
+    let instance = assemble(ir, ctx, application.internal, shape, stated, scope)?;
+    // kotlinc attributes a construction to the line its application is written on.
+    if application.source_line != 0 {
+        ir.set_source_line(instance, application.source_line);
+    }
+    Some(instance)
+}
+
+/// The construction of `annotation` that supplies the `stated` elements, in member order, and
+/// omits the rest.
+fn assemble(
+    ir: &mut IrFile,
+    ctx: &PluginContext,
+    annotation: TypeName,
+    shape: Shape,
+    stated: Vec<(usize, ExprId)>,
+    scope: TypeName,
+) -> Option<ExprId> {
+    let (written, args): (Vec<usize>, Vec<ExprId>) = stated.into_iter().unzip();
+    let omitted = (0..shape.members.len())
+        .filter(|ordinal| !written.contains(ordinal))
+        .collect::<Vec<_>>();
     let mut defaults = Vec::with_capacity(shape.defaults.len());
     for (default, (_, ty)) in shape.defaults.iter().zip(&shape.members) {
         defaults.push(match default {
@@ -126,16 +158,13 @@ pub(super) fn instance(
     {
         return None;
     }
-    let written = (0..shape.members.len())
-        .filter(|ordinal| !omitted.contains(ordinal))
-        .collect::<Vec<_>>();
     let arguments =
         AnnotationArgumentProvenance::from_selected(shape.members.len(), &written, &omitted)?;
-    let instance = construction(
+    Some(construction(
         ir,
         args,
         IrAnnotationConstruction {
-            interface: application.internal,
+            interface: annotation,
             members: shape.members,
             arguments,
             defaults,
@@ -143,12 +172,7 @@ pub(super) fn instance(
             external: matches!(shape.constructor, Constructor::Dependency(_)),
         },
         shape.constructor,
-    );
-    // kotlinc attributes a construction to the line its application is written on.
-    if application.source_line != 0 {
-        ir.set_source_line(instance, application.source_line);
-    }
-    Some(instance)
+    ))
 }
 
 /// Allocate the construction `shape` describes over the stated `args`, targeting `constructor` as
@@ -265,40 +289,13 @@ fn recorded(
             internal, values, ..
         } => {
             let shape = shape_of(ir, ctx, *internal)?;
-            let mut args = Vec::new();
-            let mut omitted = Vec::new();
-            let mut written = Vec::new();
+            let mut stated = Vec::new();
             for (ordinal, (name, ty)) in shape.members.iter().enumerate() {
-                match values.iter().find(|(stated, _)| stated == name) {
-                    Some((_, value)) => {
-                        written.push(ordinal);
-                        args.push(recorded(ir, ctx, value, *ty, scope)?);
-                    }
-                    None => omitted.push(ordinal),
+                if let Some((_, value)) = values.iter().find(|(given, _)| given == name) {
+                    stated.push((ordinal, recorded(ir, ctx, value, *ty, scope)?));
                 }
             }
-            let defaults = vec![None; shape.members.len()];
-            if !omitted.is_empty() {
-                return None;
-            }
-            let arguments = AnnotationArgumentProvenance::from_selected(
-                shape.members.len(),
-                &written,
-                &omitted,
-            )?;
-            return Some(construction(
-                ir,
-                args,
-                IrAnnotationConstruction {
-                    interface: *internal,
-                    members: shape.members,
-                    arguments,
-                    defaults,
-                    scopes: vec![Some(scope)],
-                    external: matches!(shape.constructor, Constructor::Dependency(_)),
-                },
-                shape.constructor,
-            ));
+            return assemble(ir, ctx, *internal, shape, stated, scope);
         }
     };
     Some(ir.add_expr(IrExpr::Const(constant)))
