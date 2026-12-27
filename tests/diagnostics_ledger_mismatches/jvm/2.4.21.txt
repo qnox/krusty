@@ -725,8 +725,6 @@ compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/inCompan
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/inconsistentFunctionalParameterTypes.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/inconsistentParameterTypes.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/inconsistentReturnTypes.kt
-compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/intersectionReturnType.kt
-compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/irrelevantReturnType.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/localTypeApproximation.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/nonCompanionMember.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/nullableReturnType.kt
@@ -2870,7 +2868,6 @@ compiler/testData/diagnostics/tests/inlineClasses/unsignedLiteralsWithoutArtifac
 compiler/testData/diagnostics/tests/inlineClasses/varargsOnParametersOfInlineClassType.kt
 compiler/testData/diagnostics/tests/inlineDeprecationsOnImplicitCalls.kt
 compiler/testData/diagnostics/tests/inlineEnumEntries.kt
-compiler/testData/diagnostics/tests/inlineFunctionContextBug.kt
 compiler/testData/diagnostics/tests/inner/accessingToJavaNestedClass.kt
 compiler/testData/diagnostics/tests/inner/annotationInInnerClass.kt
 compiler/testData/diagnostics/tests/inner/classesInClassObjectHeader.kt

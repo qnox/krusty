@@ -647,6 +647,9 @@ impl Expansion {
                 let types = ir.functions[impl_fn as usize].params.clone();
                 let mut slots = Vec::with_capacity(captures.len());
                 for (ordinal, (capture, ty)) in captures.into_iter().zip(types).enumerate() {
+                    // A captured `var` reaches the lambda as its shared cell. The expansion reads
+                    // that cell in place, as an inlined checked lambda does: copying the holder
+                    // into a temporary of the element's type would read it as a value.
                     if let Some(slot) = shared_capture_slot(ir, impl_fn, ordinal, capture)? {
                         slots.push(slot);
                         continue;
@@ -858,6 +861,8 @@ impl Expansion {
             value: Some(value),
         };
         ir.inline_regions.insert(site);
+        // The site is no longer a call: the suspensions of the expanded body are its own points.
+        ir.suspend_calls.remove(&site);
         let mut copies = spliced.copies.into_values().collect::<Vec<_>>();
         copies.sort_unstable();
         for copy in copies {
