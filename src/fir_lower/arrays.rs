@@ -60,10 +60,7 @@ impl BodyLowering<'_> {
             })
             .transpose()?;
 
-        let array =
-            self.array_construction_from_values(array_type, element_type, size, initializer)?;
-        self.ir.constructed_arrays.insert(array);
-        Ok(array)
+        self.array_construction_from_values(array_type, element_type, size, initializer)
     }
 
     /// Lower `Array(size, init)` (and the primitive array constructors) as kotlinc's
