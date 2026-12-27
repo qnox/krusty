@@ -126,14 +126,14 @@ fn compile_with_rewrite(
     source: &str,
     classpath: Vec<PathBuf>,
 ) -> Result<Vec<(String, Vec<u8>)>, Vec<String>> {
-    compile_with_rewrite_of(source, classpath, "kotlin.require")
+    compile_with_rewrite_of(source, classpath, &["kotlin.require"])
 }
 
-/// [`compile_with_rewrite`] drawing the calls of `function`.
+/// [`compile_with_rewrite`] drawing the calls of `functions`.
 fn compile_with_rewrite_of(
     source: &str,
     classpath: Vec<PathBuf>,
-    function: &str,
+    functions: &[&str],
 ) -> Result<Vec<(String, Vec<u8>)>, Vec<String>> {
     let corpus = krusty::conformance::plugin_corpus::enabled_by("// WITH_POWER_ASSERT\n")
         .next()
@@ -141,11 +141,13 @@ fn compile_with_rewrite_of(
     let mut config = PluginConfig::none();
     let jar = corpus.plugin_jar().expect("the Power-Assert plugin jar");
     config.plugin_jars.push(jar.display().to_string());
-    config.options.push(PluginOption {
-        id: POWER_ASSERT_PLUGIN_ID.to_string(),
-        key: "function".to_string(),
-        value: function.to_string(),
-    });
+    config
+        .options
+        .extend(functions.iter().map(|function| PluginOption {
+            id: POWER_ASSERT_PLUGIN_ID.to_string(),
+            key: "function".to_string(),
+            value: function.to_string(),
+        }));
     let release = krusty::kotlin_version::environment_release().to_string();
     let resolved = PluginRegistry::with_builtins().resolve(&Activation {
         config: &config,
@@ -422,16 +424,73 @@ fun total(count: Int) {
 "#;
     let classpath = vec![common::stdlib_jar()];
     assert_eq!(
-        compile_with_rewrite_of(inline, classpath.clone(), "demo.checked").err(),
+        compile_with_rewrite_of(inline, classpath.clone(), &["demo.checked"]).err(),
         Some(vec![
             "krusty does not support Power-Assert of an inline function of this module yet"
                 .to_string()
         ])
     );
     assert_eq!(
-        compile_with_rewrite_of(member, classpath, "demo.Checks.checked").err(),
+        compile_with_rewrite_of(member, classpath, &["demo.Checks.checked"]).err(),
         Some(vec![
             "krusty does not support Power-Assert of a call with a receiver yet".to_string()
         ])
     );
+}
+
+/// A function's overloads are one set, whether the module or a dependency declares each.
+#[test]
+fn the_overload_with_a_message_may_be_declared_apart_from_the_called_function() {
+    let library = common::kotlinc_library(
+        r#"
+package demo
+
+fun libraryMessage(condition: Boolean, message: () -> String) {
+    if (!condition) throw IllegalStateException(message())
+}
+
+fun moduleMessage(condition: Boolean) {
+    if (!condition) throw IllegalStateException("no diagram")
+}
+"#,
+    )
+    .expect("the reference compiler");
+    let source = r#"
+package demo
+
+fun libraryMessage(condition: Boolean) {
+    if (!condition) throw IllegalStateException("no diagram")
+}
+
+fun moduleMessage(condition: Boolean, message: () -> String) {
+    if (!condition) throw IllegalStateException(message())
+}
+
+fun shown(block: () -> Unit): String =
+    try {
+        block()
+        "passed"
+    } catch (e: IllegalStateException) {
+        "${e.message}"
+    }
+
+fun box(): String {
+    val a = 1
+    val fromLibrary = shown { libraryMessage(a == 2) }
+    val fromModule = shown { moduleMessage(a == 3) }
+    val expected = "\nlibraryMessage(a == 2)\n               | |\n               | false\n               1\n"
+    val other = "\nmoduleMessage(a == 3)\n              | |\n              | false\n              1\n"
+    return if (fromLibrary == expected && fromModule == other) "OK" else "FAIL: $fromLibrary$fromModule"
+}
+"#;
+    let classpath = vec![library, common::stdlib_jar()];
+    let classes = compile_with_rewrite_of(
+        source,
+        classpath.clone(),
+        &["demo.libraryMessage", "demo.moduleMessage"],
+    )
+    .expect("krusty compiles");
+    let box_class = common::find_box_class(&classes).expect("a class with box()");
+    let result = common::run_box(&classes, &box_class, &classpath);
+    assert_eq!(result.as_deref(), Some("OK"));
 }

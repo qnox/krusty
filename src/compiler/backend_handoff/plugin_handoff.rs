@@ -171,24 +171,33 @@ impl PluginRuntime for HandoffRuntime<'_> {
     fn call_overload(
         &mut self,
         ir: &mut IrFile,
-        callee: &mut Callee,
         overload: &RuntimeOverload,
-    ) -> Result<(), &'static str> {
-        const ELSEWHERE: &str = "an overload declared apart from the called function";
+    ) -> Result<Callee, &'static str> {
         match overload.declaration {
             OverloadDeclaration::Dependency(identity) => {
-                let Callee::External { target, params, .. } = callee else {
-                    return Err(ELSEWHERE);
-                };
-                *target = identity;
-                params.clone_from(&overload.params);
                 self.bound.push((identity, Box::default()));
+                Ok(Callee::External {
+                    target: identity,
+                    default_provider: None,
+                    params: overload.params.clone(),
+                    ret: overload.ret,
+                    substitutions: Vec::new(),
+                    defaults: Vec::new(),
+                    extension_receiver_parameter: None,
+                    operator: None,
+                    delegated_forwarder: None,
+                })
+            }
+            // A dependency's inline function is left for the backend to inline; the module's own
+            // needs its template, which a call written here does not name yet.
+            OverloadDeclaration::Module { .. } if overload.inline => {
+                Err("an inline function of this module")
             }
             OverloadDeclaration::Module { declaration, .. } => {
-                *callee = module_functions::call(self.index, ir, declaration).ok_or(ELSEWHERE)?;
+                module_functions::call(self.index, ir, declaration)
+                    .ok_or("a function of this module that cannot be called here")
             }
         }
-        Ok(())
     }
 
     fn lambda(

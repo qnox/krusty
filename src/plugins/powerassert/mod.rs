@@ -10,9 +10,7 @@ mod transform;
 
 use crate::ir::{Callee, ClassId, ExprId, IrExpr, IrFile};
 use crate::plugins::cli::PluginOption;
-use crate::plugins::runtime_declarations::{
-    OverloadDeclaration, PluginLambda, PluginRuntime, RuntimeOverloads,
-};
+use crate::plugins::runtime_declarations::{PluginLambda, PluginRuntime, RuntimeOverloads};
 use crate::plugins::{IrPlugin, PluginRejection, PluginSourceView};
 use crate::types::{FnSig, Ty, TyKind, TypeName};
 
@@ -299,10 +297,8 @@ fn transform_call(
     let hoisted = std::mem::take(&mut extraction.statements);
     let call = site.call;
     let enclosing = site.enclosing;
-    // A call of a module function states its declared parameters on the node; a dependency's are
-    // read from its frozen declaration.
-    let declared_parameters =
-        matches!(site.declared, Declared::Module { .. }).then(|| [Ty::Boolean, message_type]);
+    // The call written here states the overload's declared parameters on its own node.
+    let declared_parameters = [Ty::Boolean, message_type];
     let paths = {
         let mut finish = move |extraction: &mut transform::Extraction<'_, '_>, value: ExprId| {
             let values = extraction.values.clone();
@@ -343,12 +339,10 @@ fn transform_call(
             });
             extraction.ir.copy_types(call, rewritten);
             extraction.ir.copy_position(call, rewritten);
-            if let Some(parameters) = declared_parameters {
-                extraction
-                    .ir
-                    .call_declared_params
-                    .insert(rewritten, Box::new(parameters));
-            }
+            extraction
+                .ir
+                .call_declared_params
+                .insert(rewritten, Box::new(declared_parameters));
             Ok(rewritten)
         };
         extraction.paths(condition, &mut finish)?
@@ -379,12 +373,7 @@ fn call_message_overload(
         .into_iter()
         .find(|overload| takes_message(&overload.params))
         .ok_or("a function without an overload that takes a message")?;
-    // A dependency's inline function is left for the backend to inline; the module's own is not
-    // yet.
-    if selected.inline && matches!(selected.declaration, OverloadDeclaration::Module { .. }) {
-        return Err(INLINE_MODULE_FUNCTION.to_string());
-    }
-    runtime.call_overload(ir, callee, &selected)?;
+    *callee = runtime.call_overload(ir, &selected)?;
     Ok(selected.params[1])
 }
 

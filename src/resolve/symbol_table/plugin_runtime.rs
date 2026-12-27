@@ -131,6 +131,7 @@ fn declared_top_level(
             Some(RuntimeOverload {
                 declaration,
                 params: candidate.callable.params.clone(),
+                ret: declared_result(candidate),
                 inline: candidate.flags.inline != InlineKind::None,
             })
         })

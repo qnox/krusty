@@ -75,8 +75,9 @@ pub struct RuntimeOverloads {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuntimeOverload {
     pub declaration: OverloadDeclaration,
-    /// Its declared parameters.
+    /// Its declared parameters and result.
     pub params: Vec<Ty>,
+    pub ret: Ty,
     pub inline: bool,
 }
 
@@ -124,9 +125,8 @@ pub fn record_requirements(
         fn call_overload(
             &mut self,
             _ir: &mut IrFile,
-            _callee: &mut Callee,
             _overload: &RuntimeOverload,
-        ) -> Result<(), &'static str> {
+        ) -> Result<Callee, &'static str> {
             unreachable!("no overload is offered here")
         }
 
@@ -177,13 +177,12 @@ pub trait PluginRuntime {
     /// call in this file may name.
     fn overloads(&self, package: TypeName, name: &str) -> Vec<RuntimeOverload>;
 
-    /// Make `callee`, a call of one of the function's overloads, call `overload`.
+    /// The callee of a call of `overload` written in this file.
     fn call_overload(
         &mut self,
         ir: &mut IrFile,
-        callee: &mut Callee,
         overload: &RuntimeOverload,
-    ) -> Result<(), &'static str>;
+    ) -> Result<Callee, &'static str>;
 
     /// The lambda expression over `lambda`, carrying the facts a source literal carries, and its
     /// implementation function.
