@@ -17,7 +17,9 @@ fun <T : Boolean?> both(x: T & Any) = !x && x
 
 fun <T : Boolean?> either(x: T & Any) = !x || x
 
-fun <T : Pair<Int, Int>?> destructure(x: T & Any): Int {
+data class Both(val first: Int, val second: Int)
+
+fun <T : Both?> destructure(x: T & Any): Int {
     val (a, b) = x
     return a + b
 }
@@ -43,7 +45,7 @@ fun box(): String {
         call<(() -> Int)?>(seven),
         both<Boolean?>(true),
         either<Boolean?>(false),
-        destructure<Pair<Int, Int>?>(Pair(3, 4)),
+        destructure<Both?>(Both(3, 4)),
         lookup<Map<Int, Int>?>(mapOf(1 to 9)),
         hashed<Int?>(4),
         hashCodeOf<Int?>(6),

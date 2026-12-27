@@ -1690,8 +1690,8 @@ impl Ty {
     pub fn obj_internal(self) -> Option<TypeName> {
         match self.kind() {
             TyKind::Obj(n, _) => Some(n),
-            // A type parameter follows its bound for object identity queries.
-            TyKind::DefinitelyNotNull(inner) => inner.obj_internal(),
+            // A type parameter follows its bound, and `T & Any` also past the bound's `?`.
+            TyKind::DefinitelyNotNull(inner) => inner.kotlin_class_internal(),
             TyKind::TyParam(_, b)
             | TyKind::Var(_, b)
             | TyKind::PlatformNullable(b)
