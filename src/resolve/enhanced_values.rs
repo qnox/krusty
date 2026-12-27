@@ -136,18 +136,20 @@ impl Checker<'_> {
         lambda: ExprId,
         body: ExprId,
         coerced_to_unit: bool,
-    ) {
+    ) -> bool {
         let result = super::conditional_branch::branch_value_expression(self.file, body);
         let marks = if !coerced_to_unit {
             self.value_enhancement(result)
         } else {
             Default::default()
         };
+        let head = marks.head();
         if marks.is_none() {
             self.enhanced_locals.lambda_results.remove(&lambda);
         } else {
             self.enhanced_locals.lambda_results.insert(lambda, marks);
         }
+        head
     }
 
     /// The calls whose value is itself marked, for checks that read a branch's value after

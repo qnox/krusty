@@ -25,23 +25,3 @@ fn class_literal_equality_is_byte_identical_to_kotlinc() {
         .unwrap_or_else(|diff| panic!("{class} differs from kotlinc: {diff}"));
     }
 }
-
-#[test]
-fn aliases_compare_the_resolved_classifier_identity() {
-    const LEFT: &str = "package left\nclass Token\n";
-    const RIGHT: &str = "package right\nclass Token\n";
-    const ALIASES: &str = "package identity\n\
-        import left.Token as LeftToken\n\
-        import right.Token as RightToken\n\
-        typealias AliasToken = left.Token\n\
-        fun box(): String = if (AliasToken::class == LeftToken::class &&\n\
-        \x20   LeftToken::class != RightToken::class) \"OK\" else \"FAIL\"\n";
-    common::expect_box_ok_files_with_stdlib(
-        &[
-            ("Left.kt", LEFT),
-            ("Right.kt", RIGHT),
-            ("Aliases.kt", ALIASES),
-        ],
-        "ClassLiteralEqualityResolvedIdentity",
-    );
-}

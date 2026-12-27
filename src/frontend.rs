@@ -34,6 +34,7 @@ mod published_declarations;
 mod published_overrides;
 mod reserved_declaration_names;
 mod type_alias_annotation_defaults;
+mod underscore_type_usage;
 pub use declaration_outline::{DeclarationOutline, OutlineKind, OutlineNode};
 pub use published_overrides::OverriddenMember;
 mod retained_syntax;
@@ -1341,6 +1342,7 @@ where
         if source.kind == SourceKind::Kotlin {
             header_validation::validate(&file, diags);
             reserved_declaration_names::check(&file, diags);
+            underscore_type_usage::check(&file, diags);
             modifier_containing_declarations::check(&file, diags);
             explicit_api::check(&file, &features, diags);
             // `expect`/`actual` outside a multiplatform project is an ERROR, not a no-op. Accepting
@@ -1610,6 +1612,18 @@ where
             },
             diags,
         );
+        no_expect_for_actual::report_ir_unactualized_members(
+            &mismatches.unactualized_members,
+            &files,
+            &pass1_headers,
+            session,
+            target,
+            &no_expect_for_actual::ModuleNames {
+                sources,
+                compilation: session.module_name(),
+            },
+            diags,
+        );
         pass1_headers.exclude_declaration_subtrees(
             &matched
                 .iter()
@@ -1835,6 +1849,7 @@ where
                 inferred_returns: &inferred_returns,
                 expect_members: &expect_members,
                 expect_classifiers: &expect_classifiers,
+                incompatible_results: &mismatches.incompatible_results,
                 expect_headers: &mismatches.expect_classifier_headers,
             };
             no_expect_for_actual::report(

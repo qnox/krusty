@@ -202,6 +202,8 @@ fn body_line_at(body: &crate::jvm::classreader::MethodCode, pc: usize) -> Option
 /// body narrows each element to it.
 pub(super) struct RecognizedElement {
     pub(super) name: Option<Box<str>>,
+    pub(super) index_counter: Option<Box<str>>,
+    pub(super) array_locals: Option<(crate::types::Ty, crate::types::Ty)>,
     pub(super) ty: Option<crate::types::Ty>,
 }
 
@@ -222,6 +224,14 @@ fn recognized_body_source(
     let close_line = body_line_at(body, *offsets.get(close)?)?;
     let (file, path, invoke_line) = resolve_body_line(body, invoke_line)?;
     let (_, _, close_line) = resolve_body_line(body, close_line)?;
+    // An indexed template declares its counter (`iconst_0; istore`) right before the loop.
+    let index_counter_line = match element.index_counter {
+        Some(_) => {
+            let line = body_line_at(body, *offsets.get(loop_start.checked_sub(2)?)?)?;
+            Some(resolve_body_line(body, line)?.2)
+        }
+        None => None,
+    };
     let iterator_store_line = match iterator_store {
         Some(store) => {
             let pc = *offsets.get(store)?;
@@ -238,6 +248,9 @@ fn recognized_body_source(
         invoke_line,
         close_line,
         element: element.name,
+        index_counter: element.index_counter,
+        index_counter_line,
+        array_locals: element.array_locals,
         element_ty: element.ty,
         iterator_store_line,
     })

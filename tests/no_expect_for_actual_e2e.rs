@@ -2598,7 +2598,7 @@ fn an_alias_chain_to_a_dependency_class_is_compared_with_that_class() {
 
 /// The factory name of each diagnostic in the complete ledger, with its position and message, for a
 /// split source set both compilers are asked to render names for.
-fn named_split_reports(
+pub(super) fn named_split_reports(
     stem: &str,
     common_sources: &[(&str, &str)],
     platform: &[(&str, &str)],
@@ -2640,7 +2640,10 @@ fn named_split_reports(
 
 /// Assert both compilers report the same complete ledger, that it names `names` in order, and that
 /// every entry carries a factory name.
-fn assert_named_identical((reference, krusty): (Vec<Reported>, Vec<Reported>), names: &[&str]) {
+pub(super) fn assert_named_identical(
+    (reference, krusty): (Vec<Reported>, Vec<Reported>),
+    names: &[&str],
+) {
     assert_eq!(krusty, reference, "the complete ledgers must agree");
     let rendered = reference
         .iter()

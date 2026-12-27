@@ -157,7 +157,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(
                 Some(crate::diag::names::NO_CONTEXT_ARGUMENT),
-                "no context argument for 'value: Int' found."
+                "No context argument for 'value: Int' found."
             )]
         );
     }

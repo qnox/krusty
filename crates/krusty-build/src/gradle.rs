@@ -1661,7 +1661,8 @@ fun main() {
     /// (AGP 9, no `org.jetbrains.kotlin.android`). Each variant's Kotlin compile execs krusty with
     /// android.jar first on the classpath, the variant's Java sources (generated BuildConfig
     /// included) and its Java target; the library's unit tests then run the code krusty compiled.
-    /// Needs `ANDROID_HOME` and Gradle 9.6 or newer (AGP 9.4), so CI runs it on those lanes.
+    /// Needs `ANDROID_HOME` with `platforms;android-36` and `build-tools;36.0.0` installed, and
+    /// Gradle 9.6 or newer (AGP 9.4), so CI runs it on those lanes.
     #[test]
     #[ignore = "downloads Gradle, the Android Gradle plugin and the Kotlin Gradle plugin"]
     fn android_variants_compile_through_krusty() {
@@ -2073,9 +2074,13 @@ fun main() {
             // Every fixture's builds share one daemon, which loads each fixture's plugin
             // classpath (KGP, KSP, AGP) in turn. Gradle's default 384 MiB metaspace ran out in
             // KSP2's `kspKotlin` after the fixtures before it.
+            //
+            // AGP never downloads an SDK package: a missing one fails at once with its name. A
+            // download in the middle of a test, which both Android fixtures start into one SDK at
+            // the same time, came back broken and failed a master check.
             std::fs::write(
                 root.join("gradle.properties"),
-                "org.gradle.jvmargs=-Xmx1g -XX:MaxMetaspaceSize=1g\n",
+                "org.gradle.jvmargs=-Xmx1g -XX:MaxMetaspaceSize=1g\nandroid.builder.sdkDownload=false\n",
             )
             .expect("write gradle.properties");
             // Gradle resolves the project directory through symlinks (macOS /var → /private/var);

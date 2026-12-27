@@ -612,3 +612,40 @@ fun f() {
         ],
     );
 }
+
+#[test]
+fn a_function_value_takes_no_type_arguments() {
+    assert_errors_match_kotlinc(
+        "\
+class Box(val f: (Int) -> Int)
+fun named(x: Int) = x
+fun take(p: () -> Unit, q: Int.() -> Unit, n: (() -> Unit)?) {
+    p<Int>()
+    q<Int>(1)
+    1.q<Int>()
+    n?.invoke<Int>()
+    p.invoke<Int, String>()
+}
+fun values(k: String.(Int) -> Unit, s: String?) {
+    val v: (Int) -> Int = { it }
+    v<Int>(1)
+    Box(v).f<Int>(1)
+    (::named)<Int>(1)
+    s?.k<Int>(1)
+    \"x\".k<Int>(1)
+}
+",
+        &[
+            "4:6: no type arguments expected for 'fun invoke(): Unit'.",
+            "5:6: no type arguments expected for 'fun invoke(p1: Int): Unit'.",
+            "6:8: no type arguments expected for 'fun invoke(p1: Int): Unit'.",
+            "7:14: no type arguments expected for 'fun invoke(): Unit'.",
+            "8:13: no type arguments expected for 'fun invoke(): Unit'.",
+            "12:6: no type arguments expected for 'fun invoke(p1: Int): Int'.",
+            "13:13: no type arguments expected for 'fun invoke(p1: Int): Int'.",
+            "14:14: no type arguments expected for 'fun invoke(p1: Int): Int'.",
+            "15:9: no type arguments expected for 'fun invoke(p1: String, p2: Int): Unit'.",
+            "16:10: no type arguments expected for 'fun invoke(p1: String, p2: Int): Unit'.",
+        ],
+    );
+}

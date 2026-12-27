@@ -974,6 +974,11 @@ fn posix_files_answer_with_glibcs_layouts_and_errno() {
 }
 
 #[test]
+fn posix_formatted_output_writes_what_glibc_writes() {
+    run_driver_everywhere("posix_format");
+}
+
+#[test]
 fn posix_process_calls_cover_the_environment_signals_and_clocks() {
     run_driver_everywhere_building_only_on("posix_process", SIGNAL_ACTIONS_NOT_EMULATED);
 }
@@ -1066,6 +1071,11 @@ fn integer_bits_reinterpret_as_the_exact_float_or_double() {
 #[test]
 fn leading_zero_bits_count_down_from_the_whole_width() {
     run_driver("count_leading_zero_bits_known_answers");
+}
+
+#[test]
+fn set_bits_count_each_one_of_the_value() {
+    run_driver("count_one_bits_known_answers");
 }
 
 #[test]

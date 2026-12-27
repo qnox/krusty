@@ -1,0 +1,564 @@
+//! Rewrites each configured call of a file: the condition's values are kept in locals in the order
+//! the program evaluates them, and the call passes the diagram of them as its message.
+//!
+//! A condition form this does not cover yet is rejected, never compiled without its diagram.
+
+use crate::ir::{
+    Callee, ExprId, IrBinOp, IrCheckedOperation, IrConst, IrExpr, IrFile, IrTypeOp, IrWhenOrigin,
+};
+use crate::parser::comment_binding::skip_trivia;
+use crate::plugins::PluginSourceView;
+use crate::types::Ty;
+
+use super::diagram::{self, Mark, Piece};
+
+/// One condition being taken apart: the statements that evaluate it and the values drawn.
+pub(super) struct Extraction<'a, 'b> {
+    pub ir: &'a mut IrFile,
+    pub source: &'a PluginSourceView<'b>,
+    /// The next free local.
+    pub next: u32,
+    /// The call being rewritten.
+    pub call: ExprId,
+    /// How many temporaries the call has declared.
+    pub temporaries: u32,
+    /// Whether the condition has more than one path.
+    pub branched: bool,
+    pub statements: Vec<ExprId>,
+    pub marks: Vec<Mark>,
+    /// The locals the drawn values are kept in, with their types, by the number a mark holds.
+    pub values: Vec<(u32, Ty)>,
+}
+
+/// How a constant is written in source.
+enum WrittenConstant {
+    /// As itself (`false`, `-1`, `"a"`): kotlinc draws no value for it.
+    Literal,
+    /// By the name of a `const val`.
+    Named,
+}
+
+/// Classify `text`, the source of a constant; `None` when it is neither a literal nor a name.
+fn written_constant(text: &str) -> Option<WrittenConstant> {
+    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '.';
+    let quoted = |quote: char| {
+        let Some(inner) = text
+            .strip_prefix(quote)
+            .and_then(|rest| rest.strip_suffix(quote))
+        else {
+            return false;
+        };
+        let mut escaped = false;
+        inner.chars().all(|c| {
+            let ends = c == quote && !escaped;
+            escaped = c == '\\' && !escaped;
+            !ends
+        })
+    };
+    let number = text.strip_prefix('-').unwrap_or(text);
+    if matches!(text, "true" | "false" | "null")
+        || (number.starts_with(|c: char| c.is_ascii_digit()) && number.chars().all(word))
+        || quoted('"')
+        || quoted('\'')
+    {
+        Some(WrittenConstant::Literal)
+    } else {
+        (!text.is_empty() && text.chars().all(|c| word(c) || c == '`'))
+            .then_some(WrittenConstant::Named)
+    }
+}
+
+/// What a node contributes to the diagram.
+enum Draw {
+    /// Nothing, and it can be evaluated where it is used.
+    Nothing,
+    /// Nothing, but it can fail, so it is evaluated in its place in the order.
+    Ordered,
+    /// Its value, under this offset.
+    At(u32),
+}
+
+/// What the condition's value leads to once a path through it has been evaluated.
+pub(super) type Finish<'f, 'a, 'b> =
+    dyn FnMut(&mut Extraction<'a, 'b>, ExprId) -> Result<ExprId, &'static str> + 'f;
+
+impl<'a, 'b> Extraction<'a, 'b> {
+    /// Evaluate `condition` and run `finish` on its value, once on every path through its `&&` and
+    /// `||`: each path draws only what it evaluated, as kotlinc's duplicated calls do. The result is
+    /// the statements that do so.
+    pub fn paths(
+        &mut self,
+        condition: ExprId,
+        finish: &mut Finish<'_, 'a, 'b>,
+    ) -> Result<ExprId, &'static str> {
+        let evaluated = self.statements.len();
+        let drawn = (self.marks.len(), self.values.len());
+        let value = match self.short_circuit(condition) {
+            // kotlinc's plugin reads `a && b` as `when { a -> b; true -> false }` and `a || b`
+            // as `when { a -> true; true -> b }`, and makes the call in every branch.
+            Some((left, right, stops_when)) => {
+                self.branched = true;
+                let mut branch = |extraction: &mut Extraction<'a, 'b>, left_value: ExprId| {
+                    let holds = extraction.again(left_value)?;
+                    let drawn = (extraction.marks.len(), extraction.values.len());
+                    let then = if stops_when {
+                        extraction.constant_path(None, true, finish)?
+                    } else {
+                        extraction.nested_path(None, right, finish)?
+                    };
+                    extraction.forget(drawn);
+                    let otherwise = if stops_when {
+                        extraction.nested_path(Some(true), right, finish)?
+                    } else {
+                        extraction.constant_path(Some(true), false, finish)?
+                    };
+                    let fork = extraction.ir.add_expr(IrExpr::When {
+                        branches: vec![(Some(holds), then), (None, otherwise)],
+                        origin: IrWhenOrigin::Synthesized,
+                    });
+                    extraction.ir.set_logical_type(fork, Ty::Unit);
+                    Ok(fork)
+                };
+                self.paths(left, &mut branch)?
+            }
+            None => {
+                // Every path evaluates its own copy of what it reaches.
+                let condition = if self.branched {
+                    crate::ir::clone_expression_with_own_lambdas(self.ir, condition)
+                } else {
+                    condition
+                };
+                self.extract(condition)?;
+                finish(self, condition)?
+            }
+        };
+        let stmts = self.statements.split_off(evaluated);
+        self.forget(drawn);
+        let block = self.ir.add_expr(IrExpr::Block {
+            stmts,
+            value: Some(value),
+        });
+        self.ir.set_logical_type(block, Ty::Unit);
+        Ok(block)
+    }
+
+    /// The path through a branch of an `&&` or `||` that evaluates `condition`, after storing
+    /// the branch's own `guard` condition.
+    fn nested_path(
+        &mut self,
+        guard: Option<bool>,
+        condition: ExprId,
+        finish: &mut Finish<'_, 'a, 'b>,
+    ) -> Result<ExprId, &'static str> {
+        let outer = std::mem::take(&mut self.statements);
+        if let Some(guard) = guard {
+            self.constant_temporary(guard);
+        }
+        // The guard and the condition's temporaries share one scope, as in kotlinc's plugin.
+        let value = self
+            .paths(condition, finish)
+            .map(|path| match &self.ir.exprs[path as usize] {
+                IrExpr::Block {
+                    stmts,
+                    value: Some(value),
+                } => {
+                    let value = *value;
+                    self.statements.extend_from_slice(stmts);
+                    value
+                }
+                _ => path,
+            });
+        self.branch_block(outer, value)
+    }
+
+    /// The path through a branch whose value is the constant `result`.
+    fn constant_path(
+        &mut self,
+        guard: Option<bool>,
+        result: bool,
+        finish: &mut Finish<'_, 'a, 'b>,
+    ) -> Result<ExprId, &'static str> {
+        let outer = std::mem::take(&mut self.statements);
+        if let Some(guard) = guard {
+            self.constant_temporary(guard);
+        }
+        // kotlinc passes the branch's result on as a read of its temporary.
+        let local = self.constant_temporary(result);
+        let read = self.ir.add_expr(IrExpr::GetValue(local));
+        self.ir.copy_position(self.call, read);
+        let value = finish(self, read);
+        self.branch_block(outer, value)
+    }
+
+    /// The statements of one branch followed by `value`, restoring the statements around it.
+    fn branch_block(
+        &mut self,
+        outer: Vec<ExprId>,
+        value: Result<ExprId, &'static str>,
+    ) -> Result<ExprId, &'static str> {
+        let stmts = std::mem::replace(&mut self.statements, outer);
+        let mut stmts = stmts;
+        stmts.push(value?);
+        let block = self.ir.add_expr(IrExpr::Block { stmts, value: None });
+        self.ir.set_logical_type(block, Ty::Unit);
+        Ok(block)
+    }
+
+    fn constant_temporary(&mut self, value: bool) -> u32 {
+        let constant = self.ir.add_expr(IrExpr::Const(IrConst::Boolean(value)));
+        self.ir.copy_position(self.call, constant);
+        let local = self.next;
+        self.next += 1;
+        self.declare_temporary(local, Ty::Boolean, constant);
+        local
+    }
+
+    fn declare_temporary(&mut self, local: u32, ty: Ty, init: ExprId) {
+        let declaration = self.ir.add_expr(IrExpr::Variable {
+            index: local,
+            ty,
+            init: Some(init),
+            named: true,
+        });
+        // The names kotlinc's plugin gives its temporaries.
+        self.ir
+            .value_names
+            .insert(declaration, format!("tmp{}_Explain", self.temporaries));
+        self.temporaries += 1;
+        // kotlinc's plugin declares its temporaries at the call.
+        self.ir.copy_position(self.call, declaration);
+        self.statements.push(declaration);
+    }
+
+    /// The operands of the `&&` or `||` at `expression`, and the left value that decides it.
+    fn short_circuit(&self, expression: ExprId) -> Option<(ExprId, ExprId, bool)> {
+        let IrExpr::When { branches, .. } = &self.ir.exprs[expression as usize] else {
+            return None;
+        };
+        let [(Some(left), then), (None, otherwise)] = branches[..] else {
+            return None;
+        };
+        let constant = |expression: ExprId| match self.ir.exprs[expression as usize] {
+            IrExpr::Const(IrConst::Boolean(value)) => Some(value),
+            _ => None,
+        };
+        match (constant(then), constant(otherwise)) {
+            (None, Some(false)) => Some((left, then, false)),
+            (Some(true), None) => Some((left, otherwise, true)),
+            _ => None,
+        }
+    }
+
+    /// Another read of the value an extracted expression left.
+    pub fn again(&mut self, value: ExprId) -> Result<ExprId, &'static str> {
+        match self.ir.exprs[value as usize] {
+            ref read @ (IrExpr::GetValue(_) | IrExpr::Const(_)) => {
+                let read = read.clone();
+                let read = self.ir.add_expr(read);
+                self.ir.copy_position(value, read);
+                Ok(read)
+            }
+            _ => Err("this condition"),
+        }
+    }
+
+    /// Drop the values drawn since `drawn`, which belong to a path already finished.
+    fn forget(&mut self, drawn: (usize, usize)) {
+        self.marks.truncate(drawn.0);
+        self.values.truncate(drawn.1);
+    }
+
+    /// Evaluate `expression` into locals, leaving in its slot a read of the one holding its value.
+    pub fn extract(&mut self, expression: ExprId) -> Result<(), &'static str> {
+        let draw = self.visit(expression)?;
+        let drawn = match draw {
+            // kotlinc's plugin stores a constant operand too, without drawing it.
+            Draw::Nothing if matches!(self.ir.exprs[expression as usize], IrExpr::Const(_)) => None,
+            Draw::Nothing => return Ok(()),
+            Draw::Ordered => None,
+            Draw::At(offset) => Some(offset),
+        };
+        let ty = self.type_of(expression)?;
+        let local = self.next;
+        self.next += 1;
+        let moved = self.ir.add_expr(self.ir.exprs[expression as usize].clone());
+        self.ir.copy_types(expression, moved);
+        self.ir.copy_position(expression, moved);
+        self.declare_temporary(local, ty, moved);
+        self.ir.exprs[expression as usize] = IrExpr::GetValue(local);
+        // A read of a temporary is at the call, like its declaration.
+        self.ir.clear_position(expression);
+        self.ir.copy_position(self.call, expression);
+        if let Some(offset) = drawn {
+            self.marks.push(Mark {
+                offset,
+                value: self.values.len(),
+            });
+            self.values.push((local, ty));
+        }
+        Ok(())
+    }
+
+    /// Extract the operands of `expression` and say what it contributes itself.
+    fn visit(&mut self, expression: ExprId) -> Result<Draw, &'static str> {
+        let node = self.ir.exprs[expression as usize].clone();
+        Ok(match node {
+            IrExpr::Lambda { .. } | IrExpr::SingletonValue { .. } => Draw::Nothing,
+            IrExpr::Const(_) => match self.constant_as_written(expression)? {
+                WrittenConstant::Literal => Draw::Nothing,
+                // A `const val` is a value the condition read, drawn like any other.
+                WrittenConstant::Named => Draw::At(self.selector(expression)?),
+            },
+            IrExpr::GetValue(_) => Draw::At(self.start(expression)?),
+            IrExpr::Equality { op, lhs, rhs, .. } => {
+                self.extract(lhs)?;
+                self.extract(rhs)?;
+                let token = match op {
+                    IrBinOp::Ne => "!=",
+                    _ => "==",
+                };
+                Draw::At(self.operator(lhs, rhs, token)?)
+            }
+            IrExpr::PrimitiveBinOp {
+                op,
+                lhs,
+                rhs,
+                source_operator,
+                ..
+            } => {
+                if self.ir.negations.contains(&expression) {
+                    // `!x`, drawn under the `!`.
+                    self.extract(lhs)?;
+                    Draw::At(self.start(expression)?)
+                } else if source_operator {
+                    self.extract(lhs)?;
+                    self.extract(rhs)?;
+                    let token = match op {
+                        IrBinOp::Add => "+",
+                        IrBinOp::Sub => "-",
+                        IrBinOp::Mul => "*",
+                        IrBinOp::Div => "/",
+                        IrBinOp::Rem => "%",
+                        _ => return Err("this operator"),
+                    };
+                    Draw::At(self.operator(lhs, rhs, token)?)
+                } else {
+                    let (left, right) = self.comparison_operands(lhs)?;
+                    self.extract(left)?;
+                    self.extract(right)?;
+                    let token = match op {
+                        IrBinOp::Lt => "<",
+                        IrBinOp::Le => "<=",
+                        IrBinOp::Gt => ">",
+                        IrBinOp::Ge => ">=",
+                        _ => return Err("this comparison"),
+                    };
+                    Draw::At(self.operator(left, right, token)?)
+                }
+            }
+            IrExpr::PrimitiveNeg { operand, .. } => {
+                self.extract(operand)?;
+                Draw::At(self.start(expression)?)
+            }
+            IrExpr::Call {
+                dispatch_receiver,
+                args,
+                ..
+            } => {
+                if let Some(receiver) = dispatch_receiver {
+                    self.receiver(expression, receiver)?;
+                }
+                for argument in args {
+                    self.extract(argument)?;
+                }
+                Draw::At(self.selector(expression)?)
+            }
+            IrExpr::MethodCall { receiver, args, .. } => {
+                self.receiver(expression, receiver)?;
+                for argument in args.into_iter().flatten() {
+                    self.extract(argument)?;
+                }
+                Draw::At(self.selector(expression)?)
+            }
+            IrExpr::New { args, .. } => {
+                for operand in args {
+                    self.extract(operand)?;
+                }
+                Draw::At(self.start(expression)?)
+            }
+            IrExpr::StringConcat(parts, _) => {
+                for part in parts {
+                    self.extract(part)?;
+                }
+                Draw::At(self.start(expression)?)
+            }
+            IrExpr::NotNullAssert { operand, .. } => {
+                self.extract(operand)?;
+                Draw::Ordered
+            }
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } => {
+                self.extract(arg)?;
+                Draw::Nothing
+            }
+            IrExpr::TypeOp {
+                op: IrTypeOp::Cast,
+                arg,
+                same_erased_upper_bound: true,
+                ..
+            } => {
+                self.extract(arg)?;
+                Draw::Nothing
+            }
+            IrExpr::Checked(operation) => {
+                let receiver = match &*operation {
+                    IrCheckedOperation::PropertyRead {
+                        dispatch_receiver,
+                        extension_receiver: None,
+                        context_arguments,
+                        ..
+                    } if context_arguments.is_empty() => *dispatch_receiver,
+                    operation => {
+                        self.source
+                            .checked
+                            .dependency_property_getter(operation)
+                            .ok_or("this operation")?
+                            .receiver
+                    }
+                };
+                if let Some(receiver) = receiver {
+                    self.receiver(expression, receiver)?;
+                }
+                Draw::At(self.selector(expression)?)
+            }
+            _ => return Err("this expression"),
+        })
+    }
+
+    /// Extract the receiver of the member access at `expression`, if the source writes one. An
+    /// implicit receiver is not drawn.
+    fn receiver(&mut self, expression: ExprId, receiver: ExprId) -> Result<(), &'static str> {
+        let selector = self.selector(expression)?;
+        let written = self
+            .source
+            .expression_span(self.ir, receiver)
+            .is_some_and(|span| span.lo < selector);
+        if written {
+            self.extract(receiver)?;
+        }
+        Ok(())
+    }
+
+    /// The operands of the `compareTo` a comparison of `lhs` with zero was lowered to.
+    fn comparison_operands(&self, lhs: ExprId) -> Result<(ExprId, ExprId), &'static str> {
+        match &self.ir.exprs[lhs as usize] {
+            IrExpr::Call {
+                callee,
+                dispatch_receiver: Some(left),
+                args,
+            } if matches!(**callee, Callee::Intrinsic { .. }) && args.len() == 1 => {
+                Ok((*left, args[0]))
+            }
+            _ => Err("this comparison"),
+        }
+    }
+
+    /// How the constant at `expression` is written.
+    fn constant_as_written(&self, expression: ExprId) -> Result<WrittenConstant, &'static str> {
+        let span = self
+            .source
+            .expression_span(self.ir, expression)
+            .ok_or("an expression without a source position")?;
+        self.source
+            .text
+            .get(span.lo as usize..span.hi as usize)
+            .and_then(written_constant)
+            .ok_or("a computed constant")
+    }
+
+    fn start(&self, expression: ExprId) -> Result<u32, &'static str> {
+        self.source
+            .expression_span(self.ir, expression)
+            .map(|span| span.lo)
+            .ok_or("an expression without a source position")
+    }
+
+    /// Where a call or member access is drawn: its selector, or its start when unqualified.
+    fn selector(&self, expression: ExprId) -> Result<u32, &'static str> {
+        self.source
+            .call_span(self.ir, expression)
+            .map(|span| span.lo)
+            .ok_or("an expression without a source position")
+    }
+
+    /// Where `token` is written between `lhs` and `rhs`.
+    fn operator(&self, lhs: ExprId, rhs: ExprId, token: &str) -> Result<u32, &'static str> {
+        let span = |expression| {
+            self.source
+                .expression_span(self.ir, expression)
+                .ok_or("an operand without a source position")
+        };
+        let (from, to) = (span(lhs)?.hi as usize, span(rhs)?.lo as usize);
+        // Only closing parentheses and comments can be written before it.
+        let text = self.source.text.as_bytes();
+        let mut at = from;
+        while at < to {
+            at = skip_trivia(text, at);
+            if text[at..].starts_with(token.as_bytes()) {
+                return Ok(at as u32);
+            }
+            at += 1;
+        }
+        Err("an operator that is not written between its operands")
+    }
+
+    fn type_of(&self, expression: ExprId) -> Result<Ty, &'static str> {
+        if let Some(ty) = self.ir.logical_type(expression) {
+            return Ok(ty);
+        }
+        Ok(match &self.ir.exprs[expression as usize] {
+            IrExpr::Equality { .. } => Ty::Boolean,
+            IrExpr::StringConcat(..) => Ty::String,
+            IrExpr::Const(constant) => match constant {
+                IrConst::Boolean(_) => Ty::Boolean,
+                IrConst::Byte(_) => Ty::Byte,
+                IrConst::Short(_) => Ty::Short,
+                IrConst::Int(_) => Ty::Int,
+                IrConst::Long(_) => Ty::Long,
+                IrConst::Float(_) => Ty::Float,
+                IrConst::Double(_) => Ty::Double,
+                IrConst::Char(_) => Ty::Char,
+                IrConst::String(_) => Ty::String,
+                IrConst::UByte(_) => Ty::UByte,
+                IrConst::UShort(_) => Ty::UShort,
+                IrConst::UInt(_) => Ty::UInt,
+                IrConst::ULong(_) => Ty::ULong,
+                IrConst::Null => return Err("a `null` operand"),
+            },
+            _ => return Err("an expression of a type it does not record"),
+        })
+    }
+
+    /// The diagram of the call at `call`, as the value of a `() -> String` body whose parameters
+    /// are the drawn values.
+    pub fn message(&mut self, call: crate::diag::Span, prefix: Option<ExprId>) -> ExprId {
+        let pieces = diagram::render(self.source.text, call, &self.marks);
+        let mut parts = Vec::new();
+        parts.extend(prefix);
+        for piece in pieces {
+            parts.push(match piece {
+                Piece::Text(text) => self
+                    .ir
+                    .add_expr(IrExpr::Const(IrConst::String(text.as_str().into()))),
+                Piece::Value(value) => self.ir.add_expr(IrExpr::GetValue(value as u32)),
+            });
+        }
+        self.ir.add_expr(IrExpr::StringConcat(
+            parts,
+            crate::ir::IrConcatForm::Template,
+        ))
+    }
+}

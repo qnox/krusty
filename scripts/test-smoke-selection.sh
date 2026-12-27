@@ -25,7 +25,7 @@ git config user.email fixture@example.invalid
 mkdir -p scripts tests/box_expected_failures/wasm-js-klib tests/box_expected_failures/native-klib \
     tests/box_expected_failures/jvm crates/krusty-wasm/src docs src/plugins/compose src/plugins/parcelize \
     tests/grouped_e2e
-cp "$source_scripts/smoke.sh" "$source_scripts/memory-workers.sh" "$source_scripts/test-gate-defaults.sh" "$source_scripts/test-deadline.sh" scripts/
+cp "$source_scripts/smoke.sh" "$source_scripts/memory-workers.sh" "$source_scripts/test-gate-defaults.sh" "$source_scripts/test-deadline.sh" "$source_scripts/build-lock.sh" scripts/
 echo a >tests/box_expected_failures/wasm-js-klib/2.4.21.txt
 echo b >tests/box_expected_failures/native-klib/2.4.21.txt
 echo c >tests/box_expected_failures/jvm/2.4.21.txt

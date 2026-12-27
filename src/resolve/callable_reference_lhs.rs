@@ -225,6 +225,7 @@ impl Checker<'_> {
                     .last()
                     .map(|(_, name)| name.clone())
                     .unwrap_or_default(),
+                segment: None,
             }),
             (ResolvedQualifier::Value, _) => Ok(None),
             (ResolvedQualifier::Classifier(_), None) => unreachable!("classifier has applied type"),

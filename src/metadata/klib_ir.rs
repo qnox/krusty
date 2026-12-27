@@ -22,6 +22,7 @@ mod arena_construction;
 #[cfg(test)]
 mod arena_fixtures;
 mod class_index;
+pub(crate) use class_index::ClassAt;
 mod declaration_facts;
 mod field_storage;
 mod module_trees;

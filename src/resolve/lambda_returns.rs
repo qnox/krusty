@@ -101,6 +101,8 @@ pub(super) struct LambdaReturnScopes {
     /// start of the return, with that lambda. Whether the call is the built-in `suspend` is known
     /// only once it is selected, so [`Checker::report_returns_to_builtin_suspend`] decides.
     implicit_label_returns: HashMap<u32, (ExprId, Span)>,
+    /// The valueless `return@label` exits bound to each lambda, by start offset.
+    valueless_exit_spans: HashMap<ExprId, HashMap<u32, Span>>,
 }
 
 impl Default for LambdaReturnScopes {
@@ -122,6 +124,7 @@ impl Default for LambdaReturnScopes {
             contextual_java_sam_constructor: None,
             unit_coerced_tails: HashSet::default(),
             implicit_label_returns: HashMap::default(),
+            valueless_exit_spans: HashMap::default(),
         }
     }
 }
@@ -383,6 +386,13 @@ impl Checker<'_> {
         }
     }
 
+    /// A `throw`: its operand is checked against `Throwable`, as kotlinc does, so a generic call in
+    /// it (`throw a()`) infers its type argument from that expectation. The expression is `Nothing`.
+    pub(super) fn check_throw_operand(&mut self, scope: &CheckerScope<'_>, operand: ExprId) -> Ty {
+        self.expr_expected(scope, operand, Ty::obj("kotlin/Throwable"));
+        Ty::Nothing
+    }
+
     pub(super) fn check_return_target(
         &mut self,
         target: Option<ReturnTarget>,
@@ -548,24 +558,112 @@ impl Checker<'_> {
         self.report_return_in_implicit_expression_body(lambda, body);
         let checked = self.check_lambda_body(scope, body, coerce_return_to_unit, result_constraint);
         let unit_from_exits = self.lambda_returns.take_unit_from_exits(lambda);
-        self.record_lambda_result_enhancement(
+        let enhanced_head = self.record_lambda_result_enhancement(
             lambda,
             body,
             coerce_return_to_unit || unit_from_exits,
         );
+        // An enhanced Java result is not-null where it is produced, but the lambda's result is a
+        // type for the enclosing call's variable to take, which carries no such attribute: it is
+        // the flexible type, as kotlinc infers it (`every { Optional.of("K") }` is a
+        // `Scope<Optional<String!>!>`).
+        let checked = if !coerce_return_to_unit
+            && !unit_from_exits
+            && !matches!(result_constraint, LambdaResultConstraint::Fixed(_))
+            && !checked.admits_null()
+            && !matches!(checked, Ty::Unit | Ty::Nothing | Ty::Error)
+            && enhanced_head
+        {
+            Ty::platform_nullable(checked)
+        } else {
+            checked
+        };
         (checked, unit_from_exits)
     }
 
-    pub(super) fn record_labelled_lambda_exit(
+    /// [`Self::record_labelled_lambda_exit`] for the `return` statement `statement`.
+    pub(super) fn record_labelled_statement_exit(
+        &mut self,
+        target: ReturnTarget,
+        statement: StmtId,
+        valueless: bool,
+    ) {
+        let span = self.file.stmt_spans[statement.0 as usize];
+        self.record_labelled_lambda_exit(target, true, valueless, span);
+    }
+
+    /// [`Self::record_labelled_lambda_exit`] for the `return` expression `expression`.
+    pub(super) fn record_labelled_expression_exit(
         &mut self,
         target: ReturnTarget,
         labelled: bool,
         valueless: bool,
+        expression: ExprId,
+    ) {
+        let span = self.span(expression);
+        self.record_labelled_lambda_exit(target, labelled, valueless, span);
+    }
+
+    /// [`Self::lambda_ret_ty`] once the valueless exits written inside a tail literal are checked
+    /// against that literal's type.
+    pub(super) fn lambda_ret_ty_checked(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        lambda: ExprId,
+        body: ExprId,
+        tail: Ty,
+        coerce_return_to_unit: bool,
+    ) -> Ty {
+        self.report_valueless_exits_in_tail_literal(lambda, body, tail);
+        self.lambda_ret_ty(scope, lambda, body, tail, coerce_return_to_unit)
+    }
+
+    fn record_labelled_lambda_exit(
+        &mut self,
+        target: ReturnTarget,
+        labelled: bool,
+        valueless: bool,
+        span: Span,
     ) {
         if labelled {
             if let ReturnTarget::Lambda(lambda) = target {
                 self.lambda_returns.record_lambda_exit(lambda, valueless);
+                if valueless {
+                    self.lambda_returns
+                        .valueless_exit_spans
+                        .entry(lambda)
+                        .or_default()
+                        .insert(span.lo, span);
+                }
             }
+        }
+    }
+
+    /// A lambda whose last statement is itself a lambda literal takes that literal's type as its
+    /// result before its other exits are checked, so a valueless `return@label` written inside the
+    /// literal (which yields `Unit`) is a `RETURN_TYPE_MISMATCH` against it.
+    pub(super) fn report_valueless_exits_in_tail_literal(
+        &mut self,
+        lambda: ExprId,
+        body: ExprId,
+        tail: Ty,
+    ) {
+        let literal = super::conditional_branch::branch_value_expression(self.file, body);
+        if !matches!(self.file.expr(literal), Expr::Lambda { .. }) {
+            return;
+        }
+        let literal_span = self.span(literal);
+        let mut exits: Vec<Span> = self
+            .lambda_returns
+            .valueless_exit_spans
+            .get(&lambda)
+            .into_iter()
+            .flat_map(|exits| exits.values().copied())
+            .filter(|exit| literal_span.lo <= exit.lo && exit.hi <= literal_span.hi)
+            .collect();
+        exits.sort_by_key(|exit| exit.lo);
+        for exit in exits {
+            self.expect_assignable(tail, Ty::Unit, exit, "return");
         }
     }
 
@@ -694,6 +792,7 @@ impl Checker<'_> {
                 }
             }
             LambdaResultConstraint::Open | LambdaResultConstraint::CallOwned => {
+                self.report_valueless_exits_in_tail_literal(lambda, body, tail);
                 self.semantic_lambda_result(body, inferred, has_value_returns)
             }
         }
@@ -1088,12 +1187,19 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         lambda: ExprId,
         (signature, specialized_params): (&'static crate::types::FnSig, &[Ty]),
-        (shape, argument): (Option<&crate::symbol_resolver::LambdaCallShape>, usize),
+        (shape, argument, call): (
+            Option<&crate::symbol_resolver::LambdaCallShape>,
+            usize,
+            ExprId,
+        ),
         label: Option<&str>,
     ) -> Ty {
-        let bounded = shape
-            .and_then(|shape| shape.bounded_results.as_ref())
-            .is_some_and(|bounded| bounded.get(argument) == Some(&true));
+        // A delegate re-checked under its `getValue` receiver type has that type fix its lambda's
+        // result, so no result stays a bound there.
+        let bounded = self.delegate_receiver_expectation != Some(call)
+            && shape
+                .and_then(|shape| shape.bounded_results.as_ref())
+                .is_some_and(|bounded| bounded.get(argument) == Some(&true));
         if !bounded {
             return self.check_lambda_with_fixed_function_type_and_params_labeled(
                 scope,
@@ -1158,6 +1264,21 @@ impl Checker<'_> {
             _ => false,
         }
     }
+}
+
+/// The formals only the call's expected type solved: its own and the selected lambda shape's.
+pub(super) fn expected_only_formals_of(
+    own: &[crate::types::TyParamName],
+    shape: Option<&crate::symbol_resolver::LambdaCallShape>,
+) -> Vec<crate::types::TyParamName> {
+    own.iter()
+        .copied()
+        .chain(
+            shape
+                .into_iter()
+                .flat_map(|shape| shape.expected_only_formals.iter().copied()),
+        )
+        .collect()
 }
 
 #[cfg(test)]

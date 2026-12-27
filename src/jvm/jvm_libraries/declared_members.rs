@@ -72,7 +72,7 @@ impl JvmLibraries {
             modality: KotlinModality::Final,
             from_java_method: false,
             getter_annotations: Vec::new(),
-            annotated: field.annotated || field.nullability.is_some(),
+            annotated: !field.annotations.is_empty() || field.nullability.is_some(),
         })
     }
 

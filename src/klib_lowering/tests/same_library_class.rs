@@ -46,6 +46,9 @@ fn file_local(kind: KlibIrSymbolKind, slot: u32) -> KlibIrSymbol {
     local_symbol(kind, slot)
 }
 
+/// The serialized flag of a primary constructor.
+const PRIMARY_CONSTRUCTOR: u64 = 1 << 15;
+
 fn private(
     mut declaration: crate::metadata::klib_ir::tree::KlibIrDeclarationBase,
 ) -> crate::metadata::klib_ir::tree::KlibIrDeclarationBase {
@@ -179,11 +182,14 @@ fn hidden_class(supertype: T) -> KlibIrDeclarationTree {
     let init_value = const_int(&mut arena, 4);
     let mark_init = const_int(&mut arena, 7);
     let constructor_body = delegation(&mut arena, &symbol);
+    let mut primary = private(base(file_local(
+        KlibIrSymbolKind::Constructor,
+        CONSTRUCTOR_SLOT,
+    )));
+    // The producer flags a primary constructor, which the class declares as `Hidden(value)`.
+    primary.flags |= PRIMARY_CONSTRUCTOR;
     let constructor = arena.push_function(KlibIrFunction {
-        base: private(base(file_local(
-            KlibIrSymbolKind::Constructor,
-            CONSTRUCTOR_SLOT,
-        ))),
+        base: primary,
         name: "<init>".to_owned(),
         constructor: true,
         type_parameters: Vec::new(),
@@ -651,6 +657,47 @@ fn equal_file_local_signatures_stay_distinct_in_either_order() {
         assert_eq!(stored_constant(unit.ir(), "beta"), 9);
         assert_ne!(classifier("alpha"), classifier("beta"));
     }
+}
+
+#[test]
+fn a_file_private_class_header_is_read_from_the_library_that_serializes_its_signature() {
+    let (_, _, bodies) = two_libraries(&[EMPTY_MAKE], |_, _| None);
+    let any = crate::types::type_name("kotlin/Any");
+    // Two libraries each serialize a class at the same file and slot; each name is its own
+    // library's declaration.
+    for module in ["alpha", "beta"] {
+        assert_eq!(
+            super::super::same_library_class::file_private::declared_supertypes(
+                &bodies,
+                classifier(module)
+            )
+            .expect("the hierarchy authenticates"),
+            Some(vec![any]),
+            "{module}"
+        );
+    }
+    // No library serializes this module's class, nor a class at another slot.
+    assert_eq!(
+        super::super::same_library_class::file_private::declared_supertypes(
+            &bodies,
+            classifier("gamma")
+        )
+        .expect("an unknown library declares nothing"),
+        None
+    );
+    let other_slot = super::super::same_library_class::classifier_name(
+        "alpha",
+        &KlibIrSignature::FileLocal {
+            file: 0,
+            slot: CLASS_SLOT + 1000,
+        },
+    )
+    .expect("a file-local class has a classifier");
+    assert_eq!(
+        super::super::same_library_class::file_private::declared_supertypes(&bodies, other_slot)
+            .expect("an unserialized slot declares nothing"),
+        None
+    );
 }
 
 #[test]
@@ -2165,6 +2212,7 @@ fn official_klib_private_interface_extending_one_that_inherits_members_is_declin
 }
 
 mod hierarchy_publication;
+mod secondary_only_constructors;
 
 const PRIVATE_COMPANION: &str = "\
 package fixture

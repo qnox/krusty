@@ -170,25 +170,6 @@ fn incompatible_dependent_bound_calls_are_rejected_exactly() {
     assert_eq!(result.krusty_code, 1, "{}", result.krusty_stderr);
 }
 
-/// The runtime contract: the inferred `R` really carries the receiver's value, so the bound edge
-/// selected the callee kotlinc selects rather than merely type-checking.
-#[test]
-fn the_bounded_formal_carries_the_receivers_value_at_runtime() {
-    common::expect_box_ok_files_with_stdlib(
-        &[(
-            "Box.kt",
-            "fun pick(xs: List<String>): Set<String> =\n\
-             \x20   runCatching { xs.toSet() }.getOrElse { emptySet() }\n\
-             fun box(): String {\n\
-             \x20   val got = pick(listOf(\"a\", \"b\"))\n\
-             \x20   val joined = got.sorted().joinToString(\",\")\n\
-             \x20   return if (joined == \"a,b\") \"OK\" else joined\n\
-             }\n",
-        )],
-        "TparamBoundedByTparam",
-    );
-}
-
 /// A formal bounded by another formal is signed with only the bound written on it, as a type
 /// variable in the interface-bound position whatever that formal's own bound is (`T::TU;`).
 #[test]

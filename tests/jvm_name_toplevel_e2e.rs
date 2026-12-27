@@ -55,3 +55,41 @@ fn jvm_name_separates_two_overloads_that_erase_alike() {
                }\n";
     common::expect_box_ok_with_stdlib(src, "JvmNameOverload");
 }
+
+#[test]
+fn a_reference_to_a_renamed_function_signs_its_physical_name_like_kotlinc() {
+    let sources = [
+        (
+            "lib.kt",
+            "@JvmName(\"renamedTop\")\n\
+             fun top(): Int = 7\n\
+             \n\
+             @JvmName(\"renamedArg\")\n\
+             fun withArg(x: Int): Int = x + 1\n\
+             \n\
+             fun sameFile(): Int = top() + withArg(1)\n\
+             \n\
+             fun viaRef(): Int {\n\
+             \x20   val r = ::top\n\
+             \x20   return r()\n\
+             }\n",
+        ),
+        (
+            "main.kt",
+            "fun box(): String {\n\
+             \x20   if (sameFile() != 9) return \"f1:\" + sameFile()\n\
+             \x20   if (top() != 7) return \"f2\"\n\
+             \x20   if (withArg(4) != 5) return \"f3\"\n\
+             \x20   if (viaRef() != 7) return \"f4\"\n\
+             \x20   return \"OK\"\n\
+             }\n",
+        ),
+    ];
+    let classes = common::classes_against_kotlinc_module(&sources);
+    let differences = classes.differences();
+    assert!(
+        differences.is_empty(),
+        "classes differ from kotlinc's:\n\n{}",
+        differences.join("\n\n")
+    );
+}

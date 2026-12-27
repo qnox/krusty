@@ -18,17 +18,27 @@ import org.jetbrains.kotlin.com.intellij.util.diff.FlyweightCapableTreeStructure
 import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.descriptors.Visibilities
+import org.jetbrains.kotlin.descriptors.Visibility
 import org.jetbrains.kotlin.fir.FirModuleData
 import org.jetbrains.kotlin.fir.FirSession
 import org.jetbrains.kotlin.fir.FirSourceModuleData
 import org.jetbrains.kotlin.fir.caches.FirCachesFactory
 import org.jetbrains.kotlin.fir.caches.FirThreadUnsafeCachesFactory
+import org.jetbrains.kotlin.fir.declarations.FirCallableDeclaration
+import org.jetbrains.kotlin.fir.declarations.FirConstructor
+import org.jetbrains.kotlin.fir.declarations.FirMemberDeclaration
 import org.jetbrains.kotlin.fir.declarations.FirDeclaration
+import org.jetbrains.kotlin.fir.declarations.FirDeclarationStatus
+import org.jetbrains.kotlin.fir.declarations.FirNamedFunction
+import org.jetbrains.kotlin.fir.declarations.FirProperty
 import org.jetbrains.kotlin.fir.declarations.FirDeclarationOrigin
 import org.jetbrains.kotlin.fir.declarations.FirFile
 import org.jetbrains.kotlin.fir.declarations.FirRegularClass
 import org.jetbrains.kotlin.fir.declarations.FirResolvePhase
 import org.jetbrains.kotlin.fir.declarations.builder.buildNamedFunction
+import org.jetbrains.kotlin.fir.declarations.builder.buildPrimaryConstructor
+import org.jetbrains.kotlin.fir.declarations.builder.buildConstructor
+import org.jetbrains.kotlin.fir.declarations.builder.buildProperty
 import org.jetbrains.kotlin.fir.declarations.builder.buildRegularClass
 import org.jetbrains.kotlin.fir.declarations.impl.FirDeclarationStatusImpl
 import org.jetbrains.kotlin.fir.expressions.builder.buildAnnotation
@@ -51,13 +61,17 @@ import org.jetbrains.kotlin.fir.symbols.FirLazyDeclarationResolver
 import org.jetbrains.kotlin.fir.symbols.FirBasedSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirCallableSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirClassLikeSymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirConstructorSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirNamedFunctionSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirPropertySymbol
+import org.jetbrains.kotlin.fir.symbols.impl.FirRegularPropertySymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirRegularClassSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirReplSnippetSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirScriptSymbol
 import org.jetbrains.kotlin.fir.types.ConeTypeProjection
 import org.jetbrains.kotlin.fir.types.builder.buildResolvedTypeRef
+import org.jetbrains.kotlin.fir.types.classId
+import org.jetbrains.kotlin.fir.types.coneType
 import org.jetbrains.kotlin.fir.types.constructClassLikeType
 import org.jetbrains.kotlin.name.CallableId
 import org.jetbrains.kotlin.name.ClassId
@@ -75,13 +89,35 @@ import java.io.DataOutputStream
 internal class ClassHeader(
     val id: ClassId,
     val kind: ClassKind,
+    val visibility: Visibility,
     val modality: Modality?,
     val annotations: List<ClassId>,
     val supertypes: List<ClassId>,
-    val functions: List<FunctionHeader>,
+    val members: List<MemberHeader>,
 )
 
-internal class FunctionHeader(val name: Name, val modality: Modality?)
+internal enum class MemberKind { FUNCTION, VAL, VAR, PRIMARY_CONSTRUCTOR, SECONDARY_CONSTRUCTOR }
+
+internal class MemberHeader(
+    val kind: MemberKind,
+    val name: String,
+    val visibility: Visibility,
+    val modality: Modality?,
+    val isOverride: Boolean,
+    val annotations: List<ClassId>,
+)
+
+internal class TopLevelHeader(val packageName: FqName, val callable: MemberHeader)
+
+internal class ModuleHeaders(val classes: List<ClassHeader>, val callables: List<TopLevelHeader>)
+
+private fun DataInputStream.readVisibility(): Visibility = when (val tag = readByte().toInt()) {
+    0 -> Visibilities.Public
+    1 -> Visibilities.Internal
+    2 -> Visibilities.Protected
+    3 -> Visibilities.Private
+    else -> throw Refused("unknown visibility $tag")
+}
 
 private fun DataInputStream.readClassId(): ClassId {
     val packageName = readString()
@@ -110,7 +146,12 @@ private fun DataOutputStream.writeModality(modality: Modality?) {
     )
 }
 
-internal fun DataInputStream.readClassHeaders(): List<ClassHeader> = readList {
+internal fun DataInputStream.readModuleHeaders() = ModuleHeaders(
+    classes = readClassHeaders(),
+    callables = readList { TopLevelHeader(FqName(readString()), readMemberHeader()) },
+)
+
+private fun DataInputStream.readClassHeaders(): List<ClassHeader> = readList {
     ClassHeader(
         id = readClassId(),
         kind = when (val tag = readByte().toInt()) {
@@ -121,12 +162,29 @@ internal fun DataInputStream.readClassHeaders(): List<ClassHeader> = readList {
             4 -> ClassKind.ANNOTATION_CLASS
             else -> throw Refused("unknown class kind $tag")
         },
+        visibility = readVisibility(),
         modality = readModality(),
         annotations = readList { readClassId() },
         supertypes = readList { readClassId() },
-        functions = readList { FunctionHeader(Name.identifier(readString()), readModality()) },
+        members = readList { readMemberHeader() },
     )
 }
+
+private fun DataInputStream.readMemberHeader() = MemberHeader(
+    kind = when (val tag = readByte().toInt()) {
+        0 -> MemberKind.FUNCTION
+        1 -> MemberKind.VAL
+        2 -> MemberKind.VAR
+        3 -> MemberKind.PRIMARY_CONSTRUCTOR
+        4 -> MemberKind.SECONDARY_CONSTRUCTOR
+        else -> throw Refused("unknown member kind $tag")
+    },
+    name = readString(),
+    visibility = readVisibility(),
+    modality = readModality(),
+    isOverride = readBoolean(),
+    annotations = readList { readClassId() },
+)
 
 /** A krusty session: a FirSession whose services answer from the headers krusty sent. */
 private class KrustyFirSession : FirSession(Kind.Source)
@@ -180,7 +238,8 @@ private class KrustyProvider(
 
 /**
  * The declarative predicates plugins register, evaluated over the resolved annotation identities
- * krusty sent: a class's own annotations, and a meta-annotation on one of those annotation classes.
+ * krusty sent: a declaration's own annotations, and a meta-annotation on one of those annotation
+ * classes.
  * A predicate kind this does not evaluate refuses the request by name.
  */
 private class KrustyPredicateProvider(private val headers: Map<ClassId, ClassHeader>) : FirPredicateBasedProvider() {
@@ -191,10 +250,13 @@ private class KrustyPredicateProvider(private val headers: Map<ClassId, ClassHea
     override fun fileHasPluginAnnotations(file: FirFile): Boolean = false
 
     override fun matches(predicate: AbstractPredicate<*>, declaration: FirDeclaration): Boolean {
-        if (declaration !is FirRegularClass) {
-            throw Refused("the plugin matched a predicate against ${declaration::class.simpleName}; krusty sends annotations for classes only")
+        val own = when (declaration) {
+            is FirRegularClass -> headers[declaration.symbol.classId]?.annotations ?: return false
+            is FirNamedFunction, is FirProperty, is FirConstructor -> declaration.annotations.map {
+                it.annotationTypeRef.coneType.classId ?: throw Refused("an annotation with no class")
+            }
+            else -> throw Refused("the plugin matched a predicate against ${declaration::class.simpleName}, which krusty does not send")
         }
-        val own = headers[declaration.symbol.classId]?.annotations ?: return false
         return evaluate(predicate, own)
     }
 
@@ -240,7 +302,7 @@ private fun firClass(header: ClassHeader, module: FirModuleData): FirRegularClas
     origin = FirDeclarationOrigin.Source
     source = krustySource(0, 0)
     resolvePhase = FirResolvePhase.BODY_RESOLVE
-    status = FirDeclarationStatusImpl(Visibilities.Public, header.modality)
+    status = FirDeclarationStatusImpl(header.visibility, header.modality)
     classKind = header.kind
     name = header.id.shortClassName
     symbol = FirRegularClassSymbol(header.id)
@@ -248,40 +310,99 @@ private fun firClass(header: ClassHeader, module: FirModuleData): FirRegularClas
     for (supertype in header.supertypes) {
         superTypeRefs += buildResolvedTypeRef { coneType = coneType(supertype) }
     }
-    for (function in header.functions) {
-        declarations += buildNamedFunction {
+    for (member in header.members) {
+        declarations += firCallable(header.id.packageFqName, header.id, member, module)
+    }
+    annotations += header.annotations.map(::firAnnotation)
+}
+
+private fun firAnnotation(annotation: ClassId) = buildAnnotation {
+    annotationTypeRef = buildResolvedTypeRef { coneType = coneType(annotation) }
+    argumentMapping = buildAnnotationArgumentMapping()
+}
+
+/**
+ * A callable as its header declares it: a member of [owner], or else top-level in [packageName].
+ * Its types are not sent, so each reads as `Unit`, and a constructor's as its class.
+ */
+private fun firCallable(
+    packageName: FqName,
+    owner: ClassId?,
+    member: MemberHeader,
+    module: FirModuleData,
+): FirCallableDeclaration {
+    val declared = FirDeclarationStatusImpl(member.visibility, member.modality).apply { isOverride = member.isOverride }
+    val unit = buildResolvedTypeRef { coneType = coneType(StandardClassIds.Unit) }
+    fun id(): CallableId {
+        val name = Name.identifier(member.name)
+        return if (owner == null) CallableId(packageName, name) else CallableId(owner, name)
+    }
+    fun constructed() = owner ?: throw Refused("a constructor outside a class")
+    val declaration = when (member.kind) {
+        MemberKind.FUNCTION -> buildNamedFunction {
             moduleData = module
             origin = FirDeclarationOrigin.Source
             source = krustySource(0, 0)
             resolvePhase = FirResolvePhase.BODY_RESOLVE
-            status = FirDeclarationStatusImpl(Visibilities.Public, function.modality)
-            name = function.name
+            status = declared
+            name = Name.identifier(member.name)
             isLocal = false
-            dispatchReceiverType = coneType(header.id)
-            symbol = FirNamedFunctionSymbol(CallableId(header.id, function.name))
-            returnTypeRef = buildResolvedTypeRef { coneType = coneType(StandardClassIds.Unit) }
+            dispatchReceiverType = owner?.let(::coneType)
+            symbol = FirNamedFunctionSymbol(id())
+            returnTypeRef = unit
+        }
+        MemberKind.VAL, MemberKind.VAR -> buildProperty {
+            moduleData = module
+            origin = FirDeclarationOrigin.Source
+            source = krustySource(0, 0)
+            resolvePhase = FirResolvePhase.BODY_RESOLVE
+            status = declared
+            name = Name.identifier(member.name)
+            isVar = member.kind == MemberKind.VAR
+            isLocal = false
+            dispatchReceiverType = owner?.let(::coneType)
+            symbol = FirRegularPropertySymbol(id())
+            returnTypeRef = unit
+        }
+        MemberKind.PRIMARY_CONSTRUCTOR -> buildPrimaryConstructor {
+            moduleData = module
+            origin = FirDeclarationOrigin.Source
+            source = krustySource(0, 0)
+            resolvePhase = FirResolvePhase.BODY_RESOLVE
+            status = declared
+            isLocal = false
+            symbol = FirConstructorSymbol(constructed())
+            returnTypeRef = buildResolvedTypeRef { coneType = coneType(constructed()) }
+        }
+        MemberKind.SECONDARY_CONSTRUCTOR -> buildConstructor {
+            moduleData = module
+            origin = FirDeclarationOrigin.Source
+            source = krustySource(0, 0)
+            resolvePhase = FirResolvePhase.BODY_RESOLVE
+            status = declared
+            isLocal = false
+            symbol = FirConstructorSymbol(constructed())
+            returnTypeRef = buildResolvedTypeRef { coneType = coneType(constructed()) }
         }
     }
-    for (annotation in header.annotations) {
-        annotations += buildAnnotation {
-            annotationTypeRef = buildResolvedTypeRef { coneType = coneType(annotation) }
-            argumentMapping = buildAnnotationArgumentMapping()
-        }
-    }
+    declaration.replaceAnnotations(member.annotations.map(::firAnnotation))
+    return declaration
 }
 
 /**
- * Asks the loaded plugins' FIR status transformers what kotlinc's status phase asks of each class
- * and function in [headers], and writes the modality each ends with: the class's, then each of its
- * functions', in the order sent. A declaration no transformer wants keeps the modality it was sent
- * with. The session is built per request from [headers] alone.
+ * Asks the loaded plugins' FIR status transformers what kotlinc's status phase asks of each
+ * declaration in [headers], and writes what each ends with, in the order sent: each class's
+ * modality and then each of its members' modality and `override`, then each top-level callable's.
+ * A declaration no transformer wants keeps what it was sent with. krusty applies no other change,
+ * so one is refused. The session is built per request from [headers] alone.
  */
-internal fun firStatuses(headers: List<ClassHeader>, registrars: List<FirExtensionRegistrar>): ByteArray {
+internal fun firStatuses(module: ModuleHeaders, registrars: List<FirExtensionRegistrar>): ByteArray {
+    val headers = module.classes
     val byId = headers.associateBy { it.id }
     val session = KrustyFirSession()
-    val module = FirSourceModuleData(Name.special("<krusty>"), emptyList(), emptyList(), emptyList(), JvmPlatforms.defaultJvmPlatform, false)
-    module.bindSession(session)
-    val classes = headers.associate { it.id to firClass(it, module) }
+    val moduleData = FirSourceModuleData(Name.special("<krusty>"), emptyList(), emptyList(), emptyList(), JvmPlatforms.defaultJvmPlatform, false)
+    moduleData.bindSession(session)
+    val classes = headers.associate { it.id to firClass(it, moduleData) }
     session.register(FirCachesFactory::class, FirThreadUnsafeCachesFactory)
     session.register(FirLazyDeclarationResolver::class, FirDummyCompilerLazyDeclarationResolver)
     session.register(FirSymbolProvider::class, KrustySymbolProvider(session, classes.mapValues { it.value.symbol }))
@@ -293,6 +414,7 @@ internal fun firStatuses(headers: List<ClassHeader>, registrars: List<FirExtensi
         if (extension is FirExtensionSessionComponent) session.register(extension.componentClass, extension)
     }
     val transformers = extensions[FirStatusTransformerExtension::class].orEmpty().map { it as FirStatusTransformerExtension }
+    val statuses = StatusPhase(transformers)
     val out = java.io.ByteArrayOutputStream()
     DataOutputStream(out).apply {
         writeInt(headers.size)
@@ -302,21 +424,68 @@ internal fun firStatuses(headers: List<ClassHeader>, registrars: List<FirExtensi
             val outer = header.id.outerClassId?.let {
                 classes[it]?.symbol ?: throw Refused("the class ${header.id} is nested in $it, which krusty did not send")
             }
-            val status = transformers.filter { it.needTransformStatus(declaration) }
-                .fold(declaration.status) { status, transformer ->
-                    transformer.transformStatus(status, declaration, outer, false)
-                }
-            writeModality(status.modality)
-            val functions = declaration.declarations.filterIsInstance<org.jetbrains.kotlin.fir.declarations.FirNamedFunction>()
-            writeInt(functions.size)
-            for (function in functions) {
-                val functionStatus = transformers.filter { it.needTransformStatus(function) }
-                    .fold(function.status) { status, transformer ->
-                        transformer.transformStatus(status, function, declaration.symbol, false)
-                    }
-                writeModality(functionStatus.modality)
+            writeModality(statuses.of(declaration, outer, header.id.asFqNameString()).modality)
+            val members = declaration.declarations.filterIsInstance<FirCallableDeclaration>()
+            writeInt(members.size)
+            for ((member, sent) in members.zip(header.members)) {
+                writeMember(statuses.of(member, declaration.symbol, "${header.id.asFqNameString()}.${sent.name}"))
             }
+        }
+        writeInt(module.callables.size)
+        for (header in module.callables) {
+            val callable = firCallable(header.packageName, null, header.callable, moduleData)
+            val name = Name.identifier(header.callable.name)
+            writeMember(statuses.of(callable, null, CallableId(header.packageName, name).asSingleFqName().asString()))
         }
     }
     return out.toByteArray()
+}
+
+private fun DataOutputStream.writeMember(status: FirDeclarationStatus) {
+    writeModality(status.modality)
+    writeBoolean(status.isOverride)
+}
+
+/** What krusty cannot apply when a transformer changes it, read before a transformer can. */
+private fun unappliedFacts(status: FirDeclarationStatus): List<Pair<String, Any>> = listOf(
+    "visibility" to status.visibility,
+    "expect" to status.isExpect,
+    "actual" to status.isActual,
+    "operator" to status.isOperator,
+    "infix" to status.isInfix,
+    "inline" to status.isInline,
+    "value" to status.isValue,
+    "tailrec" to status.isTailRec,
+    "external" to status.isExternal,
+    "const" to status.isConst,
+    "lateinit" to status.isLateInit,
+    "inner" to status.isInner,
+    "companion" to status.isCompanion,
+    "data" to status.isData,
+    "suspend" to status.isSuspend,
+    "static" to status.isStatic,
+    "fun" to status.isFun,
+)
+
+private class StatusPhase(private val transformers: List<FirStatusTransformerExtension>) {
+    /** The status [declaration], which messages call [name], ends the status phase with. */
+    fun of(declaration: FirMemberDeclaration, owner: FirClassLikeSymbol<*>?, name: String): FirDeclarationStatus {
+        // Read first: a transformer may change the declaration's status object in place.
+        val declared = unappliedFacts(declaration.status)
+        val status = transformers.filter { it.needTransformStatus(declaration) }
+            .fold(declaration.status) { status, transformer ->
+                when (declaration) {
+                    is FirRegularClass -> transformer.transformStatus(status, declaration, owner, false)
+                    is FirNamedFunction -> transformer.transformStatus(status, declaration, owner, false)
+                    is FirProperty -> transformer.transformStatus(status, declaration, owner, false)
+                    is FirConstructor -> transformer.transformStatus(status, declaration, owner, false)
+                    else -> throw Refused("krusty sends no ${declaration::class.simpleName}")
+                }
+            }
+        val changed = declared.zip(unappliedFacts(status)).firstOrNull { (before, after) -> before != after }
+        if (changed != null) {
+            throw Refused("the plugin changed `${changed.first.first}` of $name, which krusty does not apply yet")
+        }
+        return status
+    }
 }

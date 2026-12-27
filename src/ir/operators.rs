@@ -197,7 +197,8 @@ impl super::IrExpr {
         self
     }
 
-    /// This coercion recording that its operand type is already a subtype of its target.
+    /// This coercion, or written cast, recording that its operand type (a cast's class, nullability
+    /// aside) is already a subtype of its target.
     pub fn with_upcast(mut self, is_upcast: bool) -> Self {
         if let Self::TypeOp { upcast, .. } = &mut self {
             *upcast = is_upcast;

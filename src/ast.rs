@@ -7,12 +7,16 @@ mod return_labels;
 mod span_index;
 mod statement_render;
 mod traversal;
+mod type_segment_spans;
+mod underscore_names;
 use crate::diag::Span;
 use crate::kt_string::KtString;
 use crate::types::{ContextParameterKind, Visibility};
 use retained_defaults::{retain_class_default_spans, retain_param_default_spans};
 pub(crate) use return_labels::ReturnLabelSpans;
 use traversal::{any_class_decl_expr, any_fun_decl_expr, any_property_decl_expr};
+pub use type_segment_spans::TypeSegmentSpans;
+pub(crate) use underscore_names::UnescapedUnderscoreNames;
 
 mod backing_field_reads;
 mod binary_reference_tokens;
@@ -1930,13 +1934,8 @@ pub struct File {
     /// checker types it as a `suspend (…) -> …` function type; the lowerer builds a
     /// `SuspendLambda` state machine for it instead of a plain `FunctionN` closure.
     pub suspend_lambdas: crate::fx_hash::HashSet<u32>,
-    /// `ExprId.0` of each name reference written as underscores only and without back-ticks (`_`,
-    /// `__`). Such a name is reserved: kotlinc reports its use once the reference resolves, so the
-    /// checker consults this syntax fact rather than re-reading the spelling.
-    pub unescaped_underscore_names: crate::fx_hash::HashSet<u32>,
-    /// Start offset of each name written as underscores only and without back-ticks where the parser
-    /// expected a name to declare. The checker reports such a declaration as reserved.
-    pub unescaped_underscore_declarations: crate::fx_hash::HashSet<u32>,
+    /// Parser-recorded spelling facts for unescaped underscore-only names (`_`, `__`, …).
+    pub(crate) unescaped_underscore_names: UnescapedUnderscoreNames,
     /// The EXPLICIT label a lambda literal was written with (`list.forEach outer@{ … }`), keyed by the
     /// lambda's `ExprId.0`. A labelled lambda REPLACES the implicit label (the callee's name) a
     /// `return@name` inside it targets, so the splicer must register `outer`, not `forEach`. Absent ⇒
@@ -1988,6 +1987,8 @@ pub struct File {
     /// The full source range of a written type, keyed by its shorter classifier anchor.
     /// A type whose anchor already covers the full range needs no entry.
     pub written_type_spans: crate::fx_hash::HashMap<Span, Span>,
+    /// The span of each segment of a qualified type name, keyed by the type's anchor span.
+    pub type_segment_spans: TypeSegmentSpans,
     /// Complete written supertype list, keyed by its first type reference.
     pub written_supertype_lists: crate::fx_hash::HashMap<u32, Span>,
     /// Every `typealias Name<T…> = Target`: the alias name, its declared type-parameter names, and
@@ -2115,7 +2116,7 @@ impl File {
         self.local_delegates = Default::default();
         self.anon_fun_receivers = Default::default();
         self.suspend_lambdas = Default::default();
-        self.unescaped_underscore_names = Default::default();
+        self.unescaped_underscore_names.clear();
         self.lambda_labels = Default::default();
         self.lambda_call_labels = Default::default();
         self.destructuring = Default::default();
@@ -2552,15 +2553,6 @@ fn expr_refs_name_inner(
 // ---- S-expression debug printer (used by parser tests) ---------------------------------------
 
 impl File {
-    /// The whole written type that begins at `anchor` (its type arguments and nullability
-    /// included), or `anchor` itself when the type is written as that one token.
-    pub fn written_type_span(&self, anchor: Span) -> Span {
-        self.written_type_spans
-            .get(&anchor)
-            .copied()
-            .unwrap_or(anchor)
-    }
-
     pub fn debug_tree(&self) -> String {
         let mut s = String::new();
         for &d in &self.decls {

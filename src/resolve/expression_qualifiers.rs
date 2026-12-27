@@ -256,6 +256,7 @@ impl Checker<'_> {
             return Err(QualifierError::UnresolvedSegment {
                 expression: None,
                 name: String::new(),
+                segment: None,
             });
         };
 
@@ -301,6 +302,7 @@ impl Checker<'_> {
         let unresolved = || QualifierError::UnresolvedSegment {
             expression,
             name: name.to_string(),
+            segment: None,
         };
         match selection {
             InheritedNestedClassifier::Found(classifier) => Ok(QualifierStep {
@@ -373,6 +375,7 @@ impl Checker<'_> {
         let unresolved = || QualifierError::UnresolvedSegment {
             expression,
             name: name.to_string(),
+            segment: None,
         };
         let classifier = |classifier: TypeName, alias: Option<SelectedTypeAlias>| QualifierStep {
             resolved: ResolvedQualifier::Classifier(classifier),

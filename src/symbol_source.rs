@@ -290,8 +290,6 @@ impl GroundSubtypeMemo {
 pub struct ProviderMemos {
     pub(crate) builtin_implementations: BuiltinImplementationMemo,
     pub(crate) hierarchy_members: HierarchyMemberMemo,
-    /// The checked KLIB body graph this compilation's consumers extend.
-    pub(crate) body_graph: SharedCompilationState,
 }
 
 /// A provider of declarations — a module's AST or a compiled library. The arg-independent metadata

@@ -165,6 +165,9 @@ pub struct ExpectActualMismatches {
     pub expect_classifier_headers: crate::fx_hash::HashMap<DeclarationId, RenderedClassifierHeader>,
     /// `expect` members several `actual` members implement equally well.
     pub ambiguous_expects: Vec<AmbiguousExpect>,
+    /// Each `actual` callable or property whose written result type is not its `expect`'s, with
+    /// the `expect` it was paired with. The pair stands; the implementation is what is wrong.
+    pub incompatible_results: crate::fx_hash::HashMap<DeclarationId, DeclarationId>,
 }
 
 /// An `expect` member that several compatible `actual` declarations implement, so none can be
@@ -217,6 +220,8 @@ impl ShapeMismatch {
 /// One `actual` classifier and the `expect` members it never implemented.
 #[derive(Clone, Debug)]
 pub struct UnactualizedMembers {
+    /// The `expect` classifier whose members are owed.
+    pub expect: DeclarationId,
     pub classifier: DeclarationId,
     pub expected: Vec<OwedMember>,
 }
@@ -909,6 +914,84 @@ pub fn actualization(
                         )
                 });
         ShapeMismatch::of(bounds_match, inputs_match)
+    }
+
+    /// Whether an `actual` callable or property declares the result type its `expect` does.
+    ///
+    /// The reference compiler pairs two declarations by their inputs and only then checks the rest
+    /// of them, so a pair whose result types differ is still a pair: the disagreement is reported
+    /// on the implementation and the `expect` stays actualized. Only a result both declarations
+    /// wrote is compared; one that is inferred or implicitly `Unit` says nothing the header can
+    /// prove.
+    /// `Some(true)` when both sides wrote a result type and the two are not the same type.
+    fn results_differ(
+        headers: &StreamedHeaderModule,
+        bindings: &ActualizationTypeBindings,
+        aliases: &[ActualizedAlias],
+        pair: ActualizedDeclarationPair,
+    ) -> Option<bool> {
+        let expect = headers.syntax.declaration(pair.expect)?;
+        let actual = headers.syntax.declaration(pair.actual)?;
+        let (expect_result, expect_type_parameters, actual_result, actual_type_parameters) =
+            match (expect.kind, actual.kind) {
+                (
+                    HeaderDeclarationKind::Callable {
+                        result: HeaderResultType::Explicit(expect_result),
+                        type_parameters: expect_type_parameters,
+                        ..
+                    },
+                    HeaderDeclarationKind::Callable {
+                        result: HeaderResultType::Explicit(actual_result),
+                        type_parameters: actual_type_parameters,
+                        ..
+                    },
+                ) => (
+                    expect_result,
+                    expect_type_parameters,
+                    actual_result,
+                    actual_type_parameters,
+                ),
+                (
+                    HeaderDeclarationKind::Property {
+                        declared_type: Some(expect_result),
+                        type_parameters: expect_type_parameters,
+                        ..
+                    },
+                    HeaderDeclarationKind::Property {
+                        declared_type: Some(actual_result),
+                        type_parameters: actual_type_parameters,
+                        ..
+                    },
+                ) => (
+                    expect_result,
+                    expect_type_parameters,
+                    actual_result,
+                    actual_type_parameters,
+                ),
+                _ => return None,
+            };
+        let own = headers
+            .syntax
+            .type_parameters(expect_type_parameters)
+            .iter()
+            .zip(headers.syntax.type_parameters(actual_type_parameters))
+            .map(|(expect, actual)| (expect.name, actual.name))
+            .collect::<Vec<_>>();
+        let type_parameters = positional_type_parameters(headers, pair.expect, pair.actual, &own)?;
+        let scope = MatchScope {
+            bindings,
+            expect: headers.declarations.anchor(pair.expect)?.source,
+            candidate: headers.declarations.anchor(pair.actual)?.source,
+            type_parameters: TypeParameterScope::Declared,
+        };
+        Some(!type_shape_matches(
+            headers,
+            expect_result,
+            actual_result,
+            &type_parameters,
+            aliases,
+            scope,
+        ))
     }
 
     fn callable_parameter_shapes_match(
@@ -1888,6 +1971,7 @@ pub fn actualization(
         }
         if !owed.is_empty() {
             unactualized_members.push(UnactualizedMembers {
+                expect: pair.expect,
                 classifier: pair.actual,
                 expected: owed,
             });
@@ -1967,6 +2051,11 @@ pub fn actualization(
             .expect("a classifier pair has an expect root")
         })
     });
+    let incompatible_results = pairs
+        .iter()
+        .filter(|pair| results_differ(headers, bindings, &actualized_aliases, **pair) == Some(true))
+        .map(|pair| (pair.actual, pair.expect))
+        .collect();
     let mut lexical_classifiers = declaration_pairs::with_nominal_aliases(
         headers,
         bindings,
@@ -1990,6 +2079,7 @@ pub fn actualization(
             incompatible_actuals,
             expect_classifier_headers,
             ambiguous_expects,
+            incompatible_results,
         },
     }
 }

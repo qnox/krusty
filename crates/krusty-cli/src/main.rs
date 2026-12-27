@@ -959,6 +959,7 @@ pub fn compile(opts: &cli::Options, stderr: Printed<'_>) -> Result<usize, Compil
     let libraries = JvmLibraries::new(cp.clone()).map(|libraries| {
         libraries
             .with_api_version(opts.language_settings.api_version)
+            .with_jsr305(opts.jsr305.clone())
             .with_concurrent_map_purely_implemented(
                 opts.language_settings
                     .features
@@ -966,7 +967,13 @@ pub fn compile(opts: &cli::Options, stderr: Printed<'_>) -> Result<usize, Compil
             )
     });
     let platform =
-        krusty::frontend::PlatformProvider::jvm(libraries).with_native_plugins(plugins.native);
+        krusty::frontend::PlatformProvider::jvm(libraries).with_native_plugins(match started_host
+            .as_ref()
+            .and_then(|started| started.status_plugin())
+        {
+            Some(status) => plugins.native.with_status_plugin(status),
+            None => plugins.native,
+        });
     let source_inputs = opts
         .sources
         .iter()
@@ -1014,7 +1021,7 @@ pub fn compile(opts: &cli::Options, stderr: Printed<'_>) -> Result<usize, Compil
     // module; nothing reaches `-d` unless the compilation succeeds.
     let mut output = StagedOutput::new(&opts.dest);
     let mut emitted = 0;
-    if let Some(started) = started_host.as_mut() {
+    if let Some(started) = started_host.as_mut().filter(|started| started.generates_ir) {
         if !diags.has_errors() {
             started
                 .open_session(opts, &inputs)
@@ -1037,7 +1044,10 @@ pub fn compile(opts: &cli::Options, stderr: Printed<'_>) -> Result<usize, Compil
                 &stems,
                 &opts.sources,
                 &backend,
-                &mut started.host,
+                &mut *started
+                    .host
+                    .lock()
+                    .expect("no thread panics while it holds the plugin host"),
                 &mut diags,
                 &mut |_, (rel, bytes)| {
                     if rel.ends_with(".class") {

@@ -183,9 +183,14 @@ impl CodeBuilder {
     pub fn named_local_entries(&self) -> Cow<'_, [LocalEntry]> {
         let numbered = !self.inline_scope_frames().is_empty();
         let split = !self.inline_scopes.finalizer_ranges.is_empty();
-        if !numbered && !split {
+        let has_dead = self
+            .local_entry_placements
+            .iter()
+            .any(|placement| matches!(placement, LocalEntryPlacement::Dead));
+        if !numbered && !split && !has_dead {
             return Cow::Borrowed(&self.local_entries);
         }
+        let end_pc = u16::try_from(self.bytes.len()).unwrap_or(u16::MAX);
         let mut names = numbered.then(|| Naming::new(self).names().into_iter());
         let mut entries = Vec::with_capacity(self.local_entries.len());
         let mut resumed = Vec::new();
@@ -194,6 +199,10 @@ impl CodeBuilder {
             let mut entry = entry.clone();
             if let Some(name) = name {
                 entry.3 = name;
+            }
+            if matches!(placement, LocalEntryPlacement::Dead) {
+                entry.0 = end_pc;
+                entry.1 = Some(0);
             }
             // Number the complete lexical table first. A resumed range keeps the lexical
             // declaration's name. Resumed rows follow the original body locals.
@@ -494,6 +503,7 @@ impl<'c> Naming<'c> {
                     let at = self.code.local_entries[entry].0;
                     at >= start && at < end
                 }
+                LocalEntryPlacement::Dead => false,
             };
             if inside {
                 body.push(entry);
