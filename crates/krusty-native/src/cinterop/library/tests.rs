@@ -61,6 +61,7 @@ fn build_depending_on(name: &str, def: &str, libraries: &[&Path]) -> PathBuf {
         extra_compiler_options: Vec::new(),
         dependencies: super::super::tool::dependencies(&depends, &libraries)
             .expect("reads the dependencies"),
+        c_compiler: None,
     })
     .expect("builds the library");
     let root = std::env::temp_dir().join(format!("cinterop-{name}-{}", std::process::id()));
