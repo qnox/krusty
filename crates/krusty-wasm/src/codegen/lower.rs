@@ -1518,6 +1518,24 @@ impl<'a> Body<'a> {
                     self.code.local_get(value);
                 }
             }
+            let erased_class = if source == REFERENCE
+                && source_ty.non_null().is_ty_param()
+                && !self.narrows_unchecked
+                && self.is_classifier_cast(target_ty)
+            {
+                self.class_structure(target_ty.non_null())?
+            } else {
+                None
+            };
+            if let Some(structure) = erased_class {
+                // An erased value read as a class of the program is asked for its layout first.
+                let value = self.local(REFERENCE);
+                self.code
+                    .local_tee(value)
+                    .ref_test(true, HeapType::Concrete(structure));
+                self.throw_class_cast_unless()?;
+                self.code.local_get(value);
+            }
             // An `Int` stored where a `Byte`, `Short` or `Char` is declared (`b++` on a `Byte`)
             // wraps to that width. `UByte` and `UShort` keep their low bits on the same carrier.
             numeric_conversions::fit(&mut self.code, source_ty, target_ty);
@@ -1530,10 +1548,10 @@ impl<'a> Body<'a> {
             if target != REFERENCE {
                 // An erased reference read as `String` is asked first, as kotlinc-wasm asks it: a
                 // value of another class is a `ClassCastException`, not an engine trap.
-                if source == REFERENCE
-                    && target_ty.non_null() == Ty::String
-                    && !self.narrows_unchecked
-                {
+                if self.narrows_unchecked {
+                    // kotlinc-wasm narrows an erased operand it did not declare with a type
+                    // parameter by its representation only: a wrong class traps in the cast below.
+                } else if source == REFERENCE && target_ty.non_null() == Ty::String {
                     let value = self.local(REFERENCE);
                     self.code.local_tee(value);
                     self.reference_type_test(Ty::String, true)?;
