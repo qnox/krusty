@@ -111,18 +111,17 @@ impl<T: Canonical + ?Sized> Canonical for Arc<T> {
 }
 
 macro_rules! tuples {
-    ($(($($item:ident),+))*) => {$(
+    ($(($($item:ident $value:ident),+))*) => {$(
         impl<$($item: Canonical),+> Canonical for ($($item,)+) {
-            #[allow(non_snake_case)]
             fn encode(&self, out: &mut Vec<u8>) {
-                let ($($item,)+) = self;
-                $($item.encode(out);)+
+                let ($($value,)+) = self;
+                $($value.encode(out);)+
             }
         }
     )*};
 }
 
-tuples!((A, B)(A, B, C));
+tuples!((A a, B b)(A a, B b, C c));
 
 #[cfg(test)]
 mod tests {

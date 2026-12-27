@@ -424,6 +424,13 @@ impl fmt::Debug for CaptureBoundsRef {
     }
 }
 
+/// By its structure: the handle is this process's own.
+impl crate::canonical::Canonical for Ty {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.kind().encode(out);
+    }
+}
+
 impl crate::canonical::Canonical for TyList {
     fn encode(&self, out: &mut Vec<u8>) {
         self.as_slice().encode(out);

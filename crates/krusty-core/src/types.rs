@@ -2530,13 +2530,6 @@ impl Visibility {
 /// retained independently as `Ty::Fun`; it is never reconstructed from a classifier spelling.
 pub const KFUNCTION_INTERNAL: &str = "kotlin/reflect/KFunction";
 
-/// By its structure: the handle is this process's own.
-impl crate::canonical::Canonical for Ty {
-    fn encode(&self, out: &mut Vec<u8>) {
-        self.kind().encode(out);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
