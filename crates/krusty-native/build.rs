@@ -75,6 +75,7 @@ const SOURCES: &[&str] = &[
     "krusty_posix_net.c",
     "krusty_posix_process.c",
     "krusty_posix_string.c",
+    "krusty_posix_sort.c",
 ];
 const HEADERS: &[&str] = &[
     "krusty_sys.h",

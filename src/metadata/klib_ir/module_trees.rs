@@ -75,6 +75,8 @@ struct StructureIndex {
     local_classes: HashMap<KlibIrSignature, u32>,
     /// The entries of `functions` serialized as inline functions, read from the structure.
     inline_functions: HashSet<KlibIrSignature>,
+    /// The entries of `functions` with a value parameter serialized with a default value.
+    functions_with_defaults: HashSet<KlibIrSignature>,
     classes: KlibIrClassIndex,
 }
 
@@ -539,6 +541,14 @@ impl KlibIrModuleTrees {
             .then(|| self.index.inline_functions.contains(signature))
     }
 
+    /// Whether a value parameter of the function [`Self::function`] answers for under `signature`
+    /// is serialized with a default value, read from the structure without decoding its tree.
+    /// `None` when the module declares no such function.
+    pub fn has_parameter_defaults(&self, signature: &KlibIrSignature) -> Option<bool> {
+        self.declares_function(signature)
+            .then(|| self.index.functions_with_defaults.contains(signature))
+    }
+
     /// The linkable identity of every function [`Self::function`] answers for.
     pub fn function_signatures(&self) -> impl Iterator<Item = &KlibIrSignature> {
         self.index.functions.keys()
@@ -978,6 +988,11 @@ impl StructureIndex {
                     if !local && function.flags & function_flags::IS_INLINE != 0 {
                         index.inline_functions.insert(function.signature.clone());
                     }
+                    if !local && function.parameter_defaults {
+                        index
+                            .functions_with_defaults
+                            .insert(function.signature.clone());
+                    }
                 }
                 if let Some(identity) = identity {
                     if let Some(previous) = index.functions.insert(identity.clone(), entry) {
@@ -985,6 +1000,9 @@ impl StructureIndex {
                     }
                     if function.flags & function_flags::IS_INLINE != 0 {
                         index.inline_functions.insert(identity.clone());
+                    }
+                    if function.parameter_defaults {
+                        index.functions_with_defaults.insert(identity.clone());
                     }
                 }
             }
