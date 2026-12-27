@@ -1979,7 +1979,7 @@ impl Emitter<'_> {
                         }
                         None => {
                             finally_gap_start =
-                                (!self.return_finalizers.is_empty()).then(|| code.bytes.len());
+                                (!self.return_finalizers.is_empty()).then_some(code.bytes.len());
                             returning = Some(self.emit_finalizers_before_return(code));
                         }
                     }
