@@ -1091,6 +1091,64 @@ fn wasm_legacy_dependency_lowers_a_destructuring_declaration_composite() {
     std::fs::remove_dir_all(work).expect("remove the destructuring fixture directory");
 }
 
+/// A library function that references a member through a subtype of its declaring class without
+/// binding a receiver (`Sub::label`, declared by `Base`) lowers from its body. The library is
+/// produced from the fixture's source with the Kotlin 2.0.0 Wasm compiler, so no archive is kept.
+#[test]
+fn wasm_legacy_dependency_lowers_an_unbound_reference_through_a_subtype() {
+    let source = include_str!("fixtures/klib_legacy_unbound_subtype_reference/Main.kt");
+    let producer = include_str!("fixtures/klib_legacy_unbound_subtype_reference/Producer.kt");
+    let lane = WasmLane {
+        target: WasmTarget::Js,
+    };
+    if !focused_wasm_lane_available(&lane, "legacyUnboundSubtypeReference") {
+        return;
+    }
+    let backend = lane
+        .backend(source)
+        .expect("the Wasm compiler options")
+        .with_entry(Entry::Main);
+    let work = crate::common::scratch_dir().expect("allocate the unbound reference directory");
+    let producer_path = work.join("Producer.kt");
+    let consumer_path = work.join("Main.kt");
+    std::fs::write(&producer_path, producer).expect("write the unbound reference producer");
+    std::fs::write(&consumer_path, source).expect("write the unbound reference consumer");
+    let library_path = produce_kotlin_2_0_0_wasm_library(&work, &producer_path, "unboundReference");
+    let reference = crate::reference_wasm_program::run_wasm_reference_program(
+        backend.compilation_target(),
+        &work,
+        &[producer_path, consumer_path],
+    )
+    .expect("the exact Wasm reference compiler is provisioned")
+    .expect("the unbound reference program runs");
+    assert_eq!(reference, "OK\n");
+
+    let stems = ["Main".to_owned()];
+    let inputs = [krusty::source::SourceInput::kotlin(source).with_file_stem(&stems[0])];
+    let (artifacts, diags) = emit_dependency_consumer(library_path, &inputs, &stems, &backend);
+    assert_eq!(
+        diags.render_all(
+            &[("Main.kt", source)],
+            krusty::diag::DiagnosticNames::Hidden
+        ),
+        ""
+    );
+    for (name, bytes) in artifacts {
+        std::fs::write(work.join(name), bytes).expect("write the Wasm program artifact");
+    }
+    let mut node = Command::new("node");
+    node.arg("--no-warnings").arg(work.join("box.mjs"));
+    let run = crate::reference_recording_support::run_program_bounded(node);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(run.stderr.as_slice(), b"");
+    assert_eq!(run.stdout.as_slice(), reference.as_bytes());
+    std::fs::remove_dir_all(work).expect("remove the unbound reference directory");
+}
+
 /// The library `producer` compiles to under the Kotlin 2.0.0 Wasm JS compiler and standard
 /// library, written to `<directory>/<name>.klib`.
 fn produce_kotlin_2_0_0_wasm_library(
@@ -1098,8 +1156,6 @@ fn produce_kotlin_2_0_0_wasm_library(
     producer: &std::path::Path,
     name: &str,
 ) -> std::path::PathBuf {
-    let lib = crate::common::kotlinc_server::kotlinc_lib_for_release("2.0.0")
-        .expect("provision the Kotlin 2.0.0 compiler");
     let stdlib = krusty::toolchain::ensure_maven_artifact(
         "org.jetbrains.kotlin",
         "kotlin-stdlib-wasm-js",
@@ -1107,22 +1163,25 @@ fn produce_kotlin_2_0_0_wasm_library(
         "klib",
     )
     .expect("provision the Kotlin/Wasm 2.0.0 standard library");
-    let output = Command::new(lib.join("../bin/kotlinc-js"))
-        .args(["-language-version", "1.9"])
-        .args(["-Xwasm", "-Xwasm-target=wasm-js", "-Xir-produce-klib-file"])
-        .arg(format!("-Xklib-relative-path-base={}", directory.display()))
-        .args(["-ir-output-name", name, "-ir-output-dir"])
-        .arg(directory)
-        .arg("-libraries")
-        .arg(&stdlib)
-        .arg(producer)
-        .output()
-        .expect("run the Kotlin 2.0.0 Wasm compiler");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let arguments = [
+        "-language-version".to_owned(),
+        "1.9".to_owned(),
+        "-Xwasm".to_owned(),
+        "-Xwasm-target=wasm-js".to_owned(),
+        "-Xir-produce-klib-file".to_owned(),
+        format!("-Xklib-relative-path-base={}", directory.display()),
+        "-ir-output-name".to_owned(),
+        name.to_owned(),
+        "-ir-output-dir".to_owned(),
+        directory.display().to_string(),
+        "-libraries".to_owned(),
+        stdlib.display().to_string(),
+        producer.display().to_string(),
+    ];
+    let (code, output) =
+        crate::common::kotlinc_server::kotlinc_compile_wasm_for_release("2.0.0", &arguments)
+            .expect("provision and run the Kotlin 2.0.0 Wasm compiler");
+    assert_eq!(code, 0, "{output}");
     directory.join(format!("{name}.klib"))
 }
 
