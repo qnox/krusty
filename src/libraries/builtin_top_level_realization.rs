@@ -8,6 +8,7 @@
 use crate::libraries::builtin_declaration::{
     BuiltinFunctionDeclaration, BuiltinPropertyDeclaration,
 };
+use crate::libraries::StdlibKlibIntrinsic;
 use crate::libraries::{
     kotlin_array_factory_kind, CompilerIntrinsic, FnKind, FunctionInfo, PropKind, PropertyInfo,
 };
@@ -44,6 +45,11 @@ pub(crate) fn attach_dependency_function_realization(
         compiler_builtin_owner,
         array_list_classifier,
     );
+    if compiler_builtin_owner {
+        if let Some(operation) = StdlibKlibIntrinsic::of_declaration(package, name, function) {
+            function.callable.compiler_intrinsic = Some(operation.compiler_intrinsic());
+        }
+    }
     let semantic_role = normalized_function_semantic_role(package, name, function);
     function.callable.semantic_role = match semantic_role {
         Some(

@@ -24,12 +24,6 @@ impl PackageFragmentDecodeError {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct KlibModuleHeader {
-    pub(crate) module_name: String,
-    pub(crate) package_fragment_names: Vec<String>,
-}
-
 pub(crate) struct DecodedPackageFragment<'a> {
     pub(crate) strings: Vec<String>,
     pub(crate) qnames: Vec<QName>,
@@ -696,58 +690,6 @@ pub(crate) fn decode_name_tables(
 /// Check one `ProtoBuf.Class` message outside a package fragment against the class schema.
 pub(crate) fn validate_class(bytes: &[u8], base: usize) -> Result<(), PackageFragmentDecodeError> {
     validate_message(bytes, base, MessageKind::Class)
-}
-
-pub fn parse_module_header(bytes: &[u8]) -> Result<KlibModuleHeader, PackageFragmentDecodeError> {
-    if bytes.is_empty() {
-        return Err(PackageFragmentDecodeError {
-            offset: 0,
-            detail: "empty KLIB module header".to_string(),
-        });
-    }
-    let mut cursor = Cursor::new(bytes, 0);
-    let mut module_name = None;
-    let mut packages = Vec::new();
-    let mut package_set = std::collections::BTreeSet::new();
-    while cursor.offset < bytes.len() {
-        let (number, wire) = field(&mut cursor, "KLIB module header")?;
-        match number {
-            1 | 7 | 8 => {
-                require_wire(&cursor, wire, 2, "KLIB module header")?;
-                let (text, base) = cursor.length_delimited("KLIB module-header string")?;
-                let text =
-                    std::str::from_utf8(text).map_err(|error| PackageFragmentDecodeError {
-                        offset: base + error.valid_up_to(),
-                        detail: "invalid UTF-8 in KLIB module header".to_string(),
-                    })?;
-                if number == 1 {
-                    if module_name.replace(text.to_string()).is_some() {
-                        return Err(cursor.error("duplicate KLIB module name"));
-                    }
-                } else if number == 7 {
-                    if !package_set.insert(text.to_string()) {
-                        return Err(
-                            cursor.error(format!("duplicate KLIB package-fragment name {text:?}"))
-                        );
-                    }
-                    packages.push(text.to_string());
-                }
-            }
-            2 => {
-                require_wire(&cursor, wire, 0, "KLIB module header")?;
-                cursor.varint("KLIB module flags")?;
-            }
-            _ => cursor.skip(wire, "KLIB module header")?,
-        }
-    }
-    let module_name = module_name.ok_or_else(|| PackageFragmentDecodeError {
-        offset: 0,
-        detail: "KLIB module header is missing required module name".to_string(),
-    })?;
-    Ok(KlibModuleHeader {
-        module_name,
-        package_fragment_names: packages,
-    })
 }
 
 pub(crate) fn strip_builtins_header(data: &[u8]) -> Option<&[u8]> {
