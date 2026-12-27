@@ -9,6 +9,7 @@
 pub struct Unsupported {
     construct: String,
     origin: Option<krusty::fir::OriginId>,
+    function: Option<String>,
 }
 
 impl Unsupported {
@@ -20,6 +21,20 @@ impl Unsupported {
     /// The checked origin of the node the construct was declined at, when one recorded it.
     pub fn origin(&self) -> Option<krusty::fir::OriginId> {
         self.origin
+    }
+
+    /// The function being lowered when a decline no checked node claimed left through it, so a
+    /// report that can name no source position still names where to look.
+    pub fn function(&self) -> Option<&str> {
+        self.function.as_deref()
+    }
+
+    /// Name the function this decline left through, unless a node or a nearer function claimed it.
+    pub(super) fn in_function(mut self, name: impl FnOnce() -> Option<String>) -> Self {
+        if self.origin.is_none() && self.function.is_none() {
+            self.function = name();
+        }
+        self
     }
 
     /// Attribute this decline to `origin` unless a more deeply nested node already claimed it.
@@ -36,6 +51,7 @@ impl From<String> for Unsupported {
         Self {
             construct,
             origin: None,
+            function: None,
         }
     }
 }

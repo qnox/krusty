@@ -1074,20 +1074,63 @@ impl<'a> FileLowering<'a> {
     /// Three shapes reach `declare_functions`'s skip, and they are not one question: a body the
     /// checked lowering CLEARED after splicing it into an inline caller is an orphan nothing should
     /// have reached, while a body kept out because it returns NON-LOCALLY is live and deliberately
-    /// unreachable by name. Naming which one it is turns a single unfollowable decline into a
-    /// report that says what to look at.
-    pub(super) fn missing_body_reason(&self, impl_fn: u32) -> String {
-        if self.ir.functions[impl_fn as usize].body.is_none() {
-            return "a lambda whose body was cleared after splicing".to_string();
-        }
-        if self
+    /// unreachable by name. Naming which one it is, the function the lambda is written in, and the
+    /// source position of its body turns a single unfollowable decline into a report that says
+    /// what to look at.
+    pub(super) fn missing_body_reason(&self, impl_fn: u32) -> Unsupported {
+        let function = &self.ir.functions[impl_fn as usize];
+        let Some(body) = function.body else {
+            return "a lambda whose body was cleared after splicing"
+                .to_string()
+                .into();
+        };
+        let written_in = self
+            .ir
+            .lambda_origins
+            .get(&impl_fn)
+            .map_or_else(String::new, |origin| {
+                format!(" written in `{}`", origin.enclosing_name)
+            });
+        let construct = if self
             .ir
             .inline_only_fns
             .contains(&(impl_fn as krusty::ir::FunId))
         {
-            return "a lambda that returns non-locally, which only its caller can run".to_string();
-        }
-        "a lambda whose body has no code".to_string()
+            format!("a lambda{written_in} that returns non-locally, which only its caller can run")
+        } else {
+            format!("a lambda{written_in} whose body has no code")
+        };
+        Unsupported::from(construct)
+            .at(self.ir.node_origin(body))
+            .in_function(|| self.function_writing_closure(impl_fn))
+    }
+
+    /// The function whose body holds the closure expression of `impl_fn`, named for a report: a
+    /// decline no checked node claimed cannot say where it left, and the closure itself is only
+    /// ever `<anonymous>`.
+    fn function_writing_closure(&self, impl_fn: u32) -> Option<String> {
+        let site = (0..self.ir.exprs.len() as krusty::ir::ExprId).find(|&expression| {
+            matches!(
+                closure_site(self, &self.ir.exprs[expression as usize]),
+                Some(Ok(site)) if site.impl_fn == impl_fn
+            )
+        })?;
+        let owner = self.ir.functions.iter().position(|function| {
+            let Some(body) = function.body else {
+                return false;
+            };
+            let mut pending = vec![body];
+            while let Some(expression) = pending.pop() {
+                if expression == site {
+                    return true;
+                }
+                krusty::ir::for_each_child(&self.ir.exprs, expression, &mut |child| {
+                    pending.push(child)
+                });
+            }
+            false
+        })?;
+        Some(function_label(self.ir, owner))
     }
 
     /// A SAM object's entry point: the captures it carries, then the interface method's own
@@ -1325,7 +1368,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         } = closure_site(self.file, self.file.ir.expr(site))
             .expect("only a closure site reaches here")?;
         let Some(items) = self.file.lambdas.get(&site) else {
-            return Err(self.file.missing_body_reason(impl_fn).into());
+            return Err(self.file.missing_body_reason(impl_fn));
         };
         if let Some(instance) = items.singleton {
             return Ok(Some(self.data_address(instance)));
@@ -1583,5 +1626,14 @@ fun main() {
         let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
         assert_eq!(diags.diags.len(), 0, "{:?}", diags.diags);
         assert!(artifacts.iter().any(|(name, _)| name.ends_with(".o")));
+    }
+}
+
+/// How a report names `function`: its owner class, when it has one, then its own name.
+pub(super) fn function_label(ir: &krusty::ir::IrFile, function: usize) -> String {
+    let function = &ir.functions[function];
+    match function.dispatch_receiver {
+        Some(owner) => format!("{}.{}", owner.render(), function.name),
+        None => function.name.clone(),
     }
 }

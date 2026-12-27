@@ -428,7 +428,11 @@ pub fn lower_file(
         .map(|(&class, &initializer)| (initializer as usize, class))
         .collect();
     for index in leaf_inlining::first_lowered(ir) {
-        lowering.define_function(index, initialized_enum.get(&index).copied())?;
+        lowering
+            .define_function(index, initialized_enum.get(&index).copied())
+            .map_err(|declined| {
+                declined.in_function(|| Some(functions::function_label(ir, index)))
+            })?;
         if let Some(((_, parameters), entry)) = selected
             .filter(|(function, _)| *function == index as u32)
             .zip(entry)

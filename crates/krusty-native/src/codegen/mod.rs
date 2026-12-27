@@ -945,10 +945,16 @@ impl Backend for CraneliftBackend {
 /// written in, which an inlined body can make another file of the module. A decline no checked node
 /// claimed is a fact about the whole file and is reported at its start.
 fn report_decline(declined: &lower::Unsupported, file: &CheckedIrFile<'_>, diags: &mut DiagSink) {
-    let message = format!(
-        "krusty: the native backend does not support {} yet",
-        declined.construct()
-    );
+    let message = match declined.function() {
+        Some(function) => format!(
+            "krusty: the native backend does not support {} yet, in the function `{function}`",
+            declined.construct()
+        ),
+        None => format!(
+            "krusty: the native backend does not support {} yet",
+            declined.construct()
+        ),
+    };
     match declined
         .origin()
         .and_then(|origin| file.origin_span(origin))
