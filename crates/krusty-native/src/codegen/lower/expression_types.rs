@@ -210,12 +210,18 @@ impl BodyLowering<'_, '_, '_> {
             {
                 ir.named_type(id)?
             }
-            // A `when` merges its arms at its checked type, an arithmetic operator is narrowed to
-            // the result its selected operator declares, and a dependency property's other reads
-            // answer at theirs.
-            IrExpr::Block { value: None, .. }
-            | IrExpr::When { .. }
-            | IrExpr::PrimitiveBinOp { .. } => self.checked_type(id)?,
+            // A `when` merges its arms at the result type common lowering recorded for it, which
+            // is its checked type except where the expansion of an inline function left that one
+            // erased: a `when` typed by the function's type parameter merges value-class arms at
+            // the value class, unboxed, and answers them that way.
+            IrExpr::When { .. } => ir
+                .when_result_type(id)
+                .or_else(|| self.checked_type(id))?,
+            // An arithmetic operator is narrowed to the result its selected operator declares, and
+            // a dependency property's other reads answer at theirs.
+            IrExpr::Block { value: None, .. } | IrExpr::PrimitiveBinOp { .. } => {
+                self.checked_type(id)?
+            }
             // The result the selected property declares at this use: every realization of the
             // read converts the declared answer to it, so a generic property whose checked type
             // is still its type parameter is carried at the substituted type, which a value
