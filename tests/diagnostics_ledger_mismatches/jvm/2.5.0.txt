@@ -1940,7 +1940,6 @@ compiler/testData/diagnostics/tests/expresssions/invoke/explicitReceiver2.kt
 compiler/testData/diagnostics/tests/expresssions/invoke/implicitTypeOrder.kt
 compiler/testData/diagnostics/tests/expresssions/invoke/incorrectInvokeReceiver.kt
 compiler/testData/diagnostics/tests/expresssions/invoke/safeCallsWithImplicitInvoke.kt
-compiler/testData/diagnostics/tests/expresssions/invoke/threeReceivers.kt
 compiler/testData/diagnostics/tests/expresssions/invoke/threeReceiversCorrect.kt
 compiler/testData/diagnostics/tests/expresssions/localObjects.kt
 compiler/testData/diagnostics/tests/expresssions/nestedObjects.kt
@@ -3319,7 +3318,6 @@ compiler/testData/diagnostics/tests/jvm/valueClasses/cloneable.kt
 compiler/testData/diagnostics/tests/jvmNameInvalidCharacters.kt
 compiler/testData/diagnostics/tests/k2IrParentIssue.kt
 compiler/testData/diagnostics/tests/kt13401.kt
-compiler/testData/diagnostics/tests/kt310.kt
 compiler/testData/diagnostics/tests/kt34440.kt
 compiler/testData/diagnostics/tests/kt34857.kt
 compiler/testData/diagnostics/tests/kt41984.kt
@@ -4060,7 +4058,6 @@ compiler/testData/diagnostics/tests/problems/deprecatedJavaEnumEntry.kt
 compiler/testData/diagnostics/tests/problems/emptySelectorInQualifiedExpression.kt
 compiler/testData/diagnostics/tests/problems/enumEntryFieldShadow.kt
 compiler/testData/diagnostics/tests/problems/expectConstructor.kt
-compiler/testData/diagnostics/tests/problems/inaccessibleJavaGetter.kt
 compiler/testData/diagnostics/tests/problems/incompleteUserType.kt
 compiler/testData/diagnostics/tests/problems/incompleteUserTypeWithUnresovledTypeArgument.kt
 compiler/testData/diagnostics/tests/problems/incompleteWhen.kt
@@ -4151,7 +4148,6 @@ compiler/testData/diagnostics/tests/properties/lateinitOnTopLevel.kt
 compiler/testData/diagnostics/tests/properties/localPropertyExtensions.kt
 compiler/testData/diagnostics/tests/properties/noBackingFieldInProperty.kt
 compiler/testData/diagnostics/tests/properties/protectedGetterWithPublicSetter.kt
-compiler/testData/diagnostics/tests/properties/syntheticPropertiesForJavaAnnotations.kt
 compiler/testData/diagnostics/tests/propertyGetterWithoutType.kt
 compiler/testData/diagnostics/tests/propertyOfFinalClassSmartcastEdgeCases.kt
 compiler/testData/diagnostics/tests/propertyPrivateSetttersPlusAssign.kt
