@@ -112,23 +112,6 @@ impl Emitter<'_> {
         self.inline_coercions.restore_pending(enclosing);
     }
 
-    /// Whether a cast between reference arrays is only a change of static type, which takes no
-    /// null check and no temporary for one.
-    fn casts_array_as_coercion(&self, semantic_arg: Ty, type_operand: Ty) -> bool {
-        semantic_arg.non_null().is_reference_array()
-            && crate::array_casts::compatible(
-                semantic_arg,
-                type_operand,
-                &crate::array_casts::TypeParameters::at(
-                    self.ir,
-                    [self.function, self.type_parameter_function],
-                    self.static_owner,
-                    self.classifiers,
-                ),
-                &self.dispatch_classifiers,
-            )
-    }
-
     fn emit_type_operation_now(&mut self, operation: TypeOperation<'_>, code: &mut CodeBuilder) {
         let TypeOperation {
             expression,
@@ -176,9 +159,7 @@ impl Emitter<'_> {
                 // kotlinc declares the null-check temporary of a non-null cast before it
                 // evaluates the operand, so the operand's own locals sit above that slot.
                 let reserved = (op == IrTypeOp::CastNonNull
-                    && !self.ir.logical_type(arg).is_some_and(|semantic_arg| {
-                        self.casts_array_as_coercion(semantic_arg, type_operand)
-                    })
+                    && !self.casts_reference_array_without_check(arg, type_operand)
                     && self.non_null_cast_check(expression, arg, self.value_ty(arg))
                         == NonNullCastCheck::Temporary)
                     .then(|| {
@@ -220,7 +201,7 @@ impl Emitter<'_> {
         }
         let op = if unsigned_upcast { IrTypeOp::Cast } else { op };
         if matches!(op, IrTypeOp::Cast | IrTypeOp::CastNonNull)
-            && self.casts_array_as_coercion(semantic_arg, type_operand)
+            && self.is_compatible_reference_array_cast(semantic_arg, type_operand)
         {
             self.emit_implicit_coercion(arg, type_operand, physical_arg, code);
             return;
@@ -634,6 +615,32 @@ impl Emitter<'_> {
             .cw
             .methodref(call.owner(), &call.name, &call.descriptor);
         code.invokestatic(method, if call.arity.is_some() { 2 } else { 1 }, 1);
+    }
+
+    /// Whether a reference-array cast of `semantic_arg` to `type_operand` is a plain coercion,
+    /// which declares no null-check temporary.
+    fn is_compatible_reference_array_cast(&self, semantic_arg: Ty, type_operand: Ty) -> bool {
+        semantic_arg.non_null().is_reference_array()
+            && crate::array_casts::compatible(
+                semantic_arg,
+                type_operand,
+                &crate::array_casts::TypeParameters::at(
+                    self.ir,
+                    [self.function, self.type_parameter_function],
+                    self.static_owner,
+                    self.classifiers,
+                ),
+                &self.dispatch_classifiers,
+            )
+    }
+
+    /// The same decision as above, made before the operand is emitted, from its logical type.
+    fn casts_reference_array_without_check(&self, arg: ExprId, type_operand: Ty) -> bool {
+        let semantic_arg = self
+            .ir
+            .logical_type(arg)
+            .unwrap_or_else(|| self.value_ty(arg));
+        self.is_compatible_reference_array_cast(semantic_arg, type_operand)
     }
 
     fn emit_non_null_cast(
