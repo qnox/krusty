@@ -11,6 +11,13 @@ impl File {
 
     /// Whether `expression` is a lambda literal or can produce one as the value of a conditional.
     /// Its parameter has to shape it, so it contributes no input evidence before selection.
+    /// Whether `expression` is not itself a lambda literal but yields one as a conditional's value.
+    /// Such a conditional is typed only once the selected parameter shapes its lambdas.
+    pub(crate) fn yields_conditional_lambda(&self, expression: ExprId) -> bool {
+        !matches!(self.expr(expression), Expr::Lambda { .. })
+            && self.yields_lambda_literal(expression)
+    }
+
     pub(crate) fn yields_lambda_literal(&self, expression: ExprId) -> bool {
         let mut values = Vec::new();
         terminal_value_expressions(self, expression, &|_| true, &mut values);

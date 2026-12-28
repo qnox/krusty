@@ -202,6 +202,8 @@ impl SignatureConstraintExtractor {
                 .map(|stub| (stub.range, stub.id)),
         );
         self.source_stubs.clear();
+        // Expression ids are file-local, so a marker of an earlier file names another literal here.
+        self.argument_literals.clear();
         self.source_stubs
             .extend(stubs.iter().map(|stub| (stub.range, *stub)));
         self.source_type_alias_spellings.clear();

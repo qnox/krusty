@@ -14,6 +14,12 @@ open class Base(val b: String.() -> String)
 
 class Derived(c: Boolean) : Base(if (c) { { length.toString() } } else { { "" } })
 
+open class AnyBase(val value: Any)
+
+class AnyDerived(c: Boolean) : AnyBase(if (c) { { 1 } } else { { 2 } })
+
+class PlainDerived : AnyBase({ 3 })
+
 fun <T> ext(x: T, b: T.() -> String) = x.b()
 
 fun <T> reversed(b: T.() -> String, x: T) = x.b()
@@ -64,6 +70,8 @@ fun box(): String {
         constructor(true),
         functionValue(true) { it("abcd") },
         Derived(true).b("abcde"),
+        (AnyDerived(true).value as () -> Int)(),
+        (PlainDerived().value as () -> Int)(),
     ).joinToString("")
-    return if (results == "1123221123145") "OK" else results
+    return if (results == "112322112314513") "OK" else results
 }

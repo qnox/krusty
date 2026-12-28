@@ -973,7 +973,14 @@ impl Checker<'_> {
                 // constructor matcher, makes primary/secondary and file/module/classpath delegation
                 // agree instead of teaching the class-header path a private lambda exception.
                 ConstructorParameterConstraint::Concrete if lambda_literal => {
-                    expected.non_null().is_fun() || self.semantic_sam_signature(expected).is_some()
+                    expected.non_null().is_fun()
+                        || self.semantic_sam_signature(expected).is_some()
+                        // A parameter that is a supertype of function types (`Any`) takes the
+                        // literal at its natural function type, as a call's parameter does.
+                        || self.receiver_is_assignable(
+                            Ty::fun_with_shape(Vec::new(), Ty::Unit, 0, false, false),
+                            expected,
+                        )
                 }
                 // A numeric argument reaches another primitive slot the same way it does at a function
                 // call (`L(b: Long)` accepts `L(1)`): the emit site inserts the conversion. Subtyping

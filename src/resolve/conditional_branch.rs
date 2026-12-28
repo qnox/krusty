@@ -290,6 +290,33 @@ pub(super) fn conditional_argument_branches(file: &File, argument: ExprId) -> Op
 }
 
 impl Checker<'_> {
+    /// Whether `argument` is probed as an ordinary value because `expected` mentions a callee
+    /// formal no evidence has bound: an inference variable, not a concrete contextual expectation.
+    /// A conditional's lambdas still take their inputs from a parameter whose open formals only
+    /// reach its result.
+    pub(super) fn argument_waits_for_open_formal(
+        &self,
+        argument: ExprId,
+        expected: Ty,
+        generic: Option<&GenericSig>,
+        known: &crate::symbol_resolver::GSigBinds,
+    ) -> bool {
+        let open = |ty| {
+            generic.is_some_and(|generic| {
+                generic.formals.iter().any(|formal| {
+                    !known.contains_key(formal.as_str())
+                        && crate::types::ty_mentions_param(ty, std::slice::from_ref(formal))
+                })
+            })
+        };
+        let shapes_inputs = self.file.yields_lambda_literal(argument)
+            && expected
+                .non_null()
+                .fun_params()
+                .is_some_and(|params| !params.iter().any(|&parameter| open(parameter)));
+        open(expected) && !shapes_inputs
+    }
+
     /// Nominal branch types of a conditional, flattened like [`conditional_argument_branches`];
     /// any other expression contributes its own type. Expected-type admission reads these, while
     /// call inference normalizes each branch through its own argument view.
