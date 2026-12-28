@@ -1908,6 +1908,15 @@ fn native_official_dependency_calls_an_abstract_member_of_an_internal_class_runs
     );
 }
 
+/// A library class's constructor takes a `Unit` value.
+#[test]
+fn native_official_dependency_constructor_with_a_unit_parameter_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/ConstructorWithUnitParameter.kt"),
+        "ConstructorWithUnitParameter",
+    );
+}
+
 /// A library member reads `name` of a bound function reference.
 #[test]
 fn native_official_dependency_reads_the_name_of_a_function_reference_runs() {

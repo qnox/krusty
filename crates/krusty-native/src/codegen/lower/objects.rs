@@ -308,17 +308,14 @@ impl<'a> FileLowering<'a> {
                 linkable_symbol.zip(self.dependency_signatures.classifier(class).cloned());
             let published_descriptor =
                 published_descriptor.map(|(symbol, identity)| (identity, symbol));
+            // A `Unit` parameter is passed the `Unit` instance in a reference slot.
             let params: Vec<Ty> = std::iter::once(any())
-                .chain(constructor_parameters(self.ir, class))
+                .chain(
+                    constructor_parameters(self.ir, class)
+                        .into_iter()
+                        .map(super::parameter_slot),
+                )
                 .collect();
-            for argument in &params[1..] {
-                if self.carrier(*argument) == Carrier::Void {
-                    return Err(declined!(
-                        "a `Unit` constructor parameter of `{}`",
-                        self.ir.classes[class as usize].fq_name()
-                    ));
-                }
-            }
             let constructor = self.ir.classes[class as usize]
                 .has_primary_ctor
                 .then(|| {
