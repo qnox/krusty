@@ -175,10 +175,14 @@ impl MovedInitializer {
         self.member.as_deref()
     }
 
-    /// The declarations a copied class is nested in: the added function, then whatever lambdas of
-    /// the initializer it is written in. A constructor's copies keep the initializer's.
+    /// The declarations a copied class is nested in: the added member, then whatever lambdas of
+    /// the initializer it is written in. A copy in a constructor is the constructor's own, not a
+    /// member initializer's.
     fn retarget_parents(&self, parents: &mut Box<[EnclosingDeclaration]>) {
         let Some(name) = self.member_name() else {
+            if let Some(first @ EnclosingDeclaration::MemberInitializer) = parents.first_mut() {
+                *first = EnclosingDeclaration::InstanceInitializer;
+            }
             return;
         };
         let lambdas = parents
