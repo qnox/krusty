@@ -257,3 +257,55 @@ fn a_frame_object_converts_and_guards_its_fields_as_the_heap_object_does() {
         "FrameMixed",
     );
 }
+
+/// The allocator calls in every object a Native build of `source` emits through the KLIB route,
+/// which lowers suspend functions; `None` when this host has no Native target.
+fn klib_route_allocations(source: &str, stem: &str) -> Option<usize> {
+    let target = NativeTarget::host()?;
+    let objects = super::common::native_objects(&[(stem, source)], target, None)
+        .unwrap_or_else(|outcome| panic!("{stem}: {outcome:?}"));
+    Some(
+        objects
+            .iter()
+            .map(|object| allocation_relocations(object))
+            .sum(),
+    )
+}
+
+#[test]
+fn an_object_held_across_a_suspension_lives_in_the_machine_unless_it_escapes() {
+    let Some(held) = klib_route_allocations(
+        "import kotlin.coroutines.*\n\
+         import kotlin.coroutines.intrinsics.*\n\
+         class Span(val name: String, var count: Int) { fun add(n: Int) { count += n } }\n\
+         suspend fun park() { suspendCoroutineUninterceptedOrReturn<Unit> { COROUTINE_SUSPENDED } }\n\
+         suspend fun held(): Int { val s = Span(\"a\", 1); park(); s.add(s.count); return s.count }\n\
+         fun box() = \"OK\"\n",
+        "MachineObject",
+    ) else {
+        return;
+    };
+
+    let escaping = klib_route_allocations(
+        "import kotlin.coroutines.*\n\
+         import kotlin.coroutines.intrinsics.*\n\
+         class Span(val name: String, var count: Int) { fun add(n: Int) { count += n } }\n\
+         var kept: Span? = null\n\
+         suspend fun park() { suspendCoroutineUninterceptedOrReturn<Unit> { COROUTINE_SUSPENDED } }\n\
+         suspend fun held(): Int { val s = Span(\"a\", 1); kept = s; park(); s.add(s.count); return s.count }\n\
+         fun box() = \"OK\"\n",
+        "MachineEscapingObject",
+    )
+    .expect("the host target was available for the machine control");
+    // Both builds carry the same support code and the same machine; the escaping object is the
+    // one allocation more.
+    assert_eq!(escaping, held + 1);
+}
+
+#[test]
+fn objects_held_across_suspensions_keep_their_fields_and_identity() {
+    expect_ok_everywhere(
+        include_str!("box_regressions/ObjectsHeldAcrossASuspension.kt"),
+        "MachineObjects",
+    );
+}

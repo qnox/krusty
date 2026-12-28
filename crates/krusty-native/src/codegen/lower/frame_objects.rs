@@ -24,6 +24,11 @@ pub(super) enum Placement {
     /// In a stack slot of this frame, built like any object: every use of the local is one the
     /// callee's recorded parameter flow (`krusty::ir::FunctionFlow`) proves cannot keep it.
     Stack,
+    /// At `offset` bytes into the instance of the suspend function's machine this body runs on
+    /// (`machine_objects`).
+    Machine {
+        offset: u32,
+    },
 }
 
 impl BodyLowering<'_, '_, '_> {
@@ -63,7 +68,7 @@ impl BodyLowering<'_, '_, '_> {
             let [Some(construction)] = inits[..] else {
                 continue;
             };
-            let Some(class) = self.frame_class(construction) else {
+            let Some(class) = frame_class(self.file, construction) else {
                 continue;
             };
             if assigned.contains(&slot) {
@@ -99,7 +104,7 @@ impl BodyLowering<'_, '_, '_> {
             if in_frame.contains_key(&construction) || locals.assigned.contains(&slot) {
                 continue;
             }
-            let Some(class) = self.frame_class(construction) else {
+            let Some(class) = frame_class(self.file, construction) else {
                 continue;
             };
             let Some(uses) = locals.uses.get(&slot) else {
@@ -107,67 +112,12 @@ impl BodyLowering<'_, '_, '_> {
             };
             let kept_in_frame = uses
                 .iter()
-                .all(|&(read, reader)| self.use_cannot_keep(reader, read, class));
+                .all(|&(read, reader)| use_cannot_keep(self.file.ir, reader, read, class));
             if kept_in_frame {
                 constructions.insert(construction);
             }
         }
         constructions
-    }
-
-    /// Whether `reader`, the node that holds the local read `read`, cannot keep the object: a
-    /// field access, or one argument of a direct call whose parameter never escapes.
-    fn use_cannot_keep(&self, reader: ExprId, read: ExprId, class: ClassId) -> bool {
-        use krusty::ir::{Callee, Escape};
-        let ir = self.file.ir;
-        let never = |function: krusty::ir::FunId, position: usize| {
-            ir.function_flow(function)
-                .and_then(|flow| flow.params.get(position))
-                .is_some_and(|flow| flow.escape == Escape::Never)
-        };
-        match ir.expr(reader) {
-            IrExpr::GetField { receiver, .. } => *receiver == read,
-            IrExpr::SetField {
-                receiver, value, ..
-            } => *receiver == read && *value != read,
-            IrExpr::Call {
-                callee,
-                dispatch_receiver: None,
-                args,
-            } => {
-                let (Callee::Local { function, .. } | Callee::ClassStatic { function, .. }) =
-                    &**callee
-                else {
-                    return false;
-                };
-                let function_ir = &ir.functions[*function as usize];
-                function_ir.dispatch_receiver.is_none()
-                    && args.len() == function_ir.params.len()
-                    && args.iter().filter(|&&arg| arg == read).count() == 1
-                    && args
-                        .iter()
-                        .position(|&arg| arg == read)
-                        .is_some_and(|position| never(*function, position))
-            }
-            IrExpr::MethodCall {
-                class: owner,
-                index,
-                receiver,
-                args,
-                ..
-            } => {
-                let declaration = &ir.classes[*owner as usize];
-                let Some(&function) = declaration.methods.get(*index as usize) else {
-                    return false;
-                };
-                *owner == class
-                    && krusty::ir::is_dispatch_final(declaration)
-                    && *receiver == read
-                    && !args.contains(&Some(read))
-                    && never(function, 0)
-            }
-            _ => false,
-        }
     }
 
     /// The `iterator()` calls in `body` whose iterator may live in this frame: each initializes a
@@ -202,50 +152,6 @@ impl BodyLowering<'_, '_, '_> {
             }
         }
         calls
-    }
-
-    /// The class `construction` builds, when its object could live in a frame: a final class
-    /// directly under `Any`, built through its primary constructor with every argument supplied,
-    /// whose constructor does nothing but store its parameters. Such a constructor never lets
-    /// `this` out, so the object is reachable only through the local it initializes.
-    fn frame_class(&self, construction: ExprId) -> Option<ClassId> {
-        let IrExpr::New {
-            internal,
-            ctor_params: None,
-            defaults,
-            default_prefix_count: 0,
-            ..
-        } = self.file.ir.expr(construction)
-        else {
-            return None;
-        };
-        if !defaults.is_empty() || super::type_checks::is_runtime_constructed(self.file, *internal)
-        {
-            return None;
-        }
-        let class = self.file.ir.class_id_by_name(*internal)?;
-        let declaration = &self.file.ir.classes[class as usize];
-        let plain = !(declaration.is_open
-            || declaration.is_abstract
-            || declaration.is_sealed
-            || declaration.is_interface
-            || declaration.is_object
-            || declaration.is_enum
-            || declaration.is_value
-            || declaration.is_inner_class
-            || declaration.is_local_class
-            || declaration.is_anonymous_object);
-        let only_stores_parameters = declaration.init_body.is_none()
-            && !declaration.explicit_param_stores
-            && declaration.constructor_prefix_count == 0
-            && declaration.pre_super_param_fields.is_empty()
-            && declaration.super_args.is_empty()
-            && super::super::super::intrinsics::is_any(declaration.superclass);
-        (plain
-            && only_stores_parameters
-            && !self.file.values.is_value_class(*internal)
-            && self.file.classes[class as usize].constructor.is_some())
-        .then_some(class)
     }
 
     /// Whether `reader` reads one of `class`'s fields out of `read` and nothing else: a field
@@ -336,4 +242,106 @@ impl BodyLowering<'_, '_, '_> {
         let value = self.builder.use_var(fields[index as usize]);
         self.field_value(value, class, index, ty).map(Some)
     }
+}
+
+/// Whether `reader`, the node that holds the local read `read`, cannot keep an object of `class`:
+/// a field access, or one argument of a direct call whose parameter never escapes.
+pub(super) fn use_cannot_keep(
+    ir: &krusty::ir::IrFile,
+    reader: ExprId,
+    read: ExprId,
+    class: ClassId,
+) -> bool {
+    use krusty::ir::{Callee, Escape};
+    let never = |function: krusty::ir::FunId, position: usize| {
+        ir.function_flow(function)
+            .and_then(|flow| flow.params.get(position))
+            .is_some_and(|flow| flow.escape == Escape::Never)
+    };
+    match ir.expr(reader) {
+        IrExpr::GetField { receiver, .. } => *receiver == read,
+        IrExpr::SetField {
+            receiver, value, ..
+        } => *receiver == read && *value != read,
+        IrExpr::Call {
+            callee,
+            dispatch_receiver: None,
+            args,
+        } => {
+            let (Callee::Local { function, .. } | Callee::ClassStatic { function, .. }) = &**callee
+            else {
+                return false;
+            };
+            let function_ir = &ir.functions[*function as usize];
+            function_ir.dispatch_receiver.is_none()
+                && args.len() == function_ir.params.len()
+                && args.iter().filter(|&&arg| arg == read).count() == 1
+                && args
+                    .iter()
+                    .position(|&arg| arg == read)
+                    .is_some_and(|position| never(*function, position))
+        }
+        IrExpr::MethodCall {
+            class: owner,
+            index,
+            receiver,
+            args,
+            ..
+        } => {
+            let declaration = &ir.classes[*owner as usize];
+            let Some(&function) = declaration.methods.get(*index as usize) else {
+                return false;
+            };
+            *owner == class
+                && krusty::ir::is_dispatch_final(declaration)
+                && *receiver == read
+                && !args.contains(&Some(read))
+                && never(function, 0)
+        }
+        _ => false,
+    }
+}
+
+/// The class `construction` builds, when its object could live in a frame: a final class
+/// directly under `Any`, built through its primary constructor with every argument supplied,
+/// whose constructor does nothing but store its parameters. Such a constructor never lets
+/// `this` out, so the object is reachable only through the local it initializes.
+pub(super) fn frame_class(file: &FileLowering<'_>, construction: ExprId) -> Option<ClassId> {
+    let IrExpr::New {
+        internal,
+        ctor_params: None,
+        defaults,
+        default_prefix_count: 0,
+        ..
+    } = file.ir.expr(construction)
+    else {
+        return None;
+    };
+    if !defaults.is_empty() || super::type_checks::is_runtime_constructed(file, *internal) {
+        return None;
+    }
+    let class = file.ir.class_id_by_name(*internal)?;
+    let declaration = &file.ir.classes[class as usize];
+    let plain = !(declaration.is_open
+        || declaration.is_abstract
+        || declaration.is_sealed
+        || declaration.is_interface
+        || declaration.is_object
+        || declaration.is_enum
+        || declaration.is_value
+        || declaration.is_inner_class
+        || declaration.is_local_class
+        || declaration.is_anonymous_object);
+    let only_stores_parameters = declaration.init_body.is_none()
+        && !declaration.explicit_param_stores
+        && declaration.constructor_prefix_count == 0
+        && declaration.pre_super_param_fields.is_empty()
+        && declaration.super_args.is_empty()
+        && super::super::super::intrinsics::is_any(declaration.superclass);
+    (plain
+        && only_stores_parameters
+        && !file.values.is_value_class(*internal)
+        && declaration.has_primary_ctor
+        && declaration.ownership != krusty::ir::ClassOwnership::EarlierUnit)
+        .then_some(class)
 }

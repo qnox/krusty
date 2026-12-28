@@ -53,6 +53,7 @@ mod interface_records;
 pub(super) use imported_functions::ImportedAbis;
 mod leaf_inlining;
 mod lists;
+mod machine_objects;
 pub(super) use classifier_shapes::represents_dependency_classifier;
 pub(super) use lists::{leaves_represented_member_to_library, realizes_dependency_getter};
 mod local_delegates;
@@ -411,6 +412,9 @@ pub fn lower_file(
     // receivers have a runtime-walkable representation and which shapes still decline; both are read while
     // bodies are lowered.
     lowering.resolve_walkable_classes();
+    // Before a class is declared or a machine allocated: the instance size and the traced offsets
+    // of a machine include the objects it holds.
+    lowering.embed_machine_objects();
     lowering.declare_functions()?;
     lowering.declare_classes()?;
     lowering.declare_statics()?;
@@ -2205,6 +2209,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     .collect();
                 let placement = match self.frame_objects.get(&id) {
                     Some(&local) => frame_objects::Placement::Frame { local },
+                    None if self.embedded_machine_object(id).is_some() => {
+                        frame_objects::Placement::Machine {
+                            offset: self.embedded_machine_object(id).unwrap_or_default(),
+                        }
+                    }
                     None if self.stack_objects.contains(&id) => frame_objects::Placement::Stack,
                     None => frame_objects::Placement::Heap,
                 };

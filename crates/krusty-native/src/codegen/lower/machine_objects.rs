@@ -1,0 +1,186 @@
+//! Objects a suspend function holds across a suspension, stored in its own machine instance.
+//!
+//! The machine object of a `suspend fun` is allocated once per call whatever the body does, and
+//! it already holds every local of the body in its fields. A construction that initializes one of
+//! those fields, and whose object nothing but the body's field accesses and calls that cannot
+//! keep it ever reaches, needs no allocation of its own: its bytes are appended to the machine
+//! instance, and the field holds the address of that header. A pointer into the frame on the
+//! stack would not survive a suspension; a region of the machine does, and the collector traces
+//! it as a part of the machine, because the machine's reference offsets list the object's own.
+//!
+//! The decision is the one `frame_objects` makes for a local of an ordinary function, read off the
+//! machine's field instead of a local: the field has one store, that store builds the object, and
+//! every other use is one `use_cannot_keep` accepts. The object keeps its identity, because the
+//! collector does not move objects, and nothing needs undoing when the coroutine throws or is
+//! cancelled: the object is plain memory of a frame that is dropped as a whole.
+
+use super::frame_objects::{frame_class, use_cannot_keep};
+use super::*;
+use krusty::fx_hash::{HashMap, HashSet};
+use krusty::ir::{ClassId, ExprId};
+
+impl FileLowering<'_> {
+    /// Append the objects each machine of this file can hold in itself to its layout.
+    pub(super) fn embed_machine_objects(&mut self) {
+        let mut plans = Vec::new();
+        for class in 0..self.ir.classes.len() as ClassId {
+            let objects = self.machine_objects(class);
+            if !objects.is_empty() {
+                plans.push((class, objects));
+            }
+        }
+        for (class, objects) in plans {
+            let regions: Vec<(ExprId, u32, Vec<u32>)> = objects
+                .into_iter()
+                .map(|(construction, inner)| {
+                    let layout = self.model.layout(inner);
+                    (
+                        construction,
+                        layout.instance_size,
+                        layout.reference_offsets.clone(),
+                    )
+                })
+                .collect();
+            let layout = &mut self.model.layouts[class as usize];
+            for (construction, size, references) in regions {
+                let offset = layout.instance_size.next_multiple_of(8);
+                layout.instance_size = offset + size;
+                layout
+                    .reference_offsets
+                    .extend(references.iter().map(|reference| offset + reference));
+                layout.embedded.push(model::EmbeddedObject {
+                    construction,
+                    offset,
+                });
+            }
+        }
+    }
+
+    /// The constructions in `machine`'s `invokeSuspend` whose object it can hold, each with the
+    /// class it builds. Empty for a class that is not the machine of a suspend function.
+    fn machine_objects(&self, machine: ClassId) -> Vec<(ExprId, ClassId)> {
+        let ir = self.ir;
+        let declaration = &ir.classes[machine as usize];
+        if !declaration.is_compiler_generated
+            || !matches!(
+                declaration.enclosure,
+                Some(krusty::ir::IrEnclosure::Function(_))
+            )
+        {
+            return Vec::new();
+        }
+        let named = |name: &str| {
+            declaration
+                .methods
+                .iter()
+                .copied()
+                .find(|&method| ir.functions[method as usize].name == name)
+        };
+        // A machine a restartable suspend lambda copies would copy the address of the original's
+        // region with its fields.
+        if named("create").is_some() {
+            return Vec::new();
+        }
+        let Some(body) = named("invokeSuspend").and_then(|run| ir.functions[run as usize].body)
+        else {
+            return Vec::new();
+        };
+        let is_this = |receiver: ExprId| matches!(ir.expr(receiver), IrExpr::GetValue(0));
+
+        let mut stores: HashMap<u32, Vec<ExprId>> = HashMap::default();
+        let mut reads: HashMap<u32, Vec<(ExprId, ExprId)>> = HashMap::default();
+        let mut pending = vec![body];
+        let mut seen = HashSet::default();
+        while let Some(parent) = pending.pop() {
+            if !seen.insert(parent) {
+                continue;
+            }
+            if let IrExpr::SetField {
+                receiver,
+                class,
+                index,
+                value,
+            } = ir.expr(parent)
+            {
+                if *class == machine && is_this(*receiver) {
+                    stores.entry(*index).or_default().push(*value);
+                }
+            }
+            krusty::ir::for_each_child(&ir.exprs, parent, &mut |child| {
+                if let IrExpr::GetField {
+                    receiver,
+                    class,
+                    index,
+                } = ir.expr(child)
+                {
+                    if *class == machine && is_this(*receiver) {
+                        reads.entry(*index).or_default().push((child, parent));
+                    }
+                }
+                pending.push(child);
+            });
+        }
+
+        let mut found = Vec::new();
+        for (field, values) in &stores {
+            let [construction] = values[..] else {
+                continue;
+            };
+            let Some(inner) = frame_class(self, construction) else {
+                continue;
+            };
+            let kept = reads.get(field).is_none_or(|uses| {
+                uses.iter()
+                    .all(|&(read, reader)| use_cannot_keep(ir, reader, read, inner))
+            });
+            if kept {
+                found.push((construction, inner));
+            }
+        }
+        found.sort_unstable();
+        found
+    }
+}
+
+impl BodyLowering<'_, '_, '_> {
+    /// The offset in the machine instance of the object `construction` builds there, when this
+    /// body is the machine's.
+    pub(super) fn embedded_machine_object(&self, construction: ExprId) -> Option<u32> {
+        let krusty::ir::IrEnclosure::Function(function) = self.scope else {
+            return None;
+        };
+        let owner = self.file.ir.functions[function as usize].dispatch_receiver?;
+        let owner = self.file.ir.class_id_by_name(owner)?;
+        self.file
+            .model
+            .layout(owner)
+            .embedded
+            .iter()
+            .find(|embedded| embedded.construction == construction)
+            .map(|embedded| embedded.offset)
+    }
+
+    /// The object at `offset` in the machine this body runs on: zeroed, and stamped with its type
+    /// as `kt_gc_allocate` stamps a heap object. A construction run again by a loop gets the same
+    /// region, which is safe because nothing outside the machine's own field refers to the
+    /// previous object.
+    pub(super) fn embedded_object(
+        &mut self,
+        descriptor: DataId,
+        size: u32,
+        offset: u32,
+    ) -> Result<Value, Unsupported> {
+        let Some(&(variable, _)) = self.values.get(&0) else {
+            return Err("an embedded object outside its machine".into());
+        };
+        let machine = self.builder.use_var(variable);
+        let object = self.builder.ins().iadd_imm_s(machine, i64::from(offset));
+        let zero = self.builder.ins().iconst(types::I64, 0);
+        for at in (8..size.max(8).next_multiple_of(8)).step_by(8) {
+            self.builder.ins().store(trusted(), zero, object, at as i32);
+        }
+        let header = self.data_address(descriptor);
+        self.builder.ins().store(trusted(), header, object, 0);
+        Ok(object)
+    }
+}

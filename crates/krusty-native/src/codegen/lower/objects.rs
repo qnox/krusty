@@ -2495,6 +2495,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             ) => self.published_enum_constant(*slot)?,
             (_, super::frame_objects::Placement::Heap) => self.allocate(descriptor, size)?,
             (_, super::frame_objects::Placement::Stack) => self.allocate_in_frame(descriptor, size),
+            (_, super::frame_objects::Placement::Machine { offset }) => {
+                self.embedded_object(descriptor, size, offset)?
+            }
             (_, super::frame_objects::Placement::Frame { local }) => {
                 return self.frame_object(class, local, &arguments, &params);
             }
