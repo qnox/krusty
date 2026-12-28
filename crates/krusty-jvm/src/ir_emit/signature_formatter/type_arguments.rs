@@ -104,8 +104,7 @@ impl JvmSignatureFormatter<'_> {
             return Some(true);
         }
         let chain = self.classifier_signature_chain(owner)?;
-        let declared = chain.iter().map(|segment| segment.variances.len()).sum();
-        let arguments = self.classifier_usage_arguments(owner, arguments, declared)?;
+        let arguments = self.classifier_usage_arguments(&chain, arguments)?;
         let variances = chain
             .iter()
             .flat_map(|segment| segment.variances.iter().copied());

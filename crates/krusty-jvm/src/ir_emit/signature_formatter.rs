@@ -391,20 +391,24 @@ impl<'a> JvmSignatureFormatter<'a> {
     /// inner-class chain. A body-local classifier's semantic application additionally carries type
     /// parameters captured from its enclosing function so the frontend can check its members and
     /// supertypes. Those captures are not JVM class parameters (kotlinc uses the local/anonymous
-    /// class raw at use sites), so remove exactly the explicitly published captured suffix.
+    /// class raw at use sites), so remove exactly the explicitly published captured suffix. An
+    /// inner class's captures also list its outer classes' parameters, which the chain declares, so
+    /// the suffix is the one the chain's outermost classifier captures.
     fn classifier_usage_arguments<'b>(
         &self,
-        owner: TypeName,
+        chain: &[ClassifierSignatureSegment],
         arguments: &'b [Ty],
-        declared: usize,
     ) -> Option<&'b [Ty]> {
+        let declared = chain.iter().map(|segment| segment.variances.len()).sum();
         if arguments.len() == declared {
             return Some(arguments);
         }
-        let captured = if let Some(classifier) = self.current_class(owner) {
+        let owner = chain.first()?.classifier;
+        let outermost = chain.last()?.classifier;
+        let captured = if let Some(classifier) = self.current_class(outermost) {
             classifier.captured_type_params.len()
         } else {
-            let classifier = self.symbols.classifier(owner)?;
+            let classifier = self.symbols.classifier(outermost)?;
             classifier
                 .type_param_variances
                 .len()
@@ -412,7 +416,7 @@ impl<'a> JvmSignatureFormatter<'a> {
                 .unwrap_or_else(|| {
                     self.run.set_emit_error(format!(
                         "internal: classifier '{}' has more own type parameters than semantic parameters",
-                        owner.render()
+                        outermost.render()
                     ));
                     0
                 })
@@ -522,8 +526,7 @@ impl<'a> JvmSignatureFormatter<'a> {
         };
         let arguments = ty.type_args();
         let chain = self.classifier_signature_chain(owner)?;
-        let declared_arguments = chain.iter().map(|segment| segment.variances.len()).sum();
-        let arguments = self.classifier_usage_arguments(owner, arguments, declared_arguments)?;
+        let arguments = self.classifier_usage_arguments(&chain, arguments)?;
         let is_closed = self.classifier_is_closed(owner)?;
         if !is_closed {
             return Some(true);
@@ -841,13 +844,7 @@ impl<'a> JvmSignatureFormatter<'a> {
             }
             TyKind::Obj(owner, arguments) => {
                 let chain = self.classifier_signature_chain(owner)?;
-                let declared_arguments: usize =
-                    chain.iter().map(|segment| segment.variances.len()).sum();
-                let arguments = self.classifier_usage_arguments(
-                    owner,
-                    arguments.as_slice(),
-                    declared_arguments,
-                )?;
+                let arguments = self.classifier_usage_arguments(&chain, arguments.as_slice())?;
                 // The outer-class chain is written with `.` only below the first classifier that has
                 // type arguments: an outer chain without any is part of the class's own binary name.
                 let outermost_first: Vec<&ClassifierSignatureSegment> =
