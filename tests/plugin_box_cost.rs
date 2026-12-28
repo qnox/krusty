@@ -4,9 +4,11 @@
 //! both compilers with the same sources, classpath and plugin. One case runs at a time, so the two
 //! compilers never compete for the machine.
 
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Instant;
+use std::sync::mpsc::{channel, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 use krusty::conformance::plugin_corpus::PluginCorpus;
 
@@ -19,17 +21,40 @@ struct Cost {
     peak_kib: u64,
 }
 
-fn run(mut command: Command, log: &Path) -> Cost {
+/// How long one compile may take: `KRUSTY_PLUGIN_COST_TIMEOUT_SECONDS`, or the ordinary test
+/// deadline of 120 seconds.
+fn deadline() -> Duration {
+    let seconds = std::env::var("KRUSTY_PLUGIN_COST_TIMEOUT_SECONDS").map_or(120, |value| {
+        value
+            .parse()
+            .expect("KRUSTY_PLUGIN_COST_TIMEOUT_SECONDS is a number of seconds")
+    });
+    Duration::from_secs(seconds)
+}
+
+/// Runs the compile of `case`, killing the compiler and everything it started at `limit`.
+fn run(case: &str, mut command: Command, log: &Path, limit: Duration) -> Cost {
     let output = std::fs::File::create(log).expect("create the compiler log");
     command
         .stdin(Stdio::null())
         .stdout(output.try_clone().expect("share the compiler log"))
-        .stderr(output);
+        .stderr(output)
+        // Its own process group, so the deadline reaches the whole tree.
+        .process_group(0);
     let started = Instant::now();
     // `wait4` reaps the child and reports its resource use.
     // Only the pid is kept: `wait4` reaps the child and reports its resource use.
     let pid = command.spawn().expect("start the compiler").id();
     let pid = libc::pid_t::try_from(pid).expect("a process id");
+    let (finished, waiting) = channel::<()>();
+    let watchdog = std::thread::spawn(move || {
+        let expired = waiting.recv_timeout(limit) == Err(RecvTimeoutError::Timeout);
+        if expired {
+            // SAFETY: `kill` takes no pointers; `-pid` names the group the child leads.
+            unsafe { libc::kill(-pid, libc::SIGKILL) };
+        }
+        expired
+    });
     let mut status = 0;
     // SAFETY: `status` and `usage` are valid for writes, and `pid` is this process's own child,
     // which nothing else waits for.
@@ -39,9 +64,14 @@ fn run(mut command: Command, log: &Path) -> Cost {
         usage
     };
     let millis = u64::try_from(started.elapsed().as_millis()).expect("a short compile");
+    drop(finished);
+    assert!(
+        !watchdog.join().expect("the deadline thread"),
+        "{case}: {command:?} ran past {limit:?}"
+    );
     assert!(
         libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
-        "{command:?} failed:\n{}",
+        "{case}: {command:?} failed:\n{}",
         std::fs::read_to_string(log).unwrap_or_default()
     );
     // Linux reports `ru_maxrss` in KiB and macOS in bytes.
@@ -81,11 +111,9 @@ fn measure(corpus: &PluginCorpus) -> Option<String> {
         return None;
     }
     let identical = plugin_box_corpus::identical_cases(corpus);
-    let plugin = corpus
-        .compiler_arguments(version, krusty::compilation_target::CompilationTarget::Jvm)
-        .unwrap_or_else(|reason| panic!("{reason}"));
     let kotlinc = krusty::toolchain::kotlinc_path().expect("the reference Kotlin compiler");
     let stubs = plugin_box_corpus::compile_stubs(corpus);
+    let limit = deadline();
     let mut costs = Vec::new();
     for case in &identical {
         let prepared = krusty::conformance::prepare_test_source(
@@ -100,6 +128,28 @@ fn measure(corpus: &PluginCorpus) -> Option<String> {
             .unwrap_or_else(|reason| panic!("{}: {reason}", case.key));
         if !java.is_empty() {
             continue;
+        }
+        // The plugin and settings the case's directives select, as the reference oracle compiles it.
+        let configuration = krusty::conformance::unit_compiler_configuration(
+            &prepared,
+            sources.iter().map(|(_, text)| text.as_str()),
+        )
+        .unwrap_or_else(|reason| panic!("{}: {reason}", case.key));
+        // krusty's command line cannot select what only the reference's can, so such a case has
+        // no comparable compile.
+        let reference_only = krusty::conformance::reference_only_kotlinc_arguments(&prepared)
+            .unwrap_or_else(|reason| panic!("{}: {reason}", case.key));
+        if !reference_only.is_empty() {
+            continue;
+        }
+        let mut settings = configuration.arguments;
+        for (flag, level) in [
+            ("-language-version", configuration.language_version),
+            ("-api-version", configuration.api_version),
+        ] {
+            if let Some(level) = level {
+                settings.extend([flag.to_string(), level.to_string()]);
+            }
         }
         let dir = common::scratch_dir().expect("a scratch directory");
         let files: Vec<PathBuf> = sources
@@ -123,8 +173,8 @@ fn measure(corpus: &PluginCorpus) -> Option<String> {
                 .arg(dir.join(out))
                 .arg("-cp")
                 .arg(&classpath)
-                .args(&plugin);
-            run(command, &dir.join(format!("{out}.log")))
+                .args(&settings);
+            run(&case.key, command, &dir.join(format!("{out}.log")), limit)
         };
         costs.push((
             compile(&common::krusty_binary(), "krusty"),
@@ -160,5 +210,19 @@ fn a_cost_line_totals_time_and_takes_the_median_peak() {
     assert_eq!(
         cost_line("parcelize", &costs),
         "parcelize rewrite 3 60 6000 2 6\n"
+    );
+}
+
+#[test]
+#[should_panic(expected = "slow.kt:")]
+fn a_compile_past_its_deadline_is_killed_and_named() {
+    let dir = common::scratch_dir().expect("a scratch directory");
+    let mut command = Command::new("sh");
+    command.args(["-c", "sleep 60; true"]);
+    run(
+        "slow.kt",
+        command,
+        &dir.join("log"),
+        Duration::from_millis(100),
     );
 }
