@@ -669,6 +669,7 @@ impl Checker<'_> {
                             crate::symbol_resolver::ExpectedResult::new(
                                 &expected_bindings,
                                 expected,
+                                &constraints.invariantly_fixed,
                             ),
                             |actual, bound| self.receiver_is_assignable(actual, bound),
                         );
@@ -806,6 +807,37 @@ impl Checker<'_> {
                         classifier.type_param_bounds(),
                         &bindings,
                     );
+                // A Java constructor declares its parameters with flexible occurrences of the
+                // class variables, so a variable an argument solved is flexible in the
+                // constructed type: `Box(value)` is a `Box<String!>`. A written type argument
+                // is taken as written.
+                let result_arguments = if classifier.is_kotlin {
+                    result_arguments
+                } else {
+                    let solved_by_argument = |formal: &String| {
+                        actuals.iter().any(|&(_, parameter, _, _)| {
+                            ty_mentions_param(
+                                signature.params[parameter],
+                                std::slice::from_ref(formal),
+                            )
+                        })
+                    };
+                    result_arguments
+                        .into_iter()
+                        .zip(classifier.type_params())
+                        .enumerate()
+                        .map(|(index, (argument, formal))| {
+                            let written = explicit_type_arguments
+                                .get(index)
+                                .is_some_and(|written| *written != Ty::Error);
+                            if written || argument.is_nullable() || !solved_by_argument(formal) {
+                                argument
+                            } else {
+                                Ty::platform_nullable(argument)
+                            }
+                        })
+                        .collect()
+                };
                 member.ret = Ty::obj_args_name(internal, &result_arguments);
                 member.params = signature
                     .params

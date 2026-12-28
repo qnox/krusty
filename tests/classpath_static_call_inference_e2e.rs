@@ -742,3 +742,120 @@ fn null_literal_property_initializer_compiles() {
     let outcome = common::compile_and_run_with_stdlib(source, "Main");
     assert_eq!(outcome.as_deref(), Some("OK"));
 }
+
+#[test]
+fn an_expected_result_does_not_retype_a_variable_a_class_argument_fixes() {
+    let jdk = common::jdk_modules();
+    let stdlib = common::stdlib_jar();
+    let java = [(
+        "Matcher.java".into(),
+        r#"
+            package fixtures;
+            public final class Matcher<T> {
+                private final Class<T> type;
+                public Matcher(Class<T> type) { this.type = type; }
+                public static <T> Matcher<T> any(Class<T> type) { return new Matcher<>(type); }
+                public String name() { return type.getSimpleName(); }
+            }
+        "#
+        .into(),
+    )];
+    let Some((library, _)) = common::javac_compile(&java, &[]) else {
+        return;
+    };
+    let root = library.parent().map(std::path::Path::to_path_buf);
+    let classpath = vec![library, stdlib];
+    let source = r#"
+        import fixtures.Matcher
+
+        fun name(matcher: Matcher<Long?>?): String = matcher!!.name()
+        fun count(matcher: Matcher<Int?>): String = matcher.name()
+        fun passed(type: Class<Long>): String = name(Matcher.any(type))
+        fun text(matcher: Matcher<String?>): String = matcher.name()
+        fun built(type: Class<Long>): String = name(Matcher(type))
+        fun argument(type: Class<String>): String = text(Matcher(type))
+        fun local(type: Class<String>): String {
+            val matcher: Matcher<String?> = Matcher(type)
+            return matcher.name()
+        }
+        fun <T : Any> nullable(type: Class<T>): Matcher<T?> = Matcher(type)
+
+        fun box(): String {
+            if (name(Matcher.any(Long::class.java)) != "long") return "literal"
+            if (count(Matcher.any(Int::class.java)) != "int") return "int"
+            if (passed(Long::class.java) != "long") return "parameter"
+            if (name(Matcher(Long::class.java)) != "long") return "constructed literal"
+            if (built(Long::class.java) != "long") return "constructed parameter"
+            if (argument(String::class.java) != "String") return "constructed argument"
+            if (local(String::class.java) != "String") return "constructed local"
+            if (nullable(String::class.java).name() != "String") return "constructed generic"
+            return "OK"
+        }
+    "#;
+    let classes = common::compile_in_process(source, "Main", &classpath, Some(jdk.as_path()))
+        .unwrap_or_else(|| {
+            panic!(
+                "{:?}",
+                common::front_end_diagnostics(source, &classpath, Some(jdk.as_path()))
+            )
+        });
+    let output = common::run_box(&classes, "MainKt", &classpath).expect("run box");
+
+    // The variable stays what the argument made it, so the result is what gets reported.
+    let rejected = common::compiler_diagnostics(
+        &[(
+            "Use.kt",
+            "import fixtures.Matcher\n\
+             fun take(matcher: Matcher<Number?>) {}\n\
+             fun use(type: Class<Int>) = take(Matcher.any(type))\n",
+        )],
+        &classpath,
+    );
+    common::expect_identical_rejection(&rejected, "a class argument fixes the matcher's type");
+    let constructed = common::compiler_diagnostics(
+        &[(
+            "Use.kt",
+            "import fixtures.Matcher\n\
+             fun take(matcher: Matcher<Number?>) {}\n\
+             fun use(type: Class<Int>) = take(Matcher(type))\n",
+        )],
+        &classpath,
+    );
+    common::expect_identical_rejection(&constructed, "and a constructed matcher's type");
+    if let Some(root) = root {
+        let _ = std::fs::remove_dir_all(root);
+    }
+    assert_eq!(output.trim(), "OK");
+}
+
+// The same rule for a construction: a library class's argument fixes the variable too.
+#[test]
+fn an_expected_result_does_not_retype_a_variable_a_constructor_argument_fixes() {
+    let stdlib = common::stdlib_jar();
+    let library = common::scratch_dir().expect("scratch directory");
+    let cell = library.join("Cell.kt");
+    std::fs::write(
+        &cell,
+        "package fixtures\n\nclass Cell<T>(val items: MutableList<T>)\n",
+    )
+    .expect("write the library source");
+    let output = library.join("classes");
+    let (code, stderr) = common::kotlinc_compile(&[
+        "-d".to_owned(),
+        output.display().to_string(),
+        cell.display().to_string(),
+    ])
+    .expect("kotlinc is provisioned");
+    assert_eq!(code, 0, "{stderr}");
+    let rejected = common::compiler_diagnostics(
+        &[(
+            "Use.kt",
+            "import fixtures.Cell\n\
+             fun take(cell: Cell<Number>) {}\n\
+             fun use(items: MutableList<Int>) = take(Cell(items))\n",
+        )],
+        &[output, stdlib],
+    );
+    common::expect_identical_rejection(&rejected, "a constructor argument fixes the cell's type");
+    let _ = std::fs::remove_dir_all(library);
+}
