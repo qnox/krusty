@@ -66,19 +66,18 @@ impl IrFile {
                 {
                     continue;
                 }
-                // A value class's receiver is its representation, which a null check would reject
-                // when the class wraps a nullable value.
-                if target.dispatch_receiver.is_some_and(|receiver| {
-                    self.class_id_by_name(receiver)
-                        .is_some_and(|class| self.classes[class as usize].is_value)
-                }) {
-                    continue;
-                }
                 let statement = self.functions[function as usize].ret == crate::types::Ty::Unit;
                 let mut operands = operands;
                 // The call checked its receiver before entering the member, whether or not the
                 // member reads `this`: the copy keeps that check unless the receiver cannot be null.
+                // A value class's receiver is its representation, which may be null and is never
+                // checked on entry.
+                let value_receiver = target.dispatch_receiver.is_some_and(|receiver| {
+                    self.class_id_by_name(receiver)
+                        .is_some_and(|class| self.classes[class as usize].is_value)
+                });
                 if target.dispatch_receiver.is_some()
+                    && !value_receiver
                     && !self.is_known_non_null(caller, operands[0], &allocated)
                 {
                     operands[0] = self.add_expr(IrExpr::NotNullAssert {
