@@ -323,6 +323,11 @@ pub fn compile_native(
     let artifacts = match options.produce {
         NativeProduct::Program => {
             let mut backend = CraneliftBackend::new(options.target)
+                .with_non_blocking_c_functions(
+                    stubs
+                        .non_blocking_symbols()
+                        .map_err(|error| failed(format!("link: {error}")))?,
+                )
                 .with_entry(Entry::Main)
                 .with_parallel(options.parallel);
             if let Some(actualization) = separate_actualization {
