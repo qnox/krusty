@@ -23,3 +23,5 @@ mod integer_conversion;
 mod monotonic_clock;
 #[path = "native_c_e2e/platform_posix.rs"]
 mod platform_posix;
+#[path = "native_c_e2e/wall_clock.rs"]
+mod wall_clock;

@@ -55,6 +55,7 @@ pub(super) fn binary_operation(intrinsic: CompilerIntrinsic) -> Option<FirBinary
         | CompilerIntrinsic::CharIsSurrogate(_)
         | CompilerIntrinsic::RadixToString { .. }
         | CompilerIntrinsic::SteadyTime(_)
+        | CompilerIntrinsic::WallClockNanos
         | CompilerIntrinsic::StringRangeEquals
         | CompilerIntrinsic::StringIndexOf { .. }
         | CompilerIntrinsic::StringReplaceChar

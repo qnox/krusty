@@ -741,6 +741,12 @@ impl<'a> BodyLowering<'a, '_, '_> {
                 };
                 return Some(self.runtime_call(symbol, &[], ret, &[]));
             }
+            Some(krusty::backend::BackendCompilerIntrinsic::WallClockNanos) => {
+                let (None, []) = (receiver, args) else {
+                    return Some(Err("a clock read with operands".into()));
+                };
+                return Some(self.runtime_call("kt_wall_clock_nanos", &[], ret, &[]));
+            }
             Some(krusty::backend::BackendCompilerIntrinsic::StringRangeEquals) => {
                 let operands = match (receiver, args, extension_receiver_parameter) {
                     (Some(this), [this_offset, other, other_offset, length], None) => {
