@@ -1612,3 +1612,115 @@ fn an_expanded_call_site_is_no_longer_registered_as_a_suspension() {
     assert!(matches!(ir.expr(call), IrExpr::Block { .. }));
     assert_eq!(ir.suspend_calls.get(&call), None);
 }
+
+/// A call of a function a plugin defines as a marker stands as a placeholder over its expansion,
+/// so the call that expands the enclosing library body can put the plugin's code there.
+#[test]
+fn a_call_of_a_plugin_marker_function_stands_as_a_placeholder_over_its_expansion() {
+    use crate::plugins::PluginMarkerStub;
+    use crate::types::Ty;
+
+    static STUB: PluginMarkerStub = PluginMarkerStub {
+        marker: "demo.marker",
+        consumed: 1,
+        reads_loaded_operand: false,
+    };
+    fn marker_function(ir: &mut IrFile) -> FunId {
+        // inline fun <reified T> marker() = 7
+        let seven = ir.add_expr(IrExpr::Const(IrConst::Int(7)));
+        let marker = ir.add_fun(crate::ir::IrFunction {
+            name: "marker".to_owned(),
+            params: Vec::new(),
+            ret: Ty::Int,
+            body: Some(seven),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: Vec::new(),
+        });
+        ir.inline_only_fns.insert(marker);
+        ir.facts_mut(marker).params = Some(crate::ir::FnParamInfo::source_names(Vec::new()));
+        ir.facts_mut(marker).reified_marker = Some(crate::ir::ReifiedMarkerFunction {
+            plugin: "demo",
+            marker: &STUB,
+        });
+        marker
+    }
+    fn call_of(ir: &mut IrFile, callee: FunId) -> (usize, u32) {
+        let site = ir.exprs.len();
+        let call = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::local(callee)),
+            dispatch_receiver: None,
+            args: Vec::new(),
+        });
+        (site, call)
+    }
+
+    let mut ir = IrFile::default();
+    let marker = marker_function(&mut ir);
+    let (site, call) = call_of(&mut ir, marker);
+    ir.inline_call_type_arguments
+        .insert(call, vec![("T".to_owned(), Ty::obj("demo/Foo"))]);
+    super::super::body_unit::inline_functions::expand_calls_from(&mut ir, site)
+        .expect("the marker call expands");
+    let IrExpr::PluginPlaceholder {
+        plugin,
+        kind,
+        exprs,
+        types,
+        ..
+    } = ir.expr(call).clone()
+    else {
+        panic!(
+            "the marker call stands as a placeholder: {:?}",
+            ir.expr(call)
+        );
+    };
+    assert_eq!((plugin, kind), ("demo", "demo.marker"));
+    assert_eq!(types, vec![Ty::obj("demo/Foo")]);
+    let [expansion] = exprs.as_slice() else {
+        panic!("one operand, the expansion: {exprs:?}");
+    };
+    assert!(matches!(ir.expr(*expansion), IrExpr::Block { .. }));
+}
+
+/// A marker call that does not bind exactly one type argument has no type for the plugin to plan.
+#[test]
+fn a_plugin_marker_call_without_its_type_argument_is_declined() {
+    use crate::plugins::PluginMarkerStub;
+    use crate::types::Ty;
+
+    static STUB: PluginMarkerStub = PluginMarkerStub {
+        marker: "demo.marker",
+        consumed: 1,
+        reads_loaded_operand: false,
+    };
+    let mut ir = IrFile::default();
+    let seven = ir.add_expr(IrExpr::Const(IrConst::Int(7)));
+    let marker = ir.add_fun(crate::ir::IrFunction {
+        name: "marker".to_owned(),
+        params: Vec::new(),
+        ret: Ty::Int,
+        body: Some(seven),
+        is_static: true,
+        dispatch_receiver: None,
+        param_checks: Vec::new(),
+    });
+    ir.inline_only_fns.insert(marker);
+    ir.facts_mut(marker).params = Some(crate::ir::FnParamInfo::source_names(Vec::new()));
+    ir.facts_mut(marker).reified_marker = Some(crate::ir::ReifiedMarkerFunction {
+        plugin: "demo",
+        marker: &STUB,
+    });
+    let site = ir.exprs.len();
+    ir.add_expr(IrExpr::Call {
+        callee: Box::new(Callee::local(marker)),
+        dispatch_receiver: None,
+        args: Vec::new(),
+    });
+    let declined = super::super::body_unit::inline_functions::expand_calls_from(&mut ir, site)
+        .expect_err("the plugin has no type to plan for");
+    assert!(
+        format!("{declined:?}").contains("does not bind exactly one type argument"),
+        "{declined:?}"
+    );
+}

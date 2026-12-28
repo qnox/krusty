@@ -97,6 +97,7 @@ impl BodyFirChecker<'_> {
         for marker in markers {
             checked.push(crate::fir::FirReifiedPluginMarker {
                 type_parameter: marker.type_parameter,
+                argument: marker.argument,
                 stubs: marker.stubs,
                 operand: self.synthesized_plugin_operand(span, cause, marker.operand.clone())?,
             });

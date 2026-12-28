@@ -262,6 +262,7 @@ fn assert_raw_and_prepared(
                     source: libraries,
                     dependency_facts: &hierarchy,
                     compiler_implemented: &|_| false,
+                    reified_marker: &|_| None,
                 },
             )
             .unwrap()

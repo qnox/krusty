@@ -412,6 +412,7 @@ fn official_sam_conversions_freeze_and_lower_file_initializer_and_prepared_frame
                     source: &libraries,
                     dependency_facts: &checked,
                     compiler_implemented: &|_| false,
+                    reified_marker: &|_| None,
                 },
             )
             .unwrap()

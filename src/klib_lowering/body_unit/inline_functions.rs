@@ -491,6 +491,31 @@ impl Expansion {
         else {
             unreachable!("the site was proved to be a call")
         };
+        // A call of a function a plugin defines as a marker keeps its expansion as the fallback
+        // of the placeholder that stands for the plugin's code, once the call site that expands
+        // the enclosing library body knows the type argument. A module the marker is called on
+        // is evaluated first, whichever code replaces the call.
+        let marker = ir.facts(function).reified_marker;
+        let mut marker_statements = Vec::new();
+        let marker_receiver = match args.first() {
+            Some(&receiver)
+                if marker.is_some() && ir.extension_receiver_fns.contains(&function) =>
+            {
+                let ty = ir.functions[function as usize]
+                    .params
+                    .first()
+                    .copied()
+                    .ok_or_else(|| {
+                        KlibBodyDeclineReason::SignatureMismatch(
+                            "a marker call has a receiver its function lacks".to_owned(),
+                        )
+                    })?;
+                let ty =
+                    crate::types::ty_subst_keep_unbound(ty, &Self::bindings(ir, site).arguments);
+                Some(self.declare(ir, &mut marker_statements, ty, receiver)?)
+            }
+            _ => None,
+        };
         let omitted = match &*callee {
             Callee::LocalWithDefaults { defaults, .. } => defaults.to_vec(),
             _ => Vec::new(),
@@ -591,6 +616,10 @@ impl Expansion {
                             .to_owned(),
                     )
                 })?;
+                if let (0, Some(receiver)) = (ordinal, marker_receiver) {
+                    operands.push(InlineOperand::Slot(receiver));
+                    continue;
+                }
                 let lambda = if spliced {
                     self.lambda(ir, argument, &mut statements)?
                 } else {
@@ -629,6 +658,39 @@ impl Expansion {
                 "an inline function's lambda parameter used other than by invoking it",
             ));
         }
+        if let Some(marker) = marker {
+            Self::stand_for_marker(ir, site, marker, marker_statements, &bindings)?;
+        }
+        Ok(())
+    }
+
+    /// Make `site`, the expansion of a call of the marker function `marker`, a placeholder for the
+    /// code its plugin plans for the call's type argument. The expansion stays as its operand: the
+    /// library's own code runs where the plugin plans nothing. `evaluated` are the statements that
+    /// run before either.
+    fn stand_for_marker(
+        ir: &mut IrFile,
+        site: ExprId,
+        marker: crate::ir::ReifiedMarkerFunction,
+        evaluated: Vec<ExprId>,
+        bindings: &TypeBindings,
+    ) -> Result<(), KlibBodyDeclineReason> {
+        let mut arguments = bindings.arguments.values();
+        let (Some(argument), None) = (arguments.next(), arguments.next()) else {
+            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a plugin marker call that does not bind exactly one type argument",
+            ));
+        };
+        let (expansion, _) = crate::ir::clone::clone_expression_dag(ir, site);
+        let mut exprs = vec![expansion];
+        exprs.extend(evaluated);
+        ir.exprs[site as usize] = IrExpr::PluginPlaceholder {
+            plugin: marker.plugin,
+            kind: marker.marker.marker,
+            exprs,
+            data: Vec::new(),
+            types: vec![*argument],
+        };
         Ok(())
     }
 

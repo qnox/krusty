@@ -19,7 +19,9 @@ use crate::types::{Ty, TypeName, TypeNameList};
 
 mod checked_klib_facts;
 mod function_facts;
-pub use function_facts::{FunctionFactColumn, FunctionFacts, IrVersionWrapper};
+pub use function_facts::{
+    FunctionFactColumn, FunctionFacts, IrVersionWrapper, ReifiedMarkerFunction,
+};
 mod checked_klib_sam;
 pub(crate) use checked_klib_facts::{CheckedKlibDependencyFacts, CheckedKlibTypeFacts};
 pub(crate) use checked_klib_sam::{CheckedKlibSamDeclaration, KlibSamKey};
@@ -1529,6 +1531,8 @@ impl InlineLambdaPlacement {
 pub struct IrReifiedPluginMarker {
     /// Position of the reified type parameter among the callee's declared type parameters.
     pub type_parameter: usize,
+    /// The type argument the call binds it to, which `operand` is planned for.
+    pub argument: Ty,
     /// The callee's name for it, as its body's markers carry it.
     pub parameter: String,
     pub stubs: &'static [crate::plugins::PluginMarkerStub],

@@ -34,6 +34,7 @@ fn template(
         source: libraries,
         dependency_facts: &hierarchy,
         compiler_implemented: &|_| false,
+        reified_marker: &|_| None,
     };
     lower_inline_template(ir, selected, libraries.inline_declaration_bodies(), callees)
         .expect("a KLIB function")
