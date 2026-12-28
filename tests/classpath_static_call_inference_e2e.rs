@@ -804,3 +804,35 @@ fn an_expected_result_does_not_retype_a_variable_a_class_argument_fixes() {
     }
     assert_eq!(output.trim(), "OK");
 }
+
+// The same rule for a construction: a library class's argument fixes the variable too.
+#[test]
+fn an_expected_result_does_not_retype_a_variable_a_constructor_argument_fixes() {
+    let stdlib = common::stdlib_jar();
+    let library = common::scratch_dir().expect("scratch directory");
+    let cell = library.join("Cell.kt");
+    std::fs::write(
+        &cell,
+        "package fixtures\n\nclass Cell<T>(val items: MutableList<T>)\n",
+    )
+    .expect("write the library source");
+    let output = library.join("classes");
+    let (code, stderr) = common::kotlinc_compile(&[
+        "-d".to_owned(),
+        output.display().to_string(),
+        cell.display().to_string(),
+    ])
+    .expect("kotlinc is provisioned");
+    assert_eq!(code, 0, "{stderr}");
+    let rejected = common::compiler_diagnostics(
+        &[(
+            "Use.kt",
+            "import fixtures.Cell\n\
+             fun take(cell: Cell<Number>) {}\n\
+             fun use(items: MutableList<Int>) = take(Cell(items))\n",
+        )],
+        &[output, stdlib],
+    );
+    common::expect_identical_rejection(&rejected, "a constructor argument fixes the cell's type");
+    let _ = std::fs::remove_dir_all(library);
+}

@@ -2623,11 +2623,22 @@ pub(crate) fn result_classifier_reaches(
 pub(crate) struct ExpectedResult<'a> {
     bindings: &'a GSigBinds,
     ty: Ty,
+    /// Variables an argument fixes exactly. The expectation does not widen them: the result is
+    /// checked against it afterwards.
+    argument_fixed: &'a crate::fx_hash::HashSet<String>,
 }
 
 impl<'a> ExpectedResult<'a> {
-    pub(crate) fn new(bindings: &'a GSigBinds, ty: Ty) -> Self {
-        Self { bindings, ty }
+    pub(crate) fn new(
+        bindings: &'a GSigBinds,
+        ty: Ty,
+        argument_fixed: &'a crate::fx_hash::HashSet<String>,
+    ) -> Self {
+        Self {
+            bindings,
+            ty,
+            argument_fixed,
+        }
     }
 }
 
@@ -2654,7 +2665,8 @@ pub(crate) fn widen_invariant_expected_bindings(
     // Declaration order, not map order: a widening is accepted against the bindings the earlier
     // formals already settled, so the outcome must not depend on iteration order.
     for (index, formal) in signature.formals.iter().enumerate() {
-        if explicit_type_arguments.fixes(index) {
+        if explicit_type_arguments.fixes(index) || expected.argument_fixed.contains(formal.as_str())
+        {
             continue;
         }
         let Some((&expected_argument, &inferred)) = expected

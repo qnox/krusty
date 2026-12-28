@@ -704,12 +704,7 @@ impl Checker<'_> {
                 {
                     let widening_bindings = result_bindings
                         .iter()
-                        // A variable an argument fixes exactly is not the expectation's to widen:
-                        // the result is checked against the expectation afterwards.
-                        .filter(|(formal, _)| {
-                            !nullable_flexible_roots.contains(formal.as_str())
-                                && !invariantly_fixed.contains(formal.as_str())
-                        })
+                        .filter(|(formal, _)| !nullable_flexible_roots.contains(formal.as_str()))
                         .map(|(formal, &binding)| (*formal, binding))
                         .collect::<crate::symbol_resolver::GSigBinds>();
                     crate::symbol_resolver::widen_invariant_expected_bindings(
@@ -718,7 +713,11 @@ impl Checker<'_> {
                         type_args,
                         &receiver_bindings,
                         &mut bindings,
-                        crate::symbol_resolver::ExpectedResult::new(&widening_bindings, expected),
+                        crate::symbol_resolver::ExpectedResult::new(
+                            &widening_bindings,
+                            expected,
+                            &invariantly_fixed,
+                        ),
                         |actual, bound| self.receiver_is_assignable(actual, bound),
                     );
                     // A nested generic call may already have a concrete probe type even though the

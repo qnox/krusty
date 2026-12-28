@@ -669,6 +669,7 @@ impl Checker<'_> {
                             crate::symbol_resolver::ExpectedResult::new(
                                 &expected_bindings,
                                 expected,
+                                &constraints.invariantly_fixed,
                             ),
                             |actual, bound| self.receiver_is_assignable(actual, bound),
                         );

@@ -3380,7 +3380,7 @@ mod tests {
             explicit_type_argument_count,
             &GSigBinds::default(),
             &mut bindings,
-            ExpectedResult::new(&expected_bindings, expected),
+            ExpectedResult::new(&expected_bindings, expected, &Default::default()),
             |actual, bound| bound == Ty::obj("kotlin/Any") || actual == bound,
         );
         bindings.get("T").copied()
