@@ -80,7 +80,7 @@ pub(crate) use declaration_inventory::record_referenced as record_referenced_val
 use descriptor_parameters::erase_descriptor;
 pub(crate) use inherited_default_calls::InheritedDefaultStatics;
 use krusty::fx_hash::{HashMap, HashSet};
-use krusty::ir::{Callee, ExprId, IrBinOp, IrExpr, IrFile, ValueClassAdapter};
+use krusty::ir::{Callee, ExprId, IrBinOp, IrConstructorAccess, IrExpr, IrFile, ValueClassAdapter};
 use krusty::jvm::method_descriptors::jvm_tys;
 use krusty::jvm::names::{method_descriptor, property_getter_name, type_descriptor};
 use krusty::jvm::physical_type::ir_ty_to_jvm;
@@ -1146,7 +1146,7 @@ pub(crate) fn lower_value_classes(
     // A NON-value class whose primary ctor has a value-class-typed param gets kotlinc's private-primary +
     // synthetic marker accessor ABI — recorded BEFORE erasure loses the value-class identity of the param.
     // Which slots count is `hidden_constructors::selecting_slots`.
-    let mut value_param_ctors: Vec<(TypeName, Vec<Ty>)> = Vec::new();
+    let mut value_param_ctors: Vec<(TypeName, bool, Vec<Ty>)> = Vec::new();
     for c in ir.classes.iter_mut() {
         if !c.is_value
             && !c.is_object
@@ -1155,7 +1155,9 @@ pub(crate) fn lower_value_classes(
         {
             // Capture the DECLARED ctor param types before the erase below rewrites them — the
             // class metadata constructor record must name the value classes.
-            value_param_ctors.push((c.fq_name, c.ctor_args.iter().map(|a| a.ty).collect()));
+            let hidden = !hidden_constructors::primary_is_merely_private(c, &ir.ctor_visibilities);
+            let declared = c.ctor_args.iter().map(|a| a.ty).collect();
+            value_param_ctors.push((c.fq_name, hidden, declared));
         }
         for fld in &mut c.fields {
             fld.ty = erase(&fld.ty, &under);
@@ -1184,10 +1186,18 @@ pub(crate) fn lower_value_classes(
         // A regular class's secondary-`<init>` value-class params erase too (`Test(x: String, s: S)` →
         // `(String, String)`); a value class's own secondary ctors were already consumed into static
         // `constructor-impl`s by `synth_value_members`, so this only touches regular classes.
+        let (class_is_enum, class_is_sealed) = (c.is_enum, c.is_sealed);
         for sc in c.secondary_ctors.iter_mut() {
             // Record the value-class fact BEFORE erasure: it drives kotlinc's private+marker ABI for
             // this constructor (a synthetic marker-disambiguated ctor keeps its own convention).
-            if !sc.synthetic && sc.params.iter().any(hides_constructor) {
+            if !sc.synthetic
+                && !hidden_constructors::secondary_is_merely_private(
+                    class_is_enum,
+                    class_is_sealed,
+                    sc,
+                )
+                && sc.params.iter().any(hides_constructor)
+            {
                 sc.vc_params = true;
             }
             parameter_guards::retain_secondary_constructor_guards(sc, &under);
@@ -1199,8 +1209,10 @@ pub(crate) fn lower_value_classes(
             }
         }
     }
-    for (internal, declared) in value_param_ctors {
-        ir.mark_value_param_ctor_name(internal);
+    for (internal, hidden, declared) in value_param_ctors {
+        if hidden {
+            ir.mark_value_param_ctor_name(internal);
+        }
         ir.record_vc_ctor_declared_params(internal, declared);
     }
 
@@ -1374,12 +1386,19 @@ pub(crate) fn lower_value_classes(
                 // A value class's own construction is `constructor-impl`, not the hidden-marker ABI
                 // used by an ordinary class whose selected constructor declares a value-class
                 // parameter.
-                let hides = primary_constructor_selection.hides_value_class(
-                    i as ExprId,
-                    *internal,
-                    ps,
-                    hides_constructor,
-                );
+                // A private constructor is reached like any other private one, decided by its
+                // caller where the call is emitted.
+                let private = ir
+                    .construction_targets
+                    .get(&(i as ExprId))
+                    .is_some_and(|target| target.access == IrConstructorAccess::Private);
+                let hides = !private
+                    && primary_constructor_selection.hides_value_class(
+                        i as ExprId,
+                        *internal,
+                        ps,
+                        hides_constructor,
+                    );
                 if !is_value_class_internal(*internal, &under) && hides {
                     value_class_parameter_constructions.push(i as ExprId);
                 }
