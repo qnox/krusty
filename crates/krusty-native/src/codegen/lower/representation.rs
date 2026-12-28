@@ -431,6 +431,27 @@ impl BodyLowering<'_, '_, '_> {
         source: Option<Ty>,
         target: Ty,
     ) -> Result<Option<Value>, Unsupported> {
+        self.convert_reading(value, source, target, BoxRead::Tested)
+    }
+
+    /// [`Self::convert`] of a reference some earlier cast already checked against `target`: a box
+    /// of a value class is read without asking its class again.
+    pub(super) fn convert_checked_reference(
+        &mut self,
+        value: Value,
+        source: Option<Ty>,
+        target: Ty,
+    ) -> Result<Option<Value>, Unsupported> {
+        self.convert_reading(value, source, target, BoxRead::Trusted)
+    }
+
+    fn convert_reading(
+        &mut self,
+        value: Value,
+        source: Option<Ty>,
+        target: Ty,
+        read: BoxRead,
+    ) -> Result<Option<Value>, Unsupported> {
         let values = self.file.values;
         let unboxed_source = source.and_then(|source| values.unboxed(source));
         let unboxed_target = values.unboxed(target);
@@ -455,7 +476,16 @@ impl BodyLowering<'_, '_, '_> {
                 let boxed = self.box_nullable(value, from, source)?;
                 self.convert_carriers(boxed, Some(any()), values.project(target))
             }
-            (None, Some(to)) => self.unbox_nullable(value, to, target),
+            (None, Some(to)) => {
+                // The literal `null` is no box to ask: it has no class, and what reads it never
+                // runs.
+                let read = if source == Some(Ty::Null) {
+                    BoxRead::Trusted
+                } else {
+                    read
+                };
+                self.unbox_nullable(value, to, target, read)
+            }
             (None, None) => self.convert_carriers(
                 value,
                 source.map(|source| values.project(source)),
@@ -491,6 +521,31 @@ impl BodyLowering<'_, '_, '_> {
         Ok(self.builder.block_params(merge)[0])
     }
 
+    /// The box `object` is of value class `class`: a reference of any other class, or `null`, is
+    /// not one, and reading the value out of it would read another object's memory. A reference a
+    /// cast already checked is passed as it is.
+    fn box_of_class(
+        &mut self,
+        object: Value,
+        class: TypeName,
+        read: BoxRead,
+    ) -> Result<Value, Unsupported> {
+        if read == BoxRead::Trusted {
+            return Ok(object);
+        }
+        let Some(descriptor) = self.file.type_descriptor(Ty::obj_name(class))? else {
+            return Ok(object);
+        };
+        let descriptor = self.data_address(descriptor);
+        let checked = self.runtime_call(
+            "kt_cast_non_null",
+            &[any(), any()],
+            any(),
+            &[object, descriptor],
+        )?;
+        Ok(checked.unwrap_or(object))
+    }
+
     /// The value in a box of value class `class`, where `target` carries it unboxed. A `null`
     /// reaching a `V?` carried as the value is that value's own `null`.
     fn unbox_nullable(
@@ -498,8 +553,10 @@ impl BodyLowering<'_, '_, '_> {
         object: Value,
         class: TypeName,
         target: Ty,
+        read: BoxRead,
     ) -> Result<Option<Value>, Unsupported> {
         if !target.is_nullable() {
+            let object = self.box_of_class(object, class, read)?;
             return self.unbox_value(object, class).map(Some);
         }
         let is_null = self.is_null(object);
@@ -511,6 +568,7 @@ impl BodyLowering<'_, '_, '_> {
             .brif(is_null, merge, &[BlockArg::Value(object)], present, &[]);
         self.continue_in(present);
         self.builder.seal_block(present);
+        let object = self.box_of_class(object, class, read)?;
         let value = self.unbox_value(object, class)?;
         self.builder.ins().jump(merge, &[BlockArg::Value(value)]);
         self.continue_in(merge);
@@ -579,7 +637,25 @@ impl BodyLowering<'_, '_, '_> {
             (Some(Carrier::Ref), Carrier::Scalar(_, _)) => {
                 // The TARGET's own type, not one recovered from its carrier: a carrier cannot tell
                 // a `UByte` from a `Boolean`, and each unboxes through its own descriptor.
-                let ty = target_ty.non_null();
+                let mut ty = target_ty.non_null();
+                // A value whose type is a type parameter bounded by a primitive or unsigned type
+                // (`T : Byte`, `T : UInt`) is read at another width by a conversion or a widening
+                // (`UInt.toInt()`, `a..b`). The box in hand is the bound's: it is unboxed as that
+                // type, which checks it, and the number is converted from there. Unboxing it as the
+                // target would reject a box that is exactly what it should be.
+                let mut converts_from = None;
+                if let Some(krusty::types::TyKind::TyParam(_, bound)) =
+                    source.map(|source| source.non_null().kind())
+                {
+                    let bound = bound.non_null();
+                    if bound != ty
+                        && box_suffix(bound).is_some()
+                        && self.carrier(bound) != Carrier::Ref
+                    {
+                        converts_from = Some(bound);
+                        ty = bound;
+                    }
+                }
                 let Some(suffix) = box_suffix(ty) else {
                     return Err(declined!("an unboxing to `{ty:?}`"));
                 };
@@ -592,7 +668,12 @@ impl BodyLowering<'_, '_, '_> {
                 if let Some(scalar) = unboxed {
                     self.unboxed_from.insert(scalar, (value, ty));
                 }
-                Ok(unboxed)
+                match (converts_from, unboxed) {
+                    (Some(bound), Some(unboxed)) if !self.terminated => {
+                        self.convert_carriers(unboxed, Some(bound), target_ty)
+                    }
+                    _ => Ok(unboxed),
+                }
             }
             (Some(Carrier::Scalar(from, signed)), Carrier::Scalar(to, _)) => {
                 Ok(Some(self.resize(value, from, signed, to)))
@@ -792,4 +873,13 @@ fun main() { loopGuarded(null) }
             "loop condition on guarded inline Boolean must unbox before brif"
         );
     }
+}
+
+/// Whether a reference read as a box of a value class has been asked its class already.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BoxRead {
+    /// Nothing asked: the read tests the box.
+    Tested,
+    /// A cast checked it: the read takes the payload.
+    Trusted,
 }
