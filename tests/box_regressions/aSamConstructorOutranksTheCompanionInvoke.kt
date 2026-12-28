@@ -1,0 +1,56 @@
+fun interface Interceptor {
+    fun intercept(chain: String): String
+
+    companion object {
+        inline operator fun invoke(crossinline block: (chain: String) -> String): Interceptor =
+            Interceptor { block(it) }
+    }
+}
+
+fun interface Named {
+    fun name(x: String): String
+
+    companion object {
+        operator fun invoke(x: Int): String = "int$x"
+
+        operator fun invoke(block: (String, String) -> String): String = "two"
+
+        operator fun invoke(block: (String) -> Int): String = "companion"
+    }
+}
+
+fun interface Source<T> {
+    fun get(): T
+
+    companion object {
+        operator fun <T> invoke(block: () -> T): String = "companion"
+    }
+}
+
+fun interface Extended {
+    fun get(): String
+
+    companion object
+}
+
+operator fun Extended.Companion.invoke(block: () -> String): String = "extension"
+
+val property = Named { x -> x }
+
+fun add(interceptor: Interceptor) = interceptor.intercept("K")
+
+inline fun addLambda(crossinline block: (String) -> String) =
+    add(Interceptor { chain -> block(chain) })
+
+fun box(): String {
+    val identity: (String) -> String = { it }
+    if (addLambda { "O" + it } != "OK") return "interceptor"
+    if (Named(1) != "int1") return "value"
+    if (Named { x, y -> x + y } != "two") return "arity"
+    if (Named { x -> x }.name("a") != "a") return "lambda"
+    if (Named(identity).name("b") != "b") return "function value"
+    if (property.name("c") != "c") return "property"
+    if (Source { 1 }.get() != 1) return "generic"
+    if (Extended { "e" }.get() != "e") return "extension"
+    return "OK"
+}

@@ -46,6 +46,37 @@ impl Checker<'_> {
         )
     }
 
+    /// Whether the SAM constructor of `classifier` is a candidate for these arguments. A lambda is
+    /// judged by its written parameters only: its result is checked after the constructor is chosen.
+    pub(super) fn sam_constructor_takes(
+        &self,
+        scope: &CheckerScope<'_>,
+        classifier: TypeName,
+        arguments: &[ExprId],
+        argument_types: &[Ty],
+    ) -> bool {
+        let ([argument], [actual]) = (arguments, argument_types) else {
+            return false;
+        };
+        let target = Ty::obj_name(classifier);
+        let Some(sam) = self.semantic_sam_signature(target) else {
+            return false;
+        };
+        let Expr::Lambda { params, .. } = self.file.expr(*argument) else {
+            return self.sam_argument_fits(scope, target, *actual, *argument);
+        };
+        let values =
+            sam.argument_parameters().len() - sam.context_count - usize::from(sam.has_receiver);
+        let arity_fits = params.len() == values || (params.is_empty() && values <= 1);
+        let TyKind::Fun(written) = actual.non_null().kind() else {
+            return arity_fits;
+        };
+        let sam_function = sam.argument_function_shape();
+        arity_fits
+            && (params.is_empty()
+                || self.written_lambda_parameters_fit(*argument, written, sam_function))
+    }
+
     pub(super) fn function_value_fits_selected_sam(
         &self,
         argument: ExprId,
