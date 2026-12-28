@@ -7,6 +7,10 @@ use super::common;
 
 const VISIBILITIES: [&str; 3] = ["public", "protected", "internal"];
 
+fn assert_accepted(source: &str) {
+    common::assert_accepted_like_kotlinc(source);
+}
+
 fn assert_matches_kotlinc(source: &str) {
     common::assert_named_error_blocks_match_kotlinc(&[("test.kt", source)]);
 }
@@ -71,7 +75,7 @@ fn a_written_setter_is_compared_with_the_overridden_setter() {
 /// A `val` has no setter to override, so a `var` that narrows its own setter is accepted.
 #[test]
 fn a_var_overriding_a_val_may_narrow_its_setter() {
-    assert_matches_kotlinc(
+    assert_accepted(
         "interface Tr { val roundTrips: Long; val closed: Boolean }\n\
          class Impl : Tr {\n\
          \x20   override var roundTrips = 0L\n\
@@ -266,7 +270,14 @@ fn a_suppressed_override_is_not_reported() {
          \x20   @Suppress(\"CANNOT_WEAKEN_ACCESS_PRIVILEGE\")\n\
          \x20   internal override fun f() {}\n\
          \x20   internal override fun g() {}\n\
-         }\n",
+         }\n\
+         open class P { open val a: Int = 0; open val b: Int = 0 }\n\
+         class Q : P() {\n\
+         \x20   @Suppress(\"CANNOT_WEAKEN_ACCESS_PRIVILEGE\")\n\
+         \x20   internal override val a: Int = 1\n\
+         \x20   internal override val b: Int = 1\n\
+         }\n\
+         class R(@Suppress(\"CANNOT_WEAKEN_ACCESS_PRIVILEGE\") internal override val a: Int) : P()\n",
     );
 }
 

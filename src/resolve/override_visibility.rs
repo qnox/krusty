@@ -14,7 +14,9 @@
 //! property is named `accessor` in the message, whatever its own name.
 
 use super::Checker;
-use crate::ast::{ClassDecl, DeclId, FunDecl, ModifierKeyword, PropDecl, PropParam};
+use crate::ast::{
+    AnnotationRef, ClassDecl, DeclId, ExprId, FunDecl, ModifierKeyword, PropDecl, PropParam,
+};
 use crate::diag::{DiagnosticName, Span};
 use crate::libraries::{FunctionInfo, PropKind, PropertyInfo};
 use crate::types::{Ty, TypeName, Visibility};
@@ -126,12 +128,14 @@ impl Checker<'_> {
         let span = self
             .visibility_modifier_span(function.span)
             .unwrap_or(function.name_span);
-        self.report_weakened(
-            weakening,
-            own,
-            (&function.name, self.member_owner_name(class, declaring)),
-            span,
+        let owner = self.member_owner_name(class, declaring);
+        let policies = self.push_declaration_policies(
+            &super::CheckerScope::root(),
+            &function.annotations,
+            &function.annotation_args,
         );
+        self.report_weakened(weakening, own, (&function.name, owner), span);
+        self.active_lexical_policies.truncate(policies);
     }
 
     /// Report an enum entry's method whose written visibility is below that of the enum member it
@@ -180,6 +184,7 @@ impl Checker<'_> {
                 receiver,
                 direct_supertypes,
                 &parameter.name,
+                (&parameter.annotations, &parameter.annotation_args),
                 |checker, implementation| checker.parameter_accessors(parameter, implementation),
             );
         }
@@ -193,6 +198,7 @@ impl Checker<'_> {
                 receiver,
                 direct_supertypes,
                 &property.name,
+                (&property.annotations, &property.annotation_args),
                 |checker, implementation| checker.declared_accessors(property, implementation),
             );
         }
@@ -204,6 +210,7 @@ impl Checker<'_> {
         receiver: Ty,
         direct_supertypes: &[Ty],
         name: &str,
+        annotations: (&[AnnotationRef], &[Vec<ExprId>]),
         accessors: impl FnOnce(&Self, &PropertyInfo) -> (Accessor, Option<Accessor>),
     ) {
         let source = self.fed_source();
@@ -259,6 +266,11 @@ impl Checker<'_> {
                 accessor.span,
             );
         };
+        let policies = self.push_declaration_policies(
+            &super::CheckerScope::root(),
+            annotations.0,
+            annotations.1,
+        );
         check(self, getter, |candidate| Some(candidate.visibility));
         if let Some(setter) = setter {
             check(self, setter, |candidate| {
@@ -268,6 +280,7 @@ impl Checker<'_> {
                     .then_some(candidate.setter_visibility)
             });
         }
+        self.active_lexical_policies.truncate(policies);
     }
 
     /// The accessors of a body property, each with the visibility it has and the place it is
