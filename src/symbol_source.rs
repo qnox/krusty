@@ -325,6 +325,16 @@ pub trait SymbolSource {
         false
     }
 
+    /// Whether the platform passes the one argument of this collection declaration erased, so a
+    /// call asserts no argument (`Map.get(key)`, `Collection.contains(element)`). A source that
+    /// knows no such platform signature leaves every argument checked.
+    fn erases_collection_argument(
+        &self,
+        _declaration: &crate::types::OverriddenDeclaration,
+    ) -> bool {
+        false
+    }
+
     /// The selected declaration record's own name, addressed by an already-bound declaration key.
     /// `None` means this source has no such declaration; `Some(None)` means its selected record
     /// has unknown name evidence and must shadow later sources. This projects the same normalized
@@ -700,6 +710,15 @@ impl SymbolSource for CompositeSource<'_> {
             .any(|child| child.api_withheld_callable(owner, name))
     }
 
+    fn erases_collection_argument(
+        &self,
+        declaration: &crate::types::OverriddenDeclaration,
+    ) -> bool {
+        self.children
+            .iter()
+            .any(|child| child.erases_collection_argument(declaration))
+    }
+
     fn companion_protected_member_exposure(&self, member: CompanionMember<'_>) -> Option<bool> {
         self.children
             .iter()
@@ -1025,6 +1044,13 @@ impl<'a> CachedCompositeSource<'a> {
 impl SymbolSource for CachedCompositeSource<'_> {
     fn numeric_class_actualizations(&self, internal: TypeName) -> Option<Vec<Ty>> {
         self.source.numeric_class_actualizations(internal)
+    }
+
+    fn erases_collection_argument(
+        &self,
+        declaration: &crate::types::OverriddenDeclaration,
+    ) -> bool {
+        self.source.erases_collection_argument(declaration)
     }
 
     fn precise_flexible_lower_constraint(&self) -> bool {
