@@ -35500,16 +35500,13 @@ impl<'a> Checker<'a> {
                                 false,
                                 Some(name),
                             )
-                        } else if let Some(lambda_receiver) = lambda_receiver {
-                            self.check_lambda_with_receiver_labeled(
-                                scope,
-                                x,
-                                lambda_receiver,
-                                pt.get(1..).unwrap_or_default(),
-                                Some(name),
-                            )
                         } else {
-                            self.check_lambda_against_selected_parameter(scope, (x, pt, expected_callable), (shape.as_ref(), i, call), name)
+                            self.check_lambda_against_selected_parameter(
+                                scope,
+                                (x, lambda_receiver, pt, expected_callable),
+                                (shape.as_ref(), i, call),
+                                name,
+                            )
                         }
                     }
                     _ => {
@@ -36070,13 +36067,7 @@ impl<'a> Checker<'a> {
             // A written function classifier (`Function1<Any?, *>`) is the same function shape.
             let expected = expected.map(|ty| self.declared_function_semantic_type(ty));
             if let Some(TyKind::Fun(signature)) = expected.map(|ty| ty.non_null().kind()) {
-                return self.check_lambda_with_function_type_labeled(
-                    scope,
-                    e,
-                    signature,
-                    false,
-                    implicit_label,
-                );
+                return self.check_literal_under_expected_type(scope, e, signature, implicit_label);
             }
             // A lambda literal `{ a, b -> body }` — type is `Fun(arity)`. Without an expected
             // function type, only a contextual one-parameter shape could introduce `it`, so a
