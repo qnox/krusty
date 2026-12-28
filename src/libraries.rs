@@ -2023,6 +2023,9 @@ pub struct LibraryType {
     /// substitutes an applied receiver into these templates before its single hierarchy BFS.
     pub supertype_templates: Vec<Ty>,
     pub constructors: Vec<LibraryMember>,
+    /// `HIDDEN`-deprecated constructors. They are never resolution candidates, but a rule that
+    /// reads a classifier's declared constructors still sees them, and may delegate to one.
+    pub hidden_constructors: Vec<LibraryMember>,
     /// Physical names that block an inherited Kotlin property without denoting one themselves,
     /// such as a private or static Java field.
     pub hidden_member_properties: HashSet<String>,
@@ -2238,6 +2241,7 @@ impl LibraryType {
             supertype_templates: Vec::new(),
             constructors: Vec::new(),
             hidden_member_properties: HashSet::default(),
+            hidden_constructors: Vec::new(),
             hidden_deprecated_callables: HashSet::default(),
             declared_callables: Default::default(),
             declared_callable_order: Vec::new(),
@@ -2597,6 +2601,7 @@ mod tests {
             supertype_templates: Vec::new(),
             constructors: vec![],
             hidden_member_properties: HashSet::default(),
+            hidden_constructors: Vec::new(),
             hidden_deprecated_callables: HashSet::default(),
             declared_callables: Default::default(),
             declared_callable_order: Vec::new(),
