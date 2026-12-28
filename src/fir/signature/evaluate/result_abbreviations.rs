@@ -74,9 +74,11 @@ pub(super) fn result_abbreviation<S: SignatureSemantics>(
             }
             let parameters = graph.operands(parameters);
             // An implicit `it` has an operand its function type may not take.
-            let written = (parameters.len() == function.params.len())
-                .then_some(parameters)
-                .unwrap_or_default();
+            let written = if parameters.len() == function.params.len() {
+                parameters
+            } else {
+                Default::default()
+            };
             let places = written
                 .iter()
                 .copied()
