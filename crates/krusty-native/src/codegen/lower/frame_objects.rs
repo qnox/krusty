@@ -131,10 +131,16 @@ impl BodyLowering<'_, '_, '_> {
     /// resolves to no heap object and is ignored.
     pub(super) fn stack_constructions(
         &self,
+        function: u32,
         locals: &LocalUses,
         in_frame: &HashMap<ExprId, u32>,
     ) -> HashSet<ExprId> {
         let mut constructions = HashSet::default();
+        // A suspend function's locals live in its continuation across a suspension, and a pointer
+        // into the frame would not survive one.
+        if self.file.ir.suspend_funs.contains(&function) {
+            return constructions;
+        }
         for (&slot, inits) in &locals.declarations {
             let [Some(construction)] = inits[..] else {
                 continue;
