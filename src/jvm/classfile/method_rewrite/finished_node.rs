@@ -120,6 +120,14 @@ impl ClassWriter {
                     .insert(0, (Node::Label(label), false));
                 node.unnamed_labels.push(label);
             }
+            for &offset in &source.builder.inlined_return_ends {
+                let label = node.new_label();
+                builder_labels
+                    .entry(offset)
+                    .or_default()
+                    .insert(0, (Node::Label(label), false));
+                node.inlined_return_ends.push(label);
+            }
         }
         for (range, first_local) in source.builder.inline_local_ranges() {
             let mut add_boundary = |offset| {
