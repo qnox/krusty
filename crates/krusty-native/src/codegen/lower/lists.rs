@@ -871,6 +871,7 @@ impl BodyLowering<'_, '_, '_> {
     /// [`FileLowering::implements_unwalkable_collection_of`].
     pub(super) fn iteration_member(
         &mut self,
+        site: u32,
         signature: super::super::super::intrinsics::FunctionSignature<'_>,
         receiver: u32,
         args: &[u32],
