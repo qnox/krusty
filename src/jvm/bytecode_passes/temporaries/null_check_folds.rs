@@ -451,6 +451,9 @@ pub(super) fn place_after_pops(
         for (k, &at) in run.iter().enumerate() {
             match body.list.node(at).clone() {
                 Node::Label(label) if held.contains(&label) => {}
+                // A line of removed dead code starts nowhere: it stands in front of the jump's
+                // label in kotlinc's list, so the `pop` goes after it.
+                Node::Line { start, .. } if !body.places(start) => {}
                 line @ Node::Line { start, .. } if held.contains(&start) => {
                     late.push(line);
                     body.list.remove(at);

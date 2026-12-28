@@ -96,7 +96,9 @@ impl Emitter<'_> {
         } = node
         {
             let baseline = code.stack_height();
+            let started_live = code.can_fall_through();
             self.emit_value(*producer, code);
+            self.mark_dead_bottom_completion(*producer, started_live, code);
             bottom_values::finish(
                 self.cw,
                 code,

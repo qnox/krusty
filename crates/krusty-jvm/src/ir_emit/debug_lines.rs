@@ -852,9 +852,32 @@ impl Emitter<'_> {
     /// `break` or `throw` the mark is dead code kotlinc still writes, and its line can survive
     /// (see `line_numbers::DeadLine`).
     pub(super) fn line_after_inlined_body(&self, expression: ExprId, code: &mut CodeBuilder) {
-        match self.ir.source_line(expression).filter(|_| code.is_dead()) {
+        // kotlinc marks the line only after a call of type `Nothing`; a body that returns
+        // something else after its lambda left (`also`, `takeIf`) only forgets the line.
+        let bottom = code.is_dead() && self.ends_in_an_exit(expression);
+        match self.ir.source_line(expression).filter(|_| bottom) {
             Some(line) if line != 0 => code.line_after_inlined_exit(self.inside_condition, line),
             _ => code.line_after_inline(self.inside_condition),
+        }
+    }
+
+    /// Whether the value an expansion ends in is itself an exit, as the result of a `Nothing`
+    /// call is. A condition that leaves (`takeIf { return }`) does not make the result one.
+    fn ends_in_an_exit(&self, expression: ExprId) -> bool {
+        match self.ir.expr(expression) {
+            IrExpr::Block { stmts, value } => value
+                .or_else(|| stmts.last().copied())
+                .is_some_and(|tail| self.ends_in_an_exit(tail)),
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } => self.ends_in_an_exit(*arg),
+            IrExpr::When { branches, .. } => {
+                branches.iter().any(|(condition, _)| condition.is_none())
+                    && branches.iter().all(|&(_, body)| self.ends_in_an_exit(body))
+            }
+            _ => self.diverges(expression),
         }
     }
 

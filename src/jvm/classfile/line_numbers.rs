@@ -512,6 +512,12 @@ impl CodeBuilder {
         self.dead_line.pending.clear();
     }
 
+    /// Keep the dead lines written where the code resumed, even when a line is marked there
+    /// before any instruction.
+    pub fn keep_dead_lines(&mut self) {
+        self.dead_line.revived = None;
+    }
+
     /// Set whether dead code keeps its last line and jump targets, returning the previous state.
     pub fn set_kept_dead_lines(&mut self, kept: bool) -> bool {
         std::mem::replace(&mut self.dead_line.kept, kept)
