@@ -1,0 +1,33 @@
+interface Wide { fun tag(): String }
+sealed interface Narrow : Wide {
+    class Left(val n: String) : Narrow { override fun tag() = "left $n" }
+    class Right(val l: Left) : Narrow { override fun tag() = "right ${l.n}" }
+}
+
+fun left(k: Any): Narrow.Left = Narrow.Left(k.toString())
+fun maybeRight(k: Any): Narrow.Right? = if (k == "r") Narrow.Right(left(k)) else null
+
+fun plain(k: Any): Wide {
+    val r: Wide = maybeRight(k) ?: left(3)
+    return r
+}
+
+fun overSafeCall(k: Any?): Wide {
+    val r: Wide = k?.let { maybeRight(it) } ?: left(4)
+    return r
+}
+
+fun overSafeCallWithBranches(k: Any?): Wide {
+    val r: Wide = k?.let { if (it is String) Narrow.Right(left(1)) else left(2) } ?: left(3)
+    return r
+}
+
+fun box(): String {
+    val results = listOf(plain("r"), plain("x"), overSafeCall("r"), overSafeCall("x"), overSafeCall(null))
+        .map { it.tag() }
+    if (results != listOf("right r", "left 3", "right r", "left 4", "left 4")) return "fail $results"
+    val branches = listOf(overSafeCallWithBranches("s"), overSafeCallWithBranches(7), overSafeCallWithBranches(null))
+        .map { it.tag() }
+    if (branches != listOf("right 1", "left 2", "left 3")) return "fail $branches"
+    return "OK"
+}
