@@ -345,7 +345,10 @@ impl Walker<'_> {
                 for argument in &class.base_args {
                     self.expr(*argument, scope);
                 }
-                let owner = Self::local_owner("anonymous", file.expr_spans[expression.0 as usize]);
+                let owner = Self::local_owner(
+                    crate::lifting_provenance::ANONYMOUS_OBJECT_OWNER_PREFIX,
+                    file.expr_spans[expression.0 as usize],
+                );
                 self.class_body(class, &owner, true);
             }
             _ => {
@@ -374,8 +377,8 @@ impl Walker<'_> {
     /// The sequence owner of a local class or anonymous object, keyed by where the file writes it.
     /// A declaration id is only unique within its declaration unit, while the sequences span the
     /// whole file: two units' anonymous objects would otherwise share one owner and number on.
-    fn local_owner(kind: &str, written: crate::diag::Span) -> String {
-        format!("{kind}@{}", written.lo)
+    fn local_owner(prefix: &str, written: crate::diag::Span) -> String {
+        format!("{prefix}{}", written.lo)
     }
 
     fn stmt(&mut self, statement: StmtId, scope: &Scope) {
@@ -419,8 +422,10 @@ impl Walker<'_> {
             Stmt::LocalClass(_) => {
                 if let Some(&declaration) = file.local_class_decls.get(&statement) {
                     if let Decl::Class(hoisted) = file.decl(declaration) {
-                        let owner =
-                            Self::local_owner("local", file.stmt_spans[statement.0 as usize]);
+                        let owner = Self::local_owner(
+                            crate::lifting_provenance::LOCAL_CLASS_OWNER_PREFIX,
+                            file.stmt_spans[statement.0 as usize],
+                        );
                         self.class_body(hoisted, &owner, false);
                     }
                 }
