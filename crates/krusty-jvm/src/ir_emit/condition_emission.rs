@@ -284,34 +284,15 @@ impl Emitter<'_> {
         diverges
     }
 
-    /// Read the operands from a provenance-tagged generic `when`. The lowering shape is an IR
-    /// invariant. A constant operand is fused like any other: kotlinc's `jumpIfFalse(false)` is a
-    /// `goto`, so `a > 0 && false` jumps both ways to the shared `iconst_0` and the method passes
-    /// leave `ifle L; L: iconst_0`, not an ordinary `when`'s two materialized branches.
+    /// The operands of a provenance-tagged `&&`/`||`; see
+    /// [`krusty::ir::IrFile::short_circuit_operands`]. A constant operand is fused like any other:
+    /// kotlinc's `jumpIfFalse(false)` is a `goto`, so `a > 0 && false` jumps both ways to the shared
+    /// `iconst_0` and the method passes leave `ifle L; L: iconst_0`, not an ordinary `when`'s two
+    /// materialized branches.
     fn short_circuit_operands(
         &self,
         expression: u32,
     ) -> Option<(u32, u32, krusty::ir::IrShortCircuitKind)> {
-        let kind = *self.ir.short_circuits.get(&expression)?;
-        let IrExpr::When { branches, .. } = self.ir.expr(expression) else {
-            panic!("short-circuit provenance must identify an IrExpr::When");
-        };
-        let [(Some(first), first_result), (None, else_result)] = branches.as_slice() else {
-            panic!("short-circuit provenance must retain two ordered branches");
-        };
-        let (second, sentinel, expected_sentinel) = match kind {
-            krusty::ir::IrShortCircuitKind::And => (*first_result, *else_result, false),
-            krusty::ir::IrShortCircuitKind::Or => (*else_result, *first_result, true),
-        };
-        let constant = |operand: u32| match self.ir.expr(operand) {
-            IrExpr::Const(IrConst::Boolean(value)) => Some(*value),
-            _ => None,
-        };
-        assert_eq!(
-            constant(sentinel),
-            Some(expected_sentinel),
-            "short-circuit sentinel must agree with its recorded operator"
-        );
-        Some((*first, second, kind))
+        self.ir.short_circuit_operands(expression)
     }
 }

@@ -1760,24 +1760,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// `while`, `do…while`, and the shape a lowered `for` takes: a loop whose `update` runs after
     /// the body at the `continue` target. Every jump is a real edge here — the `goto` scaffolding
     /// the C emitter needed for labels and updates is just what a control-flow graph is.
-    /// A loop's test, emitted into the block the current position is in: go round again or leave.
-    /// A condition that is never false takes no test at all, which is what keeps the exit of a
-    /// `while (true)` out of the graph.
-    fn loop_test(
-        &mut self,
-        cond: u32,
-        always: bool,
-        body_block: Block,
-        exit: Block,
-    ) -> Result<(), Unsupported> {
-        if always {
-            self.builder.ins().jump(body_block, &[]);
-            return Ok(());
-        }
-        self.branch_on(cond, body_block, exit)?;
-        Ok(())
-    }
-
     fn loop_statement(
         &mut self,
         cond: u32,
@@ -1879,11 +1861,15 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 Some(condition) => {
                     let then_block = self.builder.create_block();
                     let else_block = self.builder.create_block();
-                    if !self.branch_on(*condition, then_block, else_block)? {
+                    let reach = self.branch_on(*condition, then_block, else_block)?;
+                    if reach.on_true {
+                        self.continue_in(then_block);
+                        self.arm(*body, result, merge, &mut reaches_merge)?;
+                    }
+                    if !reach.on_false {
+                        self.terminate();
                         break;
                     }
-                    self.continue_in(then_block);
-                    self.arm(*body, result, merge, &mut reaches_merge)?;
                     self.continue_in(else_block);
                 }
                 None => {
