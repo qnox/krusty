@@ -9,8 +9,7 @@ use crate::types::{type_name, Ty, TyKind};
 #[test]
 fn a_compiled_interface_publishes_composable_parameter_flags() {
     // Built with kotlinc-wasm 2.5.0 and its official Compose plugin against runtime 1.12.1.
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/klib_composable_parameter_flags/host.klib");
+    let fixture = crate::klib_fixtures::composable_parameter_flags();
     let libraries = KlibLibraries::open(&[KlibLibraryInput::dependency(fixture)])
         .expect("open Compose fixture");
     let symbols = libraries.symbols(
