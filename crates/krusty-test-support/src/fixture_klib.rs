@@ -26,8 +26,36 @@ fn fixture_cache() -> PathBuf {
     }
 }
 
+/// The checkout this process runs in, found when it runs. A test binary may be built on one
+/// machine and run on another, where the checkout lives at a different path, so the path
+/// `CARGO_MANIFEST_DIR` froze into it can name a directory that does not exist. The checkout is
+/// the nearest ancestor of the working directory, else of the executable, that holds
+/// `kotlin-versions`, as `krusty::toolchain::checkout_root` finds it; the crate cannot call that
+/// without depending on krusty.
 fn workspace() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        let from_directory = std::env::current_dir()
+            .ok()
+            .and_then(|dir| checkout_above(&dir));
+        let from_executable = || {
+            std::env::current_exe()
+                .ok()
+                .and_then(|exe| checkout_above(exe.parent()?))
+        };
+        from_directory
+            .or_else(from_executable)
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+    })
+    .clone()
+}
+
+/// The nearest ancestor of `start`, itself included, that holds a `kotlin-versions` file.
+fn checkout_above(start: &Path) -> Option<PathBuf> {
+    start
+        .ancestors()
+        .find(|path| path.join("kotlin-versions").is_file())
+        .map(Path::to_path_buf)
 }
 
 /// The `lib/` directory of Kotlin `release`'s compiler distribution, provisioned under
@@ -448,4 +476,28 @@ pub fn cached_wasm_js_library(
         let _ = std::fs::remove_file(&staging);
     }
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod checkout_tests {
+    use super::checkout_above;
+
+    #[test]
+    fn the_checkout_is_the_nearest_ancestor_holding_the_versions_manifest() {
+        let root = std::env::temp_dir().join(format!("krusty-checkout-{}", std::process::id()));
+        let nested = root.join("crates/some-crate/src");
+        std::fs::create_dir_all(&nested).expect("create a nested directory");
+        std::fs::write(root.join("kotlin-versions"), "2.5.0\n").expect("write the manifest");
+        assert_eq!(checkout_above(&nested), Some(root.clone()));
+        assert_eq!(checkout_above(&root), Some(root.clone()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_directory_outside_any_checkout_has_none() {
+        let outside = std::env::temp_dir().join(format!("krusty-outside-{}", std::process::id()));
+        std::fs::create_dir_all(&outside).expect("create a directory");
+        assert_eq!(checkout_above(&outside), None);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
 }
