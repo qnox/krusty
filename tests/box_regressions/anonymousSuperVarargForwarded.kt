@@ -30,6 +30,14 @@ fun box(): String {
     val none = object : Words("e") {}
     if (none.joined() != "e") return "none ${none.joined()}"
 
+    var seen = ""
+    fun mark(value: String): String {
+        seen += value
+        return value
+    }
+    val marked = object : Words(mark("m"), mark("n"), mark("o")) {}
+    if (marked.joined() != "mno" || seen != "mno") return "marked ${marked.joined()} $seen"
+
     val array = arrayOf("p", "q")
     val spread = object : Words("s", *array, "r") {}
     array[0] = "changed"
