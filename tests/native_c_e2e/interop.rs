@@ -341,6 +341,7 @@ import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.CValuesRef
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.refTo
+import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.usePinned
 
 fun through(values: CValuesRef<ByteVar>?) = krusty_fixture_pointer(values)
@@ -359,6 +360,10 @@ fun box(): String {
     val viaParameter = through(bytes.refTo(1))
     if (viaParameter == null || viaParameter.rawValue.toLong() != element + 2) {
         return \"a parameter of CValuesRef type crossed as another address\"
+    }
+    val viaPointer = through(first.reinterpret<ByteVar>())
+    if (viaPointer == null || viaPointer.rawValue.toLong() != first.rawValue.toLong() + 1) {
+        return \"a pointer held as a CValuesRef crossed as another address\"
     }
     val none = through(null)
     if (none == null || none.rawValue.toLong() != 4096L) return \"null crossed as another address\"
