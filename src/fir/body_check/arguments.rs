@@ -1126,7 +1126,7 @@ impl BodyFirChecker<'_> {
                 let conversion = if named {
                     self.platform_producer_conversion(source, value, cause, target)
                 } else {
-                    self.platform_narrowing_conversion(None, cause, target)
+                    self.platform_narrowing_conversion(None, None, cause, target)
                 };
                 Ok(self.body.add_implicit_conversion(value, target, conversion))
             }
