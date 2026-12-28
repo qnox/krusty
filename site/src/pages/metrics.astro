@@ -4,6 +4,7 @@
 // measured instead of showing a number.
 import Base from "../layouts/Base.astro";
 import { collectMetrics, PLUGINS } from "../../scripts/metrics.mjs";
+import { readPluginSuites, readSupportedReleases, suiteUrl } from "../../scripts/plugins.mjs";
 
 const repo = "https://github.com/qnox/krusty";
 const title = "krusty metrics: byte equality, conformance, build time and memory";
@@ -30,9 +31,11 @@ const change = (kotlinc: number, krusty: number) => {
   return { text: delta === 0 ? "±0%" : `${delta > 0 ? "+" : "−"}${Math.abs(delta)}%`, worse: delta > 0 };
 };
 const newest = box?.versions[0];
-// The plugin table shows the newest release's corpora.
-const pluginResults = newest?.plugins ?? null;
-const pluginResult = (plugin: string, lane: string) => pluginResults?.find((r) => r.plugin === plugin && r.lane === lane);
+// The plugin table has a column per supported release.
+const releases = readSupportedReleases();
+const pluginSuites = readPluginSuites(PLUGINS.map(([id]) => id));
+const pluginReport = (release: string) => box?.versions.find((v) => v.version === release)?.plugins;
+const pluginResult = (release: string, plugin: string, lane: string) => pluginReport(release)?.find((r) => r.plugin === plugin && r.lane === lane);
 
 
 // The nightly corpus run that measured every project shown.
@@ -417,28 +420,37 @@ const slot = plotW / Math.max(1, runs.length - 1);
       <div class="section-head">
         <p class="eyebrow">Compiler plugins</p>
         <h2>Plugin tests</h2>
-        <p>Each plugin's box tests from JetBrains' Kotlin repository, compiled by krusty's built-in implementation of the plugin and by <code>kotlinc</code> with the real one{newest && <> (Kotlin {newest.version})</>}. A case counts only when krusty's classes are byte-identical to <code>kotlinc</code>'s. Cases <code>kotlinc</code> itself cannot run here are left out.</p>
+        <p>Each plugin's box tests, compiled by krusty's built-in implementation of the plugin and by <code>kotlinc</code> with the real one. A case counts only when krusty's classes are byte-identical to <code>kotlinc</code>'s. Cases <code>kotlinc</code> itself cannot run here are left out. These plugins ship with Kotlin, so the plugin version for a release is that release's.</p>
       </div>
-      {pluginResults ? (
-        <div class="table-scroll">
-          <table class="table-compact">
-            <thead><tr><th>Plugin</th><th class="num">Built-in implementation: byte-identical</th></tr></thead>
-            <tbody>
-              {PLUGINS.map(([id, name]) => {
-                const r = pluginResult(id, "rewrite");
-                return (
-                  <tr>
-                    <td>{name}</td>
-                    {r ? (
-                      <td class="num">{pct(r.identical, r.applicable)}<div class="sub">{share(r.identical, r.applicable)} cases</div></td>
-                    ) : <td class="na">not measured yet</td>}
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      ) : <p class="na">Not measured: no successful master CI run with plugin test reports was available when this page was built.</p>}
+      <div class="table-scroll">
+        <table class="table-compact">
+          <thead>
+            <tr>
+              <th>Plugin</th>
+              <th>Box tests</th>
+              {releases.map((release) => <th class="num">Kotlin {release}<div class="sub">plugin {release}, built-in</div></th>)}
+            </tr>
+          </thead>
+          <tbody>
+            {PLUGINS.map(([id, name]) => (
+              <tr>
+                <td>{name}</td>
+                <td>
+                  {pluginSuites.get(id)?.length
+                    ? pluginSuites.get(id)!.map((path) => <div><a href={suiteUrl(path, releases[0])}>Kotlin's own</a></div>)
+                    : <span class="na">none yet</span>}
+                </td>
+                {releases.map((release) => {
+                  const r = pluginResult(release, id, "rewrite");
+                  return r ? (
+                    <td class="num">{pct(r.identical, r.applicable)}<div class="sub">{share(r.identical, r.applicable)} cases</div></td>
+                  ) : <td class="na">not measured yet</td>;
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   </section>
 
