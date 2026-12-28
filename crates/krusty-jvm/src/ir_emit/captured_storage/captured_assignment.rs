@@ -30,7 +30,12 @@ pub(in crate::ir_emit) fn emit(
     } else {
         value
     };
-    if emitter.spills_operand_prefix(value) && emitter.contains_suspension_point(value) {
+    if emitter.spills_operand_prefix(value)
+        && emitter.contains_suspension_point(value)
+        && emitter.emit_cell_across_inlined_invoke(holder, elem, value, code)
+    {
+        // The holder stays on the stack and is saved with the operands beneath the invoke.
+    } else if emitter.spills_operand_prefix(value) && emitter.contains_suspension_point(value) {
         // A value holding a suspension point in the marked body of a `$$forInline` copy: kotlinc
         // evaluates the holder first and keeps it in a local across the call.
         let temps = emitter.spill_to_temps(&[holder, value], code);

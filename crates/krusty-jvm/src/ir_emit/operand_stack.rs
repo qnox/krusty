@@ -453,6 +453,82 @@ impl Emitter<'_> {
             .unwrap_or(0)
     }
 
+    /// Store into a captured cell the scalar `value` that is, or is computed from, an invoke of an
+    /// inline lambda in a body kept for inlining: the holder is evaluated once and kept on the
+    /// stack, saved top-first with the operands above it as the invoke is reached, and the
+    /// invoke's result stays the `Object` it returns until the holder is loaded back. `false`,
+    /// having written nothing, for any other value.
+    pub(super) fn emit_cell_across_inlined_invoke(
+        &mut self,
+        holder: u32,
+        elem: Ty,
+        value: u32,
+        code: &mut CodeBuilder,
+    ) -> bool {
+        if !ir_ty_to_jvm(&elem).is_jvm_scalar() {
+            return false;
+        }
+        let holder_ty = self.value_ty(holder);
+        if let Some(scalar) = self.inlined_invoke_scalar(value) {
+            let call = self.without_implicit_coercions(value);
+            self.emit_value(holder, code);
+            let held = self.spill_pushed_operands(&[holder_ty], code);
+            let raw = self.spill_erased_invoke_result(call, code);
+            load(holder_ty, held[0].0, code);
+            self.load_unboxed_invoke_result(value, raw, scalar, code);
+            self.release_operand_spills(&[held[0], raw]);
+            return true;
+        }
+        let IrExpr::PrimitiveBinOp { lhs, .. } = *self.ir.expr(value) else {
+            return false;
+        };
+        let IrExpr::RefGet {
+            holder: read_holder,
+            ..
+        } = *self.ir.expr(lhs)
+        else {
+            return false;
+        };
+        if !self.binary_operands_cross_inlined_invoke(value)
+            || !self.same_holder_read(read_holder, holder)
+        {
+            return false;
+        }
+        // `total += op(x)` pushes the holder, then the operands of the sum above it: the holder
+        // is saved with them as the invoke is reached.
+        self.emit_value(holder, code);
+        self.operand_base = vec![holder_ty];
+        self.emit_element_value(elem, value, code);
+        self.operand_base.clear();
+        true
+    }
+
+    /// Whether `a` and `b` read the same cell holder: the same field, or local, of the same
+    /// receiver, so that evaluating one yields what evaluating the other would.
+    fn same_holder_read(&self, a: u32, b: u32) -> bool {
+        a == b
+            || match (self.ir.expr(a), self.ir.expr(b)) {
+                (IrExpr::GetValue(x), IrExpr::GetValue(y)) => x == y,
+                (
+                    IrExpr::GetField {
+                        receiver: left,
+                        class: left_class,
+                        index: left_index,
+                    },
+                    IrExpr::GetField {
+                        receiver: right,
+                        class: right_class,
+                        index: right_index,
+                    },
+                ) => {
+                    left_class == right_class
+                        && left_index == right_index
+                        && self.same_holder_read(*left, *right)
+                }
+                _ => false,
+            }
+    }
+
     /// Whether `value` is a binary operation whose operands are pushed across an inlined invoke.
     pub(super) fn binary_operands_cross_inlined_invoke(&self, value: u32) -> bool {
         let IrExpr::PrimitiveBinOp { lhs, rhs, .. } = *self.ir.expr(value) else {
