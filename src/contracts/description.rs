@@ -9,7 +9,7 @@
 //! effects and to kotlinc's "error in contract description" findings.
 
 use super::{Condition, ConditionType, Contract, Effect, InvocationKind, ParamRef, ReturnsValue};
-use crate::ast::{BinOp, Expr, ExprId, File, Stmt, TypeRef};
+use crate::ast::{BinOp, Expr, ExprId, File, Stmt, TypeRef, UnOp};
 
 /// A member of the contract DSL, identified by the declaration a call selected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,6 +94,9 @@ pub enum TermKind {
     /// A simple or dot-qualified name: `x`, `this`, `this@f`, `InvocationKind.EXACTLY_ONCE`.
     Name(Vec<String>),
     Bool(bool),
+    /// A literal other than `null` and a boolean, spelled as kotlinc renders it in a contract
+    /// diagnostic (`Int(10)`, `String(a)`).
+    Constant(String),
     Null,
     Is {
         operand: TermId,
@@ -125,6 +128,9 @@ pub struct DescriptionOwner<'a> {
     pub params: &'a [String],
     pub name: &'a str,
     pub has_receiver: bool,
+    /// The simple name of the class a member function is declared in: `this@Class`
+    /// names its dispatch receiver, as `this@name` names an extension receiver.
+    pub dispatch_class: Option<&'a str>,
 }
 
 /// The decoded description: the contract when every statement is a valid effect, and kotlinc's
@@ -195,6 +201,24 @@ impl Description {
                 qualified_name(file, e).map_or(TermKind::Other, TermKind::Name)
             }
             Expr::BoolLit(value) => TermKind::Bool(*value),
+            Expr::IntLit(value) => TermKind::Constant(format!("Int({value})")),
+            Expr::LongLit(value) => TermKind::Constant(format!("Long({value})")),
+            Expr::DoubleLit(value) => TermKind::Constant(format!("Double({value})")),
+            Expr::CharLit(unit) => {
+                TermKind::Constant(format!("Char({})", String::from_utf16_lossy(&[*unit])))
+            }
+            Expr::StringLit(text) => text.as_str().map_or(TermKind::Other, |text| {
+                TermKind::Constant(format!("String({text})"))
+            }),
+            Expr::Unary {
+                op: UnOp::Neg,
+                operand,
+            } if matches!(file.expr(*operand), Expr::IntLit(_)) => {
+                let Expr::IntLit(value) = file.expr(*operand) else {
+                    unreachable!("guarded by the match above")
+                };
+                TermKind::Constant(format!("Int(-{value})"))
+            }
             Expr::NullLit => TermKind::Null,
             Expr::Is {
                 operand,
@@ -368,7 +392,7 @@ impl<'a> Decoder<'a, '_> {
         let param = match &self.term(lambda).kind {
             TermKind::Name(segments) if segments.len() == 1 => self
                 .param_ref(&segments[0])
-                .ok_or_else(|| Some((self.statement, reference_error(&segments[0]))))?,
+                .ok_or_else(|| Some((self.statement, self.reference_error(&segments[0]))))?,
             _ => {
                 return Err(Some((
                     self.statement,
@@ -403,14 +427,18 @@ impl<'a> Decoder<'a, '_> {
                 Box::new(self.condition(rhs)?),
             )),
             &TermKind::Equality { lhs, rhs, negated } => {
-                let (value, null) = if matches!(self.term(rhs).kind, TermKind::Null) {
-                    (lhs, rhs)
-                } else {
-                    (rhs, lhs)
+                // kotlinc accepts only `value == null` and `value != null` as an equality
+                // condition: the right-hand side is the one it checks.
+                let message = match &self.term(rhs).kind {
+                    TermKind::Null => None,
+                    TermKind::Constant(rendered) => Some(format!("{rendered}is not a null.")),
+                    TermKind::Bool(value) => Some(format!("Boolean({value})is not a null.")),
+                    _ => Some("'<expression>' is not a constant reference.".to_string()),
                 };
-                if !matches!(self.term(null).kind, TermKind::Null) {
-                    return Err(None);
+                if let Some(message) = message {
+                    return Err(Some((self.statement, message)));
                 }
+                let value = lhs;
                 Ok(Condition::IsNull {
                     param: self.reference(value)?,
                     negated,
@@ -443,7 +471,19 @@ impl<'a> Decoder<'a, '_> {
             return Err(None);
         };
         self.param_ref(name)
-            .ok_or_else(|| Some((self.statement, reference_error(name))))
+            .ok_or_else(|| Some((self.statement, self.reference_error(name))))
+    }
+
+    fn reference_error(&self, name: &str) -> String {
+        // A label that names no enclosing receiver of a member's contract is unresolved, as in
+        // kotlinc; a bare `this` is still the contract builder.
+        if name.starts_with("this@")
+            && !self.owner.has_receiver
+            && self.owner.dispatch_class.is_some()
+        {
+            return "can't resolve 'this' reference.".to_string();
+        }
+        reference_error_text(name)
     }
 
     fn param_ref(&self, name: &str) -> Option<ParamRef> {
@@ -451,6 +491,14 @@ impl<'a> Decoder<'a, '_> {
             && (name == "this" || name.strip_prefix("this@") == Some(self.owner.name))
         {
             return Some(ParamRef::Receiver);
+        }
+        if !self.owner.has_receiver {
+            if let Some(class) = self.owner.dispatch_class {
+                // Bare `this` is the contract lambda's `ContractBuilder`, not the instance.
+                if name.strip_prefix("this@") == Some(class) {
+                    return Some(ParamRef::Receiver);
+                }
+            }
         }
         self.owner
             .params
@@ -460,7 +508,7 @@ impl<'a> Decoder<'a, '_> {
     }
 }
 
-fn reference_error(name: &str) -> String {
+fn reference_error_text(name: &str) -> String {
     if name == "this" || name.starts_with("this@") {
         "'this' can only be a qualified reference to the extension receiver of contract owner.."
             .to_string()

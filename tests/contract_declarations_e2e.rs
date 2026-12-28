@@ -110,6 +110,116 @@ fun inPlaceTwice(block: () -> Unit) {
 }
 
 #[test]
+fn a_member_description_names_its_dispatch_receiver_only_by_qualified_this() {
+    assert_matches_kotlinc(
+        "interface B
+open class A {
+    fun qualified(): Boolean {
+        contract { returns(true) implies (this@A is B) }
+        return this is B
+    }
+    fun bare(): Boolean {
+        contract { returns(true) implies (this is B) }
+        return this is B
+    }
+    fun otherClass(): Boolean {
+        contract { returns(true) implies (this@B is B) }
+        return this is B
+    }
+}
+",
+    );
+}
+
+/// kotlinc spells a non-constant right-hand side of such an equality by its FIR node's identity
+/// (`'org.jetbrains.kotlin.fir....Impl@6d64b553'`); both ledgers compare with that spelling
+/// replaced by one placeholder.
+fn without_node_identity(ledger: Vec<String>) -> Vec<String> {
+    ledger
+        .into_iter()
+        .map(|line| match line.find("'org.jetbrains.kotlin.fir.") {
+            Some(start) => {
+                let end = line[start + 1..].find('\'').map_or(line.len(), |i| start + 1 + i + 1);
+                format!("{}'<expression>'{}", &line[..start], &line[end..])
+            }
+            None => line,
+        })
+        .collect()
+}
+
+#[test]
+fn an_equality_condition_must_compare_with_null() {
+    let source = format!(
+        "{PRELUDE}
+open class Result {{
+    val someProperty: Int = 10
+    fun member(): Boolean {{
+        contract {{ returns(true) implies (this@Result.someProperty == 10) }}
+        return this@Result.someProperty == 10
+    }}
+}}
+fun parameter(x: Int): Boolean {{
+    contract {{ returns(true) implies (x == 10) }}
+    return x == 10
+}}
+fun negated(x: Int?): Boolean {{
+    contract {{ returns(true) implies (x != 10) }}
+    return x != 10
+}}
+fun text(x: Any?): Boolean {{
+    contract {{ returns(true) implies (x == \"s\") }}
+    return true
+}}
+fun character(x: Any?): Boolean {{
+    contract {{ returns(true) implies (x == 'c') }}
+    return true
+}}
+fun boolean(x: Any?): Boolean {{
+    contract {{ returns(true) implies (x == true) }}
+    return true
+}}
+fun long(x: Any?): Boolean {{
+    contract {{ returns(true) implies (x == 10L) }}
+    return true
+}}
+fun double(x: Any?): Boolean {{
+    contract {{ returns(true) implies (x == 1.5) }}
+    return true
+}}
+fun minusOne(x: Any?): Boolean {{
+    contract {{ returns(true) implies (x == -1) }}
+    return true
+}}
+fun otherParameter(x: Int, y: Int): Boolean {{
+    contract {{ returns(true) implies (x == y) }}
+    return x == y
+}}
+fun nullOnTheLeft(x: Any?): Boolean {{
+    contract {{ returns(true) implies (null == x) }}
+    return x == null
+}}
+fun againstNull(x: Int?): Boolean {{
+    contract {{ returns(true) implies (x != null) }}
+    return x != null
+}}
+fun identity(x: Int?): Boolean {{
+    contract {{ returns(true) implies (x !== null) }}
+    return x !== null
+}}
+"
+    );
+    let sources = [("main.kt", source.as_str())];
+    let expected = without_node_identity(common::reference_error_ledger(&sources, &[]));
+    assert!(!expected.is_empty(), "kotlinc reported no error");
+    assert_eq!(
+        without_node_identity(common::krusty_error_ledger_with_args(&sources, &[])),
+        expected,
+        "krusty's ledger against kotlinc {}",
+        krusty::kotlin_version::environment_release()
+    );
+}
+
+#[test]
 fn a_description_call_is_an_effect_only_when_it_selects_the_dsl() {
     assert_matches_kotlinc(
         "fun ContractBuilder.callsInPlace(block: () -> Unit, times: Int): CallsInPlace =

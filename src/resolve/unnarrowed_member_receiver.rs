@@ -389,7 +389,31 @@ impl Checker<'_> {
                 Ty::nullable(Ty::obj("kotlin/Any")),
             );
         }
+        self.record_unnarrowed_receiver_operand(scope, operand, actual);
         actual
+    }
+
+    /// A cast operand that reads `this` (or another receiver) through a flow smart cast keeps its
+    /// declared type under the cast, as a smart-cast value read does: kotlinc binds the smart-cast
+    /// receiver to a temporary there instead of reading it again.
+    fn record_unnarrowed_receiver_operand(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        operand: ExprId,
+        actual: Ty,
+    ) {
+        let Some(path) = self
+            .flow_read_path(operand)
+            .filter(|path| path.segments.is_empty() && matches!(path.root, PathRoot::Receiver(_)))
+        else {
+            return;
+        };
+        let declared = StablePathRead::new(self)
+            .declared_ty(scope, &path)
+            .filter(|&declared| declared != actual && !declared.mentions_error());
+        if declared.is_some() {
+            self.record_unnarrowed_read(operand, declared);
+        }
     }
 
     /// Check the operand of a cast (`as` / `as?`) and resolve the cast target it is checked against.
