@@ -17,6 +17,7 @@ copyright or SPDX line, or a `Third-party:` marker, and its path is missing from
 | Kotlin/Native runtime and standard library behaviour: `HashMap`, `HashSet`, collections | `crates/krusty-native/runtime/krusty_maps.c`, `krusty_collections.c` | Apache 2.0 | yes |
 | ASM (`org.objectweb.asm`): `Frame`, `Interpreter`, `InsnList`, `LocalVariablesSorter` | `src/jvm/bytecode_passes/analysis/frame.rs`, `src/jvm/bytecode_passes/insn_list.rs`, `src/jvm/inliner/local_sorter.rs` | BSD-3-Clause | no |
 | Kotlin compiler (kotlinc) ports and mirrors | `src/jvm/jvm_class_map.rs`, `src/jvm/method_node.rs`, `src/jvm/bytecode_passes/**`, `src/jvm/inliner/**`, `crates/krusty-jvm/src/ir_emit/frame_map.rs` | Apache 2.0 | no |
+| Kotlin/Native platform definitions (`.def` files of `posix`, `iconv`, `linux`), from which `scripts/platform-libraries.sh` builds the platform-library klibs that ship in the compiler archives | `scripts/platform-libraries.sh` | Apache 2.0 | yes |
 | Kotlin compiler box tests | `tests/box_data/` (see `tests/box_data/PROVENANCE.md`) | Apache 2.0 | no |
 | LLVM compiler headers | `crates/krusty-native/src/cinterop/include/` | Apache 2.0 with LLVM Exceptions | no |
 | Unicode character data (Unicode 15.1.0) | `crates/krusty-native/runtime/krusty_regex_decomposition_data.c` | Unicode License v3 | yes |
@@ -267,7 +268,7 @@ is preserved.
 Copyright JetBrains s.r.o. and Kotlin Programming Language contributors. The runtime's `HashMap`
 and `HashSet` follow the Kotlin/Native sources `HashMap.kt` and `HashSet.kt` (JetBrains/kotlin
 v2.4.10), and the JVM backend's bytecode passes, class mapping and inliner follow kotlinc's own.
-The files were rewritten in C and Rust, so they are modified from the originals. The Apache License
+The files were rewritten in C and Rust, so they are modified from the originals. The platform-library klibs in the compiler archives are generated from the Kotlin/Native distribution's `.def` files (copyright JetBrains s.r.o.), so they carry declarations derived from them. The Apache License
 2.0 is in `LICENSE`. The Kotlin project has no NOTICE file.
 
 ## ASM (BSD-3-Clause)
