@@ -153,17 +153,18 @@ fn a_legacy_atomicfu_loop_adapts_its_erased_values_to_their_uses() {
 
 /// A krusty compilation of `main`, a friend of the published coroutines library, whose program
 /// kotlinc-native has built and run to print OK.
-struct Compilation {
+pub(crate) struct Compilation {
     root: std::path::PathBuf,
-    target: krusty_native::NativeTarget,
+    pub(crate) target: krusty_native::NativeTarget,
     coroutines: std::path::PathBuf,
     atomicfu: std::path::PathBuf,
+    platform: Option<std::path::PathBuf>,
     main: &'static str,
 }
 
 impl Compilation {
     /// `None` without a Native distribution.
-    fn against_coroutines(main: &'static str) -> Option<Self> {
+    pub(crate) fn against_coroutines(main: &'static str) -> Option<Self> {
         let Some(root) = std::env::var_os("KRUSTY_KOTLIN_NATIVE").map(std::path::PathBuf::from)
         else {
             assert!(
@@ -198,21 +199,56 @@ impl Compilation {
             target,
             coroutines,
             atomicfu,
+            platform: None,
             main,
         })
     }
 
+    /// The same compilation linking the platform `posix` library, which the library's own bodies
+    /// call (`pthread_cond_init` of its native mutex), as krusty's carried library replaces it.
+    pub(crate) fn with_platform_libraries(mut self) -> Self {
+        self.platform = Some(
+            self.root
+                .join("klib/platform/linux_x64/org.jetbrains.kotlin.native.platform.posix"),
+        );
+        self
+    }
+
     /// Emit the program through `backend`, requiring no diagnostic.
-    fn emit<B: krusty::backend::Backend>(&self, backend: &B) -> Vec<krusty::backend::Artifact> {
-        let libraries = KlibLibraries::open(&[
+    pub(crate) fn emit<B: krusty::backend::Backend>(
+        &self,
+        backend: &B,
+    ) -> Vec<krusty::backend::Artifact> {
+        let mut inputs = vec![
             KlibLibraryInput::platform_stdlib(
                 self.root.join("klib/common/stdlib"),
                 KlibStdlibSemantics::Native,
             ),
             KlibLibraryInput::friend(self.coroutines.clone()),
             KlibLibraryInput::dependency(self.atomicfu.clone()),
-        ])
-        .expect("read the coroutines library's declarations");
+        ];
+        let libraries = match &self.platform {
+            None => {
+                KlibLibraries::open(&inputs).expect("read the coroutines library's declarations")
+            }
+            Some(posix) => {
+                inputs.push(KlibLibraryInput::dependency(posix.clone()));
+                let platform = krusty_native::PlatformLibraries::prebuilt(
+                    krusty::kotlin_version::environment_release(),
+                    self.target,
+                )
+                .expect("the carried platform libraries");
+                krusty_native::NativeKlibInputs::open_with_platform(
+                    &inputs,
+                    self.target,
+                    krusty::klib_libraries::KlibSignatureLink::default(),
+                    &platform,
+                )
+                .map(krusty_native::NativeKlibInputs::into_parts)
+                .expect("read the coroutines library's declarations")
+                .0
+            }
+        };
         let mut diags = DiagSink::new();
         let analysis = krusty::frontend::analyze_source_set_streaming(
             &[krusty::source::SourceInput::kotlin(self.main).with_file_stem("Main")],
