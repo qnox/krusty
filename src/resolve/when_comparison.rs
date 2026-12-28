@@ -28,8 +28,8 @@ impl Checker<'_> {
 
     /// Whether subject and condition values can be compared with Kotlin equality.
     pub(super) fn when_values_comparable(&self, subject: Ty, condition: Ty) -> bool {
-        let subject = subject.non_null();
-        let condition = condition.non_null();
+        let subject = subject.non_null().through_scalar_bound();
+        let condition = condition.non_null().through_scalar_bound();
         subject == condition
             || Ty::promote(subject, condition).is_some()
             || self.when_objs_comparable(subject, condition)

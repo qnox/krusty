@@ -22213,6 +22213,8 @@ pub(crate) fn binary_result_with(
     }
     Ok(match op {
         BinOp::And | BinOp::Or => {
+            // An operand typed by a `Boolean`-bounded parameter is a `Boolean`.
+            let (lt, rt) = (lt.through_scalar_bound(), rt.through_scalar_bound());
             if (lt == Ty::Boolean && matches!(rt, Ty::Boolean | Ty::Nothing))
                 || (rt == Ty::Boolean && lt == Ty::Nothing)
                 || (lt == Ty::Nothing && rt == Ty::Nothing)

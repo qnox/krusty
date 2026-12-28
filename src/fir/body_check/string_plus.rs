@@ -90,7 +90,13 @@ impl super::BodyFirChecker<'_> {
         source: crate::ast::ExprId,
         value: crate::fir::FirExprId,
     ) -> crate::fir::FirExprId {
-        if !self.info.intersection_override_results.contains(&source) {
+        // A value of an unsigned-bounded type parameter is appended as the reference it is, as
+        // kotlinc appends it, and so prints as the unsigned number rather than as its carrier.
+        let unsigned_parameter = self.body.expr(value).is_some_and(|operand| {
+            let ty = operand.ty.get();
+            ty.ty_param_bound().is_some() && ty.through_scalar_bound().is_unsigned()
+        });
+        if !unsigned_parameter && !self.info.intersection_override_results.contains(&source) {
             return self.smart_cast_operand(source, value);
         }
         let Some(origin) = self.body.expr(value).map(|operand| operand.origin) else {

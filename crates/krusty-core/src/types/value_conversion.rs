@@ -31,10 +31,18 @@ pub fn value_conversion(actual: Ty, target: Ty) -> Option<ValueConversion> {
     if actual == target || matches!(actual, Ty::Nothing | Ty::Null) {
         return None;
     }
+    // An operation reads a value of a scalar-bounded type parameter (`T : Int`) as that scalar. A
+    // target may hold the parameter as a reference, so reading it as the scalar is a conversion
+    // too, not only widening it further; `Char` is read as its `Int` code the same way.
+    let scalar = actual.through_scalar_bound();
     if target == Ty::Unit {
         Some(ValueConversion::CoerceToUnit)
-    } else if target.accepts_numeric(actual)
-        || (target == Ty::Int && matches!(actual, Ty::Byte | Ty::Short))
+    } else if (scalar != target && target.accepts_numeric(scalar))
+        || (target == Ty::Int && matches!(scalar, Ty::Byte | Ty::Short))
+        // An unsigned value is held as the same value class either way.
+        || (scalar != actual
+            && !scalar.is_unsigned()
+            && (target == scalar || (target == Ty::Int && scalar == Ty::Char)))
     {
         Some(ValueConversion::NumericWidening)
     } else if matches!(
@@ -68,5 +76,22 @@ mod tests {
             Some(ValueConversion::NumericWidening)
         );
         assert_eq!(value_conversion(Ty::Char, Ty::Int), None);
+    }
+
+    #[test]
+    fn a_scalar_bound_type_parameter_widens_as_its_bound() {
+        let bounded = Ty::ty_param("T", Ty::Int);
+        assert_eq!(
+            value_conversion(bounded, Ty::Long),
+            Some(ValueConversion::NumericWidening)
+        );
+        assert_eq!(
+            value_conversion(bounded, Ty::Int),
+            Some(ValueConversion::NumericWidening)
+        );
+        assert_eq!(
+            value_conversion(Ty::ty_param("C", Ty::Char), Ty::Int),
+            Some(ValueConversion::NumericWidening)
+        );
     }
 }

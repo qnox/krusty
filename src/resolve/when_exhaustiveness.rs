@@ -51,7 +51,9 @@ impl Checker<'_> {
             (Some(subject), false) if matches!(self.file.expr(cnd), Expr::Call { .. }) => {
                 self.equality_operand_type(scope, subject, cnd)
             }
-            (Some(subject), false) => self.expr_expected(scope, cnd, subject),
+            (Some(subject), false) => {
+                self.expr_expected(scope, cnd, subject.through_scalar_bound())
+            }
             _ => self.expr(scope, cnd),
         }
     }

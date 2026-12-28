@@ -1959,9 +1959,16 @@ impl BodyFirChecker<'_> {
         receiver: FirReceiver,
         target: Option<Ty>,
     ) -> Result<Option<FirConversion>, BodyCheckFailure> {
-        if receiver.conversion.is_some() {
-            return Ok(receiver.conversion);
-        }
+        // A bound view converts nothing, so a selected operation on a wider scalar than the bound
+        // (`x + 2L` with `x: T`, `T : Int`) still widens the value.
+        let view = match receiver.conversion {
+            Some(FirConversion {
+                kind: FirConversionKind::BoundView { .. },
+                ..
+            }) => receiver.conversion,
+            Some(conversion) => return Ok(Some(conversion)),
+            None => None,
+        };
         let target =
             target.ok_or_else(|| self.failure(span, BodyCheckFailureKind::UnsupportedCallShape))?;
         let actual = self
@@ -1974,14 +1981,26 @@ impl BodyFirChecker<'_> {
             || actual.ty.get().non_null().kotlin_class_internal()
                 == Some(crate::types::type_name("kotlin/Unit"));
         if actual_is_unit && target.get().is_reference() {
-            return Ok(self
-                .unit_effect_requires_value(receiver.value)
-                .then_some(FirConversion {
-                    origin: cause,
-                    kind: FirConversionKind::CoerceToUnit,
-                }));
+            return Ok(view.or_else(|| {
+                self.unit_effect_requires_value(receiver.value)
+                    .then_some(FirConversion {
+                        origin: cause,
+                        kind: FirConversionKind::CoerceToUnit,
+                    })
+            }));
         }
-        Ok(self.selected_type_conversion(actual.ty, target, cause))
+        let selected = self.selected_type_conversion(actual.ty, target, cause);
+        Ok(match (view, selected) {
+            (
+                Some(_),
+                Some(FirConversion {
+                    kind: FirConversionKind::NumericWidening { .. },
+                    ..
+                }),
+            ) => selected,
+            (Some(view), _) => Some(view),
+            (None, selected) => selected,
+        })
     }
 }
 
