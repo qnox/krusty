@@ -78,3 +78,13 @@ fn a_bounded_type_parameter_element_is_decoded_into_an_object_local() {
     assert_identical("BoundedTypeParameterElement", source, "B$$serializer");
     assert_identical("BoundedTypeParameterElement", source, "C$$serializer");
 }
+
+/// A generic class with an element whose serializer is cached holds `$childSerializers` and
+/// `$cachedDescriptor`: kotlinc declares and initializes the cache first.
+#[test]
+fn a_generic_class_creates_its_child_serializers_before_its_descriptor() {
+    let source = "import kotlinx.serialization.Serializable\n\
+        @Serializable\n\
+        class G<T>(val t: T, val names: List<String>, val count: Int = 0)\n";
+    assert_identical("GenericSerializableCachedElements", source, "G");
+}

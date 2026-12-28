@@ -549,7 +549,7 @@ pub(super) fn complete(
     let owner = super::serializer_accessor_owner(ir, class_id);
     super::complete_frontend_serializer_accessor(ir, owner, acc_body);
 
-    complete_class_members(plugin, ir, ctx, class_id, &serialized, Some(ser_id));
+    complete_class_members(plugin, ir, ctx, class_id, &serialized);
 
     // The `$childSerializers` cache is built in a SECOND pass — see
     // `add_child_serializer_cache`, which explains why it cannot be built here. A value class
@@ -570,7 +570,7 @@ pub(super) fn declare_polymorphic_base(ir: &mut IrFile, ctx: &PluginContext, cla
     declare_deserialization_constructor(ir, class_id, &wire);
 }
 
-/// Complete the `write$Self` and deserialization constructor an abstract class's subclasses call.
+/// Complete the `write$Self` an abstract class's subclasses call.
 /// Returns its pending `$childSerializers` cache, which `write$Self` reads. Its cached
 /// `PolymorphicSerializer` follows that cache.
 pub(super) fn complete_polymorphic_base(
@@ -580,33 +580,28 @@ pub(super) fn complete_polymorphic_base(
     class_id: ClassId,
 ) -> PendingChildSerializerCache {
     let serialized = SerializedClass::of(ctx, ir, class_id);
-    complete_class_members(plugin, ir, ctx, class_id, &serialized, None);
+    complete_class_members(plugin, ir, ctx, class_id, &serialized);
     (class_id, serialized.class_name, serialized.wire)
 }
 
-/// The members the plugin adds to the serialized class itself: `write$Self`, the
-/// `<getter>$annotations()` markers and the deserialization constructor. The constructor checks
-/// the required elements against `serializer`'s descriptor; an abstract class, which has no
-/// `$serializer`, checks none.
+/// The members the plugin adds to the serialized class itself besides the deserialization
+/// constructor ([`complete_deserialization`]): `write$Self` and the `<getter>$annotations()`
+/// markers.
 fn complete_class_members(
     plugin: &SerializationPlugin,
     ir: &mut IrFile,
     ctx: &PluginContext,
     class_id: ClassId,
     serialized: &SerializedClass,
-    serializer: Option<ClassId>,
 ) {
     let SerializedClass {
         serializer_type_parameters,
         owner_start_line,
         foo_fields,
         elements,
-        wire,
         ..
     } = serialized;
     let owner_start_line = *owner_start_line;
-    let is_generic = !serialized.type_params.is_empty();
-    let foo_optional: Vec<bool> = wire.iter().map(|element| element.optional).collect();
     if plain_data_class(ir, class_id) {
         // Its statements carry the class's line. One that neither calls its superclass's
         // `write$Self` nor writes an element of its own is a bare `return`, which kotlinc gives no
@@ -666,46 +661,61 @@ fn complete_class_members(
         ir.property_annotation_markers
             .insert((class_identity, source_order), marker);
     }
+}
 
-    let plain_data_class = plain_data_class(ir, class_id);
-    if plain_data_class {
-        // The descriptor serves the missing-field check, which a class with no `$serializer` (a
-        // polymorphic base) does not make.
-        let cached_descriptor = if is_generic && serializer.is_some() {
-            let descriptor_elements = wire
-                .iter()
-                .enumerate()
-                .map(|(index, element)| (element.serial_name(ctx, ir), foo_optional[index]))
-                .collect::<Vec<_>>();
-            let descriptor_name = annotations::class_serial_name(ir, class_id);
-            let descriptor_owner = ir.classes[class_id as usize].fq_name_id();
-            let cached = add_cached_descriptor(
-                ir,
-                descriptor_owner,
-                descriptor_name,
-                &descriptor_elements,
-                companion_lines(ir, class_id),
-            );
-            ir.classes[class_id as usize]
-                .field_annotations
-                .push(crate::ir::FieldAnnotations {
-                    field: "$cachedDescriptor".to_string(),
-                    annotations: annotations::jvm_field_annotations(),
-                });
-            Some(cached)
-        } else {
-            None
-        };
-        complete_deserialization_constructor(
-            ir,
-            class_id,
-            serializer,
-            foo_fields,
-            elements,
-            wire,
-            cached_descriptor,
-        );
+/// Complete the deserialization constructor of a plain data class. It follows the class's
+/// `$childSerializers` cache: a generic class's `$cachedDescriptor`, which the constructor's
+/// missing-field check reads, is declared and initialized after that cache.
+pub(super) fn complete_deserialization(ir: &mut IrFile, ctx: &PluginContext, class_id: ClassId) {
+    if !plain_data_class(ir, class_id) {
+        return;
     }
+    let SerializedClass {
+        type_params,
+        foo_fields,
+        elements,
+        wire,
+        ..
+    } = &SerializedClass::of(ctx, ir, class_id);
+    let serializer = ir.generated_class(
+        ir.classes[class_id as usize].fq_name_id(),
+        super::roles::SerializationClass::Serializer,
+    );
+    // The descriptor serves the missing-field check, which a class with no `$serializer` (a
+    // polymorphic base) does not make.
+    let cached_descriptor = if !type_params.is_empty() && serializer.is_some() {
+        let descriptor_elements = wire
+            .iter()
+            .map(|element| (element.serial_name(ctx, ir), element.optional))
+            .collect::<Vec<_>>();
+        let descriptor_name = annotations::class_serial_name(ir, class_id);
+        let descriptor_owner = ir.classes[class_id as usize].fq_name_id();
+        let cached = add_cached_descriptor(
+            ir,
+            descriptor_owner,
+            descriptor_name,
+            &descriptor_elements,
+            companion_lines(ir, class_id),
+        );
+        ir.classes[class_id as usize]
+            .field_annotations
+            .push(crate::ir::FieldAnnotations {
+                field: "$cachedDescriptor".to_string(),
+                annotations: annotations::jvm_field_annotations(),
+            });
+        Some(cached)
+    } else {
+        None
+    };
+    complete_deserialization_constructor(
+        ir,
+        class_id,
+        serializer,
+        foo_fields,
+        elements,
+        wire,
+        cached_descriptor,
+    );
 }
 
 /// Add `class_id`'s `write$Self`. kotlinc generates it in its IR extension, not its FIR one: a

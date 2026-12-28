@@ -1295,6 +1295,7 @@ impl IrPlugin for SerializationPlugin {
                     .expect("child serializer cache plans")
                     .insert(serialized, plan);
             }
+            serializer_class::complete_deserialization(ir, ctx, class_id);
         }
         // kotlinc generates an abstract or sealed class's cached serializer after its child-serializer
         // cache.
