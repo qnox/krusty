@@ -38,7 +38,14 @@ pub(super) struct FunctionDeclaration<'a> {
     pub(super) offsets: &'a Utf16Offsets,
     pub(super) declaration: DeclarationId,
     pub(super) syntax: &'a FunDecl,
-    pub(super) owner_class: Option<PluginClassKind>,
+    pub(super) owner_class: Option<OwnerClass>,
+}
+
+/// The class a member function is declared in.
+#[derive(Clone, Copy)]
+pub(super) struct OwnerClass {
+    pub(super) kind: PluginClassKind,
+    pub(super) modality: Modality,
 }
 
 /// The function `declaration` writes, with no body.
@@ -136,12 +143,22 @@ pub(super) fn encode_declared_function(
             .map_err(|what| refuse(syntax.span, what))?;
     // An interface's member is open unless it is private or has no body; a class's is as written.
     let modality = match owner_class {
-        Some(PluginClassKind::Interface) if matches!(syntax.body, FunBody::None) => {
-            Modality::Abstract
-        }
-        Some(PluginClassKind::Interface) if visibility != Visibility::Private => Modality::Open,
+        Some(OwnerClass {
+            kind: PluginClassKind::Interface,
+            ..
+        }) if matches!(syntax.body, FunBody::None) => Modality::Abstract,
+        Some(OwnerClass {
+            kind: PluginClassKind::Interface,
+            ..
+        }) if visibility != Visibility::Private => Modality::Open,
         Some(_) if syntax.is_abstract() => Modality::Abstract,
         Some(_) if syntax.is_open() => Modality::Open,
+        // An override stays open unless it says `final` or its class cannot be extended.
+        Some(owner)
+            if syntax.is_override() && !syntax.is_final() && owner.modality != Modality::Final =>
+        {
+            Modality::Open
+        }
         _ => Modality::Final,
     };
     Ok(FunctionIr {
@@ -162,7 +179,7 @@ pub(super) fn encode_declared_function(
 pub(super) fn encode_function(
     scope: BodyScope<'_, '_>,
     declaration: DeclarationId,
-    owner_class: Option<(TypeName, PluginClassKind)>,
+    owner_class: Option<(TypeName, OwnerClass)>,
 ) -> Result<FunctionIr, Refusal> {
     let BodyScope {
         observed,
@@ -172,6 +189,7 @@ pub(super) fn encode_function(
         positions,
         property_positions,
         constructors,
+        classes,
         ..
     } = scope;
     let index = observed.index;
@@ -194,7 +212,7 @@ pub(super) fn encode_function(
         offsets,
         declaration,
         syntax,
-        owner_class: owner_class.map(|(_, kind)| kind),
+        owner_class: owner_class.map(|(_, owner)| owner),
     })?;
     let body = observed.body;
     if body.parameters().len() != syntax.params.len() {
@@ -209,6 +227,7 @@ pub(super) fn encode_function(
         positions,
         property_positions,
         constructors,
+        classes,
         has_dispatch_receiver,
         values: Vec::new(),
     };
@@ -244,7 +263,7 @@ pub(super) fn encode_function(
 }
 
 /// The first modifier of `function` that [`FunctionIr`] does not carry, which kotlinc's IR records.
-/// `operator` and `infix` are carried. The others it could write are refused before this:
+/// `operator` and `infix` are carried, and `override` is what the supertypes say it is. The others it could write are refused before this:
 /// `external` has no body, `inline` is not checked as an ordinary body, and `actual` needs a
 /// multiplatform module.
 fn modifier(function: &FunDecl) -> Option<&'static str> {
@@ -252,8 +271,6 @@ fn modifier(function: &FunDecl) -> Option<&'static str> {
         Some("suspend")
     } else if function.is_tailrec() {
         Some("tailrec")
-    } else if function.is_override() {
-        Some("override")
     } else {
         None
     }
@@ -304,6 +321,8 @@ pub(super) struct BodyScope<'a, 'o> {
     pub(super) property_positions: &'a HashMap<DeclarationId, PropertyPosition>,
     /// The module's primary constructors, by the file and class that declare them.
     pub(super) constructors: &'a HashMap<DeclarationId, (u32, u32)>,
+    /// The module's classes, by their files and positions.
+    pub(super) classes: &'a HashMap<DeclarationId, (u32, u32)>,
     pub(super) owner_is_class: bool,
 }
 
@@ -321,6 +340,7 @@ pub(super) struct BodyEncoder<'a, 'o> {
     positions: &'a HashMap<DeclarationId, ModuleFunctionPosition>,
     property_positions: &'a HashMap<DeclarationId, PropertyPosition>,
     constructors: &'a HashMap<DeclarationId, (u32, u32)>,
+    classes: &'a HashMap<DeclarationId, (u32, u32)>,
     has_dispatch_receiver: bool,
     /// Lexical stack of active value declarations: optional `<this>`, parameters, then locals in
     /// active scopes.
@@ -357,6 +377,7 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
             positions: scope.positions,
             property_positions: scope.property_positions,
             constructors: scope.constructors,
+            classes: scope.classes,
             has_dispatch_receiver: false,
             values: Vec::new(),
         }
@@ -1084,7 +1105,13 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
 
     fn resolve_call_callee(&self, call: &FirCall, span: Span) -> Result<(Callee, Layout), Refusal> {
         match &call.target {
-            FirCallTarget::Module(callable) => self.module_callee(*callable, span),
+            FirCallTarget::Module(callable) => {
+                let receiver = match &call.dispatch_receiver {
+                    Some(receiver) => Some(self.receiver_class(receiver.value, span)?),
+                    None => None,
+                };
+                self.module_callee(*callable, receiver, span)
+            }
             FirCallTarget::External { declaration, .. } => {
                 let receiver = match &call.dispatch_receiver {
                     Some(receiver) => Some(self.receiver_class(receiver.value, span)?),
@@ -1551,6 +1578,7 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
     fn module_callee(
         &self,
         callable: crate::fir::CallableId,
+        receiver: Option<TypeName>,
         span: Span,
     ) -> Result<(Callee, Layout), Refusal> {
         let index = self.observed.index;
@@ -1580,6 +1608,7 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
                     file,
                     class,
                     function,
+                    inherited_by: self.heir(receiver, (file, class), span)?,
                 },
                 true,
             ),
@@ -1593,6 +1622,26 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
                 type_parameters: 0,
             },
         ))
+    }
+
+    /// The receiver's class, when it inherits the member that the class at `declaring` declares.
+    fn heir(
+        &self,
+        receiver: Option<TypeName>,
+        declaring: (u32, u32),
+        span: Span,
+    ) -> Result<Option<(u32, u32)>, Refusal> {
+        let Some(receiver) = receiver else {
+            return Ok(None);
+        };
+        let slot = self
+            .observed
+            .index
+            .classifier_declaration(receiver)
+            .and_then(|declaration| self.classes.get(&declaration))
+            .copied()
+            .ok_or_else(|| self.refuse(span, "a member call on a receiver outside the module"))?;
+        Ok((slot != declaring).then_some(slot))
     }
 
     /// The class a member call's dispatch receiver has: kotlinc's IR calls the member as that
@@ -1963,6 +2012,7 @@ mod tests {
                 positions: &positions,
                 property_positions: &HashMap::default(),
                 constructors: &HashMap::default(),
+                classes: &HashMap::default(),
                 owner_is_class: false,
             };
             match encode_function(scope, declaration, None) {

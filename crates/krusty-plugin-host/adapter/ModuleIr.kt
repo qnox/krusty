@@ -1,9 +1,11 @@
 package krusty.pluginhost
 
+import org.jetbrains.kotlin.backend.jvm.overrides.IrJavaIncompatibilityRulesOverridabilityCondition
 import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.descriptors.DescriptorVisibility
 import org.jetbrains.kotlin.descriptors.Modality
+import org.jetbrains.kotlin.descriptors.ModuleDescriptor
 import org.jetbrains.kotlin.fir.pipeline.Fir2IrActualizedResult
 import org.jetbrains.kotlin.ir.IrStatement
 import org.jetbrains.kotlin.ir.builders.declarations.addValueParameter
@@ -17,6 +19,7 @@ import org.jetbrains.kotlin.ir.builders.declarations.buildVariable
 import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin
 import org.jetbrains.kotlin.ir.declarations.IrFile
+import org.jetbrains.kotlin.ir.declarations.IrOverridableDeclaration
 import org.jetbrains.kotlin.ir.declarations.IrParameterKind
 import org.jetbrains.kotlin.ir.declarations.IrProperty
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
@@ -48,10 +51,14 @@ import org.jetbrains.kotlin.ir.expressions.impl.IrStringConcatenationImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrThrowImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrTryImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrWhenImpl
+import org.jetbrains.kotlin.ir.overrides.FakeOverrideBuilderStrategy
+import org.jetbrains.kotlin.ir.overrides.IrFakeOverrideBuilder
 import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
 import org.jetbrains.kotlin.ir.symbols.IrSimpleFunctionSymbol
 import org.jetbrains.kotlin.ir.types.IrType
 import org.jetbrains.kotlin.ir.types.IrTypeArgument
+import org.jetbrains.kotlin.ir.types.IrTypeSystemContextImpl
+import org.jetbrains.kotlin.ir.types.classOrNull
 import org.jetbrains.kotlin.ir.types.createType
 import org.jetbrains.kotlin.ir.types.defaultType
 import org.jetbrains.kotlin.ir.types.impl.IrStarProjectionImpl
@@ -93,6 +100,9 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
 
     /** Maps JVM alias-resolved `ClassId`s back to the class `ClassId` krusty sent. */
     val remappedClasses = HashMap<ClassId, ClassId>()
+
+    /** The module's classes, by file and then by position in it. */
+    private val classes = mutableListOf<List<IrClass>>()
 
     /** The module's member functions, by file, class, and position in that class. */
     private val memberFunctions = mutableListOf<List<List<IrSimpleFunction>>>()
@@ -151,11 +161,11 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
                     function
                 }
                 irClass.declarations.sortBy { if (it.startOffset < 0) Int.MAX_VALUE else it.startOffset }
-                addAnyFakeOverrides(irClass)
                 fileMemberFunctions += classFunctions
                 fileMemberProperties += classProperties
                 irClass
             }
+            classes += fileClasses
             memberFunctions += fileMemberFunctions
             memberProperties += fileMemberProperties
             constructors += fileConstructors
@@ -167,6 +177,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
                 (fileFunctions + fileProperties + fileClasses.filter { it.parent == pending.file })
                     .sortedBy { it.startOffset }
         }
+        addFakeOverrides(classes.flatten())
         for ((function, body) in builtBodies) {
             function.body = body.build(function)
         }
@@ -582,45 +593,45 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         else -> throw Refused("unknown modality $tag")
     }
 
-    private fun addAnyFakeOverrides(irClass: IrClass) {
-        val anyFunctions = builtIns.anyClass.owner.declarations.filterIsInstance<IrSimpleFunction>()
-        for (base in anyFunctions) {
-            val fake = factory.buildFun {
-                startOffset = SYNTHETIC_OFFSET
-                endOffset = SYNTHETIC_OFFSET
-                name = base.name
-                visibility = base.visibility
-                modality = base.modality
-                origin = IrDeclarationOrigin.FAKE_OVERRIDE
-                isFakeOverride = true
-                isOperator = base.isOperator
-                returnType = base.returnType
-            }
-            fake.parent = irClass
-            fake.overriddenSymbols = listOf(base.symbol)
-            val dispatch = base.parameters.first { it.kind == IrParameterKind.DispatchReceiver }
-            fake.parameters = listOf(
-                fake.buildReceiverParameter {
-                    startOffset = SYNTHETIC_OFFSET
-                    endOffset = SYNTHETIC_OFFSET
-                    origin = IrDeclarationOrigin.DEFINED
-                    name = dispatch.name
-                    type = dispatch.type
-                },
-            )
-            for (param in base.parameters) {
-                if (param.kind == IrParameterKind.Regular) {
-                    fake.addValueParameter {
-                        startOffset = SYNTHETIC_OFFSET
-                        endOffset = SYNTHETIC_OFFSET
-                        origin = IrDeclarationOrigin.DEFINED
-                        name = param.name
-                        type = param.type
-                    }
-                }
-            }
-            irClass.declarations += fake
+    /** The fake override of [declared] in the class at [at], a file and a class in it. */
+    private fun inherited(declared: IrSimpleFunction, at: Pair<Int, Int>): IrSimpleFunctionSymbol {
+        val (file, classIndex) = at
+        val heir = classes.getOrNull(file)?.getOrNull(classIndex)
+            ?: throw Refused("the module has no class $classIndex in file $file")
+        fun overrides(function: IrSimpleFunction): Boolean = function.overriddenSymbols.any {
+            it == declared.symbol || overrides(it.owner)
         }
+        return heir.declarations.filterIsInstance<IrSimpleFunction>()
+            .singleOrNull { it.isFakeOverride && overrides(it) }?.symbol
+            ?: throw Refused("${heir.name} inherits no ${declared.name}")
+    }
+
+    /**
+     * Adds to each of [classes] the members it inherits, and records on those it declares what they
+     * override, with the builder and the JVM rules kotlinc's fir2ir uses. A class of the module
+     * gets its supertypes' members before it passes its own on.
+     */
+    private fun addFakeOverrides(classes: List<IrClass>) {
+        val builder = IrFakeOverrideBuilder(
+            IrTypeSystemContextImpl(builtIns),
+            object : FakeOverrideBuilderStrategy.BindToPrivateSymbols() {
+                override fun postProcessGeneratedFakeOverride(
+                    fakeOverride: IrOverridableDeclaration<*>,
+                    clazz: IrClass,
+                ) {}
+
+                override fun shouldSeeInternals(thisModule: ModuleDescriptor, memberModule: ModuleDescriptor) =
+                    thisModule == memberModule
+            },
+            listOf(IrJavaIncompatibilityRulesOverridabilityCondition()),
+        )
+        val pending = classes.toHashSet()
+        fun add(irClass: IrClass) {
+            if (!pending.remove(irClass)) return
+            for (superType in irClass.superTypes) superType.classOrNull?.let { add(it.owner) }
+            builder.buildFakeOverridesForClass(irClass, false)
+        }
+        classes.forEach(::add)
     }
 
     companion object {
@@ -937,16 +948,18 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
                 if (identity.kind == CallableKind.CONSTRUCTOR) {
                     ({ resolveConstructor(ir, identity, remappedClasses).symbol })
                 } else {
-                    ({ resolveFunction(ir, identity, remappedClasses).symbol })
+                    ({ resolveFunction(ir, identity, remappedClasses, classesById).symbol })
                 }
             }
             2 -> {
                 val file = readInt()
                 val classIdx = readInt()
                 val index = readInt()
+                val inheritedBy = if (readBoolean()) readInt() to readInt() else null
                 ({
-                    memberFunctions.getOrNull(file)?.getOrNull(classIdx)?.getOrNull(index)?.symbol
+                    val declared = memberFunctions.getOrNull(file)?.getOrNull(classIdx)?.getOrNull(index)
                         ?: throw Refused("the module has no member function $index in class $classIdx in file $file")
+                    if (inheritedBy == null) declared.symbol else inherited(declared, inheritedBy)
                 })
             }
             3 -> {

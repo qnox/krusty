@@ -336,6 +336,9 @@ pub enum Callee {
         file: u32,
         class: u32,
         function: u32,
+        /// The file and class of the receiver when its class inherits the member: kotlinc's IR
+        /// calls that class's fake override.
+        inherited_by: Option<(u32, u32)>,
     },
     /// The getter or setter of the module's own property: the `property`th of the `file`th file,
     /// or of its `class`th top-level class.

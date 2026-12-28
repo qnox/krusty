@@ -18,6 +18,7 @@ use super::call_spans::CallSpans;
 use super::constructor::encode_primary_constructor;
 use super::function::{
     encode_declared_function, encode_function, plugin_span, BodyScope, FunctionDeclaration,
+    OwnerClass,
 };
 use super::property::encode_property;
 use super::types::package_name;
@@ -317,7 +318,10 @@ impl ModuleIrEncoder<'_> {
                 offsets: &state.offsets,
                 declaration,
                 syntax,
-                owner_class: Some(header.kind),
+                owner_class: Some(OwnerClass {
+                    kind: header.kind,
+                    modality: header.modality,
+                }),
             }) {
                 Ok(encoded) => class.functions[function as usize].1 = Some(encoded),
                 // The positions are unordered; report the first refusal in the source.
@@ -350,6 +354,7 @@ impl ModuleIrEncoder<'_> {
             positions: &self.positions,
             property_positions: &self.property_positions,
             constructors: &self.primary_constructors,
+            classes: &self.class_slots,
             owner_is_class: position.class.is_some(),
         };
         match encode_property(scope, declaration) {
@@ -396,6 +401,7 @@ impl ModuleIrEncoder<'_> {
             positions: &self.positions,
             property_positions: &self.property_positions,
             constructors: &self.primary_constructors,
+            classes: &self.class_slots,
             owner_is_class: true,
         };
         match encode_primary_constructor(scope, decl, syntax, class_span) {
@@ -696,7 +702,11 @@ impl CheckedBodyObserver for ModuleIrEncoder<'_> {
                     });
                     return;
                 };
-                (file, Some((class_state.classifier, header.kind)))
+                let owner = OwnerClass {
+                    kind: header.kind,
+                    modality: header.modality,
+                };
+                (file, Some((class_state.classifier, owner)))
             }
         };
         let state = &self.files[file as usize];
@@ -710,6 +720,7 @@ impl CheckedBodyObserver for ModuleIrEncoder<'_> {
             positions: &self.positions,
             property_positions: &self.property_positions,
             constructors: &self.primary_constructors,
+            classes: &self.class_slots,
             owner_is_class: owner_class_kind.is_some(),
         };
         match encode_function(scope, declaration, owner_class_kind) {
@@ -777,9 +788,6 @@ fn encode_class_header(
     {
         return Err(refuse(format!("the modifier or members of `{name}`")));
     }
-    if syntax.base_class.is_some() || !syntax.supertypes.is_empty() {
-        return Err(refuse(format!("the supertypes of `{name}`")));
-    }
     let kind = if syntax.singleton && syntax.kind == AstClassKind::Class {
         ClassKind::Object
     } else if !syntax.singleton && syntax.kind == AstClassKind::Interface {
@@ -826,6 +834,7 @@ fn encode_class_header(
     let annotations =
         super::annotations::encode_annotations(index, declaration, syntax.annotations.len(), span)
             .map_err(refuse)?;
+    let super_types = encode_supertypes(index, declaration, name).map_err(refuse)?;
     Ok(ClassHeaderData {
         span,
         annotations,
@@ -838,8 +847,33 @@ fn encode_class_header(
         kind,
         visibility,
         modality,
-        super_types: vec![kotlin_any_type_identity()],
+        super_types,
     })
+}
+
+/// The interfaces `declaration` lists, or `Any` when it lists none. A superclass is refused: the
+/// class's constructor calls its constructor, which the plugin IR does not carry.
+fn encode_supertypes(
+    index: &crate::fir::ResolvedModuleIndex,
+    declaration: DeclarationId,
+    name: &str,
+) -> Result<Vec<TypeIdentity>, String> {
+    let Some(header) = index.classifier_header(declaration) else {
+        return Err(format!("the supertypes of `{name}`"));
+    };
+    if header.superclass.is_some() {
+        return Err(format!("the superclass of `{name}`"));
+    }
+    if header.interfaces.is_empty() {
+        return Ok(vec![kotlin_any_type_identity()]);
+    }
+    header
+        .interfaces
+        .iter()
+        .map(|interface| {
+            super::types::identity(interface.get(), super::types::TypeParameters::NONE)
+        })
+        .collect()
 }
 
 fn kotlin_any_type_identity() -> TypeIdentity {
