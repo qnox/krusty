@@ -9,7 +9,15 @@ class Holder(val callback: (String) -> Int, val extension: String.() -> Int, val
     }
 }
 
+// Three arms whose types share only `Any` with the function type (`String` and `Int` meet in an
+// intersection) are an inferred return type.
+fun threeArms(n: Int, x: (Int) -> Int) = when (n) { 1 -> x; 2 -> "a"; else -> 4L }
+
 fun box(): String {
+    if (threeArms(2, { it }) != "a") return "FAIL three arms string"
+    if (threeArms(3, { it }) != 4L) return "FAIL three arms long"
+    if (threeArms(1, { it + 1 }) !is Function1<*, *>) return "FAIL three arms function"
+
     val holder = Holder({ it.length }, { length }, { 1 })
     val functions = holder.joinWithString(true)
     if (functions.any { it is String }) return "FAIL function branch"
