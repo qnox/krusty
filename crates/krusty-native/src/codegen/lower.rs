@@ -124,6 +124,14 @@ pub struct Lowered {
     pub abi: Vec<super::super::c_abi::Record>,
     /// What a later file of the module extending a class of this one reads of it.
     pub laid_out: Vec<(TypeName, LaidOutClass)>,
+    /// The default bodies of this file's interfaces, which a later file's `super` call enters.
+    pub(crate) interface_defaults: Vec<(
+        TypeName,
+        krusty::fx_hash::HashMap<
+            krusty::fir::CallableId,
+            super::super::laid_out_classes::InterfaceDefault,
+        >,
+    )>,
     /// Actual externally linkable descriptor definitions, signed by their producer class records.
     pub class_descriptors: Vec<(krusty::backend::KlibClassIdentity, String)>,
     /// The box and unbox entry points this object defines for its exported value classes, by
@@ -478,6 +486,7 @@ pub fn lower_file(
     lowering.define_interface_identities()?;
 
     let records = lowering.laid_out_records()?;
+    let interface_defaults = lowering.interface_default_records();
     let class_descriptors = std::mem::take(&mut lowering.class_descriptors);
     let value_boxes = std::mem::take(&mut lowering.value_boxes);
     let comdat_objects = std::mem::take(&mut lowering.comdat_objects);
@@ -502,6 +511,7 @@ pub fn lower_file(
         defines_entry,
         abi,
         laid_out: records,
+        interface_defaults,
         class_descriptors,
         value_boxes,
     })

@@ -11,7 +11,7 @@
 //! declines where it would inherit it rather than name a symbol no object defines.
 
 use super::super::super::super::laid_out_classes::{
-    DependencyImplementation, LaidOutClass, ObjectFunction,
+    DependencyImplementation, InterfaceDefault, LaidOutClass, ObjectFunction,
 };
 use super::super::objects::{constructor_parameters, secondary_constructor_parameters};
 use super::super::*;
@@ -341,6 +341,47 @@ impl FileLowering<'_> {
             Ok(())
         })?;
         Ok(id)
+    }
+
+    /// The default bodies of every interface this file declares, which a later file's class
+    /// enters through a `super` call. An interface has no layout, only the members it defines.
+    pub(in super::super) fn interface_default_records(
+        &self,
+    ) -> Vec<(TypeName, HashMap<krusty::fir::CallableId, InterfaceDefault>)> {
+        let mut callables: HashMap<krusty::ir::FunId, krusty::fir::CallableId> = HashMap::default();
+        for (&callable, &function) in &self.ir.checked_callable_functions {
+            callables.insert(function, callable);
+        }
+        let mut records = Vec::new();
+        for (index, class) in self.ir.classes.iter().enumerate() {
+            if !class.is_interface
+                || class.ownership == krusty::ir::ClassOwnership::EarlierUnit
+                || class.is_local_class
+                || class.is_anonymous_object
+                || krusty::backend::is_declared_in_executable_code(self.ir, index as ClassId)
+            {
+                continue;
+            }
+            let mut defaults = HashMap::default();
+            for &function in &class.methods {
+                let (Some(&callable), Some(id)) =
+                    (callables.get(&function), self.functions[function as usize])
+                else {
+                    continue;
+                };
+                if self.ir.functions[function as usize].body.is_none() {
+                    continue;
+                }
+                let parameters =
+                    super::super::super::super::captures::carried_parameters(self.ir, function);
+                let result = self.ir.functions[function as usize].ret;
+                defaults.insert(callable, (self.object_function(id), parameters, result));
+            }
+            if !defaults.is_empty() {
+                records.push((class.fq_name, defaults));
+            }
+        }
+        records
     }
 
     /// The record of every class a later file extends, as this file laid it out.
