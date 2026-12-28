@@ -1678,10 +1678,12 @@ jobs:
           # Each plugin corpus's counts, for the metrics page's plugin table.
           KRUSTY_PLUGIN_CORPUS_SUMMARY: ${{ github.workspace }}/plugins.txt
         run: just conformance-regressions "$PWD/conformance-bin" "${{ matrix.version }}"
-      # Compile time and peak memory of both compilers on the byte-identical plugin cases, for the
-      # metrics page. It runs alone, after the tests, so nothing competes with what it times.
+      # Compile time and peak memory of both compilers on the byte-identical plugin cases. The
+      # metrics page reads a master run's figures; a try measures too, so a change that breaks the
+      # measurement fails before it lands. It runs alone, after the tests, so nothing competes with
+      # what it times.
       - name: measure plugin compile cost ${{ matrix.version }}
-        if: matrix.target == 'jvm' && github.ref == 'refs/heads/master' && steps.non_box.outcome == 'success'
+        if: matrix.target == 'jvm' && steps.non_box.outcome == 'success'
         env:
           KRUSTY_DEPS_CACHE: ${{ github.workspace }}/target/cache/krusty-deps
           KRUSTY_PLUGIN_COST: ${{ github.workspace }}/costs.txt
