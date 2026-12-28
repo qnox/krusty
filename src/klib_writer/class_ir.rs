@@ -1262,7 +1262,21 @@ fn prepared_delegated_property(
         annotations: Vec::new(),
         body: Some(body),
     };
-    let annotations = member_annotations(ir, class, property, id, None, false, facts)?;
+    // A delegated property's own record lists none of the applications it states
+    // (`IrProperty::annotations` is empty), so the count `member_annotations` checks cannot hold:
+    // the applications on the property and its getter are each read from the site they landed on.
+    // `@delegate:` is not a use-site the parser keeps yet.
+    let annotations = class
+        .property_annotations
+        .iter()
+        .find(|annotations| {
+            annotations.source_order == property.source_order
+                && annotations.property == property.name
+        })
+        .map_or_else(
+            || Some(Vec::new()),
+            |own| super::annotation_ir::prepare(&own.annotations, facts),
+        )?;
     let mut prepared = delegated_property(DelegatedProperty {
         signature: property_signature,
         name: &property.name,
@@ -1274,18 +1288,9 @@ fn prepared_delegated_property(
         getter,
         source_order: property.source_order,
     });
-    let field_annotations = super::annotation_ir::prepare_field(
-        class
-            .field_annotations
-            .iter()
-            .find(|annotations| annotations.field == property.name)
-            .map(|field| &field.annotations),
-        facts,
-    )?;
     let accessor_annotations =
         super::annotation_ir::prepare_accessors(ir.accessor_annotations.get(&id), false, facts)?;
     prepared.annotations = annotations;
-    prepared.set_field_annotations(field_annotations);
     prepared.set_accessor_annotations(accessor_annotations);
     Some(prepared)
 }
