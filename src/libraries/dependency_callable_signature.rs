@@ -79,6 +79,30 @@ impl DependencyCallableSignature<'_> {
         NativeMemoryAccess::of_shape(&parameters, shape(self.result))
     }
 
+    /// `kotlinx.cinterop.getRawValue`, the `@TypedIntrinsic("IDENTITY")` extension of a non-null
+    /// `CPointer<*>` that answers the `NativePtr` the pointer is.
+    pub fn is_native_cpointer_raw_value(self) -> bool {
+        let Some(KlibDeclarationSignature::Public(signature)) = self.declaration else {
+            return false;
+        };
+        let exactly = |ty: Ty, classifier: &str| {
+            !ty.is_nullable()
+                && ty
+                    .nominal_classifier()
+                    .is_some_and(|name| name.matches(classifier))
+        };
+        self.owner == SemanticCallableOwner::Package(type_name("kotlinx/cinterop"))
+            && self.name == "getRawValue"
+            && self.kind == ExternalCallableKind::Extension
+            && matches!(
+                self.parameters,
+                [receiver] if exactly(*receiver, "kotlinx/cinterop/CPointer")
+            )
+            && exactly(self.result, "kotlin/native/internal/NativePtr")
+            && signature.package().segments() == ["kotlinx", "cinterop"]
+            && signature.declaration().segments() == ["getRawValue"]
+    }
+
     /// `kotlinx.cinterop.getPointerSize(): Int`, the byte width of the target's pointers.
     pub fn is_native_pointer_size(self) -> bool {
         let Some(KlibDeclarationSignature::Public(signature)) = self.declaration else {

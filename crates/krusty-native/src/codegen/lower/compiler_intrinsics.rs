@@ -275,6 +275,17 @@ impl<'a> BodyLowering<'a, '_, '_> {
                 ret,
             ));
         }
+        if realization
+            .declared_signature()
+            .is_some_and(krusty::backend::DependencyCallableSignature::is_native_cpointer_raw_value)
+        {
+            let Some(receiver) =
+                exact_extension_operand(dispatch_receiver, args, extension_receiver_parameter)
+            else {
+                return Some(Err("a `getRawValue` with malformed operands".into()));
+            };
+            return Some(self.address_value_read(receiver, ret));
+        }
         let intrinsic = realization
             .compiler_intrinsic
             .or(realization.member_realization.compiler_intrinsic())

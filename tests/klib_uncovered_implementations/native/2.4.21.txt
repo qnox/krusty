@@ -153,7 +153,6 @@ module=6:stdlib public package=2[6:kotlin,6:system] declaration=1[13:getTimeMicr
 module=6:stdlib public package=2[6:kotlin,6:system] declaration=1[13:getTimeMillis] member=4871286504131365894 mask=0
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[10:Block_copy] member=14507147224003118202 mask=0
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[10:signExtend] member=8912068205528064673 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[11:getRawValue] member=17916703648395945369 mask=0
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[11:objc_retain] member=3680826285422098096 mask=0
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[12:getMessenger] member=10138433308383507898 mask=0
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[12:getObjCClass] member=6763173872103634567 mask=0
