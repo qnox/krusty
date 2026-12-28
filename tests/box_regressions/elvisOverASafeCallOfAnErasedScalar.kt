@@ -15,5 +15,27 @@ fun box(): String {
         firstMatch(m, "b"),
         firstMatch(m, "z"),
     )
-    return if (got == listOf(1, 0, 5, -1, 2, -1)) "OK" else "fail $got"
+    if (got != listOf(1, 0, 5, -1, 2, -1)) return "fail $got"
+    return boxSecond()
+}
+
+class Overrides(val exclude: Set<String>)
+
+fun overrides(name: String): Overrides? = if (name == "a") Overrides(setOf("x")) else null
+
+fun excludedByLet(name: String, field: String): Boolean =
+    overrides(name)?.let { field in it.exclude } ?: false
+
+fun parsedFlag(text: String?): Boolean = text?.toBoolean() ?: false
+
+fun blankOrTrue(parsed: Triple<String, String, String?>): Boolean = parsed.third?.isNotBlank() ?: true
+
+fun chained(map: Map<String, Pair<String, Number>>, key: String): Int = map[key]?.second?.toInt() ?: 40960
+
+fun boxSecond(): String {
+    val ok = excludedByLet("a", "x") && !excludedByLet("a", "y") && !excludedByLet("b", "x") &&
+        parsedFlag("true") && !parsedFlag(null) && blankOrTrue(Triple("a", "b", null)) &&
+        !blankOrTrue(Triple("a", "b", " ")) && chained(mapOf("k" to ("v" to 7)), "k") == 7 &&
+        chained(emptyMap(), "k") == 40960
+    return if (ok) "OK" else "fail guarded shapes"
 }

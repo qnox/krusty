@@ -1117,7 +1117,10 @@ impl BodyLowering<'_> {
                             link.follows_safe_call_head
                                 && self.safe_call_selects_non_null_reference(lhs_expression)
                         }
-                        None => self.safe_call_selects_non_null_scalar(lhs_expression),
+                        None => {
+                            self.safe_call_selects_non_null_scalar(lhs_expression)
+                                && !self.safe_call_selects_inline_call(lhs_value)
+                        }
                     };
                 if inlined {
                     self.safe_call_inlined_into_chain(

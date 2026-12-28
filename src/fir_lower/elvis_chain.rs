@@ -47,17 +47,57 @@ impl BodyLowering<'_> {
     /// Whether the safe call at `expression` selects a primitive that is not nullable. kotlinc reads
     /// such a selector at the elvis's own primitive type, so no second null test follows it.
     pub(super) fn safe_call_selects_non_null_scalar(&self, expression: FirExprId) -> bool {
-        let Some(FirExprKind::SafeCall { selector, .. }) = self
+        let Some(FirExprKind::SafeCall { receiver, selector }) = self
             .body
             .expr(expression)
             .map(|expression| &expression.kind)
         else {
             return false;
         };
-        self.body.expr(*selector).is_some_and(|checked| {
-            let ty = checked.ty.get();
-            !ty.admits_null() && ty.is_jvm_scalar()
-        }) && !self.body.is_enhanced_result(*selector)
+        // A safe call after another is a link of kotlinc's chain folding, which has its own rule.
+        let chained = matches!(
+            self.body.expr(receiver.value).map(|receiver| &receiver.kind),
+            Some(FirExprKind::SafeCall { .. })
+        );
+        !chained
+            && self.body.expr(*selector).is_some_and(|checked| {
+                let ty = checked.ty.get();
+                !ty.admits_null() && ty.is_jvm_scalar()
+            })
+            && !self.body.is_enhanced_result(*selector)
+    }
+
+    /// The selector of the safe call lowered to `safe_call` and the values it wraps.
+    fn safe_call_selector_nodes(&self, safe_call: ExprId) -> impl Iterator<Item = ExprId> + '_ {
+        let first = match self.ir.expr(safe_call) {
+            IrExpr::Block {
+                value: Some(guard), ..
+            } => match self.ir.expr(*guard) {
+                IrExpr::When { branches, .. } => branches.last().map(|&(_, selector)| selector),
+                _ => None,
+            },
+            _ => None,
+        };
+        std::iter::successors(first, |&node| match self.ir.expr(node) {
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } => Some(*arg),
+            IrExpr::Block {
+                value: Some(value), ..
+            } => Some(*value),
+            _ => None,
+        })
+    }
+
+    /// Whether the selector of the safe call lowered to `safe_call` is an inline call: its frame
+    /// ends in the rows and markers the folded layout of a plain call does not have.
+    pub(super) fn safe_call_selects_inline_call(&self, safe_call: ExprId) -> bool {
+        self.safe_call_selector_nodes(safe_call).any(|node| {
+            self.ir.inline_call_sites.contains(&node)
+                || self.ir.external_inline_expansions.contains(&node)
+        })
     }
 
     /// The right side of a safe-call head, itself a safe call that selects a non-null reference:
