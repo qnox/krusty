@@ -1075,8 +1075,10 @@ fn delegation_members(
     let mut members = Vec::new();
     let mut error_signature_declarations = Vec::new();
     for name in hierarchy_names(source, interface)? {
-        let delegated = crate::symbol_resolver::members_in_hierarchy(source, interface, &name);
-        let own_callables = crate::symbol_resolver::members_in_hierarchy(source, own, &name);
+        let delegated =
+            crate::symbol_resolver::member_declarations_in_hierarchy(source, interface, &name);
+        let own_callables =
+            crate::symbol_resolver::member_declarations_in_hierarchy(source, own, &name);
         let own_functions = own_callables
             .functions()
             .iter()
