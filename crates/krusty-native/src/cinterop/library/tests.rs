@@ -29,6 +29,10 @@ const HEADERS: &[(&str, &str)] = &[
         "globalcollision.h",
         include_str!("testdata/globalcollision.h"),
     ),
+    (
+        "externredeclared.h",
+        include_str!("testdata/externredeclared.h"),
+    ),
     ("layouts.h", include_str!("testdata/layouts.h")),
     ("types.h", include_str!("testdata/types.h")),
 ];
@@ -188,6 +192,21 @@ fn an_extern_inline_function_is_callable_unless_kotlinc_native_is_reproduced() {
         direct("externreproduced", QuirkFixes::NONE, "extern_inline_helper"),
         uncallable("extern_inline_helper")
     );
+    // A declaration without a storage class before the `extern inline` definition is the same
+    // externally linked function.
+    let redeclared = |fixes: QuirkFixes| {
+        let root = build_fixing(
+            "redeclared",
+            "headers = externredeclared.h\npackage = redeclared\n",
+            &[],
+            fixes,
+        );
+        let rendered = render_library(&root);
+        std::fs::remove_dir_all(&root).expect("removes the library");
+        rendered.contains("CCall.Direct(name = string(\"redeclared_helper\"))")
+    };
+    assert!(redeclared(fixed));
+    assert!(!redeclared(QuirkFixes::NONE));
     assert_eq!(
         direct("staticfixed", fixed, "inline_helper"),
         uncallable("inline_helper")

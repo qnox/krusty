@@ -1582,7 +1582,7 @@ fn kotlinc_outcome(platform: KotlincPlatform, defect: &Defect) -> Option<Outcome
         }
         KotlincPlatform::Native if cinterop_fixture(source).is_some() => {
             let fixture = cinterop_fixture(source)?;
-            kotlinc_native_with_library(source, fixture)
+            kotlinc_native_with_library(source, fixture).map(|(outcome, _)| outcome)
         }
         KotlincPlatform::Native => {
             let arguments = common::language_directives::kotlinc_args(source);
@@ -1649,7 +1649,10 @@ fn write_cinterop_fixture(
 /// What kotlinc-native gives a program that links the library its own `cinterop` makes from
 /// `fixture` in direct mode, the only mode krusty's libraries are made in. `None` when the
 /// distribution is not provisioned.
-fn kotlinc_native_with_library(source: &str, fixture: CinteropFixture) -> Option<Outcome> {
+fn kotlinc_native_with_library(
+    source: &str,
+    fixture: CinteropFixture,
+) -> Option<(Outcome, String)> {
     crate::reference_recording_support::kotlin_native_root()?;
     let work = common::scratch_dir().expect("allocate the Native fixture");
     let (def, include) = write_cinterop_fixture(&work, &fixture);
@@ -1675,16 +1678,56 @@ fn kotlinc_native_with_library(source: &str, fixture: CinteropFixture) -> Option
         true,
     )
     .map(|(built, _)| {
+        let diagnostics = built
+            .stderr
+            .replace(work.to_string_lossy().as_ref(), "<work>");
         if built.status != 0 {
-            return Outcome::Rejected;
+            return (Outcome::Rejected, diagnostics);
         }
         let run = std::process::Command::new(work.join("program.kexe"))
             .output()
             .expect("run the kotlinc-native program");
-        Outcome::Answer(String::from_utf8(run.stdout).expect("box() answers text"))
+        (
+            Outcome::Answer(String::from_utf8(run.stdout).expect("box() answers text")),
+            diagnostics,
+        )
     });
     let _ = std::fs::remove_dir_all(&work);
     outcome
+}
+
+/// The diagnostics a program that calls an `extern inline` function gets from kotlinc-native, and
+/// from krusty when it reproduces kotlinc-native's library: the same, in full.
+#[test]
+fn an_extern_inline_call_is_rejected_with_kotlinc_natives_diagnostics_when_reproduced() {
+    let source = include_str!("kotlinc_defects/externInlineCall.kt");
+    let Some(fixture) = cinterop_fixture(source) else {
+        panic!("the program names its fixture");
+    };
+    let Some((Outcome::Rejected, reference)) = kotlinc_native_with_library(source, fixture) else {
+        return;
+    };
+    // kotlinc-native fails when it links: the one linker error names the symbol the library has
+    // none of.
+    let linker_errors: Vec<&str> = reference
+        .lines()
+        .filter(|line| line.starts_with("ld.lld: error:"))
+        .collect();
+    assert_eq!(
+        linker_errors,
+        ["ld.lld: error: undefined symbol: getpid unsupported: function is defined in a header file"]
+    );
+    let Some((Outcome::Rejected, krusty)) =
+        native_outcome_and_diagnostics(source, common::FragmentCompilation::Together, &[], true)
+    else {
+        panic!("krusty reproducing kotlinc-native rejects the call");
+    };
+    assert_eq!(
+        krusty,
+        "<work>/box.kt:6:25: error: krusty: the native backend does not support a call of a C \
+         function with no callable symbol (`getpid unsupported: function is defined in a header \
+         file`) yet\nfun box(): String = if (getpid() > 0) \"OK\" else \"fail\"\n                        ^^^^^^^^\n"
+    );
 }
 
 fn compilation_target(platform: KotlincPlatform) -> CompilationTarget {
