@@ -289,7 +289,8 @@ impl BodyLowering<'_> {
             let lowered = self.expression(branch.result)?;
             // A `Unit` branch of a `when` that is not itself `Unit` is the effect followed by the
             // `Unit` object, as an `if` branch's `CoerceToUnit` conversion makes it.
-            let lowered = if result_ty != Ty::Unit
+            let lowered = if deeply_exhaustive
+                && result_ty != Ty::Unit
                 && self
                     .converted_type(branch.result, None)?
                     .canonical_semantic()

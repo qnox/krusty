@@ -265,6 +265,8 @@ fn emit_stmt(ir: &IrFile, e: u32, depth: usize, inst: bool, out: &mut String) {
         // A frame boundary is not a value. A backend that emits debug locals materializes it;
         // JavaScript has no such table.
         IrExpr::InlineFrameMarker => {}
+        // A discarded `Unit` is `undefined` read for nothing: no statement at all, as on the JVM.
+        IrExpr::UnitInstance => {}
         IrExpr::Variable { index, init, .. } => {
             indent(depth, out);
             match init {
