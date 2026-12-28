@@ -8798,6 +8798,14 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
+                if let Some(ret) = self.record_applicable_member_property_invoke(
+                    scope,
+                    (call, args),
+                    (callee, rt, &name),
+                    (span, expected),
+                ) {
+                    return ret;
+                }
                 // A primitive's own operator method (`Int.rem`) is NOT `infix`, so the infix notation
                 // (`a rem b`) cannot select it — only a user `infix` extension can answer such a call.
                 // When one is in scope, every builtin/member path below is skipped and the call goes to
@@ -8981,20 +8989,12 @@ impl<'a> Checker<'a> {
                 };
                 if let Some((property_ty, selection)) = property_value {
                     if self.value_type_claims_call(scope, property_ty) {
-                        let value_ty = self.record_callee_property(scope, callee, selection);
-                        let invoke_arg_tys =
-                            self.invoke_operator_arg_tys(scope, call, value_ty, args);
-                        if let Some(ret) = self.record_invoke_or_report(
+                        if let Some(ret) = self.record_member_property_invoke(
                             scope,
-                            CallArgs {
-                                call,
-                                args,
-                                arg_tys: &invoke_arg_tys,
-                            },
+                            (call, args),
                             callee,
-                            value_ty,
-                            span,
-                            CallResultConstraint::direct(expected),
+                            selection,
+                            (span, expected),
                         ) {
                             return ret;
                         }

@@ -11,6 +11,7 @@
 //! safe call lifts one nullable layer first: `a?.invoke(…)` has type `R?` where `R` is the invoke's
 //! own result, so an expected `R?` constrains `R`.
 
+use super::classifier_associated::CalleeProperty;
 use super::*;
 use crate::types::TyKind;
 
@@ -1823,6 +1824,63 @@ impl Checker<'_> {
             },
         );
         InvokeResolution::Selected(ret)
+    }
+
+    /// A public member property of function type is a member-level candidate: when its value can
+    /// take the arguments it outranks every local, implicit-receiver and imported extension of
+    /// the same name, exactly as a member function does. A value that cannot take them leaves
+    /// the call to the later levels; a postponed lambda or callable reference keeps the call on
+    /// the planned-invoke path.
+    pub(super) fn record_applicable_member_property_invoke(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        (call, args): (ExprId, &[ExprId]),
+        (callee, receiver, name): (ExprId, Ty, &str),
+        (span, expected): (Span, Option<Ty>),
+    ) -> Option<Ty> {
+        let (property_ty, selection) = self.callee_property(scope, receiver, name).ok()??;
+        let public = selection
+            .access()
+            .is_none_or(|(visibility, _)| visibility == Visibility::Public);
+        if !public
+            || !self.declared_function_semantic_type(property_ty).is_fun()
+            || args.iter().any(|&argument| {
+                matches!(
+                    self.file.expr(argument),
+                    Expr::Lambda { .. } | Expr::CallableRef { .. }
+                )
+            })
+            || !self.value_type_claims_call(scope, property_ty)
+            || self.lexical_invoke_rejects_arguments(scope, call, property_ty, args, None)
+        {
+            return None;
+        }
+        self.record_member_property_invoke(scope, (call, args), callee, selection, (span, expected))
+    }
+
+    /// Read the member property `selection` as the callee of `call` and invoke its value.
+    pub(super) fn record_member_property_invoke(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        (call, args): (ExprId, &[ExprId]),
+        callee: ExprId,
+        selection: CalleeProperty,
+        (span, expected): (Span, Option<Ty>),
+    ) -> Option<Ty> {
+        let value_ty = self.record_callee_property(scope, callee, selection);
+        let invoke_arg_tys = self.invoke_operator_arg_tys(scope, call, value_ty, args);
+        self.record_invoke_or_report(
+            scope,
+            CallArgs {
+                call,
+                args,
+                arg_tys: &invoke_arg_tys,
+            },
+            callee,
+            value_ty,
+            span,
+            CallResultConstraint::direct(expected),
+        )
     }
 
     pub(super) fn record_invoke_or_report(
