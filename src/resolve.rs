@@ -264,6 +264,7 @@ mod integer_literal_types;
 mod local_callable_value;
 mod module_export_usage;
 mod restricted_suspension;
+mod selected_literal_arguments;
 mod type_test_narrowing;
 use type_test_narrowing::TypeTest;
 mod enum_entries;
@@ -32877,20 +32878,8 @@ impl<'a> Checker<'a> {
         // checked FIR and final assignability observe the same decision candidate scoring used.
         // This also covers a selected `T : UByte`/`T : Byte` parameter: the bound is the literal's
         // concrete expected scalar even though the declaration slot remains symbolic.
-        match self.file.expr(argument) {
-            Expr::IntLit(value) => {
-                return self.set(
-                    argument,
-                    self.contextual_signed_integer_literal_type(*value, Some(expected)),
-                );
-            }
-            Expr::UIntLit(value) => {
-                return self.set(
-                    argument,
-                    self.contextual_unsigned_integer_literal_type(*value, Some(expected)),
-                );
-            }
-            _ => {}
+        if let Some(actual) = self.contextual_integer_literal_argument(argument, expected) {
+            return actual;
         }
         if self.file.collection_literal_calls.contains(&argument.0) {
             return self.expr_expected(scope, argument, expected);
@@ -33275,6 +33264,9 @@ impl<'a> Checker<'a> {
             // produced inside the reference was retained by that completed check. Re-entering the
             // reference here would duplicate either outcome.
             actual
+        } else if let Some(committed) = self.contextual_integer_literal_argument(argument, expected)
+        {
+            committed
         } else if self.file.collection_literal_calls.contains(&argument.0) {
             self.expr_expected(scope, argument, expected)
         } else if let Some(committed) =

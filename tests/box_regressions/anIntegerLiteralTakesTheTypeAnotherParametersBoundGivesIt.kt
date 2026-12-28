@@ -17,6 +17,24 @@ class Rows {
         value < limits[limits.size - 1]
 }
 
+class Pairing {
+    operator fun <A, B : A> get(first: B, second: A): A = second
+
+    operator fun <A, B : A> invoke(first: B, second: A): A = second
+
+    fun <A, B : A> pair(first: B, second: A): A = second
+}
+
+fun <A, B : Comparable<A>> compareTo(value: B, limit: A) = 1
+
+fun inferredIndex(pairing: Pairing) = pairing[100L, 500]
+
+fun inferredInvoke(pairing: Pairing) = pairing(100L, 500)
+
+fun inferredMember(pairing: Pairing) = pairing.pair(100L, 500)
+
+fun inferredBoundCall() = compareTo(5L, 5)
+
 fun box(): String {
     val elapsed: Long = 100L
     if (!hold(elapsed).isLessThan(500)) return "extension"
@@ -24,5 +42,9 @@ fun box(): String {
     val byte: Byte = 1
     if (!below(byte, 2)) return "byte"
     val picked: Long = pick(Comparator<Long> { _, _ -> 0 }, 7)
-    return if (picked == 7L) "OK" else "comparator $picked"
+    if (picked != 7L) return "comparator $picked"
+    val pairing = Pairing()
+    val results = listOf<Any>(inferredIndex(pairing), inferredInvoke(pairing), inferredMember(pairing))
+    for (result in results) if (result !is Long) return "pairing ${result::class.simpleName}"
+    return if (inferredBoundCall() == 1) "OK" else "bound call"
 }

@@ -55,11 +55,8 @@ impl ProductionSignatureSemantics<'_> {
                 .retain(|candidate| candidate.flags.operator);
             functions.overloads = self.implicit_context_candidates(scope, functions.overloads);
             let callables = crate::libraries::Callables::from_parts(functions, properties);
-            let mapped = Self::family_arguments(
-                &callables,
-                arguments,
-                arguments.last().is_some_and(|a| a.trailing_lambda),
-            )?;
+            let trailing_lambda = arguments.last().is_some_and(|a| a.trailing_lambda);
+            let mapped = Self::family_arguments(&callables, arguments, trailing_lambda)?;
             let crate::symbol_resolver::CandidateSelection::Selected((
                 selected,
                 parameters,
@@ -75,7 +72,13 @@ impl ProductionSignatureSemantics<'_> {
             else {
                 return None;
             };
-            let argument_types = mapped.selected_types(&selected);
+            let slots = Self::selected_argument_parameters(&selected, arguments, trailing_lambda);
+            let argument_types = crate::resolve::selected_literal_arguments::as_selected(
+                mapped.selected_types(&selected),
+                arguments,
+                &slots,
+                &parameters,
+            );
             Some((selected, parameters, result, argument_types))
         });
         if let Ok((selected, parameters, result, argument_types)) = selected {

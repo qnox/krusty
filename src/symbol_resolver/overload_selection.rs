@@ -1394,7 +1394,7 @@ pub(super) fn logical_value_params(
 /// constraints, not fixed `Int`s: the non-literal arguments solve first, and a literal that adapts to
 /// what they already fixed adds no competing lower bound (`13` against `S = Byte` from a
 /// `Column<Byte>`). With no other evidence the literal stays `Int`, as in `identity(0)`.
-fn infer_call_bindings_adapting_integer_literals<'a>(
+pub(super) fn infer_call_bindings_adapting_integer_literals<'a>(
     source: &dyn SymbolSource,
     signature: &GenericSig,
     receiver: Option<Ty>,

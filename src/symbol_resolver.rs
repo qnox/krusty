@@ -154,7 +154,8 @@ pub(crate) use overload_selection::{
     SelectedReceiverFunction,
 };
 use overload_selection::{
-    generic_bounds_admit, generic_bounds_admit_slots, indexed_call_shape, integer_literal_overload,
+    generic_bounds_admit, generic_bounds_admit_slots, indexed_call_shape,
+    infer_call_bindings_adapting_integer_literals, integer_literal_overload,
     integer_literal_overload_with_ties, logical_call_params, logical_value_params, select_overload,
     select_overload_tracking_with_functions, select_receiver_overload_from_functions_tracking,
     semantic_arg_assignable, unique_most_specific, unique_most_specific_with_conflicts,
