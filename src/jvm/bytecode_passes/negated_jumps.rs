@@ -2,9 +2,9 @@
 //! `if<cond> L; goto E; L:`, becomes the negated jump to the `goto`'s target, `if<!cond> E; L:`.
 //!
 //! kotlinc requires the `goto` to be the jump's next node and the jump's label the `goto`'s next
-//! one. Its labels are normalized first: every run of adjacent labels is one node, whatever offsets
-//! the labels were read from, and ASM only creates a label something refers to, so a label no
-//! jump, switch, line number, protected range or local variable names does not separate the three.
+//! one. Its labels are normalized first, and ASM only creates a label something refers to, so a
+//! label no jump, switch, line number, protected range or local variable names does not separate
+//! the three here, and labels at the same original bytecode position count as one.
 //!
 //! A label a jump, line number, protected range or local variable named when the method arrived
 //! stays a node of kotlinc's list however its references change, so `retained` labels keep
@@ -19,7 +19,8 @@ use crate::jvm::method_node::{Insn, LabelId, MethodNode, Node};
 const GOTO: u8 = 0xa7;
 
 /// ASM reads one label per original bytecode offset. Record which referenced labels shared that
-/// offset before later optimization passes delete instructions between them.
+/// offset before later optimization passes delete instructions between them. Offsets advance over
+/// every instruction but a `goto`.
 pub(super) fn arrival_label_positions(method: &MethodNode) -> BTreeMap<LabelId, usize> {
     let referenced = method.referenced_labels();
     let mut positions = BTreeMap::new();
@@ -29,6 +30,9 @@ pub(super) fn arrival_label_positions(method: &MethodNode) -> BTreeMap<LabelId, 
             Node::Label(label) if referenced.contains(label) => {
                 positions.insert(*label, position);
             }
+            // A `goto` the redundant-goto pass removes before kotlinc normalizes its labels leaves
+            // the labels on either side adjacent, so it does not separate their offsets.
+            Node::Insn(Insn::Jump { op: GOTO, .. }) => {}
             Node::Insn(_) => position += 1,
             _ => {}
         }
@@ -88,13 +92,29 @@ fn negatable(
         }
     }
     // The jump's own label is the node right after the `goto`: kotlinc compares that node with the
-    // jump's label after its label normalization has merged every run of adjacent labels into the
-    // first of them, so a run of labels between the `goto` and the first instruction or line number
-    // is one node, whatever offsets they were read from.
-    let follows = nodes[goto + 1..]
-        .iter()
-        .take_while(|node| matches!(node, Node::Label(_)))
-        .any(|node| matches!(node, Node::Label(label) if *label == over));
+    // jump's label. Labels from one original offset stand for the same node. Labels from another
+    // offset, or a label the optimizer made and referenced, can still separate them after
+    // intervening instructions have disappeared.
+    let referenced = method.referenced_labels();
+    let mut follows = false;
+    for node in &nodes[goto + 1..] {
+        match node {
+            Node::Label(label) if *label == over => {
+                follows = true;
+                break;
+            }
+            Node::Label(label)
+                if (referenced.contains(label) || retained.contains_key(label))
+                    && !retained
+                        .get(label)
+                        .is_some_and(|position| retained.get(&over) == Some(position)) =>
+            {
+                break
+            }
+            Node::Label(_) => {}
+            Node::Line { .. } | Node::Insn(_) => break,
+        }
+    }
     follows.then_some((to, goto))
 }
 
@@ -304,5 +324,33 @@ mod tests {
         let (mut method, between, _) = jump_over_goto_before(2);
         let arrived = BTreeMap::from([(between[0], 2), (between[1], 2)]);
         assert!(!negate(&mut method, &BTreeSet::new(), &arrived));
+    }
+
+    #[test]
+    fn a_goto_removed_between_two_labels_leaves_them_one_node() {
+        // `if<cond> over; goto exit; a: goto next; b: over:` arrives with `a` and `b` at different
+        // offsets; the redundant-goto pass removes the second `goto` before kotlinc normalizes its
+        // labels, which leaves `a` and `over` adjacent.
+        let (mut method, between, over) = jump_over_goto_before(1);
+        let at = method
+            .nodes
+            .iter()
+            .position(|node| *node == Node::Label(between[0]))
+            .expect("placed");
+        let next = method.new_label();
+        method.nodes.splice(
+            at + 1..at + 1,
+            [
+                Node::Insn(Insn::Jump {
+                    op: GOTO,
+                    target: next,
+                }),
+                Node::Label(next),
+            ],
+        );
+        let arrived = arrival_label_positions(&method);
+        method.nodes.drain(at + 1..at + 2);
+        assert!(arrived.contains_key(&over));
+        assert!(negate(&mut method, &BTreeSet::new(), &arrived));
     }
 }
