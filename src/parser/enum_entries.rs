@@ -240,13 +240,12 @@ mod tests {
         assert_eq!(body.body_props.len(), 1);
         assert_eq!(body.init_order.len(), 2);
         assert!(b.body.is_none());
-        assert!(file
-            .enum_entry_body(c)
-            .is_some_and(|body| body.methods.is_empty()));
+        // As for kotlinc, a body that declares nothing makes no class.
+        assert!(c.body.is_none());
         assert_eq!(
             (file.decls.len(), file.enum_entry_classes.len()),
-            (3, 2),
-            "the enum and each written entry body are class declarations"
+            (2, 1),
+            "the enum and each entry body with a declaration are class declarations"
         );
     }
 
