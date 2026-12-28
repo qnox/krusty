@@ -18,9 +18,12 @@
 # 137) while a 16 GB host with the same CPUs passes. The test process itself is a further 4.5 to
 # 5.7 GiB resident (CI passes 5632 as the reservation), which leaves a 7.6 GiB host one worker.
 #
-# A container's memory limit (cgroup v2 `memory.max`, v1 `memory.limit_in_bytes`) replaces the
-# host's `MemTotal` when it is lower, as the test harness budgets its own server JVMs: a 4 GiB
-# container on a 16 GiB host is a 4 GiB machine, and the kernel kills at the container's limit.
+# A memory limit (cgroup v2 `memory.max`, v1 `memory.limit_in_bytes`) replaces the host's
+# `MemTotal` when it is lower, as the test harness budgets its own server JVMs: a 4 GiB container on
+# a 16 GiB host is a 4 GiB machine, and the kernel kills at the limit. The limit is not only the
+# one mounted at the root: a sandbox can put each command in a group of its own (13.7 GiB on a
+# 16 GiB host), so the group this process is in and every group above it are read, and the lowest
+# wins. `--available` also counts what such a group already holds, less the page cache it can drop.
 #
 # MEMORY_WORKERS_ROOT replaces / for /proc and /sys reads, so the tests can stand in a machine.
 set -euo pipefail
@@ -57,21 +60,57 @@ if [ -z "$mem_kib" ]; then
   exit 0
 fi
 mem_mib=$((mem_kib / 1024))
-for limit_file in "$root/sys/fs/cgroup/memory.max" "$root/sys/fs/cgroup/memory/memory.limit_in_bytes"; do
-  [ -r "$limit_file" ] || continue
-  limit_bytes=$(tr -d '[:space:]' <"$limit_file")
-  # `max` (no limit) is not a number; a v1 file without a limit holds a value near 2^63.
-  [[ $limit_bytes =~ ^[0-9]+$ ]] || continue
-  limit_mib=$((limit_bytes / 1048576))
-  [ "$limit_mib" -ge "$mem_mib" ] || mem_mib=$limit_mib
-  break
-done
+
+# The memory groups this process is in, as `<directory> <limit file> <usage file> <cache key>`, each
+# followed by the groups above it.
+memory_groups() {
+  local controllers path directory
+  {
+    while IFS=: read -r _ controllers path; do
+      case ",$controllers," in
+        ,,) echo "$root/sys/fs/cgroup ${path:-/} memory.max memory.current inactive_file" ;;
+        *,memory,*) echo "$root/sys/fs/cgroup/memory ${path:-/} memory.limit_in_bytes memory.usage_in_bytes total_inactive_file" ;;
+      esac
+    done <"$root/proc/self/cgroup"
+  } 2>/dev/null || true
+  # A container sees its own group mounted at the root, whatever path /proc names.
+  echo "$root/sys/fs/cgroup / memory.max memory.current inactive_file"
+  echo "$root/sys/fs/cgroup/memory / memory.limit_in_bytes memory.usage_in_bytes total_inactive_file"
+}
+
+# The lowest limit, and the least room left under any limit.
+room_mib=
+while read -r mount path limit_name usage_name cache_key; do
+  path=${path%/}
+  while :; do
+    directory=$mount$path
+    if [ -r "$directory/$limit_name" ]; then
+      limit_bytes=$(tr -d '[:space:]' <"$directory/$limit_name")
+      # `max` (no limit) is not a number; a v1 file without a limit holds a value near 2^63.
+      if [[ $limit_bytes =~ ^[0-9]+$ ]] && ((limit_bytes / 1048576 < mem_kib / 1024)); then
+        limit_mib=$((limit_bytes / 1048576))
+        ((limit_mib >= mem_mib)) || mem_mib=$limit_mib
+        used_bytes=0 cache_bytes=0
+        [ ! -r "$directory/$usage_name" ] || used_bytes=$(tr -d '[:space:]' <"$directory/$usage_name")
+        [ ! -r "$directory/memory.stat" ] ||
+          cache_bytes=$(awk -v key="$cache_key" '$1 == key { print $2; exit }' "$directory/memory.stat")
+        free_mib=$(((limit_bytes - used_bytes + ${cache_bytes:-0}) / 1048576))
+        ((free_mib >= 0)) || free_mib=0
+        if [ -z "$room_mib" ] || ((free_mib < room_mib)); then room_mib=$free_mib; fi
+      fi
+    fi
+    [ -n "$path" ] || break
+    path=${path%/*}
+  done
+done < <(memory_groups)
+
 if [ "$available_only" = 1 ]; then
   avail_kib=$(awk '$1 == "MemAvailable:" { print $2; exit }' "$root/proc/meminfo" 2>/dev/null || true)
   if [ -n "$avail_kib" ]; then
     avail_mib=$((avail_kib / 1024))
     [ "$avail_mib" -ge "$mem_mib" ] || mem_mib=$avail_mib
   fi
+  [ -z "$room_mib" ] || [ "$room_mib" -ge "$mem_mib" ] || mem_mib=$room_mib
 fi
 if [ "$total_only" = 1 ]; then
   echo "$mem_mib"

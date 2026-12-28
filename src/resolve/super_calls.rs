@@ -197,16 +197,28 @@ impl Checker<'_> {
             // member extension, `scope.this_ty()` is the extension receiver (`fun D.foo()` sees
             // `D` as plain `this`), but `super<B>.m()` still dispatches through the containing
             // class. Use the same receiver-stack coordinate as an explicit `super@Class` spelling.
-            self.this_labels
+            // In the constructor arguments of an anonymous object that object does not exist
+            // yet: `super` there is the enclosing class's, as `this` is.
+            let mut classes = self
+                .this_labels
                 .iter()
-                .rposition(|(_, _, is_class, _)| *is_class)
-                .or_else(|| {
-                    scope.this_ty().and_then(|ty| {
-                        self.this_labels
-                            .iter()
-                            .rposition(|(_, candidate, _, _)| *candidate == ty)
-                    })
-                })?
+                .enumerate()
+                .rev()
+                .filter_map(|(index, (_, _, is_class, _))| is_class.then_some(index));
+            let nearest = classes.next();
+            // Each anonymous object under construction has its label pushed already: skip all of
+            // them, so nested constructor arguments reach the same enclosing class.
+            let constructing = self
+                .this_unavailable
+                .then(|| classes.nth(self.constructor_receiver_frames.len().max(1) - 1))
+                .flatten();
+            constructing.or(nearest).or_else(|| {
+                scope.this_ty().and_then(|ty| {
+                    self.this_labels
+                        .iter()
+                        .rposition(|(_, candidate, _, _)| *candidate == ty)
+                })
+            })?
         };
         Some(index)
     }
