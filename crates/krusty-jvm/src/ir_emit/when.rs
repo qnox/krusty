@@ -254,6 +254,20 @@ impl Emitter<'_> {
                 // safe call's nullable result) is not written, and a discarded constant is nothing
                 // at all, not a push and a `pop`.
                 let mut arm = arm;
+                // The safe call's result is the selector read at its declared type, so kotlinc
+                // narrows an erased generic result before the discard: `checkcast T; pop`.
+                if let Some((call, narrowed)) = emitter.erased_selector_narrowing(arm, selector) {
+                    emitter.emit_value(call, code);
+                    let diverges = emitter.diverges(call);
+                    if !diverges {
+                        let class = emitter
+                            .cw
+                            .class_ref(&krusty::jvm::names::instanceof_internal_name(narrowed));
+                        code.checkcast(class);
+                        code.pop();
+                    }
+                    return diverges;
+                }
                 while let IrExpr::TypeOp {
                     op: IrTypeOp::ImplicitCoercion,
                     arg,
