@@ -7,6 +7,7 @@
 //! A safe-cast snapshot of a reference cell likewise retains the holder field's erased slot until
 //! the type test chooses its result. Ordinary source declarations still materialize their type.
 
+use super::operand_representation::is_array_widening_to_object_elements;
 use super::*;
 use krusty::ir::{ExprId, IrDebugLocalProvenance, IrExpr, IrInlineLocalRole};
 use krusty::types::TyKind;
@@ -793,6 +794,7 @@ impl Emitter<'_> {
                                         value_class_receiver;
                                     let adaptation = self.emit_initializer_operand(
                                         initializer,
+                                        slot_ty,
                                         defer_coercion,
                                         code,
                                     );
@@ -817,7 +819,7 @@ impl Emitter<'_> {
                         .then_some(initializer);
                     let outer_try = std::mem::replace(&mut self.declared_try, declared_try);
                     let adaptation =
-                        self.emit_initializer_operand(initializer, defer_coercion, code);
+                        self.emit_initializer_operand(initializer, slot_ty, defer_coercion, code);
                     self.declared_try = outer_try;
                     adaptation
                 } else if let Some((holder, elem, _)) = shared_cell_snapshot(self.ir, declaration) {
@@ -845,6 +847,7 @@ impl Emitter<'_> {
                     self.operand_lines.suppress_unsigned_local_line |= plain_local;
                     let adaptation = self.emit_initializer_operand(
                         initializer,
+                        slot_ty,
                         defer_coercion && !plain_local,
                         code,
                     );
@@ -911,6 +914,7 @@ impl Emitter<'_> {
                 let coerced = self.value_ty(initializer);
                 let semantic = self.ir.logical_type(initializer).unwrap_or(coerced);
                 self.adapt_physical_operand(coerced, semantic, Some(semantic_ty), slot_ty, code);
+                self.cast_asserted_array(initializer, coerced, slot_ty, code);
                 self.coerce_invoke_parameter(declaration, coerced, semantic_ty, slot_ty, code);
             }
         }
@@ -959,6 +963,18 @@ impl Emitter<'_> {
                     && self.value_ty(operand).unboxed_primitive() == Some(scalar))
                 .then_some(operand)
             })
+    }
+
+    /// The array beneath the smart casts of a value stored as `Object[]`: any reference array
+    /// fills that slot, so kotlinc keeps the array as it is and casts each element it reads.
+    fn widened_array_smart_cast_operand(&self, initializer: ExprId, slot_ty: Ty) -> Option<ExprId> {
+        let slot = type_descriptor(ir_ty_to_jvm(&slot_ty));
+        if slot != "[Ljava/lang/Object;" {
+            return None;
+        }
+        let operand = self.consumed_implicit_cast_operand(initializer)?;
+        let stored = type_descriptor(self.value_ty(operand));
+        (stored == slot || is_array_widening_to_object_elements(&stored, &slot)).then_some(operand)
     }
 
     /// Preserve the descriptor's erased result in the synthetic operand slot up to the test.
@@ -1072,9 +1088,13 @@ impl Emitter<'_> {
     fn emit_initializer_operand(
         &mut self,
         initializer: ExprId,
+        slot_ty: Ty,
         defer_coercion: bool,
         code: &mut CodeBuilder,
     ) -> PendingInitializerAdaptation {
+        if let Some(array) = self.widened_array_smart_cast_operand(initializer, slot_ty) {
+            return PendingInitializerAdaptation::Slot(self.emit_consumed_operand(array, code));
+        }
         if defer_coercion {
             if let Some((call, slot)) = self.erased_scalar_result(initializer) {
                 self.emit_deferred_coercion(initializer, call, code);

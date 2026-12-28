@@ -607,8 +607,9 @@ impl BodyFirChecker<'_> {
                 self.guard_platform_conditional(expression, value, target)?;
             } else {
                 // kotlinc checks a value that is already a subtype of the declared type as its
-                // own non-null type; the widening that follows writes nothing on the JVM.
-                let checked_as = if site.widens_to_expected {
+                // own non-null type, except an array: the check hands its array on as the
+                // declared array type.
+                let checked_as = if site.widens_to_expected && !target.get().is_reference_array() {
                     ResolvedTy::new(actual.get().non_null()).unwrap_or(target)
                 } else {
                     target
