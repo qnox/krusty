@@ -770,7 +770,7 @@ impl<'s> Linker<'_, 's> {
                     LocatedClass::Missing => return published(),
                     LocatedClass::Several => {
                         return Err(KlibBodyDeclineReason::SignatureMismatch(format!(
-                            "multiple libraries serialize continuation bound `{name:?}`"
+                            "multiple libraries serialize type-parameter bound `{name:?}`"
                         )));
                     }
                 }
