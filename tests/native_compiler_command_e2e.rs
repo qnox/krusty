@@ -835,12 +835,14 @@ fn a_library_is_produced_packed_or_unpacked_and_a_program_runs_against_it() {
 const NESTED_INLINE_SPLICE: &str =
     include_str!("box_regressions/multimodule/DependencyInlinePassesItsLambdaToAnotherInline.kt");
 
-#[test]
-fn a_program_expands_an_inline_library_function_that_splices_its_lambda_into_another_inline() {
+/// Writes the program's library module as a KLIB with krusty, compiles its user module against
+/// that file, and runs the result, which must answer `OK`: the route a box program through the
+/// kotlinc-native-written library does not reach.
+fn expect_box_through_written_library(program: &str) {
     if !native_compiler_available() {
         return;
     }
-    let modules = krusty::conformance::split_modules(NESTED_INLINE_SPLICE)
+    let modules = krusty::conformance::split_modules(program)
         .expect("the program is a valid // MODULE: graph");
     let [library, user] = modules.as_slice() else {
         panic!("the program is a library and its user");
@@ -899,6 +901,30 @@ fn a_program_expands_an_inline_library_function_that_splices_its_lambda_into_ano
         .expect("run the Native program");
     assert_eq!(completed(run), (Some(0), String::new(), String::new()));
     std::fs::remove_dir_all(&scratch).expect("remove the compiler command's directory");
+}
+
+#[test]
+fn a_program_expands_an_inline_library_function_that_splices_its_lambda_into_another_inline() {
+    expect_box_through_written_library(NESTED_INLINE_SPLICE);
+}
+
+/// A library whose functions use lambdas with a receiver (`run`, `with`, `apply`, and an inline
+/// function taking one) is written, and its consumer runs it.
+const LAMBDAS_WITH_RECEIVERS: &str =
+    include_str!("box_regressions/multimodule/DependencyWritesLambdasWithReceivers.kt");
+
+#[test]
+fn a_library_whose_functions_use_lambdas_with_a_receiver_is_written_and_runs() {
+    if native_compiler_available() {
+        // kotlinc-native builds and runs the same whole program first.
+        if let Some(oracle) = common::kotlin_native_multimodule_outcome(LAMBDAS_WITH_RECEIVERS) {
+            assert_eq!(
+                oracle,
+                common::NativeModulesOutcome::Answer("OK".to_string())
+            );
+        }
+    }
+    expect_box_through_written_library(LAMBDAS_WITH_RECEIVERS);
 }
 
 /// A library compiled against another records it in its manifest's `depends`, so a consumer

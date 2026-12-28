@@ -613,7 +613,11 @@ impl<'t> BodyEncoder<'t> {
             let mut encoded = Pb::new();
             encoded.field_message(1, &base);
             encoded.field_varint(2, lattice(name, ty));
-            function_base.repeated_message(6, &encoded);
+            if index == 0 && lambda.extension_receiver {
+                function_base.field_message(5, &encoded);
+            } else {
+                function_base.repeated_message(6, &encoded);
+            }
         }
         let enclosing_declaration = self.local_function_owner;
         if enclosing_declaration.is_some() {
@@ -710,6 +714,7 @@ mod tests {
             parameter_names: Vec::new(),
             id,
             name: "<anonymous>".to_string(),
+            extension_receiver: false,
             parameters: Vec::new(),
             result: Ty::Unit,
             statements,
@@ -812,6 +817,7 @@ mod tests {
                 parameter_names: Vec::new(),
                 id: 0,
                 name: "<anonymous>".to_string(),
+                extension_receiver: false,
                 parameters: Vec::new(),
                 result: Ty::Unit,
                 statements: Vec::new(),
