@@ -5,8 +5,9 @@ use std::io;
 
 use super::{malformed, put_list, put_str, put_type, Payload};
 use crate::fir::{
-    ClassKind, ClassStatus, MemberHeader, MemberKind, MemberStatus, Modality, ModuleHeaders,
-    ModuleStatuses, ParameterHeader, TypeParameterHeader, Variance, Visibility,
+    CapturedTypeParameter, ClassKind, ClassStatus, MemberHeader, MemberKind, MemberStatus,
+    Modality, ModuleHeaders, ModuleStatuses, ParameterHeader, TypeParameterHeader, Variance,
+    Visibility,
 };
 use krusty_plugin_api::ir::{ClassName, TypeIdentity};
 
@@ -29,6 +30,7 @@ pub(super) fn put_headers(payload: &mut Vec<u8>, headers: &ModuleHeaders) {
         put_modality(payload, header.modality);
         put_list(payload, &header.annotations, put_class);
         put_list(payload, &header.type_parameters, put_type_parameter);
+        put_list(payload, &header.captured_type_parameters, put_captured);
         put_list(payload, &header.supertypes, put_type);
         put_list(payload, &header.members, put_member);
     });
@@ -67,6 +69,20 @@ fn put_type_parameter(payload: &mut Vec<u8>, parameter: &TypeParameterHeader) {
     });
     payload.push(u8::from(parameter.reified));
     put_list(payload, &parameter.bounds, put_type);
+}
+
+fn put_captured(payload: &mut Vec<u8>, captured: &CapturedTypeParameter) {
+    match captured {
+        CapturedTypeParameter::Class { owner, index } => {
+            payload.push(0);
+            put_class(payload, owner);
+            payload.extend_from_slice(&index.to_be_bytes());
+        }
+        CapturedTypeParameter::Callable(parameter) => {
+            payload.push(1);
+            put_type_parameter(payload, parameter);
+        }
+    }
 }
 
 fn put_parameter(payload: &mut Vec<u8>, parameter: &ParameterHeader) {
