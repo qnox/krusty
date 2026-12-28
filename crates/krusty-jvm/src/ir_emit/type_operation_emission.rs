@@ -16,7 +16,7 @@ use krusty::types::{stored_value_ty, Ty};
 use super::method_defaults::is_value_class_box_result;
 use super::{
     box_prim_free, emit_num_conv, implicit_reference_coercion, ir_ty_to_jvm, load,
-    semantic_scalar_adapter, unbox_prim_from, unbox_prim_from_descriptor, Emitter,
+    semantic_scalar_adapter, unbox_prim_from, unbox_prim_from_descriptor, Emitter, TempRole,
 };
 
 /// How a non-null cast (`as T`) checks its operand for null before its `checkcast`.
@@ -154,7 +154,22 @@ impl Emitter<'_> {
                 let arg = self.instance_check_operand(arg);
                 self.emit_type_op_operand(arg, code)
             }
-            _ => self.emit_cast_operand(arg, code),
+            _ => {
+                // kotlinc declares the null-check temporary of a non-null cast before it
+                // evaluates the operand, so the operand's own locals sit above that slot.
+                let reserved = (op == IrTypeOp::CastNonNull
+                    && self.non_null_cast_check(expression, arg, self.value_ty(arg))
+                        == NonNullCastCheck::Temporary)
+                    .then(|| {
+                        self.frame
+                            .enter_temp(TempRole::PlatformValueCheck, Ty::obj("A"))
+                    });
+                let operand = self.emit_cast_operand(arg, code);
+                if let Some(reserved) = reserved {
+                    self.frame.leave_temp(reserved);
+                }
+                operand
+            }
         };
         if op == IrTypeOp::ImplicitCoercion {
             self.mark_intrinsic_instruction(expression, code);
@@ -662,17 +677,30 @@ impl Emitter<'_> {
             // kotlinc binds the operand to a temporary that the check and the cast both read, and
             // its optimizer folds that into a `dup`, except in a body kept for inlining with its
             // suspension markers, which keeps the written `store`/`load` pair.
-            let kept_temporary = (check == NonNullCastCheck::Temporary && self.keeps_marked_body)
-                .then(|| {
-                    // A primitive operand has been boxed by now, so the temporary holds the box.
-                    let stacked = physical_arg
-                        .is_jvm_scalar()
-                        .then(|| semantic_scalar_adapter(semantic_arg, physical_arg).boxed_ref())
-                        .flatten()
-                        .unwrap_or(physical_arg);
-                    self.spill_operand(arg, stacked, code)
-                });
+            // The check block carries the cast's own line. When that line differs from the
+            // operand's, it sits between the temporary's store and its first load, which keeps
+            // the pair from folding.
+            let cast_line = self.ir.source_line(expression).filter(|&line| {
+                line != 0
+                    && code
+                        .current_line()
+                        .is_some_and(|current| current != line as u16)
+            });
+            let kept_temporary = (check == NonNullCastCheck::Temporary
+                && (self.keeps_marked_body || cast_line.is_some()))
+            .then(|| {
+                // A primitive operand has been boxed by now, so the temporary holds the box.
+                let stacked = physical_arg
+                    .is_jvm_scalar()
+                    .then(|| semantic_scalar_adapter(semantic_arg, physical_arg).boxed_ref())
+                    .flatten()
+                    .unwrap_or(physical_arg);
+                self.spill_operand(arg, stacked, code)
+            });
             if let Some((slot, ty, _)) = kept_temporary {
+                if let Some(line) = cast_line {
+                    self.mark_expression_line(expression, line, code);
+                }
                 load(ty, slot, code);
             } else if !reread {
                 code.dup();
