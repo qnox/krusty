@@ -1675,6 +1675,19 @@ impl BodyLowering<'_> {
                 return self.primitive_call(primitive, access, ty);
             }
         }
+        if access.type_arguments.is_empty() && self.linker.coroutine_context(&signature)? {
+            // The same checked read a source `coroutineContext` lowers to, which the coroutine
+            // preparation realizes on the continuation of the body it is lowered into.
+            let read = self.ir.add_expr(IrExpr::Call {
+                callee: Box::new(Callee::Intrinsic {
+                    operation: IrIntrinsic::CoroutineContext,
+                    ret: ty,
+                }),
+                dispatch_receiver: None,
+                args: Vec::new(),
+            });
+            return Ok(self.typed(read, ty));
+        }
         let mut linked = match self.linker.link_accessor(self.ir, accessor)? {
             LinkedAccessorCall::Property(linked) => linked,
             // An accessor the unit emits is called as any function of the unit is, binding its

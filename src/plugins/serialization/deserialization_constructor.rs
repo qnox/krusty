@@ -539,7 +539,7 @@ pub(super) fn complete_deserialization_constructor(
                     // receiver is still the initializer's own.
                     read_line: Some(ir.classes[class_id as usize].decl_start_line)
                         .filter(|line| *line != 0),
-                    ..constructor_frame(mask_count, wire.len(), &mut read_field)
+                    ..constructor_frame(class_id, ordinal, mask_count, wire.len(), &mut read_field)
                 },
             )
             // A default reading a constructor parameter that is not a property has no argument
@@ -610,7 +610,7 @@ pub(super) fn complete_deserialization_constructor(
             ir,
             class_id,
             initializer,
-            constructor_frame(mask_count, wire.len(), &mut read_field),
+            constructor_frame(class_id, ordinal, mask_count, wire.len(), &mut read_field),
         )
         // A block reading a constructor parameter that is not a property has nothing to read here.
         // Decline the file rather than build a constructor that skips the block.
@@ -705,11 +705,18 @@ fn own_field_read(ir: &mut IrFile, class_id: ClassId, field: usize) -> Option<cr
 /// is read off the object, which this constructor has already stored, as kotlinc does, and the
 /// initializer's own locals move above the constructor's parameters (the marker included).
 fn constructor_frame<'a>(
+    class_id: ClassId,
+    ordinal: u32,
     mask_count: usize,
     element_count: usize,
     read_field: &'a mut dyn FnMut(&mut IrFile, usize) -> Option<crate::ir::ExprId>,
 ) -> super::property_default::DefaultFrame<'a> {
     super::property_default::DefaultFrame {
+        destination: crate::ir::InitializerDestination::Constructor {
+            class: class_id,
+            // The primary constructor precedes the secondary ones.
+            ordinal: ordinal + 1,
+        },
         first_free_local: u32::try_from(mask_count + element_count + 2)
             .expect("a constructor's parameters fit u32"),
         read_field,
