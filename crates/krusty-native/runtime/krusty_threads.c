@@ -71,6 +71,20 @@ enum { C_SLOW, C_STEAL_FIRST, C_SPIN_OK, C_SPIN_FAIL, C_WAITS, C_STEAL_AFTER_WAI
        C_WAKE_UNLOCK, C_WAKE_AWAY, C_YIELD, C_ENTER, C_BACK_FAST, C_LEAVE_SLOW, C_PARK_WAITS, C_COUNT };
 uint64_t kt_ctr[C_COUNT];
 #define CTR(x) ((void)__atomic_add_fetch(&kt_ctr[x], 1, __ATOMIC_RELAXED))
+/* Foreign calls by call site: the return address of each `kt_native_enter`, counted by the thread
+   that holds the lock. Written after the counters as `site <hex address> <count>`. */
+#define KT_SITES 1024
+static struct { uintptr_t site; uint64_t count; } kt_sites[KT_SITES];
+static void kt_site_count(uintptr_t site) {
+    uint32_t i = (uint32_t)((site >> 2) * 2654435761u) % KT_SITES;
+    for (uint32_t probes = 0; probes < KT_SITES; probes++, i = (i + 1) % KT_SITES) {
+        if (kt_sites[i].site == site || kt_sites[i].site == 0) {
+            kt_sites[i].site = site;
+            kt_sites[i].count++;
+            return;
+        }
+    }
+}
 static void kt_ctr_dump(void) {
     static const char *names[C_COUNT] = {"slow","steal_first","spin_ok","spin_fail","waits","steal_after_wait","relock_busy","wake_unlock","wake_away","yield","enter","back_fast","leave_slow","park_waits"};
     const char *path = NULL;
@@ -81,7 +95,7 @@ static void kt_ctr_dump(void) {
         if (*k == 0) { path = v; }
     }
     if (path == NULL) { return; }
-    char out[1024];
+    static char out[32768];
     int n = 0;
     for (int i = 0; i < C_COUNT; i++) {
         for (const char *c = names[i]; *c != 0; c++) { out[n++] = *c; }
@@ -89,6 +103,19 @@ static void kt_ctr_dump(void) {
         char digits[24];
         int d = 0;
         uint64_t v = __atomic_load_n(&kt_ctr[i], __ATOMIC_RELAXED);
+        do { digits[d++] = (char)('0' + v % 10); v /= 10; } while (v != 0);
+        while (d > 0) { out[n++] = digits[--d]; }
+        out[n++] = '\n';
+    }
+    for (int i = 0; i < KT_SITES && n < 32768 - 64; i++) {
+        if (kt_sites[i].site == 0) { continue; }
+        const char *tag = "site ";
+        for (const char *c = tag; *c != 0; c++) { out[n++] = *c; }
+        for (int shift = 44; shift >= 0; shift -= 4) { out[n++] = "0123456789abcdef"[(kt_sites[i].site >> shift) & 15]; }
+        out[n++] = ' ';
+        char digits[24];
+        int d = 0;
+        uint64_t v = kt_sites[i].count;
         do { digits[d++] = (char)('0' + v % 10); v /= 10; } while (v != 0);
         while (d > 0) { out[n++] = digits[--d]; }
         out[n++] = '\n';
@@ -678,6 +705,7 @@ __asm__(".text\n"
 KThread *kt_native_release(void) {
     KThread *thread = kt_running;
     CTR(C_ENTER);
+    kt_site_count((uintptr_t)__builtin_return_address(0));
     if (thread->initializer_depth != 0) {
         thread->init_blocked++;
         __atomic_add_fetch(&kt_blocked_inits, 1, __ATOMIC_SEQ_CST);
