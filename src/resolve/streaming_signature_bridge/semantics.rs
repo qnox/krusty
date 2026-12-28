@@ -3550,6 +3550,16 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                         })
                         .map_err(|_| Self::failure());
                 }
+                if type_arguments.is_empty() {
+                    if let Some(result) = self.scope_value_receiver_invoke(
+                        scope, spelling, origin, receiver, arguments, demand,
+                    )? {
+                        return Ok(crate::fir::ResolvedMemberCall {
+                            ty: Some(result),
+                            declaration: None,
+                        });
+                    }
+                }
                 if ordinary_argument_types.is_empty() {
                     if matches!(spelling, "inc" | "dec") {
                         if let Some(result) = super::super::builtin_inc_dec_result(receiver.get()) {

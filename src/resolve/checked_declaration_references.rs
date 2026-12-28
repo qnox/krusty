@@ -1,5 +1,6 @@
 //! Stable declaration references collected from checked body expressions and statements.
 
+use super::ReceiverFunctionPropertyCallee;
 use super::*;
 use crate::fir::{DeclarationFlags, DeclarationId, DeclarationKind};
 
@@ -135,6 +136,10 @@ fn record_expr_lowering_declarations(
                 record(declaration);
             }
         }
+        ExprLowering::ReceiverFnInvoke {
+            property_callee: Some(ReceiverFunctionPropertyCallee::Selected { property, .. }),
+            ..
+        } => record_expr_lowering_declarations(property, record),
         ExprLowering::SafePropertyInvoke { property, kind, .. } => {
             record_expr_lowering_declarations(property, record);
             if let InvokeKind::Operator { target, .. } = kind {

@@ -163,6 +163,54 @@ impl ProductionSignatureSemantics<'_> {
         Ok(crate::fir::InvokeSelection::Inapplicable(Self::failure()))
     }
 
+    /// `receiver.name(args)` where `name` denotes a value of extension function type in scope: a
+    /// property of an implicit receiver or a top-level property. Locals and parameters are bound
+    /// by the extractor. `None` when the spelling denotes no such value.
+    pub(super) fn scope_value_receiver_invoke(
+        &self,
+        scope: crate::fir::SignatureScope,
+        spelling: &str,
+        origin: crate::fir::OriginId,
+        receiver: crate::fir::ResolvedTy,
+        arguments: &[crate::fir::ResolvedSigCallArgument<'_>],
+        demand: &mut crate::fir::SignatureDemand<'_>,
+    ) -> Result<Option<crate::fir::ResolvedTy>, crate::fir::DiagnosticId> {
+        // A function value has no parameter names a call could spell.
+        if arguments.iter().any(|argument| argument.name.is_some()) {
+            return Ok(None);
+        }
+        let callee = match self.select_value_candidate(scope, spelling, origin, None, demand) {
+            Ok(value) => value.result,
+            Err(failure) if failure.in_progress_declaration().is_some() => return Err(failure),
+            Err(_) => return Ok(None),
+        };
+        // The read of the callee is not the result this call publishes.
+        self.forget_selected_result_publication(origin);
+        let callable = crate::symbol_resolver::classifier_callable_signature(
+            &*self.table.libraries,
+            callee.get().non_null(),
+        );
+        if !matches!(callable.map(Ty::kind), Some(TyKind::Fun(signature)) if signature.has_receiver)
+        {
+            return Ok(None);
+        }
+        let mut invoked = Vec::with_capacity(arguments.len() + 1);
+        invoked.push(crate::fir::ResolvedSigCallArgument {
+            ty: receiver,
+            origin,
+            name: None,
+            spread: false,
+            integer_literal: None,
+            lambda: false,
+            trailing_lambda: false,
+            contextual_call: false,
+            wrapped_contextual_call: false,
+        });
+        invoked.extend_from_slice(arguments);
+        self.invoke_result(scope, origin, callee, &invoked, demand)
+            .map(Some)
+    }
+
     /// The result of the `invoke` selected on `callee`; an inapplicable callee is a failure here.
     pub(super) fn invoke_result(
         &self,

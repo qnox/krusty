@@ -17,6 +17,7 @@ use crate::libraries::{
 };
 
 use super::super_calls::ResolvedSuperCall;
+use super::ReceiverFunctionPropertyCallee;
 use super::{
     CallableReferenceTarget, CompoundAssignmentTarget, DelegateGetValueTarget, ExprLowering,
     ForRangeIteratorTarget, ImplicitPropertyWriteTarget, InvokeKind, IteratorProtocolTarget,
@@ -415,6 +416,10 @@ impl SelectsExternalMembers for ExprLowering {
                 getter.selected_external_members(record);
             }
             Self::Invoke { kind, .. } => kind.selected_external_members(record),
+            Self::ReceiverFnInvoke {
+                property_callee: Some(ReceiverFunctionPropertyCallee::Selected { property, .. }),
+                ..
+            } => property.selected_external_members(record),
             Self::SafePropertyInvoke { property, kind, .. } => {
                 property.selected_external_members(record);
                 kind.selected_external_members(record);
