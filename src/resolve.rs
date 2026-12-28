@@ -353,12 +353,12 @@ mod local_class_scope;
 use local_call_arguments::LocalArguments;
 mod local_extension_applicability;
 mod local_initialization;
-mod uninitialized_enum_access;
 mod local_method_dependencies;
 mod local_properties;
 mod loop_flow;
 mod member_extension_declarations;
 mod member_extension_instantiation;
+mod uninitialized_enum_access;
 pub(crate) use member_extension_instantiation::MemberExtensionProbes;
 use member_extension_instantiation::{
     instantiate_member_extension_with, InstantiatedMemberExtension, MemberExtensionCall,
