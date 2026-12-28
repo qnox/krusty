@@ -344,6 +344,8 @@ pub struct KotlinProperty {
     /// `@SinceKotlin` version. A property newer than the compilation's API level is not a candidate,
     /// the same gate a function uses.
     pub since_kotlin: Option<crate::language_version::LanguageVersion>,
+    /// See [`declares_hidden_deprecation`].
+    pub deprecated_hidden: bool,
     /// API version at which `@DeprecatedSinceKotlin` removes this property.
     pub hidden_since: Option<crate::language_version::LanguageVersion>,
     pub return_value_status: crate::types::ReturnValueStatus,
@@ -353,6 +355,8 @@ pub struct KotlinProperty {
 
 #[derive(Clone)]
 pub struct KotlinConstructor {
+    /// See [`declares_hidden_deprecation`].
+    pub deprecated_hidden: bool,
     /// The class's primary constructor rather than a secondary one.
     pub is_primary: bool,
     pub params: Vec<KotlinType>,
@@ -420,6 +424,20 @@ pub struct AnnotationApplication {
     pub identity: crate::types::TypeName,
     /// Arguments in recorded order, by parameter name.
     pub arguments: Vec<(String, AnnotationArgument)>,
+}
+
+/// Whether a declaration is `@Deprecated(level = DeprecationLevel.HIDDEN)`: it stays in its library
+/// for binary compatibility and is no candidate for a source reference, as a native primitive's
+/// `equals(other: Long)` beside `equals(other: Any?)`.
+pub fn declares_hidden_deprecation(applications: &[AnnotationApplication]) -> bool {
+    let deprecated = crate::types::type_name("kotlin/Deprecated");
+    applications.iter().any(|application| {
+        application.identity == deprecated
+            && application.arguments.iter().any(|(name, value)| {
+                name == "level"
+                    && matches!(value, AnnotationArgument::Enum { entry, .. } if entry == "HIDDEN")
+            })
+    })
 }
 
 /// A recorded annotation argument. Strings, enum entries and arrays keep the shapes declaration

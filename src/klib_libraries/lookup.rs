@@ -271,6 +271,9 @@ pub(super) fn published_function(
         identities,
         &loaded.defaults,
     );
+    function.flags.deprecated_hidden = crate::metadata::semantic::declares_hidden_deprecation(
+        &loaded.declaration.annotation_applications,
+    );
     // Over every logical parameter, context parameters first, as the callee's parameter index
     // counts them.
     let composable = crate::types::type_name(crate::libraries::COMPOSABLE_ANNOTATION);
@@ -376,7 +379,7 @@ pub(super) fn published_property(
         );
     }
     property.deprecated_hidden = identities.api_version().withholds_declaration(
-        false,
+        loaded.declaration.deprecated_hidden,
         loaded.declaration.hidden_since,
         loaded.declaration.since_kotlin,
     );

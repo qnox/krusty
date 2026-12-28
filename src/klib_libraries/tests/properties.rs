@@ -19,6 +19,7 @@ use crate::metadata::semantic::{parse_package_fragment_checked, KotlinProperty};
 
 fn property(name: &str, receiver: Option<KotlinType>, ty: KotlinType) -> KotlinProperty {
     KotlinProperty {
+        deprecated_hidden: false,
         name: name.to_owned(),
         receiver,
         context_params: Vec::new(),

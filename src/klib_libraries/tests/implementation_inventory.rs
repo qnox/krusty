@@ -604,6 +604,7 @@ fn fact(
 
 pub(super) fn fixture_property(name: &str, mutable: bool) -> KotlinProperty {
     KotlinProperty {
+        deprecated_hidden: false,
         name: name.to_owned(),
         receiver: None,
         context_params: Vec::new(),
@@ -782,6 +783,7 @@ fn loaded_constructors_and_implicit_enum_callables_are_inventory_entries() {
     let module = "classifier-callables";
     let package = ["fixture"];
     let constructor = KotlinConstructor {
+        deprecated_hidden: false,
         is_primary: true,
         params: vec![class("kotlin/Int", false)],
         param_names: vec!["value".to_owned()],

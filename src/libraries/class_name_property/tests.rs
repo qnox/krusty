@@ -10,6 +10,7 @@ use crate::types::{type_name, wk, Ty, Visibility};
 
 fn name_property(name: &str) -> PropertyInfo {
     let declaration = KotlinProperty {
+        deprecated_hidden: false,
         name: name.into(),
         receiver: None,
         context_params: Vec::new(),

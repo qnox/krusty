@@ -417,6 +417,7 @@ mod tests {
             properties: Vec::new(),
             type_aliases: Vec::new(),
             constructors: vec![KotlinConstructor {
+                deprecated_hidden: false,
                 is_primary: true,
                 params: vec![class("kotlin/Int")],
                 param_names: vec!["value".to_owned()],
