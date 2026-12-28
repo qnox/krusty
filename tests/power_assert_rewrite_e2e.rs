@@ -301,7 +301,8 @@ fun called(a: Int) {
     check(a == 2)
 }
 "#;
-    let errors = compile_with_rewrite_of(source, vec![common::stdlib_jar()], &["checks.check"]).err();
+    let errors =
+        compile_with_rewrite_of(source, vec![common::stdlib_jar()], &["checks.check"]).err();
     let rejected =
         "krusty does not support Power-Assert of a function with several message overloads yet";
     assert_eq!(errors, Some(vec![rejected.to_string()]));
