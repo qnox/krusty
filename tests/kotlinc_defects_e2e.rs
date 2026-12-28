@@ -1344,6 +1344,28 @@ fn krusty_native_fixes_each_defect_by_default() {
     }
 }
 
+/// A class of the program that implements only a read-only collection interface is no mutable
+/// collection, with or without the Native default's JVM answer for the collections the library
+/// builds: no kotlinc target answers true for it.
+#[test]
+fn a_program_class_is_no_mutable_collection_by_default_on_native() {
+    let source = include_str!("box_regressions/userCollectionsAreNotMutable.kt");
+    for compatible in [false, true] {
+        if let Some((outcome, diagnostics)) = native_outcome_and_diagnostics(
+            source,
+            common::FragmentCompilation::Together,
+            &[],
+            compatible,
+        ) {
+            assert_eq!(
+                (outcome, diagnostics),
+                (Outcome::Answer("OK".to_string()), String::new()),
+                "compatible: {compatible}"
+            );
+        }
+    }
+}
+
 /// The flag of the quirk's kind fixes it, alone or naming it; the other kind's flag does not.
 #[test]
 fn the_flag_of_each_quirks_kind_fixes_it() {

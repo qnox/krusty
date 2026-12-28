@@ -523,6 +523,14 @@ extern const KType kt_type_random_access_interface;
 extern const KType kt_type_set_interface;
 extern const KType kt_type_mutable_set_interface;
 extern const KType kt_type_map_interface;
+extern const KType kt_type_platform_mutable_iterator_interface;
+extern const KType kt_type_platform_mutable_list_iterator_interface;
+extern const KType kt_type_platform_mutable_iterable_interface;
+extern const KType kt_type_platform_mutable_collection_interface;
+extern const KType kt_type_platform_mutable_list_interface;
+extern const KType kt_type_platform_mutable_set_interface;
+extern const KType kt_type_platform_mutable_map_interface;
+extern const KType kt_type_platform_mutable_map_entry;
 extern const KType kt_type_mutable_map_interface;
 
 /* `listOf(...)` as a value: an immutable list over the `Array<T>` a vararg call already built,

@@ -474,8 +474,8 @@ pub(super) fn collection_shape(
 ///
 /// Where the program asks for the JVM's behaviour
 /// ([`krusty::kotlin_version::Quirk::ReadOnlyCollectionIsNoMutableCollection`] off), a mutable
-/// interface is tested by its read-only interface's marker, which every runtime collection wears,
-/// as the JVM's lists are `java.util.List`s.
+/// interface is tested by a marker every runtime collection wears, as the JVM's lists are
+/// `java.util.List`s, and a class of the program wears only by implementing the mutable interface.
 pub(super) fn collection_check_descriptor(
     classifiers: &dyn BackendClassifierSource,
     internal: TypeName,
@@ -485,14 +485,31 @@ pub(super) fn collection_check_descriptor(
         ClassifierRole::MappedCollection(collection) if read_only_is_no_mutable => {
             mapped_collection_descriptor(collection)
         }
-        ClassifierRole::MappedCollection(collection) => {
-            mapped_collection_descriptor(MappedCollection {
-                mutable: false,
-                ..collection
-            })
+        ClassifierRole::MappedCollection(collection) if collection.mutable => {
+            platform_mutable_descriptor(collection)
         }
+        ClassifierRole::MappedCollection(collection) => mapped_collection_descriptor(collection),
         _ => None,
     }
+}
+
+/// The marker a check against a mutable collection interface tests where the program wants the
+/// JVM's answer ([`krusty::kotlin_version::Quirk::ReadOnlyCollectionIsNoMutableCollection`] off).
+/// The runtime's collections wear it, read-only ones included, and a class of the program wears it
+/// only by implementing the mutable interface: a class implementing just `Iterator` or `List` is no
+/// `MutableIterator` or `MutableList` on the JVM either, so testing the read-only interface's
+/// marker, which that class wears, would answer for it what neither kotlinc target does.
+fn platform_mutable_descriptor(collection: MappedCollection) -> Option<&'static str> {
+    collection.mutable.then_some(match collection.kind {
+        CollectionKind::Iterator => "kt_type_platform_mutable_iterator_interface",
+        CollectionKind::ListIterator => "kt_type_platform_mutable_list_iterator_interface",
+        CollectionKind::Iterable => "kt_type_platform_mutable_iterable_interface",
+        CollectionKind::Collection => "kt_type_platform_mutable_collection_interface",
+        CollectionKind::List => "kt_type_platform_mutable_list_interface",
+        CollectionKind::Set => "kt_type_platform_mutable_set_interface",
+        CollectionKind::Map => "kt_type_platform_mutable_map_interface",
+        CollectionKind::MapEntry => "kt_type_platform_mutable_map_entry",
+    })
 }
 
 /// The reflection marker a callable reference wears for its source arity.
@@ -756,7 +773,16 @@ fn runtime_interface_descriptors(
         let Some(fact) = classifiers.classifier(classifier) else {
             continue;
         };
-        if let Some(marker) = descriptor(classifier, &fact) {
+        let platform_mutable = match fact.role {
+            Some(ClassifierRole::MappedCollection(collection)) if fact.is_interface() => {
+                platform_mutable_descriptor(collection)
+            }
+            _ => None,
+        };
+        for marker in descriptor(classifier, &fact)
+            .into_iter()
+            .chain(platform_mutable)
+        {
             if !markers.contains(&marker) {
                 markers.push(marker);
             }

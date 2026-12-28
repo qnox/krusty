@@ -150,19 +150,19 @@ KT_INTERFACE(kt_type_mutable_map_entry, "kotlin.collections.MutableMap.", "Mutab
 
 /* What each class implements, transitively. */
 static const KType *const kt_map_interfaces[] = {&kt_type_mutable_map_interface,
-                                                 &kt_type_map_interface};
+                                                 &kt_type_map_interface, &kt_type_platform_mutable_map_interface};
 static const KType *const kt_set_interfaces[] = {
     &kt_type_mutable_set_interface,        &kt_type_set_interface,
     &kt_type_mutable_collection_interface, &kt_type_collection_interface,
-    &kt_type_mutable_iterable_interface,   &kt_type_iterable_interface};
+    &kt_type_mutable_iterable_interface,   &kt_type_iterable_interface, &kt_type_platform_mutable_iterable_interface, &kt_type_platform_mutable_collection_interface, &kt_type_platform_mutable_set_interface};
 static const KType *const kt_collection_interfaces[] = {
     &kt_type_mutable_collection_interface, &kt_type_collection_interface,
-    &kt_type_mutable_iterable_interface, &kt_type_iterable_interface};
+    &kt_type_mutable_iterable_interface, &kt_type_iterable_interface, &kt_type_platform_mutable_iterable_interface, &kt_type_platform_mutable_collection_interface};
 static const KType *const kt_entry_interfaces[] = {&kt_type_mutable_map_entry,
-                                                   &kt_type_map_entry};
-static const KType *const kt_iterator_interfaces[] = {&kt_type_iterator_interface};
+                                                   &kt_type_map_entry, &kt_type_platform_mutable_map_entry};
+static const KType *const kt_iterator_interfaces[] = {&kt_type_iterator_interface, &kt_type_platform_mutable_iterator_interface};
 static const KType *const kt_mutable_iterator_interfaces[] = {&kt_type_mutable_iterator_interface,
-                                                              &kt_type_iterator_interface};
+                                                              &kt_type_iterator_interface, &kt_type_platform_mutable_iterator_interface};
 
 /* The abstract classes a set and the views extend, which a program sees only as a superclass. */
 #define KT_ABSTRACT(identifier, package, simple, parent)                                           \
@@ -267,9 +267,9 @@ static const kt_fn kt_empty_map_vtable[] = {(kt_fn)kt_empty_map_equals, (kt_fn)k
                                             (kt_fn)kt_empty_map_to_string};
 static const kt_fn kt_empty_set_vtable[] = {(kt_fn)kt_empty_set_equals, (kt_fn)kt_empty_hash_code,
                                             (kt_fn)kt_empty_set_to_string};
-static const KType *const kt_empty_map_interfaces[] = {&kt_type_map_interface};
+static const KType *const kt_empty_map_interfaces[] = {&kt_type_map_interface, &kt_type_platform_mutable_map_interface};
 static const KType *const kt_empty_set_interfaces[] = {
-    &kt_type_set_interface, &kt_type_collection_interface, &kt_type_iterable_interface};
+    &kt_type_set_interface, &kt_type_collection_interface, &kt_type_iterable_interface, &kt_type_platform_mutable_iterable_interface, &kt_type_platform_mutable_collection_interface, &kt_type_platform_mutable_set_interface};
 
 static const KType kt_type_empty_map = {
     KT_NAMED("kotlin.collections.", "EmptyMap"),

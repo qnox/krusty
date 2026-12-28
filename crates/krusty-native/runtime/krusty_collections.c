@@ -65,6 +65,28 @@ KT_INTERFACE(kt_type_list_interface, "List", kt_list_bases)
 KT_INTERFACE(kt_type_mutable_list_interface, "MutableList", kt_mutable_list_bases)
 KT_ROOT_INTERFACE(kt_type_random_access_interface, "RandomAccess")
 
+/* What `is MutableX` asks where the program wants the JVM's answer: true of every collection the
+   runtime builds, as the JVM's `Arrays.asList` is a `java.util.List`, and of a class of the program
+   that implements the mutable interface, but not of a class of the program that implements only
+   the read-only one. The marker is worn by the runtime's collections (their tables below and in
+   `krusty_maps.c`) and, through the compiler's flattening, by a class implementing the mutable
+   interface, and it prints the mutable interface's name. */
+#define KT_PLATFORM_MUTABLE(identifier, simple)                                                    \
+    const KType identifier = {KT_NAMED("kotlin.collections.", simple),                             \
+                              .instance_size = sizeof(KObjectHeader),                              \
+                              .super = &kt_type_any,                                               \
+                              .vtable = kt_any_vtable,                                             \
+                              .vtable_length = 3};
+KT_PLATFORM_MUTABLE(kt_type_platform_mutable_iterator_interface, "MutableIterator")
+KT_PLATFORM_MUTABLE(kt_type_platform_mutable_list_iterator_interface, "MutableListIterator")
+KT_PLATFORM_MUTABLE(kt_type_platform_mutable_iterable_interface, "MutableIterable")
+KT_PLATFORM_MUTABLE(kt_type_platform_mutable_collection_interface, "MutableCollection")
+KT_PLATFORM_MUTABLE(kt_type_platform_mutable_list_interface, "MutableList")
+KT_PLATFORM_MUTABLE(kt_type_platform_mutable_set_interface, "MutableSet")
+KT_PLATFORM_MUTABLE(kt_type_platform_mutable_map_interface, "MutableMap")
+KT_PLATFORM_MUTABLE(kt_type_platform_mutable_map_entry, "MutableEntry")
+#undef KT_PLATFORM_MUTABLE
+
 #undef KT_INTERFACE
 #undef KT_ROOT_INTERFACE
 
@@ -72,18 +94,18 @@ KT_ROOT_INTERFACE(kt_type_random_access_interface, "RandomAccess")
    Kotlin/Native's `listOf` answer is not; the growable one is every interface here. */
 static const KType *const kt_list_interfaces[] = {
     &kt_type_list_interface, &kt_type_collection_interface, &kt_type_iterable_interface,
-    &kt_type_random_access_interface};
+    &kt_type_random_access_interface, &kt_type_platform_mutable_iterable_interface, &kt_type_platform_mutable_collection_interface, &kt_type_platform_mutable_list_interface};
 static const KType *const kt_mutable_list_interfaces[] = {
     &kt_type_mutable_list_interface,     &kt_type_list_interface,
     &kt_type_mutable_collection_interface, &kt_type_collection_interface,
     &kt_type_mutable_iterable_interface, &kt_type_iterable_interface,
-    &kt_type_random_access_interface};
-static const KType *const kt_iterator_interfaces[] = {&kt_type_iterator_interface};
+    &kt_type_random_access_interface, &kt_type_platform_mutable_iterable_interface, &kt_type_platform_mutable_collection_interface, &kt_type_platform_mutable_list_interface};
+static const KType *const kt_iterator_interfaces[] = {&kt_type_iterator_interface, &kt_type_platform_mutable_iterator_interface};
 static const KType *const kt_list_iterator_interfaces[] = {&kt_type_list_iterator_interface,
-                                                           &kt_type_iterator_interface};
+                                                           &kt_type_iterator_interface, &kt_type_platform_mutable_iterator_interface, &kt_type_platform_mutable_list_iterator_interface};
 static const KType *const kt_mutable_list_iterator_interfaces[] = {
     &kt_type_mutable_list_iterator_interface, &kt_type_list_iterator_interface,
-    &kt_type_mutable_iterator_interface, &kt_type_iterator_interface};
+    &kt_type_mutable_iterator_interface, &kt_type_iterator_interface, &kt_type_platform_mutable_iterator_interface, &kt_type_platform_mutable_list_iterator_interface};
 
 static kt_boolean kt_list_equals(KRef self, KRef other);
 static kt_int kt_list_hash_code(KRef self);
@@ -120,7 +142,7 @@ const KType kt_type_enum_entries_interface = {
    `listOf`'s list is. */
 static const KType *const kt_enum_entries_interfaces[] = {
     &kt_type_enum_entries_interface, &kt_type_list_interface, &kt_type_collection_interface,
-    &kt_type_iterable_interface, &kt_type_random_access_interface};
+    &kt_type_iterable_interface, &kt_type_random_access_interface, &kt_type_platform_mutable_iterable_interface, &kt_type_platform_mutable_collection_interface, &kt_type_platform_mutable_list_interface};
 static const KType kt_type_enum_entries = {
     KT_NAMED("kotlin.enums.", "EnumEntriesList"),
     .instance_size = sizeof(KList),
