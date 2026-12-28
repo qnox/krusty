@@ -21,9 +21,11 @@ fn check_like_kotlinc(release: KotlinVersion) {
     let text = |name: &str| work.join(name).to_string_lossy().into_owned();
     std::fs::write(work.join("Source.kt"), SOURCE).expect("write the source");
     let command_line = |output: &str| vec![text("Source.kt"), "-d".into(), text(output)];
-    let (kotlinc_code, kotlinc_stderr) =
-        common::kotlinc_server::kotlinc_compile_for_release(&release.to_string(), &command_line("kotlinc"))
-            .expect("the reference kotlinc is available");
+    let (kotlinc_code, kotlinc_stderr) = common::kotlinc_server::kotlinc_compile_for_release(
+        &release.to_string(),
+        &command_line("kotlinc"),
+    )
+    .expect("the reference kotlinc is available");
     let krusty = std::process::Command::new(common::krusty_binary())
         .arg(format!("-Xkotlin-reference-version={release}"))
         .args(command_line("krusty"))
