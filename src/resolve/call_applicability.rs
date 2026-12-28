@@ -687,25 +687,12 @@ pub(super) fn retain_eager_fits<T>(
     }
 }
 
-/// Kotlin's lambda-return refinement of a most-specific tie. It applies only when a tied
-/// candidate is `@OverloadResolutionByLambdaReturnType`, the call has exactly one lambda literal,
-/// and every tied parameter for it is a function type with the same inputs; once the lambda is
-/// analyzed, the candidates whose checked lambda result does not fit are dropped, and the refined
-/// set prefers unannotated candidates. Every other tie is left for the ordinary ambiguity.
-pub(super) fn refine_lambda_tie<T>(
+/// The position of the call's one analyzed lambda (or receiver-less callable reference), the only
+/// argument whose result can refine a selection by lambda return type.
+fn analyzed_postponed_argument(
     file: &crate::ast::File,
     (args, arg_tys): (&[ExprId], &[Ty]),
-    tied: &mut Vec<T>,
-    candidate: impl Fn(&T) -> (&crate::libraries::FunctionInfo, &[Ty], bool),
-) {
-    let refines = |function: &crate::libraries::FunctionInfo| {
-        function
-            .callable
-            .annotations
-            .contains(&crate::types::type_name(
-                "kotlin/OverloadResolutionByLambdaReturnType",
-            ))
-    };
+) -> Option<usize> {
     let postponed = |argument: ExprId| {
         matches!(
             file.expr(argument),
@@ -718,7 +705,7 @@ pub(super) fn refine_lambda_tie<T>(
         .filter(|(_, &argument)| postponed(argument))
         .map(|(position, _)| position);
     let (Some(lambda), None) = (lambdas.next(), lambdas.next()) else {
-        return;
+        return None;
     };
     // Before the lambda is analyzed (a call's pre-lambda selection) a tie stays a tie. A
     // callable reference carries its result evidence in the candidates' misfit marks instead.
@@ -726,10 +713,12 @@ pub(super) fn refine_lambda_tie<T>(
         || arg_tys.get(lambda).is_some_and(|actual| {
             matches!(actual.non_null().kind(), TyKind::Fun(function) if !function.ret.mentions_error())
         });
-    if !analyzed {
-        return;
-    }
-    let inputs = |tie: &T| match candidate(tie).1.get(lambda)?.non_null().kind() {
+    analyzed.then_some(lambda)
+}
+
+/// Whether every candidate's parameter for the lambda is a function type with the same inputs.
+fn lambda_inputs_agree<T>(candidates: &[T], lambda: usize, params: impl Fn(&T) -> &[Ty]) -> bool {
+    let inputs = |candidate: &T| match params(candidate).get(lambda)?.non_null().kind() {
         TyKind::Fun(function) => Some((
             function.params.clone(),
             function.context_count,
@@ -738,12 +727,79 @@ pub(super) fn refine_lambda_tie<T>(
         )),
         _ => None,
     };
-    let Some(first) = tied.first().and_then(inputs) else {
+    let Some(first) = candidates.first().and_then(inputs) else {
+        return false;
+    };
+    candidates
+        .iter()
+        .all(|candidate| inputs(candidate).as_ref() == Some(&first))
+}
+
+pub(super) fn refines_by_lambda_return(function: &crate::libraries::FunctionInfo) -> bool {
+    function
+        .callable
+        .annotations
+        .contains(&crate::types::type_name(
+            "kotlin/OverloadResolutionByLambdaReturnType",
+        ))
+}
+
+/// A tie of `@OverloadResolutionByLambdaReturnType` candidates whose analyzed lambda result fits
+/// none of them is not final: Kotlin ranks the candidates that accept the result, so the
+/// declarations the specificity passes dropped come back, minus the ones that misfit. `maxOf { it }`
+/// on an `IntArray` leaves only the `Double` and `Float` forms most specific, and the generic form
+/// they dropped is the one that fits. Nothing changes when no dropped candidate fits.
+pub(super) fn restore_fitting_lambda_return_candidates<T>(
+    file: &crate::ast::File,
+    (args, arg_tys): (&[ExprId], &[Ty]),
+    (tied, before): (&mut Vec<T>, Vec<T>),
+    candidate: impl Fn(&T) -> (&crate::libraries::FunctionInfo, &[Ty], bool),
+) {
+    let Some(lambda) = analyzed_postponed_argument(file, (args, arg_tys)) else {
+        return;
+    };
+    if tied.len() < 2
+        || !lambda_inputs_agree(&before, lambda, |entry| candidate(entry).1)
+        || !tied
+            .iter()
+            .any(|entry| refines_by_lambda_return(candidate(entry).0))
+        || tied.iter().any(|entry| {
+            let (function, _, fits) = candidate(entry);
+            fits || !refines_by_lambda_return(function)
+        })
+    {
+        return;
+    }
+    let mut restored = before
+        .into_iter()
+        .filter(|entry| {
+            let (function, _, fits) = candidate(entry);
+            fits || !refines_by_lambda_return(function)
+        })
+        .collect::<Vec<_>>();
+    if !restored.is_empty() {
+        std::mem::swap(tied, &mut restored);
+    }
+}
+
+/// Kotlin's lambda-return refinement of a most-specific tie. It applies only when a tied
+/// candidate is `@OverloadResolutionByLambdaReturnType`, the call has exactly one lambda literal,
+/// and every tied parameter for it is a function type with the same inputs; once the lambda is
+/// analyzed, the candidates whose checked lambda result does not fit are dropped, and the refined
+/// set prefers unannotated candidates. Every other tie is left for the ordinary ambiguity.
+pub(super) fn refine_lambda_tie<T>(
+    file: &crate::ast::File,
+    (args, arg_tys): (&[ExprId], &[Ty]),
+    tied: &mut Vec<T>,
+    candidate: impl Fn(&T) -> (&crate::libraries::FunctionInfo, &[Ty], bool),
+) {
+    let refines = refines_by_lambda_return;
+    let Some(lambda) = analyzed_postponed_argument(file, (args, arg_tys)) else {
         return;
     };
     if tied.len() < 2
         || !tied.iter().any(|tie| refines(candidate(tie).0))
-        || !tied.iter().all(|tie| inputs(tie).as_ref() == Some(&first))
+        || !lambda_inputs_agree(tied, lambda, |tie| candidate(tie).1)
         || !tied.iter().any(|tie| candidate(tie).2)
     {
         return;
