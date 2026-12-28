@@ -533,9 +533,13 @@ impl KlibBackend {
                 .package_functions
                 .iter()
                 .find(|function| {
+                    // A prepared function is the same declaration by its place in the file,
+                    // never by name: an overload the writer serializes must not hide one it
+                    // declines.
+                    let order = ir.facts(function.function).source_order.as_ref().copied();
                     !inline_functions
                         .iter()
-                        .any(|prepared| prepared.name == function.name)
+                        .any(|prepared| order.is_some() && prepared.source_order == order)
                 })
                 .map(|function| format!("the function `{}`", function.name))
                 .or_else(|| {

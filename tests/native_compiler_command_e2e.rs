@@ -935,6 +935,39 @@ fn a_library_the_writer_declines_names_the_declaration() {
     std::fs::remove_dir_all(&scratch).expect("remove the compiler command's directory");
 }
 
+/// A function the writer serializes does not hide a declined overload of the same name.
+#[test]
+fn a_library_the_writer_declines_names_the_overload() {
+    if !native_compiler_available() {
+        return;
+    }
+    let scratch = common::scratch_dir().expect("allocate the compiler command's directory");
+    let source = "fun length(): Int = 0\n\nfun length(text: String): Int = text.run { length }\n";
+    std::fs::write(scratch.join("lib.kt"), source).expect("write lib.kt");
+    let produced = Command::new(common::krusty_binary())
+        .args([
+            "kotlinc-native",
+            "-p",
+            "library",
+            "-module-name",
+            "lib",
+            "-o",
+        ])
+        .arg(scratch.join("lib"))
+        .arg(scratch.join("lib.kt"))
+        .output()
+        .expect("run krusty kotlinc-native -p library");
+    let (code, stdout, stderr) = completed(produced);
+    assert_eq!(code, Some(1));
+    assert_eq!(stdout, "");
+    assert_eq!(
+        stderr.replace(&scratch.display().to_string(), "<dir>"),
+        "<dir>/lib.kt:1:1: error: krusty: the KLIB writer does not support a library whose \
+         complete executable IR it cannot serialize: the function `length`\nfun length(): Int = 0\n^\n"
+    );
+    std::fs::remove_dir_all(&scratch).expect("remove the compiler command's directory");
+}
+
 /// A library compiled against another records it in its manifest's `depends`, so a consumer
 /// resolves the chain.
 #[test]
