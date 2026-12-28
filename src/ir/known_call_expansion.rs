@@ -111,11 +111,7 @@ impl IrFile {
                         self.add_expr(IrExpr::UnitInstance)
                     }
                 };
-                // The call's argument boundaries named its operands; the block has none, and a copy
-                // of this body would look for them among the block's children.
-                self.declaration_argument_boundaries.remove(&site);
-                self.declaration_argument_boundaries.remove(&site);
-        self.exprs[site as usize] = IrExpr::Block {
+                self.exprs[site as usize] = IrExpr::Block {
                     stmts: statements,
                     value: Some(value),
                 };
