@@ -58,6 +58,9 @@ pub(super) fn result_abbreviation<S: SignatureSemantics>(
                 &evaluated_site(semantics, graph, expression, Some(receiver), memo),
             )
         }
+        SigExpr::Parameter { declaration, index } => {
+            semantics.declared_parameter_abbreviations(declaration, index)
+        }
         // A lambda's function type carries its written parameters' abbreviations in their places
         // and its result's in the result's place.
         SigExpr::Function {

@@ -5,9 +5,10 @@
 //! production signature collection never reopens `File::alias_spellings` or walks declarations by
 //! parser coordinates.
 
-use super::super::{spelling_of_ref_with, spelling_scope, TParams};
+use super::super::header_spelling_scope::declaration_scope;
+use super::super::{spelling_of_ref_with, TParams};
 use crate::fir::{
-    DeclarationId, DeclarationKind, HeaderDeclarationKind, HeaderTypeBoundRange, HeaderTypeId,
+    DeclarationId, HeaderDeclarationKind, HeaderTypeBoundRange, HeaderTypeId,
     HeaderTypeParameterRange, StreamedHeaderModule,
 };
 use crate::spelling::{DeclaredSpellings, RecordedTypeAnnotations, Spelled};
@@ -230,70 +231,6 @@ fn project_local_alias_spelling(
     Some(spelling)
 }
 
-fn type_parameter_names(
-    headers: &StreamedHeaderModule,
-    range: HeaderTypeParameterRange,
-) -> Option<Vec<String>> {
-    headers
-        .syntax
-        .type_parameters(range)
-        .iter()
-        .map(|parameter| headers.lookup_names.get(parameter.name).map(str::to_owned))
-        .collect()
-}
-
-fn classifier_scope_names(
-    headers: &StreamedHeaderModule,
-    declaration: DeclarationId,
-) -> Option<Vec<String>> {
-    let mut owner = Some(declaration);
-    while let Some(candidate) = owner {
-        if let Some(header) = headers.syntax.declaration(candidate) {
-            if let HeaderDeclarationKind::Classifier {
-                type_parameters,
-                lexical_type_parameter_captures,
-                ..
-            } = header.kind
-            {
-                let mut names = type_parameter_names(headers, lexical_type_parameter_captures)?;
-                names.extend(type_parameter_names(headers, type_parameters)?);
-                return Some(names);
-            }
-        }
-        owner = headers
-            .declarations
-            .anchor(candidate)
-            .and_then(|anchor| anchor.owner);
-    }
-    Some(Vec::new())
-}
-
-fn declaration_scope(
-    headers: &StreamedHeaderModule,
-    declaration: DeclarationId,
-    own: HeaderTypeParameterRange,
-) -> Option<(Vec<String>, TParams)> {
-    let anchor = headers.declarations.anchor(declaration)?;
-    let mut names = if anchor.kind == DeclarationKind::Classifier {
-        match headers.syntax.declaration(declaration)?.kind {
-            HeaderDeclarationKind::Classifier {
-                lexical_type_parameter_captures,
-                ..
-            } => type_parameter_names(headers, lexical_type_parameter_captures)?,
-            _ => return None,
-        }
-    } else {
-        match anchor.owner {
-            Some(owner) => classifier_scope_names(headers, owner)?,
-            None => Vec::new(),
-        }
-    };
-    let own = type_parameter_names(headers, own)?;
-    names.extend(own.iter().cloned());
-    let scope = spelling_scope(&names);
-    Some((own, scope))
-}
-
 fn spelling(
     headers: &StreamedHeaderModule,
     semantics: &super::ProductionSignatureSemantics<'_>,
@@ -372,6 +309,59 @@ fn spelling(
         Some(projection) => project_local_alias_spelling(semantics, context, &projection, spelled),
         None => Some(spelled),
     }
+}
+
+/// The spelling of the declared type of value parameter `index` of `declaration` when it is
+/// written through an alias anywhere, and whether it spells a `vararg` element.
+pub(super) fn declared_parameter_spelling(
+    semantics: &super::ProductionSignatureSemantics<'_>,
+    declaration: DeclarationId,
+    index: u32,
+) -> Option<(Spelled, bool)> {
+    let headers = semantics.headers;
+    let (parameters, own) = match headers.syntax.declaration(declaration)?.kind {
+        HeaderDeclarationKind::Callable {
+            parameters,
+            type_parameters,
+            ..
+        } => (parameters, type_parameters),
+        HeaderDeclarationKind::Constructor { parameters, .. } => (parameters, Default::default()),
+        HeaderDeclarationKind::Property {
+            context_parameters,
+            type_parameters,
+            ..
+        } => (context_parameters, type_parameters),
+        HeaderDeclarationKind::Classifier { .. } | HeaderDeclarationKind::TypeAlias { .. } => {
+            return None
+        }
+    };
+    let parameter = headers.syntax.parameters(parameters).get(index as usize)?;
+    let selected = |syntax| semantics.selected_types.spelling(syntax);
+    headers
+        .syntax
+        .resolved_written_spelling_preorder(parameter.ty, &mut |syntax| {
+            selected(syntax).map(|spelling| spelling.classifier_segment)
+        })?
+        .into_iter()
+        .find(|&syntax| selected(syntax).is_some_and(|spelling| spelling.alias.is_some()))?;
+    let (_, scope) = declaration_scope(headers, declaration, own)?;
+    let source = headers.declarations.anchor(declaration)?.source;
+    // Annotations play no part in which aliases a type is written through.
+    let context = SpellingContext {
+        expansions: semantics.table.alias_expansion_spellings.clone(),
+        annotations: [(source, RecordedTypeAnnotations::default())]
+            .into_iter()
+            .collect(),
+    };
+    let spelled = spelling(
+        headers,
+        semantics,
+        declaration,
+        parameter.ty,
+        &scope,
+        &context,
+    )?;
+    Some((spelled, parameter.flags.is_vararg()))
 }
 
 fn collect_bound_spellings<T>(

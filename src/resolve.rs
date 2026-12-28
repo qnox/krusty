@@ -481,6 +481,8 @@ use source_type_resolution::{
     function_type_ref_shape, projected_classifier_argument_bindings, projected_typeref_argument,
     ty_of_ref, ty_of_ref_with, typeref_classifier, typeref_leaf, FunctionTypeRefShape,
 };
+mod declared_abbreviations;
+mod header_spelling_scope;
 mod scope;
 mod selected_argument_commitment;
 mod selected_result_aliases;
