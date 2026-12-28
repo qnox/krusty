@@ -801,7 +801,7 @@ impl BodyLowering<'_, '_, '_> {
                                 let realized = self.implemented_member(
                                     internal, *target, signature, receiver, args, *ret,
                                 );
-                                self.frame_iterator_site = false;
+                                self.frame_iterator_site = None;
                                 if let Some(realized) = realized {
                                     return realized;
                                 }
