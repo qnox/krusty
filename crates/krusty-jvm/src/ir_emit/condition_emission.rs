@@ -237,6 +237,30 @@ impl Emitter<'_> {
             }
             return false;
         }
+        // A reified `x is T` / `x !is T` fuses the same way, after its marker.
+        if let IrExpr::ReifiedTypeOp {
+            op: to @ (IrTypeOp::InstanceOf | IrTypeOp::NotInstanceOf),
+            arg,
+            name,
+            erased,
+        } = self.ir.expr(cond)
+        {
+            let (to, arg, name, erased) = (*to, *arg, name.clone(), *erased);
+            self.emit_reified_operation_marker(arg, 3, &name, code);
+            let class = self.cw.class_ref(&erased.render());
+            code.instance_of(class);
+            let jump_on_instance = if matches!(to, IrTypeOp::InstanceOf) {
+                jump_when_true
+            } else {
+                !jump_when_true
+            };
+            if jump_on_instance {
+                code.ifne(target);
+            } else {
+                code.ifeq(target);
+            }
+            return false;
+        }
         // A condition that always transfers (`while (break)`, `do { … } while (break)`) emits
         // the jump and no Boolean. Testing a missing 0/1 afterwards is an empty-stack `ifeq`.
         if self.diverges(cond) {

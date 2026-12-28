@@ -44,6 +44,36 @@ struct TypeOperation<'a> {
     internal: &'a str,
 }
 impl Emitter<'_> {
+    /// The operand of a reified type operation and the marker a later expansion rewrites. The
+    /// marker and the operation take a reference: a scalar operand is boxed first, as kotlinc's
+    /// `-value as T` boxes the negated `Double`.
+    pub(super) fn emit_reified_operation_marker(
+        &mut self,
+        arg: ExprId,
+        mode: i32,
+        name: &str,
+        code: &mut CodeBuilder,
+    ) {
+        self.emit_value(arg, code);
+        let physical = self.value_ty(arg);
+        if physical.is_jvm_scalar() {
+            let semantic = self.ir.logical_type(arg).unwrap_or(physical);
+            super::box_prim_free(
+                self.cw,
+                code,
+                super::semantic_scalar_adapter(semantic, physical),
+            );
+        }
+        code.push_int(mode, self.cw);
+        code.push_string(name, self.cw);
+        let marker = self.cw.methodref(
+            "kotlin/jvm/internal/Intrinsics",
+            "reifiedOperationMarker",
+            "(ILjava/lang/String;)V",
+        );
+        code.invokestatic(marker, 2, 0);
+    }
+
     pub(super) fn emit_type_operation(
         &mut self,
         expression: ExprId,
