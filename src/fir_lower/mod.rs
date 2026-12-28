@@ -520,6 +520,9 @@ struct BodyLowering<'a> {
     /// The call each `{ val t = operand…; call(t…) }` block this body built evaluates once its
     /// stored operands are bound, recorded when the block is created.
     operand_bound_calls: HashMap<ExprId, ExprId>,
+    /// The flow-proven smart casts of a read whose declaration names no type parameter, so a
+    /// written cast over the read takes the declared value instead.
+    plain_declaration_reads: HashSet<ExprId>,
     /// The first node this body built. Every node from here on is this body's.
     first_expression: usize,
     /// The lambda literal about to be lowered for a functional interface whose method returns
@@ -913,6 +916,7 @@ impl<'a> BodyLowering<'a> {
             root_block: root_scope_block(body),
             lowered_root_block: None,
             operand_bound_calls: HashMap::default(),
+            plain_declaration_reads: HashSet::default(),
             first_expression,
             unit_method_lambda: None,
             folded_constant_temporaries: HashMap::default(),
