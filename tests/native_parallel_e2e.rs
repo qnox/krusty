@@ -867,18 +867,24 @@ fun main(args: Array<String>) {
 }
 "#;
 
+/// The best of five runs: other tests share the machine, and a run that one of them slowed says
+/// nothing about whether the workers overlap.
 fn seconds_for(program: &Path, workers: usize) -> f64 {
-    let start = std::time::Instant::now();
-    let run = std::process::Command::new(program)
-        .arg(workers.to_string())
-        .output()
-        .expect("run the program");
-    assert!(
-        run.status.success(),
-        "{}",
-        String::from_utf8_lossy(&run.stderr)
-    );
-    start.elapsed().as_secs_f64()
+    (0..5)
+        .map(|_| {
+            let start = std::time::Instant::now();
+            let run = std::process::Command::new(program)
+                .arg(workers.to_string())
+                .output()
+                .expect("run the program");
+            assert!(
+                run.status.success(),
+                "{}",
+                String::from_utf8_lossy(&run.stderr)
+            );
+            start.elapsed().as_secs_f64()
+        })
+        .fold(f64::INFINITY, f64::min)
 }
 
 #[test]

@@ -50,23 +50,6 @@ impl BodyLowering<'_, '_, '_> {
         Ok(self.builder.ins().load(types::I64, trusted(), address, 0))
     }
 
-    /// The runtime's record of the running thread (`KThread`), for code that reaches it without
-    /// the lock. Where the thread block cannot be read, a window's own record, which opening the
-    /// window answered, stands in; a window is the only code that asks.
-    pub(super) fn window_thread(&mut self, opened: Value) -> Result<Value, Unsupported> {
-        if !matches!(
-            self.file.module.isa().triple().architecture,
-            Architecture::X86_64
-        ) {
-            return Ok(opened);
-        }
-        let block = self.thread_block()?;
-        Ok(self
-            .builder
-            .ins()
-            .load(types::I64, trusted(), block, THREAD_BLOCK_RECORD_OFFSET))
-    }
-
     /// The runtime's record of the thread that runs this code, x86-64 only.
     pub(super) fn window_thread_of_caller(&mut self) -> Result<Value, Unsupported> {
         let block = self.thread_block()?;

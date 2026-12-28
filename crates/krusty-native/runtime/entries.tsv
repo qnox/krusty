@@ -446,12 +446,8 @@ kt_unsigned_array_wrap	allocates
 kt_ushort_to_string	allocates
 kt_walk_next_long	allocates
 kt_window_close	yields
-kt_window_enter	yields
-kt_window_exit	yields
 kt_window_open	yields
 kt_window_poll	yields
-kt_window_poll_preserved	yields
-kt_window_poll_slow	yields
 kt_worker_execute	yields
 kt_workers_thread_ended	locked
 kt_wrap_initialization_failure	allocates

@@ -23,7 +23,6 @@ impl BodyLowering<'_, '_, '_> {
                 self.file.module.isa().triple().architecture,
                 Architecture::X86_64
             )
-            && self.window.is_none()
             && !symbol.starts_with("kt_window_")
             && crate::runtime_shared_state::reaches(symbol)
     }
