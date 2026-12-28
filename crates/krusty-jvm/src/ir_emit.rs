@@ -2828,7 +2828,7 @@ fn emit_enum_class(
     // below initializes.
     // Private constructor `(Ljava/lang/String;I<user params>)V` → `super(name, ordinal)` then store the
     // property params / run the body-property initializers.
-    primary_constructor.emit(&self_desc, &mut cw);
+    let init_locals = primary_constructor.emit(&self_desc, &mut cw);
     if let Some(defaults) = crate::default_wrappers::primary_constructor(ir, c) {
         constructor_defaults::emit_ctor_default_stub_with_prefix(
             ir,
@@ -3183,6 +3183,7 @@ fn emit_enum_class(
                 method: primary_constructor
                     .is_emitted()
                     .then_some((ctor_desc.as_str(), 0)),
+                init_locals: &init_locals,
                 ..Default::default()
             },
         );
