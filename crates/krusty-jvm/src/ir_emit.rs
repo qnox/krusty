@@ -3969,6 +3969,9 @@ struct Emitter<'a> {
     /// The public facade a multifile part's non-private members are invoked through.
     multifile_facade: Option<String>,
     slots: HashMap<u32, (u16, Ty)>,
+    /// The locals of this body that hold a safe cast's temporary, by local index: the indexes of
+    /// one body only, so another function's temporaries never match a read here.
+    safe_cast_locals: HashSet<u32>,
     /// The slots the backend owns, leased and released by `backend_temporaries`. They are not
     /// semantic locals and deliberately do not live in `slots`, which is keyed by real value ids.
     temporaries: backend_temporaries::BackendTemporaries,
@@ -4207,6 +4210,7 @@ impl<'a> Emitter<'a> {
             facade: facade.to_string(),
             multifile_facade: env.multifile_facade.map(str::to_string),
             slots: HashMap::default(),
+            safe_cast_locals: HashSet::default(),
             temporaries: backend_temporaries::BackendTemporaries::default(),
             unassigned_values: HashSet::default(),
             label_unassigned_values: HashMap::default(),

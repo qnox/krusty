@@ -402,6 +402,9 @@ impl Emitter<'_> {
             )
             .then_some(checked)
         });
+        if self.ir.safe_cast_temporaries.contains(&declaration) {
+            self.safe_cast_locals.insert(index);
+        }
         // A guard receiver's declaration ends here however it is emitted, so the guard state is
         // taken before an operand binding that shares its local returns.
         let guard = self
