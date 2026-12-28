@@ -592,8 +592,8 @@ use local_class_scope::EnclosingTypeParameterDeclaration;
 pub(crate) use local_class_scope::{pass_one_local_class_context, PassOneLocalClassContext};
 use loop_flow::collect_all_reassigned;
 use member_extension_selection::{
-    MemberExtensionFunctionSelection, MemberExtensionSearch, MemberExtensionSelection,
-    RejectedMemberExtensions,
+    DispatchedMemberExtension, MemberExtensionFunctionSelection, MemberExtensionSearch,
+    MemberExtensionSelection, RejectedMemberExtensions,
 };
 pub(crate) use named_class_constructors::publish_named_class_constructors;
 pub(crate) use override_plans::publish_override_plans;
