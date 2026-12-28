@@ -25,8 +25,6 @@ basics/k42000_crossmodule.kt
 basics/spread_operator_0.kt
 bce/bceCases.kt
 bce/forEachIndexedTest.kt
-boxingOptimization/checkcastAndInstanceOf.kt
-boxingOptimization/checkcastAndInstanceOf2.kt
 boxingOptimization/kt5844.kt
 boxingOptimization/safeCallWithElvis.kt
 boxingOptimization/safeCallWithElvisMultipleFiles.kt
@@ -392,7 +390,6 @@ inlineArgsInPlace/suspensionPointInsideArgument.kt
 inlineClass/defaultEquals.kt
 inlineClasses/UIntArraySortExample.kt
 inlineClasses/UIntArraySortExampleGeneric.kt
-inlineClasses/UIntSafeAsInt.kt
 inlineClasses/boundCallableReferencePassedToInlineFunctionGeneric2.kt
 inlineClasses/boxResultInlineClassOfConstructorCallGeneric.kt
 inlineClasses/boxResultInlineClassOfConstructorCallGeneric2.kt
@@ -460,8 +457,6 @@ inlineClasses/propertyDelegation/delegateCompanionVarToInlineClassGeneric.kt
 inlineClasses/propertyDelegation/delegatePrivateCompanionVarToInlineClass.kt
 inlineClasses/propertyDelegation/delegatePrivateCompanionVarToInlineClassGeneric.kt
 inlineClasses/resultRunCatchingOrElse.kt
-inlineClasses/safeAsOfTypeParameterWithInlineClassBound.kt
-inlineClasses/safeAsOfTypeParameterWithInlineClassBoundGeneric.kt
 inlineClasses/toStringCallingPrivateFunGeneric.kt
 inlineClasses/toStringOfUnboxedNullable.kt
 inlineClasses/toStringOfUnboxedNullableGeneric.kt

@@ -158,6 +158,7 @@ pub(crate) use lambda_class_lookup::{ClassLambdaMethods, LambdaClassLookup};
 mod method_access;
 pub(crate) use method_access::is_reifiable;
 mod method_defaults;
+pub(crate) use method_defaults::is_value_class_box_result;
 pub(crate) use method_defaults::{
     body_has_reified_markers, default_stub_descriptor, default_stub_mask_count,
 };
