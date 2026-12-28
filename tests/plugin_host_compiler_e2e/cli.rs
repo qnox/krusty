@@ -408,6 +408,11 @@ class OpeningRegistrar : CompilerPluginRegistrar() {
 const OPENED_SOURCE: &str = r#"package demo
 
 annotation class Open
+annotation class Overriding
+
+interface Suffixed {
+    fun suffix(): String
+}
 
 @Open
 class Service {
@@ -422,9 +427,30 @@ class Child : Service() {
     override val name: String get() = "K"
 }
 
+enum class Mode : Suffixed {
+    On {
+        override fun suffix(): String = ""
+    }
+}
+
+/** Local classes: kotlinc matches a predicate on the class and not on its members. */
+fun local(): String {
+    @Open
+    class Base {
+        @Overriding
+        fun unmatched(): String = ""
+    }
+    class Derived : Base()
+    val anonymous = object : Suffixed {
+        override fun suffix(): String = ""
+    }
+    val entry: Suffixed = Mode.On
+    return Derived().unmatched() + anonymous.suffix() + entry.suffix()
+}
+
 fun box(): String {
     val service: Service = Child()
-    return service.run() + service.name
+    return service.run() + service.name + local()
 }
 "#;
 
