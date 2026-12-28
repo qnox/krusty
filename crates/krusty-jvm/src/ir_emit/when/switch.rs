@@ -12,6 +12,9 @@ mod type_switch;
 pub(in crate::ir_emit) struct SwitchPlan {
     subject: u32,
     literal_subject_line: Option<u32>,
+    /// The line of an `if` that dispatches through a type switch: kotlinc's `SwitchGenerator`
+    /// marks it on the switch instruction, after the subject and the bootstrap call.
+    pub(super) switch_line: Option<u32>,
     dispatch: Dispatch,
     bodies: Vec<u32>,
     default: Option<u32>,
@@ -218,6 +221,7 @@ impl Emitter<'_> {
         enough.then_some(SwitchPlan {
             subject,
             literal_subject_line,
+            switch_line: None,
             dispatch,
             bodies,
             default,
@@ -292,6 +296,22 @@ impl Emitter<'_> {
         }
     }
 
+    /// The line a source `if` marks on its type switch instead of at its start, when it
+    /// dispatches that way.
+    pub(in crate::ir_emit) fn if_type_switch_line(&self, expression: u32) -> Option<u32> {
+        let IrExpr::When {
+            branches,
+            origin: krusty::ir::IrWhenOrigin::If,
+        } = self.ir.expr(expression)
+        else {
+            return None;
+        };
+        let plan = self.switch_plan(expression, branches)?;
+        matches!(plan.dispatch, Dispatch::Type(_))
+            .then(|| self.ir.source_line(expression))
+            .flatten()
+    }
+
     /// Emit the dispatch, then the reachable branch bodies in source order with `else` last.
     pub(in crate::ir_emit) fn emit_switch(
         &mut self,
@@ -321,9 +341,13 @@ impl Emitter<'_> {
                     .collect();
                 emit_int_switch(&cases, default, code);
             }
-            Dispatch::Type(types) => {
-                self.emit_type_dispatch(plan.subject, types, &branch_labels, default, code)
-            }
+            Dispatch::Type(types) => self.emit_type_dispatch(
+                plan.subject,
+                (types, plan.switch_line),
+                &branch_labels,
+                default,
+                code,
+            ),
             Dispatch::String(strings) => {
                 self.emit_string_dispatch(plan.subject, strings, &branch_labels, default, code)
             }
