@@ -21,7 +21,7 @@ use crate::types::{Ty, TypeName, Visibility};
 
 /// What the weakened override is reported for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Weakening {
+pub(super) enum Weakening {
     /// Less permissive than an overridden member.
     Weaker,
     /// Neither more nor less permissive than an overridden member.
@@ -46,7 +46,10 @@ impl Weakening {
 
 /// The overridden member `own` fails against, in `overridden`'s order: the first incomparable one,
 /// else the most permissive of the less permissive ones (the first of equals).
-fn weakened_against(own: Visibility, overridden: &[Visibility]) -> Option<(Weakening, usize)> {
+pub(super) fn weakened_against(
+    own: Visibility,
+    overridden: &[Visibility],
+) -> Option<(Weakening, usize)> {
     let compared = |visibility: &Visibility| own.compare_permissiveness(visibility.normalized());
     overridden
         .iter()
@@ -319,7 +322,11 @@ impl Checker<'_> {
 
     /// The name kotlinc prints for the owner of `declaring`'s member as `class` sees it: the plain
     /// declared name of the classifier that owns the member or applies its substitution.
-    fn member_owner_name(&self, class: (DeclId, TypeName), declaring: TypeName) -> String {
+    pub(super) fn member_owner_name(
+        &self,
+        class: (DeclId, TypeName),
+        declaring: TypeName,
+    ) -> String {
         let (owner, _) = self.member_owner_classifier(class, declaring);
         self.resolved_index
             .and_then(|index| {
@@ -350,7 +357,7 @@ impl Checker<'_> {
             })
     }
 
-    fn report_weakened(
+    pub(super) fn report_weakened(
         &mut self,
         weakening: Weakening,
         visibility: Visibility,

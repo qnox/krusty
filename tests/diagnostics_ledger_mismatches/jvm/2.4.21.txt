@@ -3888,7 +3888,6 @@ compiler/testData/diagnostics/tests/override/kt1862.kt
 compiler/testData/diagnostics/tests/override/kt2052.kt
 compiler/testData/diagnostics/tests/override/kt4763.kt
 compiler/testData/diagnostics/tests/override/kt4763property.kt
-compiler/testData/diagnostics/tests/override/kt4785.kt
 compiler/testData/diagnostics/tests/override/kt53408.kt
 compiler/testData/diagnostics/tests/override/kt880.kt
 compiler/testData/diagnostics/tests/override/manyImplFromOneKotlinInterfaceWithDelegation.kt

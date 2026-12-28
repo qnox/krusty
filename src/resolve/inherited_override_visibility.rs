@@ -1,0 +1,143 @@
+//! The visibility of a member a class inherits without overriding it.
+//!
+//! A class that inherits one implementation (`class E : C(), T` with `protected fun foo()` in `C`
+//! and `fun foo()` in `T`) gets a fake override that is that implementation, so it is exactly as
+//! visible as the implementation, and kotlinc compares it with the other declarations it
+//! implements like an explicit override, at the class name.
+
+use super::override_visibility::weakened_against;
+use super::Checker;
+use crate::ast::{ClassDecl, DeclId};
+use crate::libraries::FunctionInfo;
+use crate::symbol_source::SymbolSource;
+use crate::types::{Ty, TypeName, Visibility};
+
+impl Checker<'_> {
+    /// Report a class whose inherited implementation of a function is less visible than an
+    /// abstract declaration it implements. Functions the class declares itself are checked at
+    /// their own declaration, and a function inherited with several implementations is another
+    /// diagnostic.
+    pub(super) fn check_inherited_function_visibility(
+        &mut self,
+        class: (DeclId, TypeName),
+        declaration: &ClassDecl,
+        receiver: Ty,
+    ) {
+        if declaration.is_interface() {
+            return;
+        }
+        let source = self.fed_source();
+        let hierarchy = crate::symbol_resolver::applied_hierarchy(&source, receiver);
+        let mut names = hierarchy
+            .iter()
+            .filter_map(|(owner, _, _)| source.classifier(*owner))
+            .flat_map(|classifier| {
+                classifier
+                    .declared_callables
+                    .keys()
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .filter(|name| {
+                !declaration
+                    .methods
+                    .iter()
+                    .any(|method| &method.name == name)
+            })
+            .collect::<Vec<_>>();
+        names.sort();
+        names.dedup();
+        let mut reports = Vec::new();
+        for name in names {
+            // Each classifier's own declarations as that classifier sees them through the
+            // applied hierarchy; the merged member view hides an abstract declaration behind the
+            // implementation that satisfies it.
+            let functions = hierarchy
+                .iter()
+                .flat_map(|(_, applied, _)| {
+                    crate::symbol_resolver::declared_member_declarations(&source, *applied, &name)
+                        .into_parts()
+                        .0
+                        .overloads
+                })
+                .collect::<Vec<_>>();
+            let supertypes_of = |function: &FunctionInfo| {
+                crate::symbol_resolver::applied_hierarchy(
+                    &source,
+                    Ty::obj_name(declaring_owner(function)),
+                )
+                .into_iter()
+                .map(|(owner, _, _)| owner)
+                .collect::<Vec<_>>()
+            };
+            let implementations = functions
+                .iter()
+                .filter(|function| {
+                    !function.flags.is_abstract && function.visibility != Visibility::Private
+                })
+                .collect::<Vec<_>>();
+            let specific = implementations
+                .iter()
+                .filter(|implementation| {
+                    !implementations.iter().any(|other| {
+                        declaring_owner(other) != declaring_owner(implementation)
+                            && supertypes_of(other).contains(&declaring_owner(implementation))
+                            && crate::symbol_resolver::function_override_input_slots_match(
+                                &source,
+                                implementation,
+                                other,
+                            )
+                    })
+                })
+                .collect::<Vec<_>>();
+            let [implementation] = specific.as_slice() else {
+                continue;
+            };
+            let own_supertypes = supertypes_of(implementation);
+            let overridden = functions
+                .iter()
+                .filter(|function| {
+                    function.flags.is_abstract
+                        && function.visibility != Visibility::Private
+                        && !own_supertypes.contains(&declaring_owner(function))
+                        && crate::symbol_resolver::function_override_input_slots_match(
+                            &source,
+                            function,
+                            implementation,
+                        )
+                })
+                .collect::<Vec<_>>();
+            let visibilities = overridden
+                .iter()
+                .map(|function| function.visibility)
+                .collect::<Vec<_>>();
+            if let Some((weakening, index)) =
+                weakened_against(implementation.visibility, &visibilities)
+            {
+                reports.push((
+                    weakening,
+                    implementation.visibility,
+                    name,
+                    declaring_owner(overridden[index]),
+                ));
+            }
+        }
+        drop(source);
+        let span = if self.file.is_anonymous_object_class(class.0) {
+            declaration.span
+        } else {
+            declaration.name_span
+        };
+        for (weakening, visibility, name, declaring) in reports {
+            let owner = self.member_owner_name(class, declaring);
+            self.report_weakened(weakening, visibility, (&name, owner), span);
+        }
+    }
+}
+
+fn declaring_owner(function: &FunctionInfo) -> TypeName {
+    function
+        .callable
+        .declaration_owner
+        .map_or(function.callable.owner, |owner| owner.name())
+}
