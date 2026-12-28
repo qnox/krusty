@@ -771,6 +771,77 @@ fn loops_of_scalar_arithmetic_run_in_windows_while_another_thread_allocates_and_
     assert_eq!(plain, "alloc=799600000 kept=true\ntrue\ntrue\ntrue\n");
 }
 
+// PLATFORM-SPECIFIC: `Worker` exists only on Native. Each worker sums a primitive array in loops
+// that run in an unlocked window under `-Xnative-parallel` while the main thread allocates and
+// collects. One loop runs past the array's end: its exception must be raised with the lock held
+// again, caught in the worker, and the worker must go on allocating afterwards.
+const ARRAY_LOOP_PROGRAM: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class)
+
+import kotlin.native.concurrent.*
+
+fun scan(a: IntArray, rounds: Int): Long {
+    var sum = 0L
+    var r = 0
+    while (r < rounds) {
+        var i = 0
+        while (i < a.size) { sum += a[i] * (r and 3); i++ }
+        r++
+    }
+    return sum
+}
+
+fun overrun(a: IntArray): Int {
+    var i = 0
+    var s = 0
+    while (i <= a.size) { s += a[i]; i++ }
+    return s
+}
+
+class Node(val value: Int, val next: Node?)
+
+fun work(base: Int): Long {
+    val a = IntArray(1000) { it }
+    val caught = try { overrun(a); 0L } catch (e: IndexOutOfBoundsException) { 1L }
+    var kept: Node? = null
+    for (i in 0 until 1000) kept = Node(i, kept)
+    return scan(a, 20_000) + caught + (if (kept != null) 0L else base.toLong())
+}
+
+fun main() {
+    val workers = Array(3) { Worker.start() }
+    val futures = Array(3) { i -> workers[i].execute(TransferMode.SAFE, { i }) { base -> work(base) } }
+    var total = 0L
+    for (round in 0 until 400) {
+        var list: Node? = null
+        for (i in 0 until 2_000) list = Node(i, list)
+        var node = list
+        while (node != null) { total += node.value; node = node.next }
+    }
+    println("alloc=$total")
+    for (i in 0 until 3) println(futures[i].result)
+    workers.forEach { it.requestTermination().result }
+}
+"#;
+
+#[test]
+fn loops_reading_primitive_arrays_run_in_windows_and_raise_their_exceptions_with_the_lock() {
+    let Some(plain) = run(ARRAY_LOOP_PROGRAM, &["-target", "linux_x64"]) else {
+        eprintln!("skipping: no Kotlin/Native distribution or linkable linux_x64 host");
+        return;
+    };
+    let parallel = run(
+        ARRAY_LOOP_PROGRAM,
+        &["-target", "linux_x64", "-Xnative-parallel"],
+    )
+    .expect("the same host");
+    assert_eq!(parallel, plain);
+    assert_eq!(
+        plain,
+        "alloc=799600000\n14985000001\n14985000001\n14985000001\n"
+    );
+}
+
 // PLATFORM-SPECIFIC: `Worker` exists only on Native. N workers each run the same arithmetic loop:
 // without the switch they take N times as long as one; with it, on a host with the cores, they
 // take about as long as one.
@@ -812,6 +883,51 @@ fn seconds_for(program: &Path, workers: usize) -> f64 {
 
 #[test]
 fn workers_running_arithmetic_loops_scale_with_cores_under_the_parallel_switch() {
+    assert_scales_with_cores(SCALING_PROGRAM);
+}
+
+// PLATFORM-SPECIFIC: `Worker` exists only on Native. The same, for loops that read a primitive
+// array.
+const ARRAY_SCALING_PROGRAM: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class)
+
+import kotlin.native.concurrent.*
+
+fun scan(n: Int): Long {
+    val a = IntArray(1024) { it * 31 }
+    var sum = 0L
+    var r = 0
+    while (r < n) {
+        var i = 0
+        while (i < a.size) { sum += a[i] xor r; i++ }
+        r++
+    }
+    return sum
+}
+
+fun main(args: Array<String>) {
+    val count = args[0].toInt()
+    val workers = Array(count) { Worker.start() }
+    val futures = workers.map { worker -> worker.execute(TransferMode.SAFE, { 300_000 }) { n -> scan(n) } }
+    var folded = 0L
+    for (future in futures) folded = folded xor future.result
+    println(folded)
+    workers.forEach { it.requestTermination().result }
+}
+"#;
+
+#[test]
+fn workers_reading_arrays_in_loops_scale_with_cores_under_the_parallel_switch() {
+    assert_scales_with_cores(ARRAY_SCALING_PROGRAM);
+}
+
+/// Timing tests take turns: one running beside another measures the other's load.
+static TIMED: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn assert_scales_with_cores(source: &str) {
+    let _turn = TIMED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
     if cores < 4 {
         eprintln!("skipping: fewer than four cores");
@@ -828,7 +944,7 @@ fn workers_running_arithmetic_loops_scale_with_cores_under_the_parallel_switch()
     }
     let work = common::scratch_dir().expect("allocate a scratch directory");
     let path = work.join("Program.kt");
-    std::fs::write(&path, SCALING_PROGRAM).expect("write the program");
+    std::fs::write(&path, source).expect("write the program");
     let compile = |name: &str, extra: &[&str]| {
         let output = std::process::Command::new(common::krusty_binary())
             .arg("kotlinc-native")

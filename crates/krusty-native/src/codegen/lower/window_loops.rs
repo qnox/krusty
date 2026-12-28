@@ -12,6 +12,8 @@
 use cranelift_codegen::isa::CallConv;
 use target_lexicon::Architecture;
 
+use krusty::backend::BackendCompilerIntrinsic;
+
 use super::*;
 
 /// What the analysis of one loop has met so far.
@@ -221,6 +223,35 @@ impl BodyLowering<'_, '_, '_> {
                         scalar(self.checked_type(*arg)) && self.runs_in_window(*arg, labels)
                     })
             }
+            // A read of a primitive array held in a variable the loop cannot assign. The array is
+            // alive in the frame, where a stopped world finds it, and the collector does not move
+            // objects, so the address computed from it stays valid across a park. A failed check
+            // closes the window before it raises ([`Self::fail_if`]).
+            IrExpr::Call {
+                callee,
+                dispatch_receiver: Some(receiver),
+                args,
+                ..
+            } if self.is_array_operation(callee, BackendCompilerIntrinsic::ArrayGet) => {
+                let [index] = args.as_slice() else {
+                    return false;
+                };
+                self.window_array(*receiver).is_some_and(|element| {
+                    self.checked_type(id) == Some(element)
+                        && self.checked_type(*index) == Some(Ty::Int)
+                        && self.runs_in_window(*index, labels)
+                })
+            }
+            IrExpr::Checked(operation)
+                if let IrCheckedOperation::ExternalPropertyRead {
+                    target,
+                    receiver: Some(receiver),
+                    ..
+                } = &**operation
+                    && self.is_array_size(*target) =>
+            {
+                self.window_array(*receiver).is_some()
+            }
             // A conversion between scalars changes no storage class.
             IrExpr::TypeOp {
                 op: IrTypeOp::ImplicitCoercion,
@@ -234,6 +265,54 @@ impl BodyLowering<'_, '_, '_> {
             }
             _ => false,
         }
+    }
+}
+
+impl BodyLowering<'_, '_, '_> {
+    /// Whether `callee` is a call of the dependency declaration the provider realizes as
+    /// `intrinsic`, with every argument given.
+    fn is_array_operation(&self, callee: &Callee, intrinsic: BackendCompilerIntrinsic) -> bool {
+        let Callee::External {
+            target, defaults, ..
+        } = callee
+        else {
+            return false;
+        };
+        defaults.is_empty()
+            && self
+                .file
+                .callables
+                .callable(*target)
+                .is_some_and(|realization| {
+                    realization
+                        .compiler_intrinsic
+                        .or(realization.member_realization.compiler_intrinsic())
+                        == Some(intrinsic)
+                })
+    }
+
+    /// The element type of the primitive array `id` reads, when `id` is a variable that holds
+    /// exactly that array. A window never assigns a reference variable, so the array is the same
+    /// for the whole loop.
+    fn window_array(&self, id: u32) -> Option<Ty> {
+        let IrExpr::GetValue(slot) = self.file.ir.expr(id) else {
+            return None;
+        };
+        let ty = self.checked_type(id)?.non_null();
+        let element = ty.array_elem().filter(|_| !ty.is_reference_array())?;
+        let declared = self.declared_value_types.get(slot)?.non_null();
+        let signed = matches!(
+            element,
+            Ty::Boolean
+                | Ty::Byte
+                | Ty::Short
+                | Ty::Char
+                | Ty::Int
+                | Ty::Long
+                | Ty::Float
+                | Ty::Double
+        );
+        (signed && declared == ty).then_some(element)
     }
 }
 
