@@ -8,6 +8,9 @@
 //!   unboxed when `V?` is boxed;
 //! - a nullable unboxed right operand is null-checked next, giving `false` when it is null.
 //!
+//! A generated `equals` comparing a property makes the same comparison, with both operands in
+//! temporaries.
+//!
 //! An operand that is not already a variable read goes to a temporary, in source order, which the
 //! bytecode optimizer folds back onto the stack as kotlinc's does. `!=` negates the same
 //! expression. Two boxed operands, or a value class only on the right, keep the boxed `areEqual`.
@@ -23,6 +26,9 @@ pub(super) struct Equality {
     value_class: TypeName,
     left: Operand,
     right: Operand,
+    /// The comparison a generated `equals` makes of a property: its operands are copied into
+    /// temporaries even when they are already variable reads.
+    generated: bool,
 }
 
 /// How one operand is carried.
@@ -95,6 +101,29 @@ pub(super) fn specialize(ctx: &ReprCtx<'_>, left: ExprId, right: ExprId) -> Opti
         value_class,
         left,
         right,
+        generated: false,
+    })
+}
+
+/// The specialization of a generated `equals`' comparison of a property declared `ty`. kotlinc
+/// builds it as an ordinary `==`, so a nullable value class over a reference carrier is null-checked
+/// on both sides.
+pub(super) fn specialize_generated(under: &Under, ty: Ty) -> Option<Equality> {
+    let value_class = ty.non_null().obj_internal()?;
+    let underlying = under.get(&value_class)?;
+    if !ty.is_nullable() || super::nullable_is_boxed(value_class, under) {
+        return None;
+    }
+    let operand = Operand {
+        nullable: true,
+        unboxed: true,
+        ty: Ty::nullable(erase(underlying, under)),
+    };
+    Some(Equality {
+        value_class,
+        left: operand,
+        right: operand,
+        generated: true,
     })
 }
 
@@ -110,12 +139,14 @@ pub(super) fn realize(
         IrExpr::PrimitiveBinOp { op, lhs, rhs, .. } | IrExpr::Equality { op, lhs, rhs, .. } => {
             (op, lhs, rhs)
         }
-        _ => unreachable!("a specialized equality is a primitive or recorded `==`/`!=`"),
+        IrExpr::Call { ref args, .. } => (IrBinOp::Eq, args[0], args[1]),
+        _ => unreachable!("a specialized equality is a `==`/`!=` or a generated comparison"),
     };
     let Equality {
         value_class: owner,
         left,
         right,
+        generated,
     } = equality;
     let carrier = under
         .get(&owner)
@@ -135,7 +166,7 @@ pub(super) fn realize(
     }
     let mut stmts = Vec::new();
     let mut hold = |ir: &mut IrFile, value: ExprId, ty: Ty| match ir.exprs[value as usize] {
-        IrExpr::GetValue(slot) => slot,
+        IrExpr::GetValue(slot) if !generated => slot,
         _ => {
             let slot = *fresh;
             *fresh += 1;

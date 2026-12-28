@@ -2755,6 +2755,18 @@ pub(crate) fn lower_value_classes(
                     }
                 }
             }
+            if let IrExpr::Call { callee, .. } = &ir.exprs[id as usize] {
+                if let Callee::Intrinsic {
+                    operation: krusty::ir::IrIntrinsic::GeneratedPropertyEquals { ty },
+                    ..
+                } = **callee
+                {
+                    if let Some(specialized) = equality::specialize_generated(&under, ty) {
+                        equalities.push((id, specialized));
+                        continue;
+                    }
+                }
+            }
             // `==`/`!=` involving a value class. kotlinc compares two values of the SAME value class by
             // their unboxed underlying (`areEqual`/`icmp` — already correct), but a value class against
             // ANY OTHER operand (`Any`, a different type) is compared BOXED, so the synthesized

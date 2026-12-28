@@ -741,6 +741,12 @@ pub(super) fn synth_value_members(
                     dispatch_receiver: None,
                     args: vec![v, tmp],
                 });
+                // A synthesized member's body is not walked by the representation pass, so the
+                // comparison is specialized where it is built.
+                if let Some(specialized) = super::equality::specialize_generated(under, u_ir) {
+                    let mut fresh = TMP + 1;
+                    super::equality::realize(ir, eq, specialized, under, &mut fresh);
+                }
                 let zero = ir.add_expr(IrExpr::Const(krusty::ir::IrConst::Int(0)));
                 ir.add_expr(IrExpr::primitive_bin_op(krusty::ir::IrBinOp::Eq, eq, zero))
             } else {
