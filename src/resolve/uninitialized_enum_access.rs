@@ -174,6 +174,16 @@ impl Walk<'_, '_> {
         self.inspect(expression);
         if let Some(&object) = file.anonymous_object_classes.get(&expression) {
             if let Decl::Class(class) = file.decl(object) {
+                // kotlinc reports an enum entry read in the super-constructor arguments and
+                // delegates but not the companion object there.
+                let section = std::mem::replace(&mut self.companion_in_section, false);
+                for &argument in &class.base_args {
+                    self.expression(argument);
+                }
+                for delegation in &class.interface_delegations {
+                    self.expression(delegation.value);
+                }
+                self.companion_in_section = section;
                 self.initializers(&class.init_order, &class.body_props);
             }
         }

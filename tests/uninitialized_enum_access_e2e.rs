@@ -141,3 +141,32 @@ enum class Enum(val s: String) {
 "#,
     )]);
 }
+
+#[test]
+fn an_anonymous_object_s_super_arguments_and_delegates_run_during_initialization() {
+    common::assert_named_error_blocks_match_kotlinc(&[(
+        "AnonymousSuper.kt",
+        r#"open class Base(val e: Any?)
+
+interface Face {
+    fun face(): Int = 1
+}
+
+class FaceImpl(val e: Any?) : Face
+
+enum class E {
+    A, B;
+
+    val viaSuper = object : Base(A) {}
+    val viaDelegate = object : Face by FaceImpl(B) {}
+    val viaCompanion = object : Base(foo()) {
+        val inside = foo()
+    }
+
+    companion object {
+        fun foo(): Int = 1
+    }
+}
+"#,
+    )]);
+}
