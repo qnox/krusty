@@ -41,7 +41,18 @@ private fun run2(engine: Engine, name: String): String {
     return span.label
 }
 
+// A property initializer and an init block run even when the object never leaves its function.
+private class Seeded { var n = 7; var log = ""; init { log += "init" } }
+
+private class Plain { var n = 7 }
+
+private fun plainRead(): Int { val c = Plain(); return c.n }
+
+private fun seeded(): String { val c = Seeded(); c.n += 1; return "${c.n}${c.log}" }
+
 fun box(): String {
+    if (plainRead() != 7) return "FAIL plain ${plainRead()}"
+    if (seeded() != "8init") return "FAIL seeded ${seeded()}"
     val counting = Counting()
     var sum = 0
     for (i in 0 until 3) sum += run(counting, "a$i")

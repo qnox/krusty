@@ -105,7 +105,7 @@ impl BodyLowering<'_, '_, '_> {
             let [Some(construction)] = inits[..] else {
                 continue;
             };
-            let Some(class) = self.frame_class(construction) else {
+            let Some(class) = self.frame_class(construction, false) else {
                 continue;
             };
             if locals.assigned.contains(&slot) {
@@ -142,7 +142,7 @@ impl BodyLowering<'_, '_, '_> {
             if in_frame.contains_key(&construction) || locals.assigned.contains(&slot) {
                 continue;
             }
-            let Some(class) = self.frame_class(construction) else {
+            let Some(class) = self.frame_class(construction, true) else {
                 continue;
             };
             let Some(uses) = locals.uses.get(&slot) else {
@@ -320,7 +320,7 @@ impl BodyLowering<'_, '_, '_> {
     /// directly under `Any`, built through its primary constructor with every argument supplied,
     /// whose constructor does nothing but store its parameters. Such a constructor never lets
     /// `this` out, so the object is reachable only through the local it initializes.
-    fn frame_class(&self, construction: ExprId) -> Option<ClassId> {
+    fn frame_class(&self, construction: ExprId, runs_constructor: bool) -> Option<ClassId> {
         let IrExpr::New {
             internal,
             ctor_params: None,
@@ -349,19 +349,22 @@ impl BodyLowering<'_, '_, '_> {
             || declaration.is_anonymous_object);
         // The constructor may run property initializers and `init` blocks as long as they only
         // read and write the object's own fields: `this` (value 0) never reaches a call.
+        // Only a placement that calls the constructor itself (a stack slot) may leave initializers
+        // to it; the scalar frame placement copies the arguments into fields and runs nothing.
         let init_keeps_this = declaration.init_body.is_none_or(|body| {
-            LocalUses::of(self.file.ir, body)
-                .uses
-                .get(&0)
-                .into_iter()
-                .flatten()
-                .all(|&(read, reader)| match self.file.ir.expr(reader) {
-                    IrExpr::GetField { receiver, .. } => *receiver == read,
-                    IrExpr::SetField {
-                        receiver, value, ..
-                    } => *receiver == read && *value != read,
-                    _ => false,
-                })
+            runs_constructor
+                && LocalUses::of(self.file.ir, body)
+                    .uses
+                    .get(&0)
+                    .into_iter()
+                    .flatten()
+                    .all(|&(read, reader)| match self.file.ir.expr(reader) {
+                        IrExpr::GetField { receiver, .. } => *receiver == read,
+                        IrExpr::SetField {
+                            receiver, value, ..
+                        } => *receiver == read && *value != read,
+                        _ => false,
+                    })
         });
         let only_stores_parameters = init_keeps_this
             && declaration.constructor_prefix_count == 0
