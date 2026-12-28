@@ -414,7 +414,7 @@ fn unify_ty_impl(source: Option<&dyn SymbolSource>, sig: Ty, actual: Ty, binds: 
             // capture that is the whole argument is a type of its own for the call to relate. A
             // capture nested below an argument stays: projecting it would not admit the value.
             let actual = if actual.mentions_capture()
-                && !actual.non_null().is_captured()
+                && !is_whole_capture(actual)
                 && !actual.mentions_nested_capture()
             {
                 actual.approximate_captures()
@@ -598,6 +598,15 @@ pub(crate) fn unify_ty_from_symbols(
     };
     let (sig, actual) = flexible_variable_argument(sig, actual).unwrap_or((sig, actual));
     unify_ty_impl(Some(source), sig, actual, binds);
+}
+
+/// Whether `ty` is a capture as a whole, possibly nullable or excluding null (`Cap & Any`, the
+/// receiver of `Class<in T>.kotlin`), rather than a type holding one.
+pub(super) fn is_whole_capture(ty: Ty) -> bool {
+    match ty.non_null().kind() {
+        TyKind::DefinitelyNotNull(original) => original.is_captured(),
+        _ => ty.non_null().is_captured(),
+    }
 }
 
 pub(crate) fn inference_actual(actual: Ty) -> Ty {
@@ -1514,11 +1523,34 @@ fn normalized_function_actual(source: Option<&dyn SymbolSource>, actual: Ty) -> 
         .unwrap_or(actual)
 }
 
+/// An `in X` argument stands for its capture, a supertype of `X`: a lower bound below `X` is
+/// already below the capture, so joining the two leaves the projection.
+fn below_in_projection(source: &dyn SymbolSource, left: Ty, right: Ty) -> Option<Ty> {
+    let oracle = SourceOracle(source);
+    let context = crate::assignable::TyCtx::new();
+    [(left, right), (right, left)]
+        .into_iter()
+        .find_map(|(projection, other)| match projection.kind() {
+            TyKind::InProjection(inner) => {
+                // One parameter's identity relates `T` to `T & Any`; its nullability does not.
+                let keeps_null_out = crate::assignable::can_be_null(&oracle, inner)
+                    || !crate::assignable::can_be_null(&oracle, other);
+                (keeps_null_out
+                    && crate::assignable::is_assignable(&context, &oracle, other, inner))
+                .then_some(projection)
+            }
+            _ => None,
+        })
+}
+
 pub(crate) fn merge_inferred_ty_from_symbols(
     source: Option<&dyn SymbolSource>,
     current: Ty,
     actual: Ty,
 ) -> Ty {
+    if let Some(joined) = source.and_then(|source| below_in_projection(source, current, actual)) {
+        return joined;
+    }
     let current = current.projection_inner().unwrap_or(current);
     let actual = actual.projection_inner().unwrap_or(actual);
     if current == actual {
