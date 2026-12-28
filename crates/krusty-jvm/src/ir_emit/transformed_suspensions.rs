@@ -632,6 +632,15 @@ impl Emitter<'_> {
             }
         }
         if discarded || jvm_declared_ty(&result) == Ty::Unit {
+            // A value class result is the carrier its unboxing left, which kotlinc casts to
+            // before dropping it.
+            if let Some(&(_, carrier)) = self.transformed_suspensions.resumed_boxes.get(&e) {
+                let class = krusty::jvm::names::instanceof_internal_name(
+                    super::ir_ty_to_jvm(&carrier).non_null(),
+                );
+                let class = self.cw.class_ref(&class);
+                code.checkcast(class);
+            }
             code.pop();
         } else {
             self.coerce_erased_suspension_result(result, code);
@@ -883,6 +892,13 @@ impl Emitter<'_> {
     /// [`Self::leave_inlined_invokes_unmarked`].
     pub(super) fn borrows_caller_continuation(&self) -> bool {
         self.transformed_suspensions.kept_for_inlining
+    }
+
+    /// Whether `e` is an invoke of an inline lambda parameter in a body kept for inlining: the
+    /// inlining caller replaces it with the lambda's body, which may suspend, so the operands
+    /// below it are held in locals as they are across any other suspension.
+    pub(super) fn is_inlined_invoke(&self, e: ExprId) -> bool {
+        self.transformed_suspensions.inlined.contains(&e)
     }
 
     /// Record that call `e` was spliced in place rather than emitted as a real invoke, so it

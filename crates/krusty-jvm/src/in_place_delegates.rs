@@ -450,18 +450,19 @@ fn realize_member_delegates(
                     source_order_of: getter,
                 },
             );
-            let methods = &mut ir.classes[class as usize].methods;
-            let position = methods
-                .iter()
-                .position(|&function| function == last_accessor)
-                .map_or(methods.len(), |index| index + 1);
-            // Accessor renaming can leave the already-recorded property marker away from its
-            // getter. The delegate method follows both the property's accessors and that exact
-            // marker, irrespective of their current adjacency.
-            let position = annotation_marker
-                .and_then(|marker| methods.iter().position(|&method| method == marker))
-                .map_or(position, |marker| position.max(marker + 1));
-            methods.insert(position, method);
+            ir.rearrange_class_methods(class, |methods| {
+                let position = methods
+                    .iter()
+                    .position(|&function| function == last_accessor)
+                    .map_or(methods.len(), |index| index + 1);
+                // Accessor renaming can leave the already-recorded property marker away from its
+                // getter. The delegate method follows both the property's accessors and that exact
+                // marker, irrespective of their current adjacency.
+                let position = annotation_marker
+                    .and_then(|marker| methods.iter().position(|&method| method == marker))
+                    .map_or(position, |marker| position.max(marker + 1));
+                methods.insert(position, method);
+            });
             match declaration {
                 MemberDelegateDeclaration::Property(property) => {
                     ir.record_jvm_member_delegate_method(class, property, method, getter);

@@ -1790,7 +1790,19 @@ impl Emitter<'_> {
                 Some(IrDebugLocalProvenance::LambdaFrameMarker { .. })
             )
         });
-        if !opens_frame || code.is_dead() {
+        if !opens_frame {
+            return;
+        }
+        if code.is_dead() && !returned && !self.ir.returns_past_frame(block) {
+            // The lambda left by `return`, `break` or `throw`: kotlinc still writes the line its
+            // caller resumes on, in code its dead-code pass removes.
+            code.drop_dead_lines();
+            let previous = code.set_kept_dead_lines(true);
+            self.mark_frame_resumption_line(block, marks_line, code);
+            code.set_kept_dead_lines(previous);
+            return;
+        }
+        if code.is_dead() {
             return;
         }
         if brace {
@@ -2272,7 +2284,7 @@ impl Emitter<'_> {
                 code,
             );
             if pending.marks_after_inlined_call {
-                code.line_after_inline(self.inside_condition);
+                self.line_after_inlined_body(pending.block, code);
             }
         }
         true
@@ -2445,17 +2457,24 @@ impl Emitter<'_> {
             .and_then(|local| local.inline_frame)
     }
 
-    pub(super) fn with_parameter_default<T>(&mut self, emit: impl FnOnce(&mut Self) -> T) -> T {
-        let saved = std::mem::replace(&mut self.in_default_argument, true);
+    /// Run `emit` inside an implicit callable body scope so nested blocks and inlined calls close
+    /// their own debug-local ranges before control leaves the region.
+    pub(super) fn with_implicit_callable_scope<T>(
+        &mut self,
+        emit: impl FnOnce(&mut Self) -> T,
+    ) -> T {
         let saved_depth = self.block_depth;
-        // A `$default` stub has no root `Block`, so its parameter defaults run inside an implicit
-        // callable body scope — just like `enter_class_initializer` — allowing nested blocks and
-        // inlined calls inside a default expression to close their own debug-local ranges.
         if self.block_depth == 0 {
             self.block_depth = 1;
         }
         let result = emit(self);
         self.block_depth = saved_depth;
+        result
+    }
+
+    pub(super) fn with_parameter_default<T>(&mut self, emit: impl FnOnce(&mut Self) -> T) -> T {
+        let saved = std::mem::replace(&mut self.in_default_argument, true);
+        let result = self.with_implicit_callable_scope(emit);
         self.in_default_argument = saved;
         result
     }
