@@ -100,7 +100,6 @@ closures/enclosingThis.kt
 closures/kt47894_inlineFunWithObjectWithNothing.kt
 closures/subclosuresWithinInitializers.kt
 collections/addCollectionStubWithCovariantOverride.kt
-collections/inheritFromAbstractMutableListInt.kt
 collections/internalRemove.kt
 companionBlocksAndExtensions/callableReferences_extensions.kt
 companionBlocksAndExtensions/constProperties.kt
@@ -208,14 +207,12 @@ coroutines/stackUnwinding/rethrowInFinallyWithSuspension.kt
 coroutines/suspendConversion/onInlineArgument.kt
 coroutines/suspendConversion/suspendConversionBetweenFunInterfaces.kt
 coroutines/suspendCoroutineFromStateMachine.kt
-coroutines/suspendDefaultImpl.kt
 coroutines/suspendFunctionAsCoroutine/dispatchResume.kt
 coroutines/suspendFunctionAsCoroutine/handleException.kt
 coroutines/suspendFunctionAsCoroutine/inline.kt
 coroutines/suspendFunctionAsCoroutine/inlineTwoReceivers.kt
 coroutines/suspendFunctionAsCoroutine/superCallInterface.kt
 coroutines/suspendInlineReference.kt
-coroutines/suspendLambdaInInterface.kt
 coroutines/suspendTwoProblematicExpressionsInOneCoroutine.kt
 coroutines/tailCallOptimizations/crossinline.kt
 coroutines/tailCallOptimizations/inlineWithoutStateMachine.kt
@@ -457,7 +454,6 @@ multiplatform/k2/annotations/expectAnnotationCallInLibrary.kt
 multiplatform/k2/annotations/optionalExpectation.kt
 multiplatform/k2/annotations/optionalExpectationAnnotation.kt
 multiplatform/k2/basic/contextInFakeOverride.kt
-multiplatform/k2/basic/expectActualTypealiasCoercion.kt
 multiplatform/k2/basic/removeExpectDeclarationsFromMetadata.kt
 multiplatform/k2/complexMatchings/expectCtorlessFinalToActualUnit.kt
 multiplatform/k2/hmpp/expectActualChainExtra3-3.kt
@@ -533,7 +529,6 @@ regressions/kt47279.kt
 regressions/libraryInterfaceTypeTests.kt
 regressions/librarySamLambdaComparator.kt
 regressions/localInnerSuperclassProjection.kt
-regressions/memberLocalFunctions.kt
 regressions/multimodule/dependencyInnerClasses.kt
 regressions/multimodule/dependencyMapErasedKeyBarrier.kt
 regressions/multimodule/distinctScalarBackingFieldExport.kt
@@ -563,8 +558,6 @@ regressions/unsignedVarargReferenceInvoke.kt
 regressions/valueClassBoxDispatchAcrossSupportUnits.kt
 regressions/valueClassMemberCallBoundaries.kt
 regressions/valueClassNullableNestedToString.kt
-regressions/valueClassWritableComputedProperty.kt
-regressions/valueClassWritablePropertyAcrossFiles.kt
 reified/arraysReification/jaggedDeep.kt
 reified/callableReferenceInlinedFun.kt
 reified/callableReferenceInlinedFunFromOtherModule.kt
@@ -616,7 +609,6 @@ unit/kt4265.kt
 unitConversion/unitConversionWithKotlinSam.kt
 unitConversion/unitConversionWithSamSubtype.kt
 unsignedTypes/implicitIntegerCoercionNamedArg.kt
-unsignedTypes/implicitIntegerCoercionOverloadResolutionAmbiguity.kt
 unsignedTypes/signedToUnsignedConversions.kt
 unsignedTypes/unsignedTypePrefixIncrementDecrementBoxing.kt
 vararg/doNotCopyImmediatelyCreatedArrays.kt

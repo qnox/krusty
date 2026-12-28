@@ -74,6 +74,9 @@ impl Checker<'_> {
     ) -> Option<Ty> {
         let flow = if actual == Ty::Null {
             Ty::nullable(Ty::Nothing)
+        } else if actual.is_platform_nullable() && !storage.admits_null() {
+            // The write already held the value to the variable's non-null type.
+            actual.non_null()
         } else {
             actual
         };
