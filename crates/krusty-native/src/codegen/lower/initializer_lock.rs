@@ -21,7 +21,20 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         key: Value,
         initialize: &mut dyn FnMut(&mut Self) -> Result<(), Unsupported>,
     ) -> Result<(), Unsupported> {
-        self.runtime_call_unchecked("kt_initializer_enter", &[any()], Ty::Unit, &[key])?;
+        // The record of this initializer lives in the frame of the function that runs it, so the
+        // depth of nesting is bounded by the stack and by nothing else.
+        let record = self.builder.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            16,
+            3,
+        ));
+        let record = self.builder.ins().stack_addr(types::I64, record, 0);
+        self.runtime_call_unchecked(
+            "kt_initializer_enter",
+            &[any(), any()],
+            Ty::Unit,
+            &[key, record],
+        )?;
         self.undone_on_failure(initialize, &mut |body| {
             body.runtime_call_unchecked("kt_initializer_leave", &[], Ty::Unit, &[])
                 .map(drop)
@@ -32,12 +45,47 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
 }
 
 impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
-    /// A read that found the state of the initializer `key` names already published: wait for the
-    /// initializer to end when another thread is away inside it, then go on to `done`.
+    /// Branch to `construct` when the state says the initializer has not run, else settle: wait
+    /// for the initializer under `key`, a per-thread one has none, and go on to `done`.
+    pub(super) fn construct_or_settle(
+        &mut self,
+        can_construct: Value,
+        construct: Block,
+        key: Option<Value>,
+        done: Block,
+        retry: Block,
+    ) -> Result<(), Unsupported> {
+        let settled = self.builder.create_block();
+        self.builder
+            .ins()
+            .brif(can_construct, construct, &[], settled, &[]);
+        self.continue_in(settled);
+        match key {
+            Some(key) => self.settled_initializer(key, done, retry),
+            None => {
+                self.builder.ins().jump(done, &[]);
+                Ok(())
+            }
+        }
+    }
+
+    /// A point the code that reads an initializer's state comes back to after a wait.
+    pub(super) fn retry_point(&mut self) -> Block {
+        let retry = self.builder.create_block();
+        self.builder.ins().jump(retry, &[]);
+        self.continue_in(retry);
+        retry
+    }
+
+    /// A read that found the state of the initializer `key` names already published: go on to
+    /// `done` when no thread is away inside an initializer, else wait for the initializer to end
+    /// and read the state again from `retry`, so a waiter sees an initializer that failed as any
+    /// later reader does.
     pub(super) fn settled_initializer(
         &mut self,
         key: Value,
         done: Block,
+        retry: Block,
     ) -> Result<(), Unsupported> {
         let away = self.file.import_data("kt_blocked_inits")?;
         let address = self.data_address(away);
@@ -46,8 +94,10 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         self.builder.set_cold_block(wait);
         self.builder.ins().brif(blocked, wait, &[], done, &[]);
         self.continue_in(wait);
-        self.runtime_call_unchecked("kt_initializer_wait", &[any()], Ty::Unit, &[key])?;
-        self.builder.ins().jump(done, &[]);
+        let waited = self
+            .runtime_call_unchecked("kt_initializer_wait", &[any()], Ty::Int, &[key])?
+            .ok_or("an initializer wait without its answer")?;
+        self.builder.ins().brif(waited, retry, &[], done, &[]);
         Ok(())
     }
 
@@ -95,6 +145,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             .position(|candidate| candidate.name == flag_name)
             .ok_or_else(|| declined!("an enum initializer without its flag"))?;
         let slot = self.file.statics[flag];
+        let retry = self.retry_point();
         let address = self.data_address(slot);
         let built = self.builder.ins().load(types::I8, trusted(), address, 0);
         let run = self.builder.create_block();
@@ -102,7 +153,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let settled = self.builder.create_block();
         self.builder.ins().brif(built, settled, &[], run, &[]);
         self.continue_in(settled);
-        self.settled_initializer(address, done)?;
+        self.settled_initializer(address, done, retry)?;
         self.continue_in(run);
         self.initializing_under_the_lock(address, build)?;
         if !self.terminated {
@@ -133,6 +184,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             return Err(declined!("a library file initializer without its flag"));
         };
         let slot = self.file.statics[*index as usize];
+        let retry = self.retry_point();
         let address = self.data_address(slot);
         let built = self.builder.ins().load(types::I8, trusted(), address, 0);
         let run = self.builder.create_block();
@@ -140,7 +192,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let settled = self.builder.create_block();
         self.builder.ins().brif(built, settled, &[], run, &[]);
         self.continue_in(settled);
-        self.settled_initializer(address, done)?;
+        self.settled_initializer(address, done, retry)?;
         self.continue_in(run);
         let (mark, steps) = (*mark, steps.to_vec());
         self.initializing_under_the_lock(address, &mut |body| {

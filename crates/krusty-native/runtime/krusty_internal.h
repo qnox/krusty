@@ -95,7 +95,13 @@ typedef uint64_t KThreadId;
 
 /* A thread that runs Kotlin (`krusty_threads.c`). The first two fields are stored by assembly, at
    the offsets that file asserts. */
-#define KT_MAX_NESTED_INITIALIZERS 32
+/* One initializer a thread is inside, kept in a stack slot of the function that runs it: the
+   address of the slot or flag its state lives in, and the record of the initializer around it. */
+typedef struct KInitRecord KInitRecord;
+struct KInitRecord {
+    uintptr_t key;
+    KInitRecord *outer;
+};
 
 struct KThread {
     /* While released: the callee-saved registers as the code that released it left them. */
@@ -122,9 +128,8 @@ struct KThread {
     struct KThreadObjectSlot *object_slots;
     /* Singleton initializers this thread is inside: it does not hand over the lock at a poll. */
     uint32_t initializer_depth;
-    /* The initializers the thread is inside, outermost first, each named by the address of the
-       slot or flag its state lives in. */
-    uintptr_t init_keys[KT_MAX_NESTED_INITIALIZERS];
+    /* The innermost initializer the thread is inside; each record links to the one around it. */
+    KInitRecord *init_top;
     /* Foreign calls the thread is in that it made inside an initializer, with the lock released. */
     uint32_t init_blocked;
     /* The chunk this thread allocates each size class from once more than one thread exists: no
@@ -161,8 +166,9 @@ static inline KRef *kt_pending_slot(void) { return kt_parallel ? kt_thread_pendi
 /* The collector returns every lease, with every thread stopped; a thread's end returns its own. */
 void kt_threads_forget_leases(void);
 void kt_gc_release_leases(KThread *thread);
-void kt_initializer_enter(uintptr_t key);
-void kt_initializer_wait(uintptr_t key);
+void kt_initializer_enter(uintptr_t key, KInitRecord *record);
+/* Waits while another thread is inside the initializer `key` names; whether it had to wait. */
+int32_t kt_initializer_wait(uintptr_t key);
 extern uint32_t kt_blocked_inits;
 void kt_initializer_leave(void);
 

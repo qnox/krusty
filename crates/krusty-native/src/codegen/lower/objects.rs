@@ -1993,6 +1993,7 @@ impl<'a> FileLowering<'a> {
         let name = format!("{}.INSTANCE", self.ir.classes[class as usize].fq_name());
         let signature = self.signature_of(&[], any())?;
         self.emit_function(getter, signature, any(), &name, &mut |body, _| {
+            let retry = body.retry_point();
             if let Some(owner) = owner {
                 body.check_failed_class_initialization(owner)?;
             }
@@ -2033,18 +2034,8 @@ impl<'a> FileLowering<'a> {
             }
             let construct = body.builder.create_block();
             let done = body.builder.create_block();
-            let settled = body.builder.create_block();
-            body.builder
-                .ins()
-                .brif(can_construct, construct, &[], settled, &[]);
-
-            body.continue_in(settled);
-            if per_thread {
-                body.builder.ins().jump(done, &[]);
-            } else {
-                body.settled_initializer(slot_address, done)?;
-            }
-
+            let key = (!per_thread).then_some(slot_address);
+            body.construct_or_settle(can_construct, construct, key, done, retry)?;
             body.continue_in(construct);
             // Another thread that reads the slot while this initializer runs would see a
             // half-built object, so no thread hands over the lock until it is done.
