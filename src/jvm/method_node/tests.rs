@@ -207,9 +207,9 @@ fn encodings_follow_asm_and_survive_a_round_trip() {
         Node::Label(done),
         Node::Insn(Insn::Method {
             op: 0xb9,
-            owner: "sample/Counter".to_string(),
-            name: "count".to_string(),
-            desc: "()I".to_string(),
+            owner: "sample/Counter".to_string().into(),
+            name: "count".to_string().into(),
+            desc: "()I".to_string().into(),
             interface: true,
         }),
         Node::Insn(Insn::Op(0xac)),
@@ -523,9 +523,9 @@ impl ConstantPoolView for TestPool {
 fn invoke_static(name: &str) -> Insn {
     Insn::Method {
         op: 0xb8,
-        owner: "fixture/Owner".to_string(),
-        name: name.to_string(),
-        desc: "()V".to_string(),
+        owner: "fixture/Owner".to_string().into(),
+        name: name.to_string().into(),
+        desc: "()V".to_string().into(),
         interface: false,
     }
 }
@@ -549,7 +549,7 @@ fn guarded_body() -> MethodNode {
         start,
         end: guarded_end,
         handler,
-        catch_type: Some("java/lang/Throwable".to_string()),
+        catch_type: Some("java/lang/Throwable".to_string().into()),
     }];
     node.local_variables = vec![LocalVariable {
         name: "x".to_string(),
@@ -703,9 +703,9 @@ fn a_codegen_marker_reads_as_the_inline_marker_call_it_stands_for() {
             Insn::decode(&[CODEGEN_MARKER_OP, operand], &pool),
             Ok(Insn::Method {
                 op: 0xb8,
-                owner: CodegenMarker::OWNER.to_string(),
-                name: name.to_string(),
-                desc: desc.to_string(),
+                owner: CodegenMarker::OWNER.to_string().into(),
+                name: name.to_string().into(),
+                desc: desc.to_string().into(),
                 interface: false,
             })
         );
