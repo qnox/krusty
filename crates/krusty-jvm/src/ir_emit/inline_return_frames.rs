@@ -434,9 +434,15 @@ impl Emitter<'_> {
             );
             return;
         };
-        self.emit_value(value, code);
+        let source = match self.reference_slot_operand(value, ty) {
+            Some(uncast) => self.emit_consumed_operand(uncast, code),
+            None => {
+                self.emit_value(value, code);
+                self.value_ty(value)
+            }
+        };
         // Coerced to the result's type as a store in the frame's own body is.
-        self.adapt_physical_operand_for(value, self.value_ty(value), ty, code);
+        self.adapt_physical_operand_for(value, source, ty, code);
         // A frame outside the lambda node being compiled receives the result from the node's
         // marked return.
         if !self.diverges(value) && self.leave_lambda_node_with_result(frame, code) {

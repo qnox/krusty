@@ -1777,11 +1777,12 @@ impl Emitter<'_> {
             );
             code.getstatic(companion_field, 1);
         }
-        self.emit_value(value, code);
+        let emitted_value = self.reference_slot_operand(value, jt).unwrap_or(value);
+        self.emit_value(emitted_value, code);
         if self.diverges(value) {
             return;
         }
-        self.coerce_reference_on_stack(self.value_ty(value), jt, code);
+        self.coerce_reference_on_stack(self.value_ty(emitted_value), jt, code);
         super::debug_lines::restore_initializer_store_line(initializer_line, code);
         let words = slot_words(jt) as i32;
         match &target {
