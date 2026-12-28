@@ -160,6 +160,7 @@ mod call_mapping_failure;
 mod call_result_constraint;
 mod call_result_templates;
 mod callable_candidate_selection;
+mod callable_reference_candidates;
 mod callable_reference_constraints;
 mod callable_reference_lhs;
 mod callable_reference_outer_selection;
@@ -555,6 +556,7 @@ use crate::integer_constant::IntegerConstant;
 use call_constraints::CallConstraints;
 use call_diagnostics::{InapplicableTopLevelCall, RejectedCallOwner};
 use call_result_constraint::CallResultConstraint;
+use callable_reference_candidates::CallableRefCandidates;
 pub use callable_reference_selection::AdaptedRefArgument;
 use callable_reference_selection::CallableRefSpecialization;
 use capture_analysis::{
@@ -2558,18 +2560,6 @@ enum NestedConstructorRefSelection {
     Missing,
 }
 
-/// Every callable-reference facet published by one receiver/name lookup. Keeping the provider's one
-/// answer intact prevents property, method, and extension rungs from independently rediscovering the
-/// same name and accidentally selecting from different candidate snapshots.
-#[derive(Clone)]
-struct CallableRefCandidates {
-    property: Option<crate::symbol_resolver::ResolvedPropertyRef>,
-    method: Option<crate::libraries::LibraryMember>,
-    overloads: Vec<crate::libraries::FunctionInfo>,
-    inaccessible_extensions: Vec<crate::libraries::FunctionInfo>,
-    extension_property: Option<crate::symbol_resolver::ResolvedPropertyRef>,
-}
-
 enum BoundCallableRefSelection {
     Property(Box<crate::symbol_resolver::ResolvedPropertyRef>),
     Member(Box<crate::libraries::LibraryMember>),
@@ -2579,33 +2569,6 @@ enum BoundCallableRefSelection {
         type_arguments: Vec<Ty>,
         expected: &'static crate::types::FnSig,
     },
-}
-
-impl CallableRefCandidates {
-    fn names_member(&self) -> bool {
-        self.property.is_some()
-            || self
-                .overloads
-                .iter()
-                .any(|candidate| candidate.kind == crate::libraries::FnKind::Member)
-    }
-
-    fn drop_members(&mut self) {
-        self.property = None;
-        self.method = None;
-        self.overloads
-            .retain(|candidate| candidate.kind != crate::libraries::FnKind::Member);
-    }
-
-    fn none() -> Self {
-        Self {
-            property: None,
-            method: None,
-            overloads: Vec::new(),
-            inaccessible_extensions: Vec::new(),
-            extension_property: None,
-        }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -39649,22 +39612,15 @@ impl<'a> Checker<'a> {
                     return Some(Ty::Error);
                 }
             }
-            if nullable_receiver
-                && self
-                    .callable_ref_candidates(receiver_ty, name)
-                    .names_member()
-            {
-                if self.silent_error_exprs.insert(expression) {
-                    self.diags.error(
-                        self.member_name_span(expression, name),
-                        format!(
-                            "bound callable reference cannot be created on receiver of \
-                             nullable type '{}'.",
-                            extension_receiver_ty.source_name()
-                        ),
-                    );
+            if nullable_receiver {
+                if let Some(error) = self.report_member_on_nullable_receiver(
+                    expression,
+                    receiver_ty,
+                    extension_receiver_ty,
+                    name,
+                ) {
+                    return Some(error);
                 }
-                return Some(Ty::Error);
             }
             let levels = expected_function
                 .and_then(|_| ReferenceCandidateLevels::of(outer_extension_candidates.as_ref()?))?;
