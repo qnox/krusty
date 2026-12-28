@@ -2916,7 +2916,9 @@ impl JvmLibraries {
             overloads.extend(elements(class, cn, recv, name, &mut functions));
         }
         self.record_kotlin_property_realizations(cn, name, &mut functions);
-        if let Some(mapping) = mapped_property {
+        let mapped_accessor = mapped_property
+            .filter(|mapping| !self.realizing_method_overrides_class_function(cn, mapping));
+        if let Some(mapping) = mapped_accessor {
             // A mapped builtin property and its JVM getter are one property declaration, not a
             // second source function. Keep the exact realization above, but do not publish the
             // accessor again in the function namespace (or interface delegation would forward both).

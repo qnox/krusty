@@ -93,6 +93,38 @@ impl JvmLibraries {
             .collect()
     }
 
+    /// Whether `mapping`'s realizing method in `internal` overrides a method that a superclass
+    /// presents as a function. `java.util.Hashtable.size()` realizes `Map.size` and also overrides
+    /// `java.util.Dictionary.size()`, so it stays a member of the function namespace, where it
+    /// implements that function for the classes below. A superclass that realizes the property
+    /// itself (`java.util.AbstractMap`) presents no function.
+    pub(super) fn realizing_method_overrides_class_function(
+        &self,
+        internal: TypeName,
+        mapping: &MappedBuiltinMember,
+    ) -> bool {
+        let declares = |class: &crate::jvm::classreader::ClassInfo| {
+            class.methods.iter().any(|method| {
+                !method.is_static()
+                    && !method.is_private()
+                    && method.name == mapping.physical_name
+                    && method.descriptor == mapping.descriptor
+            })
+        };
+        let superclass = |name: TypeName| {
+            self.cp
+                .find_name(crate::jvm::jvm_class_map::to_jvm_type_name(name))
+                .and_then(|class| class.super_class)
+        };
+        std::iter::successors(superclass(internal), |&name| superclass(name))
+            .find(|&name| {
+                self.cp
+                    .find_name(name)
+                    .is_some_and(|class| declares(&class))
+            })
+            .is_some_and(|owner| !self.mapped_collection_members(owner).contains(mapping))
+    }
+
     /// Record that a member function realizes the Kotlin property of `source_name`. The link is
     /// this provider's mapped member: the same physical method, including on a Java face that
     /// keeps the method instead of publishing the property. Common candidate selection reads
