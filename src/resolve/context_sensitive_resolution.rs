@@ -205,16 +205,7 @@ impl Checker<'_> {
             && !self.file.language.reference.has(
                 crate::kotlin_version::Quirk::ContextSensitiveResolutionStopsAtHiddenQualifier,
             )
-            && self
-                .classifier_singleton_value(classifier)
-                .is_some_and(|singleton| {
-                    [classifier, singleton.classifier].into_iter().any(|owner| {
-                        self.classifier_deprecated_use(owner)
-                            .is_some_and(|use_site| {
-                                use_site.deprecation.level == crate::types::DeprecationLevel::Hidden
-                            })
-                    })
-                });
+            && self.singleton_value_is_hidden(classifier);
         if hidden_yields_to_contextual
             && expected.is_none()
             && self.defer_context_sensitive_name == Some(expression)
@@ -226,6 +217,20 @@ impl Checker<'_> {
             .then(|| self.context_sensitive_name_ty(scope, expression, name, expected))
             .flatten()
             .or_else(|| self.classifier_value_ty(expression, classifier, through_alias))
+    }
+
+    /// Whether the object value `classifier` denotes is a `HIDDEN` deprecation, through the
+    /// classifier itself or its companion.
+    pub(super) fn singleton_value_is_hidden(&self, classifier: TypeName) -> bool {
+        self.classifier_singleton_value(classifier)
+            .is_some_and(|singleton| {
+                [classifier, singleton.classifier].into_iter().any(|owner| {
+                    self.classifier_deprecated_use(owner)
+                        .is_some_and(|use_site| {
+                            use_site.deprecation.level == crate::types::DeprecationLevel::Hidden
+                        })
+                })
+            })
     }
 
     /// The one representative classifier a declared expected type contributes. Multiple bounds

@@ -179,9 +179,10 @@ impl Checker<'_> {
     ) -> LexicalRung<(TypeName, bool)> {
         let source = self.fed_source();
         self.walk_lexical_classifier_rungs(scope, &source, name, |classifier, alias| {
-            self.classifier_singleton_value(classifier)
-                .is_some()
-                .then_some((classifier, alias.is_some()))
+            // A `HIDDEN` object supplies no value either (`SkipHiddenObjectsInResolution`).
+            (self.classifier_singleton_value(classifier).is_some()
+                && !self.singleton_value_is_hidden(classifier))
+            .then_some((classifier, alias.is_some()))
         })
     }
 

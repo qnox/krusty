@@ -61,6 +61,27 @@ class Accompanied {
     fun value(): Any = Inner
 }
 
+// A `HIDDEN` object supplies no value either, whether it is the classifier or its companion.
+object HiddenCompanion
+
+object HiddenObject
+
+class CompanionOwner {
+    class HiddenCompanion {
+        @Deprecated("", level = DeprecationLevel.HIDDEN)
+        companion object
+
+        val picked: Any = HiddenCompanion
+    }
+}
+
+class ObjectOwner {
+    @Deprecated("", level = DeprecationLevel.HIDDEN)
+    object HiddenObject
+
+    val picked: Any = HiddenObject
+}
+
 open class Base {
     object Inherited {
         val tag = "inherited"
@@ -110,5 +131,7 @@ fun box(): String {
     if (Outer.Middle().value() !== Outer.Twice) return "outer"
     if (Derived.Middle().value() !== Base.Inherited) return "inherited outward"
     if (Accompanied().value() !== Accompanied.Inner.Companion) return "accompanied"
+    if (CompanionOwner.HiddenCompanion().picked !== HiddenCompanion) return "hidden companion"
+    if (ObjectOwner().picked !== HiddenObject) return "hidden object"
     return "OK"
 }
