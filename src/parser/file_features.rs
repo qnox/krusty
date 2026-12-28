@@ -81,6 +81,8 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         };
     file.language.numeric_class_conversions =
         features.release() >= crate::kotlin_version::KotlinVersion::V2_5_0;
+    file.language.name_read_keeps_bound_value_reads =
+        features.release() < crate::kotlin_version::KotlinVersion::V2_5_0;
     file.language.unit_conversions_on_arbitrary_expressions =
         features.has("UnitConversionsOnArbitraryExpressions");
     file.language.legacy_captured_type_approximation =

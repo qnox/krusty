@@ -142,6 +142,8 @@ pub(crate) struct ReferenceNameRead {
 pub(crate) enum NameReadReceiver {
     /// The receiver expression written before `::`.
     Expression(ExprId),
+    /// The `this` a bare reference (`::member`) binds, named by the reference expression.
+    Implicit(ExprId),
     /// The singleton object the reference binds (`Object::member`).
     Singleton(crate::types::TypeName),
 }

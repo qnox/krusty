@@ -82,6 +82,7 @@ mod receiver_provenance;
 #[cfg(test)]
 mod receiver_tests;
 mod redeclared_members;
+mod reference_name_reads;
 #[cfg(test)]
 mod reference_tests;
 mod references;

@@ -608,6 +608,23 @@ impl ImplicitReceiverSelection {
 }
 
 impl Checker<'_> {
+    /// Record that `expression` reads, or binds, the receiver of a labelled lambda.
+    pub(super) fn note_labelled_lambda_receiver(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        expression: ExprId,
+        receiver: ImplicitReceiver,
+    ) {
+        if scope
+            .implicit_receiver_lambda_label(receiver.identity)
+            .is_some()
+        {
+            self.labelled_lambda_receiver_reads.insert(expression);
+        } else {
+            self.labelled_lambda_receiver_reads.remove(&expression);
+        }
+    }
+
     /// Preserve the receiver selected for a bare member access, including a receiver-lambda capture.
     /// Lowering must not repeat this lookup.
     pub(super) fn mark_implicit_receiver_selection(

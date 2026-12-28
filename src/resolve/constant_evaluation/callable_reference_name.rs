@@ -171,9 +171,7 @@ pub(in crate::resolve) fn reference_name_reads(
             let bound = match selected.receiver {
                 ReferenceReceiver::None => singleton,
                 ReferenceReceiver::Value => (*written_receiver).map(NameReadReceiver::Expression),
-                // An implicit receiver (`::member` inside its class or a receiver lambda) is a
-                // read with no effect, which kotlinc drops with the reference.
-                ReferenceReceiver::Implicit => None,
+                ReferenceReceiver::Implicit => Some(NameReadReceiver::Implicit(*receiver)),
             };
             let replacement = ReferenceNameRead {
                 name: Box::from(selected.name),

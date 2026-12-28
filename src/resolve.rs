@@ -1418,6 +1418,9 @@ pub struct TypeInfo {
     /// and ordinary stable-local smart casts. FIR publishes the selected target view as a checked
     /// conversion; lowering never reconstructs flow facts from the source condition.
     pub(crate) selected_value_smartcasts: HashMap<ExprId, Ty>,
+    /// The `this` reads and bare references whose receiver is a labelled lambda's receiver. kotlinc
+    /// names that receiver after the label (`$this$with`); every other `this` is its `<this>`.
+    pub(crate) labelled_lambda_receiver_reads: crate::fx_hash::HashSet<ExprId>,
     /// The bound a type-parameter receiver's member is dispatched through. See `bound_receiver_view`.
     pub(crate) selected_bound_receivers: HashMap<ExprId, Ty>,
     /// Member accesses (an assignment by its receiver) and bare arguments that need no smart cast,
@@ -22932,6 +22935,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         checked_read_intersections: HashMap::default(),
         intersection_override_calls: Default::default(),
         selected_value_smartcasts: HashMap::default(),
+        labelled_lambda_receiver_reads: Default::default(),
         selected_bound_receivers: HashMap::default(),
         unnarrowed_reads: Default::default(),
         equality_operand_types: Default::default(),
@@ -23872,6 +23876,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         equality_bound_parameters,
         selected_generic_calls,
         selected_value_smartcasts,
+        labelled_lambda_receiver_reads,
         selected_bound_receivers,
         unnarrowed_reads,
         equality_operand_types,
@@ -24050,6 +24055,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         selected_generic_calls,
         intersection_override_results,
         selected_value_smartcasts,
+        labelled_lambda_receiver_reads,
         selected_bound_receivers,
         unnarrowed_dispatch_calls: unnarrowed_reads.dispatch_calls,
         equality_operand_types,
@@ -24832,6 +24838,7 @@ struct Checker<'a> {
     /// Full lexical intersection at a checked value read, for later condition analysis.
     checked_read_intersections: HashMap<ExprId, Ty>,
     selected_value_smartcasts: HashMap<ExprId, Ty>,
+    labelled_lambda_receiver_reads: crate::fx_hash::HashSet<ExprId>,
     selected_bound_receivers: HashMap<ExprId, Ty>,
     unnarrowed_reads: unnarrowed_member_receiver::UnnarrowedReads,
     equality_operand_types: HashMap<ExprId, [Ty; 2]>,
@@ -36066,6 +36073,7 @@ impl<'a> Checker<'a> {
                         self.read_flow_roots
                             .insert(e, scope::PathRoot::Receiver(receiver.identity));
                         receiver.ty = ty;
+                        self.note_labelled_lambda_receiver(scope, e, receiver);
                         let selection = self.implicit_receiver_selection(receiver);
                         self.record_implicit_receiver_selection(e, receiver, selection);
                     }
@@ -39984,6 +39992,7 @@ impl<'a> Checker<'a> {
                     {
                         continue;
                     }
+                    self.note_labelled_lambda_receiver(scope, e, implicit_receiver);
                     let receiver = implicit_receiver.ty;
                     let candidates = self.callable_ref_candidates(receiver, &name);
                     let expected = self.natural_reference_expectation(expected, &candidates, None);
@@ -41823,12 +41832,14 @@ impl<'a> Checker<'a> {
         // target owned by the lambda, including its extension receiver (`this@label`) as well as
         // local returns. The return-scope helper already applies this rule; select the same label
         // before building the receiver tower so the two forms cannot diverge.
+        // An anonymous function takes no label from the call it is passed to.
+        let call_label = label.filter(|_| !self.file.anon_fun_lambdas.contains(&e.0));
         let receiver_label = self
             .file
             .lambda_labels
             .get(&e.0)
             .map(String::as_str)
-            .or(label);
+            .or(call_label);
         let LambdaShape {
             context_types,
             extension_receiver,
