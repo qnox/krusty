@@ -80,6 +80,17 @@ every runtime global safe: at most one thread mutates the heap, and every other 
 a recorded point. The aim is Kotlin code running on several cores. That cannot be one change, so the
 runtime is made ready first, and what new runtime code does must not make that harder.
 
+A thread can also leave the lock behind and keep running: an unlocked window (`kt_window_open`,
+`kt_window_poll`, `kt_window_close`). In a window a thread allocates from the chunks it leases
+(`kt_gc_allocate_in_window`) and polls; it never blocks or calls foreign code, and a thread that needs
+either closes the window first. A collection holds the lock, so no thread can open a window during
+it, sets a stop flag and sleeps until every open window has parked at its next poll (or closed). Only a
+poll or a close parks a thread, and neither lies inside an allocation, so every object is complete
+when the world is stopped; the parked thread's stack pointer is recorded and its callee-saved registers
+spilled, which makes its roots those of a thread in a foreign call. Nothing in generated code opens a
+window yet: `tests/native_runtime/unlocked_windows.c` drives it from C threads, since Kotlin code cannot
+run unlocked until the runtime entries it reaches are safe without the lock (`entries.tsv`).
+
 `crates/krusty-native/runtime/state.tsv` lists every mutable global the runtime defines, read from the
 compiled objects (a test fails on a global without a row and on a row without a global). The tag says
 how the global is kept consistent:

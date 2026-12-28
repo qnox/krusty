@@ -674,6 +674,85 @@ void kt_native_leave(KThread *thread) {
     }
 }
 
+/* ---- unlocked windows ----------------------------------------------------------------------------
+   See "unlocked windows" in krusty_internal.h. `kt_open_windows` counts the threads running without
+   the lock; the collector, which holds the lock, so that no thread can open one, sets
+   `kt_world_stopping` and sleeps on the count until it reaches zero. A thread in a window reads the
+   flag at each poll. */
+#if defined(__linux__)
+static uint32_t kt_open_windows;
+static uint32_t kt_world_stopping;
+
+KThread *kt_window_open(void) {
+    KThread *thread = kt_running;
+    __atomic_add_fetch(&kt_open_windows, 1, __ATOMIC_SEQ_CST);
+    thread->pending = KT_PENDING;
+    KT_PENDING = NULL;
+    thread->released = true;
+    kt_running = NULL;
+    kt_unlock();
+    return thread;
+}
+
+/* The window ends for the collector: every open window is counted, so a count that reaches zero is
+   a world every thread of which has recorded its stack. */
+static void kt_window_end_count(void) {
+    if (__atomic_sub_fetch(&kt_open_windows, 1, __ATOMIC_SEQ_CST) == 0) {
+        kt_sys_futex_wake(&kt_open_windows, 1);
+    }
+}
+
+/* Record where this thread's frames end and leave the window, wait for the collection that asked,
+   and come back. `__builtin_unwind_init` in the caller has spilled the callee-saved registers into
+   that caller's frame, which lies above the marker below, so the range from the marker covers them. */
+__attribute__((noinline)) static void kt_window_park(KThread *thread) {
+    volatile uintptr_t marker = 0;
+    thread->saved_sp = (uintptr_t)&marker;
+    kt_window_end_count();
+    kt_lock();
+    __atomic_add_fetch(&kt_open_windows, 1, __ATOMIC_SEQ_CST);
+    kt_unlock();
+}
+
+__attribute__((noinline, disable_tail_calls)) void kt_window_poll(KThread *thread) {
+    __builtin_unwind_init();
+    if (__atomic_load_n(&kt_world_stopping, __ATOMIC_SEQ_CST) != 0) {
+        kt_window_park(thread);
+    }
+}
+
+__attribute__((noinline)) static void kt_window_leave(KThread *thread) {
+    volatile uintptr_t marker = 0;
+    thread->saved_sp = (uintptr_t)&marker;
+    kt_window_end_count();
+    kt_acquire(thread);
+    kt_gc_count_allocated(thread->window_bytes);
+    thread->window_bytes = 0;
+}
+
+__attribute__((noinline, disable_tail_calls)) void kt_window_close(KThread *thread) {
+    __builtin_unwind_init();
+    kt_window_leave(thread);
+}
+
+void kt_world_stop(void) {
+    __atomic_store_n(&kt_world_stopping, 1, __ATOMIC_SEQ_CST);
+    for (;;) {
+        uint32_t open = __atomic_load_n(&kt_open_windows, __ATOMIC_SEQ_CST);
+        if (open == 0) {
+            return;
+        }
+        kt_sys_futex_wait(&kt_open_windows, open);
+    }
+}
+
+void kt_world_resume(void) { __atomic_store_n(&kt_world_stopping, 0, __ATOMIC_SEQ_CST); }
+#else
+/* No other platform runs a thread outside the lock yet, so there is no world to stop. */
+void kt_world_stop(void) {}
+void kt_world_resume(void) {}
+#endif
+
 /* ---- in from foreign code ----------------------------------------------------------------------- */
 
 /* The room generated callback entries keep for the record (`THREAD_ENTRY_BYTES` in the code

@@ -136,7 +136,9 @@ kt_end_on_uncaught_callback	allocates
 kt_enum_entries_of	allocates
 kt_gc_add_global_root	locked
 kt_gc_allocate	allocates
+kt_gc_allocate_in_window	locked
 kt_gc_collect	locked
+kt_gc_count_allocated	locked
 kt_gc_global_roots	locked
 kt_gc_heap_bytes	locked
 kt_gc_live_bytes	locked
@@ -383,6 +385,7 @@ kt_string_plus	allocates
 kt_string_range_equals	allocates
 kt_string_remove_suffix	allocates
 kt_string_repeat	allocates
+kt_string_replace_char	allocates
 kt_string_reversed	allocates
 kt_string_substring	allocates
 kt_string_substring_from	allocates
@@ -437,6 +440,9 @@ kt_units_from	allocates
 kt_unsigned_array_wrap	allocates
 kt_ushort_to_string	allocates
 kt_walk_next_long	allocates
+kt_window_close	yields
+kt_window_open	yields
+kt_window_poll	yields
 kt_workers_thread_ended	locked
 kt_wrap_initialization_failure	allocates
 kt_wrap_legacy_file_initialization_failure	allocates
