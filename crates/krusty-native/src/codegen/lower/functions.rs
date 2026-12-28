@@ -23,6 +23,7 @@
 use super::super::super::captures::carried_parameters;
 use super::super::ReferenceDeclaration;
 use super::interface_records::SamDependencyMember;
+use super::object_entries::BridgeTarget;
 use super::*;
 use krusty::backend::class_tables::lambda_object::{lambda_object, LambdaEntry};
 use krusty::backend::class_tables::module_slots::PlanKey;
@@ -883,6 +884,32 @@ impl<'a> FileLowering<'a> {
                 )?;
                 function_invokes.push((arity, boxed));
             }
+        }
+
+        for (arity, callable) in object.function_defaults {
+            let (parameters, result) = self
+                .model
+                .numbers()
+                .function_carriers(PlanKey::Callable(callable))
+                .map(|(parameters, result)| (parameters.to_vec(), result))
+                .ok_or("a function type's default with no carriers")?;
+            let body = match self.ir.checked_callable_functions.get(&callable) {
+                Some(&function) => BridgeTarget::Function(function),
+                None => BridgeTarget::Imported(
+                    self.table_functions(&[model::Slot::ModuleFunction(callable)], None)?[0],
+                ),
+            };
+            let name = format!("{base}_default_invoke{arity}");
+            let bridge = self.declare_local_function(&name, &vec![any(); arity + 1], any())?;
+            self.define_converting_bridge(
+                (&vec![any(); arity], any()),
+                (&parameters, result),
+                body,
+                &[],
+                &name,
+                bridge,
+            )?;
+            function_invokes.push((arity, bridge));
         }
 
         let mut interfaces: Vec<DataId> = Vec::new();

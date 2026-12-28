@@ -75,6 +75,7 @@ pub(super) fn freeze(
                     method,
                     parameters: frame.parameters.clone(),
                     result: frame.result,
+                    answers_function_invoke: frame.answers_function_invoke,
                 })
             })
             .collect::<Option<Vec<_>>>()

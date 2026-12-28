@@ -51,6 +51,7 @@ fn sam_value(
         method: Some(IrSamMethod::External(ExternalCallableId::from_raw(id))),
         parameters: vec![],
         result: Ty::Unit,
+        answers_function_invoke: false,
     };
     ir.add_expr(IrExpr::Lambda {
         impl_fn: implementation,

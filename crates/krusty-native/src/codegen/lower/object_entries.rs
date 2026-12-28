@@ -10,6 +10,8 @@ pub(super) enum BridgeTarget {
     Slot(u32),
     /// This method of the file, called outright.
     Function(krusty::ir::FunId),
+    /// A function another file of the module defines, called outright.
+    Imported(FuncId),
 }
 
 impl FileLowering<'_> {
@@ -185,6 +187,13 @@ impl FileLowering<'_> {
             let answer = match target {
                 BridgeTarget::Slot(slot) => {
                     body.dispatch(values[0], slot, forwarded, forwarded_ret, &arguments)?
+                }
+                BridgeTarget::Imported(target) => {
+                    let func_ref = body.func_ref(target);
+                    let mut operands = vec![values[0]];
+                    operands.extend_from_slice(&arguments);
+                    let call = body.emit_call(func_ref, &operands)?;
+                    body.builder.inst_results(call).first().copied()
                 }
                 BridgeTarget::Function(target) => {
                     let Some(target) = body.file.functions[target as usize] else {

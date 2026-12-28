@@ -2409,11 +2409,13 @@ mod tests {
                     )),
                     parameters: vec![source_ty],
                     result: source_ty,
+                    answers_function_invoke: false,
                 }],
                 default_methods: vec![crate::ir::IrSamMethodFrame {
                     method: None,
                     parameters: vec![source_ty],
                     result: source_ty,
+                    answers_function_invoke: false,
                 }],
                 function_adapter: false,
                 wraps_function_value: false,

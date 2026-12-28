@@ -132,6 +132,8 @@ pub struct FirSamMethodFrame {
     pub method: Option<FirSamMethod>,
     pub parameters: Box<[ResolvedTy]>,
     pub result: ResolvedTy,
+    /// See [`crate::ir::IrSamMethodFrame::answers_function_invoke`].
+    pub answers_function_invoke: bool,
 }
 
 /// One type parameter a functional interface declares, with every declared upper bound.

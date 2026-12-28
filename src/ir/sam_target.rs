@@ -162,6 +162,9 @@ pub struct IrSamMethodFrame {
     pub method: Option<IrSamMethod>,
     pub parameters: Vec<Ty>,
     pub result: Ty,
+    /// An inherited default that overrides a function type's `invoke`, so that calling the object
+    /// through that function type runs the default.
+    pub answers_function_invoke: bool,
 }
 
 /// One type parameter a functional interface declares: its semantic identity, and each declared
