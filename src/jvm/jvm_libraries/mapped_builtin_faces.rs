@@ -93,6 +93,26 @@ impl JvmLibraries {
             .collect()
     }
 
+    /// A mapped builtin property and its JVM getter are one property declaration, not a second
+    /// source function: `internal` does not publish the accessor in the function namespace too, or
+    /// interface delegation would forward both. It stays where it overrides a superclass's function.
+    pub(super) fn hide_mapped_accessor(
+        &self,
+        internal: TypeName,
+        mapping: Option<&MappedBuiltinMember>,
+        functions: &mut crate::libraries::FunctionSet,
+    ) {
+        let Some(mapping) = mapping
+            .filter(|mapping| !self.realizing_method_overrides_class_function(internal, mapping))
+        else {
+            return;
+        };
+        functions.overloads.retain(|function| {
+            function.callable.physical_name() != mapping.physical_name
+                || function.callable.descriptor != mapping.descriptor
+        });
+    }
+
     /// Whether `mapping`'s realizing method in `internal` overrides a method that a superclass
     /// presents as a function. `java.util.Hashtable.size()` realizes `Map.size` and also overrides
     /// `java.util.Dictionary.size()`, so it stays a member of the function namespace, where it

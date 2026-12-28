@@ -25,6 +25,10 @@ fun box(): String {\n\
 
 #[test]
 fn a_hashtable_subclass_implements_dictionary_size_through_its_size_property() {
+    assert_eq!(
+        common::kotlinc_box_files_result(&[("Main.kt", SUBCLASSES)], "MainKt"),
+        "OK"
+    );
     let jdk = common::jdk_modules();
     let classpath = [common::stdlib_jar()];
     let result = common::compile_and_run_box(SUBCLASSES, "Main", &classpath, Some(jdk.as_path()));

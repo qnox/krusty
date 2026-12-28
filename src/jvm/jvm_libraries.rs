@@ -2916,17 +2916,7 @@ impl JvmLibraries {
             overloads.extend(elements(class, cn, recv, name, &mut functions));
         }
         self.record_kotlin_property_realizations(cn, name, &mut functions);
-        let mapped_accessor = mapped_property
-            .filter(|mapping| !self.realizing_method_overrides_class_function(cn, mapping));
-        if let Some(mapping) = mapped_accessor {
-            // A mapped builtin property and its JVM getter are one property declaration, not a
-            // second source function. Keep the exact realization above, but do not publish the
-            // accessor again in the function namespace (or interface delegation would forward both).
-            functions.overloads.retain(|function| {
-                function.callable.physical_name() != mapping.physical_name
-                    || function.callable.descriptor != mapping.descriptor
-            });
-        }
+        self.hide_mapped_accessor(cn, mapped_property, &mut functions);
         self.register_external_callables(
             crate::libraries::Callables::from_parts(functions, PropertySet { overloads }),
             Some(SemanticCallableOwner::Classifier(cn)),
