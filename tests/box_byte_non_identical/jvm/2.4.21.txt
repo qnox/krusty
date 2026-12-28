@@ -338,7 +338,6 @@ initializers/initializers9.kt
 inline/LocalEntitiesInAnonymousObjectInInlineCallables.kt
 inline/blocksMaterialization.kt
 inline/callableReferenceOfLocalFun.kt
-inline/crossModuleTypeOf.kt
 inline/defaultArgsLateinitLowering.kt
 inline/defaultArgsLowering.kt
 inline/defaultArgsLoweringWithIntraModuleInliner.kt
