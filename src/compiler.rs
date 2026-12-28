@@ -765,6 +765,7 @@ fn emit_analyzed_into<B: Backend>(
                 text: source.text(),
                 stems,
                 origins: source_map.origins(),
+                index: &index,
                 source_annotation_defaults: source_annotation_defaults.as_ref(),
                 common_expect_aliases: source.is_common().then_some(&common_expect_aliases),
                 common_ir_coroutines: common_ir_preparation.is_some(),

@@ -156,25 +156,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             .ins()
             .load(types::I32, trusted(), array, LENGTH);
         // Unsigned: a negative index is a very large one, so one comparison covers both ends.
-        let inside = self
+        let outside = self
             .builder
             .ins()
-            .icmp(IntCC::UnsignedLessThan, index, length);
-        let fail = self.builder.create_block();
-        let proceed = self.builder.create_block();
-        self.builder.ins().brif(inside, proceed, &[], fail, &[]);
-
-        self.continue_in(fail);
-        self.runtime_call(
-            "kt_index_out_of_bounds",
-            &[Ty::Int, Ty::Int],
-            Ty::Unit,
-            &[index, length],
-        )?;
-        self.builder.ins().trap(TrapCode::unwrap_user(3));
-
-        self.continue_in(proceed);
-        Ok(())
+            .icmp(IntCC::UnsignedGreaterThanOrEqual, index, length);
+        self.fail_if(outside, CheckFailure::IndexOutOfBounds, &[index, length])
     }
 
     /// `arrayOfNulls<T>(n)` and the sized `Array<T>(n)` constructor before its initializer runs.
