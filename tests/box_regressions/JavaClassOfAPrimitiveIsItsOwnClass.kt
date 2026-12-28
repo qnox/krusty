@@ -50,6 +50,37 @@ fun names(sample: Sample?, nullable: Int?, any: Any, unsigned: UInt, ints: IntAr
     return all.joinToString()
 }
 
+fun taken(value: Int) = value
+
+fun <T : Int> bounded(value: T) = value.javaClass.name
+
+fun <T : Int> asserted(value: T?) = value!!.javaClass.name
+
+fun <T : Char> copied(value: T): String {
+    val copy = value
+    return copy.javaClass.name
+}
+
+fun <T : Int> element(values: Array<T>) = values[0].javaClass.name
+
+class Bounded<T : Long>(val value: T) {
+    val name get() = value.javaClass.name
+}
+
+inline fun <T> inlined(value: T): T = value
+
+fun carried(start: Int): String {
+    var k = start
+    val also = k.also { k++ }.javaClass.name
+    val apply = k.apply { }.javaClass.name
+    val inlined = inlined(k).javaClass.name
+    val cast = (k as Any as Int).javaClass.name
+    val taken = taken(k).javaClass.name
+    val branch = (if (k > 0) same(k) else 0).javaClass.name
+    val tried = try { k.also { } } finally { }.javaClass.name
+    return "$also, $apply, $inlined, $cast, $taken, $branch, $tried"
+}
+
 fun box(): String {
     val actual = names(Sample(1, 'c'), 1, 1, 1u, intArrayOf(1))
     val expected =
@@ -61,5 +92,11 @@ fun box(): String {
     if (generics != "java.lang.Integer, java.lang.Integer, java.lang.Long, java.lang.Character, int") {
         return generics
     }
+    val bounds = listOf(bounded(3), asserted<Int>(3), copied('a'), element(arrayOf(1)), Bounded(1L).name)
+        .joinToString()
+    if (bounds != "int, java.lang.Integer, char, java.lang.Integer, long") return bounds
+    val values = carried(2)
+    val boxed = "java.lang.Integer, ".repeat(4)
+    if (values != boxed + "int, int, int") return values
     return if (log == "n") "OK" else log
 }

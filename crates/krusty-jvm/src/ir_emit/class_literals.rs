@@ -1,7 +1,7 @@
 //! Kotlin class literals: the `java.lang.Class` token kotlinc's `generateClassLiteralReference`
 //! loads, wrapped into a `KClass`.
 
-use super::Ty;
+use super::{ir_ty_to_jvm, Ty};
 use krusty::ir::{ExprId, IrExpr, IrTypeOp};
 use krusty::jvm::classfile::CodeBuilder;
 use krusty::types::TypeName;
@@ -119,16 +119,25 @@ impl super::Emitter<'_> {
             },
             (None, Some(value)) => {
                 let operand = self.class_literal_operand(value);
-                match self.operand_primitive_wrapper(operand) {
+                // kotlinc asks the value as it reaches a reference consumer: a box that a generic
+                // call or a reference array left is asked for its class at run time, and only a
+                // primitive on the stack names its own, whatever its checked type is called.
+                let boxed_by_declaration = self.is_boxed_in_kotlinc(operand);
+                let held = self.emit_slot_operand(operand, Ty::obj("java/lang/Object"), code);
+                let held = ir_ty_to_jvm(&held);
+                let ty = self.bound_class_literal_ty(operand, held);
+                let primitive = held.is_jvm_scalar() && !boxed_by_declaration;
+                match primitive_wrapper(ty).filter(|_| primitive) {
                     Some(wrapper) => {
-                        self.emit_discarding(operand, code);
+                        if matches!(held, Ty::Long | Ty::Double) {
+                            code.pop2();
+                        } else {
+                            code.pop();
+                        }
                         self.primitive_class(wrapper, wrap_primitives, code);
                     }
                     None => {
-                        if self.emit_retained_array_element(operand, code).is_none() {
-                            self.emit_value(operand, code);
-                            self.box_scalar_operand(self.bound_class_literal_ty(operand), code);
-                        }
+                        self.box_scalar_operand(ty, code);
                         let get_class = self.cw.methodref(
                             "java/lang/Object",
                             "getClass",
@@ -163,7 +172,8 @@ impl super::Emitter<'_> {
 impl super::Emitter<'_> {
     /// The expression whose class a bound literal over `value` names: the coercions around it only
     /// change how the value is held, so a boxed primitive is still that primitive and a reference a
-    /// smart cast views as a primitive is still a reference.
+    /// smart cast views as a primitive is still a reference. A coercion of a result that arrives
+    /// erased stays, since it is what leaves the box in its slot.
     fn class_literal_operand(&self, mut value: ExprId) -> ExprId {
         while let IrExpr::TypeOp {
             op: IrTypeOp::ImplicitCoercion,
@@ -171,32 +181,49 @@ impl super::Emitter<'_> {
             ..
         } = self.ir.expr(value)
         {
+            if self.erased_reference_result(value).is_some() {
+                break;
+            }
             value = *arg;
         }
         value
     }
 
-    /// The wrapper of the primitive `operand` is, so its class is static. A null check of a
-    /// reference leaves a reference, whatever it is then viewed as.
-    fn operand_primitive_wrapper(&self, operand: ExprId) -> Option<&'static str> {
-        // An element a reference array holds is read as the box it is.
-        if self.retained_array_element(operand).is_some() {
-            return None;
-        }
-        if let IrExpr::NotNullAssert { operand, .. } = self.ir.expr(operand) {
-            self.operand_primitive_wrapper(self.class_literal_operand(*operand))?;
-        }
-        primitive_wrapper(self.bound_class_literal_ty(operand))
+    /// Whether kotlinc holds `value` by reference although this backend may already have unboxed
+    /// it: the result of a declaration that returns a type parameter erasing to a reference, also
+    /// when the call was inlined, or of an explicit cast, which checks for the box.
+    fn is_boxed_in_kotlinc(&self, value: ExprId) -> bool {
+        // A dependency expansion records its declared result on the expression that replaced
+        // the call.
+        let generic_result = self
+            .ir
+            .call_declared_ret
+            .get(&value)
+            .copied()
+            .or_else(|| self.ir.declared_call_result(value))
+            .is_some_and(|declared| {
+                declared.non_null().is_ty_param() && ir_ty_to_jvm(&declared).is_reference()
+            });
+        generic_result
+            || matches!(
+                self.ir.expr(value),
+                IrExpr::TypeOp {
+                    op: IrTypeOp::Cast | IrTypeOp::CastNonNull,
+                    ..
+                }
+            )
     }
 
     /// The type whose runtime class a bound class literal names. A scalar value sits in its JVM
     /// carrier (an unsigned value in the signed one), so the checked scalar type, not the slot,
-    /// decides the box: `u::class` for a `UInt` is `kotlin.UInt`, never `int`.
-    fn bound_class_literal_ty(&self, value: ExprId) -> Ty {
-        let physical = self.value_ty(value);
+    /// decides the box: `u::class` for a `UInt` is `kotlin.UInt`, never `int`. A type parameter
+    /// names no class of its own, so a primitive bound's carrier is what the value is.
+    fn bound_class_literal_ty(&self, value: ExprId, physical: Ty) -> Ty {
         self.ir
             .logical_type(value)
-            .filter(|checked| checked.scalar_value_repr() == Some(physical))
+            .filter(|checked| {
+                !checked.non_null().is_ty_param() && checked.scalar_value_repr() == Some(physical)
+            })
             .unwrap_or(physical)
     }
 }
