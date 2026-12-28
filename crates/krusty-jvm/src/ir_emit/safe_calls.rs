@@ -247,6 +247,41 @@ impl Emitter<'_> {
         })
     }
 
+    /// The call a discarded safe call's selector reads at its declared type, and the class its
+    /// erased generic result is narrowed to before the discard: kotlinc writes `checkcast T; pop`.
+    /// A scalar `T` is narrowed to its box, never unboxed.
+    pub(super) fn erased_selector_narrowing(&self, arm: u32, selector: u32) -> Option<(u32, Ty)> {
+        if arm != selector {
+            return None;
+        }
+        let mut current = arm;
+        while let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } = *self.ir.expr(current)
+        {
+            let target = super::ir_ty_to_jvm(&type_operand);
+            let narrowed = if target.is_jvm_scalar() {
+                target.boxed_ref()
+            } else {
+                Some(target).filter(|ty| ty.is_reference() && !super::jvm_is_erased_top(*ty))
+            };
+            if let Some(narrowed) = narrowed.filter(|narrowed| {
+                (self.is_call_result_boundary(current, arg)
+                    || (matches!(self.ir.expr(arg), IrExpr::MethodCall { .. })
+                        && super::jvm_is_erased_top(self.value_ty(arg))))
+                    && !self.value_ty(arg).is_jvm_scalar()
+                    && !krusty::jvm::names::same_type_descriptor(self.value_ty(arg), *narrowed)
+            }) {
+                return Some((arg, narrowed));
+            }
+            current = arg;
+        }
+        None
+    }
+
     /// Keep a discarded nullable scalar through the safe call's join. The JVM optimizer
     /// distinguishes a box merged with null from a box discarded inside the selector.
     fn discarded_safe_call_scalar_wrapper(&self, selector: u32) -> Option<Ty> {
