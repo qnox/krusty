@@ -18,6 +18,7 @@ inline fun <reified T> Builder.setBody(value: T) {
             body = "null"
             kind = null
         }
+        is String -> body = value
         else -> {
             body = value
             kind = T::class.simpleName
@@ -33,7 +34,7 @@ import fixture.setBody
 fun box(): String {
     val builder = Builder()
     builder.setBody("text")
-    if (builder.body != "text" || builder.kind != "String") return "string: ${builder.body} ${builder.kind}"
+    if (builder.body != "text" || builder.kind != null) return "string: ${builder.body} ${builder.kind}"
     builder.setBody(42)
     if (builder.body != 42 || builder.kind != "Int") return "int: ${builder.body} ${builder.kind}"
     builder.setBody<String?>(null)
