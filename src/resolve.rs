@@ -384,6 +384,7 @@ mod declaration_publication;
 mod declaring_receivers;
 mod enhanced_values;
 mod lambda_info;
+mod local_function_receiver_uses;
 use declaration_publication::inferred_declaration_ty;
 pub use lambda_info::{LambdaCapture, LambdaInfo};
 mod overload_diagnostics;
@@ -9525,6 +9526,7 @@ impl<'a> Checker<'a> {
                             }
                             self.mark_context_extension_receiver_used(scope, call, &sources);
                             self.mark_local_function_call(
+                                scope,
                                 call,
                                 ResolvedLocalFunctionCall {
                                     stmt_id,
@@ -9571,6 +9573,7 @@ impl<'a> Checker<'a> {
                             }
                             let ret = sig.ret;
                             self.mark_local_function_call(
+                                scope,
                                 call,
                                 ResolvedLocalFunctionCall {
                                     stmt_id,
@@ -9652,6 +9655,7 @@ impl<'a> Checker<'a> {
                     }
                     let ret = sig.ret;
                     self.mark_local_function_call(
+                        scope,
                         call,
                         ResolvedLocalFunctionCall {
                             stmt_id,
@@ -14001,6 +14005,9 @@ impl<'a> Checker<'a> {
             })
             .collect::<crate::symbol_resolver::GSigBinds>();
 
+        let outer_receivers = self.implicit_receivers(scope);
+        let uses_before_local_fun = self.implicit_receiver_identity_uses.mark();
+
         // Check local defaults at their declaration, in source order. This is the same semantic
         // rule as non-local functions: preceding parameters are visible, the current and following
         // parameters are not, and the resulting expression facts are available to FIR construction.
@@ -14337,7 +14344,19 @@ impl<'a> Checker<'a> {
             locals,
             shadow_depths,
         } = self.captured_local_bindings(scope, captured_locals, selected, &outer_names);
-        self.record_local_function_first_use(stmt_id, f, &captured_locals, &locals);
+        self.record_local_function_receiver_captures(
+            stmt_id,
+            &outer_receivers,
+            uses_before_local_fun,
+        );
+        self.record_local_function_first_use(
+            scope,
+            stmt_id,
+            f,
+            &captured_locals,
+            &locals,
+            &outer_receivers,
+        );
         let captures = captured_locals
             .into_iter()
             .zip(locals.iter().zip(shadow_depths))
@@ -22774,6 +22793,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         discovered_local_class_captures: HashMap::default(),
         discovered_local_class_capture_bindings: HashMap::default(),
         class_capture_uses: Default::default(),
+        local_function_receiver_uses: Default::default(),
         finalized_local_class_captures: crate::fx_hash::HashSet::default(),
         receiver_capture_ids: receiver_capture_identity::ReceiverCaptureIds::default(),
         next_lexical_capture_identity: 0,
@@ -24738,6 +24758,7 @@ struct Checker<'a> {
     /// publishing parser ids, source ranges, or names as semantic identities.
     discovered_local_class_capture_bindings: HashMap<DeclId, Vec<Option<u32>>>,
     class_capture_uses: capture_field_order::ClassCaptureUses,
+    local_function_receiver_uses: local_function_receiver_uses::LocalFunctionReceiverUses,
     finalized_local_class_captures: crate::fx_hash::HashSet<DeclId>,
     receiver_capture_ids: receiver_capture_identity::ReceiverCaptureIds,
     next_lexical_capture_identity: u32,
@@ -27178,17 +27199,7 @@ impl<'a> Checker<'a> {
     fn mark_receiver_lambda(&mut self, e: ExprId, receiver: Ty) {
         self.update_lambda_info(e, |info| info.receiver = Some(receiver));
     }
-    fn mark_local_function_call(&mut self, call: ExprId, resolved: ResolvedLocalFunctionCall) {
-        crate::trace_compiler!(
-            "resolve",
-            "selected local call={call:?} stmt={:?} receiver={:?} context={:?}",
-            resolved.stmt_id,
-            resolved.receiver,
-            resolved.context_args,
-        );
-        self.resolved_calls
-            .insert(call, ResolvedCall::LocalFunction(Box::new(resolved)));
-    }
+
     fn mark_source_call(&mut self, call: ExprId, source_key: Option<(u32, u32)>) {
         if let Some(source_key) = source_key {
             self.resolved_source_calls.insert(call, source_key);
@@ -28253,46 +28264,6 @@ impl<'a> Checker<'a> {
     /// inherit an enclosing fact until they shadow or write the binding.
     fn local_narrowing(&self, scope: &CheckerScope<'_>, name: &str) -> Option<Ty> {
         scope.local_narrowing(name)
-    }
-
-    /// The innermost local function named `name` — its LAST overload, the most recent declaration.
-    fn lookup_local_fun(
-        &self,
-        scope: &CheckerScope<'_>,
-        name: &str,
-    ) -> Option<(StmtId, Signature)> {
-        self.lookup_local_fun_overloads(scope, name)?
-            .last()
-            .cloned()
-    }
-
-    /// Every overload of the innermost local function named `name`. Stops at the first scope that
-    /// declares it: an outer scope's same-named local function is shadowed, not merged.
-    fn lookup_local_fun_overloads(
-        &self,
-        scope: &CheckerScope<'_>,
-        name: &str,
-    ) -> Option<Vec<(StmtId, Signature)>> {
-        self.lookup_local_fun_overload_rungs(scope, name)
-            .into_iter()
-            .next()
-    }
-
-    fn lookup_local_fun_overload_rungs(
-        &self,
-        scope: &CheckerScope<'_>,
-        name: &str,
-    ) -> Vec<Vec<(StmtId, Signature)>> {
-        self.lookup_lexical_callable_overload_rungs(scope, name)
-            .into_iter()
-            .map(|overloads| {
-                overloads
-                    .into_iter()
-                    .map(|callable| (callable.declaration, callable.signature))
-                    .collect::<Vec<_>>()
-            })
-            .filter(|overloads| !overloads.is_empty())
-            .collect()
     }
 
     fn lookup_lexical_callable_overloads(
@@ -31285,9 +31256,8 @@ impl<'a> Checker<'a> {
                 body_local_class,
                 &mut props,
             );
-            let methods: Vec<&FunDecl> = cl.methods.iter().collect();
             let mut deferred_results = override_results::DeferredOverrideResults::default();
-            self.check_conflicting_member_overloads(d, current_owner, &methods);
+            self.check_conflicting_member_declarations(d, current_owner, cl);
             if let Some(internal) = current_owner {
                 // An `override` member must match one complete invariant input signature in the
                 // declaration hierarchy. HIDDEN declarations remain eligible here even though the
@@ -36061,6 +36031,7 @@ impl<'a> Checker<'a> {
                             &selected.bindings,
                         );
                         self.mark_local_function_call(
+                            scope,
                             e,
                             ResolvedLocalFunctionCall {
                                 stmt_id: selected.statement,
@@ -39287,6 +39258,7 @@ impl<'a> Checker<'a> {
                     Some(extension_receiver_ty),
                 );
                 self.record_local_function_reference(
+                    scope,
                     expression,
                     &candidate,
                     expected_function,

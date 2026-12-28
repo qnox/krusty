@@ -899,22 +899,18 @@ fn a_constructor_inside_an_initializer_lambda_reads_its_class_captured_receiver(
         .and_then(|anchor| anchor.owner)
         .expect("constructed classifier");
     assert_ne!(owner, child);
-    let FirExprKind::CapturedClassStorageRead {
+    // The lambda runs in the owner's initializer, so like kotlinc it is handed the field's value
+    // where it is created instead of reading the field through the class instance.
+    let FirExprKind::ClassStorageCaptureRead {
         owner: selected,
-        receiver,
-        ref path,
         field,
         shared_cell,
+        enclosing_depth: 0,
     } = body.expr(argument.value).expect("receiver operand").kind
     else {
-        panic!("class-captured receiver operand")
+        panic!("captured class-storage value operand")
     };
     assert_eq!((selected, field, shared_cell), (owner, 0, false));
-    assert!(path.is_empty());
-    assert!(
-        matches!(body.expr(receiver).expect("captured class receiver").kind,
-        FirExprKind::CapturedImplicitReceiver { enclosing_depth: 0, current: true, depth: 0, ref path } if path.is_empty())
-    );
     assert_eq!(
         receiver_capture_identity(&bodies, owner),
         receiver_capture_identity(&bodies, child)

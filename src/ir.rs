@@ -93,7 +93,7 @@ mod range_runtime;
 pub use coroutine_runtime::{IrCoroutineBase, IrCoroutineInbox, IrCoroutineRuntime};
 mod inline_return_frame_bodies;
 mod specialized_copies;
-pub use range_runtime::{IrRangeRuntime, IrRuntimeProperty, UnsignedWidening};
+pub use range_runtime::{IrRangeBounds, IrRangeRuntime, IrRuntimeProperty, UnsignedWidening};
 pub use specialized_copies::{IrInlineCallee, IrSpecializedAnonymousClass, IrSpecializedFunction};
 mod suspension_points;
 pub use suspension_points::*;
@@ -215,7 +215,7 @@ pub use intrinsic::IrIntrinsic;
 pub use ktype_construction::{KTypeConstruction, ListFunction};
 pub use lambda_classes::{IrInvokeBridge, IrLambdaCapture, IrLambdaClass, IrSamWrapperClass};
 pub(crate) use lifting_sequences::IrLiftingEntry;
-pub use lifting_sequences::{IrLiftingRoot, IrLiftingSequence};
+pub use lifting_sequences::{AddedMember, IrLiftingRoot, IrLiftingSequence};
 pub use local_class_names::{
     IrClassDeclarationContext, IrLocalClassNameProvenance, IrLocalClassNameRoot, IrLocalClassOwner,
 };
@@ -3033,13 +3033,13 @@ pub use function_parameters::*;
 mod traversal;
 pub use traversal::*;
 pub mod clone;
-pub(crate) use clone::clone_expression_dag_reusing;
 #[cfg(test)]
 pub(crate) use clone::make_expression_children_unique;
 pub use clone::make_expression_children_unique_tracked;
 pub(crate) use clone::{
-    clone_body_into_declaration, clone_class_method, clone_expression_with_own_lambdas,
-    clone_function_implementation, relocate_with_operands, remap_direct_children,
+    clone_body_into_declaration, clone_class_method, clone_expression_dag_reusing,
+    clone_expression_with_own_lambdas, clone_function_implementation, clone_initializer_into,
+    relocate_with_operands, remap_direct_children, InitializerDestination,
 };
 pub use clone::{clone_expression_dag, clone_expression_dags};
 mod semantic_validation;

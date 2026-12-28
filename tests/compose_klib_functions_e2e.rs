@@ -129,6 +129,7 @@ fn kotlinc_library(work: &std::path::Path, source: &str) -> std::path::PathBuf {
     options.extend(
         corpus
             .compiler_arguments(
+                source,
                 krusty::kotlin_version::environment_release(),
                 krusty::compilation_target::CompilationTarget::Native,
             )
@@ -483,6 +484,7 @@ fn kotlinc_native_composes_a_call_of_a_krusty_written_composable() {
     options.extend(
         corpus
             .compiler_arguments(
+                CONSUMER,
                 krusty::kotlin_version::environment_release(),
                 krusty::compilation_target::CompilationTarget::Native,
             )
