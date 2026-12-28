@@ -4,7 +4,7 @@
 //! those locations into `LineNumberTable` marks without teaching expression emission how the maps
 //! are represented.
 
-use krusty::ir::{ExprId, IrExpr, IrFile, IrTypeOp};
+use krusty::ir::{ExprId, IrExpr, IrFile, IrTypeOp, NullCheck};
 use krusty::jvm::classfile::CodeBuilder;
 
 use super::Emitter;
@@ -367,7 +367,15 @@ impl Emitter<'_> {
         // kotlinc's `visitCall` marks an inline call where its source starts
         // (`markLineNumber(startOffset = true)`), so a call chained onto a receiver on an earlier
         // line opens on the receiver's line; the inlined body's opening `nop` marks the call's own.
-        let line = if crate::line_numbers::realizes_inlined_call(self.ir, expression) {
+        let line = if crate::line_numbers::realizes_inlined_call(self.ir, expression)
+            || matches!(
+                self.ir.expr(expression),
+                IrExpr::NotNullAssert {
+                    check: NullCheck::Source,
+                    ..
+                }
+            ) {
+            // The `!!` operator's call starts where the whole expression does.
             self.ir.start_line(expression)
         } else {
             self.ir.source_line(expression)
@@ -691,17 +699,6 @@ impl Emitter<'_> {
                 )
             })
             .map_or(frame.line, u32::from)
-    }
-
-    /// A retained inline `Unit` whose call line comes from its inline provenance and which has no
-    /// source line of its own.
-    pub(super) fn has_retained_inline_unit_without_line(&self, expression: ExprId) -> bool {
-        self.ir.retains_inline_unit_line(expression)
-            && self
-                .ir
-                .inline_copy_provenance(expression)
-                .is_some_and(|provenance| provenance.iter().any(|frame| frame.call_line.is_some()))
-            && self.ir.source_line(expression).is_none()
     }
 
     pub(super) fn has_retained_mapped_inline_unit_line(&self, expression: ExprId) -> bool {
