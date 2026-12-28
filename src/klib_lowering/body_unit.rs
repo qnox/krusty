@@ -2632,11 +2632,11 @@ impl<'s> Linker<'_, 's> {
         if let Some(receiver) = header.value_receiver() {
             self.member_receivers.insert(identity.clone(), receiver);
         }
-        if let Some(singleton) = selected.and_then(KlibBodyCallable::singleton_dispatch) {
+        if let Some(singleton) = selected.and_then(KlibBodyCallable::published_receiver) {
             self.authenticated_singleton_dispatches
                 .insert(identity.clone(), singleton);
         }
-        if let Some(classifier) = selected.and_then(KlibBodyCallable::singleton_classifier) {
+        if let Some(classifier) = selected.and_then(KlibBodyCallable::published_classifier) {
             self.authenticated_singleton_classifiers
                 .insert(identity.clone(), classifier);
         }
