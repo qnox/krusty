@@ -12,5 +12,5 @@ fun box(): String {
     val type: Class<out IOException?>? = IOException::class.java
     val thrown: Throwable = IOException()
     if (!Assert(thrown.javaClass).isEqualTo(type)) return "expected"
-    return if (readable(type!!) == type) "OK" else "readable"
+    return if (readable(IOException::class.java) == type) "OK" else "readable"
 }
