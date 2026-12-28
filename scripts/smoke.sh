@@ -133,7 +133,7 @@ select_lanes() {
       crates/krusty-native/* | tests/box_expected_failures/native* | tests/klib_uncovered_implementations/native/*) native=1 ;;
       crates/krusty-wasm/* | tests/box_expected_failures/wasm*) wasm=1 ;;
       src/klib_lowering/* | src/klib/*) native=1 wasm=1 ;;
-      *.md | docs/* | scripts/smoke.sh | scripts/smoke-lint-checks.sh | scripts/smoke-provision.sh | scripts/test-smoke-selection.sh | scripts/test-smoke-provision.sh | .github/*) ;;
+      *.md | docs/* | scripts/smoke.sh | scripts/smoke-lint-checks.sh | scripts/check-quirk-table.sh | scripts/smoke-provision.sh | scripts/test-smoke-selection.sh | scripts/test-smoke-provision.sh | .github/*) ;;
       src/* | crates/* | tests/* | scripts/* | build.rs | Cargo.toml | Cargo.lock | .cargo/* | justfile)
         jvm=1 native=1 wasm=1 ;;
     esac
