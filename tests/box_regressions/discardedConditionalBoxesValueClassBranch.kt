@@ -12,6 +12,11 @@ inline fun Id.keep(block: () -> Unit): Id {
     return this
 }
 
+@JvmInline
+value class Wide(val x: Long)
+
+fun makeWide(): Wide = Wide(1L)
+
 fun compute(): Int = 1
 
 var log = ""
@@ -39,7 +44,18 @@ fun noElse(c: Boolean) {
     if (c) { runCatching { compute() }.onFailure { log += "f" } }
 }
 
+// Both branches the same value class: the join keeps the carrier and drops it unboxed.
+fun sameClass(c: Boolean) {
+    if (c) make() else make()
+}
+
+fun sameWideClass(c: Boolean) {
+    if (c) makeWide() else makeWide()
+}
+
 fun box(): String {
+    sameClass(true); sameClass(false)
+    sameWideClass(true); sameWideClass(false)
     plain(true); plain(false)
     inlined(true); inlined(false)
     result(true); result(false)
