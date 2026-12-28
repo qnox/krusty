@@ -1227,7 +1227,7 @@ fn proven_context_lambda_and_callable_receivers_are_ordinary_references() {
 }
 
 #[test]
-fn enclosing_receivers_stay_stored_for_initializer_and_member_reads() {
+fn enclosing_receivers_are_stored_only_for_member_reads() {
     let ir = named_enclosing_receiver_classes();
     let captures = enclosing_capture_slots(&ir);
     assert_eq!(captures.len(), 2);
@@ -1293,8 +1293,8 @@ fn enclosing_receivers_stay_stored_for_initializer_and_member_reads() {
     }
     assert_eq!(
         profiles,
-        [0, 2],
-        "direct enclosing receivers retain storage even for initializer-only uses"
+        [1, 1],
+        "kotlinc keeps no field for an enclosing receiver only an initializer reads"
     );
 }
 

@@ -89,7 +89,6 @@ closures/capturedVarsOptimization/callableReferenceWithSwap.kt
 closures/capturedVarsOptimization/kt45446.kt
 closures/enclosingThis.kt
 closures/kt47894_inlineFunWithObjectWithNothing.kt
-closures/subclosuresWithinInitializers.kt
 collections/addCollectionStubWithCovariantOverride.kt
 collections/inheritFromAbstractMutableListInt.kt
 collections/internalRemove.kt
@@ -447,7 +446,6 @@ primitiveTypes/equalityWithObject/whenNullableBoxed.kt
 properties/backingField/backingFieldAndPropertyWithTheSameName.kt
 properties/backingField/genericSupertypeWithValueClassExplicitBackingField.kt
 properties/backingField/nullableSupertypeWithValueClassExplicitBackingField.kt
-properties/classFieldInsideNested.kt
 properties/classObjectProperties.kt
 properties/const/intermoduleInlineConst.kt
 properties/lateinit/accessorExceptionPublic.kt
