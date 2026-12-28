@@ -1776,6 +1776,16 @@ impl Emitter<'_> {
             && type_operand.scalar_value_repr().is_none()
     }
 
+    /// Whether `value` is the receiver or a declared parameter of the function being emitted.
+    fn is_parameter_of_current_function(&self, value: u32) -> bool {
+        let Some(function) = self.function else {
+            return false;
+        };
+        let function = &self.ir.functions[function as usize];
+        let receiver = u32::from(function.dispatch_receiver.is_some());
+        value < receiver + function.params.len() as u32
+    }
+
     /// Whether `argument` reads a local the platform erased, whose declared type differs from the
     /// slot it lives in: kotlinc reads it through a cast node, which writes nothing when the
     /// consumer takes the erased type.
@@ -1787,6 +1797,11 @@ impl Emitter<'_> {
         let Some(&(_, local)) = self.slots.get(value) else {
             return false;
         };
+        // Only a parameter of the method being written: the platform erased it. A local an
+        // inlined callee declares reads as the callee's own erased bytecode does, with no cast.
+        if !self.is_parameter_of_current_function(*value) {
+            return false;
+        }
         self.ir.logical_type(argument).is_some_and(|logical| {
             let read = ir_ty_to_jvm(&stored_value_ty(logical));
             read.is_reference()
