@@ -1350,6 +1350,79 @@ fn a_line_at_a_label_adjacent_to_the_null_target_describes_its_pop() {
     );
 }
 
+/// Folding a spliced body as a standalone copy may allocate labels (the null-check fold keeps a
+/// line's label of its own); the method the folded body returns to counts them too.
+#[test]
+fn a_spliced_body_folded_on_its_own_returns_with_its_labels_counted() {
+    let mut code = Code::new(&[
+        aload(0),
+        astore(1),
+        aload(1),
+        jump(IFNULL, 7),
+        aload(1),
+        call("touch"),
+        jump(GOTO, 8),
+        op(NOP),
+        op(RETURN),
+    ]);
+    let marked = code.labels[7];
+    let null_target = code.method.new_label();
+    let at = code.position(marked);
+    code.method.nodes.splice(
+        at + 1..at + 1,
+        [
+            Node::Label(null_target),
+            Node::Line {
+                line: 3,
+                start: marked,
+            },
+        ],
+    );
+    for node in &mut code.method.nodes {
+        if let Node::Insn(Insn::Jump { op: IFNULL, target }) = node {
+            *target = null_target;
+        }
+    }
+    code.method.local_variables.push(LocalVariable {
+        name: "value".into(),
+        desc: "I".into(),
+        start: null_target,
+        end: code.labels[8],
+        slot: 2,
+    });
+    let mut probe = code.method.clone();
+    super::eliminate_spliced_body(&mut probe, &(0..1));
+    assert!(
+        probe.label_count() > code.method.label_count(),
+        "folding the body allocates a label of its own"
+    );
+    code.method
+        .inline_local_ranges
+        .push(crate::jvm::method_node::InlineLocalRange {
+            start: code.labels[0],
+            end: code.labels[8],
+            first_local: 1,
+        });
+
+    crate::jvm::bytecode_passes::spliced_locals::sort_scoped_locals_before_optimization(
+        &mut code.method,
+    );
+
+    let counted = code.method.label_count();
+    for node in &code.method.nodes {
+        match node {
+            Node::Label(label) | Node::Line { start: label, .. } => {
+                assert!(
+                    label.index() < counted,
+                    "label {} of {counted}",
+                    label.index()
+                );
+            }
+            Node::Insn(_) => {}
+        }
+    }
+}
+
 /// kotlinc's closing loop marker stands between the loop's exit label and the line number of the
 /// code after the loop, so that line follows the `pop` the fold inserts at the exit label instead
 /// of describing it.
