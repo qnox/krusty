@@ -155,16 +155,6 @@ pub(crate) fn generated_serializer_member_shapes(
     ]
 }
 
-/// `StringFormat.encodeToString(SerializationStrategy, value): String` — the 2-arg member a reified
-/// `fmt.encodeToString(x)` lowers to. Owned here (not core) so a new serialization runtime is a
-/// plugin concern. Specializes a core `PluginPlaceholder { kind: "encodeToString" }`.
-const ENCODE_TO_STRING_DESC: &str =
-    "(Lkotlinx/serialization/SerializationStrategy;Ljava/lang/Object;)Ljava/lang/String;";
-/// `StringFormat.decodeFromString(DeserializationStrategy, String): Any` — the 2-arg member a reified
-/// `fmt.decodeFromString<C>(s)` lowers to (its erased `Object` result is `checkcast` to `C`).
-const DECODE_FROM_STRING_DESC: &str =
-    "(Lkotlinx/serialization/DeserializationStrategy;Ljava/lang/String;)Ljava/lang/Object;";
-
 /// The serialization extension, pinned to a target runtime ABI + the compilation's module name
 /// (needed for the >=1.6 `write$Self$<module>` mangling).
 pub struct SerializationPlugin {
@@ -662,39 +652,44 @@ fn specialize_expression_placeholders(ir: &mut IrFile, ctx: &PluginContext) {
             }
             _ => continue,
         };
-        let call = |descriptor: &str| IrExpr::Call {
-            callee: Box::new(Callee::realized_virtual(
-                fmt,
-                kind.to_string(),
-                descriptor.to_string(),
-                None,
-                false,
-            )),
-            dispatch_receiver: Some(recv),
-            args: vec![ser, arg],
-        };
+        let runtime = runtime_bindings::SerializationRuntime::of(ir);
+        // The member of `StringFormat` the reified helper selects, called through the class the
+        // call's receiver is declared as, as kotlinc dispatches it.
+        let bound_call =
+            |ir: &mut IrFile,
+             function: &crate::plugins::runtime_declarations::BoundRuntimeFunction| {
+                let call = runtime_bindings::SerializationRuntime::call(
+                    ir,
+                    function,
+                    Some(recv),
+                    vec![ser, arg],
+                );
+                let call = runtime_bindings::SerializationRuntime::with_type_arguments(
+                    ir,
+                    call,
+                    function,
+                    &[serialized],
+                );
+                ir.dispatch_classes.insert(call, fmt);
+                call
+            };
         match kind {
             "encodeToString" => {
-                ir.exprs[mid] = call(ENCODE_TO_STRING_DESC);
-                declare_runtime_call(
-                    ir,
-                    mid as ExprId,
-                    &[
-                        class_ty("kotlinx/serialization/SerializationStrategy"),
-                        Ty::nullable(class_ty("kotlin/Any")),
-                    ],
-                );
+                let call = bound_call(ir, &runtime.encode_to_string);
+                ir.exprs[mid] = ir.exprs[call as usize].clone();
+                if let Some(declared) = ir.call_declared_params.get(&call).cloned() {
+                    ir.call_declared_params.insert(mid as ExprId, declared);
+                }
+                if let Some(declared) = ir.call_declared_ret.get(&call).copied() {
+                    ir.call_declared_ret.insert(mid as ExprId, declared);
+                }
+                if let Some(result) = ir.logical_type(call) {
+                    ir.set_logical_type(mid as ExprId, result);
+                }
+                ir.dispatch_classes.insert(mid as ExprId, fmt);
             }
             "decodeFromString" => {
-                let decoded = ir.add_expr(call(DECODE_FROM_STRING_DESC));
-                declare_runtime_call(
-                    ir,
-                    decoded,
-                    &[
-                        class_ty("kotlinx/serialization/DeserializationStrategy"),
-                        Ty::String,
-                    ],
-                );
+                let decoded = bound_call(ir, &runtime.decode_from_string);
                 ir.exprs[mid] = IrExpr::type_op(IrTypeOp::Cast, decoded, serialized);
             }
             _ => {}
@@ -2561,18 +2556,13 @@ mod tests {
                 callee: call_callee,
                 dispatch_receiver,
                 args,
-            } if let Callee::Virtual {
-                owner,
-                name,
-                descriptor,
-                interface,
-                ..
-            } = &**call_callee =>
-            {
-                assert_eq!(owner, "kotlinx/serialization/json/Json");
-                assert_eq!(name, "encodeToString");
-                assert_eq!(descriptor, ENCODE_TO_STRING_DESC);
-                assert!(!interface);
+            } if let Callee::External { target, .. } = &**call_callee => {
+                let runtime = runtime_bindings::SerializationRuntime::of(&ir);
+                assert_eq!(*target, runtime.encode_to_string.target);
+                assert_eq!(
+                    ir.dispatch_classes.get(&mid),
+                    Some(&type_name("kotlinx/serialization/json/Json"))
+                );
                 assert_eq!(*dispatch_receiver, Some(recv));
                 assert_eq!(args, &vec![ser, arg]);
             }
@@ -2602,12 +2592,13 @@ mod tests {
                 callee: call_callee,
                 dispatch_receiver,
                 args,
-            } if let Callee::Virtual {
-                name, descriptor, ..
-            } = &**call_callee =>
-            {
-                assert_eq!(name, "decodeFromString");
-                assert_eq!(descriptor, DECODE_FROM_STRING_DESC);
+            } if let Callee::External { target, .. } = &**call_callee => {
+                let runtime = runtime_bindings::SerializationRuntime::of(&ir);
+                assert_eq!(*target, runtime.decode_from_string.target);
+                assert_eq!(
+                    ir.dispatch_classes.get(&inner),
+                    Some(&type_name("kotlinx/serialization/json/Json"))
+                );
                 assert_eq!(*dispatch_receiver, Some(recv));
                 assert_eq!(args, &vec![ser, arg]);
             }
@@ -2675,8 +2666,11 @@ mod tests {
                 "an unspecialized `serialization` plugin placeholder `encodeToString`".to_string()
             )
         );
-        // After specialization the file is emittable again.
+        // After specialization only the call the target realizes remains.
         specialize_expression_placeholders(&mut ir, &PluginContext::default());
-        assert!(crate::jvm::emission_readiness::jvm_can_emit(&ir));
+        assert_eq!(
+            crate::jvm::emission_readiness::first_residual(&ir),
+            Some("an unrealized external call".to_string())
+        );
     }
 }

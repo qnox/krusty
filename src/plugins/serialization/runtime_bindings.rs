@@ -63,6 +63,10 @@ pub(super) struct SerializationRuntime {
     pub(super) enum_annotated: BoundRuntimeFunction,
     /// `Lazy.value`'s getter.
     pub(super) lazy_value: BoundRuntimeFunction,
+    /// `StringFormat.encodeToString(serializer, value)`, the member a reified round trip calls.
+    pub(super) encode_to_string: BoundRuntimeFunction,
+    /// `StringFormat.decodeFromString(deserializer, string)`.
+    pub(super) decode_from_string: BoundRuntimeFunction,
     /// The encoder and decoder members the generated `serialize` and `deserialize` call, by the
     /// interface that declares each and its name.
     codec: Vec<CodecFunction>,
@@ -107,6 +111,7 @@ pub(super) const SERIALIZATION_EXCEPTION: &str = "kotlinx/serialization/Serializ
 pub(super) const KSERIALIZER: &str = "kotlinx/serialization/KSerializer";
 pub(super) const SERIALIZATION_STRATEGY: &str = "kotlinx/serialization/SerializationStrategy";
 pub(super) const DESERIALIZATION_STRATEGY: &str = "kotlinx/serialization/DeserializationStrategy";
+pub(super) const STRING_FORMAT: &str = "kotlinx/serialization/StringFormat";
 pub(super) const ENCODER: &str = "kotlinx/serialization/encoding/Encoder";
 pub(super) const COMPOSITE_ENCODER: &str = "kotlinx/serialization/encoding/CompositeEncoder";
 pub(super) const DECODER: &str = "kotlinx/serialization/encoding/Decoder";
@@ -358,6 +363,26 @@ impl SerializationRuntime {
                 name: "serialize",
                 params: vec![Ty::obj(ENCODER), strategy_type_variable()],
                 ret: Ty::Unit,
+                appended: Vec::new(),
+            })?,
+            encode_to_string: runtime.function(&RuntimeFunction {
+                declaration: RuntimeDeclaration::Member(type_name(STRING_FORMAT)),
+                name: "encodeToString",
+                params: vec![
+                    Ty::obj_args(SERIALIZATION_STRATEGY, &[strategy_type_variable()]),
+                    strategy_type_variable(),
+                ],
+                ret: Ty::String,
+                appended: Vec::new(),
+            })?,
+            decode_from_string: runtime.function(&RuntimeFunction {
+                declaration: RuntimeDeclaration::Member(type_name(STRING_FORMAT)),
+                name: "decodeFromString",
+                params: vec![
+                    Ty::obj_args(DESERIALIZATION_STRATEGY, &[strategy_type_variable()]),
+                    Ty::String,
+                ],
+                ret: strategy_type_variable(),
                 appended: Vec::new(),
             })?,
             strategy_deserialize: runtime.function(&RuntimeFunction {
@@ -764,6 +789,22 @@ pub(super) fn record_for_test(ir: &mut IrFile) {
             10,
         ),
         strategy_deserialize: bound(strategy_type_variable(), vec![Ty::obj(DECODER)], 11),
+        encode_to_string: bound(
+            Ty::String,
+            vec![
+                Ty::obj_args(SERIALIZATION_STRATEGY, &[strategy_type_variable()]),
+                strategy_type_variable(),
+            ],
+            18,
+        ),
+        decode_from_string: bound(
+            strategy_type_variable(),
+            vec![
+                Ty::obj_args(DESERIALIZATION_STRATEGY, &[strategy_type_variable()]),
+                Ty::String,
+            ],
+            19,
+        ),
         child_serializers: bound(
             super::generated_serializer_member_shapes(Ty::obj("kotlin/Any"))[2].result,
             Vec::new(),
