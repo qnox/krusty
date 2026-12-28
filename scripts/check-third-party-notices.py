@@ -15,7 +15,7 @@ SCANNED = (".rs", ".c", ".h", ".kt", ".java", ".kts", ".py", ".sh", ".js", ".mjs
 OWN = re.compile(r"krusty|Efimchuk|qnox", re.I)
 MARKER = re.compile(r"Third-party:|SPDX-License-Identifier|Copyright\s*(\(c\)|\(C\)|©)", re.I)
 # Vendored test data names its origin in tests/box_data/PROVENANCE.md; the notices list that directory.
-SKIP = (NOTICES, "scripts/check-third-party-notices.py")
+SKIP = (NOTICES, "scripts/check-third-party-notices.py", "scripts/test-check-third-party-notices.sh")
 
 
 def expand(path):
