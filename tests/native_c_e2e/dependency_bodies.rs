@@ -2569,7 +2569,8 @@ fn a_referenced_array_stays_pinned_while_a_callback_collects_garbage() {
     };
     let scratch = Scratch::new();
     let library = scratch.0.join("values_ref_callback.klib");
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/native_cinterop");
+    let fixtures =
+        Path::new(krusty::toolchain::checkout_root()).join("tests/fixtures/native_cinterop");
     let built = Command::new(common::krusty_binary())
         .arg("cinterop")
         .arg("-def")
