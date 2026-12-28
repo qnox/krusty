@@ -569,7 +569,6 @@ regressions/valueClassWritablePropertyAcrossFiles.kt
 reified/arraysReification/jaggedDeep.kt
 reified/callableReferenceInlinedFun.kt
 reified/callableReferenceInlinedFunFromOtherModule.kt
-reified/catchParameter/tryCatchReifiedType.kt
 reified/kt36237.kt
 reified/reifiedIntersectionTypeArgument.kt
 reified/reifiedIntersectionTypeArgumentCrossModule.kt
