@@ -225,24 +225,10 @@ impl crate::fir::SelectedResultPublicationSemantics for ProductionSignatureSeman
             }
             (own, _) => own.or_else(|| self.selected_aliases.abbreviation(origin)),
         };
-        let mut abbreviations: Vec<_> = own.into_iter().collect();
-        if let Some(publication) = self.selected_calls.publication(origin) {
-            abbreviations.extend(publication.written_type_argument_abbreviations(written));
-            let inferred = publication.inferred_operand_abbreviations(
-                site,
-                |owner| self.table.declaring_self(owner),
-                |actual, owner| self.table.applied_supertype(actual, owner),
-            );
-            // The alias the call itself names at a place outranks one an operand brought there.
-            for abbreviation in inferred {
-                if abbreviations
-                    .iter()
-                    .all(|other| other.argument_path != abbreviation.argument_path)
-                {
-                    abbreviations.push(abbreviation);
-                }
-            }
-        }
+        let abbreviations = match self.selected_calls.publication(origin) {
+            Some(call) => call.call_abbreviations(own, written, site, self.table),
+            None => own.into_iter().collect(),
+        };
         crate::fir::ResolvedTypeAbbreviations::new(abbreviations)
     }
 

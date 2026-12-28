@@ -5,6 +5,7 @@
 //! Here abbreviations are facts beside the type, keyed by argument path, so the selected
 //! declaration's generic relationship is replayed over them.
 
+use super::super::SymbolTable;
 use super::CompactSelectedResultPublication;
 use crate::fir::{CallResultSite, ResolvedTypeAbbreviation};
 use crate::types::{Ty, TyKind, TyParamName, TypeName};
@@ -47,11 +48,38 @@ struct Mention {
 }
 
 impl CompactSelectedResultPublication {
+    /// Every abbreviation the result of this selection carries: the alias `own` the call itself
+    /// names, those of its `written` type arguments, and those its operands bring. An alias the
+    /// call names at a place outranks one an operand brought there.
+    pub(in crate::resolve) fn call_abbreviations(
+        &self,
+        own: Option<ResolvedTypeAbbreviation>,
+        written: &[Option<ResolvedTypeAbbreviation>],
+        site: &CallResultSite,
+        table: &SymbolTable,
+    ) -> Vec<ResolvedTypeAbbreviation> {
+        let mut abbreviations: Vec<_> = own.into_iter().collect();
+        abbreviations.extend(self.written_type_argument_abbreviations(written));
+        for abbreviation in self.inferred_operand_abbreviations(
+            site,
+            |owner| table.declaring_self(owner),
+            |actual, owner| table.applied_supertype(actual, owner),
+        ) {
+            if abbreviations
+                .iter()
+                .all(|other| other.argument_path != abbreviation.argument_path)
+            {
+                abbreviations.push(abbreviation);
+            }
+        }
+        abbreviations
+    }
+
     /// The abbreviations the result of this selection takes from the operands that bound its type
     /// parameters. A written type argument binds its parameter itself, so a call with written
     /// arguments takes none. The first operand whose type at a mention of the parameter is the
     /// inferred argument decides, as kotlinc keeps the first of equal types.
-    pub(in crate::resolve) fn inferred_operand_abbreviations(
+    fn inferred_operand_abbreviations(
         &self,
         site: &CallResultSite,
         declaring_self: impl Fn(TypeName) -> Option<Ty>,
