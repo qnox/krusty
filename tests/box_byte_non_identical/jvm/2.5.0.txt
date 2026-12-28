@@ -349,7 +349,6 @@ inference/coercionToUnitWithLastLambdaExpression.kt
 inference/coerctionToUnitForLastExpressionWithStarProjection.kt
 inference/earlierReifiedFixFlexible.kt
 inference/kt38664.kt
-inference/noCoercionToUniForNullableLambdaReturnType.kt
 inference/overrideGenericDefaultMethod.kt
 inference/pcla/callableReferenceAndCoercionToUnit.kt
 inference/pcla/issues/kt45083.kt
@@ -424,7 +423,6 @@ inlineClasses/dnnInValue.kt
 inlineClasses/equalityChecksGenericValueClassWrappingValueClass.kt
 inlineClasses/equalityForIndyLambdaParameter.kt
 inlineClasses/genericUnderlyingValue/array.kt
-inlineClasses/genericUnderlyingValue/simple2.kt
 inlineClasses/hiddenConstructor/sealedClassConstructor.kt
 inlineClasses/hiddenConstructor/sealedClassConstructorGeneric.kt
 inlineClasses/inlineClassCollection/inlineMapOfInlineClass.kt
