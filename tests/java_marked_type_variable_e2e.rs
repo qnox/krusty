@@ -39,6 +39,9 @@ fun recovered(source: Box<String>): Box<String> =
         Box.empty()
     }
 
+fun declared(source: Box<String>): Box<String> =
+    source.onError(fun(error: Throwable): Box<String> = Box.empty())
+
 fun wrapped(deny: Boolean): Box<List<String>> {
     if (deny) {
         return Box.just(java.util.Collections.emptyList<String>())
