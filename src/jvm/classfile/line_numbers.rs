@@ -313,8 +313,10 @@ impl CodeBuilder {
     }
 
     fn settle_dead_line(&mut self, pc: u16) {
-        if let Some(removed) = self.dead_line.settle(&mut self.line_marks, pc) {
-            self.remove_copied_line(removed);
+        if let Some((removed, entries)) = self.dead_line.settle(&mut self.line_marks, pc) {
+            for _ in 0..entries {
+                self.remove_copied_line(removed);
+            }
         }
     }
 
@@ -596,10 +598,13 @@ pub(super) struct DeadLine {
     kept: bool,
     /// The line dead code last put in effect, while the code is still unreachable.
     pending: Option<u16>,
-    /// The entry written for the pending line where reachable code resumed: its index in the
-    /// table and the offset code resumed at. It is removed again when another line is entered
-    /// there before any instruction.
-    revived: Option<(usize, u16)>,
+    /// How many line numbers dead code wrote for `pending` since another line was in effect: each
+    /// one survives kotlinc's scan when the first does, and is its own table entry.
+    pending_entries: usize,
+    /// The entries written for the pending line where reachable code resumed: the index of the
+    /// first in the table, the offset code resumed at and how many there are. They are removed
+    /// again when another line is entered there before any instruction.
+    revived: Option<(usize, u16, usize)>,
     /// Resumption offset `(line_marks_index, resume_pc)` for every revived dead line still in
     /// `line_marks`.
     revived_pcs: Vec<(usize, u16)>,
@@ -616,31 +621,42 @@ impl DeadLine {
     /// Dead code marked `line`, which the mapper now holds.
     fn marked(&mut self, line: u16) {
         if self.kept {
-            self.pending = Some(line);
+            if self.pending == Some(line) {
+                self.pending_entries += 1;
+            } else {
+                self.pending = Some(line);
+                self.pending_entries = 1;
+            }
         } else if self.pending != Some(line) {
             self.pending = None;
+            self.pending_entries = 0;
         }
     }
 
     /// Reachable code resumes at `pc`: the pending line is written at offset 0 in this place.
     fn revive(&mut self, marks: &mut Vec<(u16, u16)>, pc: u16) {
         self.revived = None;
+        let entries = std::mem::take(&mut self.pending_entries).max(1);
         if let Some(line) = self.pending.take() {
             let index = marks.len();
-            self.revived = Some((index, pc));
-            self.revived_pcs.push((index, pc));
-            marks.push((0, line));
+            self.revived = Some((index, pc, entries));
+            for entry in index..index + entries {
+                self.revived_pcs.push((entry, pc));
+                marks.push((0, line));
+            }
         }
     }
 
     /// An entry is about to be recorded at `pc`. Reached before any instruction, a different line
     /// removes the revived one.
-    fn settle(&mut self, marks: &mut Vec<(u16, u16)>, pc: u16) -> Option<usize> {
-        let (index, revived_at) = self.revived.take()?;
-        if revived_at == pc && index < marks.len() {
-            marks.remove(index);
-            self.removed_at(index);
-            Some(index)
+    fn settle(&mut self, marks: &mut Vec<(u16, u16)>, pc: u16) -> Option<(usize, usize)> {
+        let (index, revived_at, entries) = self.revived.take()?;
+        if revived_at == pc && index + entries <= marks.len() {
+            for _ in 0..entries {
+                marks.remove(index);
+                self.removed_at(index);
+            }
+            Some((index, entries))
         } else {
             None
         }
@@ -652,7 +668,7 @@ impl DeadLine {
                 *entry += 1;
             }
         }
-        if let Some((entry, _)) = &mut self.revived {
+        if let Some((entry, _, _)) = &mut self.revived {
             if *entry >= inserted {
                 *entry += 1;
             }
