@@ -973,7 +973,7 @@ impl Checker<'_> {
                 // constructor matcher, makes primary/secondary and file/module/classpath delegation
                 // agree instead of teaching the class-header path a private lambda exception.
                 ConstructorParameterConstraint::Concrete if lambda_literal => {
-                    expected.non_null().is_fun() || self.semantic_sam_signature(expected).is_some()
+                    self.parameter_admits_function_value(expected)
                 }
                 // A numeric argument reaches another primitive slot the same way it does at a function
                 // call (`L(b: Long)` accepts `L(1)`): the emit site inserts the conversion. Subtyping

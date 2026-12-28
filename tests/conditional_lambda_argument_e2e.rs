@@ -20,6 +20,8 @@ fn conditional_lambda_argument_classes_match_kotlinc() {
             "Member",
             "Base",
             "Derived",
+            "Holder",
+            "Held",
             "ConditionalLambdaArgumentsKt",
         ],
     );

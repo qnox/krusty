@@ -49,6 +49,23 @@ fun constructor(c: Boolean) = Box("x", if (c) { { length.toString() } } else { {
 fun functionValue(c: Boolean, f: ((String.() -> String)) -> String) =
     f(if (c) { { length.toString() } } else { { "" } })
 
+// A parameter that is not a function type still admits the function a conditional yields.
+open class Holder(val value: Any)
+
+class Held(c: Boolean) : Holder(if (c) { { "held" } } else { { "" } })
+
+fun hold(value: Any) = value
+
+fun <T> same(value: T) = value
+
+fun anyConstructor(c: Boolean) = Holder(if (c) { { 1 } } else { { 2 } }).value is Function0<*>
+
+fun anyParameter(c: Boolean) = hold(if (c) { { 1 } } else { { 2 } }) is Function0<*>
+
+fun bareParameter(c: Boolean) = same(if (c) { { 1 } } else { { 2 } })()
+
+fun anyDelegation(c: Boolean) = Held(c).value is Function0<*>
+
 fun box(): String {
     val results = listOf(
         ifBranches(true),
@@ -64,6 +81,10 @@ fun box(): String {
         constructor(true),
         functionValue(true) { it("abcd") },
         Derived(true).b("abcde"),
+        anyConstructor(true).toString(),
+        anyParameter(true).toString(),
+        bareParameter(true).toString(),
+        anyDelegation(true).toString(),
     ).joinToString("")
-    return if (results == "1123221123145") "OK" else results
+    return if (results == "1123221123145truetrue1true") "OK" else results
 }
