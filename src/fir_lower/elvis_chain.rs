@@ -56,7 +56,9 @@ impl BodyLowering<'_> {
         };
         // A safe call after another is a link of kotlinc's chain folding, which has its own rule.
         let chained = matches!(
-            self.body.expr(receiver.value).map(|receiver| &receiver.kind),
+            self.body
+                .expr(receiver.value)
+                .map(|receiver| &receiver.kind),
             Some(FirExprKind::SafeCall { .. })
         );
         !chained

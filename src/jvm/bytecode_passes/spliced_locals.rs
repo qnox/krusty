@@ -370,6 +370,11 @@ fn preprocess_spliced_bodies(method: &mut MethodNode) -> bool {
             })
         });
         let mut folded = method.clone();
+        // Folding the standalone copy may have allocated labels of its own; they come back with
+        // its nodes, so the method has to count them too.
+        while folded.label_count() < body.label_count() {
+            folded.new_label();
+        }
         folded.nodes.splice(region, body.nodes);
         // Entries of the standalone copy replace the originals it was built from, where the
         // first of them stood.

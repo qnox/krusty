@@ -313,10 +313,8 @@ impl CodeBuilder {
     }
 
     fn settle_dead_line(&mut self, pc: u16) {
-        if let Some((removed, entries)) = self.dead_line.settle(&mut self.line_marks, pc) {
-            for _ in 0..entries {
-                self.remove_copied_line(removed);
-            }
+        for removed in self.dead_line.settle(&mut self.line_marks, pc) {
+            self.remove_copied_line(removed);
         }
     }
 
@@ -445,9 +443,10 @@ impl CodeBuilder {
         }
     }
 
-    /// Keep the caller's dead line after an inlined bottom-valued call. A short-circuit condition
-    /// registers its line inside `line_after_inline`, before the ordinary mapper can deduplicate it.
-    pub fn line_after_inlined_bottom(&mut self, register: bool, line: u32) {
+    /// Keep the caller's dead line after an inlined call whose body left no way past it. A
+    /// short-circuit condition registers its line inside `line_after_inline`, before the ordinary
+    /// mapper can deduplicate it.
+    pub fn line_after_inlined_exit(&mut self, register: bool, line: u32) {
         debug_assert!(self.dead);
         let previous = std::mem::replace(&mut self.dead_line.kept, true);
         self.line_after_inline(register);
@@ -518,6 +517,12 @@ impl CodeBuilder {
     /// End [`Self::begin_kept_dead_lines`].
     pub fn end_kept_dead_lines(&mut self) {
         self.dead_line.kept = false;
+    }
+
+    /// Forget the lines dead code marked so far. kotlinc removes the dead code of a lambda's
+    /// body before it inlines it, so only the marks made around the inlined body remain.
+    pub fn drop_dead_lines(&mut self) {
+        self.dead_line.pending.clear();
     }
 
     /// Set whether dead code keeps its last line and jump targets, returning the previous state.
@@ -606,8 +611,8 @@ impl CodeBuilder {
 /// removes the code afterwards. A line number survives when its forward scan, past labels and
 /// line numbers of the same line, reaches a live instruction before a different line; the dead
 /// label it started at is removed all the same, so ASM writes the entry at offset 0, in the place
-/// the line number held in the method. Only the last line dead code put in effect can survive:
-/// every earlier one meets it first.
+/// the line number held in the method. Only the last line dead code put in effect can survive,
+/// with every entry it was marked with: an earlier different line meets it first.
 ///
 /// Only codegen's own dead copies reach that pass with their lines: other dead code krusty drops
 /// as it emits (an `else` its constant condition rules out, for one) is gone from kotlinc's method
@@ -617,15 +622,13 @@ impl CodeBuilder {
 pub(super) struct DeadLine {
     /// Whether the dead code being written is a copy kotlinc's dead-code pass removes.
     kept: bool,
-    /// The line dead code last put in effect, while the code is still unreachable.
-    pending: Option<u16>,
-    /// How many line numbers dead code wrote for `pending` since another line was in effect: each
-    /// one survives kotlinc's scan when the first does, and is its own table entry.
-    pending_entries: usize,
-    /// The entries written for the pending line where reachable code resumed: the index of the
-    /// first in the table, the offset code resumed at and how many there are. They are removed
-    /// again when another line is entered there before any instruction.
-    revived: Option<(usize, u16, usize)>,
+    /// The entries of the line dead code last put in effect, while the code is still
+    /// unreachable.
+    pending: Vec<u16>,
+    /// The entries written for the pending line where reachable code resumed: the first one's
+    /// index in the table, how many there are and the offset code resumed at. They are removed
+    /// again when another entry is recorded there before any instruction.
+    revived: Option<Revived>,
     /// Resumption offset `(line_marks_index, resume_pc)` for every revived dead line still in
     /// `line_marks`.
     revived_pcs: Vec<(usize, u16)>,
@@ -638,49 +641,53 @@ pub(super) struct DeadLine {
     joined_after_never_returning: bool,
 }
 
+#[derive(Clone, Copy)]
+struct Revived {
+    index: usize,
+    count: usize,
+    pc: u16,
+}
+
 impl DeadLine {
     /// Dead code marked `line`, which the mapper now holds.
     fn marked(&mut self, line: u16) {
+        if self.pending.last().is_some_and(|&pending| pending != line) {
+            self.pending.clear();
+        }
         if self.kept {
-            if self.pending == Some(line) {
-                self.pending_entries += 1;
-            } else {
-                self.pending = Some(line);
-                self.pending_entries = 1;
-            }
-        } else if self.pending != Some(line) {
-            self.pending = None;
-            self.pending_entries = 0;
+            self.pending.push(line);
         }
     }
 
     /// Reachable code resumes at `pc`: the pending line is written at offset 0 in this place.
     fn revive(&mut self, marks: &mut Vec<(u16, u16)>, pc: u16) {
         self.revived = None;
-        let entries = std::mem::take(&mut self.pending_entries).max(1);
-        if let Some(line) = self.pending.take() {
-            let index = marks.len();
-            self.revived = Some((index, pc, entries));
-            for entry in index..index + entries {
-                self.revived_pcs.push((entry, pc));
-                marks.push((0, line));
-            }
+        if self.pending.is_empty() {
+            return;
         }
+        let index = marks.len();
+        let count = self.pending.len();
+        for (entry, line) in self.pending.drain(..).enumerate() {
+            self.revived_pcs.push((index + entry, pc));
+            marks.push((0, line));
+        }
+        self.revived = Some(Revived { index, count, pc });
     }
 
-    /// An entry is about to be recorded at `pc`. Reached before any instruction, a different line
-    /// removes the revived one.
-    fn settle(&mut self, marks: &mut Vec<(u16, u16)>, pc: u16) -> Option<(usize, usize)> {
-        let (index, revived_at, entries) = self.revived.take()?;
-        if revived_at == pc && index + entries <= marks.len() {
-            for _ in 0..entries {
-                marks.remove(index);
-                self.removed_at(index);
+    /// An entry is about to be recorded at `pc`. Reached before any instruction, it removes the
+    /// revived ones. Returns the table indices removed, last first.
+    fn settle(&mut self, marks: &mut Vec<(u16, u16)>, pc: u16) -> impl Iterator<Item = usize> {
+        let removed = match self.revived.take() {
+            Some(revived) if revived.pc == pc && revived.index + revived.count <= marks.len() => {
+                revived.index..revived.index + revived.count
             }
-            Some((index, entries))
-        } else {
-            None
+            _ => 0..0,
+        };
+        for index in removed.clone().rev() {
+            marks.remove(index);
+            self.removed_at(index);
         }
+        removed.rev()
     }
 
     fn shifted_after_insert(&mut self, inserted: usize) {
@@ -689,9 +696,9 @@ impl DeadLine {
                 *entry += 1;
             }
         }
-        if let Some((entry, _, _)) = &mut self.revived {
-            if *entry >= inserted {
-                *entry += 1;
+        if let Some(revived) = &mut self.revived {
+            if revived.index >= inserted {
+                revived.index += 1;
             }
         }
     }
