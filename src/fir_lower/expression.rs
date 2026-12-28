@@ -92,12 +92,14 @@ impl BodyLowering<'_> {
                 .unwrap_or_default();
             lowered.push(crate::ir::IrReifiedPluginMarker {
                 type_parameter: marker.type_parameter,
+                argument: marker.argument,
                 parameter,
                 stubs: marker.stubs,
                 operand: self.lower_expression(marker.operand, None)?,
             });
         }
         self.ir.reified_plugin_markers.insert(call, lowered);
+        super::reified_marker_placeholders::replace(self.ir, call);
         Ok(())
     }
 

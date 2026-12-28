@@ -222,6 +222,7 @@ fn assert_bound_lowering(libraries: &KlibLibraries) {
                     source: libraries,
                     dependency_facts: &hierarchy,
                     compiler_implemented: &|_| false,
+                    reified_marker: &|_| None,
                 },
             )
             .unwrap()

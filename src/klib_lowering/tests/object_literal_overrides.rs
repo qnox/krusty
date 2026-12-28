@@ -70,6 +70,7 @@ fn two_interface_object_records_each_declaring_owner() {
             source: &libraries,
             dependency_facts: &hierarchy,
             compiler_implemented: &|_| false,
+            reified_marker: &|_| None,
         },
     )
     .expect("a klib declaration")
@@ -269,6 +270,7 @@ fn diamond_supertype_object_records_single_override() {
             source: &libraries,
             dependency_facts: &hierarchy,
             compiler_implemented: &|_| false,
+            reified_marker: &|_| None,
         },
     )
     .expect("a klib declaration")

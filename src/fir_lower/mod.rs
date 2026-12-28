@@ -85,6 +85,7 @@ mod properties;
 #[cfg(test)]
 mod property_dispatch_tests;
 mod property_references;
+mod reified_marker_placeholders;
 mod safe_call_equality;
 mod sam_conversions;
 #[cfg(test)]

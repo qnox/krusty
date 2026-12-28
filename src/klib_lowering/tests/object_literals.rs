@@ -49,6 +49,7 @@ fn continuation_factory_lowers_as_an_anonymous_object() {
             source: &libraries,
             dependency_facts: &hierarchy,
             compiler_implemented: &|_| false,
+            reified_marker: &|_| None,
         },
     )
     .expect("a klib declaration")
@@ -140,6 +141,7 @@ fn object_literal_omitting_superclass_constructor_default_records_defaults() {
             source: &libraries,
             dependency_facts: &hierarchy,
             compiler_implemented: &|_| false,
+            reified_marker: &|_| None,
         },
     )
     .expect("a klib declaration")

@@ -520,6 +520,7 @@ pub struct FirCall {
 #[derive(Clone, Debug, PartialEq)]
 pub struct FirReifiedPluginMarker {
     pub type_parameter: usize,
+    pub argument: crate::types::Ty,
     pub stubs: &'static [crate::plugins::PluginMarkerStub],
     pub operand: FirExprId,
 }

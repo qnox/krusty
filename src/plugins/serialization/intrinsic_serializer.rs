@@ -98,6 +98,42 @@ const MARKER_STUBS: &[PluginMarkerStub] = &[
     },
 ];
 
+/// The marker a dependency's `serializer<T>()` declaration is, when `callable` is one of the two
+/// inline functions a library body calls for it: the top-level `serializer<T>()` (`simple`) and
+/// `SerializersModule.serializer<T>()` (`withModule`). A target that expands the library body
+/// from KLIB IR finds these calls where the JVM finds the stubs.
+pub(super) fn marker_of(
+    callable: &crate::libraries::ExternalCallableRealization,
+) -> Option<crate::ir::ReifiedMarkerFunction> {
+    let library = &callable.callable;
+    let signature = library.generic_sig.as_ref()?;
+    if callable.declaration_owner
+        != Some(crate::types::SemanticCallableOwner::Package(type_name(
+            "kotlinx/serialization",
+        )))
+        || library.name != ACCESSOR_NAME
+        || !library.inline.can_inline()
+        || signature.formals.len() != 1
+        || !signature.params.is_empty()
+        || signature.ret.kotlin_class_internal() != Some(type_name(KSERIALIZER_FQ))
+    {
+        return None;
+    }
+    let marker = match signature.receiver {
+        None => &MARKER_STUBS[0],
+        Some(receiver)
+            if receiver.kotlin_class_internal() == Some(type_name(SERIALIZERS_MODULE_FQ)) =>
+        {
+            &MARKER_STUBS[1]
+        }
+        Some(_) => return None,
+    };
+    Some(crate::ir::ReifiedMarkerFunction {
+        plugin: "serialization",
+        marker,
+    })
+}
+
 /// Plan the serializer each reified type argument of an inline kotlinx.serialization function
 /// gets where the library body asks for `serializer<T>()`.
 pub(super) fn plan_markers(
@@ -118,6 +154,7 @@ pub(super) fn plan_markers(
             let operand = plan(ctx, (*argument)?)?;
             general_leaves_supported(ctx, &operand).then_some(PluginReifiedMarker {
                 type_parameter,
+                argument: (*argument)?,
                 stubs: MARKER_STUBS,
                 operand,
             })
@@ -337,6 +374,17 @@ pub(super) fn specialize(
     types: &[Ty],
 ) -> bool {
     match (kind, exprs, data, types) {
+        // A marker call of a library body the plugin planned no code for: the library's own
+        // expansion, after the statements that run before it.
+        (marker, [expansion, evaluated @ ..], [], [_])
+            if MARKER_STUBS.iter().any(|stub| stub.marker == marker) =>
+        {
+            ir.exprs[index] = IrExpr::Block {
+                stmts: evaluated.to_vec(),
+                value: Some(*expansion),
+            };
+            true
+        }
         (MODULE_RECEIVER, [receiver, serializer], [], []) => {
             // The receiver is evaluated for its effects and dropped; the serializer is the value.
             ir.exprs[index] = IrExpr::Block {

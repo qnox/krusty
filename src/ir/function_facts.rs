@@ -22,6 +22,16 @@ pub struct IrVersionWrapper {
     pub body: ExprId,
 }
 
+/// The plugin-defined marker a dependency's inline function is: a library function that asks its
+/// plugin for code (kotlinc's `ReifiedTypeInliner.processPlugin`), which the plugin plans per
+/// reified type argument at the call that expands the enclosing library body.
+#[derive(Clone, Copy, Debug)]
+pub struct ReifiedMarkerFunction {
+    /// The plugin that defines the marker and replaces it.
+    pub plugin: &'static str,
+    pub marker: &'static crate::plugins::PluginMarkerStub,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct FunctionFacts {
     /// Source parameter names and, when present, default-value expressions.
@@ -88,6 +98,8 @@ pub struct FunctionFacts {
     /// the member's dispatch receiver as its first parameter, so a call of the member reaches it
     /// with the receiver ahead of the arguments.
     pub forwards_receiver: bool,
+    /// The marker this inline dependency function stands for in the library bodies that call it.
+    pub reified_marker: Option<ReifiedMarkerFunction>,
 }
 
 impl FunctionFacts {

@@ -58,6 +58,8 @@ pub enum PluginExpressionPlan {
 pub struct PluginReifiedMarker {
     /// Position of the reified type parameter among the callee's declared type parameters.
     pub type_parameter: usize,
+    /// The type argument the call binds it to, which `operand` is planned for.
+    pub argument: Ty,
     /// The marker strings a body may load for it, each with the shape of the stub it leaves.
     pub stubs: &'static [PluginMarkerStub],
     pub operand: PluginSynthesizedOperand,
@@ -934,6 +936,16 @@ pub trait IrPlugin: Send + Sync {
         false
     }
 
+    /// The marker `callable` is, when it is an inline dependency function this plugin defines a
+    /// marker for: a library body that calls it asks the plugin for the code that replaces the
+    /// call, per reified type argument (see [`PluginReifiedMarker`]).
+    fn reified_marker_of(
+        &self,
+        _callable: &crate::libraries::ExternalCallableRealization,
+    ) -> Option<crate::ir::ReifiedMarkerFunction> {
+        None
+    }
+
     /// As [`Self::replaces_dependency_calls_of`], for a plugin that replaces the calls of single
     /// functions of `owner` and leaves the rest to be inlined.
     fn replaces_dependency_function(
@@ -1724,6 +1736,16 @@ impl PluginHost {
         self.plugins
             .iter()
             .any(|plugin| plugin.replaces_dependency_calls_of(owner))
+    }
+
+    /// The marker a registered plugin defines `callable` as, with that plugin's name.
+    pub fn reified_marker_of(
+        &self,
+        callable: &crate::libraries::ExternalCallableRealization,
+    ) -> Option<crate::ir::ReifiedMarkerFunction> {
+        self.plugins
+            .iter()
+            .find_map(|plugin| plugin.reified_marker_of(callable))
     }
 
     /// Whether a registered plugin [replaces the calls of the function `name` of
