@@ -122,6 +122,12 @@ pub struct PropertyIr {
     pub ty: TypeIdentity,
     /// The backing field's initializer.
     pub initializer: ExpressionIr,
+    /// The annotations on the property, its backing field, its getter and its setter, each in
+    /// source order.
+    pub annotations: Vec<AnnotationIr>,
+    pub field_annotations: Vec<AnnotationIr>,
+    pub getter_annotations: Vec<AnnotationIr>,
+    pub setter_annotations: Vec<AnnotationIr>,
 }
 
 /// A top-level function with a body.

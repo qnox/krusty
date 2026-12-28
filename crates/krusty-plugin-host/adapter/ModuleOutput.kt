@@ -253,7 +253,6 @@ internal class ModuleWriter(
     }
 
     private fun DataOutputStream.writeProperty(property: IrProperty, ownerClass: IrClass?) {
-        if (property.annotations.isNotEmpty()) throw uncovered(property, "an annotated property")
         val flags = listOfNotNull(
             "const".takeIf { property.isConst },
             "lateinit".takeIf { property.isLateinit },
@@ -266,7 +265,6 @@ internal class ModuleWriter(
             if (ownerClass != null && ownerClass.kind == ClassKind.INTERFACE) Modality.OPEN else Modality.FINAL
         if (property.modality != expectedModality) throw uncovered(property, "a ${property.modality} property")
         val field = property.backingField ?: throw uncovered(property, "a property without a backing field")
-        if (field.annotations.isNotEmpty()) throw uncovered(field, "an annotated backing field")
         if (field.name != property.name ||
             field.origin != IrDeclarationOrigin.PROPERTY_BACKING_FIELD ||
             field.visibility != DescriptorVisibilities.PRIVATE ||
@@ -280,7 +278,6 @@ internal class ModuleWriter(
                 accessor.visibility != property.visibility ||
                 accessor.modality != property.modality ||
                 accessor.isInline ||
-                accessor.annotations.isNotEmpty() ||
                 accessor.overriddenSymbols.isNotEmpty() ||
                 !hasDefaultBody(accessor, field, accessor === property.getter, ownerClass)
             ) {
@@ -309,6 +306,10 @@ internal class ModuleWriter(
             primaryConstructors[ownerClass]?.let { scope += it.parameters }
         }
         writeExpression(initializer, getter, scope)
+        writeAnnotations(property.annotations)
+        writeAnnotations(field.annotations)
+        writeAnnotations(getter.annotations)
+        writeAnnotations(setter?.annotations.orEmpty())
     }
 
     /**

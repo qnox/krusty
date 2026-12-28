@@ -510,6 +510,10 @@ fn members() -> ModuleIr {
                     mutable: bool,
                     ty: &str,
                     initializer: ExpressionIr| PropertyIr {
+        annotations: Vec::new(),
+        field_annotations: Vec::new(),
+        getter_annotations: Vec::new(),
+        setter_annotations: Vec::new(),
         span: span(start, end),
         accessors: span(start, accessors_end),
         name: name.into(),
@@ -537,6 +541,10 @@ fn members() -> ModuleIr {
         annotations: Vec::new(),
     };
     let maker = PropertyIr {
+        annotations: Vec::new(),
+        field_annotations: Vec::new(),
+        getter_annotations: Vec::new(),
+        setter_annotations: Vec::new(),
         span: span(136, 164),
         accessors: span(136, 156),
         name: "maker".into(),
