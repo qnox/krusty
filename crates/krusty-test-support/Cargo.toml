@@ -5,3 +5,7 @@ edition = "2021"
 publish = false
 description = "Shared invocation ownership and JVM launcher output filtering for test fixtures"
 license = "Apache-2.0"
+
+[dependencies]
+# Packs a fixture library the way `zip -0` does.
+zip = { version = "9", default-features = false, features = ["deflate"] }
