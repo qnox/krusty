@@ -229,6 +229,7 @@ mod tests {
                     "ModuleIr.kt",
                     "ModuleOutput.kt",
                     "ScriptDefinitions.kt",
+                    "PluginClassLoader.kt",
                     "Session.kt",
                     "Wire.kt",
                     "IrFiles.kt"
