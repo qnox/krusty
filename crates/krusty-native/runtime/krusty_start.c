@@ -98,8 +98,11 @@ void exit(int status);
 
 __attribute__((noreturn)) void kt_exit_process(int status) {
     /* Like a direct C call: `exit` runs C code, and a handler registered with `atexit` may enter
-       Kotlin again, which needs the thread out of the running state. */
-    kt_native_enter();
+       Kotlin again, which needs the thread out of the running state. A program that never started
+       the Kotlin runtime has no running thread to release. */
+    if (kt_running != NULL) {
+        kt_native_enter();
+    }
     exit(status);
     __builtin_unreachable();
 }
