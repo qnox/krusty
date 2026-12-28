@@ -61,10 +61,9 @@ use crate::plugins::{
     FrontendCallable, FrontendClassContext, FrontendExpressionContext, IrPlugin, PluginContext,
     PluginExpressionPlan, PluginOperationPlan,
 };
-use crate::types::{type_name, Ty, TyKind, TypeName};
+use crate::types::{type_name, Ty, TypeName};
 
 use crate::fx_hash::HashMap;
-use constructed_standard_serializers::constructed_standard_serializer;
 use declared_serializer::build_field_serializer_instance;
 use deserialization_constructor::add_cached_descriptor;
 use deserialize_body::DeserializeBody;
@@ -159,16 +158,6 @@ pub(crate) fn generated_serializer_member_shapes(
         },
     ]
 }
-
-/// `StringFormat.encodeToString(SerializationStrategy, value): String` — the 2-arg member a reified
-/// `fmt.encodeToString(x)` lowers to. Owned here (not core) so a new serialization runtime is a
-/// plugin concern. Specializes a core `PluginPlaceholder { kind: "encodeToString" }`.
-const ENCODE_TO_STRING_DESC: &str =
-    "(Lkotlinx/serialization/SerializationStrategy;Ljava/lang/Object;)Ljava/lang/String;";
-/// `StringFormat.decodeFromString(DeserializationStrategy, String): Any` — the 2-arg member a reified
-/// `fmt.decodeFromString<C>(s)` lowers to (its erased `Object` result is `checkcast` to `C`).
-const DECODE_FROM_STRING_DESC: &str =
-    "(Lkotlinx/serialization/DeserializationStrategy;Ljava/lang/String;)Ljava/lang/Object;";
 
 /// The serialization extension, pinned to a target runtime ABI + the compilation's module name
 /// (needed for the >=1.6 `write$Self$<module>` mangling).
@@ -513,67 +502,9 @@ fn call_external_companion_serializer(
     Some(call)
 }
 
-/// The serialized type a reified round-trip call names, flattened into the placeholder's name
-/// payload. A `@Serializable` classifier is one name; a supported constructed standard type over
-/// `@Serializable` arguments is its own classifier followed by them. That is as much shape as
-/// `Vec<TypeName>`
-/// carries, so a deeper nesting (`List<List<Foo>>`) has no spelling here and keeps the generic
-/// inline path.
-fn serialized_type_spelling(
-    ctx: &FrontendExpressionContext<'_>,
-    serializable: TypeName,
-    ty: Ty,
-) -> Option<Vec<TypeName>> {
-    let classifier = ty.kotlin_class_internal()?;
-    if ctx.has_classifier_annotation(classifier, serializable) {
-        return Some(vec![classifier]);
-    }
-    // Only a constructed standard type whose every argument is itself annotated is planned. A
-    // wider gate would capture calls the generic path already compiles correctly and turn a working
-    // file into a declined placeholder.
-    constructed_standard_serializer(classifier)?;
-    let TyKind::Obj(_, arguments) = ty.non_null().kind() else {
-        return None;
-    };
-    // Every currently mapped serializer is constructed over at least one checked type argument.
-    // The argument count comes from this selected semantic type, never from the classifier's name.
-    if arguments.is_empty() {
-        return None;
-    }
-    let mut spelling = vec![classifier];
-    for argument in arguments {
-        let argument = argument.kotlin_class_internal()?;
-        if !ctx.has_classifier_annotation(argument, serializable) {
-            return None;
-        }
-        spelling.push(argument);
-    }
-    Some(spelling)
-}
-
-/// Rebuild the serialized type from the flattened spelling the planner recorded.
-fn serialized_ty(spelling: &[TypeName]) -> Option<Ty> {
-    match spelling {
-        [classifier] => Some(Ty::obj_name(*classifier)),
-        [classifier, arguments @ ..] => Some(Ty::obj_args_name(
-            *classifier,
-            &arguments
-                .iter()
-                .copied()
-                .map(Ty::obj_name)
-                .collect::<Vec<_>>(),
-        )),
-        [] => None,
-    }
-}
-
 /// Rewrite every frontend-planned `PluginPlaceholder { plugin: "serialization" }` into its concrete
-/// runtime call. For a reified `StringFormat` round-trip, core recorded the operands
-/// (`exprs = [receiver, serializer, value-or-string]`) and the resolved name ids (`data = [format
-/// internal, @Serializable class internal]`); the kotlinx member descriptors are owned here. Each
-/// placeholder's arena slot is overwritten in place (the index-based IR makes this a local edit):
-/// encode becomes the `encodeToString` call; decode becomes the `decodeFromString` call wrapped in a
-/// `checkcast` to the decoded class (the member returns erased `Object`).
+/// runtime call. Each placeholder's arena slot is overwritten in place (the index-based IR makes
+/// this a local edit).
 fn specialize_expression_placeholders(ir: &mut IrFile, ctx: &PluginContext) {
     let markers: Vec<usize> = ir
         .exprs
@@ -647,62 +578,6 @@ fn specialize_expression_placeholders(ir: &mut IrFile, ctx: &PluginContext) {
                 ir.set_logical_type(mid as ExprId, result);
             }
             continue;
-        }
-        // Operand/name layout is fixed by the plugin planner; a malformed node is left untouched
-        // (`jvm_can_emit` then declines the file rather than miscompiling).
-        let [fmt, spelling @ ..] = data.as_slice() else {
-            continue;
-        };
-        let fmt = *fmt;
-        let Some(serialized) = serialized_ty(spelling) else {
-            continue;
-        };
-        let (recv, ser, arg) = match exprs.as_slice() {
-            [recv, ser, arg] => (*recv, *ser, *arg),
-            [recv, arg] => {
-                let Some(serializer) = element_serializer_expr(ir, ctx, &serialized) else {
-                    continue;
-                };
-                (*recv, serializer, *arg)
-            }
-            _ => continue,
-        };
-        let call = |descriptor: &str| IrExpr::Call {
-            callee: Box::new(Callee::realized_virtual(
-                fmt,
-                kind.to_string(),
-                descriptor.to_string(),
-                None,
-                false,
-            )),
-            dispatch_receiver: Some(recv),
-            args: vec![ser, arg],
-        };
-        match kind {
-            "encodeToString" => {
-                ir.exprs[mid] = call(ENCODE_TO_STRING_DESC);
-                declare_runtime_call(
-                    ir,
-                    mid as ExprId,
-                    &[
-                        class_ty("kotlinx/serialization/SerializationStrategy"),
-                        Ty::nullable(class_ty("kotlin/Any")),
-                    ],
-                );
-            }
-            "decodeFromString" => {
-                let decoded = ir.add_expr(call(DECODE_FROM_STRING_DESC));
-                declare_runtime_call(
-                    ir,
-                    decoded,
-                    &[
-                        class_ty("kotlinx/serialization/DeserializationStrategy"),
-                        Ty::String,
-                    ],
-                );
-                ir.exprs[mid] = IrExpr::type_op(IrTypeOp::Cast, decoded, serialized);
-            }
-            _ => {}
         }
     }
 }
@@ -1090,69 +965,40 @@ impl IrPlugin for SerializationPlugin {
         custom_serializer_class::select_constructor(ctx, diagnostics)
     }
 
+    fn reified_marker_of(
+        &self,
+        callable: &crate::libraries::ExternalCallableRealization,
+    ) -> Option<crate::ir::ReifiedMarkerFunction> {
+        intrinsic_serializer::marker_of(callable)
+    }
+
+    /// The library's own body of a reified `StringFormat` helper runs, and its `serializer<T>()`
+    /// markers get the planned serializer: the bytecode inliner replaces the stubs the JVM body
+    /// leaves, and the KLIB inline expansion replaces the calls the expanded body makes.
+    fn plan_reified_markers(
+        &self,
+        ctx: &FrontendExpressionContext<'_>,
+        plans: &mut Vec<(crate::ast::ExprId, Vec<crate::plugins::PluginReifiedMarker>)>,
+    ) {
+        for call in &ctx.calls {
+            if let Some(markers) = intrinsic_serializer::plan_markers(ctx, call) {
+                plans.push((call.expression, markers));
+            }
+        }
+    }
+
     fn plan_frontend_expressions(
         &self,
         ctx: &FrontendExpressionContext<'_>,
         plans: &mut Vec<(crate::ast::ExprId, PluginExpressionPlan)>,
     ) {
         let serializer_type = type_name(KSERIALIZER_FQ);
-        let serializable_annotation = type_name(SERIALIZABLE_FQ);
         for call in &ctx.calls {
             if let Some(plan) = descriptor_element::plan(ctx, call) {
                 plans.push((call.expression, plan));
                 continue;
             }
             if let Some(plan) = intrinsic_serializer::plan_call(ctx, call) {
-                plans.push((call.expression, plan));
-                continue;
-            }
-            // The public reified StringFormat helpers are splice-only declarations. Once ordinary
-            // resolution has selected that exact extension and fixed `T`, retain a plugin-owned
-            // checked operation instead of emitting a direct call to its throwing placeholder body.
-            // The plugin later supplies `T.serializer()` and the concrete two-argument member ABI.
-            let round_trip = (|| {
-                let operation = match call.name.as_str() {
-                    "encodeToString" => "encodeToString",
-                    "decodeFromString" => "decodeFromString",
-                    _ => return None,
-                };
-                let signature = call.generic_sig.as_ref()?;
-                let string_format_declaration = signature
-                    .receiver
-                    .and_then(Ty::kotlin_class_internal)
-                    .is_some_and(|receiver| receiver.matches("kotlinx/serialization/StringFormat"))
-                    || call.owner.matches("kotlinx/serialization/json/Json");
-                if !string_format_declaration
-                    || !call.inline.can_inline()
-                    || signature.formals.len() != 1
-                    || call.params.len() != 1
-                {
-                    return None;
-                }
-                let (receiver, receiver_ty) = call.explicit_receiver?;
-                let [Some(argument)] = call.argument_slots.as_slice() else {
-                    return None;
-                };
-                let serialized = match call.type_arguments.as_slice() {
-                    [Some(argument)] => *argument,
-                    _ if operation == "encodeToString" => call.params[0],
-                    _ => return None,
-                };
-                let spelling = serialized_type_spelling(ctx, serializable_annotation, serialized)?;
-                let format = receiver_ty.kotlin_class_internal()?;
-                let mut data = vec![format];
-                data.extend(spelling);
-                Some(PluginExpressionPlan::Operation(PluginOperationPlan {
-                    plugin: "serialization",
-                    operation,
-                    data,
-                    types: Vec::new(),
-                    implicit_receiver: false,
-                    operands: vec![(receiver, receiver_ty), (*argument, call.params[0])],
-                    synthesized: Vec::new(),
-                }))
-            })();
-            if let Some(plan) = round_trip {
                 plans.push((call.expression, plan));
                 continue;
             }
@@ -2505,90 +2351,6 @@ mod tests {
         assert_eq!(ir.classes.len(), before, "no @Serializable → no synthesis");
     }
 
-    /// A generic reified-serialization placeholder (what core lowering emits) is specialized by the
-    /// plugin into the concrete `StringFormat` member call — the kotlinx descriptors live here.
-    fn placeholder(kind: &'static str) -> (IrFile, u32, [u32; 3]) {
-        let mut ir = IrFile::default();
-        runtime_bindings::record_for_test(&mut ir);
-        let recv = ir.add_expr(IrExpr::GetValue(0));
-        let ser = ir.add_expr(IrExpr::GetValue(1));
-        let arg = ir.add_expr(IrExpr::GetValue(2));
-        let mid = ir.add_expr(IrExpr::PluginPlaceholder {
-            plugin: "serialization",
-            kind,
-            exprs: vec![recv, ser, arg],
-            data: vec![
-                type_name("kotlinx/serialization/json/Json"),
-                type_name("demo/Foo"),
-            ],
-            types: Vec::new(),
-        });
-        (ir, mid, [recv, ser, arg])
-    }
-
-    #[test]
-    fn reified_encode_placeholder_specialized() {
-        let (mut ir, mid, [recv, ser, arg]) = placeholder("encodeToString");
-        specialize_expression_placeholders(&mut ir, &PluginContext::default());
-        match &ir.exprs[mid as usize] {
-            IrExpr::Call {
-                callee: call_callee,
-                dispatch_receiver,
-                args,
-            } if let Callee::Virtual {
-                owner,
-                name,
-                descriptor,
-                interface,
-                ..
-            } = &**call_callee =>
-            {
-                assert_eq!(owner, "kotlinx/serialization/json/Json");
-                assert_eq!(name, "encodeToString");
-                assert_eq!(descriptor, ENCODE_TO_STRING_DESC);
-                assert!(!interface);
-                assert_eq!(*dispatch_receiver, Some(recv));
-                assert_eq!(args, &vec![ser, arg]);
-            }
-            other => panic!("expected encodeToString call, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn reified_decode_placeholder_specialized_with_checkcast() {
-        let (mut ir, mid, [recv, ser, arg]) = placeholder("decodeFromString");
-        specialize_expression_placeholders(&mut ir, &PluginContext::default());
-        // The slot becomes a checkcast to the decoded class wrapping the decode member call.
-        let inner = match &ir.exprs[mid as usize] {
-            IrExpr::TypeOp {
-                op: IrTypeOp::Cast,
-                arg: inner,
-                type_operand,
-                ..
-            } => {
-                assert_eq!(*type_operand, Ty::obj("demo/Foo"));
-                *inner
-            }
-            other => panic!("expected checkcast, got {other:?}"),
-        };
-        match &ir.exprs[inner as usize] {
-            IrExpr::Call {
-                callee: call_callee,
-                dispatch_receiver,
-                args,
-            } if let Callee::Virtual {
-                name, descriptor, ..
-            } = &**call_callee =>
-            {
-                assert_eq!(name, "decodeFromString");
-                assert_eq!(descriptor, DECODE_FROM_STRING_DESC);
-                assert_eq!(*dispatch_receiver, Some(recv));
-                assert_eq!(args, &vec![ser, arg]);
-            }
-            other => panic!("expected decodeFromString call, got {other:?}"),
-        }
-    }
-
     #[test]
     fn external_serializer_placeholder_becomes_the_recorded_singleton() {
         let mut ir = IrFile::default();
@@ -2634,11 +2396,46 @@ mod tests {
         }
     }
 
+    /// A call of a library `serializer<T>()` the plugin planned no code for stands as a
+    /// placeholder holding the library's own expansion until the plugin specializes what is left.
+    fn marker_placeholder() -> (IrFile, u32) {
+        let mut ir = IrFile::default();
+        runtime_bindings::record_for_test(&mut ir);
+        let evaluated = ir.add_expr(IrExpr::GetValue(0));
+        let expansion = ir.add_expr(IrExpr::GetValue(1));
+        let marker = ir.add_expr(IrExpr::PluginPlaceholder {
+            plugin: "serialization",
+            kind: "kotlinx.serialization.serializer.withModule",
+            exprs: vec![expansion, evaluated],
+            data: Vec::new(),
+            types: vec![Ty::obj("demo/Foo")],
+        });
+        (ir, marker)
+    }
+
+    #[test]
+    fn a_marker_call_without_planned_code_falls_back_to_the_library_expansion() {
+        let (mut ir, marker) = marker_placeholder();
+        specialize_expression_placeholders(&mut ir, &PluginContext::default());
+        let IrExpr::Block { stmts, value } = ir.expr(marker) else {
+            panic!(
+                "the marker is replaced by its expansion: {:?}",
+                ir.expr(marker)
+            );
+        };
+        assert_eq!(stmts.len(), 1);
+        assert!(matches!(ir.expr(stmts[0]), IrExpr::GetValue(0)));
+        assert!(matches!(
+            ir.expr(value.expect("value")),
+            IrExpr::GetValue(1)
+        ));
+    }
+
     #[test]
     fn surviving_placeholder_declines_emit() {
         // A placeholder that reaches the JVM emitter (plugin never ran) must make the file decline,
         // not miscompile. `run` here is a non-`@Serializable` no-op, so the marker survives.
-        let (mut ir, _mid, _) = placeholder("encodeToString");
+        let (mut ir, _marker) = marker_placeholder();
         assert!(
             !crate::jvm::emission_readiness::jvm_can_emit(&ir),
             "a surviving PluginPlaceholder must be declined by jvm_can_emit"
@@ -2646,7 +2443,8 @@ mod tests {
         assert_eq!(
             crate::jvm::emission_readiness::first_residual(&ir),
             Some(
-                "an unspecialized `serialization` plugin placeholder `encodeToString`".to_string()
+                "an unspecialized `serialization` plugin placeholder `kotlinx.serialization.serializer.withModule`"
+                    .to_string()
             )
         );
         // After specialization the file is emittable again.

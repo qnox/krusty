@@ -13,10 +13,11 @@
 //! as a synthesized call, so lowering realizes the exact declaration; nothing here looks a member up
 //! again.
 
-use crate::ir::{ExprId, IrFile};
+use crate::ir::{ExprId, IrExpr, IrFile};
 use crate::plugins::{
     FrontendExpressionContext, FrontendResolvedSingletonCall, FrontendSelectedCall, PluginContext,
-    PluginExpressionPlan, PluginSynthesizedOperand,
+    PluginExpressionPlan, PluginMarkerStub, PluginOperationPlan, PluginReifiedMarker,
+    PluginSynthesizedOperand,
 };
 use crate::types::{type_name, Ty, TyKind, TypeName};
 
@@ -29,23 +30,24 @@ pub(super) const ACCESSOR_NAME: &str = "serializer";
 const CONSTRUCTED: &str = "constructedSerializer";
 const NULLABLE: &str = "nullableSerializer";
 const GENERAL: &str = "typeSerializer";
+const MODULE_RECEIVER: &str = "moduleSerializer";
+const SERIALIZERS_MODULE_FQ: &str = "kotlinx/serialization/modules/SerializersModule";
 
-/// Plan a standalone `kotlinx.serialization.serializer<T>()` intrinsic call directly into the
-/// synthesized serializer expression it selects, without emitting a placeholder call referencing the
-/// `SerializersKt` file facade.
+/// Plan a `kotlinx.serialization.serializer<T>()` intrinsic call directly into the synthesized
+/// serializer expression it selects, without emitting a placeholder call referencing the
+/// `SerializersKt` file facade. The `SerializersModule.serializer<T>()` form is the same intrinsic:
+/// kotlinc evaluates its receiver, drops it, and builds the serializer the same way.
 pub(super) fn plan_call(
     ctx: &FrontendExpressionContext<'_>,
     call: &FrontendSelectedCall,
 ) -> Option<PluginExpressionPlan> {
     let signature = call.generic_sig.as_ref()?;
     if call.implementation.is_some()
-        || call.explicit_receiver.is_some()
         || call.implicit_receiver.is_some()
         || call.top_level_package != Some(type_name("kotlinx/serialization"))
         || call.name != ACCESSOR_NAME
         || !call.params.is_empty()
         || !call.inline.can_inline()
-        || signature.receiver.is_some()
         || signature.formals.len() != 1
         || !signature.params.is_empty()
         || signature.ret.kotlin_class_internal() != Some(type_name(KSERIALIZER_FQ))
@@ -56,7 +58,109 @@ pub(super) fn plan_call(
         return None;
     };
     let operand = plan(ctx, *serialized)?;
-    general_leaves_supported(ctx, &operand).then_some(PluginExpressionPlan::Synthesized(operand))
+    if !general_leaves_supported(ctx, &operand) {
+        return None;
+    }
+    match (call.explicit_receiver, signature.receiver) {
+        (None, None) => Some(PluginExpressionPlan::Synthesized(operand)),
+        (Some((receiver, receiver_ty)), Some(declared))
+            if declared.kotlin_class_internal() == Some(type_name(SERIALIZERS_MODULE_FQ)) =>
+        {
+            Some(PluginExpressionPlan::Operation(PluginOperationPlan {
+                plugin: "serialization",
+                operation: MODULE_RECEIVER,
+                data: Vec::new(),
+                types: Vec::new(),
+                implicit_receiver: false,
+                operands: vec![(receiver, receiver_ty)],
+                synthesized: vec![operand],
+            }))
+        }
+        _ => None,
+    }
+}
+
+/// The stubs kotlinx.serialization's library bodies leave for `serializer<T>()` (the reified
+/// `kotlinx.serialization.serializer` inline functions): kotlinc's
+/// `SerializationJvmIrIntrinsicSupport.rewritePluginDefinedOperationMarker` removes each stub and
+/// puts the intrinsic serializer of `T` there. The `withModule` form's stub reads the module the
+/// body stored before the marker; the intrinsic ignores it.
+const MARKER_STUBS: &[PluginMarkerStub] = &[
+    PluginMarkerStub {
+        marker: "kotlinx.serialization.serializer.simple",
+        consumed: 1,
+        reads_loaded_operand: false,
+    },
+    PluginMarkerStub {
+        marker: "kotlinx.serialization.serializer.withModule",
+        consumed: 3,
+        reads_loaded_operand: true,
+    },
+];
+
+/// The marker a dependency's `serializer<T>()` declaration is, when `callable` is one of the two
+/// inline functions a library body calls for it: the top-level `serializer<T>()` (`simple`) and
+/// `SerializersModule.serializer<T>()` (`withModule`). A target that expands the library body
+/// from KLIB IR finds these calls where the JVM finds the stubs.
+pub(super) fn marker_of(
+    callable: &crate::libraries::ExternalCallableRealization,
+) -> Option<crate::ir::ReifiedMarkerFunction> {
+    let library = &callable.callable;
+    let signature = library.generic_sig.as_ref()?;
+    if callable.declaration_owner
+        != Some(crate::types::SemanticCallableOwner::Package(type_name(
+            "kotlinx/serialization",
+        )))
+        || library.name != ACCESSOR_NAME
+        || !library.inline.can_inline()
+        || signature.formals.len() != 1
+        || !signature.params.is_empty()
+        || signature.ret.kotlin_class_internal() != Some(type_name(KSERIALIZER_FQ))
+    {
+        return None;
+    }
+    let marker = match signature.receiver {
+        None => &MARKER_STUBS[0],
+        Some(receiver)
+            if receiver.kotlin_class_internal() == Some(type_name(SERIALIZERS_MODULE_FQ)) =>
+        {
+            &MARKER_STUBS[1]
+        }
+        Some(_) => return None,
+    };
+    Some(crate::ir::ReifiedMarkerFunction {
+        plugin: "serialization",
+        marker,
+    })
+}
+
+/// Plan the serializer each reified type argument of an inline kotlinx.serialization function
+/// gets where the library body asks for `serializer<T>()`.
+pub(super) fn plan_markers(
+    ctx: &FrontendExpressionContext<'_>,
+    call: &FrontendSelectedCall,
+) -> Option<Vec<PluginReifiedMarker>> {
+    if !call.inline.can_inline()
+        || call.name == ACCESSOR_NAME
+        || !call.owner.starts_with("kotlinx/serialization")
+    {
+        return None;
+    }
+    let markers = call
+        .type_arguments
+        .iter()
+        .enumerate()
+        .filter_map(|(type_parameter, argument)| {
+            let operand = plan(ctx, (*argument)?)?;
+            general_leaves_supported(ctx, &operand).then_some(PluginReifiedMarker {
+                type_parameter,
+                argument: (*argument)?,
+                stubs: MARKER_STUBS,
+                operand,
+            })
+        })
+        .collect::<Vec<_>>();
+    (!markers.is_empty()).then_some(markers)
 }
 
 fn general_leaves_supported(
@@ -270,6 +374,26 @@ pub(super) fn specialize(
     types: &[Ty],
 ) -> bool {
     match (kind, exprs, data, types) {
+        // A marker call of a library body the plugin planned no code for: the library's own
+        // expansion, after the statements that run before it.
+        (marker, [expansion, evaluated @ ..], [], [_])
+            if MARKER_STUBS.iter().any(|stub| stub.marker == marker) =>
+        {
+            ir.exprs[index] = IrExpr::Block {
+                stmts: evaluated.to_vec(),
+                value: Some(*expansion),
+            };
+            true
+        }
+        (MODULE_RECEIVER, [receiver, serializer], [], []) => {
+            // The receiver is evaluated for its effects and dropped; the serializer is the value.
+            ir.exprs[index] = IrExpr::Block {
+                stmts: vec![*receiver],
+                value: Some(*serializer),
+            };
+            ir.set_physical_type(index as ExprId, super::class_ty(KSERIALIZER_FQ));
+            true
+        }
         (CONSTRUCTED, arguments, [serializer], []) => {
             // The intrinsic constructs the runtime serializer directly over its operands, without
             // narrowing them.
@@ -299,7 +423,7 @@ pub(super) fn specialize(
             }
             true
         }
-        (CONSTRUCTED | NULLABLE | GENERAL, ..) => true,
+        (MODULE_RECEIVER | CONSTRUCTED | NULLABLE | GENERAL, ..) => true,
         _ => false,
     }
 }

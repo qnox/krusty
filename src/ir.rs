@@ -19,7 +19,9 @@ use crate::types::{Ty, TypeName, TypeNameList};
 
 mod checked_klib_facts;
 mod function_facts;
-pub use function_facts::{FunctionFactColumn, FunctionFacts, IrVersionWrapper};
+pub use function_facts::{
+    FunctionFactColumn, FunctionFacts, IrVersionWrapper, ReifiedMarkerFunction,
+};
 mod checked_klib_sam;
 pub(crate) use checked_klib_facts::{CheckedKlibDependencyFacts, CheckedKlibTypeFacts};
 pub(crate) use checked_klib_sam::{CheckedKlibSamDeclaration, KlibSamKey};
@@ -1528,6 +1530,20 @@ impl InlineLambdaPlacement {
     }
 }
 
+/// The operand a plugin substitutes for its markers under one reified type parameter of an inlined
+/// compiled body; see [`IrFile::reified_plugin_markers`].
+#[derive(Clone, Debug)]
+pub struct IrReifiedPluginMarker {
+    /// Position of the reified type parameter among the callee's declared type parameters.
+    pub type_parameter: usize,
+    /// The type argument the call binds it to, which `operand` is planned for.
+    pub argument: Ty,
+    /// The callee's name for it, as its body's markers carry it.
+    pub parameter: String,
+    pub stubs: &'static [crate::plugins::PluginMarkerStub],
+    pub operand: ExprId,
+}
+
 /// One lowered source file (`IrFile`) — its arenas. Index-based, bulk-freeable.
 #[derive(Default)]
 pub struct IrFile {
@@ -2528,6 +2544,11 @@ pub struct IrFile {
     /// declaration keeps the callee's `reifiedOperationMarker` for the host's caller to specialize.
     /// This is the classpath analogue of the IR inliner's same-file `reified_subst`.
     pub reified_call_subst: crate::fx_hash::HashMap<u32, Vec<(String, Ty)>>,
+    /// Call `ExprId` → what a plugin substitutes for its markers in the compiled body the call
+    /// inlines, one operand per reified type parameter the plugin answers for. A backend emits the
+    /// operand where the body's marker stood; the inliner it hands the code to never learns what the
+    /// marker meant.
+    pub reified_plugin_markers: crate::fx_hash::HashMap<u32, Vec<IrReifiedPluginMarker>>,
     /// The JVM reified-operation markers recorded per catch and per array creation.
     pub reified_markers: reified_markers::ReifiedMarkers,
     lambda_exits: lambda_exits::LambdaExits,

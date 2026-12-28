@@ -514,6 +514,17 @@ pub struct FirCall {
     pub delegated_forwarder: Option<super::ResolvedDelegatedMemberId>,
 }
 
+/// What a frontend plugin substitutes for its markers in the compiled body a call inlines: the
+/// checked operand that replaces them, and the marker shapes it answers for, under the reified
+/// type parameter at `type_parameter` among the callee's declared type parameters.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FirReifiedPluginMarker {
+    pub type_parameter: usize,
+    pub argument: crate::types::Ty,
+    pub stubs: &'static [crate::plugins::PluginMarkerStub],
+    pub operand: FirExprId,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct LocalBinding {
     pub(crate) value: LocalValueId,
@@ -1670,6 +1681,8 @@ pub struct FirBody {
     /// Calls whose value carries kotlinc's `EnhancedNullability`: a Java result enhanced to not-null
     /// by the declarations it overrides. The checker decides it for every consumer; targets realize it.
     enhanced_results: HashSet<FirExprId>,
+    /// Plugin substitutions for the markers in the compiled body each call inlines.
+    reified_plugin_markers: HashMap<FirExprId, Box<[FirReifiedPluginMarker]>>,
     /// Loop variables a destructuring `for ((a, b) in xs)` binds: compiler-generated containers
     /// that only the prepended destructuring reads, with no source identity.
     destructuring_loop_containers: HashSet<LocalValueId>,
@@ -1780,6 +1793,7 @@ impl FirBody {
             direct_suspension: false,
             debug_value_names: HashMap::default(),
             enhanced_results: HashSet::default(),
+            reified_plugin_markers: HashMap::default(),
             destructuring_loop_containers: HashSet::default(),
             foldable_temporaries: HashSet::default(),
             debug_lines: Default::default(),
@@ -2004,6 +2018,24 @@ impl FirBody {
 
     pub fn mark_enhanced_result(&mut self, expression: FirExprId) {
         self.enhanced_results.insert(expression);
+    }
+
+    pub fn record_reified_plugin_markers(
+        &mut self,
+        call: FirExprId,
+        markers: Box<[FirReifiedPluginMarker]>,
+    ) {
+        let previous = self.reified_plugin_markers.insert(call, markers);
+        assert!(
+            previous.is_none(),
+            "a call publishes its plugin markers only once"
+        );
+    }
+
+    pub fn reified_plugin_markers(&self, call: FirExprId) -> &[FirReifiedPluginMarker] {
+        self.reified_plugin_markers
+            .get(&call)
+            .map_or(&[], |markers| markers)
     }
 
     pub fn is_enhanced_result(&self, expression: FirExprId) -> bool {
@@ -2870,6 +2902,11 @@ impl FirBody {
             + self.destructuring_loop_containers.len() * std::mem::size_of::<LocalValueId>()
             + self.foldable_temporaries.len() * std::mem::size_of::<LocalValueId>()
             + self.enhanced_results.len() * std::mem::size_of::<FirExprId>()
+            + self
+                .reified_plugin_markers
+                .values()
+                .map(|markers| markers.len() * std::mem::size_of::<FirReifiedPluginMarker>())
+                .sum::<usize>()
             + self.debug_lines.payload_bytes()
             + self.default_values.len() * std::mem::size_of::<FirDefaultValue>()
             + self.context_receiver_types.len() * std::mem::size_of::<ResolvedTy>()

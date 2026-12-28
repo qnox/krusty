@@ -233,6 +233,7 @@ fn lower(
         compiler_implemented: &|callee| {
             super::dependency_inline_templates::compiler_implemented(platform, plugins, callee)
         },
+        reified_marker: &|callable| plugins.reified_marker_of(callable),
     };
     lower_serialized_inline_template(ir, selected, prepared, callees)?
         .map(|template| template.function)

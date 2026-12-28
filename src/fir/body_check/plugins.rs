@@ -71,6 +71,42 @@ impl BodyFirChecker<'_> {
         )
     }
 
+    /// Check the operands a plugin plans for the markers in the compiled body `call` inlines. The
+    /// call stays the ordinary selected call; the operands travel beside it.
+    pub(super) fn record_reified_plugin_markers(
+        &mut self,
+        source: ExprId,
+        call: FirExprId,
+    ) -> Result<(), BodyCheckFailure> {
+        let info = self.info;
+        let Some(markers) = info.reified_plugin_markers.get(&source) else {
+            return Ok(());
+        };
+        if !matches!(
+            self.body.expr(call).map(|expression| &expression.kind),
+            Some(FirExprKind::Call(_))
+        ) {
+            return Ok(());
+        }
+        let cause = self.expression_origin(source)?;
+        let span = self
+            .file
+            .expr_span(source)
+            .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
+        let mut checked = Vec::with_capacity(markers.len());
+        for marker in markers {
+            checked.push(crate::fir::FirReifiedPluginMarker {
+                type_parameter: marker.type_parameter,
+                argument: marker.argument,
+                stubs: marker.stubs,
+                operand: self.synthesized_plugin_operand(span, cause, marker.operand.clone())?,
+            });
+        }
+        self.body
+            .record_reified_plugin_markers(call, checked.into_boxed_slice());
+        Ok(())
+    }
+
     fn plugin_operand_origin(&mut self, cause: OriginId) -> OriginId {
         let origin = self
             .origins

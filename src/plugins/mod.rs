@@ -50,6 +50,34 @@ pub enum PluginExpressionPlan {
     Synthesized(PluginSynthesizedOperand),
 }
 
+/// What a plugin substitutes for its plugin-defined operation markers in the body of a reified
+/// inline dependency function, kotlinc's `ReifiedTypeInliner.processPlugin`. The body loads a
+/// marker string for one of its reified type parameters; the inliner removes the marker and the
+/// stub instructions the library leaves after it, and puts the code of `operand` there. The
+/// inliner knows nothing of what the marker means: the plugin that defines it plans it.
+#[derive(Clone, Debug)]
+pub struct PluginReifiedMarker {
+    /// Position of the reified type parameter among the callee's declared type parameters.
+    pub type_parameter: usize,
+    /// The type argument the call binds it to, which `operand` is planned for.
+    pub argument: Ty,
+    /// The marker strings a body may load for it, each with the shape of the stub it leaves.
+    pub stubs: &'static [PluginMarkerStub],
+    pub operand: PluginSynthesizedOperand,
+}
+
+/// The shape of the library stub a plugin-defined marker leaves in a body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PluginMarkerStub {
+    /// The marker string the library body loads before its magic call.
+    pub marker: &'static str,
+    /// How many instructions of the library's stub follow the magic call.
+    pub consumed: usize,
+    /// Whether the first of those instructions loads a local the replacement reads back (the
+    /// module a plugin-defined operation was handed).
+    pub reads_loaded_operand: bool,
+}
+
 /// Payload for a plugin-owned expression operation over source and synthesized operands.
 #[derive(Clone, Debug)]
 pub struct PluginOperationPlan {
@@ -821,6 +849,16 @@ pub trait IrPlugin: Send + Sync {
     ) {
     }
 
+    /// Plan what replaces this plugin's markers in the compiled body of an inline dependency
+    /// function once its reified type arguments are fixed. The call itself stays an ordinary
+    /// selected call; only the body's marked operations change.
+    fn plan_reified_markers(
+        &self,
+        _ctx: &FrontendExpressionContext<'_>,
+        _plans: &mut Vec<(crate::ast::ExprId, Vec<PluginReifiedMarker>)>,
+    ) {
+    }
+
     /// Report a source class the plugin rejects, as kotlinc's plugin checkers do. This runs in the
     /// frontend, so a rejected class never reaches backend generation.
     fn check_frontend_class(
@@ -897,6 +935,16 @@ pub trait IrPlugin: Send + Sync {
     /// plugin instead of expanding an inline declaration from its serialized body.
     fn replaces_dependency_calls_of(&self, _owner: crate::types::SemanticCallableOwner) -> bool {
         false
+    }
+
+    /// The marker `callable` is, when it is an inline dependency function this plugin defines a
+    /// marker for: a library body that calls it asks the plugin for the code that replaces the
+    /// call, per reified type argument (see [`PluginReifiedMarker`]).
+    fn reified_marker_of(
+        &self,
+        _callable: &crate::libraries::ExternalCallableRealization,
+    ) -> Option<crate::ir::ReifiedMarkerFunction> {
+        None
     }
 
     /// As [`Self::replaces_dependency_calls_of`], for a plugin that replaces the calls of single
@@ -1689,6 +1737,16 @@ impl PluginHost {
             .any(|plugin| plugin.replaces_dependency_calls_of(owner))
     }
 
+    /// The marker a registered plugin defines `callable` as, with that plugin's name.
+    pub fn reified_marker_of(
+        &self,
+        callable: &crate::libraries::ExternalCallableRealization,
+    ) -> Option<crate::ir::ReifiedMarkerFunction> {
+        self.plugins
+            .iter()
+            .find_map(|plugin| plugin.reified_marker_of(callable))
+    }
+
     /// Whether a registered plugin [replaces the calls of the function `name` of
     /// `owner`](IrPlugin::replaces_dependency_function).
     pub fn replaces_dependency_function(
@@ -1799,6 +1857,17 @@ impl PluginHost {
         self.plugins
             .iter()
             .find_map(|plugin| plugin.declared_serializable_elements(class))
+    }
+
+    pub fn plan_reified_markers(
+        &self,
+        ctx: &FrontendExpressionContext<'_>,
+    ) -> Vec<(crate::ast::ExprId, Vec<PluginReifiedMarker>)> {
+        let mut plans = Vec::new();
+        for plugin in &self.plugins {
+            plugin.plan_reified_markers(ctx, &mut plans);
+        }
+        plans
     }
 
     pub fn plan_frontend_expressions(
