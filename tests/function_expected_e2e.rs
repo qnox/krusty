@@ -91,3 +91,11 @@ fn a_member_function_used_as_a_value_is_function_call_expected() {
                           fun use(holder: Holder) {\n    holder.size\n    (holder as Any as java.lang.CharSequence).length\n}\n";
     common::assert_named_error_blocks_match_kotlinc(&[("FunctionCallExpected.kt", SOURCE)]);
 }
+
+/// A Kotlin property realized by a JVM method is not also callable as that method: `length()` on
+/// a `CharSequence` or `String` invokes the `Int`. The explicit Java class keeps its method.
+#[test]
+fn a_mapped_property_is_not_invoked_through_its_realizing_method() {
+    const SOURCE: &str = "fun use(s: String, c: CharSequence, j: java.lang.String, k: java.lang.CharSequence) {\n    s.length()\n    c.length()\n    j.length()\n    k.length()\n}\n";
+    common::assert_named_error_blocks_match_kotlinc(&[("MappedPropertyInvocation.kt", SOURCE)]);
+}

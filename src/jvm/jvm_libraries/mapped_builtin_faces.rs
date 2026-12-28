@@ -28,17 +28,25 @@ impl JvmLibraries {
             if let Some(kotlin) =
                 crate::jvm::jvm_class_map::jvm_collection_to_kotlin_mutable_type_name(owner)
                     .or_else(|| {
-                        (owner != root)
-                            .then(|| {
-                                crate::jvm::jvm_class_map::jvm_to_kotlin_builtin_metadata_name(
-                                    owner,
-                                )
-                            })
-                            .flatten()
+                        // The mapped class's own scope renames nothing, except that the Kotlin
+                        // spelling (not the explicit Java class) realizes its Kotlin properties with
+                        // the JVM methods: `kotlin.CharSequence.length` is `length()`.
+                        (owner != root
+                            || !crate::jvm::jvm_class_map::is_explicit_jvm_spelling(internal))
+                        .then(|| {
+                            crate::jvm::jvm_class_map::jvm_to_kotlin_builtin_metadata_name(owner)
+                        })
+                        .flatten()
                     })
             {
                 for mapping in self.cp.mapped_builtin_members_name(kotlin) {
                     if mapping.physical_owner != owner {
+                        continue;
+                    }
+                    if owner == root
+                        && !mapping.is_property()
+                        && !crate::jvm::jvm_class_map::is_mapped_collection_face(owner)
+                    {
                         continue;
                     }
                     // The Java classifier being built keeps the methods that realize its own

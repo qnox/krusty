@@ -5079,13 +5079,17 @@ impl<'a> Checker<'a> {
                 }
             }
             if property_ty != Ty::Error {
-                self.diags.error(
-                    self.call_callee_name_span(call),
-                    format!(
-                        "expression '{name}' of type '{}' cannot be invoked as a function. Function 'invoke()' is not found.",
-                        property_ty.source_name()
-                    ),
-                );
+                {
+                    let message = crate::diagnostic_wording::function_expected(
+                        name,
+                        &property_ty.source_name(),
+                    );
+                    self.diags.error_named(
+                        self.call_callee_name_span(call),
+                        message.name,
+                        message.message,
+                    );
+                }
             }
             return ClassifierValueCall::Checked(Ty::Error);
         }
@@ -8140,13 +8144,17 @@ impl<'a> Checker<'a> {
                             return ret;
                         }
                         if value_ty != Ty::Error {
-                            self.diags.error(
-                                self.call_callee_name_span(call),
-                                format!(
-                                    "expression '{name}' of type '{}' cannot be invoked as a function. Function 'invoke()' is not found.",
-                                    value_ty.source_name()
-                                ),
-                            );
+                            {
+                                let message = crate::diagnostic_wording::function_expected(
+                                    &name,
+                                    &value_ty.source_name(),
+                                );
+                                self.diags.error_named(
+                                    self.call_callee_name_span(call),
+                                    message.name,
+                                    message.message,
+                                );
+                            }
                         }
                         return Ty::Error;
                     }
@@ -8998,14 +9006,17 @@ impl<'a> Checker<'a> {
                         }
                     }
                     if property_ty != Ty::Error {
-                        self.diags.error(
-                            self.call_callee_name_span(call),
-                            format!(
-                                "expression '{name}' of type '{}' cannot be invoked as a function. \
-                                 Function 'invoke()' is not found.",
-                                property_ty.source_name()
-                            ),
-                        );
+                        {
+                            let message = crate::diagnostic_wording::function_expected(
+                                &name,
+                                &property_ty.source_name(),
+                            );
+                            self.diags.error_named(
+                                self.call_callee_name_span(call),
+                                message.name,
+                                message.message,
+                            );
+                        }
                     }
                     return Ty::Error;
                 }
