@@ -794,9 +794,27 @@ impl BodyLowering<'_, '_, '_> {
                                     signature,
                                 )
                             {
-                                if let Some(realized) = self.implemented_member(
-                                    internal, *target, signature, receiver, args, *ret,
-                                ) {
+                                self.frame_iterator_site = self.keeps_loop_iterator_in_frame(site);
+                                let realized = self.implemented_member(
+                                    internal,
+                                    *target,
+                                    signature,
+                                    super::lists::MemberOperands {
+                                        receiver,
+                                        args,
+                                        ret: *ret,
+                                    },
+                                    realization
+                                        .owner_is_interface
+                                        .then(|| realization.member_slot_identity())
+                                        .flatten()
+                                        .or_else(|| {
+                                            realization.overridden_interface_slots.first().cloned()
+                                        })
+                                        .map(|identity| (identity, params.as_slice())),
+                                );
+                                self.frame_iterator_site = false;
+                                if let Some(realized) = realized {
                                     return realized;
                                 }
                                 if let Some(realized) =

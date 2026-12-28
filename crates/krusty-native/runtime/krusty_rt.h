@@ -1535,7 +1535,8 @@ kt_int kt_compare_double(kt_double a, kt_double b);
    (Kotlin's TOTAL order for the floating ones), a string by UTF-16 unit, the unsigned integers read
    unsigned. The interface dispatcher routes program classes to their linked implementations.
    Two runtime values of different types raise `ClassCastException`, as the JVM does. */
-kt_boolean kt_has_builtin_order(KRef object);
+KT_NEVER_THROWS kt_boolean kt_has_builtin_order(KRef object);
+kt_boolean kt_has_no_interface_table(KRef object);
 kt_int kt_compare_any(KRef a, KRef b);
 
 /* The `kotlin.Unit` singleton. */
