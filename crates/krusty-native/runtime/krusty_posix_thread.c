@@ -108,6 +108,13 @@ void kt_os_thread_begin(void) {
     kt_os_thread_set(block);
 }
 
+void kt_os_thread_bind(KThread *thread) {
+    KOsThread *block = kt_os_thread_self();
+    if (block != NULL) {
+        block->record = thread;
+    }
+}
+
 void kt_os_thread_end(void) {
     KOsThread *self = kt_os_thread_self();
     if (self != &kt_main_os_thread && self->mapping == NULL) {
@@ -207,6 +214,7 @@ __attribute__((noreturn)) static void kt_os_thread_main(void *start) {
     /* The runtime's record of the thread lasts as long as the thread, so Kotlin run by the routine
        keeps its thread-local objects across every callback into it. */
     self->lifetime = kt_thread_lifetime_begin();
+    self->record = self->lifetime;
     kt_os_thread_finish(self, self->routine(self->argument));
 }
 

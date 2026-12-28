@@ -112,6 +112,9 @@ struct KOsThread {
     /* The exception in flight on this thread when the program runs its threads in parallel
        (`-Xnative-parallel`); compiled code reads it at `KT_OS_THREAD_PENDING_OFFSET`. */
     void *pending;
+    /* The runtime's record of the thread (`KThread`), set where the thread attaches to the
+       runtime; compiled code finds it at `KT_OS_THREAD_RECORD_OFFSET`. */
+    KThread *record;
     int error;
     /* Cleared by the kernel, and woken, when the thread ends: what `pthread_join` waits on. */
     uint32_t running;
@@ -134,6 +137,7 @@ struct KOsThread {
 };
 
 _Static_assert(offsetof(KOsThread, pending) == 8, "compiled code reads the pending exception at offset 8");
+_Static_assert(offsetof(KOsThread, record) == 16, "compiled code reads the thread record at offset 16");
 
 #define KT_OS_THREAD_JOINABLE 0
 #define KT_OS_THREAD_DETACHED 1

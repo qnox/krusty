@@ -79,6 +79,7 @@ char **kt_process_environment(void) { return kt_envp; }
    program links it, replaces these with the strong definitions that do. */
 __attribute__((weak)) void kt_os_thread_begin(void) {}
 __attribute__((weak)) void kt_os_thread_end(void) {}
+__attribute__((weak)) void kt_os_thread_bind(KThread *thread) { (void)thread; }
 
 /* ---- text from outside ------------------------------------------------------------------------
 

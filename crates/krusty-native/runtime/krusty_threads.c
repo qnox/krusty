@@ -623,6 +623,7 @@ void kt_runtime_init(void *stack_bottom) {
     kt_running = kt_thread_new((uintptr_t)stack_bottom, kt_current_thread_id());
     kt_running->number = KT_MAIN_THREAD;
     kt_running->persistent = true;
+    kt_os_thread_bind(kt_running);
 }
 
 /* ---- out to foreign code -----------------------------------------------------------------------
@@ -1021,6 +1022,7 @@ static void kt_thread_main(void *start) {
     kt_os_thread_begin();
     kt_lock();
     kt_running = thread;
+    kt_os_thread_bind(thread);
     thread->tid = kt_current_thread_id();
     thread->stack_bottom = (uintptr_t)&bottom;
     thread->released = false;
