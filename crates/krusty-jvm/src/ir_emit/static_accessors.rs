@@ -831,8 +831,13 @@ pub(super) fn plan(
                     if facade_context {
                         facade_functions.extend(first_use..uses.len());
                     }
+                    // A lifted body follows the members wherever it stands. A class written in a
+                    // lifted lambda follows them only outside the facade's own code, whose
+                    // classes are all lowered in source order.
                     if lifted_bodies.contains(&root)
-                        || owner.is_some_and(|owner| classes_in_lifted_lambdas.contains(&owner))
+                        || (!facade_context
+                            && owner
+                                .is_some_and(|owner| classes_in_lifted_lambdas.contains(&owner)))
                     {
                         lifted_uses.extend(first_use..uses.len());
                     }
