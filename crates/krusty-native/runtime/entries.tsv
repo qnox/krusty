@@ -343,6 +343,7 @@ kt_rem_long	allocates
 kt_rem_uint	allocates
 kt_rem_ulong	allocates
 kt_render	allocates
+kt_report_unhandled	yields
 kt_report_uncaught	allocates
 kt_require	allocates
 kt_result_box	allocates
