@@ -1066,7 +1066,10 @@ impl Emitter<'_> {
                 || array_temporary_initializer)
                 .then(|| self.ir.source_line(arg))
                 .flatten()
-                .filter(|_| crate::line_numbers::inlined_call_marks_where_it_starts(self.ir, arg))
+                .filter(|_| {
+                    crate::line_numbers::inlined_call_marks_where_it_starts(self.ir, arg)
+                        || code.line_forgotten()
+                })
                 .map(|line| self.mapped_expression_line(arg, line));
             let restored = implicit_reference_coercion::emit(
                 self.ir.expr(arg),

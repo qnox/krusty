@@ -434,8 +434,25 @@ fn collect_tail_calls(
                 recurse(arg, None, false, found);
             }
         }
+        // A call's result can cross two checked reads: the declaration's own, then the substituted
+        // type's. kotlinc returns the callee's result as it is through every one of them.
+        &IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } if coerces_tail_call(ir, arg, tail_calls) => {
+            if let Some(slot) = slot.filter(|_| !immediate_return) {
+                found.push((expression, slot));
+            }
+        }
         _ => {}
     }
+}
+
+/// Whether `expression` is a tail call under one or more implicit coercions.
+fn coerces_tail_call(ir: &IrFile, expression: ExprId, tail_calls: &[ExprId]) -> bool {
+    let produced = crate::call_result_boundaries::through_implicit_coercions(ir, expression);
+    produced != expression && tail_calls.contains(&produced)
 }
 
 /// kotlinc's `findTailCall` over one block's statements: the first `return`, unless it is a `Unit`
@@ -534,6 +551,50 @@ mod tests {
             1,
             "the arm that does not return gets one"
         );
+    }
+
+    #[test]
+    fn a_tail_call_under_two_coercions_is_returned_from_its_branch() {
+        let mut ir = IrFile::with_package(None);
+        let cond = ir.add_expr(IrExpr::Const(IrConst::Boolean(true)));
+        let call = dummy_call(&mut ir, Ty::obj("demo/Value"));
+        let declared = ir.add_expr(IrExpr::type_op(
+            IrTypeOp::ImplicitCoercion,
+            call,
+            Ty::obj("demo/Value"),
+        ));
+        let substituted = ir.add_expr(IrExpr::type_op(
+            IrTypeOp::ImplicitCoercion,
+            declared,
+            Ty::obj("demo/Value"),
+        ));
+        let other = ir.add_expr(IrExpr::Const(IrConst::Null));
+        let branch = ir.add_expr(IrExpr::Block {
+            stmts: Vec::new(),
+            value: Some(substituted),
+        });
+        let when_expr = ir.add_expr(IrExpr::When {
+            branches: vec![(Some(cond), branch), (None, other)],
+            origin: IrWhenOrigin::If,
+        });
+        let ret = ir.add_expr(IrExpr::Return(Some(when_expr)));
+        let body = ir.add_expr(IrExpr::Block {
+            stmts: vec![ret],
+            value: None,
+        });
+
+        return_tail_calls(&mut ir, body, &[call], false, None);
+        let IrExpr::When { branches, .. } = ir.expr(when_expr) else {
+            panic!("expected when");
+        };
+        let IrExpr::Block {
+            value: Some(returned),
+            ..
+        } = ir.expr(branches[0].1)
+        else {
+            panic!("expected a block ending in a return");
+        };
+        assert!(matches!(ir.expr(*returned), IrExpr::Return(Some(value)) if *value == substituted));
     }
 
     #[test]

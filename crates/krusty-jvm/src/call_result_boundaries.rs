@@ -20,6 +20,21 @@ pub(super) fn terminal_call(exprs: &[IrExpr], mut expression: ExprId) -> Option<
     }
 }
 
+/// `expression` beneath every implicit coercion over it. A generic result can cross several: the
+/// declaration's own checked read, then the substituted type's, then a consumer's. A pass that
+/// asks what a value is produced by peels them all, never one layer.
+pub(super) fn through_implicit_coercions(ir: &IrFile, mut expression: ExprId) -> ExprId {
+    while let Some(IrExpr::TypeOp {
+        op: IrTypeOp::ImplicitCoercion,
+        arg,
+        ..
+    }) = ir.exprs.get(expression as usize)
+    {
+        expression = *arg;
+    }
+    expression
+}
+
 /// Find the declaration producer through operations that retain its value. A null assertion
 /// checks the same slot; an expanded inline region has replaced the declaration producer.
 pub(super) fn declaration_result_call(ir: &IrFile, mut expression: ExprId) -> Option<ExprId> {
