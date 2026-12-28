@@ -263,6 +263,7 @@ mod elvis_expression;
 mod integer_literal_types;
 mod local_callable_value;
 mod module_export_usage;
+mod restricted_suspension;
 mod type_test_narrowing;
 use type_test_narrowing::TypeTest;
 mod enum_entries;
@@ -388,6 +389,7 @@ mod declaration_publication;
 mod declaring_receivers;
 mod enhanced_values;
 mod lambda_info;
+mod local_function_receiver_uses;
 use declaration_publication::inferred_declaration_ty;
 pub use lambda_info::{LambdaCapture, LambdaInfo};
 mod overload_diagnostics;
@@ -398,7 +400,7 @@ use parameter_defaults::{DeclaredParameter, DefaultParameterChecks, ParameterDef
 mod platform_value_narrowing;
 mod value_classes;
 use platform_value_narrowing::ParameterTypeExpectation;
-pub use platform_value_narrowing::PlatformNarrowing;
+pub use platform_value_narrowing::{PlatformNarrowing, PlatformNarrowingSite};
 mod plugin_class_checks;
 mod plugin_class_predicate;
 mod plugin_expression_annotations;
@@ -514,7 +516,9 @@ pub(in crate::resolve) use type_spellings::{spelling_of_ref, spelling_of_ref_wit
 mod singleton_receivers;
 pub use singleton_receivers::SingletonValue;
 mod anonymous_capture_remap;
+mod constructor_property_writes;
 mod constructor_receiver_frames;
+use constructor_property_writes::InitializedProperty;
 mod lexical_receivers;
 mod primary_constructor_arguments;
 mod source_constructors;
@@ -1549,7 +1553,7 @@ pub struct TypeInfo {
     /// the non-null world, not later in unrelated code that trusted the declaration. This records the
     /// SEMANTIC narrowing only; which expression shapes carry a runtime guard, and what its failure
     /// says, is lowering's decision (a call result names its callee, a plain value read has no name).
-    pub platform_narrowings: HashMap<ExprId, PlatformNarrowing>,
+    pub platform_narrowings: HashMap<ExprId, PlatformNarrowingSite>,
     /// Calls whose value carries kotlinc's `EnhancedNullability` (see `enhanced_values`).
     pub enhanced_values: crate::fx_hash::HashSet<ExprId>,
     /// The calls each interface delegation's forwarders make on the delegate value, keyed by that
@@ -7209,7 +7213,7 @@ impl<'a> Checker<'a> {
                     let scratch = !self.discover_anonymous_captures;
                     let diagnostics = self.diags.diags.len();
                     self.discover_anonymous_captures = true;
-                    let saved = self.take_body_state();
+                    let saved = self.take_body_state(true);
                     let rechecks_completed =
                         std::mem::replace(&mut self.rechecks_completed_local_methods, true);
                     self.set_anonymous_lexical_class_context(declaration);
@@ -7314,7 +7318,7 @@ impl<'a> Checker<'a> {
                     {
                         self.checked_local_class_declarations.insert(declaration);
                     }
-                    let saved = self.take_body_state();
+                    let saved = self.take_body_state(true);
                     self.set_anonymous_lexical_class_context(declaration);
                     self.check_class(scope, &class, declaration);
                     self.restore_body_state(saved);
@@ -9355,30 +9359,22 @@ impl<'a> Checker<'a> {
                 }
                 let local_overload_rungs =
                     self.lookup_lexical_callable_overload_rungs(scope, &fname);
-                let local_overloads = local_overload_rungs.first().cloned().unwrap_or_default();
+                // The nearest block declaring the name without a receiver: a nearer block's local
+                // extensions wait for their receiver's level.
+                let local_overloads = local_overload_rungs
+                    .iter()
+                    .find(|rung| rung.iter().any(|one| !self.is_local_extension(one)))
+                    .cloned()
+                    .unwrap_or_default();
                 let direct_local_overloads = local_overloads
                     .iter()
-                    .filter(|candidate| match candidate.origin {
-                        LexicalCallableOrigin::Local(statement) => {
-                            matches!(self.file.stmt(statement), Stmt::LocalFun(function) if function.receiver.is_none())
-                        }
-                        LexicalCallableOrigin::Member { .. } => true,
-                    })
-                    .cloned()
-                    .collect::<Vec<_>>();
-                let local_extension_overloads = local_overloads
-                    .iter()
-                    .filter(|candidate| {
-                        matches!(candidate.origin, LexicalCallableOrigin::Local(statement)
-                            if matches!(self.file.stmt(statement), Stmt::LocalFun(function) if function.receiver.is_some()))
-                    })
+                    .filter(|candidate| !self.is_local_extension(candidate))
                     .cloned()
                     .collect::<Vec<_>>();
                 crate::trace_compiler!(
                     "resolve",
-                    "bare call={fname} direct={} extensions={} args={} lexical={:?}",
+                    "bare call={fname} direct={} args={} lexical={:?}",
                     direct_local_overloads.len(),
-                    local_extension_overloads.len(),
                     args.len(),
                     local_overloads
                         .iter()
@@ -9410,11 +9406,8 @@ impl<'a> Checker<'a> {
                 // A singleton local with a context-dependent lambda must be selected before its body
                 // is typed. For ordinary arguments (and for a real overload set), applicability can
                 // be decided now and an empty local level lets the next tower level participate.
-                let local_candidate_count =
-                    direct_local_overloads.len() + local_extension_overloads.len();
-                let local_applicability_known = local_candidate_count > 1
-                    || (!local_extension_overloads.is_empty() && args.is_empty())
-                    || (local_candidate_count == 1
+                let local_applicability_known = direct_local_overloads.len() > 1
+                    || (direct_local_overloads.len() == 1
                         && args.iter().all(|argument| {
                             !matches!(
                                 self.file.expr(*argument),
@@ -9432,17 +9425,15 @@ impl<'a> Checker<'a> {
                         // constructor without the only available signature both loses its own `Int`
                         // argument and emits a false incomplete-capture diagnostic. Generic/open
                         // singleton signatures and real overload sets still use neutral probes.
-                        if local_candidate_count == 1 && local_extension_overloads.is_empty() {
-                            if let Some(candidate) = direct_local_overloads.first() {
-                                if let Some(types) = self.concrete_lexical_candidate_arg_tys(
-                                    scope,
-                                    call,
-                                    args,
-                                    arg_names.as_deref(),
-                                    &candidate.signature,
-                                ) {
-                                    return types;
-                                }
+                        if let [candidate] = direct_local_overloads.as_slice() {
+                            if let Some(types) = self.concrete_lexical_candidate_arg_tys(
+                                scope,
+                                call,
+                                args,
+                                arg_names.as_deref(),
+                                &candidate.signature,
+                            ) {
+                                return types;
                             }
                         }
                         self.arg_tys(scope, args)
@@ -9487,14 +9478,9 @@ impl<'a> Checker<'a> {
                 // Each scope-tower level contributes a candidate set. Select at the first level with
                 // an applicable candidate; an inapplicable local declaration does not prevent the
                 // following SymbolSource/import level from being considered.
-                let mut selected_local_extension = None;
                 let local_function = if local_applicability_known {
                     match bare_local_selection {
                         BareLocalSelection::Direct(selected) => Some(*selected),
-                        BareLocalSelection::Extension { receiver, selected } => {
-                            selected_local_extension = Some((receiver, selected));
-                            None
-                        }
                         BareLocalSelection::None => None,
                         BareLocalSelection::Ambiguous => {
                             if !self.call_already_has_argument_diagnostic(call, args) {
@@ -9645,6 +9631,7 @@ impl<'a> Checker<'a> {
                             }
                             self.mark_context_extension_receiver_used(scope, call, &sources);
                             self.mark_local_function_call(
+                                scope,
                                 call,
                                 ResolvedLocalFunctionCall {
                                     stmt_id,
@@ -9691,6 +9678,7 @@ impl<'a> Checker<'a> {
                             }
                             let ret = sig.ret;
                             self.mark_local_function_call(
+                                scope,
                                 call,
                                 ResolvedLocalFunctionCall {
                                     stmt_id,
@@ -9772,6 +9760,7 @@ impl<'a> Checker<'a> {
                     }
                     let ret = sig.ret;
                     self.mark_local_function_call(
+                        scope,
                         call,
                         ResolvedLocalFunctionCall {
                             stmt_id,
@@ -9779,62 +9768,6 @@ impl<'a> Checker<'a> {
                             provided_arg_count: args.len(),
                             context_args: Vec::new(),
                             receiver: None,
-                            type_arguments,
-                        },
-                    );
-                    return ret;
-                }
-                if let Some((implicit, selected)) = selected_local_extension {
-                    let SelectedLocalExtension {
-                        statement: stmt_id,
-                        signature,
-                        context_args,
-                        bindings,
-                    } = *selected;
-                    let type_arguments =
-                        local_call_applicability::bound_local_type_arguments(&signature, &bindings);
-                    let context_count = signature.context_count.min(signature.params.len());
-                    let trailing_lambda = self.file.call_has_trailing_lambda.contains(&call.0);
-                    let Some(slots) = self.check_local_call_arguments(
-                        scope,
-                        call,
-                        LocalArguments {
-                            args,
-                            names: arg_names.as_deref(),
-                            trailing_lambda,
-                        },
-                        &signature,
-                        context_count,
-                        &fname,
-                    ) else {
-                        return signature.ret;
-                    };
-                    if arg_names.is_some() || trailing_lambda || slots.contains(&None) {
-                        let Some(value_defaults) = self.require_value_parameter_defaults(
-                            call,
-                            &signature.param_defaults,
-                            context_count,
-                            slots.len(),
-                        ) else {
-                            return Ty::Error;
-                        };
-                        if !self.commit_selected_argument_slots(call, slots, value_defaults) {
-                            return Ty::Error;
-                        }
-                    }
-                    self.implicit_receiver_selections
-                        .insert(callee, self.implicit_receiver_selection(implicit));
-                    self.mark_extension_receiver_used(call, implicit);
-                    self.mark_context_extension_receiver_used(scope, call, &context_args);
-                    let ret = signature.ret;
-                    self.mark_local_function_call(
-                        call,
-                        ResolvedLocalFunctionCall {
-                            stmt_id,
-                            sig: signature,
-                            provided_arg_count: args.len(),
-                            context_args,
-                            receiver: Some(callee),
                             type_arguments,
                         },
                     );
@@ -9992,7 +9925,7 @@ impl<'a> Checker<'a> {
                         if self.local_callable_type(scope, name).is_some())
                 });
                 let lexical_value_claims_call =
-                    self.lexical_value_claims_call_with_arguments(scope, &fname, args);
+                    self.lexical_callable_precedes_receivers(scope, &fname, args);
                 let toplevel_partial: Option<Vec<Option<Ty>>> = if !lexical_value_claims_call
                     && (has_lambda_argument
                         || has_callable_ref_argument
@@ -10017,7 +9950,13 @@ impl<'a> Checker<'a> {
                 } else {
                     None
                 };
-                let adapted_outer = has_callable_ref_argument
+                let local_extension_lambda = has_lambda_argument
+                    && self
+                        .lookup_lexical_callable_overload_rungs(scope, &fname)
+                        .iter()
+                        .flatten()
+                        .any(|candidate| self.is_local_extension(candidate));
+                let adapted_outer = (has_callable_ref_argument || local_extension_lambda)
                     .then(|| {
                         self.select_callable_ref_outer_signature(
                             scope,
@@ -10032,7 +9971,7 @@ impl<'a> Checker<'a> {
                                     .call_has_trailing_lambda
                                     .contains(&call.0),
                             },
-                            expected,
+                            (expected, !has_callable_ref_argument),
                         )
                     })
                     .flatten();
@@ -11976,6 +11915,14 @@ impl<'a> Checker<'a> {
                             }
                         }
                     }
+                    if let Some(ret) = self.implicit_local_extension_call(
+                        scope,
+                        associated_site.call_args,
+                        (callee, &fname),
+                        implicit_receiver,
+                    ) {
+                        return ret;
+                    }
                     // A member extension on this same implicit-receiver rung precedes package/import
                     // extensions. If none applies, an already-selected non-import receiver
                     // extension still belongs to THIS rung and must be committed before moving to
@@ -13024,6 +12971,7 @@ impl<'a> Checker<'a> {
             }
             Stmt::LocalFun(f) => {
                 let f = f.clone();
+                self.reject_local_function_in_inline_body(&f);
                 self.with_scoped_capture_identities(|c| c.check_local_fun(scope, &f, s));
             }
             Stmt::LocalTypeAlias(alias) => {
@@ -13544,24 +13492,14 @@ impl<'a> Checker<'a> {
                 receiver_identity, ..
             }) = scoped.map(|binding| binding.origin)
             {
-                // Initializing a `val` in `init` is a stable write: later reads through the same
-                // dispatch receiver see the assigned value's type (`func = {}; func()`).
                 if enum_entry_property.is_none() {
-                    let path = NarrowPath::root_only(scope::PathRoot::Receiver(receiver_identity))
-                        .then(scope::PathProperty {
-                            owner,
-                            name: name.clone(),
-                            ty,
-                            stability: scope::PropertyPathStability::Stable,
-                        });
-                    if let Some(implications) = self.value_implications(scope, value, ty) {
-                        scope.record_value_implications(path.clone(), implications);
-                    }
-                    if let Some(narrowed) =
-                        self.assignment_narrowing(&name, ty, vt, self.span(value))
-                    {
-                        self.record_path_narrowing(scope, path, narrowed);
-                    }
+                    let initialized = InitializedProperty {
+                        receiver_identity,
+                        owner,
+                        name: &name,
+                        ty,
+                    };
+                    self.record_initialized_property(scope, initialized, value, vt);
                 }
                 if let Some(selected) = self
                     .implicit_receivers(scope)
@@ -13754,30 +13692,6 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-    }
-
-    fn is_deferred_constructor_property_write(
-        &self,
-        scope: &CheckerScope<'_>,
-        receiver: ExprId,
-        name: &str,
-        owner: TypeName,
-    ) -> bool {
-        matches!(self.file.expr(receiver), Expr::Name(this) if this == "this")
-            && scope.ancestors().any(|rung| {
-                rung.own_binding(name, Ns::Value)
-                    .and_then(|binding| binding.value())
-                    .is_some_and(|local| {
-                        local.is_var
-                            && matches!(
-                                local.origin,
-                                ReceiverFnValueOrigin::DispatchProperty {
-                                    owner: binding_owner,
-                                    ..
-                                } if binding_owner == owner
-                            )
-                    })
-            })
     }
 
     fn stmt_assign_member(
@@ -14231,6 +14145,9 @@ impl<'a> Checker<'a> {
             })
             .collect::<crate::symbol_resolver::GSigBinds>();
 
+        let outer_receivers = self.implicit_receivers(scope);
+        let uses_before_local_fun = self.implicit_receiver_identity_uses.mark();
+
         // Check local defaults at their declaration, in source order. This is the same semantic
         // rule as non-local functions: preceding parameters are visible, the current and following
         // parameters are not, and the resulting expression facts are available to FIR construction.
@@ -14567,7 +14484,19 @@ impl<'a> Checker<'a> {
             locals,
             shadow_depths,
         } = self.captured_local_bindings(scope, captured_locals, selected, &outer_names);
-        self.record_local_function_first_use(stmt_id, f, &captured_locals, &locals);
+        self.record_local_function_receiver_captures(
+            stmt_id,
+            &outer_receivers,
+            uses_before_local_fun,
+        );
+        self.record_local_function_first_use(
+            scope,
+            stmt_id,
+            f,
+            &captured_locals,
+            &locals,
+            &outer_receivers,
+        );
         let captures = captured_locals
             .into_iter()
             .zip(locals.iter().zip(shadow_depths))
@@ -16352,7 +16281,7 @@ fun use() {
     }
 
     #[test]
-    fn non_unit_lambda_still_requires_an_exhaustive_trailing_when() {
+    fn non_unit_lambda_with_a_non_exhaustive_trailing_when_is_a_result_mismatch() {
         let (errors, _) = check(
             "fun consumeInt(block: () -> Int): Int = block()\n\
              fun valueWhen(value: Int): Int =\n\
@@ -16361,12 +16290,12 @@ fun use() {
 
         assert_eq!(
             errors,
-            ["'when' expression must be exhaustive. Add an 'else' branch."]
+            ["Return type mismatch: expected 'Int', actual 'Unit'."]
         );
     }
 
     #[test]
-    fn non_unit_member_lambda_still_requires_an_exhaustive_trailing_when() {
+    fn non_unit_member_lambda_with_a_non_exhaustive_trailing_when_is_a_result_mismatch() {
         let (errors, _) = check(
             "class Consumer {\n\
                  fun consumeInt(block: () -> Int): Int = block()\n\
@@ -16377,12 +16306,12 @@ fun use() {
 
         assert_eq!(
             errors,
-            ["'when' expression must be exhaustive. Add an 'else' branch."]
+            ["Return type mismatch: expected 'Int', actual 'Unit'."]
         );
     }
 
     #[test]
-    fn non_unit_safe_call_member_lambda_still_requires_an_exhaustive_trailing_when() {
+    fn non_unit_safe_call_member_lambda_with_a_non_exhaustive_trailing_when_is_a_result_mismatch() {
         let (errors, _) = check(
             "class Consumer {\n\
                  fun consumeInt(block: () -> Int): Int = block()\n\
@@ -16393,7 +16322,7 @@ fun use() {
 
         assert_eq!(
             errors,
-            ["'when' expression must be exhaustive. Add an 'else' branch."]
+            ["Return type mismatch: expected 'Int', actual 'Unit'."]
         );
     }
 
@@ -23005,6 +22934,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         discovered_local_class_captures: HashMap::default(),
         discovered_local_class_capture_bindings: HashMap::default(),
         class_capture_uses: Default::default(),
+        local_function_receiver_uses: Default::default(),
         finalized_local_class_captures: crate::fx_hash::HashSet::default(),
         receiver_capture_ids: receiver_capture_identity::ReceiverCaptureIds::default(),
         next_lexical_capture_identity: 0,
@@ -23779,7 +23709,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         }
     };
     c.approximate_selected_call_results();
-    c.report_java_nullable_arguments();
+    c.report_java_nullability();
     let callable_reference_realized_types = c.callable_reference_realized_types();
     let Checker {
         selected_external_members: _,
@@ -24911,7 +24841,7 @@ struct Checker<'a> {
         HashMap<ExprId, Vec<(usize, crate::libraries::DefaultValue)>>,
     resolved_whole_array_vararg_args: crate::fx_hash::HashSet<ExprId>,
     /// See [`TypeInfo::platform_narrowings`].
-    platform_narrowings: HashMap<ExprId, PlatformNarrowing>,
+    platform_narrowings: HashMap<ExprId, PlatformNarrowingSite>,
     enhanced_locals: enhanced_values::EnhancedLocals,
     flexible_values: declaration_publication::FlexibleValues,
     /// See [`TypeInfo::interface_delegate_calls`].
@@ -25012,6 +24942,7 @@ struct Checker<'a> {
     /// publishing parser ids, source ranges, or names as semantic identities.
     discovered_local_class_capture_bindings: HashMap<DeclId, Vec<Option<u32>>>,
     class_capture_uses: capture_field_order::ClassCaptureUses,
+    local_function_receiver_uses: local_function_receiver_uses::LocalFunctionReceiverUses,
     finalized_local_class_captures: crate::fx_hash::HashSet<DeclId>,
     receiver_capture_ids: receiver_capture_identity::ReceiverCaptureIds,
     next_lexical_capture_identity: u32,
@@ -25088,7 +25019,6 @@ struct BodyState {
     fn_closure_reassigned: Vec<ClosureWrite>,
     lexical_class_context: Vec<TypeName>,
     exact_anonymous_class_roots: crate::fx_hash::HashSet<TypeName>,
-    non_private_inline_depth: u32,
 }
 
 enum MemberSlotCall {
@@ -25480,7 +25410,8 @@ impl<'a> Checker<'a> {
     /// as if no body were open. Checking a local class enters a fresh set of bodies part-way through
     /// an enclosing one; without this, the class's last member would leave its expected return, its
     /// receiver and its mutation summary behind for the rest of the enclosing body.
-    fn take_body_state(&mut self) -> BodyState {
+    fn take_body_state(&mut self, anonymous_object: bool) -> BodyState {
+        self.inline_access.suspend_for_class_body(anonymous_object);
         BodyState {
             ret_ty: std::mem::replace(&mut self.ret_ty, Ty::Unit),
             return_allowed: std::mem::replace(&mut self.return_allowed, true),
@@ -25509,7 +25440,6 @@ impl<'a> Checker<'a> {
             fn_closure_reassigned: std::mem::take(&mut self.fn_closure_reassigned),
             lexical_class_context: std::mem::take(&mut self.lexical_class_context),
             exact_anonymous_class_roots: std::mem::take(&mut self.exact_anonymous_class_roots),
-            non_private_inline_depth: self.inline_access.take_non_private_inline_depth(),
         }
     }
 
@@ -25531,8 +25461,7 @@ impl<'a> Checker<'a> {
         self.fn_closure_reassigned = saved.fn_closure_reassigned;
         self.lexical_class_context = saved.lexical_class_context;
         self.exact_anonymous_class_roots = saved.exact_anonymous_class_roots;
-        self.inline_access
-            .restore_non_private_inline_depth(saved.non_private_inline_depth);
+        self.inline_access.restore_class_body();
     }
 
     fn reset_body_mutations(&mut self, body: Option<ExprId>) {
@@ -27454,17 +27383,7 @@ impl<'a> Checker<'a> {
     fn mark_receiver_lambda(&mut self, e: ExprId, receiver: Ty) {
         self.update_lambda_info(e, |info| info.receiver = Some(receiver));
     }
-    fn mark_local_function_call(&mut self, call: ExprId, resolved: ResolvedLocalFunctionCall) {
-        crate::trace_compiler!(
-            "resolve",
-            "selected local call={call:?} stmt={:?} receiver={:?} context={:?}",
-            resolved.stmt_id,
-            resolved.receiver,
-            resolved.context_args,
-        );
-        self.resolved_calls
-            .insert(call, ResolvedCall::LocalFunction(Box::new(resolved)));
-    }
+
     fn mark_source_call(&mut self, call: ExprId, source_key: Option<(u32, u32)>) {
         if let Some(source_key) = source_key {
             self.resolved_source_calls.insert(call, source_key);
@@ -28546,51 +28465,6 @@ impl<'a> Checker<'a> {
     /// inherit an enclosing fact until they shadow or write the binding.
     fn local_narrowing(&self, scope: &CheckerScope<'_>, name: &str) -> Option<Ty> {
         scope.local_narrowing(name)
-    }
-
-    /// The innermost local function named `name` — its LAST overload, the most recent declaration.
-    fn lookup_local_fun(
-        &self,
-        scope: &CheckerScope<'_>,
-        name: &str,
-    ) -> Option<(StmtId, Signature)> {
-        self.lookup_local_fun_overloads(scope, name)?
-            .last()
-            .cloned()
-    }
-
-    /// Every overload of the innermost local function named `name`. Stops at the first scope that
-    /// declares it: an outer scope's same-named local function is shadowed, not merged.
-    fn lookup_local_fun_overloads(
-        &self,
-        scope: &CheckerScope<'_>,
-        name: &str,
-    ) -> Option<Vec<(StmtId, Signature)>> {
-        self.lookup_local_fun_overload_rungs(scope, name)
-            .into_iter()
-            .next()
-    }
-
-    fn lookup_local_fun_overload_rungs(
-        &self,
-        scope: &CheckerScope<'_>,
-        name: &str,
-    ) -> Vec<Vec<(StmtId, Signature)>> {
-        self.lookup_lexical_callable_overload_rungs(scope, name)
-            .into_iter()
-            .map(|overloads| {
-                overloads
-                    .into_iter()
-                    .filter_map(|callable| match callable.origin {
-                        LexicalCallableOrigin::Local(statement) => {
-                            Some((statement, callable.signature))
-                        }
-                        LexicalCallableOrigin::Member { .. } => None,
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .filter(|overloads| !overloads.is_empty())
-            .collect()
     }
 
     fn lookup_lexical_callable_overloads(
@@ -30457,20 +30331,8 @@ impl<'a> Checker<'a> {
             }
         }
         self.record_type_parameter_declarations(cl.span.lo, &cl.type_params);
-        // Duplicate enum entry names (`enum class E { A, B, A }`) are illegal.
-        {
-            let mut seen = crate::fx_hash::HashSet::default();
-            for entry in &cl.enum_entries {
-                if !seen.insert(entry.name.as_str()) {
-                    self.diags.error(
-                        cl.span,
-                        format!(
-                            "conflicting declaration: enum entry '{}' is declared more than once",
-                            entry.name
-                        ),
-                    );
-                }
-            }
+        if let Some(enum_class) = current_owner.filter(|_| cl.is_enum()) {
+            self.record_enum_entry_declarations(enum_class, &cl.enum_entries);
         }
         // An `abstract` member is only allowed in an abstract class, an interface, or an enum
         // class (whose entries override the abstract member per-entry) — kotlinc rejects it in a
@@ -31619,9 +31481,8 @@ impl<'a> Checker<'a> {
                 body_local_class,
                 &mut props,
             );
-            let methods: Vec<&FunDecl> = cl.methods.iter().collect();
             let mut deferred_results = override_results::DeferredOverrideResults::default();
-            self.check_conflicting_member_overloads(d, current_owner, &methods);
+            self.check_conflicting_member_declarations(d, current_owner, cl);
             if let Some(internal) = current_owner {
                 // An `override` member must match one complete invariant input signature in the
                 // declaration hierarchy. HIDDEN declarations remain eligible here even though the
@@ -31633,7 +31494,7 @@ impl<'a> Checker<'a> {
                     <Self as crate::assignable::TypeOracle>::direct_supertypes(self, receiver),
                 );
                 for (method_index, m) in cl.methods.iter().enumerate() {
-                    if !m.is_override() {
+                    if !self.declares_override((d, current_owner, method_index), m) {
                         continue;
                     }
                     let source_member = crate::libraries::SourceMember::Class {
@@ -31798,7 +31659,7 @@ impl<'a> Checker<'a> {
                         {
                             self.checked_local_class_declarations.insert(declaration);
                         }
-                        let saved = self.take_body_state();
+                        let saved = self.take_body_state(false);
                         self.check_class(scope, &class, declaration);
                         self.restore_body_state(saved);
                     }
@@ -34835,7 +34696,7 @@ impl<'a> Checker<'a> {
         let t = crate::wide_stack::on_wide_stack(|| {
             self.expr_inner(scope, e, expected, value_required)
         });
-        let t = self.completed_call_result(e, t, expected);
+        let t = self.completed_call_result(e, t, expected, declared);
         if !self.postponed_context_sensitive_names.contains(&e) {
             expression_finalization::finalize(self, scope, e, t);
         }
@@ -36157,11 +36018,7 @@ impl<'a> Checker<'a> {
                 }
                 called
             }
-            Expr::If {
-                cond,
-                then_branch,
-                else_branch,
-            } => {
+            Expr::If { .. } => {
                 return self.expr_inner_if(
                     scope,
                     e,
@@ -36169,19 +36026,12 @@ impl<'a> Checker<'a> {
                         expected,
                         value_required,
                     },
-                    cond,
-                    then_branch,
-                    else_branch,
                 )
             }
             Expr::Block { stmts, trailing } => {
                 return self.expr_inner_block(scope, e, expected, value_required, stmts, trailing)
             }
-            Expr::When {
-                subject,
-                arms,
-                keyword_span,
-            } => {
+            Expr::When { .. } => {
                 return self.expr_inner_when(
                     scope,
                     e,
@@ -36189,9 +36039,6 @@ impl<'a> Checker<'a> {
                         expected,
                         value_required,
                     },
-                    subject,
-                    arms,
-                    keyword_span,
                 );
             }
             Expr::CallableRef { receiver, name } => {
@@ -36422,6 +36269,7 @@ impl<'a> Checker<'a> {
                             &selected.bindings,
                         );
                         self.mark_local_function_call(
+                            scope,
                             e,
                             ResolvedLocalFunctionCall {
                                 stmt_id: selected.statement,
@@ -36804,13 +36652,13 @@ impl<'a> Checker<'a> {
             match miss {
                 crate::symbol_resolver::ClassifierMiss::Unresolved(seg) => {
                     let report = crate::diagnostic_wording::unresolved_type_reference(&seg.name);
-                    self.diags.report_error(r.span, report);
+                    let span = self.file.type_segment_span(r.span, seg.index);
+                    self.diags.report_error(span, report);
                 }
                 crate::symbol_resolver::ClassifierMiss::Ambiguous(candidates) => {
                     let resolver = self.resolver();
-                    let message = ambiguous_classifier_message(candidates, |candidate| {
-                        resolver.classifier(candidate)
-                    });
+                    let message =
+                        ambiguous_classifier_message(candidates, |c| resolver.classifier(c));
                     self.diags.report_error(r.span, message);
                 }
             }
@@ -37907,7 +37755,7 @@ impl<'a> Checker<'a> {
                     return self.set(e, answered);
                 }
                 crate::trace_compiler!("resolve", "name read {n} origin={:?}", l.origin);
-                self.record_enhanced_local_read(e, &l);
+                self.record_enhanced_local_read(scope, e, &l);
                 if let Some(function) = l.callable_reference_type {
                     // A value bound to a callable reference keeps the reference's exact function
                     // shape beside its nominal reflection type; invoking the read consumes it.
@@ -38685,12 +38533,9 @@ impl<'a> Checker<'a> {
                         .strip_prefix("super<")
                         .and_then(|tail| tail.split('>').next());
                     let record_use = dispatch_receiver.singleton.is_none();
-                    if let Some(target) = self.select_super_property_accessor(
-                        dispatch_receiver,
-                        qualifier,
-                        &name,
-                        false,
-                    ) {
+                    if let Some(target) =
+                        self.read_super_property(e, dispatch_receiver, qualifier, &name)
+                    {
                         self.report_shadowed_member(target.shadowing_kotlin_property, &name, e);
                         let ret = target.ret;
                         if record_use {
@@ -38699,8 +38544,6 @@ impl<'a> Checker<'a> {
                         self.resolved_super_calls.insert(e, target);
                         return self.set(e, ret);
                     }
-                    self.diags
-                        .error(self.span(e), format!("unresolved super property '{name}'"));
                     return self.set(e, Ty::Error);
                 }
             }
@@ -39094,6 +38937,7 @@ impl<'a> Checker<'a> {
                         cond,
                         then_branch,
                         else_branch,
+                        ..
                     } = self.file.expr(level).clone()
                     {
                         if self.normal_completion(then_branch) {
@@ -39722,6 +39566,7 @@ impl<'a> Checker<'a> {
                     Some(extension_receiver_ty),
                 );
                 self.record_local_function_reference(
+                    scope,
                     expression,
                     &candidate,
                     expected_function,

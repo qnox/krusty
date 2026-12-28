@@ -226,6 +226,9 @@ const VIEW_CACHE_FORMAT: &str = "krusty archive view cache 2";
 /// The directory of a view cache that holds the digests remembered per file.
 const DIGEST_RECORDS: &str = "files";
 
+/// The directory of a view cache that holds the digests remembered per file.
+const DIGEST_RECORDS: &str = "files";
+
 /// The archive views of one fingerprint, read through an optional cache directory.
 struct ArchiveViews {
     /// The cache directory and the digest of this compiler, whose class reader the views come from.

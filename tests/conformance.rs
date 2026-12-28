@@ -48,6 +48,8 @@ mod class_initialization_order;
 mod dependency_template_rejections;
 #[path = "diagnostic_markers.rs"]
 mod diagnostic_markers;
+#[path = "common/reference_targets/fixture_klib.rs"]
+mod fixture_klib_support;
 #[path = "kotlin_box_ir_jvm_conformance.rs"]
 mod kotlin_box_ir_jvm_conformance;
 #[path = "kotlin_box_native_conformance.rs"]
@@ -74,8 +76,12 @@ mod krusty_case_workers;
 mod mock_runtime_support;
 #[path = "native_dependency_body_conversions.rs"]
 mod native_dependency_body_conversions;
+#[path = "native_dependency_default_lambda_twice.rs"]
+mod native_dependency_default_lambda_twice;
 #[path = "native_dependency_delegated_property_setter.rs"]
 mod native_dependency_delegated_property_setter;
+#[path = "native_dependency_inherited_stable_property.rs"]
+mod native_dependency_inherited_stable_property;
 #[path = "native_dependency_suspend_value_when_in_try.rs"]
 mod native_dependency_suspend_value_when_in_try;
 #[path = "plugin_box_corpus.rs"]

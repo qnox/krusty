@@ -270,6 +270,9 @@ struct CheckedBodySignature<'a, 'p> {
     parameters: &'a [CheckedBodyParameter<'p>],
     defaults: &'a [CheckedBodyDefault],
     receiver_shape: CheckedBodyReceiverShape<'a>,
+    /// A body-local class member whose defaults read the locals its class captures: the member
+    /// declaration whose class capture environment the checker binds before checking them.
+    capture_environment_of: Option<DeclarationId>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -348,6 +351,7 @@ fn check_expression_body_with_parameters_in_session(
             parameters,
             defaults: &[],
             receiver_shape: CheckedBodyReceiverShape::EMPTY,
+            capture_environment_of: None,
         },
         origins,
         session,
@@ -379,6 +383,7 @@ fn check_body_unit_with_parameters_and_defaults(
         parameters,
         defaults,
         receiver_shape,
+        capture_environment_of,
     } = signature;
     if root.is_none() && defaults.is_empty() {
         return Err(BodyCheckFailure {
@@ -438,6 +443,15 @@ fn check_body_unit_with_parameters_and_defaults(
     checker
         .body
         .publish_inline_parameter_contract(inline_modifiers, inline_expansion_modes);
+    if let Some(member) = capture_environment_of {
+        // Only a class member has a capture environment to bind, and only a source with active
+        // declarations can hold a body-local class.
+        if checker.index.enclosing_classifier(member).is_some() {
+            if let Some(active) = checker.session.active_source.clone() {
+                checker.bind_signature_constructor_capture_prefix(&active, member, root_span)?;
+            }
+        }
+    }
     bind_parameters_and_check_defaults(&mut checker, parameters, defaults, receiver_shape)?;
     if let Some(root) = root {
         let origin = checker.expression_origin(root)?;
@@ -1819,11 +1833,7 @@ impl BodyFirChecker<'_> {
                         ));
                     }
                 }
-                Expr::If {
-                    cond,
-                    then_branch,
-                    else_branch,
-                } => self.conditional(expression, *cond, *then_branch, *else_branch)?,
+                Expr::If { .. } => self.conditional(expression)?,
                 Expr::Block { stmts, trailing } => {
                     let kind = self.block(expression, stmts, *trailing)?;
                     let ty = self.block_result_type(expression, &kind)?;

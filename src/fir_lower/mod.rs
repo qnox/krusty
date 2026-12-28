@@ -65,8 +65,8 @@ mod interface_delegation;
 mod local_callables;
 pub(crate) use local_callables::{
     captured_value_parameter_identity, create_lambda_expression, finalize_lambda_bodies,
-    next_local_class_name_ordinal, record_lambda_origin, record_lambda_provenance, LambdaBodySpec,
-    LambdaExprSpec, LambdaOriginSpec,
+    record_lambda_origin, record_lambda_provenance, LambdaBodySpec, LambdaExprSpec,
+    LambdaOriginSpec,
 };
 mod local_delegates;
 #[cfg(test)]

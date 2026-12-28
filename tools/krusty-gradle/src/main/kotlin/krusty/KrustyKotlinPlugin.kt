@@ -43,9 +43,8 @@ import org.jetbrains.kotlin.gradle.plugin.KotlinPlatformType
 import org.jetbrains.kotlin.gradle.plugin.KotlinTargetsContainer
 import org.jetbrains.kotlin.gradle.tasks.KaptGenerateStubs
 import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
-import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.OutputStream
+import java.io.IOException
 import javax.inject.Inject
 
 /**
@@ -198,6 +197,7 @@ private fun replaceKotlinJvmCompiles(
     // Verify tasks exist only in a build that runs krustyVerify.
     val verifyReport = if (verifyRequested(project.gradle)) verifyReportTask(project, binaryPath) else null
     val verifying = verifyReport != null
+    val krusty = krustyCompiler(project)
     val timings = if (verifying) taskTimings(project, buildEvents) else null
     // The applied Kotlin Gradle plugin's release, read through the plugin interface every release
     // since 1.7 shares. This plugin is compiled against the API of the releases krusty supports, and
@@ -267,6 +267,8 @@ private fun replaceKotlinJvmCompiles(
             KrustySupportCheckTask::class.java,
         ) {
             description = "Checks whether krusty implements everything ${kotlinTask.path} requests"
+            compiler.set(krusty)
+            usesService(krusty)
             compileTaskPath.set(kotlinTask.path)
             compilerArguments.set(kotlincArguments)
             pluginRefusals.set(request.map(KotlincRequest::refusals))
@@ -291,6 +293,8 @@ private fun replaceKotlinJvmCompiles(
             KrustyClasspathFingerprintTask::class.java,
         ) {
             description = "Fingerprints what ${kotlinTask.path} observes of its classpath"
+            compiler.set(krusty)
+            usesService(krusty)
             sourceFiles.from(
                 kotlinTask.sources.asFileTree.matching { include("**/*.kt") },
             )
@@ -344,6 +348,8 @@ private fun replaceKotlinJvmCompiles(
             group = kotlinTask.group ?: "build"
             description = "${kotlinTask.description ?: kotlinTask.name}, using krusty"
             configureCompilation()
+            compiler.set(krusty)
+            usesService(krusty)
             quirkFixArguments.set(quirkFixes)
             destinationDirectory.set(kotlinTask.destinationDirectory)
             kotlinTaskPath.set(kotlinTask.path)
@@ -597,9 +603,12 @@ abstract class KrustyCompilation : DefaultTask() {
 
 @CacheableTask
 abstract class KrustyCompileTask @Inject constructor(
-    private val execOperations: ExecOperations,
     private val fileSystemOperations: FileSystemOperations,
 ) : KrustyCompilation() {
+    /** The build's krusty process. */
+    @get:Internal
+    abstract val compiler: Property<KrustyCompilerService>
+
     @get:InputFiles
     @get:SkipWhenEmpty
     @get:IgnoreEmptyDirectories
@@ -642,26 +651,25 @@ abstract class KrustyCompileTask @Inject constructor(
             return
         }
         val executable = binary.get().asFile.absolutePath
-        val projectDir = File(projectDirectory.get())
-        val errors = ByteArrayOutputStream()
+        val compiler = compiler.get()
         val result = try {
-            execOperations.exec {
-                this.executable = executable
-                args(arguments)
-                workingDir = projectDir
-                errorOutput = TeeOutputStream(System.err, errors)
-                isIgnoreExitValue = true
-            }
-        } catch (failure: GradleException) {
+            compiler.run(executable, arguments)
+        } catch (failure: IOException) {
             handOff(internalErrorHandoff("$executable could not be run: ${failure.message}"))
             return
         }
-        if (result.exitValue == 0) return
+        // krusty names a source under its working directory relative to it.
+        val report = result.stderr.toString(Charsets.UTF_8).lines()
+            .joinToString("\n") { absoluteDiagnostic(it, compiler.workingDirectory) }
+        System.out.write(result.stdout)
+        System.out.flush()
+        System.err.print(report)
+        System.err.flush()
+        if (result.status == 0) return
         // kotlinc writes the module's classes into the same directory; nothing krusty wrote stays.
         fileSystemOperations.delete { delete(destination) }
         destination.mkdirs()
-        val report = errors.toString(Charsets.UTF_8).lines().joinToString("\n") { absoluteDiagnostic(it, projectDir) }
-        handOff(kotlincHandoff(result.exitValue, report))
+        handOff(kotlincHandoff(result.status, report))
     }
 
     private fun handOff(handoff: KotlincHandoff) {
@@ -689,24 +697,6 @@ private fun absoluteDiagnostic(line: String, workingDir: File): String {
 
 private val LOCATED_DIAGNOSTIC = Regex("^(.+?):\\d+:\\d+: error: ")
 
-/** Writes to both streams, so krusty's report reaches the build output and the task keeps it. */
-private class TeeOutputStream(private val first: OutputStream, private val second: OutputStream) : OutputStream() {
-    override fun write(byte: Int) {
-        first.write(byte)
-        second.write(byte)
-    }
-
-    override fun write(bytes: ByteArray, offset: Int, length: Int) {
-        first.write(bytes, offset, length)
-        second.write(bytes, offset, length)
-    }
-
-    override fun flush() {
-        first.flush()
-        second.flush()
-    }
-}
-
 /**
  * `krusty classpath-fingerprint` of a compile's classpath and friend paths: what the compilation
  * observes of them. A class directory or a jar enters by its declarations and by the bytecode an
@@ -714,9 +704,11 @@ private class TeeOutputStream(private val first: OutputStream, private val secon
  * this task and leaves the fingerprint, and with it the compile keyed on it, unchanged.
  */
 @DisableCachingByDefault(because = "Reading the classpath again is what a cache lookup would cost")
-abstract class KrustyClasspathFingerprintTask @Inject constructor(
-    private val execOperations: ExecOperations,
-) : DefaultTask() {
+abstract class KrustyClasspathFingerprintTask : DefaultTask() {
+    /** The build's krusty process. */
+    @get:Internal
+    abstract val compiler: Property<KrustyCompilerService>
+
     /**
      * Checked by `onlyIf` so empty compilations skip resolving [libraries] and [friendPaths];
      * `@Internal` so editing this module's Kotlin sources does not re-fingerprint its classpath.
@@ -767,24 +759,16 @@ abstract class KrustyClasspathFingerprintTask @Inject constructor(
             arguments.add("-Xfriend-paths=" + friendPaths.files.joinToString(",", transform = File::getAbsolutePath))
         }
         val executable = binary.get().asFile.absolutePath
-        val output = ByteArrayOutputStream()
-        val errors = ByteArrayOutputStream()
-        val result = execOperations.exec {
-            this.executable = executable
-            args(arguments)
-            standardOutput = output
-            errorOutput = errors
-            isIgnoreExitValue = true
-        }
-        if (result.exitValue != 0) {
+        val result = compiler.get().run(executable, arguments)
+        if (result.status != 0) {
             // Not a build failure: the compile keyed on this fingerprint hands its module to kotlinc.
             fingerprint.get().asFile.writeText(
-                "$FINGERPRINT_FAILURE\n$executable classpath-fingerprint exited with ${result.exitValue} for $path\n" +
-                    errors.toString(Charsets.UTF_8).trimEnd() + "\n",
+                "$FINGERPRINT_FAILURE\n$executable classpath-fingerprint exited with ${result.status} for $path\n" +
+                    result.stderr.toString(Charsets.UTF_8).trimEnd() + "\n",
             )
             return
         }
-        fingerprint.get().asFile.writeText(output.toString(Charsets.UTF_8))
+        fingerprint.get().asFile.writeBytes(result.stdout)
     }
 }
 
@@ -836,9 +820,11 @@ private fun jvmCompilation(project: Project, taskName: String): KotlinCompilatio
  * knows what krusty implements. A request this plugin cannot derive krusty's arguments from
  * ([pluginRefusals]) is refused without asking.
  */
-abstract class KrustySupportCheckTask @Inject constructor(
-    private val execOperations: ExecOperations,
-) : DefaultTask() {
+abstract class KrustySupportCheckTask : DefaultTask() {
+    /** The build's krusty process. */
+    @get:Internal
+    abstract val compiler: Property<KrustyCompilerService>
+
     @get:Input
     abstract val compileTaskPath: Property<String>
 
@@ -885,24 +871,17 @@ abstract class KrustySupportCheckTask @Inject constructor(
         arguments.addAll(compilerArguments.get())
         arguments.add("-Xkotlin-reference-version=${supportedKotlinPluginVersion(kotlinPluginVersion.get())}")
         val executable = binary.get().asFile.absolutePath
-        val output = ByteArrayOutputStream()
-        val errors = ByteArrayOutputStream()
-        val result = execOperations.exec {
-            this.executable = executable
-            args(arguments)
-            standardOutput = output
-            errorOutput = errors
-            isIgnoreExitValue = true
-        }
-        val refused = output.toString(Charsets.UTF_8).lines().filter(String::isNotBlank)
-        when (result.exitValue) {
+        val result = compiler.get().run(executable, arguments)
+        val refused = result.stdout.toString(Charsets.UTF_8).lines().filter(String::isNotBlank)
+        val errors = result.stderr
+        when (result.status) {
             0 -> refusals.get().asFile.writeText("")
             1 -> record(refused)
             // A command line krusty rejects is left to kotlinc too: kotlinc reports it if it is
             // invalid, and compiles it if krusty was wrong to reject it.
             2 -> record(listOf("krusty rejects the command line") + errorLines(errors))
             else -> record(
-                listOf("krusty refusals exited with ${result.exitValue}") + errorLines(errors),
+                listOf("krusty refusals exited with ${result.status}") + errorLines(errors),
             )
         }
     }
@@ -927,7 +906,7 @@ abstract class KrustySupportCheckTask @Inject constructor(
 
 private fun File.refuses(): Boolean = length() > 0
 
-private fun errorLines(errors: ByteArrayOutputStream): List<String> =
+private fun errorLines(errors: ByteArray): List<String> =
     errors.toString(Charsets.UTF_8).lines().map(String::trimEnd).filter(String::isNotBlank)
 
 /**

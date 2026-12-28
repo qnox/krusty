@@ -42,11 +42,28 @@ pub struct DirectCFunction {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CStructMember {
     offset: u64,
+    array: bool,
 }
 
 impl CStructMember {
     pub(crate) fn new(offset: u64) -> Self {
-        Self { offset }
+        Self {
+            offset,
+            array: false,
+        }
+    }
+
+    /// A member that is a fixed-size array: a read yields the address of its first element.
+    pub(crate) fn array(offset: u64) -> Self {
+        Self {
+            offset,
+            array: true,
+        }
+    }
+
+    /// Whether the member is an array, whose read is the address it starts at.
+    pub fn is_array(&self) -> bool {
+        self.array
     }
 
     /// The member's distance from the start of its struct, in bytes.
@@ -666,6 +683,10 @@ pub struct ExternalCallableRealization {
     /// (`@ComposableInferredTarget`'s scheme, or `@ComposableTarget`'s applier as a one-applier
     /// scheme), which a caller's applier inference reads. `None` when it recorded none.
     pub target_scheme: Option<Box<str>>,
+    /// The declaration is a written `companion fun/val/var C.name` of a dependency's package: named
+    /// through its classifier, with no value receiver. A provider publishes it from the
+    /// declaration's metadata; a backend whose reference compiler cannot lower such a use reads it.
+    pub companion_extension: bool,
 }
 
 impl ExternalCallableRealization {
@@ -876,6 +897,7 @@ impl LibraryCallable {
             name: name.into(),
             physical_name: None,
             reflection_name: None,
+            multifile_facade: None,
             compiler_intrinsic: None,
             semantic_role: None,
             property_accessor_role: None,
