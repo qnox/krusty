@@ -111,7 +111,19 @@ impl Checker<'_> {
         }
         for overload in &overloads {
             let span = overload.report_span();
-            if overload.result.is_nullable() {
+            if let Some(outer) = self
+                .outer_classifier_of(overload.companion)
+                .filter(|&outer| overload.result.non_null().kotlin_class_internal() != Some(outer))
+            {
+                self.diags.error_named(
+                    span,
+                    names::RETURN_TYPE_MISMATCH_OF_OPERATOR_OF,
+                    format!(
+                        "return type of 'operator of' must match outer classifier '{}'.",
+                        outer.nested_segment_ref()
+                    ),
+                );
+            } else if overload.result.is_nullable() {
                 self.diags.error_named(
                     span,
                     names::NULLABLE_RETURN_TYPE_OF_OPERATOR_OF,
@@ -128,6 +140,13 @@ impl Checker<'_> {
                 );
             }
         }
+    }
+
+    /// The classifier that owns `companion`, the only result its `of` may have.
+    fn outer_classifier_of(&self, companion: DeclarationId) -> Option<crate::types::TypeName> {
+        let index = self.resolved_index?;
+        let owner = index.declaration_header(companion)?.owner?;
+        index.classifier_identity(owner)
     }
 
     fn check_operator_of_overload(

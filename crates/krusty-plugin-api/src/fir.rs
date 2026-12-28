@@ -3,7 +3,7 @@
 //! supertypes and declared members and constructors, and each top-level callable. A plugin sees
 //! only these declarations and no source text.
 
-use crate::ir::ClassName;
+use crate::ir::{ClassName, TypeIdentity};
 use crate::ModuleIrRefusal;
 
 /// A plugin whose FIR status transformers the frontend asks, once per module, before it publishes
@@ -20,6 +20,9 @@ pub enum ClassKind {
     Object,
     Enum,
     Annotation,
+    /// An object expression, or an enum entry's body. A transformer is asked about its members and
+    /// not about the object itself.
+    AnonymousObject,
 }
 
 /// A declaration's modality. `None` where a declaration states none and kotlinc's default applies.
@@ -37,6 +40,8 @@ pub enum Visibility {
     Internal,
     Protected,
     Private,
+    /// A class declared in a body.
+    Local,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +54,34 @@ pub enum MemberKind {
     SecondaryConstructor,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Variance {
+    Invariant,
+    In,
+    Out,
+}
+
+/// A type parameter of a class or callable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TypeParameterHeader {
+    pub name: String,
+    pub variance: Variance,
+    pub reified: bool,
+    /// The declared upper bounds; none where the source writes none.
+    pub bounds: Vec<TypeIdentity>,
+}
+
+/// A value or context parameter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParameterHeader {
+    pub name: String,
+    /// The type as declared: a `vararg` parameter's is its array type.
+    pub ty: TypeIdentity,
+    pub vararg: bool,
+    pub has_default: bool,
+    pub annotations: Vec<ClassName>,
+}
+
 /// A declared callable: what a status transformer reads of it, and what it may change.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemberHeader {
@@ -59,17 +92,45 @@ pub struct MemberHeader {
     /// Whether the declaration is written `override`.
     pub is_override: bool,
     pub annotations: Vec<ClassName>,
+    pub type_parameters: Vec<TypeParameterHeader>,
+    pub context_parameters: Vec<ParameterHeader>,
+    pub receiver: Option<TypeIdentity>,
+    /// The value parameters of a function or constructor.
+    pub parameters: Vec<ParameterHeader>,
+    /// A function's return type or a property's type, where the declaration has one before
+    /// inference: written, or `Unit` for a block body. A constructor's is its class and is not sent.
+    pub ty: Option<TypeIdentity>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClassHeader {
+    /// The identity other headers refer to it by. A class declared in a body has one the compiler
+    /// made up, so that two of them never share it.
     pub name: ClassName,
+    /// For a class declared in a body, and a class nested in one: the names the source writes,
+    /// outermost first. A transformer sees it as kotlinc's local class of that name.
+    pub local_name: Option<Vec<String>>,
     pub kind: ClassKind,
     pub visibility: Visibility,
     pub modality: Option<Modality>,
     pub annotations: Vec<ClassName>,
-    pub supertypes: Vec<ClassName>,
+    /// The class's own type parameters.
+    pub type_parameters: Vec<TypeParameterHeader>,
+    /// The type parameters of enclosing declarations that an inner or local class captures, as
+    /// kotlinc lists them after its own.
+    pub captured_type_parameters: Vec<CapturedTypeParameter>,
+    pub supertypes: Vec<TypeIdentity>,
     pub members: Vec<MemberHeader>,
+}
+
+/// One type parameter an inner or local class captures.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CapturedTypeParameter {
+    /// The type parameter at `index` of an enclosing class that was sent.
+    Class { owner: ClassName, index: u32 },
+    /// An enclosing function's or property's. A type names it as the capturing class's own, at
+    /// its position among these counted on from the class's type parameters.
+    Callable(TypeParameterHeader),
 }
 
 /// A function or property declared directly in a file of `package` (dot-separated).
