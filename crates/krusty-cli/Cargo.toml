@@ -11,6 +11,8 @@ repository = "https://github.com/qnox/krusty"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 krusty = { path = "../.." }
+# The file identity a remembered content digest is kept under.
+krusty-core = { path = "../krusty-core" }
 krusty-jvm = { path = "../krusty-jvm" }
 krusty-native = { path = "../krusty-native" }
 krusty-wasm = { path = "../krusty-wasm" }

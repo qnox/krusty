@@ -232,6 +232,12 @@ impl Checker<'_> {
             if let Some(selected) = select_level(local, Some(receiver)) {
                 return Some(selected);
             }
+            for level in self.member_extension_levels(scope, receiver, name) {
+                let signatures = level.iter().map(signature_from_resolved_function).collect();
+                if let Some(selected) = select_level(signatures, Some(receiver)) {
+                    return (!local_extensions_only).then_some(selected);
+                }
+            }
             for level in extensions.chunk_by(|left, right| {
                 (left.scope_rung, left.scope_rank) == (right.scope_rung, right.scope_rank)
             }) {
@@ -257,6 +263,41 @@ impl Checker<'_> {
             .iter()
             .filter(|function| self.source_callable_visible(function))
             .map(signature_from_resolved_function)
+            .collect()
+    }
+
+    /// The member extensions applicable to `receiver`, one level per implicit dispatch receiver
+    /// that declares them, nearest first.
+    fn member_extension_levels(
+        &self,
+        scope: &CheckerScope<'_>,
+        receiver: Ty,
+        name: &str,
+    ) -> Vec<Vec<crate::libraries::FunctionInfo>> {
+        let receivers = member_extension_selection::ordinary_dispatch_first(
+            scope,
+            self.implicit_receivers(scope),
+        );
+        let shapes =
+            member_extension_function_shapes_in(&self.fed_source(), &receivers, receiver, name);
+        shapes
+            .chunk_by(|left, right| left.priority.dispatch_rank == right.priority.dispatch_rank)
+            .map(|level| {
+                level
+                    .iter()
+                    .filter(|shape| {
+                        // Accessible as the member it is, not as a file's extension.
+                        let candidate = &shape.diagnostic_candidate;
+                        self.receiver_callable_accessible(
+                            candidate.visibility,
+                            shape.owner,
+                            shape.dispatch_receiver.ty,
+                            candidate.callable.external_identity,
+                        )
+                    })
+                    .map(|shape| shape.diagnostic_candidate.clone())
+                    .collect()
+            })
             .collect()
     }
 

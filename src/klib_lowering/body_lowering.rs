@@ -525,6 +525,15 @@ pub(super) trait CallLinker {
         Ok(None)
     }
 
+    /// The name this unit gives the class private to its file `signature`. Template linkers
+    /// lower no such class.
+    fn file_private_class_name(
+        &self,
+        _signature: &crate::metadata::klib_ir::KlibIrSignature,
+    ) -> Option<crate::types::TypeName> {
+        None
+    }
+
     fn link_local_function(
         &mut self,
         _ir: &mut IrFile,
@@ -921,6 +930,8 @@ pub(super) struct BodyLowering<'a> {
     /// `nested_reads` was computed for this body's statements, so a local absent from it is known
     /// to be captured by no nested declaration.
     frame_values_recorded: bool,
+    /// Whether this body is a closure's own, lowered inside the body that declares it.
+    nested_closure: bool,
 }
 
 impl<'a> BodyLowering<'a> {
@@ -964,6 +975,7 @@ impl<'a> BodyLowering<'a> {
             frame_stores: HashMap::default(),
             lowered_stores: HashSet::default(),
             frame_values_recorded: false,
+            nested_closure: false,
         })
     }
 
@@ -1271,11 +1283,13 @@ impl<'a> BodyLowering<'a> {
             }
             // A composite is a block that opens no scope: the variables it declares stay visible
             // after it. A body's locals are declared by their symbols, so the block lowers as a
-            // block does.
-            KlibIrExprKind::Composite {
-                statements,
-                origin: None,
-            } => {
+            // block does. A destructuring declaration is one: its temporary and the variables it
+            // binds are plain declarations in order.
+            KlibIrExprKind::Composite { statements, origin }
+                if origin
+                    .as_deref()
+                    .is_none_or(|origin| origin == "DESTRUCTURING_DECLARATION") =>
+            {
                 self.ty(expression, "composite block")?;
                 return self.block(statements);
             }

@@ -405,8 +405,21 @@ impl Checker<'_> {
         captures: &mut Vec<AnonymousObjectCapture>,
         capture_bindings: &mut Vec<Option<u32>>,
     ) {
-        let required = expressions
+        let forwarded_uses = receiver_uses::ReceiverUseSites::anonymous_forwards(
+            self.file,
+            current_declaration,
+            self.discovered_anonymous_super_forwards
+                .get(&current_declaration)
+                .map(Vec::as_slice)
+                .unwrap_or_default(),
+            self.resolved_primary_ctor_delegations
+                .get(&current_declaration),
+        );
+        let mut required = expressions
             .iter()
+            .filter(|expression| {
+                !forwarded_uses.contains(receiver_uses::ReceiverUseSite::Expression(**expression))
+            })
             .filter_map(|expression| self.resolved_constructors.get(expression))
             .filter_map(|constructor| self.selected_local_classifier_captures(constructor))
             .flat_map(|selected| {
@@ -425,6 +438,30 @@ impl Checker<'_> {
                     })
             })
             .collect::<Vec<_>>();
+        for expression in expressions {
+            if forwarded_uses.contains(receiver_uses::ReceiverUseSite::Expression(*expression)) {
+                continue;
+            }
+            let Some(&declaration) = self.file.anonymous_object_classes.get(expression) else {
+                continue;
+            };
+            let Some(owner) = self.body_class_storage_owner(declaration) else {
+                continue;
+            };
+            let Some(anonymous_captures) = self.discovered_anonymous_captures.get(&declaration)
+            else {
+                continue;
+            };
+            required.extend(anonymous_captures.iter().cloned().map(|capture| {
+                let lexical_binding = capture.lexical_binding;
+                RequiredLocalClassifierCapture {
+                    capture,
+                    declaration,
+                    owner,
+                    lexical_binding,
+                }
+            }));
+        }
         self.extend_required_captures(
             scope,
             current_declaration,
