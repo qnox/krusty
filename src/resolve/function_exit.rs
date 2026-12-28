@@ -37,11 +37,13 @@ impl Checker<'_> {
                     checked,
                     self.ret_ty,
                 );
-                self.narrow_platform_value(
-                    self.ret_ty,
-                    *expression,
-                    PlatformNarrowing::Declaration,
-                );
+                // An inferred result type is no declared type the body's arms are coerced to.
+                let position = if function.ret.is_some() {
+                    PlatformNarrowing::Declaration
+                } else {
+                    PlatformNarrowing::Inferred
+                };
+                self.narrow_platform_value(self.ret_ty, *expression, position);
                 self.expect_assignable(
                     self.ret_ty,
                     actual,

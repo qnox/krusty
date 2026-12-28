@@ -1029,6 +1029,15 @@ impl Checker<'_> {
             .unwrap_or_default()
     }
 
+    /// Whether `expression` is a conditional whose Java arms were committed to its non-null type.
+    fn is_committed_conditional(&self, expression: ExprId) -> bool {
+        self.platform_narrowings.contains_key(&expression)
+            && matches!(
+                self.file.expr(expression),
+                Expr::If { .. } | Expr::When { .. } | Expr::Try { .. } | Expr::Elvis { .. }
+            )
+    }
+
     /// Whether this checked value still owns a provider-normalized flexible interval at its root.
     /// This is the authoritative semantic handoff after contextual rechecking; a selected generic
     /// declaration may spell only its type parameter and therefore cannot answer this question.
@@ -1046,6 +1055,9 @@ impl Checker<'_> {
     /// flexible publication when it has one, otherwise the checked type with the `null` literal's
     /// marker approximated to Kotlin's denotable `Nothing?`.
     pub(super) fn inferred_declaration_value_ty(&self, expression: ExprId, checked: Ty) -> Ty {
+        if self.is_committed_conditional(expression) {
+            return inferred_declaration_ty(checked.platform_lower_bound());
+        }
         self.flexible_value(expression)
             .inferred_declaration_ty(inferred_declaration_ty(checked))
     }
@@ -1452,7 +1464,11 @@ impl Checker<'_> {
         let mut result = self
             .checked_value_abbreviation(value, ty)
             .unwrap_or_default();
-        let fact = self.flexible_value(value);
+        let fact = if self.is_committed_conditional(value) {
+            FlexibleValue::default()
+        } else {
+            self.flexible_value(value)
+        };
         if fact.is_none() {
             self.flexible_values
                 .declaration_results
