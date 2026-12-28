@@ -49,8 +49,9 @@ impl Checker<'_> {
     /// Whether the SAM constructor of `classifier` is a candidate for these arguments. A lambda is
     /// judged by its written parameters only: its result is checked after the constructor is chosen.
     pub(super) fn sam_constructor_takes(
-        &self,
+        &mut self,
         scope: &CheckerScope<'_>,
+        call: ExprId,
         classifier: TypeName,
         arguments: &[ExprId],
         argument_types: &[Ty],
@@ -58,7 +59,20 @@ impl Checker<'_> {
         let ([argument], [actual]) = (arguments, argument_types) else {
             return false;
         };
-        let target = Ty::obj_name(classifier);
+        if self
+            .semantic_sam_signature(Ty::obj_name(classifier))
+            .is_none()
+        {
+            return false;
+        }
+        // Written type arguments are part of the constructor's applicability: `Source<String>(f)`
+        // takes only a function producing a `String`.
+        let type_arguments = self.resolved_explicit_type_args(scope, call);
+        let target = if type_arguments.is_empty() {
+            Ty::obj_name(classifier)
+        } else {
+            Ty::obj_args_name(classifier, &type_arguments)
+        };
         let Some(sam) = self.semantic_sam_signature(target) else {
             return false;
         };

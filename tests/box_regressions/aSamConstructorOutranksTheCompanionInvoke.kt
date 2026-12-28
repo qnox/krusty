@@ -35,6 +35,14 @@ fun interface Extended {
 
 operator fun Extended.Companion.invoke(block: () -> String): String = "extension"
 
+fun interface Typed<T> {
+    fun get(): T
+
+    companion object {
+        operator fun <T> invoke(block: () -> Int): String = "companion"
+    }
+}
+
 val property = Named { x -> x }
 
 fun add(interceptor: Interceptor) = interceptor.intercept("K")
@@ -52,5 +60,8 @@ fun box(): String {
     if (property.name("c") != "c") return "property"
     if (Source { 1 }.get() != 1) return "generic"
     if (Extended { "e" }.get() != "e") return "extension"
+    val number: () -> Int = { 1 }
+    if (Typed<String>(number) != "companion") return "explicit argument"
+    if (Typed<Int>(number).get() != 1) return "explicit fit"
     return "OK"
 }

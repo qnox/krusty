@@ -12374,7 +12374,7 @@ impl<'a> Checker<'a> {
                 // it outranks `invoke`. The associated `operator fun invoke` precedes the value, as
                 // `C.f(args)` does; an inapplicable one joins the reported candidates.
                 let invoked_classifier = bare_classifier.filter(|&classifier| {
-                    !self.sam_constructor_takes(scope, classifier, args, &arg_tys)
+                    !self.sam_constructor_takes(scope, call, classifier, args, &arg_tys)
                 });
                 let mut inapplicable_classifier_invoke = Vec::new();
                 if let Some(classifier) = invoked_classifier {
