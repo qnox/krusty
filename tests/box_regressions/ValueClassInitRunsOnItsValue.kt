@@ -1,7 +1,9 @@
+// FIX_KOTLINC_DEFECTS: WasmValueClassConstructionSkipsItsCompanion
 // WITH_STDLIB
 // A value class constructor runs its `init` block on the value it constructs: a side effect that
 // reads `this` through a member, an `init` that throws, a class with a secondary constructor, a
-// construction in a loop and one boxed into `Any`.
+// construction in a loop and one boxed into `Any`. A construction that runs on the value still starts
+// the companion, once, at the first use.
 var log = ""
 
 OPTIONAL_JVM_INLINE_ANNOTATION
@@ -24,19 +26,13 @@ value class Named(val raw: Int) {
     }
 }
 
-// Counted in an object of its own: a target may initialize a companion lazily or when the file
-// starts, so only the number of runs is pinned, not when they happen.
-object CompanionRuns {
-    var count = 0
-}
-
 OPTIONAL_JVM_INLINE_ANNOTATION
 value class Tagged(val raw: Int) {
     constructor(text: String) : this(text.length)
 
     companion object {
         init {
-            CompanionRuns.count++
+            log += "companion;"
         }
     }
 }
@@ -69,6 +65,7 @@ fun box(): String {
     log = ""
     if (Named("four").raw != 4 || Named(5).raw != 5 || log != "n4;n5;") return "secondary: $log"
 
-    if (Tagged(6).raw != 6 || Tagged(7).raw != 7 || CompanionRuns.count != 1) return "companion: ${CompanionRuns.count}"
+    log = ""
+    if (Tagged(6).raw != 6 || Tagged(7).raw != 7 || log != "companion;") return "companion: $log"
     return "OK"
 }
