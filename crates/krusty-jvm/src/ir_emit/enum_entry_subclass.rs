@@ -122,6 +122,11 @@ pub(super) fn emit_enum_entry_subclass(
                 .chain(c.init_body),
         );
         e.this_uninitialized = true;
+        e.regeneration_site = Some(super::bytecode_inline_call::RegenerationSite::constructor(
+            &ctor_desc,
+            super::metadata_policy::in_public_inline_scope(ir, c.enclosure),
+            env.signature_symbols,
+        ));
         // Inline code in the constructor declares its locals in it, as in any method.
         e.record_locals = true;
         let receiver = e.frame.enter(FrameKey::Receiver, Ty::obj_name(c.fq_name));
