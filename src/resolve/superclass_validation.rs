@@ -593,7 +593,11 @@ impl Checker<'_> {
     /// The class as kotlinc names it in an abstract-obligation diagnostic: a body-local classifier
     /// is named from its outermost body-local container (`L.M`, `<anonymous>.M`), an object
     /// expression is `<anonymous>`, and any other class keeps its nested source name.
-    fn abstract_obligation_label(&self, declaration: DeclId, class: &ClassDecl) -> String {
+    pub(super) fn abstract_obligation_label(
+        &self,
+        declaration: DeclId,
+        class: &ClassDecl,
+    ) -> String {
         let body_local = |id: DeclId| {
             self.file.is_local_declaration(id) || self.file.is_anonymous_object_class(id)
         };
