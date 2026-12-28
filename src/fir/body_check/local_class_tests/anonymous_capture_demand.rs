@@ -884,18 +884,30 @@ fn a_constructor_inside_an_initializer_lambda_reads_its_class_captured_receiver(
         .and_then(|anchor| anchor.owner)
         .expect("constructed classifier");
     assert_ne!(owner, child);
-    // The lambda runs in the owner's initializer, so like kotlinc it is handed the field's value
-    // where it is created instead of reading the field through the class instance.
-    let FirExprKind::ClassStorageCaptureRead {
+    // The lambda runs in the owner's initializer, so like kotlinc it takes the receiver from the
+    // constructor parameter: a capture the constructor hands it, never a field of the owner.
+    let FirExprKind::ConstructorCaptureRead {
         owner: selected,
         field,
         shared_cell,
-        enclosing_depth: 0,
+        site,
     } = body.expr(argument.value).expect("receiver operand").kind
     else {
-        panic!("captured class-storage value operand")
+        panic!("captured constructor-parameter operand")
     };
     assert_eq!((selected, field, shared_cell), (owner, 0, false));
+    assert_eq!(
+        site,
+        crate::fir::FirConstructorCaptureSite::Captured { enclosing_depth: 0 }
+    );
+    let [capture] = body.captures() else {
+        panic!("one lambda capture: {:?}", body.captures())
+    };
+    assert_eq!(
+        capture.source,
+        crate::fir::FirCaptureSource::ConstructorPrefix { owner, field: 0 }
+    );
+    assert_eq!((capture.enclosing_depth, capture.shared_cell), (0, false));
     assert_eq!(
         receiver_capture_identity(&bodies, owner),
         receiver_capture_identity(&bodies, child)
