@@ -42,6 +42,7 @@ mod roles;
 mod runtime_abi;
 mod sealed_serializer;
 mod serial_elements;
+mod serial_info;
 mod serialize_body;
 mod serializer_class;
 mod synthesized_accessor;
@@ -99,6 +100,9 @@ use annotations::{
     generated_serializer_annotations, property_is_contextual, serial_name_of, type_is_contextual,
 };
 use signatures::generated_serializer_signature;
+
+pub(crate) use serial_info::serial_info_markers;
+pub use serial_info::SerialInfoAnnotationClasses;
 
 pub const SERIALIZABLE_FQ: &str = "kotlinx/serialization/Serializable";
 pub const KSERIALIZER_FQ: &str = "kotlinx/serialization/KSerializer";
@@ -1218,6 +1222,7 @@ impl IrPlugin for SerializationPlugin {
     /// Declare the `serializer()` accessor's body, and for a plain serializable class its
     /// `$serializer` class, `write$Self` and deserialization constructor.
     fn generate_declarations(&self, ir: &mut IrFile, ctx: &PluginContext) {
+        serial_info::record_declared(ir, ctx);
         for class_id in ctx.classes_with(type_name(SERIALIZABLE_FQ)) {
             let accessor = declare_serializer_accessor(ir, class_id);
             let class = &ir.classes[class_id as usize];
