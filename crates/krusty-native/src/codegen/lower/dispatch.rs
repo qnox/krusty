@@ -862,10 +862,24 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         };
         match kind {
             krusty::ir::IrSuperCallKind::PropertyGetter(property) => {
-                return self.direct_property(class, property, false, receiver, args);
+                return match self.inherited_accessor(
+                    owner,
+                    property,
+                    model::AccessorRole::Getter,
+                )? {
+                    Some(method) => self.enter_method(method, receiver, args),
+                    None => self.direct_property(class, property, false, receiver, args),
+                };
             }
             krusty::ir::IrSuperCallKind::PropertySetter(property) => {
-                return self.direct_property(class, property, true, receiver, args);
+                return match self.inherited_accessor(
+                    owner,
+                    property,
+                    model::AccessorRole::Setter,
+                )? {
+                    Some(method) => self.enter_method(method, receiver, args),
+                    None => self.direct_property(class, property, true, receiver, args),
+                };
             }
             krusty::ir::IrSuperCallKind::Function => {}
         }
@@ -884,11 +898,59 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 ))
             }
         };
-        let Some(&fid) = method else {
+        let Some(&selected) = method else {
             return Err(declined!("a `super` call to an unknown method (`{name}`)"));
         };
+        // A class the call names may implement the selected interface member by delegation: the
+        // call enters the method that class runs for it, not the interface's own body.
+        let fid = self.inherited_function(owner, selected).unwrap_or(selected);
+        self.enter_method(fid, receiver, args)
+    }
+
+    /// The method class `owner` runs for `function`, an interface's member it does not declare.
+    fn inherited_function(&self, owner: TypeName, function: FunId) -> Option<FunId> {
+        let ir = self.file.ir;
+        let declaring = ir.class_id_by_name(ir.functions[function as usize].dispatch_receiver?)?;
+        let class = krusty::backend::class_tables::delegating_super_class(ir, owner, declaring)?;
+        let key = model::function_key(ir, declaring, function);
+        self.file.model.method(class, &key)
+    }
+
+    /// The method `owner` runs for an accessor of an interface's `property`, if it has one.
+    fn inherited_accessor(
+        &self,
+        owner: TypeName,
+        property: krusty::fir::PropertyId,
+        role: model::AccessorRole,
+    ) -> Result<Option<FunId>, Unsupported> {
+        let CheckedProperty::Member(declaring, _) = self.checked_property(&property)? else {
+            return Ok(None);
+        };
+        let ir = self.file.ir;
+        let Some(class) =
+            krusty::backend::class_tables::delegating_super_class(ir, owner, declaring)
+        else {
+            return Ok(None);
+        };
+        let key = role.key(krusty::fir::ResolvedPropertyOverrideTarget::Module(
+            property,
+        ));
+        Ok(self.file.model.method(class, &key))
+    }
+
+    /// A direct call of method `fid` of this file on `receiver`.
+    fn enter_method(
+        &mut self,
+        fid: FunId,
+        receiver: u32,
+        args: &[u32],
+    ) -> Result<Option<Value>, Unsupported> {
+        let ir = self.file.ir;
         let Some(id) = self.file.functions[fid as usize] else {
-            return Err(declined!("a `super` call to the abstract method `{name}`"));
+            return Err(declined!(
+                "a `super` call to the abstract method `{}`",
+                ir.functions[fid as usize].name
+            ));
         };
         let params = super::super::super::captures::carried_parameters(ir, fid);
         let Some(object) = self.receiver(receiver)? else {

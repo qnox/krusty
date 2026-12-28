@@ -75,6 +75,7 @@ mod static_properties;
 mod synthetic_properties;
 mod type_safe_builtin_overrides;
 pub mod unsigned_intrinsics;
+pub(super) use static_properties::JvmStaticField;
 use static_properties::StaticAccessor;
 use synthetic_properties::{accessor_property_name, paired_setter_name, AccessorInventory};
 
@@ -149,22 +150,6 @@ pub struct JvmLibraries {
     java_package_nullness: java_nullness_scope::JavaPackageNullness,
     jsr305: crate::jvm::jsr305::Jsr305Settings,
     qualified_java_classes: java_type_qualifiers::QualifiedJavaClasses,
-}
-
-/// JVM-only description of a classfile field used to realize an already-normalized Kotlin
-/// property or compile-time constant. This physical record never crosses `SemanticPlatform`.
-#[derive(Clone, Debug)]
-pub(super) struct JvmStaticField {
-    pub(super) external_identity: Option<crate::fir::ExternalCallableId>,
-    pub(super) owner: TypeName,
-    pub(super) name: String,
-    pub(super) descriptor: String,
-    pub(super) ty: Ty,
-    pub(super) constant: Option<crate::libraries::LibraryConst>,
-    pub(super) visibility: Visibility,
-    pub(super) is_final: bool,
-    /// API-normalized availability from the exact metadata field declaration, when one exists.
-    pub(super) deprecated_hidden: bool,
 }
 
 impl JvmLibraries {
@@ -2778,6 +2763,7 @@ impl JvmLibraries {
                     field.descriptor.clone(),
                 );
                 getter.physical_name = getter_physical_name;
+                self.mark_instance_field_read(&mut getter, field, &ci);
                 getter.external_identity = Some(self.cp.intern_external_callable(
                     &getter,
                     super::classpath::ExternalCallableKind::InstanceFieldRead,
