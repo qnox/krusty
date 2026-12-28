@@ -1,7 +1,7 @@
 //! Lines of dead code that kotlinc's dead-code pass removes: how a written table carries them and
 //! where a method node stands them.
 
-use super::{AssembledCode, Constant, Insn, MethodNode, Node};
+use super::{AssembledCode, Constant, Insn, LabelId, MethodNode, Node};
 
 /// A line of removed dead code: how many other entries of the table precede it, the line, and the
 /// bytecode offset where reachable code resumed (when known from the builder).
@@ -32,7 +32,12 @@ pub(crate) fn split_dead_lines(
 /// Put each line of removed dead code back where it stood in `node`, starting at a label no
 /// instruction stands at, as kotlinc's line number keeps the label its dead-code pass removed. It
 /// is written at offset 0 in this place.
-pub(crate) fn place_dead_lines(node: &mut MethodNode, dead: &[DeadLineEntry], offsets: &[usize]) {
+pub(crate) fn place_dead_lines(
+    node: &mut MethodNode,
+    dead: &[DeadLineEntry],
+    offsets: &[usize],
+) -> Vec<LabelId> {
+    let mut placed = Vec::with_capacity(dead.len());
     for &(before, line, resume_pc) in dead.iter().rev() {
         let at = if let Some(pc) = resume_pc {
             let insn_index = offsets.partition_point(|&at| at < usize::from(pc));
@@ -66,7 +71,16 @@ pub(crate) fn place_dead_lines(node: &mut MethodNode, dead: &[DeadLineEntry], of
         };
         let start = node.new_label();
         node.nodes.insert(at, Node::Line { line, start });
+        placed.push(start);
     }
+    placed
+}
+
+/// Remove the line nodes `place_dead_lines` stood, where kotlinc's constant-condition pass removed
+/// them.
+pub(crate) fn remove_dead_lines(node: &mut MethodNode, placed: &[LabelId]) {
+    node.nodes
+        .retain(|entry| !matches!(entry, Node::Line { start, .. } if placed.contains(start)));
 }
 
 /// For each line node of `node`, in node order (the order of the table assembly writes), the offset

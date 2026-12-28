@@ -31,7 +31,7 @@ pub use assemble::{
 };
 pub(crate) use dead_lines::{
     dead_line_resumes, drop_repeated_first_line, has_optimizable_conditions, place_dead_lines,
-    split_dead_lines, DeadLineEntry,
+    remove_dead_lines, split_dead_lines, DeadLineEntry,
 };
 pub use flow::LabelPositions;
 pub(crate) use nodes::InlineLocalRange;
