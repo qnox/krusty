@@ -136,6 +136,10 @@ pub(super) struct FrameMap {
     entries: Vec<Entry>,
     /// Keyed locals declared outside the physical frame until their first store.
     deferred: Vec<DeferredEntry>,
+    /// Deferred locals whose first store came while a newer local still held their declared slot.
+    /// They sit above the live locals without moving the cursor: a local entered later takes the
+    /// slots a left local frees below them and steps over a floating one only where they meet.
+    floating: Vec<DeferredEntry>,
     next_id: u32,
 }
 
@@ -220,7 +224,10 @@ impl FrameMap {
     ///
     /// The reserved slot is used only when the physical cursor has returned to it. If any newer
     /// local remains live, the deferred entry is pushed above it like every ordinary frame entry.
-    pub(super) fn activate_deferred(&mut self, key: FrameKey) -> u16 {
+    pub(super) fn activate_deferred(&mut self, key: FrameKey, on_empty_stack: bool) -> u16 {
+        if let Some(entry) = self.floating.iter().rev().find(|entry| entry.key == key) {
+            return entry.slot;
+        }
         if let Some(entry) = self
             .entries
             .iter()
@@ -236,13 +243,19 @@ impl FrameMap {
             .unwrap_or_else(|| panic!("deferred frame entry {key:?} was never declared"));
         let entry = self.deferred.remove(index);
         // Reuse the declaration cursor only when the physical frame has returned to it. Otherwise
-        // enter above every still-live value: FrameMap is a stack allocator and must not fabricate
-        // a hole below a newer entry.
-        let slot = if self.size <= entry.slot {
-            entry.slot
-        } else {
-            self.size
-        };
+        // the result lies above every still-live value without holding the cursor. kotlinc's
+        // inliner gives an inlined return's result its slot past the lambda's own locals and the
+        // optimizer folds its store away, so the locals left below must stay reusable.
+        if on_empty_stack && self.size > entry.slot {
+            let slot = self.clear_of_floating(self.size, entry.words);
+            self.max = self.max.max(slot + entry.words);
+            self.peak = self.peak.max(slot + entry.words);
+            self.floating.push(DeferredEntry { slot, ..entry });
+            return slot;
+        }
+        // Otherwise it is entered above every still-live value: FrameMap is a stack allocator and
+        // must not fabricate a hole below a newer entry.
+        let slot = self.clear_of_floating(self.size.max(entry.slot), entry.words);
         self.entries.push(Entry {
             id: entry.id,
             occupant: Occupant::Key(entry.key),
@@ -275,7 +288,12 @@ impl FrameMap {
                 Some(index) => {
                     self.deferred.remove(index);
                 }
-                None => krusty::trace_compiler!("slots", "leave {key:?}: never entered"),
+                None => match self.floating.iter().rposition(|entry| entry.key == key) {
+                    Some(index) => {
+                        self.floating.remove(index);
+                    }
+                    None => krusty::trace_compiler!("slots", "leave {key:?}: never entered"),
+                },
             },
         }
     }
@@ -304,6 +322,7 @@ impl FrameMap {
             }
         }
         self.deferred.retain(|entry| entry.id < mark.id);
+        self.floating.retain(|entry| entry.id < mark.id);
     }
 
     /// The frame size below call-operand holders that already occupy their target parameter slots.
@@ -372,6 +391,7 @@ impl FrameMap {
     pub(super) fn drop_to(&mut self, mark: Mark) {
         self.entries.retain(|entry| entry.id < mark.id);
         self.deferred.retain(|entry| entry.id < mark.id);
+        self.floating.retain(|entry| entry.id < mark.id);
     }
 
     /// Release everything entered since `mark` AND move the cursor back to it: the next spliced copy
@@ -392,6 +412,18 @@ impl FrameMap {
         self.record_growth();
     }
 
+    /// The first slot at or above `slot` where `words` slots overlap no floating local.
+    fn clear_of_floating(&self, mut slot: u16, words: u16) -> u16 {
+        while let Some(floating) = self
+            .floating
+            .iter()
+            .find(|f| slot < f.slot + f.words && f.slot < slot + words)
+        {
+            slot = floating.slot + floating.words;
+        }
+        slot
+    }
+
     fn push(&mut self, occupant: Occupant, ty: Ty) -> (u32, u16) {
         self.push_with_peak(occupant, ty, true)
     }
@@ -399,15 +431,15 @@ impl FrameMap {
     fn push_with_peak(&mut self, occupant: Occupant, ty: Ty, record_peak: bool) -> (u32, u16) {
         let id = self.next_id;
         self.next_id += 1;
-        let slot = self.size;
         let words = slot_words(ty);
+        let slot = self.clear_of_floating(self.size, words);
         self.entries.push(Entry {
             id,
             occupant,
             slot,
             words,
         });
-        self.size += words;
+        self.size = slot + words;
         if record_peak {
             self.record_growth();
         } else {
@@ -469,7 +501,7 @@ mod tests {
         let operand = frame.mark();
         assert_eq!(frame.enter(FrameKey::Value(1), Ty::Int), 0);
         frame.leave_block(operand);
-        assert_eq!(frame.activate_deferred(result), 0);
+        assert_eq!(frame.activate_deferred(result, false), 0);
         assert_eq!((frame.size(), frame.max()), (1, 1));
 
         // The entry predates the operand scope, so restoring that scope cannot release it.
@@ -483,7 +515,7 @@ mod tests {
         let result = FrameKey::Value(0);
         assert_eq!(frame.enter_deferred(result, Ty::Int), 0);
         assert_eq!(frame.enter(FrameKey::Value(1), Ty::Int), 0);
-        assert_eq!(frame.activate_deferred(result), 1);
+        assert_eq!(frame.activate_deferred(result, false), 1);
         assert_eq!((frame.size(), frame.max()), (2, 2));
 
         frame.leave(FrameKey::Value(1));
@@ -499,8 +531,39 @@ mod tests {
         assert_eq!(frame.enter(FrameKey::Value(1), Ty::Int), 0);
         assert_eq!(frame.enter(FrameKey::Value(2), Ty::Long), 1);
         frame.leave(FrameKey::Value(1));
-        assert_eq!(frame.activate_deferred(result), 3);
+        assert_eq!(frame.activate_deferred(result, false), 3);
         assert_eq!(frame.size(), 4);
+    }
+
+    #[test]
+    fn a_result_stored_on_an_empty_stack_floats_above_the_live_locals() {
+        let mut frame = FrameMap::default();
+        let result = FrameKey::Value(0);
+        assert_eq!(frame.enter_deferred(result, Ty::Int), 0);
+        assert_eq!(frame.enter(FrameKey::Value(1), Ty::Int), 0);
+        assert_eq!(frame.enter(FrameKey::Value(2), Ty::Int), 1);
+        assert_eq!(frame.activate_deferred(result, true), 2);
+        // A second store reads the same slot.
+        assert_eq!(frame.activate_deferred(result, true), 2);
+
+        // The cursor stays under the result: a local that follows reuses a freed slot, and steps
+        // over the result only where they meet.
+        frame.leave(FrameKey::Value(2));
+        assert_eq!(frame.enter(FrameKey::Value(3), Ty::Int), 1);
+        assert_eq!(frame.enter(FrameKey::Value(4), Ty::Int), 3);
+        assert_eq!(frame.max(), 4);
+    }
+
+    #[test]
+    fn a_second_deferred_result_steps_over_a_floating_one() {
+        let mut frame = FrameMap::default();
+        let long = FrameKey::Value(0);
+        let second = FrameKey::Value(3);
+        assert_eq!(frame.enter_deferred(long, Ty::Long), 0);
+        assert_eq!(frame.enter(FrameKey::Value(1), Ty::Int), 0);
+        assert_eq!(frame.activate_deferred(long, true), 1);
+        assert_eq!(frame.enter_deferred(second, Ty::Int), 1);
+        assert_eq!(frame.activate_deferred(second, true), 3);
     }
 
     #[test]
@@ -510,7 +573,7 @@ mod tests {
         assert_eq!(frame.enter_deferred(result, Ty::Int), 0);
         let inner = frame.mark();
         assert_eq!(frame.enter(FrameKey::Value(1), Ty::Int), 0);
-        assert_eq!(frame.activate_deferred(result), 1);
+        assert_eq!(frame.activate_deferred(result, false), 1);
 
         frame.leave_block(inner);
 

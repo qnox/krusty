@@ -985,7 +985,7 @@ impl Emitter<'_> {
                         && ty != Ty::obj("kotlin/Unit")
                         && !self.discarded_inline_results.contains(&value);
                     if carries {
-                        let slot = self.activate_inline_return_frame_result(value, ty);
+                        let slot = self.activate_inline_return_frame_result(value, ty, false);
                         load(ty, slot, code);
                         if self
                             .label_stack_resident_values
