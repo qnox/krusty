@@ -76,8 +76,21 @@ pub(super) fn encode_property(
     let mut encoder = BodyEncoder::for_initializer(scope);
     let ty = encoder.ty(signature.result.get(), syntax.span)?;
     let initializer = encoder.expression(*value)?;
+    let span = plugin_span(offsets, Span::new(start, syntax.span.hi));
+    if index.declaration_applied_annotations(declaration).len() != syntax.annotations.len() {
+        return Err(refuse(
+            syntax.span,
+            format!("an annotation of `{name}` the compiler did not keep"),
+        ));
+    }
+    let annotations = super::annotations::encode_property_annotations(index, declaration, span)
+        .map_err(|what| refuse(syntax.span, what))?;
     Ok(PropertyIr {
-        span: plugin_span(offsets, Span::new(start, syntax.span.hi)),
+        annotations: annotations.property,
+        field_annotations: annotations.field,
+        getter_annotations: annotations.getter,
+        setter_annotations: annotations.setter,
+        span,
         accessors: plugin_span(offsets, Span::new(start, accessors_end)),
         name,
         visibility,
@@ -89,9 +102,7 @@ pub(super) fn encode_property(
 
 /// What `property` has that [`PropertyIr`] does not carry.
 fn property_shape(property: &PropDecl) -> Option<&'static str> {
-    if !property.annotations.is_empty() {
-        Some("the annotations")
-    } else if property.receiver.is_some() || !property.context_params.is_empty() {
+    if property.receiver.is_some() || !property.context_params.is_empty() {
         Some("the receivers")
     } else if !property.type_params.is_empty() {
         Some("the type parameters")

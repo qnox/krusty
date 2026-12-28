@@ -270,6 +270,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             if (ownerClass != null && ownerClass.kind == ClassKind.INTERFACE) modality = Modality.OPEN
         }
         property.parent = parent
+        property.annotations = pending.annotations.map { it() }
         val getter = buildAccessor(pending, property, parent, ownerClass, "<get-${pending.name}>")
         val type = pending.type(getter)
         val field = factory.buildField {
@@ -283,6 +284,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             origin = IrDeclarationOrigin.PROPERTY_BACKING_FIELD
         }
         field.parent = parent
+        field.annotations = pending.fieldAnnotations.map { it() }
         field.correspondingPropertySymbol = property.symbol
         property.backingField = field
         getter.returnType = type
@@ -297,6 +299,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
                 ),
             )
         }
+        getter.annotations = pending.getterAnnotations.map { it() }
         property.getter = getter
         if (pending.mutable) {
             val setter = buildAccessor(pending, property, parent, ownerClass, "<set-${pending.name}>")
@@ -318,6 +321,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
                     builtIns.unitType,
                 )
             }
+            setter.annotations = pending.setterAnnotations.map { it() }
             property.setter = setter
         }
         initializers += PendingInitializer(field, getter, scope, pending.initializer)
@@ -381,12 +385,28 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         val mutable: Boolean,
         val type: (IrSimpleFunction?) -> IrType,
         val initializer: Node,
+        val annotations: List<() -> IrAnnotation>,
+        val fieldAnnotations: List<() -> IrAnnotation>,
+        val getterAnnotations: List<() -> IrAnnotation>,
+        val setterAnnotations: List<() -> IrAnnotation>,
     )
 
-    private fun DataInputStream.readPendingProperty(): PendingProperty = PendingProperty(
-        readInt(), readInt(), readInt(), readInt(), readString(), readVisibility(), readBoolean(), readTypeNode(),
-        readExpression(),
-    )
+    private fun DataInputStream.readPendingProperty(): PendingProperty {
+        val start = readInt()
+        val end = readInt()
+        val accessorStart = readInt()
+        val accessorEnd = readInt()
+        val name = readString()
+        val visibility = readVisibility()
+        val mutable = readBoolean()
+        val type = readTypeNode()
+        val initializer = readExpression()
+        fun annotations() = readList { readAnnotation(start, end) }
+        return PendingProperty(
+            start, end, accessorStart, accessorEnd, name, visibility, mutable, type, initializer,
+            annotations(), annotations(), annotations(), annotations(),
+        )
+    }
 
     private class PendingFile(
         val file: IrFile,

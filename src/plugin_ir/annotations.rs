@@ -7,8 +7,8 @@ use krusty_plugin_api::ir::{
 };
 
 use super::types::class_name;
-use crate::fir::{DeclarationId, ResolvedModuleIndex};
-use crate::types::{AnnotationValue, ResolvedAnnotation};
+use crate::fir::{DeclarationId, PropertyAccessor, ResolvedModuleIndex};
+use crate::types::{AnnotationValue, PropertyAnnotationSite, ResolvedAnnotation};
 
 /// The annotations of `declaration`, which wrote `written` of them, in the order it wrote them.
 /// `span` is where their arguments are placed. The refusal is what the plugin IR does not cover.
@@ -40,6 +40,81 @@ pub(super) fn encode_parameter_annotations(
     )
 }
 
+/// The annotations on each part of a property.
+pub(super) struct PropertyAnnotations {
+    pub(super) property: Vec<AnnotationIr>,
+    pub(super) field: Vec<AnnotationIr>,
+    pub(super) getter: Vec<AnnotationIr>,
+    pub(super) setter: Vec<AnnotationIr>,
+}
+
+/// The annotations the compiler put on the parts of `declaration`. A `setparam:` one is not
+/// covered.
+pub(super) fn encode_property_annotations(
+    index: &ResolvedModuleIndex,
+    declaration: DeclarationId,
+    span: Span,
+) -> Result<PropertyAnnotations, String> {
+    let site = |site| {
+        encode_list(
+            index.property_site_applied_annotations(declaration, site),
+            span,
+        )
+    };
+    let accessor = |accessor| {
+        encode_list(
+            index.property_accessor_applied_annotations(declaration, accessor),
+            span,
+        )
+    };
+    Ok(PropertyAnnotations {
+        property: site(PropertyAnnotationSite::Property)?,
+        field: site(PropertyAnnotationSite::Field)?,
+        getter: accessor(PropertyAccessor::Getter)?,
+        setter: accessor(PropertyAccessor::Setter)?,
+    })
+}
+
+/// [`encode_annotations`] for the parameter at `position` of the primary constructor `callable`
+/// that declares `property`: the compiler checked `written` annotations on it, and these are the
+/// ones it put on the parameter itself.
+pub(super) fn encode_property_parameter_annotations(
+    index: &ResolvedModuleIndex,
+    callable: DeclarationId,
+    position: u32,
+    property: DeclarationId,
+    written: usize,
+    span: Span,
+) -> Result<Vec<AnnotationIr>, String> {
+    if index
+        .parameter_applied_annotations(callable, position)
+        .len()
+        != written
+    {
+        return Err("an annotation the compiler did not keep".into());
+    }
+    encode_list(
+        index.property_site_applied_annotations(property, PropertyAnnotationSite::ValueParameter),
+        span,
+    )
+}
+
+fn encode_list(applied: &[ResolvedAnnotation], span: Span) -> Result<Vec<AnnotationIr>, String> {
+    applied
+        .iter()
+        .map(|annotation| {
+            let site = annotation
+                .written
+                .as_ref()
+                .and_then(|written| written.use_site);
+            if site == Some(PropertyAnnotationSite::SetterParameter) {
+                return Err("a `setparam:` annotation".into());
+            }
+            encode_annotation(annotation, span)
+        })
+        .collect()
+}
+
 fn encode_applied(
     applied: &[ResolvedAnnotation],
     written: usize,
@@ -48,10 +123,7 @@ fn encode_applied(
     if applied.len() != written {
         return Err("an annotation the compiler did not keep".into());
     }
-    applied
-        .iter()
-        .map(|annotation| encode_annotation(annotation, span))
-        .collect()
+    encode_list(applied, span)
 }
 
 fn encode_annotation(annotation: &ResolvedAnnotation, span: Span) -> Result<AnnotationIr, String> {
@@ -61,9 +133,6 @@ fn encode_annotation(annotation: &ResolvedAnnotation, span: Span) -> Result<Anno
         .written
         .as_ref()
         .ok_or_else(|| what("the written form"))?;
-    if written.use_site.is_some() {
-        return Err(what("the use-site target"));
-    }
     // kotlinc's call holds them by parameter, so they go in declaration order.
     let mut positions = written.order.to_vec();
     positions.sort_unstable();
