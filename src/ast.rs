@@ -1156,6 +1156,9 @@ pub struct ClassDecl {
     pub span: Span,
     /// Exact span of the classifier's NAME, like [`FunDecl::name_span`].
     pub name_span: Span,
+    /// Exact span of the keyword that introduces the classifier: `class`, `interface` or
+    /// `object`. For `enum class` it is the `class` token, not the `enum` modifier.
+    pub keyword_span: Span,
     /// 1-based source line of the class declaration (from `span.lo`), for the `LineNumberTable` of
     /// kotlinc's synthesized members (ctor/accessors), which all map to the class's declaration line.
     /// 0 = unknown (no debug tables emitted). Filled by a parser post-pass.

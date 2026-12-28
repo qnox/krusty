@@ -10,6 +10,7 @@ impl Parser<'_> {
         let (context_params, rejected_context) = self.take_class_context_params();
         let start = self.tok().span;
         self.bump(); // 'enum'
+        let class_keyword_span = self.tok().span;
         self.bump(); // 'class'
         let name = self.ident_or_error("enum name");
         let name_span = self.declaration_name_span;
@@ -124,6 +125,7 @@ impl Parser<'_> {
             primary_ctor_modifiers: primary_constructor_prefix.modifiers,
             name,
             name_span,
+            keyword_span: class_keyword_span,
             visibility: Visibility::Public,
             annotations,
             annotation_args,
