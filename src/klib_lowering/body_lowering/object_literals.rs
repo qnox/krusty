@@ -1335,7 +1335,7 @@ impl<'a> BodyLowering<'a> {
         for (symbol, ty) in &storage.constructor_parameters {
             locals.temporary(symbol, *ty, false)?;
         }
-        let fields = super::instance_storage::InstanceStorageFrame::object_member(
+        let fields = super::instance_storage::InstanceStorageFrame::object_initializer(
             class_id,
             storage.declaring,
             storage.first_index,
