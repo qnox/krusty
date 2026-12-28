@@ -90,3 +90,48 @@ pub(super) fn emit_value_class_box_adapter(
     code.aconst_null();
     code.bind(end);
 }
+
+impl Emitter<'_> {
+    /// A value class's `box-impl` of an inlined lambda's result: kotlinc boxes the result inside
+    /// the lambda's frame, so the caller's line is restored after the box, not before it.
+    pub(super) fn emit_box_inside_inline_result(
+        &mut self,
+        node: &IrExpr,
+        code: &mut CodeBuilder,
+    ) -> bool {
+        let IrExpr::Call { callee, args, .. } = node else {
+            return false;
+        };
+        let (
+            Callee::Static {
+                owner,
+                name,
+                descriptor,
+                ..
+            },
+            [operand],
+        ) = (&**callee, args.as_slice())
+        else {
+            return false;
+        };
+        if name != "box-impl" {
+            return false;
+        }
+        let Some(coercion_owner) = self.inline_result_coercion_owner(*operand, code.stack_height())
+        else {
+            return false;
+        };
+        let words = slot_words(self.value_ty(*operand)) as i32;
+        let method = self.cw.methodref(&owner.render(), "box-impl", descriptor);
+        let enclosing = self.inline_coercions.replace_pending(Some(coercion_owner));
+        self.emit_value(*operand, code);
+        code.invokestatic(method, words, 1);
+        if !self.finish_pending_inline_stack_coercion(code) && !code.is_dead() {
+            self.run.set_emit_error(
+                "an inline-result box did not reach its spliced lambda block".to_string(),
+            );
+        }
+        self.inline_coercions.restore_pending(enclosing);
+        true
+    }
+}
