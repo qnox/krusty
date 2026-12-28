@@ -932,7 +932,7 @@ impl Emitter<'_> {
 
     /// The expression a value inline-return frame stores as its result: the frame declares the
     /// result slot, then loops over `{ result = body; break }`.
-    fn stored_frame_result(&self, stmts: &[u32]) -> Option<(u32, u32)> {
+    pub(super) fn stored_frame_result(&self, stmts: &[u32]) -> Option<(u32, u32)> {
         let [declaration, frame_loop, ..] = stmts else {
             return None;
         };

@@ -5,7 +5,7 @@
 //! Lowering marks the loop itself as a frame (`IrExpr::While::inline_return_frame`), so a copy of
 //! the template carries the mark, and a backend finds the body's own scope again from it.
 
-use super::{ExprId, IrExpr, IrFile};
+use super::{ExprId, IrExpr, IrFile, IrTypeOp};
 
 impl IrFile {
     /// The body the inline-return frame `template` wraps, when `template` is such a frame.
@@ -25,11 +25,26 @@ impl IrFile {
             let IrExpr::Block { stmts, .. } = self.expr(*body) else {
                 return None;
             };
-            Some(match self.expr(*stmts.first()?) {
+            let evaluated = match self.expr(*stmts.first()?) {
                 IrExpr::SetValue { value, .. } => *value,
                 _ => *stmts.first()?,
-            })
+            };
+            Some(self.without_implicit_coercions(evaluated))
         })
+    }
+
+    /// The expression under the `ImplicitCoercion`s that convert a body's value to the frame's
+    /// result type: they are no scope of their own.
+    fn without_implicit_coercions(&self, mut expression: ExprId) -> ExprId {
+        while let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } = self.expr(expression)
+        {
+            expression = *arg;
+        }
+        expression
     }
 }
 
