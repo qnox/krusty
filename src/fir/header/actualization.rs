@@ -1067,15 +1067,17 @@ pub fn actualization(
         else {
             return Err(ShapeMismatch::Unmeasured);
         };
-        // A property written `actual` that is a `val` or `var` otherwise is still paired and
-        // reported on itself. An inherited `val` cannot answer an `expect` `var`; its wording on the
-        // actual class is not measured yet.
-        if expect_mutable
-            && !candidate_mutable
-            && !headers
-                .stub(candidate)
-                .is_some_and(|stub| stub.flags.has(DeclarationFlags::ACTUAL))
-        {
+        // A property the actual class declares itself that is a `val` or `var` otherwise is still
+        // paired and reported on itself. An inherited `val` cannot answer an `expect` `var`; its
+        // wording on the actual class is not measured yet.
+        let owner_identity = |declaration: DeclarationId| {
+            let owner = headers.declarations.anchor(declaration)?.owner;
+            Some(owner.and_then(|owner| bindings.declaration_classifier(owner)))
+        };
+        let declared_by_actual_class = owner_identity(candidate)
+            .zip(owner_identity(expect))
+            .is_some_and(|(candidate, expect)| candidate == expect);
+        if expect_mutable && !candidate_mutable && !declared_by_actual_class {
             return Err(ShapeMismatch::Unmeasured);
         }
         let expect_type_parameters = headers.syntax.type_parameters(expect_type_parameters);
