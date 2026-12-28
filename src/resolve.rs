@@ -33336,8 +33336,11 @@ impl<'a> Checker<'a> {
             ))
         );
         if let Some(sam) = sam {
+            // An anonymous function's declared result is its own Kotlin type: the check against it
+            // is not the interface's.
             if sam.java_result_variable_enhanced
                 && matches!(self.file.expr(argument), Expr::Lambda { .. })
+                && !self.file.anon_fun_ret.contains_key(&argument.0)
             {
                 self.record_java_variable_result_lambda(argument);
             }
