@@ -528,6 +528,12 @@ fn inherited_vtable(superclass: &LaidOutSuperclass) -> (Vec<Slot>, HashMap<SlotK
             PlanKey::Setter(property) => {
                 SlotKey::Setter(ResolvedPropertyOverrideTarget::Module(property))
             }
+            PlanKey::DependencyGetter(property) => {
+                SlotKey::Getter(ResolvedPropertyOverrideTarget::External(property))
+            }
+            PlanKey::DependencySetter(property) => {
+                SlotKey::Setter(ResolvedPropertyOverrideTarget::External(property))
+            }
             // A function of another file has no id here; an override finds it by its identity.
             _ => continue,
         };

@@ -1258,7 +1258,17 @@ impl CheckedBackendCallables {
                 } => Some(*identity),
                 _ => None,
             });
-        facts.freeze_declaration_identities(identities, |identity| {
+        // The members of the dependency classes body-local classes extend, which the file numbers
+        // itself ([`crate::backend::class_tables::local_dependency_classes`]).
+        let local_identities = ir
+            .local_dependency_superclasses
+            .iter()
+            .flat_map(|superclass| superclass.members.iter())
+            .map(|member| match member {
+                crate::fir::ResolvedDependencyMember::Function { callable, .. } => *callable,
+                crate::fir::ResolvedDependencyMember::Property { getter, .. } => *getter,
+            });
+        facts.freeze_declaration_identities(identities.chain(local_identities), |identity| {
             provider
                 .external_callable(identity)
                 .map(|declaration| declaration.dependency_callable)

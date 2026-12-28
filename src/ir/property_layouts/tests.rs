@@ -483,6 +483,7 @@ fn a_copied_default_field_override_keeps_its_declaration_slot_and_own_storage() 
         &ReferenceMembers,
         &ir,
         &ModuleSlotPlan::empty(),
+        None,
         &mut Default::default(),
         &|_| None,
     )
@@ -534,6 +535,7 @@ fn a_copied_explicit_accessor_uses_the_same_property_key_as_its_default_override
         &ReferenceMembers,
         &ir,
         &ModuleSlotPlan::empty(),
+        None,
         &mut Default::default(),
         &|_| None,
     )
@@ -560,6 +562,7 @@ fn a_cyclic_copy_cannot_claim_a_default_property_by_its_spelling_or_ordinal() {
             &ReferenceMembers,
             &ir,
             &ModuleSlotPlan::empty(),
+            None,
             &mut Default::default(),
             &|_| None
         )

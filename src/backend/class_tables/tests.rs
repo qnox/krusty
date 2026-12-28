@@ -24,6 +24,7 @@ fn tables(ir: &IrFile) -> Result<NumberedClassTables, Unsupported> {
         &IntsAndReferences,
         ir,
         &super::module_slots::ModuleSlotPlan::empty(),
+        None,
         &mut Default::default(),
         &|_| None,
     )
@@ -170,6 +171,7 @@ fn a_superclass_no_file_declares_is_declined_unless_the_target_owns_it() {
         &OwnsEverything,
         &ir,
         &super::module_slots::ModuleSlotPlan::empty(),
+        None,
         &mut Default::default(),
         &|_| None,
     )
@@ -209,6 +211,7 @@ fn a_class_extending_a_runtime_exception_starts_from_its_throwable_table() {
         &OwnsThrowable,
         &ir,
         &super::module_slots::ModuleSlotPlan::empty(),
+        None,
         &mut Default::default(),
         &|_| None,
     )
@@ -238,6 +241,7 @@ fn a_class_extending_any_has_no_throwable_slots() {
         &OwnsThrowable,
         &ir,
         &super::module_slots::ModuleSlotPlan::empty(),
+        None,
         &mut Default::default(),
         &|_| None,
     )
@@ -301,6 +305,7 @@ fn installed_interfaces_of_two_files_share_one_numbering() {
             &IntsAndReferences,
             &ir,
             &super::module_slots::ModuleSlotPlan::empty(),
+            None,
             &mut extended,
             &|_| None,
         )

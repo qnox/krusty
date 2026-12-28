@@ -250,6 +250,7 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         type_use_serializer_constructions: _,
         property_overrides: _,
         function_overrides: _,
+        local_dependency_superclasses: _,
         checked_classifier_classes: _,
         local_class_name_provenance: _,
         lifting_sequences: _,

@@ -1656,7 +1656,7 @@ pub(crate) fn publish_checked_local_override_plans(
     source_file: u32,
     classifiers: &[crate::fir::DeclarationId],
 ) {
-    let (plans, preorders, inherited_defaults) = {
+    let (plans, preorders, inherited_defaults, local_superclasses) = {
         let module = crate::fir::StreamedModuleSymbols::for_file(index, source_file);
         let source = CompositeSource::new(vec![
             &module as &dyn SymbolSource,
@@ -1774,8 +1774,22 @@ pub(crate) fn publish_checked_local_override_plans(
                 classifier_inherited_defaults(index, &source, *classifier, properties, functions)
             })
             .collect::<Vec<_>>();
-        (plans, preorders, inherited_defaults)
+        // The dependency classes a body-local class extends need their dispatch shape like a
+        // module class's; Pass 1 could not see them.
+        let planned = plans
+            .iter()
+            .map(|(classifier, _, _)| *classifier)
+            .collect::<Vec<_>>();
+        let local_superclasses = dependency_superclasses::dependency_superclasses(
+            index,
+            &source,
+            &planned,
+            &[],
+            |name| index.classifier_declaration(name).is_some(),
+        );
+        (plans, preorders, inherited_defaults, local_superclasses)
     };
+    index.publish_local_dependency_superclasses(local_superclasses);
     let function_edges = plans
         .iter()
         .flat_map(|(_, _, functions)| functions.iter().cloned())

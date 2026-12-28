@@ -279,6 +279,13 @@ pub(crate) fn overridden_property_slot(
     // REPLACED depends on it: a base declaring `var size: T` carries a reference where an
     // overriding `var size: Int` carries a machine integer, and replacing then has a caller
     // reading the base's slot read that integer as a pointer.
+    if matches!(
+        overridden.target,
+        ResolvedPropertyOverrideTarget::External(_)
+    ) && !slots.contains_key(&key)
+    {
+        return Ok(None);
+    }
     slots
         .get(&key)
         .copied()
@@ -402,7 +409,11 @@ pub(crate) fn overridden_properties(
         // property this class declares freshly: a caller naming the class reaches it, and a caller
         // naming the dependency type declines at the call site, where the type it named is still
         // in sight. There is no base slot here to replace, and nothing in this file numbers one.
-        if !matches!(edge.overridden, ResolvedPropertyOverrideTarget::Module(_)) {
+        // A superclass another file laid out numbers its dependency property, and the override
+        // then replaces that slot ([`overridden_property_slot`] finds none otherwise).
+        if matches!(edge.overridden, ResolvedPropertyOverrideTarget::External(_))
+            && edge.overridden_is_interface
+        {
             continue;
         }
         // Every target: a property can override a superclass's and an interface's at once, and

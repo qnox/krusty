@@ -443,6 +443,14 @@ fn any_vtable() -> (Vec<Slot>, HashMap<SlotKey, u32>) {
     (vtable, slots)
 }
 
+/// The dependency classes the body-local classes of `ir` extend, for numbering them in a plan of
+/// the file's own when the module-wide plan does not hold them; `None` when `ir` has none.
+pub fn local_dependency_classes(ir: &IrFile) -> Option<module_classes::ModuleClasses> {
+    (!ir.local_dependency_superclasses.is_empty()).then(|| {
+        module_classes::ModuleClasses::of_dependency_superclasses(&ir.local_dependency_superclasses)
+    })
+}
+
 /// The class tables of every class in `ir`, with the interface members' module-wide numbers in a
 /// table of each class's own ([`planned_itable`]) rather than in its class table. An interface's
 /// class table keeps only `kotlin.Any`'s slots.
@@ -453,10 +461,29 @@ pub fn build_numbered(
     representation: &dyn Representation,
     ir: &IrFile,
     plan: &module_slots::ModuleSlotPlan,
+    local_plan: Option<&module_slots::ModuleSlotPlan>,
     extended: &mut module_interfaces::ExtendedNumbers,
     laid_out: &dyn Fn(TypeName) -> Option<LaidOutSuperclass>,
 ) -> Result<NumberedClassTables, Unsupported> {
-    let superclasses = laid_out_superclasses(ir, laid_out);
+    let mut superclasses = laid_out_superclasses(ir, laid_out);
+    // A local class no module plan numbers finds the member it overrides by the module-wide
+    // identity of the dependency class's member. Pass 1 cannot see a local class's superclass, so
+    // the module plan lacks it and the file numbers it, from the same declarations, in
+    // `local_plan` ([`local_dependency_classes`]).
+    if let Some(local_plan) = local_plan {
+        for (name, superclass) in &mut superclasses {
+            if plan.table(*name).is_some() {
+                continue;
+            }
+            if let Some(Ok(planned)) = local_plan.table(*name) {
+                if planned.dependency && planned.entries.len() as u32 == superclass.slots {
+                    for (&key, &slot) in &planned.slots {
+                        superclass.members.entry(key).or_insert(slot);
+                    }
+                }
+            }
+        }
+    }
     let (mut tables, order, interfaces) = class_tables(representation, ir, plan, &superclasses)?;
     let numbers = plan.interfaces().with_installed(ir, extended)?;
     let interface_tables = planned_itable::interface_tables(

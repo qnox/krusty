@@ -236,6 +236,21 @@ impl ModuleInterface {
 }
 
 impl ModuleClasses {
+    /// The dependency classes `superclasses` alone, for numbering the ones body-local classes
+    /// extend without a module-wide plan.
+    pub fn of_dependency_superclasses(
+        superclasses: &[crate::fir::ResolvedDependencySuperclass],
+    ) -> Self {
+        Self {
+            classes: superclasses
+                .iter()
+                .map(|superclass| (superclass.classifier, dependency_class(superclass)))
+                .collect(),
+            interfaces: Vec::new(),
+            inline_template_superclasses: HashSet::default(),
+        }
+    }
+
     /// Give dispatch the same physical carriers as the emitted bodies and per-file tables.
     fn realize_carriers(&mut self, remap: &crate::ir::IdentityRemap<'_>) {
         let ty = |carrier: &mut Ty| *carrier = crate::ir::remap_type(*carrier, remap);

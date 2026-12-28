@@ -1462,6 +1462,10 @@ pub struct ResolvedModuleIndex {
     pub(super) override_relations: super::OverrideRelations,
     /// The dispatch shape of the dependency classes the module's classes extend.
     pub(super) dependency_superclasses: Shared<Box<[super::ResolvedDependencySuperclass]>>,
+    /// The dependency classes body-local classes extend that [`Self::dependency_superclasses`]
+    /// does not hold: Pass 1 cannot see a local class's hierarchy, so the module-wide numbering
+    /// never covers them and each file numbers them from the provider's declarations.
+    pub(super) local_dependency_superclasses: Vec<super::ResolvedDependencySuperclass>,
     /// The interface defaults and dependency superclass members each source classifier inherits
     /// without overriding, selected while the hierarchy provider is live; backends read them.
     pub(super) inherited: super::InheritedMembers,

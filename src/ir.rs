@@ -1659,6 +1659,9 @@ pub struct IrFile {
     /// these types and materialize representation bridges, but it must not search declarations.
     pub property_overrides: crate::fx_hash::HashMap<TypeName, Vec<IrPropertyOverride>>,
     pub function_overrides: crate::fx_hash::HashMap<TypeName, Vec<IrFunctionOverride>>,
+    /// The dependency classes this file's body-local classes extend that the module-wide numbering
+    /// does not cover; a backend numbers their members from the provider's declarations.
+    pub local_dependency_superclasses: Vec<crate::fir::ResolvedDependencySuperclass>,
     /// Stable checked-FIR classifier declaration to its common-IR class realization. Member bodies
     /// attach through this edge; neither the sink nor a backend searches by rendered class name.
     pub checked_classifier_classes: crate::fx_hash::HashMap<crate::fir::DeclarationId, ClassId>,

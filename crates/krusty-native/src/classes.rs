@@ -508,6 +508,19 @@ pub(super) fn module_plan(
     )
 }
 
+/// The numbering of the dependency classes `ir`'s body-local classes extend, which the module-wide
+/// plan lacks because Pass 1 cannot see a local class's superclass.
+pub(super) fn local_dependency_plan(
+    ir: &IrFile,
+    values: &ValueClassInventory,
+    declarations: &krusty::backend::CheckedBackendCallables,
+    classifiers: &dyn krusty::backend::BackendClassifierSource,
+    laid_out: &LaidOutClasses,
+) -> Option<ModuleSlotPlan> {
+    class_tables::local_dependency_classes(ir)
+        .map(|classes| module_plan(&classes, values, declarations, classifiers, laid_out))
+}
+
 /// How Native carries values, as the shared tables ask it.
 struct NativeRepresentation<'v> {
     values: &'v ValueClassInventory,
@@ -708,6 +721,7 @@ pub(super) fn build(
     extended: &mut class_tables::module_interfaces::ExtendedNumbers,
     laid_out: &LaidOutClasses,
     callables: &krusty::backend::CheckedBackendCallables,
+    local_plan: Option<&ModuleSlotPlan>,
 ) -> Result<ClassModel, Unsupported> {
     for class in &ir.classes {
         check_supported(class)?;
@@ -716,6 +730,7 @@ pub(super) fn build(
         &NativeRepresentation { values, callables },
         ir,
         plan,
+        local_plan,
         extended,
         &|superclass| laid_out.get(superclass).map(|record| record.table.clone()),
     )?;
@@ -907,6 +922,7 @@ mod tests {
             &mut Default::default(),
             &LaidOutClasses::default(),
             &krusty::backend::CheckedBackendCallables::default(),
+            None,
         )
     }
 
@@ -1425,6 +1441,7 @@ mod tests {
             &mut Default::default(),
             &LaidOutClasses::default(),
             &krusty::backend::CheckedBackendCallables::default(),
+            None,
         )
         .expect("layout");
         let foo_slot = model.slot(b, &SlotKey::Function(foo)).expect("foo's slot");

@@ -914,13 +914,17 @@ pub(super) fn declare(
         check_supported(ir, class as ClassId)?;
         check_function_invocation_support(ir, classifiers, class as ClassId)?;
     }
+    let representation = WasmRepresentation {
+        classifiers,
+        callables,
+    };
+    let local_plan = class_tables::local_dependency_classes(ir)
+        .map(|classes| ModuleSlotPlan::build(&classes, &representation));
     let tables = class_tables::build_numbered(
-        &WasmRepresentation {
-            classifiers,
-            callables,
-        },
+        &representation,
         ir,
         plan,
+        local_plan.as_ref(),
         &mut module_tables.extended,
         &|superclass| {
             laid_out

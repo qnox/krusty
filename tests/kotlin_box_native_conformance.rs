@@ -1908,6 +1908,15 @@ fn native_official_dependency_calls_an_abstract_member_of_an_internal_class_runs
     );
 }
 
+/// An object literal and a local class extend a library class and override its members.
+#[test]
+fn native_official_dependency_local_class_extends_a_library_class_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/LocalClassExtendsDependencyClass.kt"),
+        "LocalClassExtendsDependencyClass",
+    );
+}
+
 /// A library member reads `name` of a bound function reference.
 #[test]
 fn native_official_dependency_reads_the_name_of_a_function_reference_runs() {

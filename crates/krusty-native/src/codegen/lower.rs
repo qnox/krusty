@@ -270,6 +270,8 @@ pub fn lower_file(
     if unit_kind == krusty::backend::CheckedIrUnitKind::Source {
         program_declarations.absorb(ir, classifiers, |owner| laid_out.get(owner).is_some());
     }
+    let local_plan =
+        model::local_dependency_plan(ir, value_classes, callables, classifiers, laid_out);
     let class_model = model::build(
         ir,
         value_classes,
@@ -277,6 +279,7 @@ pub fn lower_file(
         &mut dependency_interface_numbers.extended,
         laid_out,
         callables,
+        local_plan.as_ref(),
     )?;
     let extended = extended_elsewhere(
         ir,
