@@ -207,13 +207,18 @@ pub(crate) fn apply_subtype_arguments_from_supertype(
     if classifier.type_params.is_empty() {
         return subtype;
     }
-    let symbolic_args = classifier
-        .type_params
+    // Stand-ins no source parameter can spell: the supertype may be written in terms of
+    // `subtype`'s own formals (`c is Sub` inside `Sub<T>`, where `c: Base<T>`), and those are
+    // arguments to take, not formals still unbound.
+    let formals = (0..classifier.type_params.len())
+        .map(|index| format!("#{index}"))
+        .collect::<Vec<_>>();
+    let symbolic_args = formals
         .iter()
         .enumerate()
-        .map(|(index, name)| {
+        .map(|(index, formal)| {
             Ty::ty_param(
-                name,
+                formal,
                 classifier
                     .type_param_bounds
                     .get(index)
@@ -237,8 +242,9 @@ pub(crate) fn apply_subtype_arguments_from_supertype(
         .iter()
         .map(|argument| ty_subst_keep_unbound(*argument, &bindings))
         .collect::<Vec<_>>();
-    if arguments.iter().zip(&classifier.type_params).all(
-        |(argument, formal)| !matches!(argument.kind(), TyKind::TyParam(identity, _) | TyKind::Var(identity, _) if identity == formal),
+    let formals = crate::types::TyParamName::all(&formals);
+    if arguments.iter().zip(&formals).all(
+        |(argument, formal)| !matches!(argument.kind(), TyKind::TyParam(identity, _) | TyKind::Var(identity, _) if identity == *formal),
     ) {
         Ty::obj_args_name(subtype_name, &arguments)
     } else {
