@@ -756,6 +756,12 @@ uint32_t kt_world_stopping;
 
 KThread *kt_window_open(void) {
     KThread *thread = kt_running;
+    if (thread->initializer_depth != 0) {
+        /* The same account a foreign call inside an initializer keeps: compiled reads of
+           initializer state wait for the initializer while this thread is away from it. */
+        thread->init_blocked++;
+        __atomic_add_fetch(&kt_blocked_inits, 1, __ATOMIC_SEQ_CST);
+    }
     __atomic_add_fetch(&kt_open_windows, 1, __ATOMIC_SEQ_CST);
     thread->pending = KT_PENDING;
     KT_PENDING = NULL;
@@ -811,6 +817,10 @@ __attribute__((noinline)) static void kt_window_leave(KThread *thread) {
     kt_acquire(thread);
     kt_gc_count_allocated(thread->window_bytes);
     thread->window_bytes = 0;
+    if (thread->init_blocked != 0) {
+        thread->init_blocked--;
+        __atomic_sub_fetch(&kt_blocked_inits, 1, __ATOMIC_SEQ_CST);
+    }
 }
 
 __attribute__((noinline, disable_tail_calls)) void kt_window_close(KThread *thread) {

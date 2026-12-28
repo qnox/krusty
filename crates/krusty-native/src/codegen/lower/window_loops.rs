@@ -14,6 +14,14 @@ use target_lexicon::Architecture;
 
 use super::*;
 
+/// What the analysis of one loop has met so far.
+struct WindowFacts {
+    /// The labels of the loops inside it, the only ones a labeled `break` or `continue` may name.
+    labels: Vec<String>,
+    /// The scalar variables it declares.
+    scalar_slots: Vec<u32>,
+}
+
 impl BodyLowering<'_, '_, '_> {
     /// Open a window before the loop `cond`/`body`/`update` form when it qualifies and no window is
     /// open. Answers the thread record this loop opened, so that the loop closes it.
@@ -34,7 +42,10 @@ impl BodyLowering<'_, '_, '_> {
         {
             return Ok(None);
         }
-        let mut labels: Vec<String> = label.into_iter().cloned().collect();
+        let mut labels = WindowFacts {
+            labels: label.into_iter().cloned().collect(),
+            scalar_slots: Vec::new(),
+        };
         let qualifies = self.runs_in_window(cond, &mut labels)
             && self.runs_in_window(body, &mut labels)
             && update.is_none_or(|update| self.runs_in_window(update, &mut labels));
@@ -103,7 +114,7 @@ impl BodyLowering<'_, '_, '_> {
     /// Whether `id` only computes with local scalars: every path through it stays out of the
     /// runtime, so it can run without the lock. `labels` collects the labels of the loops met on
     /// the way, which are the only ones a labeled `break` or `continue` may name.
-    fn runs_in_window(&self, id: u32, labels: &mut Vec<String>) -> bool {
+    fn runs_in_window(&self, id: u32, labels: &mut WindowFacts) -> bool {
         let scalar = |ty: Option<Ty>| {
             ty.is_some_and(|ty| {
                 matches!(
@@ -119,14 +130,30 @@ impl BodyLowering<'_, '_, '_> {
                 )
             })
         };
+        let stored_as_scalar = |slot: u32, facts: &WindowFacts| {
+            facts.scalar_slots.contains(&slot)
+                || scalar(self.declared_value_types.get(&slot).copied())
+        };
         match self.file.ir.expr(id) {
             IrExpr::Const(constant) => !matches!(constant, IrConst::String(_)),
-            IrExpr::GetValue(_) => scalar(self.checked_type(id)),
-            IrExpr::SetValue { value, .. } => {
-                scalar(self.checked_type(*value)) && self.runs_in_window(*value, labels)
+            // The slot's own storage must be scalar too: a read or write across a `Any` slot
+            // unboxes or boxes, and boxing allocates.
+            IrExpr::GetValue(slot) => {
+                scalar(self.checked_type(id)) && stored_as_scalar(*slot, labels)
             }
-            IrExpr::Variable { ty, init, .. } => {
-                scalar(Some(*ty)) && init.is_none_or(|init| self.runs_in_window(init, labels))
+            IrExpr::SetValue { var, value } => {
+                stored_as_scalar(*var, labels)
+                    && scalar(self.checked_type(*value))
+                    && self.runs_in_window(*value, labels)
+            }
+            IrExpr::Variable {
+                index, ty, init, ..
+            } => {
+                labels.scalar_slots.push(*index);
+                scalar(Some(*ty))
+                    && init.is_none_or(|init| {
+                        scalar(self.checked_type(init)) && self.runs_in_window(init, labels)
+                    })
             }
             IrExpr::PrimitiveBinOp {
                 lhs,
@@ -157,7 +184,7 @@ impl BodyLowering<'_, '_, '_> {
                 inline_return_frame: false,
                 ..
             } => {
-                labels.extend(label.iter().cloned());
+                labels.labels.extend(label.iter().cloned());
                 self.runs_in_window(*cond, labels)
                     && self.runs_in_window(*body, labels)
                     && update.is_none_or(|update| self.runs_in_window(update, labels))
@@ -165,8 +192,46 @@ impl BodyLowering<'_, '_, '_> {
             IrExpr::Break {
                 label,
                 inline_return: false,
-            } => label.as_ref().is_none_or(|label| labels.contains(label)),
-            IrExpr::Continue { label } => label.as_ref().is_none_or(|label| labels.contains(label)),
+            } => label
+                .as_ref()
+                .is_none_or(|label| labels.labels.contains(label)),
+            IrExpr::Continue { label } => label
+                .as_ref()
+                .is_none_or(|label| labels.labels.contains(label)),
+            // A relational operator on scalars (`i < n`) is published as the builtin `compareTo`
+            // intrinsic; the target emits it as a comparison.
+            IrExpr::Call {
+                callee,
+                dispatch_receiver: Some(receiver),
+                args,
+            } if matches!(
+                **callee,
+                Callee::Intrinsic {
+                    operation: IrIntrinsic::PrimitiveCompare {
+                        relational_operator: true,
+                        ..
+                    },
+                    ..
+                }
+            ) =>
+            {
+                scalar(self.checked_type(*receiver))
+                    && self.runs_in_window(*receiver, labels)
+                    && args.iter().all(|arg| {
+                        scalar(self.checked_type(*arg)) && self.runs_in_window(*arg, labels)
+                    })
+            }
+            // A conversion between scalars changes no storage class.
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                type_operand,
+                ..
+            } => {
+                scalar(Some(*type_operand))
+                    && scalar(self.checked_type(*arg))
+                    && self.runs_in_window(*arg, labels)
+            }
             _ => false,
         }
     }

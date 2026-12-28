@@ -125,9 +125,42 @@ static void collector_routine(void *argument) {
     kt_callback_leave(&entry);
 }
 
+/* A thread that opens a window inside an initializer is away from it like one in a foreign call:
+   compiled reads of initializer state must wait, which `kt_blocked_inits` tells them. */
+extern uint32_t kt_blocked_inits;
+typedef struct {
+    uintptr_t key;
+    void *outer;
+} InitializerRecord;
+void kt_initializer_enter(uintptr_t key, InitializerRecord *record);
+void kt_initializer_leave(void);
+
+static void check_a_window_inside_an_initializer_blocks_readers(void) {
+    if (!(kt_blocked_inits == 0)) {
+        KT_SYS_FAIL("an initializer is blocked before any window\n");
+    }
+    InitializerRecord record;
+    kt_initializer_enter(1, &record);
+    KThread *self = kt_window_open();
+    if (!(kt_blocked_inits == 1)) {
+        KT_SYS_FAIL("a window inside an initializer did not block readers\n");
+    }
+    kt_window_close(self);
+    kt_initializer_leave();
+    if (!(kt_blocked_inits == 0)) {
+        KT_SYS_FAIL("closing the window did not unblock readers\n");
+    }
+    self = kt_window_open();
+    if (!(kt_blocked_inits == 0)) {
+        KT_SYS_FAIL("a window outside an initializer blocked readers\n");
+    }
+    kt_window_close(self);
+}
+
 void kt_program_entry(void) {
     uintptr_t bottom = 0;
     kt_runtime_init(&bottom);
+    check_a_window_inside_an_initializer_blocks_readers();
 
     DriverThread sleeper;
     driver_thread_start(&sleeper, sleeper_routine, NULL);

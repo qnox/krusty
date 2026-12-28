@@ -724,12 +724,20 @@ fun spin(n: Int, seed: Long): Long {
     return x
 }
 
+// Assigning a scalar to an `Any` variable boxes it, which allocates: this loop must keep the lock.
+fun boxedLoop(n: Int): Int {
+    var last: Any = 0
+    var i = 0
+    while (i < n) { last = i; i++ }
+    return last as Int
+}
+
 class Node(val value: Int, val next: Node?)
 
 fun main() {
     val workers = Array(3) { Worker.start() }
     val futures = Array(3) { i ->
-        workers[i].execute(TransferMode.SAFE, { i + 1 }) { seed -> spin(60_000_000, seed.toLong()) }
+        workers[i].execute(TransferMode.SAFE, { i + 1 }) { seed -> spin(60_000_000, seed.toLong()) + boxedLoop(3_000_000) }
     }
     var kept: Node? = null
     var total = 0L
@@ -743,7 +751,7 @@ fun main() {
         if (round % 100 == 0) kept = list
     }
     println("alloc=$total kept=${kept != null}")
-    for (i in 0 until 3) println(futures[i].result == spin(60_000_000, (i + 1).toLong()))
+    for (i in 0 until 3) println(futures[i].result == spin(60_000_000, (i + 1).toLong()) + boxedLoop(3_000_000))
     workers.forEach { it.requestTermination().result }
 }
 "#;
