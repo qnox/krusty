@@ -1,6 +1,7 @@
 //! Duplicate primary-constructor parameter names are illegal (kotlinc: `REDECLARATION`). The
 //! parameter side is reported by the declaration-conflict grouping pass; the property side of a
-//! `val`/`var` parameter is not reported yet.
+//! `val`/`var` parameter is reported by the member-property check with a bare name until it
+//! lists its group like kotlinc.
 
 use super::common;
 use super::diagnostics_parity_support::complete_errors;
@@ -36,7 +37,9 @@ fn two_val_params_same_name() {
     assert_rejected(
         "class C(val x: Int, val x: Int)",
         &[
+            "1:13 conflicting declarations: x",
             "1:13 conflicting declarations:\nx: Int\nx: Int",
+            "1:25 conflicting declarations: x",
             "1:25 conflicting declarations:\nx: Int\nx: Int",
         ],
     );
@@ -58,7 +61,9 @@ fn dup_among_three() {
     assert_rejected(
         "class C(val a: Int, val b: Int, val a: String)",
         &[
+            "1:13 conflicting declarations: a",
             "1:13 conflicting declarations:\na: Int\na: String",
+            "1:37 conflicting declarations: a",
             "1:37 conflicting declarations:\na: Int\na: String",
         ],
     );
