@@ -359,10 +359,11 @@ impl Emitter<'_> {
         if self.shares_local_operand(declaration, index, initializer) {
             return;
         }
-        // A mutable captured local is represented explicitly by a `RefNew` initializer. Its source
-        // type remains semantic, while the local slot stores the backend's holder.
+        // A mutable captured local's initializer yields its cell: a new one, or the one an
+        // enclosing class's capture field stores. The source type remains semantic, while the local
+        // slot stores the backend's holder.
         let slot_ty = initializer
-            .filter(|initializer| matches!(self.ir.expr(*initializer), IrExpr::RefNew { .. }))
+            .filter(|initializer| self.ir.shared_cell_element(*initializer).is_some())
             .map(|initializer| self.value_ty(initializer))
             // A local declaration always owns a value slot. Semantic Unit is the singleton here;
             // only a callable control-flow return uses the JVM void representation.
