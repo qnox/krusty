@@ -464,6 +464,7 @@ fn run_backend_passes_after_plugins(
     ) {
         return Err(SkipReason::ValueClasses);
     }
+    crate::safe_cast_checks::realize(ir);
     crate::companion::finalize_hoisted_static_field_names(
         ir,
         &facts.property_reference_realizations.delegated_arrays,
