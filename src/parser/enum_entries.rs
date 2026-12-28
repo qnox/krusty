@@ -75,39 +75,46 @@ impl Parser<'_> {
                     self.skip_semicolons();
                 }
                 self.expect(TokenKind::RBrace, "'}'");
-                let body_end = self.t[self.i.saturating_sub(1)].span.hi;
-                let mut synth = anonymous_classes::anonymous_class(
-                    anonymous_classes::AnonymousClass {
-                        name: entry_name.clone(),
-                        name_span: entry_span,
-                        span: Span::new(entry_span.lo, body_end),
-                        supertypes: Vec::new(),
-                        interface_delegations: Vec::new(),
-                        base_class: Some(name.to_string()),
-                        base_class_span: Some(entry_span),
-                        base_type_args: Vec::new(),
-                        base_args: Vec::new(),
-                        lexical_type_parameter_captures: Vec::new(),
-                    },
-                    (
-                        std::mem::take(&mut body),
-                        std::mem::take(&mut bprops),
-                        std::mem::take(&mut init_order),
-                        Vec::new(),
-                    ),
-                );
-                // The entry's arguments construct it, so it declares no constructor of its own.
-                synth.primary_ctor_annotations = None;
-                // The body is a classifier nested in the enum under the entry's own name, hoisted
-                // like every other nested classifier so each phase treats it as one.
-                let declaration = self
-                    .file
-                    .add_hoisted_classifier(synth, name, entry_nested_start);
-                self.file.enum_entry_classes.insert(declaration);
-                self.file
-                    .enum_entry_nested_classifier_owners
-                    .insert(declaration, entry_span);
-                entry_class = Some(declaration);
+                // As for kotlinc, only a body that declares something makes the entry a class of
+                // its own: `A { }` is the plain entry `A`.
+                let declares = !body.is_empty()
+                    || !init_order.is_empty()
+                    || self.file.decls.len() > entry_nested_start;
+                if declares {
+                    let body_end = self.t[self.i.saturating_sub(1)].span.hi;
+                    let mut synth = anonymous_classes::anonymous_class(
+                        anonymous_classes::AnonymousClass {
+                            name: entry_name.clone(),
+                            name_span: entry_span,
+                            span: Span::new(entry_span.lo, body_end),
+                            supertypes: Vec::new(),
+                            interface_delegations: Vec::new(),
+                            base_class: Some(name.to_string()),
+                            base_class_span: Some(entry_span),
+                            base_type_args: Vec::new(),
+                            base_args: Vec::new(),
+                            lexical_type_parameter_captures: Vec::new(),
+                        },
+                        (
+                            std::mem::take(&mut body),
+                            std::mem::take(&mut bprops),
+                            std::mem::take(&mut init_order),
+                            Vec::new(),
+                        ),
+                    );
+                    // The entry's arguments construct it, so it declares no constructor of its own.
+                    synth.primary_ctor_annotations = None;
+                    // The body is a classifier nested in the enum under the entry's own name, hoisted
+                    // like every other nested classifier so each phase treats it as one.
+                    let declaration =
+                        self.file
+                            .add_hoisted_classifier(synth, name, entry_nested_start);
+                    self.file.enum_entry_classes.insert(declaration);
+                    self.file
+                        .enum_entry_nested_classifier_owners
+                        .insert(declaration, entry_span);
+                    entry_class = Some(declaration);
+                }
             }
             let entry_end = comment_binding::trailing_end(
                 self.src,
