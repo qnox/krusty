@@ -17,6 +17,10 @@ use crate::types::Ty;
 pub(super) struct ConcatenationPart {
     pub(super) value: FirExprId,
     pub(super) conversion: Option<FirConversion>,
+    /// The primitive the operand is read as before it is appended: a platform value received by
+    /// its primitive's `toString()` is unboxed, so a `null` fails as the call would, rather than
+    /// being appended as text.
+    pub(super) unboxed_as: Option<Ty>,
 }
 
 /// The arguments of `expression` when it is a string concatenation, in evaluation order.
@@ -95,6 +99,7 @@ pub(super) fn concatenation_source(
                 ConcatenationPart {
                     value: expression,
                     conversion: None,
+                    unboxed_as: None,
                 },
             ) {
                 Some((receiver, inline_dependency)) => {
@@ -223,6 +228,7 @@ fn concatenation_operands(body: &FirBody, expression: FirExprId) -> Option<Vec<C
                 .map(|&value| ConcatenationPart {
                     value,
                     conversion: None,
+                    unboxed_as: None,
                 })
                 .collect(),
         ),
@@ -235,10 +241,12 @@ fn concatenation_operands(body: &FirBody, expression: FirExprId) -> Option<Vec<C
             ConcatenationPart {
                 value: *lhs,
                 conversion: None,
+                unboxed_as: None,
             },
             ConcatenationPart {
                 value: *rhs,
                 conversion: None,
+                unboxed_as: None,
             },
         ]),
         FirExprKind::Call(call)
@@ -261,10 +269,12 @@ fn concatenation_operands(body: &FirBody, expression: FirExprId) -> Option<Vec<C
                 ConcatenationPart {
                     value: receiver.value,
                     conversion: appended(receiver.conversion),
+                    unboxed_as: None,
                 },
                 ConcatenationPart {
                     value: *value,
                     conversion: appended(*conversion),
+                    unboxed_as: None,
                 },
             ])
         }
@@ -295,6 +305,7 @@ fn to_string_operand(
     };
     let FirCallTarget::Intrinsic {
         operation: FirIntrinsic::NullableAnyToString { inline_dependency },
+        receiver: declared,
         ..
     } = call.target
     else {
@@ -308,12 +319,37 @@ fn to_string_operand(
         ConcatenationPart {
             value: receiver.value,
             conversion: appended(receiver.conversion),
+            unboxed_as: declared
+                .map(|declared| declared.get().platform_lower_bound())
+                .filter(|declared| declared.is_jvm_scalar())
+                .filter(|_| {
+                    body.expr(receiver.value)
+                        .is_some_and(|value| value.ty.get().is_platform_nullable())
+                }),
         },
         inline_dependency,
     ))
 }
 
 impl super::BodyLowering<'_> {
+    /// `part` read as the primitive [`ConcatenationPart::unboxed_as`] names, or as it is.
+    pub(super) fn unboxed_part(
+        &mut self,
+        part: crate::ir::ExprId,
+        unboxed_as: Option<Ty>,
+    ) -> crate::ir::ExprId {
+        let Some(primitive) = unboxed_as else {
+            return part;
+        };
+        let unboxed = self.ir.add_expr(crate::ir::IrExpr::type_op(
+            crate::ir::IrTypeOp::ImplicitCoercion,
+            part,
+            primitive,
+        ));
+        self.ir.set_logical_type(unboxed, primitive);
+        unboxed
+    }
+
     /// The source form of the concatenation `expression` lowers to `runs`: its steps over the
     /// runs' parts, each constant operand as written, or `Flattened` when an operand the steps
     /// name is not the part the runs hold in its place.

@@ -105,6 +105,25 @@ impl Emitter<'_> {
         }
     }
 
+    /// The value a platform scalar `operand` (`Int!`) is converted from, when the operand only
+    /// restates that type.
+    fn platform_scalar_producer(&self, operand: krusty::ir::ExprId) -> Option<krusty::ir::ExprId> {
+        let platform_scalar = |expression| {
+            self.ir.logical_type(expression).is_some_and(|ty| {
+                ty.is_platform_nullable() && ty.platform_lower_bound().is_jvm_scalar()
+            })
+        };
+        let krusty::ir::IrExpr::TypeOp {
+            op: krusty::ir::IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } = *self.ir.expr(operand)
+        else {
+            return None;
+        };
+        (platform_scalar(operand) && platform_scalar(arg)).then_some(arg)
+    }
+
     /// A value's string conversion (`Any?.toString()`, or `toString()` on a primitive): kotlinc's
     /// one-argument string concatenation, `String.valueOf` overloaded by the value's JVM type (a
     /// `Byte`/`Short` widened to `int`). A non-null type parameter with a signed primitive upper
@@ -159,6 +178,10 @@ impl Emitter<'_> {
             } else {
                 self.emit_value_as(receiver, wrapper_ty, code);
             }
+        } else if let Some(produced) = self.platform_scalar_producer(receiver) {
+            // A platform `Int!` is consumed as an `Object` by `valueOf`, so an erased result
+            // reaches it without a cast.
+            self.emit_consumed_operand(produced, code);
         } else {
             self.emit_value(receiver, code);
         }

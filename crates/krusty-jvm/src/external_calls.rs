@@ -1915,14 +1915,20 @@ fn appended_physical_parameters(
     Ok(source.iter().chain(appended).copied().collect())
 }
 
-/// The reference `Object.hashCode` is called on. An enhanced result (`ArrayList<Int>.get`) is the
-/// erased slot the call left, which kotlinc casts to the wrapper first; a platform value already
-/// is the wrapper.
+/// The reference `Object.hashCode` is called on. An enhanced or platform result
+/// (`ArrayList<Int>.get`, `Vector<Int>.get`) can be the erased slot the call left, which kotlinc
+/// casts to the wrapper first; emitting the cast writes nothing for a value that is the wrapper.
 fn as_wrapper_reference(ir: &mut IrFile, produced: krusty::ir::ExprId) -> krusty::ir::ExprId {
-    if !ir.is_enhanced_value(produced) {
+    let platform = ir
+        .logical_type(produced)
+        .is_some_and(|ty| ty.is_platform_nullable());
+    if !platform && !ir.is_enhanced_value(produced) {
         return produced;
     }
-    let Some(scalar) = ir.logical_type(produced).map(|ty| ty.non_null()) else {
+    let Some(scalar) = ir
+        .logical_type(produced)
+        .map(|ty| ty.platform_lower_bound().non_null())
+    else {
         return produced;
     };
     let Some(wrapper) = krusty::jvm::jvm_class_map::wrapper_type_name(scalar) else {
