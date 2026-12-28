@@ -86,7 +86,10 @@ fn build_safe_call_ir(diverging_selector: bool, explicit_unit_null: bool) -> IrF
     };
     let guarded = ir.add_expr(IrExpr::When {
         branches: vec![(Some(condition), null_result), (None, selector)],
-        origin: IrWhenOrigin::SafeCallGuard { guarded_local: 1 },
+        origin: IrWhenOrigin::SafeCallGuard {
+            guarded_local: 1,
+            chain_line: 0,
+        },
     });
     ir.whens.exhaustive.insert(guarded, result_ty);
     ir.set_logical_type(guarded, result_ty);

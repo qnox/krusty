@@ -2475,6 +2475,7 @@ impl BodyLowering<'_> {
             branches: vec![(Some(condition), null_result), (None, selector)],
             origin: crate::ir::IrWhenOrigin::SafeCallGuard {
                 guarded_local: temporary,
+                chain_line: 0,
             },
         });
         // The checker already selected the safe-call result. Record that semantic join on the

@@ -2007,6 +2007,7 @@ fn update_scope(ir: &mut IrFile, runtime: &ComposeRuntime, facts: &RestartableFu
         branches: vec![(Some(condition), null_result), (None, update)],
         origin: crate::ir::IrWhenOrigin::SafeCallGuard {
             guarded_local: temporary,
+            chain_line: 0,
         },
     });
     ir.whens.exhaustive.insert(guarded, Ty::Unit);
