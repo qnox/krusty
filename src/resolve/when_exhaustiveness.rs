@@ -227,19 +227,7 @@ impl Checker<'_> {
                         let body = c.with_this_narrow(this_narrow, |c| {
                             let actual =
                                 c.joined_branch_result(scope, arm.body, branch_wanted, has_else);
-                            // As an `if` branch does: a smart-cast stable value is read at its
-                            // declared type under a declared expectation that accepts it.
-                            let declared = branch_wanted.expected.and_then(|expected| {
-                                c.declared_branch_read(scope, arm.body, actual, expected)
-                            });
-                            match declared {
-                                Some(declared) if declared != actual => {
-                                    c.record_branch_flow_type(arm.body, actual);
-                                    c.set(arm.body, declared);
-                                    declared
-                                }
-                                _ => actual,
-                            }
+                            c.branch_result_for_expected(scope, arm.body, actual, expected)
                         });
                         (body, this_narrow)
                     })
@@ -301,7 +289,11 @@ impl Checker<'_> {
                                 c.apply_narrowings(&arm_scope, &arm_casts, &arm_declined, false);
                                 c.clear_written_when_bindings(&arm_scope, &written_bindings);
                                 let ty = c.with_this_narrow(this_narrow, |c2| {
-                                    c2.expr_result(&arm_scope, body, Some(exp), value_required)
+                                    let actual =
+                                        c2.expr_result(&arm_scope, body, Some(exp), value_required);
+                                    c2.branch_result_for_expected(
+                                        &arm_scope, body, actual, expected,
+                                    )
                                 });
                                 let reads = c.local_edge_reads(&arm_scope, &locals, &entry_reads);
                                 let intersections = c.local_edge_intersections(&arm_scope, &locals);
@@ -332,7 +324,7 @@ impl Checker<'_> {
                 e,
                 arm_results.iter().map(|record| (record.body, record.ty)),
             );
-            self.complete_conditional_branches(
+            let result = self.complete_conditional_branches(
                 scope,
                 e,
                 expected,
@@ -365,7 +357,7 @@ impl Checker<'_> {
                 if !has_else {
                     self.warn_platform_when_without_null(keyword_span, platform_subject, &arms);
                 }
-                result.unwrap_or(Ty::Unit)
+                result
             } else if needs_else_for_expect {
                 self.diags.error_named(
                     keyword_span,

@@ -367,6 +367,16 @@ const INTERFACE_BLOCK_STORED_PROPERTY: &str = "// LANGUAGE: +CompanionBlocksAndE
 /// new one has to say here which program shows it, unless it is an output detail.
 fn defect(quirk: Quirk) -> Option<Defect> {
     match quirk {
+        Quirk::CopiedBoundReferenceDelegateStoreIsDropped => Some(Defect {
+            fixed_on: &[],
+            source: include_str!("kotlinc_defects/copiedBoundReferenceDelegateStore.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("NPE".to_string()),
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::JvmContextualReferenceBindingSeveralValuesCrashes => Some(Defect {
             fixed_on: &[],
             source: include_str!("kotlinc_defects/contextualReferenceBindsSeveralValues.kt"),
@@ -667,6 +677,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             separate_fragments: false,
             with_defect: Outcome::Answer("aBD".to_string()),
             fixed: Outcome::Answer("BDa".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
+        Quirk::WasmValueClassConstructionSkipsItsCompanion => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm, KotlincPlatform::Native],
+            source: include_str!("kotlinc_defects/wasmValueClassConstructionCompanion.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("order ab".to_string()),
+            fixed: Outcome::Answer("OK".to_string()),
             wasm: None,
             otherwise: &[],
         }),
@@ -1081,6 +1101,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::NotNullOperatorDropsIntersectionApproximation
         | Quirk::OpenValueClassMetadataOmitsImplicitAnyMembers
         | Quirk::NullableInstanceOfTestsNonNullFirst
+        | Quirk::BoxedIntRemoveBridgeJoinsNullTest
         | Quirk::JvmTargetsEndAt26
         | Quirk::MissingIntersectionMemberOmitsReceiver
         | Quirk::JvmFacadeClashPointsToPackageDirective
@@ -1124,7 +1145,8 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::NanOperandFoldedToConstant
         // A Native runtime detail has its program in `runtime_detail`.
         | Quirk::SingleElementListIsArrayList
-        | Quirk::NativeUnboxedScalarIsReboxed => None,
+        | Quirk::NativeUnboxedScalarIsReboxed
+        | Quirk::ArrayListAddAllAsksItsArgumentsSize => None,
     }
 }
 
@@ -1149,6 +1171,19 @@ fn runtime_detail(quirk: Quirk) -> Option<RuntimeDetail> {
             source: include_str!("kotlinc_native_runtime/unboxedScalarIsReboxed.kt"),
             kotlinc_native: "new box; new box",
             krusty: "same box; same box",
+        }),
+        Quirk::ArrayListAddAllAsksItsArgumentsSize => Some(RuntimeDetail {
+            source: include_str!("kotlinc_native_runtime/arrayListAddAllAsksItsArgumentsSize.kt"),
+            kotlinc_native: "ArrayList(c) size size iterator next next [5, 6]; \
+                             toMutableList size size iterator next next [5, 6]; \
+                             addAll size iterator next next ; \
+                             addAll at size iterator next next [5, 6, 1, 5, 6]; \
+                             failing iterator: no iterator, size 3",
+            krusty: "ArrayList(c) size iterator hasNext next hasNext next hasNext [5, 6]; \
+                     toMutableList size iterator hasNext next hasNext next hasNext [5, 6]; \
+                     addAll iterator hasNext next hasNext next hasNext ; \
+                     addAll at size iterator next next [5, 6, 1, 5, 6]; \
+                     failing iterator: no iterator, size 1",
         }),
         _ => None,
     }
@@ -1529,8 +1564,10 @@ fn kotlinc_outcome(platform: KotlincPlatform, defect: &Defect) -> Option<Outcome
             Some(if code != 0 {
                 Outcome::Rejected
             } else {
-                Outcome::Answer(common::kotlinc_box_result_with_classpath(
-                    source, &classpath,
+                Outcome::Answer(common::kotlinc_box_result_with_arguments(
+                    source,
+                    &classpath,
+                    &plugin_arguments(source),
                 ))
             })
         }
@@ -1738,6 +1775,7 @@ fn plugin_arguments(source: &str) -> Vec<String> {
         .flat_map(|corpus| {
             corpus
                 .compiler_arguments(
+                    source,
                     environment_release(),
                     krusty::compilation_target::CompilationTarget::Jvm,
                 )
