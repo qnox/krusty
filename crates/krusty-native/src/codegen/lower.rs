@@ -21,10 +21,13 @@ mod c_abi;
 mod c_globals;
 mod calls;
 mod carrier;
+mod check_failures;
+use check_failures::CheckFailure;
 mod class_statics;
 mod classes_literal;
 mod classifier_shapes;
 mod compiler_intrinsics;
+mod conditions;
 mod declared_capabilities;
 mod unsupported;
 pub use unsupported::Unsupported;
@@ -41,6 +44,7 @@ mod intrinsic_operations;
 use arithmetic::scalar_bound;
 use carrier::{box_suffix, machine_carrier, scalar_suffix, Carrier};
 pub use declared_capabilities::ProgramDeclarations;
+mod associated_objects;
 mod atomic_accesses;
 mod functions;
 mod implementor_dispatch;
@@ -1012,6 +1016,7 @@ impl<'a> FileLowering<'a> {
                     terminated: false,
                     handlers: Vec::new(),
                     propagate: None,
+                    check_failures: check_failures::CheckFailures::default(),
                     finallys: Vec::new(),
                     dead: Vec::new(),
                     unresolved_reified: Vec::new(),
@@ -1225,6 +1230,8 @@ struct BodyLowering<'a, 'b, 'c> {
     /// The block that leaves this frame with the exception still pending — created on first use,
     /// because a function whose body makes no call cannot observe one.
     propagate: Option<Block>,
+    /// The blocks this frame's failed checks raise their exceptions in.
+    check_failures: check_failures::CheckFailures,
     /// The `finally` blocks the current position sits inside, innermost last. Every way out of a
     /// `try` runs them, so `return`, `break` and `continue` consult this before jumping.
     finallys: Vec<PendingFinally>,
@@ -1759,16 +1766,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             self.builder.ins().jump(body_block, &[]);
             return Ok(());
         }
-        let condition = self.coerce(cond, Ty::Boolean)?;
-        if self.terminated {
-            return Ok(());
-        }
-        let Some(condition) = condition else {
-            return Err("a loop condition of no value".into());
-        };
-        self.builder
-            .ins()
-            .brif(condition, body_block, &[], exit, &[]);
+        self.branch_on(cond, body_block, exit)?;
         Ok(())
     }
 
@@ -1871,18 +1869,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         for (condition, body) in branches {
             match condition {
                 Some(condition) => {
-                    let condition = self.coerce(*condition, Ty::Boolean)?;
-                    if self.terminated {
-                        break;
-                    }
-                    let Some(condition) = condition else {
-                        return Err("a condition of no value".into());
-                    };
                     let then_block = self.builder.create_block();
                     let else_block = self.builder.create_block();
-                    self.builder
-                        .ins()
-                        .brif(condition, then_block, &[], else_block, &[]);
+                    if !self.branch_on(*condition, then_block, else_block)? {
+                        break;
+                    }
                     self.continue_in(then_block);
                     self.arm(*body, result, merge, &mut reaches_merge)?;
                     self.continue_in(else_block);
@@ -2029,6 +2020,24 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
 
     fn lowered_expression(&mut self, id: u32) -> Result<Option<Value>, Unsupported> {
         if let Some(result) = match self.file.ir.expr(id) {
+            IrExpr::Checked(operation)
+                if matches!(
+                    **operation,
+                    krusty::ir::IrCheckedOperation::ForeignStructCall { .. }
+                ) =>
+            {
+                let operation = (**operation).clone();
+                Some(self.foreign_struct_call(&operation))
+            }
+            IrExpr::Checked(operation)
+                if matches!(
+                    **operation,
+                    krusty::ir::IrCheckedOperation::StaticCStructEntry { .. }
+                ) =>
+            {
+                let operation = (**operation).clone();
+                Some(self.static_c_struct_entry(&operation))
+            }
             IrExpr::Checked(operation) => self.emitted_dependency_property(id, operation),
             _ => None,
         } {

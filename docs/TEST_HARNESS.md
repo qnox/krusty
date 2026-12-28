@@ -962,7 +962,9 @@ Performance-relevant harness state:
   starts, less 1 GiB). Cargo's job count cannot express this: peaks range from 0.1 GiB to 13 GiB
   (the `krusty` unit-test harness; its library is 6.7 GiB), so on a 16 GiB, 4-CPU host the harness
   ran beside the e2e binary and was OOM-killed. A compile that does not fit even alone still runs,
-  alone, so a host with less than 14 GiB free can still be killed on the harness. The wrapper chains
+  alone, so a host with less than 14 GiB free can still be killed on the harness. The budget respects
+  the memory limit of the command's own cgroup, which a sandbox can set below the host's memory, and
+  the harness is compiled without incremental state, which otherwise adds to its peak on a rebuild. The wrapper chains
   an existing `RUSTC_WRAPPER` and does not change artifact identity, so a plain `cargo` build reuses
   what it built. `KRUSTY_RUSTC_MEMORY_MIB=<n>` sets the budget; without `flock` compiles start at once.
 - `scripts/smoke.sh` holds a machine-wide advisory lock (`flock` on

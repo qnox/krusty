@@ -3,7 +3,7 @@
 
 use super::*;
 
-mod java_hash_map;
+mod integer_bucket_order;
 #[cfg(test)]
 mod result_tests;
 #[cfg(test)]

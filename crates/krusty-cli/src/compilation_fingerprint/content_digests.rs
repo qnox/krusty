@@ -1,26 +1,16 @@
 //! The content digest of a file, remembered under the file's identity so that a later fingerprint
 //! does not read an unchanged file again.
 //!
-//! A record holds a [`Stamp`] (device, inode, size, and modification and status change times) and
-//! the [`digest_file`](krusty_build::digest_file) of the contents the file had under it. A record
-//! is used only while the file still has that stamp. Any write moves the status change time, which
-//! no program can set back, and a file replaced by another has another inode or status change time.
-//!
-//! A filesystem records those times in steps, so a second write in the same step leaves the stamp
-//! as it was. A digest is therefore recorded only for a file last changed more than
-//! [`TIMESTAMP_STEP`] before it was read, and only when its stamp is the same after the read as
-//! before it: any later write then stamps the file with a later time.
-//!
-//! Off Unix the standard library reports no inode or status change time, so nothing is recorded
-//! and every file is read every time.
+//! A record holds a [`FileStamp`] and the [`digest_file`](krusty_build::digest_file) of the
+//! contents the file had under it. A record is used only while the file still has that stamp, and
+//! is written only for a file whose stamp had settled when it was read and did not change while it
+//! was: see [`krusty_core::file_digests`] for why that makes a stamp name one content.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use krusty_build::{digest_contents, digest_files, Digest, Hasher};
-
-/// The coarsest step a filesystem records its times in: FAT's two seconds.
-const TIMESTAMP_STEP: Duration = Duration::from_secs(2);
+use krusty_core::file_digests::FileStamp;
 
 /// Bumped whenever a record's layout or the digest it holds changes.
 const RECORD_FORMAT: &str = "krusty file digest record 1";
@@ -51,7 +41,7 @@ impl ContentDigests {
     /// The digest remembered for the file at `path` as it is now.
     pub(super) fn remembered(&self, path: &Path) -> Option<Digest> {
         let records = self.records.as_ref()?;
-        let stamp = Stamp::of(path)?;
+        let stamp = FileStamp::of(path)?;
         let record = std::fs::read_to_string(records.join(record_name(path))).ok()?;
         let (recorded, digest) = record.trim_end().rsplit_once(' ')?;
         (recorded == stamp.to_string())
@@ -105,18 +95,23 @@ impl ContentDigests {
     }
 
     /// The stamp of the file at `path` if what is read from now on can be recorded under it.
-    fn before_reading(&self, path: &Path) -> Option<Stamp> {
+    fn before_reading(&self, path: &Path) -> Option<FileStamp> {
         self.records.as_ref()?;
         let now = (self.clock)();
-        Stamp::of(path).filter(|stamp| stamp.settled_at(now))
+        FileStamp::of(path).filter(|stamp| stamp.settled_at(now))
     }
 
     /// Records `digest` for the file read since `before` was taken, unless it changed meanwhile.
-    fn remember(&self, path: &Path, before: Option<Stamp>, digest: Digest) -> std::io::Result<()> {
+    fn remember(
+        &self,
+        path: &Path,
+        before: Option<FileStamp>,
+        digest: Digest,
+    ) -> std::io::Result<()> {
         let (Some(records), Some(before)) = (&self.records, before) else {
             return Ok(());
         };
-        if Stamp::of(path) != Some(before) {
+        if FileStamp::of(path) != Some(before) {
             return Ok(());
         }
         super::publish(records, &record_name(path), &format!("{before} {digest}\n")).map_err(
@@ -132,66 +127,6 @@ fn record_name(path: &Path) -> String {
         .field("path", path.as_os_str().as_encoded_bytes())
         .finish()
         .to_string()
-}
-
-/// What a file's metadata says about which contents it has.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Stamp {
-    device: u64,
-    inode: u64,
-    size: u64,
-    /// Seconds and nanoseconds since the epoch.
-    modified: (i64, i64),
-    changed: (i64, i64),
-}
-
-impl Stamp {
-    #[cfg(unix)]
-    fn of(path: &Path) -> Option<Self> {
-        use std::os::unix::fs::MetadataExt;
-        let metadata = std::fs::metadata(path).ok()?;
-        Some(Self {
-            device: metadata.dev(),
-            inode: metadata.ino(),
-            size: metadata.size(),
-            modified: (metadata.mtime(), metadata.mtime_nsec()),
-            changed: (metadata.ctime(), metadata.ctime_nsec()),
-        })
-    }
-
-    #[cfg(not(unix))]
-    fn of(_path: &Path) -> Option<Self> {
-        None
-    }
-
-    /// Whether every write after `now` must move this stamp.
-    fn settled_at(&self, now: SystemTime) -> bool {
-        let (seconds, nanos) = self.modified.max(self.changed);
-        u64::try_from(seconds)
-            .ok()
-            .zip(u32::try_from(nanos).ok())
-            .and_then(|(seconds, nanos)| {
-                SystemTime::UNIX_EPOCH.checked_add(Duration::new(seconds, nanos) + TIMESTAMP_STEP)
-            })
-            .is_some_and(|step_over| step_over < now)
-    }
-}
-
-impl std::fmt::Display for Stamp {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let Self {
-            device,
-            inode,
-            size,
-            modified,
-            changed,
-        } = self;
-        write!(
-            formatter,
-            "{device} {inode} {size} {} {} {} {}",
-            modified.0, modified.1, changed.0, changed.1
-        )
-    }
 }
 
 #[cfg(all(test, unix))]

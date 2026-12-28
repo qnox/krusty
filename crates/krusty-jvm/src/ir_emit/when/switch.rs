@@ -541,7 +541,7 @@ impl StringDispatch {
                 Key::Int(_) => return None,
             }
         }
-        java_hash_map_order(&mut buckets);
+        hash_map_iteration_order(&mut buckets);
         Some(Self {
             nullable,
             null_branch,
@@ -577,10 +577,10 @@ fn java_string_hash(string: &KtString) -> i32 {
 
 /// Reorder hash buckets, given in insertion order, as kotlinc's `HashMap<Integer, …>` iterates
 /// them.
-fn java_hash_map_order<T>(buckets: &mut Vec<(i32, T)>) {
+fn hash_map_iteration_order<T>(buckets: &mut Vec<(i32, T)>) {
     let keys: Vec<i32> = buckets.iter().map(|(hash, _)| *hash).collect();
     let mut slots: Vec<Option<(i32, T)>> = std::mem::take(buckets).into_iter().map(Some).collect();
-    *buckets = super::java_hash_map::iteration_order(&keys)
+    *buckets = super::integer_bucket_order::iteration_order(&keys)
         .into_iter()
         .map(|index| slots[index].take().expect("each key iterates once"))
         .collect();

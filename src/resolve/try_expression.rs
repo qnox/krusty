@@ -204,7 +204,7 @@ impl Checker<'_> {
                 conditional_branch::ConditionalAssignmentFlow::PreserveJoined,
             );
         }
-        self.complete_conditional_branches(
+        let result = self.complete_conditional_branches(
             scope,
             e,
             wanted.expected,

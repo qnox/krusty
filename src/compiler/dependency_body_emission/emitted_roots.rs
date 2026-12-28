@@ -1252,9 +1252,14 @@ fn next_pending(
         let (released, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut state.inherited_defaults)
             .into_iter()
             .partition(|(default, _)| {
-                default.implemented.iter().any(|callee| {
-                    visited.contains(callee) || state.dispatched_calls.contains(callee)
-                })
+                // A call of the default's own declaration reaches it as well: `implemented` lists
+                // the declarations it overrides, and an instance whose class inherits it answers
+                // a call named by the declaring interface from its record.
+                std::iter::once(&default.body)
+                    .chain(&default.implemented)
+                    .any(|callee| {
+                        visited.contains(callee) || state.dispatched_calls.contains(callee)
+                    })
             });
         state.inherited_defaults = waiting;
         if released.is_empty() {
