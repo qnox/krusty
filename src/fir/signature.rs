@@ -503,6 +503,16 @@ pub struct ResolvedMemberCall {
     pub declaration: Option<DeclarationId>,
 }
 
+impl ResolvedMemberCall {
+    /// A call whose result `ty` was computed without selecting a declaration.
+    pub(crate) fn computed(ty: ResolvedTy) -> Self {
+        Self {
+            ty: Some(ty),
+            declaration: None,
+        }
+    }
+}
+
 /// Read-only temporary inputs exposed to the ordinary resolver while explicit headers are checked.
 /// Implementations must return stable semantic identities/types; none of these lookup structures
 /// may be retained in the result.
