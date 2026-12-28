@@ -5,6 +5,7 @@
 //! [`IrExpr::BottomValue`]. A backend emits the producer according to its own representation and
 //! then realizes the recorded completion mode without re-reading AST shape or logical-type maps.
 
+use super::loop_exits::LoopExitsWalked;
 use super::{Callee, ExprId, IrCheckedOperation, IrExpr, IrFile, IrTypeOp};
 use crate::types::Ty;
 
@@ -137,6 +138,23 @@ impl IrFile {
         complete_bottom: &impl Fn(ExprId) -> bool,
         leaf: &impl Fn(ExprId, &IrExpr) -> bool,
     ) -> bool {
+        self.diverges_walk(
+            expression,
+            discarded,
+            complete_bottom,
+            leaf,
+            &LoopExitsWalked::default(),
+        )
+    }
+
+    pub(super) fn diverges_walk<'a>(
+        &'a self,
+        expression: ExprId,
+        discarded: bool,
+        complete_bottom: &impl Fn(ExprId) -> bool,
+        leaf: &impl Fn(ExprId, &IrExpr) -> bool,
+        walked: &LoopExitsWalked<'a>,
+    ) -> bool {
         match self.expr(expression) {
             IrExpr::Return(_)
             | IrExpr::Throw { .. }
@@ -149,7 +167,7 @@ impl IrFile {
                 if complete_bottom(expression) {
                     !discarded || completion.diverges_when_discarded()
                 } else {
-                    self.expr_diverges_with_completion(*producer, discarded, complete_bottom, leaf)
+                    self.diverges_walk(*producer, discarded, complete_bottom, leaf, walked)
                 }
             }
             // The `return` of a `suspendCoroutineUninterceptedOrReturn` block yields the block's
@@ -157,28 +175,28 @@ impl IrFile {
             IrExpr::Block { .. } if self.is_unintercepted_suspension(expression) => false,
             IrExpr::Block { stmts, value } => {
                 stmts.last().is_some_and(|stmt| {
-                    self.expr_diverges_with_completion(*stmt, true, complete_bottom, leaf)
+                    self.diverges_walk(*stmt, true, complete_bottom, leaf, walked)
                 }) || value.is_some_and(|value| {
-                    self.expr_diverges_with_completion(value, discarded, complete_bottom, leaf)
+                    self.diverges_walk(value, discarded, complete_bottom, leaf, walked)
                 })
             }
             IrExpr::TypeOp { arg, .. } => {
-                self.expr_diverges_with_completion(*arg, false, complete_bottom, leaf)
+                self.diverges_walk(*arg, false, complete_bottom, leaf, walked)
             }
             IrExpr::SetValue { value, .. } | IrExpr::SetStatic { value, .. } => {
-                self.expr_diverges_with_completion(*value, false, complete_bottom, leaf)
+                self.diverges_walk(*value, false, complete_bottom, leaf, walked)
             }
             IrExpr::SetField {
                 receiver, value, ..
             } => {
-                self.expr_diverges_with_completion(*receiver, false, complete_bottom, leaf)
-                    || self.expr_diverges_with_completion(*value, false, complete_bottom, leaf)
+                self.diverges_walk(*receiver, false, complete_bottom, leaf, walked)
+                    || self.diverges_walk(*value, false, complete_bottom, leaf, walked)
             }
-            IrExpr::While { .. } => self.loop_never_exits(expression),
+            IrExpr::While { .. } => self.never_exits(expression, walked),
             IrExpr::When { branches, .. } => {
                 branches.iter().any(|(condition, _)| condition.is_none())
                     && branches.iter().all(|(_, body)| {
-                        self.expr_diverges_with_completion(*body, discarded, complete_bottom, leaf)
+                        self.diverges_walk(*body, discarded, complete_bottom, leaf, walked)
                     })
             }
             IrExpr::Try {
@@ -188,15 +206,10 @@ impl IrFile {
                 ..
             } => {
                 finally.is_some_and(|finally| {
-                    self.expr_diverges_with_completion(finally, true, complete_bottom, leaf)
-                }) || (self.expr_diverges_with_completion(*body, discarded, complete_bottom, leaf)
+                    self.diverges_walk(finally, true, complete_bottom, leaf, walked)
+                }) || (self.diverges_walk(*body, discarded, complete_bottom, leaf, walked)
                     && catches.iter().all(|catch| {
-                        self.expr_diverges_with_completion(
-                            catch.body,
-                            discarded,
-                            complete_bottom,
-                            leaf,
-                        )
+                        self.diverges_walk(catch.body, discarded, complete_bottom, leaf, walked)
                     }))
             }
             _ => leaf(expression, self.expr(expression)),
