@@ -4024,6 +4024,12 @@ struct Emitter<'a> {
     suspend_lambda_parameter_reads: HashSet<krusty::ir::ExprId>,
     /// Invocations, coercions and copied bodies whose consumer takes the erased `Object` as is.
     erased_results: HashSet<krusty::ir::ExprId>,
+    /// Invokes of inline lambda parameters whose erased result is already held in a local while
+    /// the operand that contains them is emitted: the invoke reads it instead of running again.
+    held_invoke_results: HashMap<krusty::ir::ExprId, (u16, Ty)>,
+    /// The types already on the stack beneath the operand sequence about to be emitted, which an
+    /// inlined invoke inside it saves together with its own prefix.
+    operand_base: Vec<Ty>,
     polymorphic_results: discarding::PolymorphicResults,
     /// Values held boxed in an erased slot whose semantic type is this built-in primitive: an
     /// inlined type-parameter value (`b.also { }`). A read unboxes the value.
@@ -4230,6 +4236,8 @@ impl<'a> Emitter<'a> {
             transformed_suspensions: Default::default(),
             suspend_lambda_parameter_reads: HashSet::default(),
             erased_results: HashSet::default(),
+            held_invoke_results: HashMap::default(),
+            operand_base: Vec::new(),
             polymorphic_results: Default::default(),
             boxed_scalar_values: inline_body_emission::collect_boxed_scalar_values(
                 ir,
@@ -4740,18 +4748,25 @@ impl<'a> Emitter<'a> {
         // spills BOTH operands in source order (receiver, then value), then reloads them. Spilling
         // only the value would reverse observable side effects. An ordinary branchy value keeps the
         // receiver on the stack, as kotlinc does.
-        let spilled = if takes_receiver && self.spills_operand_prefix(value) {
-            Some(
-                self.spill_to_temps(
-                    &[
-                        operation
-                            .receiver
-                            .expect("instance property writes have a dispatch receiver"),
-                        value,
-                    ],
-                    code,
-                ),
-            )
+        let erased_scalar = self.inlined_invoke_scalar(value);
+        // A value whose operands are pushed across an inlined invoke leaves the receiver on the
+        // stack beneath them: it is saved with them as the invoke is reached.
+        let receiver_below = takes_receiver
+            && erased_scalar.is_none()
+            && self.binary_operands_cross_inlined_invoke(value);
+        let spilled = if takes_receiver && !receiver_below && self.spills_operand_prefix(value) {
+            let receiver = operation
+                .receiver
+                .expect("instance property writes have a dispatch receiver");
+            Some(if erased_scalar.is_some() {
+                // The receiver is saved as the invoke is reached and the invoke's result is held
+                // as the `Object` it returns, unboxed once the receiver is loaded back.
+                let mut temps = self.spill_to_temps(&[receiver], code);
+                temps.push(self.spill_erased_invoke_result(value, code));
+                temps
+            } else {
+                self.spill_to_temps(&[receiver, value], code)
+            })
         } else {
             None
         };
@@ -4792,8 +4807,12 @@ impl<'a> Emitter<'a> {
         let target = property_access::property_store_slot(&access, *operation.ty);
         let mut uncast = None;
         if let Some(temps) = &spilled {
-            let (slot, value_ty, _) = temps[1];
-            load(value_ty, slot, code);
+            if let Some(scalar) = erased_scalar {
+                self.load_unboxed_invoke_result(value, temps[1], scalar, code);
+            } else {
+                let (slot, value_ty, _) = temps[1];
+                load(value_ty, slot, code);
+            }
             self.release_operand_spills(temps);
         } else if let Some(operand) = (target.is_reference()
             && self.value_ty(value).is_reference()
@@ -4806,7 +4825,11 @@ impl<'a> Emitter<'a> {
             self.emit_value(operand, code);
             uncast = Some(operand);
         } else {
+            if receiver_below {
+                self.operand_base = vec![accessor_receiver_ty(&access, access_owner)];
+            }
             self.emit_value(value, code);
+            self.operand_base.clear();
         }
         let source = self.value_ty(uncast.unwrap_or(value));
         if source.is_jvm_scalar() && !target.is_jvm_scalar() && target.is_reference() {

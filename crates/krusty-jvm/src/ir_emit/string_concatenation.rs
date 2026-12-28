@@ -81,7 +81,28 @@ impl Emitter<'_> {
             .methodref("java/lang/StringBuilder", "<init>", "()V");
         // A part that cannot carry the operand stack (e.g. a suspension or branching inline call)
         // is spilled with every other part to a temp first, then the builder is built.
-        if parts.iter().any(|&part| self.spills_operand_prefix(part)) {
+        if let Some((invoke, scalar)) = self.sole_inlined_invoke_part(parts) {
+            // kotlinc keeps the builder on the stack: it is saved as the invoke is reached, the
+            // invoke's result stays the `Object` it returns, and a scalar is unboxed once the
+            // builder is loaded back.
+            self.mark_expression_start(concat, code);
+            code.new_obj(builder);
+            code.dup();
+            code.invokespecial(constructor, 0, 0);
+            let builder_ty = Ty::obj("java/lang/StringBuilder");
+            for (index, &part) in parts.iter().enumerate() {
+                if index != invoke {
+                    self.append_part(concat, part, code);
+                    continue;
+                }
+                let held_builder = self.spill_pushed_operands(&[builder_ty], code);
+                let result = self.spill_erased_invoke_result(part, code);
+                load(builder_ty, held_builder[0].0, code);
+                self.load_unboxed_invoke_result(part, result, scalar, code);
+                self.release_operand_spills(&[held_builder[0], result]);
+                self.append_top(scalar, code);
+            }
+        } else if parts.iter().any(|&part| self.spills_operand_prefix(part)) {
             let temps = parts
                 .iter()
                 .map(|&part| self.spill_string_part(part, code))
@@ -134,6 +155,21 @@ impl Emitter<'_> {
             "()Ljava/lang/String;",
         );
         code.invokevirtual(to_string, 0, 1);
+    }
+
+    /// The index and scalar type of the only part that cannot carry the builder when it invokes an
+    /// inline lambda the caller replaces.
+    fn sole_inlined_invoke_part(&self, parts: &[u32]) -> Option<(usize, Ty)> {
+        let mut spilling = parts
+            .iter()
+            .enumerate()
+            .filter(|&(_, &part)| self.spills_operand_prefix(part));
+        let (index, &part) = spilling.next()?;
+        if spilling.next().is_some() || self.rendered_by_value_class_to_string(part) {
+            return None;
+        }
+        self.inlined_invoke_scalar(part)
+            .map(|scalar| (index, scalar))
     }
 
     /// Evaluate one concatenation part into a spill slot. A `Unit` part leaves nothing, so the
