@@ -5533,7 +5533,6 @@ compiler/testData/diagnostics/testsWithStdLib/coroutines/nonModifierFormForBuilt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/operators.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/restrictSuspension/callableReference.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/restrictSuspension/complicatedTypes.kt
-compiler/testData/diagnostics/testsWithStdLib/coroutines/restrictSuspension/outerYield.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/suspendConflictsWithNoSuspend.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/suspendExternalFunctions.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/suspendFunctionType/inline.kt
