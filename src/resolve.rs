@@ -2678,6 +2678,8 @@ pub enum ExprLowering {
         same_erased_upper_bound: bool,
         statically_satisfied: bool,
         parameter_names: Option<Box<crate::ir::CastParameterNames>>,
+        /// The declared type of a smart-cast property operand, which the cast takes it at.
+        declared_operand: Option<Ty>,
     },
     /// `receiver.(callable)` after the callable has been proven to have an extension-function type.
     /// `target` is the complete unbound function shape (context parameters, extension receiver, value
