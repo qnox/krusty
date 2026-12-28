@@ -269,12 +269,18 @@ pub(super) fn call(
     receiver: Option<ExprId>,
     args: Vec<ExprId>,
 ) -> ExprId {
+    // A source call of an extension checks the values it passes: its receiver is the call's
+    // receiver operand, not one of the checked parameters.
+    let mut params = function.params.clone();
+    if let Some(receiver) = function.extension_receiver_position {
+        params.remove(receiver as usize);
+    }
     let call = ir.add_expr(IrExpr::Call {
         callee: Box::new(Callee::External {
             delegated_forwarder: None,
             target: function.target,
             default_provider: None,
-            params: function.params.clone(),
+            params,
             ret: function.ret,
             substitutions: Vec::new(),
             defaults: Vec::new(),
@@ -380,6 +386,7 @@ mod tests {
                 type_parameters: Vec::new(),
                 params,
                 ret: result,
+                extension_receiver_position: None,
             };
             let expression = call(&mut ir, &function, receiver, args.clone());
             assert_eq!(ir.checked_type(expression), Some(result));
@@ -406,5 +413,39 @@ mod tests {
                 (function.target, &function.params, result)
             );
         }
+    }
+
+    /// kotlinc's `$composer.cache(false, calculation)`: `cache` is a top-level extension of
+    /// `Composer`, so its declared parameters lead with the receiver, which a source call of an
+    /// extension passes as its receiver operand and does not check among its parameters.
+    #[test]
+    fn a_generated_call_of_a_bound_extension_checks_only_the_values_it_passes() {
+        let mut ir = IrFile::default();
+        let receiver = ir.add_expr(IrExpr::GetValue(0));
+        ir.set_logical_type(receiver, composer());
+        let invalid = ir.add_expr(IrExpr::Const(IrConst::Boolean(false)));
+        let function = BoundRuntimeFunction {
+            target: crate::ir::ExternalCallableId::from_raw(0),
+            type_parameters: Vec::new(),
+            params: vec![composer(), Ty::Boolean],
+            ret: Ty::Int,
+            extension_receiver_position: Some(0),
+        };
+        let expression = call(&mut ir, &function, Some(receiver), vec![invalid]);
+        let IrExpr::Call { callee, .. } = ir.expr(expression) else {
+            panic!("a generated runtime call");
+        };
+        let Callee::External {
+            params,
+            extension_receiver_parameter,
+            ..
+        } = &**callee
+        else {
+            panic!("a call to the bound runtime declaration");
+        };
+        assert_eq!(
+            (params.as_slice(), *extension_receiver_parameter),
+            (&[Ty::Boolean][..], None)
+        );
     }
 }

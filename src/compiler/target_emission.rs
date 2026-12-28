@@ -24,6 +24,7 @@ pub(super) struct RetainedSourceFile {
     klib_first_stage_inlining: bool,
     dependency_exports: DependencyExportSignatures,
     plugins_realized: bool,
+    safe_call_equalities_folded: bool,
 }
 
 /// The module state a checked file's backend view borrows.
@@ -163,6 +164,7 @@ impl CheckedModule {
                     stems: &self.state.stems,
                     origins: self.state.file_origins(retained.raw_source),
                     plugins_realized: retained.plugins_realized,
+                    safe_call_equalities_folded: retained.safe_call_equalities_folded,
                 };
                 let exports = metadata.record_ir_file(&mut file, state, diags);
                 ir = file.ir;
@@ -197,6 +199,7 @@ impl RetainedSourceFile {
             klib_first_stage_inlining: file.klib_first_stage_inlining,
             dependency_exports: file.dependency_exports,
             plugins_realized: file.plugins_realized,
+            safe_call_equalities_folded: file.safe_call_equalities_folded,
         }
     }
 }
@@ -339,6 +342,7 @@ pub(super) fn emit_program<B: Backend>(
                 stems: &state.stems,
                 origins: state.file_origins(retained.raw_source),
                 plugins_realized: retained.plugins_realized,
+                safe_call_equalities_folded: retained.safe_call_equalities_folded,
             };
             // A target emitting library bodies builds a range class it does not lay out through
             // the library's own declaration, which support emission below then selects.
@@ -423,6 +427,7 @@ pub(super) fn emit_program<B: Backend>(
         .collect::<Vec<_>>();
     // Published after the sources, so a declined program still emits nothing: the unit the
     // runtime exports share with the program's roots is no object of its own.
+    let phase_clock = crate::trace::Stopwatch::start();
     let dependency_artifacts = dependency_body_emission::emit_dependencies(
         &uses,
         &runtime_exports.iter().collect::<Vec<_>>(),
@@ -433,6 +438,12 @@ pub(super) fn emit_program<B: Backend>(
         diags,
     );
     drop(uses);
+    crate::trace_compiler!(
+        "phase",
+        "select and lower the dependency bodies {:?}",
+        phase_clock.elapsed()
+    );
+    let phase_clock = crate::trace::Stopwatch::start();
     for (raw_source, _, file) in checked {
         if diags.has_errors() {
             return;
@@ -457,6 +468,11 @@ pub(super) fn emit_program<B: Backend>(
             .into_iter()
             .for_each(|artifact| artifacts(ArtifactOrigin::Source(raw_source), artifact));
     }
+    crate::trace_compiler!(
+        "phase",
+        "back end of the source files {:?}",
+        phase_clock.elapsed()
+    );
     if !diags.has_errors() {
         dependency_artifacts
             .into_iter()
@@ -524,6 +540,7 @@ pub(super) fn lower_checked_file<B: Backend>(
 ) -> Vec<Artifact> {
     use crate::compilation_target::CompilationTarget;
     let target = backend.compilation_target();
+    file.fold_safe_call_equalities();
     if matches!(
         target,
         CompilationTarget::Native | CompilationTarget::WasmJs | CompilationTarget::WasmWasi

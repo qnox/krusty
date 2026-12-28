@@ -294,14 +294,17 @@ pub(super) fn emit_ctor_marker_accessor(
     stub_params.push(marker);
     let desc = method_descriptor(&stub_params, Ty::Unit);
     match &attributes {
-        Some(attributes) => cw.reserve_method_pool_with_annotations(
-            "<init>",
-            &desc,
-            None,
-            &[],
-            attributes.annotations,
-            &[],
-        ),
+        Some(attributes) => {
+            cw.reserve_method_pool_with_annotations(
+                "<init>",
+                &desc,
+                None,
+                &[],
+                attributes.annotations,
+                &[],
+            );
+            cw.reserve_method_parameter_annotation_pool(None, attributes.parameters, &[], false);
+        }
         None => cw.reserve_descriptor(&desc),
     }
     let mut code = CodeBuilder::new(total);
