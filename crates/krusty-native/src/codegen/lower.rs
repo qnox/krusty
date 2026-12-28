@@ -32,6 +32,7 @@ mod declared_capabilities;
 mod unsupported;
 pub use unsupported::Unsupported;
 mod dispatch;
+mod dominated_null_checks;
 mod entry;
 mod enums;
 mod equality;
@@ -128,14 +129,15 @@ pub struct Lowered {
     pub value_boxes: Vec<(krusty::backend::KlibClassIdentity, ValueBoxEntries)>,
 }
 
-/// Build the ISA for `target`. Non-PIC, because the output is a static executable at a fixed
-/// address linked by krusty's own linker; the verifier stays on while the lowering is young.
 /// Flags for a load or store through a reference the program already holds: aligned by
 /// construction, and non-trapping because null receivers are checked before any access.
 fn trusted() -> MemFlagsData {
     MemFlagsData::trusted()
 }
 
+/// Build the ISA for `target`. Non-PIC, because the output is a static executable at a fixed
+/// address linked by krusty's own linker; the verifier stays on while the lowering is young.
+/// Cranelift's optimizer runs: it folds repeated loads and pure operations the lowering emits.
 fn isa_for(
     target: NativeTarget,
     verify: bool,
@@ -147,7 +149,7 @@ fn isa_for(
     let mut flags = settings::builder();
     for (name, value) in [
         ("is_pic", "false"),
-        ("opt_level", "none"),
+        ("opt_level", "speed"),
         ("enable_verifier", if verify { "true" } else { "false" }),
         ("use_colocated_libcalls", "true"),
     ] {
@@ -991,6 +993,7 @@ impl<'a> FileLowering<'a> {
         let carried = self.carrier(result);
         let frontend_config = self.module.target_config();
         let propagates;
+        let null_checks;
         let mut context = self.module.make_context();
         context.func.signature = signature;
         let mut builder_context = FunctionBuilderContext::new();
@@ -1017,6 +1020,7 @@ impl<'a> FileLowering<'a> {
                     handlers: Vec::new(),
                     propagate: None,
                     check_failures: check_failures::CheckFailures::default(),
+                    null_checks: dominated_null_checks::NullChecks::default(),
                     finallys: Vec::new(),
                     dead: Vec::new(),
                     unresolved_reified: Vec::new(),
@@ -1054,10 +1058,12 @@ impl<'a> FileLowering<'a> {
                 // Last, because the two above may still be emitting into a dead block — the final
                 // `trap` just above is emitted into one whenever the body ended terminated.
                 body.seal_dead_blocks();
+                null_checks = std::mem::take(&mut body.null_checks);
             }
             builder.seal_all_blocks();
             builder.finalize(frontend_config);
         }
+        null_checks.drop_dominated(&mut context.func);
         // The emitted function, for when a compiled program answers wrongly and the IR that made it
         // reads correctly — the difference is then in this, and nothing else shows it.
         krusty::trace_compiler!("native", "{name}\n{}", context.func.display());
@@ -1232,6 +1238,8 @@ struct BodyLowering<'a, 'b, 'c> {
     propagate: Option<Block>,
     /// The blocks this frame's failed checks raise their exceptions in.
     check_failures: check_failures::CheckFailures,
+    /// The null tests this frame has emitted, for the pass that drops the dominated ones.
+    null_checks: dominated_null_checks::NullChecks,
     /// The `finally` blocks the current position sits inside, innermost last. Every way out of a
     /// `try` runs them, so `return`, `break` and `continue` consult this before jumping.
     finallys: Vec<PendingFinally>,
@@ -2950,6 +2958,7 @@ fn describe(node: &IrExpr) -> String {
 mod tests {
     use super::*;
     use cranelift_codegen::ir::ArgumentExtension;
+    use cranelift_codegen::settings::OptLevel;
 
     #[test]
     fn a_nullable_primitive_is_carried_as_a_reference() {
@@ -2991,6 +3000,14 @@ mod tests {
                 isa_for(target, true).unwrap().flags().enable_verifier(),
                 "{target}"
             );
+        }
+    }
+
+    #[test]
+    fn every_target_compiles_with_the_optimizer() {
+        for &target in NativeTarget::ALL {
+            let isa = isa_for(target, false).unwrap();
+            assert!(isa.flags().opt_level() == OptLevel::Speed, "{target}");
         }
     }
 }
