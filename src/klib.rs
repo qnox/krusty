@@ -873,6 +873,15 @@ impl KlibManifest {
         self.words("depends")
     }
 
+    /// The C types this library forward-declares without defining, as dotted class names
+    /// (`cnames.structs.__dirstream`): what it exports to its dependents and what it includes
+    /// from its headers. Kotlin/Native synthesizes a class for each one.
+    pub fn forward_declarations(&self) -> Vec<&str> {
+        let mut names = self.words("exportForwardDeclarations");
+        names.extend(self.words("includedForwardDeclarations"));
+        names
+    }
+
     /// The concrete targets this library was compiled for.
     ///
     /// Native records `native_targets`, wasm records `wasm_targets`, and JS records neither — a JS
