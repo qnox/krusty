@@ -695,6 +695,8 @@ mod tests {
         put_str(&mut expected, "f");
         expected.extend_from_slice(&[2, 0, 0, 0, 0]);
         put_type(&mut expected, &int);
+        // No annotations.
+        expected.extend_from_slice(&[0, 0, 0, 0]);
         // The body's offsets and one statement: an expression returning the constant 7.
         expected.extend_from_slice(&[0, 0, 0, 10, 0, 0, 0, 11, 0, 0, 0, 1]);
         expected.extend_from_slice(&[1, 0, 0, 0, 11, 0, 0, 0, 11, 3]);
