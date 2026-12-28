@@ -307,6 +307,53 @@ pub(in crate::resolve) fn compact_declaration_lexical_class_names(
     classes
 }
 
+/// The member classifiers a body-local or anonymous classifier, and each such classifier around
+/// `declaration`, brings into its member scope, the nearest owner's first. Their identities are
+/// children of a local identity, which no source path of the declaration spells.
+pub(in crate::resolve) fn local_member_classifier_names(
+    headers: &crate::fir::StreamedHeaderModule,
+    context: &PassOneLocalClassContext,
+    declaration: crate::fir::DeclarationId,
+) -> Vec<(String, TypeName)> {
+    let mut names: Vec<(String, TypeName)> = Vec::new();
+    let mut seen = crate::fx_hash::HashSet::default();
+    let mut current = Some(declaration);
+    while let Some(owner) = current {
+        if !seen.insert(owner) {
+            break;
+        }
+        let local = headers.stub(owner).is_some_and(|stub| {
+            stub.flags.has(crate::fir::DeclarationFlags::LOCAL_CLASS)
+                || stub
+                    .flags
+                    .has(crate::fir::DeclarationFlags::ANONYMOUS_OBJECT)
+        });
+        if local {
+            for member in headers
+                .owned_stubs(owner)
+                .filter(|stub| stub.kind == crate::fir::DeclarationKind::Classifier)
+            {
+                let Some((simple, identity)) = headers
+                    .source_simple_name(member)
+                    .zip(compact_classifier_identity(headers, member))
+                    .map(|(simple, (_, identity))| (simple, identity))
+                else {
+                    continue;
+                };
+                if names.iter().all(|(known, _)| known != simple) {
+                    names.push((simple.to_owned(), identity));
+                }
+            }
+        }
+        current = context
+            .anonymous_owners
+            .get(&owner)
+            .copied()
+            .or_else(|| headers.declarations.anchor(owner)?.owner);
+    }
+    names
+}
+
 pub(in crate::resolve) fn compact_source_package_spelling(
     headers: &crate::fir::StreamedHeaderModule,
     source: crate::fir::SourceFileId,

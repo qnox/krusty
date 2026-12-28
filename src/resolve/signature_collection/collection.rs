@@ -1160,6 +1160,16 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             &lexical_owner_ranks,
                             &mut ext,
                         );
+                        if let (Some(headers), Some(stub)) = (compact_headers, compact_classifier) {
+                            let context = compact_local_contexts
+                                .and_then(|contexts| contexts.get(i))
+                                .unwrap_or(&empty_local_context);
+                            for (simple, internal) in
+                                local_member_classifier_names(headers, context, stub.id)
+                            {
+                                ext.insert_name(simple, internal);
+                            }
+                        }
                         ext
                     };
                     resolve_class_body_annotation_references(
