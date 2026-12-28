@@ -927,6 +927,24 @@ impl Checker<'_> {
         true
     }
 
+    /// Whether the lambda being checked is written where a call's argument goes.
+    fn lambda_is_call_argument(&self) -> bool {
+        // The lambda's own frame, when it has one, sits above the expression it is written in.
+        let mut frames = self.expectation_frames.iter().rev().peekable();
+        if frames
+            .peek()
+            .is_some_and(|frame| matches!(self.file.expr(frame.expression()), Expr::Lambda { .. }))
+        {
+            frames.next();
+        }
+        frames.next().is_some_and(|parent| {
+            matches!(
+                self.file.expr(parent.expression()),
+                Expr::Call { .. } | Expr::SafeCall { .. }
+            )
+        })
+    }
+
     fn check_lambda_body(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -954,8 +972,15 @@ impl Checker<'_> {
             };
         }
         match result_constraint {
-            LambdaResultConstraint::Fixed(expected) | LambdaResultConstraint::Bounded(expected) => {
-                self.expr_declared(scope, body, expected)
+            // A lambda handed to a call leaves its result to that call's inference, as kotlinc
+            // checks the body against a variable it has not closed: a literal arm still adapts
+            // to its sibling. Only a lambda checked against a declared function type closes it.
+            LambdaResultConstraint::Fixed(expected) if self.lambda_is_call_argument() => {
+                self.expr_declared_open_bound(scope, body, expected)
+            }
+            LambdaResultConstraint::Fixed(expected) => self.expr_declared(scope, body, expected),
+            LambdaResultConstraint::Bounded(expected) => {
+                self.expr_declared_open_bound(scope, body, expected)
             }
             LambdaResultConstraint::Open | LambdaResultConstraint::CallOwned => {
                 self.expr(scope, body)

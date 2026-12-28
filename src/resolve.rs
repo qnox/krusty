@@ -22917,6 +22917,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         postponed_argument_depth: 0,
         omit_unshaped_any_receiver_type: 0,
         expected_declared: false,
+        expected_open_bound: false,
         expectation_frames: Vec::new(),
         unreachable_statement_depth: 0,
         annotation_argument_depth: 0,
@@ -24900,6 +24901,7 @@ struct Checker<'a> {
     /// Whether [`Self::expected`] comes from a declaration, assignment or return (see
     /// [`Self::expr_declared`]). Consumed with it.
     expected_declared: bool,
+    expected_open_bound: bool,
     /// The expressions being checked, innermost last, each with its expectation's provenance.
     expectation_frames: Vec<conditional_branch::ExpectationFrame>,
     /// Nonzero while checking a statement that cannot execute because an earlier statement in the
@@ -34656,6 +34658,7 @@ impl<'a> Checker<'a> {
         }
         let expected = self.expected.take();
         let declared = std::mem::take(&mut self.expected_declared) && expected.is_some();
+        let open_bound = std::mem::take(&mut self.expected_open_bound) && declared;
         // Guard against a stack overflow on a pathologically deep expression: past the limit the
         // expression types as `Error` (the file is skipped, never crashed).
         self.expr_depth += 1;
@@ -34673,7 +34676,9 @@ impl<'a> Checker<'a> {
         // is a stack-pointer read; `stacker` chains further segments only when the current one
         // runs low (see [`crate::wide_stack`]).
         self.expectation_frames
-            .push(conditional_branch::ExpectationFrame::new(e, declared));
+            .push(conditional_branch::ExpectationFrame::new(
+                e, declared, open_bound,
+            ));
         let policy_depth = self.push_expression_policies(scope, e);
         let t = crate::wide_stack::on_wide_stack(|| {
             self.expr_inner(scope, e, expected, value_required)
@@ -34719,7 +34724,7 @@ impl<'a> Checker<'a> {
                 return expected;
             }
         }
-        self.expected_declared |= self.block_forwards_declared_expectation();
+        self.forward_declared_expectation();
         self.expected = Some(expected);
         self.expr(scope, e)
     }

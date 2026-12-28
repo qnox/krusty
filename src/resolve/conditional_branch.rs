@@ -67,21 +67,12 @@ fn declared_expectation_keeps_literals(
     conditional: ExprId,
     expected: Option<Ty>,
 ) -> bool {
-    let declared = checker
-        .expectation_frames
-        .last()
-        .is_some_and(|frame| frame.expression == conditional && frame.declared);
-    // A lambda's result expression is checked against the lambda's result type, which kotlinc
-    // infers rather than declares: a declared block forwarding it adapts the literal.
-    let forwarded = checker
-        .expectation_frames
-        .iter()
-        .rev()
-        .nth(1)
-        .is_some_and(|parent| {
-            parent.declared && matches!(checker.file.expr(parent.expression), Expr::Block { .. })
-        });
-    let Some(expected) = usable_expected(scope, expected).filter(|_| declared && !forwarded) else {
+    // The conditional's own expectation is a declaration that closes its result against the
+    // bound, unless a call still owns the variable the bound constrains.
+    let declared = checker.expectation_frames.last().is_some_and(|frame| {
+        frame.expression == conditional && frame.declared && !frame.open_bound
+    });
+    let Some(expected) = usable_expected(scope, expected).filter(|_| declared) else {
         return false;
     };
     let target = expected.non_null();
@@ -815,6 +806,20 @@ impl Checker<'_> {
         checked
     }
 
+    /// [`Self::expr_declared`] for a lambda result that bounds a variable the enclosing call still
+    /// owns: kotlinc adds the expectation as an upper constraint without closing the value.
+    pub(super) fn expr_declared_open_bound(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        e: ExprId,
+        expected: Ty,
+    ) -> Ty {
+        self.expected_open_bound = true;
+        let checked = self.expr_declared(scope, e, expected);
+        self.expected_open_bound = false;
+        checked
+    }
+
     /// Whether the expectation `call` is checked against comes from a declaration: its own, or one
     /// inherited unchanged through the arguments of the generic calls enclosing it.
     pub(super) fn result_expectation_is_declared(&self, call: ExprId) -> bool {
@@ -836,13 +841,24 @@ impl Checker<'_> {
             .unwrap_or(false)
     }
 
-    /// Whether a block being checked against a declared expectation forwards it to its result
-    /// expression: a lambda body's `run { decode() ?: fallback }` elvis keeps the declared type.
-    /// A conditional's branch is not declared itself, so a block there forwards nothing.
-    pub(super) fn block_forwards_declared_expectation(&self) -> bool {
-        self.expectation_frames.last().is_some_and(|frame| {
-            frame.declared && matches!(self.file.expr(frame.expression), Expr::Block { .. })
-        })
+    /// Hand the declared expectation of the expression being checked on to the value positions
+    /// it forwards it to. A block's result, a conditional's branches and an elvis fallback are
+    /// each closed against the same declaration, so a conditional there keeps its literal arms'
+    /// own types as it would written directly under the declaration. A condition or a subject
+    /// carries its own expectation and is unaffected.
+    pub(super) fn forward_declared_expectation(&mut self) {
+        let Some(frame) = self.expectation_frames.last() else {
+            return;
+        };
+        if frame.declared
+            && matches!(
+                self.file.expr(frame.expression),
+                Expr::Block { .. } | Expr::If { .. } | Expr::When { .. } | Expr::Elvis { .. }
+            )
+        {
+            self.expected_declared = true;
+            self.expected_open_bound |= frame.open_bound;
+        }
     }
 
     /// Recheck a branch whose selected generic call has an unbound result formal, using a sibling's
@@ -906,6 +922,9 @@ enum ConditionalCompletionOwner {
 pub(super) struct ExpectationFrame {
     expression: ExprId,
     declared: bool,
+    /// The declared expectation bounds a result variable a call still owns (a lambda argument's
+    /// result), so the value is not closed against it: a literal arm still adapts to its sibling.
+    open_bound: bool,
 }
 
 impl ExpectationFrame {
@@ -917,10 +936,11 @@ impl ExpectationFrame {
         self.declared
     }
 
-    pub(super) fn new(expression: ExprId, declared: bool) -> Self {
+    pub(super) fn new(expression: ExprId, declared: bool, open_bound: bool) -> Self {
         Self {
             expression,
             declared,
+            open_bound,
         }
     }
 }

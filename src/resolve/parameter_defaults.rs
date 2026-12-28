@@ -165,7 +165,12 @@ impl Checker<'_> {
         let actual = self
             .annotation_array_declaration_context(scope, expression, expected)
             .unwrap_or_else(|| {
-                self.check_expected_operand(scope, expression, expected, has_receiver, None)
+                // A default is checked against its parameter's declared type.
+                self.expected_declared = true;
+                let checked =
+                    self.check_expected_operand(scope, expression, expected, has_receiver, None);
+                self.expected_declared = false;
+                checked
             });
         let actual =
             self.recorded_expression_type_for_expected(scope, expression, actual, expected);
