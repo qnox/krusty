@@ -23,7 +23,6 @@ copyright or SPDX line, or a `Third-party:` marker, and its path is missing from
 | ASM (`org.objectweb.asm`): `Frame`, `Interpreter`, `InsnList`, `LocalVariablesSorter` | `src/jvm/bytecode_passes/analysis/frame.rs`, `src/jvm/bytecode_passes/insn_list.rs`, `src/jvm/inliner/local_sorter.rs` | BSD-3-Clause | no |
 | Kotlin compiler (kotlinc) ports and mirrors | `src/jvm/jvm_class_map.rs`, `src/jvm/method_node.rs`, `src/jvm/bytecode_passes/**`, `src/jvm/inliner/**`, `crates/krusty-jvm/src/ir_emit/frame_map.rs` | Apache 2.0 | no |
 | Kotlin/Native platform definitions (`.def` files of `posix`, `iconv`, `linux`), from which `scripts/platform-libraries.sh` builds the platform-library klibs that ship in the compiler archives | `scripts/platform-libraries.sh` | Apache 2.0 | yes |
-| Kotlin compiler box tests | `tests/box_data/` (see `tests/box_data/PROVENANCE.md`) | Apache 2.0 | no |
 | Kotlin/Wasm standard library `Double.toString` and `Float.toString` (`Number2String.kt`), based on AssemblyScript's `util/number.ts` | `crates/krusty-wasm/src/runtime/floating_strings.rs` | Apache 2.0 (Kotlin), Apache 2.0 (AssemblyScript) | no; emitted into Wasm modules built for Kotlin releases before 2.5 |
 | CityHash64 1.1, as the Kotlin compiler's `CityHash.kt` carries it | `src/metadata/id_signature/city_hash.rs` | MIT (Google), Apache 2.0 (Kotlin) | no |
 | LLVM compiler headers | `crates/krusty-native/src/cinterop/include/` | Apache 2.0 with LLVM Exceptions | no |

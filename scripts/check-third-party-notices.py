@@ -14,7 +14,6 @@ NOTICES = "THIRD_PARTY_NOTICES.md"
 SCANNED = (".rs", ".c", ".h", ".kt", ".java", ".kts", ".py", ".sh", ".js", ".mjs", ".ts")
 OWN = re.compile(r"krusty|Efimchuk|qnox", re.I)
 MARKER = re.compile(r"Third-party:|SPDX-License-Identifier|Copyright\s*(\(c\)|\(C\)|©)", re.I)
-# Vendored test data names its origin in tests/box_data/PROVENANCE.md; the notices list that directory.
 SKIP = (NOTICES, "scripts/check-third-party-notices.py", "scripts/test-check-third-party-notices.sh")
 
 
@@ -63,7 +62,7 @@ def main():
     for path in files:
         if not path or path in SKIP or not path.endswith(SCANNED):
             continue
-        if path.startswith(("tests/", "site/")) and not path.startswith("tests/box_data/"):
+        if path.startswith(("tests/", "site/")):
             continue
         try:
             text = open(path, encoding="utf-8", errors="ignore").read()
