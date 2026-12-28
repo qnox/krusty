@@ -123,7 +123,9 @@ impl super::Emitter<'_> {
                     self.primitive_class(wrapper, wrap_primitives, code);
                 }
                 None => {
-                    self.emit_value(value, code);
+                    // `getClass` takes its receiver as an `Object`: a generic call's erased
+                    // result reaches it uncast, as kotlinc's consumer materializes it.
+                    self.emit_consumed_operand(value, code);
                     self.box_scalar_operand(self.bound_class_literal_ty(value), code);
                     let get_class =
                         self.cw
