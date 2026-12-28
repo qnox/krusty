@@ -15,3 +15,6 @@ tests/klib_uncovered_implementations/** merge=sorted-set
 tests/diagnostics_false_accepts/** merge=sorted-set
 tests/diagnostics_ledger_mismatches/** merge=sorted-set
 tests/diagnostics_not_scored/** merge=sorted-set
+# The native runtime state table is a header and one sorted row per mutable global, so a PR that adds a
+# global adds a row without conflicting with another that does.
+crates/krusty-native/runtime/state.tsv merge=sorted-set
