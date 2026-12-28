@@ -26044,17 +26044,6 @@ impl<'a> Checker<'a> {
         )
     }
 
-    /// Report kotlinc's ambiguity over the tied `candidates` of `name`.
-    pub(super) fn report_ambiguous_member_candidates(
-        &mut self,
-        span: Span,
-        name: &str,
-        candidates: &[crate::libraries::FunctionInfo],
-    ) {
-        let report = self.ambiguous_member_candidates_message(name, candidates);
-        self.diags.report_error(span, report);
-    }
-
     fn ordered_distinct_candidate_displays(
         rendered: impl IntoIterator<Item = String>,
     ) -> Vec<String> {

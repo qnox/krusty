@@ -49,6 +49,17 @@ impl Checker<'_> {
         )
     }
 
+    /// Report kotlinc's ambiguity over the tied `candidates` of `name`.
+    pub(super) fn report_ambiguous_member_candidates(
+        &mut self,
+        span: Span,
+        name: &str,
+        candidates: &[crate::libraries::FunctionInfo],
+    ) {
+        let report = self.ambiguous_member_candidates_message(name, candidates);
+        self.diags.report_error(span, report);
+    }
+
     /// kotlinc's ambiguity diagnostic for the tied `properties`, each rendered as its declaration.
     pub(super) fn ambiguous_properties_message<'p>(
         properties: impl IntoIterator<Item = &'p crate::libraries::PropertyInfo>,
