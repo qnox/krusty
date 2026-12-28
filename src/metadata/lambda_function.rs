@@ -56,6 +56,9 @@ pub struct LambdaFunction<'a> {
     /// Each value parameter's metadata name and type, in order.
     pub parameters: &'a [(&'a str, Ty)],
     pub result: Ty,
+    /// The source attributes the result's occurrences keep (`@ParameterName` of a reflective
+    /// result's type arguments).
+    pub result_spelling: &'a crate::spelling::Spelled,
     /// The declarations of the type parameters the function type names, directly or through their
     /// bounds.
     pub type_parameters: &'a [IrTypeParameter],
@@ -127,7 +130,13 @@ pub fn build(lambda: &LambdaFunction<'_>) -> Result<(Vec<u8>, Vec<String>), Stri
     let mut function = Pb::new();
     // Interned in the order kotlinc's serializer visits them.
     function.field_varint(2, strings.local(lambda.function_name) as u64); // Function.name = 2
-    let result = encode(&mut strings, lambda.result);
+    let result = crate::metadata::type_encoder::encode_spelled_type(
+        &mut strings,
+        lambda.result,
+        lambda.result_spelling,
+        &parameters,
+    )
+    .unwrap_or_else(|error| panic!("invalid lambda metadata type: {error}"));
     function.field_message(3, &result); // Function.return_type = 3
     for (id, parameter) in own.iter().enumerate() {
         let parameter = encode_metadata_type_parameter(
