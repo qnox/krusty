@@ -2225,11 +2225,12 @@ fn emit_class(
     let post_primary =
         member_schedule::split_post_primary_members(ir, after_primary, env.super_accessors);
     let overload_sites = jvm_overloads::sites(&post_primary.declared);
-    for member in post_primary.declared {
-        emit_scheduled_member(&member_emission, member, &mut cw);
-    }
-    // Inherited interface default forwarders precede `@JvmOverloads` and lifted callables.
-    emit_default_impls_forwarders(ir, c, &mut cw, env);
+    member_schedule::ForwarderSchedule::new(ir, c, env).emit_members(
+        (ir, c, env),
+        post_primary.declared,
+        &mut cw,
+        |member, cw| emit_scheduled_member(&member_emission, member, cw),
+    );
     jvm_overloads::emit_class_overloads(ir, c, ctor_access, &overload_sites, facade, &mut cw, env);
     // kotlinc writes the no-argument constructor an all-default primary constructor gets before
     // the lambdas it lifts for the class: local functions precede it, lambdas follow it.
