@@ -45,7 +45,7 @@ fn late_publication_member_order(data: bool) -> Vec<String> {
     add_target_generated_functions(&mut ir);
     let record = ir.class_declarations[&owner].as_ref().unwrap();
     record
-        .member_order
+        .member_order()
         .iter()
         .map(|member| match member {
             ClassMemberOrder::Function(index) => {
