@@ -513,8 +513,9 @@ impl Emitter<'_> {
             // A branch converted to its consumer here converts from its own type, with no step to
             // the join's between them.
             let source = self.value_ty(body);
-            let arm_ty = if emission.branch_cast.is_some()
-                && source.is_reference()
+            let arm_ty = if emission.branch_cast.is_some_and(|target| {
+                !crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(&target))
+            }) && source.is_reference()
                 && emission.result_ty.is_reference()
             {
                 source

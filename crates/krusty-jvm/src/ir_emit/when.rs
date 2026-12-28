@@ -853,12 +853,17 @@ impl Emitter<'_> {
             // A branch whose conversion to the consumer is written here converts straight from its
             // own type: kotlinc has no step to the join's type between a reference and its
             // consumer's, whose cast would only name a supertype of both.
-            let arm_ty =
-                if branch_cast.is_some() && source.is_reference() && result_ty.is_reference() {
-                    source
-                } else {
-                    result_ty
-                };
+            // A consumer at the erased top (a suspend body's result) is written no conversion: the
+            // arm still converts to the join.
+            let arm_ty = if branch_cast.is_some_and(|target| {
+                !crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(&target))
+            }) && source.is_reference()
+                && result_ty.is_reference()
+            {
+                source
+            } else {
+                result_ty
+            };
             self.adapt_physical_operand_for(body, source, arm_ty, code);
             self.cast_reified_branch(body, result_ty, code);
             let diverges = self.diverges(body);
