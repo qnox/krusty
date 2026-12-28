@@ -2,8 +2,7 @@
 
 use super::common;
 
-const SOURCE: &str =
-    include_str!("box_regressions/guardsOfTypeParametersWithNullableBounds.kt");
+const SOURCE: &str = include_str!("box_regressions/guardsOfTypeParametersWithNullableBounds.kt");
 
 #[test]
 fn parameter_guards_read_every_declared_bound() {
