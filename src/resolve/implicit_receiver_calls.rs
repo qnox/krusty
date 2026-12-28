@@ -45,6 +45,15 @@ impl Checker<'_> {
         rung: UnavailableCallRung<'_>,
         retained: &mut Option<ReceiverCallRejections>,
     ) -> Option<Ty> {
+        // kotlinc ranks a receiver that is not available yet above a candidate whose arguments do
+        // not map, and below one that maps but has the wrong types: that candidate gives the
+        // diagnostic.
+        if retained
+            .as_ref()
+            .is_some_and(|rejected| !rejected.type_rejected_candidates().is_empty())
+        {
+            return None;
+        }
         for receiver in rung.receivers.iter().copied() {
             if let Some(ret) = self.this_member_call_ret(
                 scope,

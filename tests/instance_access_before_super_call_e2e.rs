@@ -97,3 +97,34 @@ fn a_function_valued_member_property_in_a_super_call_argument_is_an_instance_acc
          }\n",
     );
 }
+
+#[test]
+fn an_outer_member_with_wrong_argument_types_outranks_the_member_under_construction() {
+    common::assert_error_names_match_kotlinc(
+        "open class Base<T>(p: Any?) {\n\
+         \x20   fun foo1(t: T) {}\n\
+         }\n\
+         class D : Base<Int>(\"\") {\n\
+         \x20   inner class B : Base<String> {\n\
+         \x20       constructor() : super(foo1(\"\"))\n\
+         \x20       constructor(x: Int) : super(foo1(1))\n\
+         \x20   }\n\
+         }\n",
+    );
+}
+
+#[test]
+fn the_class_under_construction_does_not_shadow_an_enclosing_dsl_receiver() {
+    common::assert_accepted_like_kotlinc(
+        "@DslMarker\n\
+         annotation class Dsl\n\
+         abstract class Context(val state: String?)\n\
+         @Dsl\n\
+         abstract class Themed(state: String?) : Context(state)\n\
+         abstract class Absolute(state: String?) : Themed(state)\n\
+         fun Themed.absolute() {\n\
+         \x20   object : Absolute(state) {}\n\
+         \x20   class Local : Absolute(state)\n\
+         }\n",
+    );
+}

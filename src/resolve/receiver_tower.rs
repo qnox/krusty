@@ -43,7 +43,8 @@ pub(super) fn is_unavailable_dispatch_property(
     else {
         return false;
     };
-    unavailable_dispatch_receiver(checker, scope) == Some(receiver_identity)
+    !checker.file.language.legacy_constructor_header_resolution
+        && unavailable_dispatch_receiver(checker, scope) == Some(receiver_identity)
 }
 
 /// The class rung a constructor header may not read yet is the last candidate of a name read: an
@@ -349,7 +350,9 @@ impl Checker<'_> {
     /// initializing is not part of it; see `unavailable_implicit_receivers`.
     pub(super) fn implicit_receivers(&self, scope: &CheckerScope<'_>) -> Vec<ImplicitReceiver> {
         let mut receivers = self.implicit_receivers_with_unavailable(scope);
-        receivers.retain(|receiver| !receiver.unavailable);
+        if !self.file.language.legacy_constructor_header_resolution {
+            receivers.retain(|receiver| !receiver.unavailable);
+        }
         receivers
     }
 
@@ -359,7 +362,9 @@ impl Checker<'_> {
         &self,
         scope: &CheckerScope<'_>,
     ) -> Vec<ImplicitReceiver> {
-        if unavailable_dispatch_receiver(self, scope).is_none() {
+        if self.file.language.legacy_constructor_header_resolution
+            || unavailable_dispatch_receiver(self, scope).is_none()
+        {
             return Vec::new();
         }
         let mut receivers = self.implicit_receivers_with_unavailable(scope);
