@@ -223,7 +223,7 @@ pub(super) fn header_annotations(
         .collect()
 }
 
-pub(super) fn publish_callable(
+pub(crate) fn publish_callable(
     index: &ResolvedModuleIndex,
     ir: &mut IrFile,
     target: CallableId,

@@ -36,6 +36,8 @@ pub(super) struct Body {
     /// `nop`s the first sweep leaves alone: the ones a splice put into a body that kotlinc folds
     /// before it exists.
     spliced_nops: HashSet<NodeId>,
+    /// See [`MethodNode::flow_ended_labels`].
+    flow_ended: HashSet<LabelId>,
 }
 
 impl Body {
@@ -95,6 +97,7 @@ impl Body {
             handlers,
             unnamed_labels: method.unnamed_labels.iter().copied().collect(),
             spliced_nops: HashSet::default(),
+            flow_ended: method.flow_ended_labels.iter().copied().collect(),
         }
     }
 
@@ -248,6 +251,11 @@ impl Body {
         self.labels_before(id)
             .iter()
             .any(|label| self.marks.contains(label))
+    }
+
+    /// Whether a dead `goto` stood in front of `label`.
+    pub(super) fn flow_ended_before(&self, label: LabelId) -> bool {
+        self.flow_ended.contains(&label)
     }
 
     /// Whether a protected range starts in front of instruction `id`.

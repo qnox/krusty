@@ -1,9 +1,7 @@
 //! Checked member-call facts for declarations selected by serialized KLIB bodies.
 
-#[path = "klib_sam_facts.rs"]
-mod klib_sam_facts;
-#[path = "klib_type_facts.rs"]
-mod klib_type_facts;
+mod sam_facts;
+mod type_facts;
 
 use crate::fir::ExternalCallableId;
 use crate::ir::{CheckedKlibDependencyFacts, CheckedMemberCallEdge};
@@ -195,7 +193,7 @@ impl BodyGraph {
                         continue;
                     }
                     if let Some(declaration) =
-                        klib_sam_facts::freeze(source, bodies, &identity.module, &signature, name)
+                        sam_facts::freeze(source, bodies, &identity.module, &signature, name)
                     {
                         sam_declarations.insert(key, declaration);
                     }
@@ -394,7 +392,7 @@ impl BodyGraph {
                     member_edges.insert(identity, edge);
                 }
             }
-            let hierarchy = klib_type_facts::freeze(
+            let hierarchy = type_facts::freeze(
                 source,
                 classifier_roots.clone(),
                 std::iter::empty(),
@@ -458,17 +456,17 @@ impl BodyGraph {
         }
         // Range realization calls `Comparable.compareTo` on its own for a body's membership in a range
         // the `Comparable` `rangeTo` builds (`IrRangeRuntime`); no body calls it.
-        if let Some(compare_to) = super::range_runtime::comparable_compare_to(source) {
+        if let Some(compare_to) = crate::resolve::range_runtime::comparable_compare_to(source) {
             note_member(source, members, implementations, compare_to.function)?;
         }
         // Range realization widens a mixed-width unsigned membership's operands with the selected
         // conversion members; no body calls them.
-        for widening in super::range_runtime::unsigned_widenings(source) {
+        for widening in crate::resolve::range_runtime::unsigned_widenings(source) {
             note_member(source, members, implementations, widening.function.function)?;
         }
         // A target reads an asserted erased generic number through the selected `Number` member
         // conversions (`IrNumberRuntime`); no body calls them.
-        for conversion in super::number_runtime::conversions(source) {
+        for conversion in crate::resolve::number_runtime::conversions(source) {
             note_member(
                 source,
                 members,
@@ -502,13 +500,13 @@ impl BodyGraph {
             }
         };
         let done = &mut self.completed[slot];
-        let overrides = super::RepresentedOverrides::new(source, represented);
+        let overrides = crate::resolve::RepresentedOverrides::new(source, represented);
         for &member in &self.members[done.through..] {
             let complete = overrides.complete(member, &self.implementations[&member])?;
             record_implementations(&mut done.facts, member, complete)?;
         }
         done.through = self.members.len();
-        let type_hierarchy = klib_type_facts::freeze(
+        let type_hierarchy = type_facts::freeze(
             source,
             self.classifier_roots.clone(),
             std::iter::empty(),
@@ -543,7 +541,7 @@ fn note_member(
     member: ExternalCallableId,
 ) -> Result<(), ExternalCallableId> {
     if let std::collections::hash_map::Entry::Vacant(slot) = implementations.entry(member) {
-        slot.insert(super::builtin_implementation::for_external_member(
+        slot.insert(crate::resolve::builtin_implementation::for_external_member(
             source, member,
         )?);
         members.push(member);
@@ -553,7 +551,7 @@ fn note_member(
 
 /// The selected `enumEntries` factory: the checked edge of each synthetic `entries` body.
 fn entries_factory(source: &dyn SymbolSource) -> Option<crate::libraries::KlibDependencyCallable> {
-    super::enum_entries_factory::selected(source)
+    crate::resolve::enum_entries_factory::selected(source)
         .and_then(|factory| source.external_callable(factory.function))
         .and_then(|realization| realization.dependency_callable)
 }
@@ -621,7 +619,7 @@ fn read_object_callees(
             declaration: crate::libraries::KlibDeclarationSignature::Public(primary),
         };
         let chain = superclass_realizations(source, bodies, &constructor);
-        let hierarchy = klib_type_facts::freeze(
+        let hierarchy = type_facts::freeze(
             source,
             [class.classifier].into_iter().chain(
                 bodies
