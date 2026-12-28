@@ -23,10 +23,15 @@ fun literalOr(f: ((Int) -> Long)?): Any {
     return r
 }
 
+// With an inferred result the signature joins the two function types as the body does.
+fun inferredOr(f: ((Int) -> Long)?) = (f ?: { x -> 3 })(1)
+
 fun box(): String {
     if (suspendOr(null) == null) return "suspend left"
     if (literalOr(null) !is Int) return "literal: ${literalOr(null)}"
     if (literalOr { 4L } != 4L) return "given literal"
+    if ((inferredOr(null) as Any) !is Int) return "inferred: ${inferredOr(null)}"
+    if ((inferredOr { 4L } as Any) != 4L) return "given inferred"
     if (unitOr(null) != 1) return "unit left: ${unitOr(null)}"
     if (execOr(null) != "s2") return "unrelated: ${execOr(null)}"
     if (unitOr({}) != Unit) return "given unit"
