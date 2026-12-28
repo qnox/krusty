@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use crate::libraries::{
     AdjacentDirection, AtomicOperation, CompilerIntrinsic, ExternalCallableKind,
     KlibDeclarationSignature, KlibDependencyCallable, ScalarClass, ScalarComparison,
-    ScalarInstruction, SurrogateHalf,
+    ScalarInstruction, SteadyTimeUnit, SurrogateHalf,
 };
 use crate::metadata::klib_ir::tree::{KlibIrArena, KlibIrFunction, KlibIrNullability, KlibIrType};
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbolKind};
@@ -969,6 +969,25 @@ fn wasm_js_code(
     })
 }
 
+/// `getTimeMillis(): Long`, `getTimeMicros()` and `getTimeNanos()` in `kotlin.system`.
+fn steady_time(
+    placement: crate::libraries::CallablePlacement,
+    declaration: &KotlinFunction,
+    unit: SteadyTimeUnit,
+) -> Option<KlibIntrinsicShape> {
+    (placement == crate::libraries::CallablePlacement::Package(type_name("kotlin/system"))
+        && declaration.receiver.is_none()
+        && declaration.params.is_empty()
+        && exact_type(&declaration.ret, "kotlin/Long"))
+    .then(|| KlibIntrinsicShape {
+        operation: CompilerIntrinsic::SteadyTime(unit),
+        kind: ExternalCallableKind::TopLevel,
+        receiver: None,
+        params: vec![],
+        ret: Ty::Long,
+    })
+}
+
 /// `intToString(value: Int, radix: Int): String` and its `Long` counterpart in `kotlin.text`.
 fn radix_to_string(
     placement: crate::libraries::CallablePlacement,
@@ -1245,6 +1264,15 @@ fn native(
             }
             entry if unchecked_array_elements::is_entry(entry) => {
                 return unchecked_array_elements::authenticate(entry, placement, declaration)
+            }
+            "Kotlin_system_getSteadyTimeMillis" => {
+                return steady_time(placement, declaration, SteadyTimeUnit::Millis)
+            }
+            "Kotlin_system_getSteadyTimeMicros" => {
+                return steady_time(placement, declaration, SteadyTimeUnit::Micros)
+            }
+            "Kotlin_system_getSteadyTimeNanos" => {
+                return steady_time(placement, declaration, SteadyTimeUnit::Nanos)
             }
             "Kotlin_Int_toStringRadix" => return radix_to_string(placement, declaration, Ty::Int),
             "Kotlin_Long_toStringRadix" => {

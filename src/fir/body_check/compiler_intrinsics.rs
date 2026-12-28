@@ -53,6 +53,7 @@ pub(super) fn binary_operation(intrinsic: CompilerIntrinsic) -> Option<FirBinary
         | CompilerIntrinsic::CountOneBits { .. }
         | CompilerIntrinsic::CharIsSurrogate(_)
         | CompilerIntrinsic::RadixToString { .. }
+        | CompilerIntrinsic::SteadyTime(_)
         | CompilerIntrinsic::StringRangeEquals
         | CompilerIntrinsic::StringIndexOf { .. }
         | CompilerIntrinsic::StringReplaceChar

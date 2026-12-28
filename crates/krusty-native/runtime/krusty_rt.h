@@ -1433,6 +1433,11 @@ KRef kt_ulong_to_string(kt_long value);
 KRef kt_int_to_string_radix(kt_int value, kt_int radix);
 KRef kt_long_to_string_radix(kt_long value, kt_int radix);
 
+/* The monotonic clock in the unit of `kotlin.system.getTimeMillis`, `getTimeMicros`, `getTimeNanos`. */
+kt_long kt_steady_time_millis(void);
+kt_long kt_steady_time_micros(void);
+kt_long kt_steady_time_nanos(void);
+
 /* Integer division, remainder and shifts. Kotlin defines all three; C leaves the interesting cases
    undefined. Division by zero throws in Kotlin and is undefined in C; `Int.MIN_VALUE / -1` overflows
    and is undefined in C but wraps in Kotlin; and a shift count outside 0..31 is undefined in C while

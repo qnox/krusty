@@ -646,6 +646,17 @@ impl<'a> BodyLowering<'a, '_, '_> {
                     self.runtime_call(symbol, &params, ret, &arguments)
                 })());
             }
+            Some(krusty::backend::BackendCompilerIntrinsic::SteadyTime(unit)) => {
+                let (None, []) = (receiver, args) else {
+                    return Some(Err("a clock read with operands".into()));
+                };
+                let symbol = match unit {
+                    krusty::libraries::SteadyTimeUnit::Millis => "kt_steady_time_millis",
+                    krusty::libraries::SteadyTimeUnit::Micros => "kt_steady_time_micros",
+                    krusty::libraries::SteadyTimeUnit::Nanos => "kt_steady_time_nanos",
+                };
+                return Some(self.runtime_call(symbol, &[], ret, &[]));
+            }
             Some(krusty::backend::BackendCompilerIntrinsic::StringRangeEquals) => {
                 let operands = match (receiver, args, extension_receiver_parameter) {
                     (Some(this), [this_offset, other, other_offset, length], None) => {

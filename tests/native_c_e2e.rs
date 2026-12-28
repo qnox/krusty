@@ -15,5 +15,7 @@ mod target_c_library;
 
 #[path = "native_c_e2e/integer_conversion.rs"]
 mod integer_conversion;
+#[path = "native_c_e2e/monotonic_clock.rs"]
+mod monotonic_clock;
 #[path = "native_c_e2e/platform_posix.rs"]
 mod platform_posix;
