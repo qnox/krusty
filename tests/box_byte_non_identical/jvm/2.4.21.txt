@@ -105,7 +105,6 @@ companionBlocksAndExtensions/innerClasses.kt
 companionBlocksAndExtensions/interfaces.kt
 companionBlocksAndExtensions/propertyDelegation_block.kt
 companionBlocksAndExtensions/typeAlias.kt
-compileKotlinAgainstKotlin/coroutinesBinary.kt
 compileKotlinAgainstKotlin/inlineClasses/inlineClassInlineProperty.kt
 compileKotlinAgainstKotlin/inlineClasses/privateCompanionObjectValInDifferentModule.kt
 compileKotlinAgainstKotlin/internalSetterOverridden.kt
@@ -188,9 +187,6 @@ coroutines/kt82803.kt
 coroutines/localDelegate.kt
 coroutines/localFunctions/named/stateMachine.kt
 coroutines/multiModule/inlineCrossModule.kt
-coroutines/multiModule/inlineMultiModule.kt
-coroutines/multiModule/inlineMultiModuleOverride.kt
-coroutines/multiModule/inlineMultiModuleWithController.kt
 coroutines/multiModule/inlineMultiModuleWithInnerInlining.kt
 coroutines/overrideDefaultArgument.kt
 coroutines/simpleSuspendCallableReference.kt
