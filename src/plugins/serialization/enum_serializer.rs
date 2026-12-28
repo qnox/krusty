@@ -30,7 +30,9 @@ impl EnumSerialInfo {
                     .field_annotations
                     .iter()
                     .filter(|annotations| annotations.field == entry.name)
-                    .flat_map(|annotations| annotations.annotations.applications())
+                    .flat_map(|annotations| {
+                        annotations.annotations.applications_of_every_retention()
+                    })
                     .filter(|applied| ctx.is_serial_info_annotation(applied.internal))
                     .cloned()
                     .collect()

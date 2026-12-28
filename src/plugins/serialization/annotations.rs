@@ -242,7 +242,7 @@ pub(super) fn class_serial_info(
 ) -> Vec<AppliedAnnotation> {
     ir.classes[class_id as usize]
         .applied_annotations
-        .applications()
+        .applications_of_every_retention()
         .filter(|application| ctx.is_serial_info_annotation(application.internal))
         .cloned()
         .collect()

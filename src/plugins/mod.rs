@@ -760,7 +760,7 @@ impl PluginContext {
     ) -> impl Iterator<Item = &'ir crate::ir::AppliedAnnotation> {
         self.ir_property_annotations(ir, class, property)
             .into_iter()
-            .flat_map(|annotations| annotations.applications())
+            .flat_map(|annotations| annotations.applications_of_every_retention())
     }
 
     pub fn property_has_annotation(
@@ -851,6 +851,15 @@ impl PluginContext {
                 .applied_annotations
                 .applications()
                 .map(|annotation| annotation.internal)
+                // A plugin reads SOURCE applications too, as kotlinc's IR keeps them. They
+                // follow the retained ones, which keeps those ordinals.
+                .chain(
+                    declaration
+                        .applied_annotations
+                        .source_applications()
+                        .iter()
+                        .copied(),
+                )
                 .collect::<Vec<_>>();
             if !annotations.is_empty() {
                 context.class_annotations.insert(class as u32, annotations);
@@ -1419,14 +1428,14 @@ fn serial_info_annotations(
             class
                 .property_annotations
                 .iter()
-                .flat_map(|property| property.annotations.applications())
-                .chain(class.applied_annotations.applications())
+                .flat_map(|property| property.annotations.applications_of_every_retention())
+                .chain(class.applied_annotations.applications_of_every_retention())
                 // An enum entry has no property: its annotations are its static field's.
                 .chain(
                     class
                         .field_annotations
                         .iter()
-                        .flat_map(|field| field.annotations.applications()),
+                        .flat_map(|field| field.annotations.applications_of_every_retention()),
                 )
         })
         .map(|application| application.internal)
