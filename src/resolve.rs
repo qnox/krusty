@@ -31445,7 +31445,7 @@ impl<'a> Checker<'a> {
                 &mut props,
             );
             let mut deferred_results = override_results::DeferredOverrideResults::default();
-            self.check_conflicting_member_declarations(d, current_owner, cl);
+            self.check_conflicting_member_declarations(scope, d, current_owner, cl);
             if let Some(internal) = current_owner {
                 // An `override` member must match one complete invariant input signature in the
                 // declaration hierarchy. HIDDEN declarations remain eligible here even though the

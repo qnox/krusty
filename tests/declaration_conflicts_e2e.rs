@@ -315,3 +315,68 @@ fn primary_constructor_parameters_conflict_in_one_parameter_list() {
         ],
     );
 }
+
+#[test]
+fn member_properties_conflict_in_one_class() {
+    assert_conflicts(
+        "class C(val a: Int) {\n    val a: String = \"\"\n    var b = 1\n    var b = 2\n    private val c: Int? = 1\n    val c: Int? = 2\n    val d: Int get() = 1\n    val d: Int get() = 2\n}\n",
+        &[
+            (1, 13, "[REDECLARATION] Conflicting declarations:\nval a: String"),
+            (2, 9, "[REDECLARATION] Conflicting declarations:\nval a: Int"),
+            (3, 9, "[REDECLARATION] Conflicting declarations:\nvar b: Int"),
+            (4, 9, "[REDECLARATION] Conflicting declarations:\nvar b: Int"),
+            (5, 17, "[REDECLARATION] Conflicting declarations:\nval c: Int?"),
+            (6, 9, "[REDECLARATION] Conflicting declarations:\nval c: Int?"),
+            (7, 9, "[REDECLARATION] Conflicting declarations:\nval d: Int"),
+            (8, 9, "[REDECLARATION] Conflicting declarations:\nval d: Int"),
+        ],
+    );
+}
+
+#[test]
+fn constructor_properties_conflict_with_their_own_parameters() {
+    assert_conflicts(
+        "class C(val a: Int, val b: Int, val a: String)\n",
+        &[
+            (
+                1,
+                13,
+                "[REDECLARATION] Conflicting declarations:\na: Int\na: String",
+            ),
+            (
+                1,
+                13,
+                "[REDECLARATION] Conflicting declarations:\nval a: String",
+            ),
+            (
+                1,
+                37,
+                "[REDECLARATION] Conflicting declarations:\na: Int\na: String",
+            ),
+            (
+                1,
+                37,
+                "[REDECLARATION] Conflicting declarations:\nval a: Int",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_property_parameter_conflicts_with_a_plain_one_only_as_parameters() {
+    assert_conflicts(
+        "class C(val x: Int, x: Int)\n",
+        &[
+            (
+                1,
+                13,
+                "[REDECLARATION] Conflicting declarations:\nx: Int\nx: Int",
+            ),
+            (
+                1,
+                21,
+                "[REDECLARATION] Conflicting declarations:\nx: Int\nx: Int",
+            ),
+        ],
+    );
+}

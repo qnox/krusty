@@ -90,6 +90,20 @@ pub(super) fn value_parameter(
     )
 }
 
+/// A member property in a redeclaration diagnostic: `val a: Int`, `var b: String?`.
+pub(super) fn member_property(
+    source: &dyn SymbolSource,
+    name: &str,
+    ty: Ty,
+    mutable: bool,
+) -> String {
+    format!(
+        "{} {name}: {}",
+        if mutable { "var" } else { "val" },
+        readable_type(source, ty)
+    )
+}
+
 /// An enum entry in a redeclaration diagnostic: `enum entry A: E`.
 pub(super) fn enum_entry(source: &dyn SymbolSource, name: &str, enum_class: TypeName) -> String {
     format!(
