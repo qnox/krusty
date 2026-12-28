@@ -213,13 +213,10 @@ compiler/testData/diagnostics/tests/annotations/options/assignment.kt
 compiler/testData/diagnostics/tests/annotations/options/forParam.kt
 compiler/testData/diagnostics/tests/annotations/options/functions.kt
 compiler/testData/diagnostics/tests/annotations/options/multiDeclaration.kt
-compiler/testData/diagnostics/tests/annotations/options/prefix.kt
 compiler/testData/diagnostics/tests/annotations/options/setterParam.kt
-compiler/testData/diagnostics/tests/annotations/options/targets/empty.kt
 compiler/testData/diagnostics/tests/annotations/options/targets/expr.kt
 compiler/testData/diagnostics/tests/annotations/options/targets/file.kt
 compiler/testData/diagnostics/tests/annotations/options/targets/funtypeargs.kt
-compiler/testData/diagnostics/tests/annotations/options/targets/incorrect.kt
 compiler/testData/diagnostics/tests/annotations/options/targets/mixedTargeting.kt
 compiler/testData/diagnostics/tests/annotations/options/targets/returntype.kt
 compiler/testData/diagnostics/tests/annotations/options/targets/typeargs.kt
