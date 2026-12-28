@@ -14,7 +14,13 @@ fun legacy(): Int = 1
 @JvmName("renamed")
 fun original(): Int = 2
 
-fun shown(): String = "${Old(3).size} ${Holder().member()} ${legacy()} ${original()}"
+class Taken @Deprecated("old constructor") constructor(@java.lang.Deprecated size: Int) {
+    val doubled: Int = size + size
+}
+
+fun scaled(@java.lang.Deprecated(since = "1") by: Int): Int = by
+
+fun shown(): String = "${Old(3).size} ${Holder().member()} ${legacy()} ${original()} ${Taken(2).doubled} ${scaled(5)}"
 
 fun box(): String {
     val text = shown()

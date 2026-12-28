@@ -46,6 +46,7 @@ fn function(name: &str, value: ExpressionKind) -> FunctionIr {
             span: SPAN,
             name: "a".to_string(),
             ty: int(),
+            annotations: Vec::new(),
         }],
         return_type: int(),
         annotations: Vec::new(),
