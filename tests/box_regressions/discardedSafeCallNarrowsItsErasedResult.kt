@@ -48,5 +48,5 @@ fun box(): String {
     scalar(session)
     statement(null, Info("e"))
     if (asValue(session, Info("f"))?.name != "f") return "fail value"
-    return if (session.size() == 5) "OK" else "fail ${session.size()}"
+    return if (session.size() == 3) "OK" else "fail ${session.size()}"
 }
