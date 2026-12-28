@@ -524,7 +524,9 @@ impl Emitter<'_> {
         let is_stmt =
             (!has_else && exhaustive_result.is_none()) || result_ty == Ty::Unit || discarded;
         let enclosing_terminal_target = self.terminal_statement_target.take();
-        let guard_cast = if is_stmt {
+        // Only an elvis's folded safe call distributes the consumer's conversion; any other safe
+        // call leaves it to its consumer.
+        let guard_cast = if is_stmt || !self.ir.elvis_safe_call_guards.contains(&expression) {
             None
         } else {
             self.branch_casts.remove(&expression)
@@ -929,6 +931,7 @@ impl Emitter<'_> {
             && !self.is_carried_value(type_operand)
             && !self.is_carried_value(own)
             && own.is_reference()
+            && own != Ty::Null
             && ir_ty_to_jvm(&stored_value_ty(type_operand)).is_reference()
             && self.erased_reference_result(arg).is_none()
             && !self.erased_results.contains(&arg))
