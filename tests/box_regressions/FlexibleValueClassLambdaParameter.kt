@@ -1,3 +1,7 @@
+// TARGET_BACKEND: JVM
+// PLATFORM-SPECIFIC: the lambdas are passed to Java functional interfaces (`java.util.Optional`),
+// and a Java value reaches Kotlin as a flexible type, which only the JVM has.
+
 @JvmInline
 value class Id(val value: String)
 
