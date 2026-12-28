@@ -38,6 +38,10 @@ impl Checker<'_> {
     ) -> Vec<InheritedSlot> {
         let source = self.fed_source();
         let hierarchy = crate::symbol_resolver::applied_hierarchy(&source, receiver);
+        // The members of a delegated interface are implemented by the class's own forwarders.
+        let Some(delegated) = self.delegated_owners(declaration, receiver) else {
+            return Vec::new();
+        };
         // A supertype that already holds several of a slot's members reconciles them itself, so
         // its subclasses inherit that fake override instead of the members.
         let direct_supertype_hierarchies =
@@ -50,20 +54,27 @@ impl Checker<'_> {
                         .collect::<Vec<_>>()
                 })
                 .collect::<Vec<_>>();
-        // Only declarations of this module are reconciled: a library's mapped types declare one
-        // member more than once (`kotlin.collections.Map` and `java.util.Map`).
-        let in_source = |owner: TypeName| {
-            self.resolved_type_name(owner)
-                .is_some_and(|shape| shape.source_file.is_some())
-        };
-        let reconciled_below = |members: &[InheritedMember]| {
-            direct_supertype_hierarchies.iter().any(|hierarchy| {
-                members
-                    .iter()
-                    .filter(|member| hierarchy.contains(&member.owner))
-                    .count()
-                    > 1
-            })
+        // A supertype that already holds several of a slot's members reconciles them itself: the
+        // class inherits that supertype's one fake override, not the members.
+        let collapse = |members: Vec<InheritedMember>| {
+            let mut members = members;
+            for hierarchy in &direct_supertype_hierarchies {
+                let (reconciled, mut rest): (Vec<_>, Vec<_>) = members
+                    .into_iter()
+                    .partition(|member| hierarchy.contains(&member.owner));
+                match reconciled.len() {
+                    0 | 1 => rest.extend(reconciled),
+                    _ => rest.push(InheritedMember {
+                        // kotlinc names the supertype whose fake override reconciles them.
+                        owner: hierarchy[0],
+                        in_interface: reconciled.iter().all(|member| member.in_interface),
+                        is_abstract: reconciled.iter().all(|member| member.is_abstract),
+                        visibility: reconciled[0].visibility,
+                    }),
+                }
+                members = rest;
+            }
+            members
         };
         let mut names = hierarchy
             .iter()
@@ -102,6 +113,16 @@ impl Checker<'_> {
             source
                 .classifier(owner)
                 .is_some_and(|classifier| classifier.is_interface())
+        };
+        // A forwarder implements a delegated interface's members and hides the overrides of them
+        // that other supertypes declare.
+        let implemented_by_delegation = |members: &[InheritedMember]| {
+            members.iter().any(|member| {
+                delegated.hierarchy.contains(&member.owner)
+                    || supertypes_of(member.owner)
+                        .iter()
+                        .any(|owner| delegated.interfaces.contains(owner))
+            })
         };
         let mut slots = Vec::new();
         for name in names {
@@ -149,10 +170,8 @@ impl Checker<'_> {
                         }
                     })
                     .collect::<Vec<_>>();
-                if members.len() > 1
-                    && members.iter().all(|member| in_source(member.owner))
-                    && !reconciled_below(&members)
-                {
+                let members = collapse(one_per_declaration(members));
+                if members.len() > 1 && !implemented_by_delegation(&members) {
                     slots.push(InheritedSlot {
                         name: name.clone(),
                         is_property: false,
@@ -164,7 +183,11 @@ impl Checker<'_> {
                 .iter()
                 .flat_map(|(_, applied, _)| declared(*applied).1.overloads)
                 .filter(|property| {
-                    property.kind == PropKind::Member && property.visibility != Visibility::Private
+                    // A synthetic property over a Java accessor (`isEmpty()`) is a use-site view
+                    // of that method, not a property a class overrides.
+                    property.kind == PropKind::Member
+                        && !property.accessor_derived()
+                        && property.visibility != Visibility::Private
                 })
                 .collect::<Vec<_>>();
             let members = properties
@@ -182,10 +205,8 @@ impl Checker<'_> {
                     visibility: member.visibility,
                 })
                 .collect::<Vec<_>>();
-            if members.len() > 1
-                && members.iter().all(|member| in_source(member.owner))
-                && !reconciled_below(&members)
-            {
+            let members = collapse(one_per_declaration(members));
+            if members.len() > 1 && !implemented_by_delegation(&members) {
                 slots.push(InheritedSlot {
                     name: name.clone(),
                     is_property: true,
@@ -197,9 +218,71 @@ impl Checker<'_> {
     }
 }
 
+/// The interfaces `declaration` delegates and everything they inherit.
+struct DelegatedInterfaces {
+    interfaces: crate::fx_hash::HashSet<TypeName>,
+    hierarchy: crate::fx_hash::HashSet<TypeName>,
+}
+
+impl Checker<'_> {
+    /// The interfaces `declaration` implements by delegation, or `None` when the delegation
+    /// cannot be resolved.
+    fn delegated_owners(
+        &self,
+        declaration: &ClassDecl,
+        receiver: Ty,
+    ) -> Option<DelegatedInterfaces> {
+        let mut delegated = DelegatedInterfaces {
+            interfaces: crate::fx_hash::HashSet::default(),
+            hierarchy: crate::fx_hash::HashSet::default(),
+        };
+        if declaration.interface_delegations.is_empty() {
+            return Some(delegated);
+        }
+        let source = self.fed_source();
+        let index = self.resolved_index?;
+        let owner = match receiver.kind() {
+            crate::types::TyKind::Obj(owner, _) => owner,
+            _ => return None,
+        };
+        let header = index.classifier_header(index.classifier_declaration(owner)?)?;
+        for delegation in &header.interface_delegations {
+            let interface = delegation.interface.get();
+            if let crate::types::TyKind::Obj(owner, _) = interface.kind() {
+                delegated.interfaces.insert(owner);
+            }
+            delegated.hierarchy.extend(
+                crate::symbol_resolver::applied_hierarchy(&source, interface)
+                    .into_iter()
+                    .map(|(owner, _, _)| owner),
+            );
+        }
+        Some(delegated)
+    }
+}
+
 fn declaring_function_owner(function: &FunctionInfo) -> TypeName {
     function
         .callable
         .declaration_owner
         .map_or(function.callable.owner, |owner| owner.name())
+}
+
+/// A library's mapped types declare one member twice (`kotlin.collections.Map` and
+/// `java.util.Map`): faces of one JVM class are one declaration, and the Kotlin face states its
+/// modality while the JVM method is only its realization.
+fn one_per_declaration(members: Vec<InheritedMember>) -> Vec<InheritedMember> {
+    let mut kept: Vec<InheritedMember> = Vec::new();
+    for member in members {
+        match kept.iter_mut().find(|earlier| {
+            crate::jvm::jvm_class_map::type_names_map_to_same_jvm_internal(
+                earlier.owner,
+                member.owner,
+            )
+        }) {
+            Some(earlier) => earlier.is_abstract |= member.is_abstract,
+            None => kept.push(member),
+        }
+    }
+    kept
 }

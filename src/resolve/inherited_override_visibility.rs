@@ -21,7 +21,7 @@ impl Checker<'_> {
         declaration: &ClassDecl,
         receiver: Ty,
     ) {
-        if declaration.is_interface() || !declaration.interface_delegations.is_empty() {
+        if declaration.is_interface() {
             return;
         }
         let mut reports = Vec::new();

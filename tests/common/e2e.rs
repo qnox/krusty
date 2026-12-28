@@ -859,6 +859,23 @@ pub fn assert_named_error_blocks_match_kotlinc(sources: &[(&str, &str)]) {
 
 const RENDER_DIAGNOSTIC_NAMES: &str = "-Xrender-internal-diagnostic-names";
 
+/// Both compilers accept `sources` compiled against `library`, a dependency jar from the reference
+/// compiler: a wrong rejection of a program that uses library declarations fails here.
+pub fn assert_accepted_like_kotlinc_against(sources: &[(&str, &str)], library: &std::path::Path) {
+    let reference_args = vec!["-cp".to_string(), library.to_string_lossy().into_owned()];
+    assert!(
+        reference_error_blocks(sources, &reference_args).is_empty(),
+        "kotlinc {} accepts the fixture",
+        krusty::kotlin_version::environment_release()
+    );
+    assert_eq!(
+        krusty_error_blocks_with_classpath(sources, &[], Some(library)),
+        Vec::<String>::new(),
+        "krusty rejects what kotlinc {} accepts with a library dependency",
+        krusty::kotlin_version::environment_release()
+    );
+}
+
 /// [`assert_error_blocks_match_kotlinc`] for sources that consume `library`, a dependency
 /// directory both compilers read from the classpath.
 pub fn assert_error_blocks_match_kotlinc_against(

@@ -20,10 +20,7 @@ impl Checker<'_> {
         declaration: &ClassDecl,
         receiver: Ty,
     ) {
-        if declaration.is_enum()
-            || declaration.is_annotation()
-            || !declaration.interface_delegations.is_empty()
-        {
+        if declaration.is_enum() || declaration.is_annotation() {
             return;
         }
         let mut reports: Vec<(DiagnosticName, String)> = Vec::new();
