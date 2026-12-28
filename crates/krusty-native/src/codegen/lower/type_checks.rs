@@ -335,14 +335,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             return Ok(());
         }
         let is_null = self.is_null(receiver);
-        let fail = self.builder.create_block();
-        let proceed = self.builder.create_block();
-        self.builder.ins().brif(is_null, fail, &[], proceed, &[]);
-        self.continue_in(fail);
-        self.runtime_call("kt_null_receiver", &[], Ty::Unit, &[])?;
-        self.builder.ins().trap(TrapCode::unwrap_user(2));
-        self.continue_in(proceed);
-        Ok(())
+        self.fail_if(is_null, CheckFailure::NullReceiver, &[])
     }
 
     /// The receiver of a member access, evaluated to a reference.
