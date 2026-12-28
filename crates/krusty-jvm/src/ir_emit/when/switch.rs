@@ -510,12 +510,23 @@ impl Emitter<'_> {
             true
         } else {
             self.emit_value(body, code);
-            self.adapt_physical_operand_for(body, self.value_ty(body), emission.result_ty, code);
+            // A branch converted to its consumer here converts from its own type, with no step to
+            // the join's between them.
+            let source = self.value_ty(body);
+            let arm_ty = if emission.branch_cast.is_some()
+                && source.is_reference()
+                && emission.result_ty.is_reference()
+            {
+                source
+            } else {
+                emission.result_ty
+            };
+            self.adapt_physical_operand_for(body, source, arm_ty, code);
             let diverges = self.diverges(body);
             if let (Some(target), false) = (emission.branch_cast, diverges) {
                 super::super::implicit_reference_coercion::emit(
                     self.ir.expr(body),
-                    self.distributed_branch_source(body, emission.result_ty),
+                    self.distributed_branch_source(body, arm_ty),
                     target,
                     None,
                     self.cw,
