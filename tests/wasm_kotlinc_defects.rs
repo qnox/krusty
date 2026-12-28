@@ -293,6 +293,34 @@ fn a_value_class_construction_runs_its_companion_from_2_5() {
     }
 }
 
+/// Several constructions of one value class, a secondary constructor, a companion factory and an
+/// ordinary class: from 2.5 each construction initializes the companion, and 2.4 starts it at its
+/// first use.
+#[test]
+fn value_class_constructions_initialize_their_companions_from_2_5() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion, ReleaseRecords};
+
+    let observed = *ReleaseRecords::new(&[
+        (KotlinVersion::V2_4_21, Observed::Answer("abcde4f5g6h")),
+        (KotlinVersion::V2_5_0, Observed::Answer("a1b2c3d4ef5g6h")),
+    ])
+    .get(environment_release())
+    .expect("the selected Kotlin release has a recorded value class companion outcome");
+    let defect = WasmDefect {
+        stem: "wasmValueClassCompanion",
+        source: Box::leak(
+            include_str!("kotlinc_defects/wasmValueClassCompanion.kt")
+                .replace("OPTIONAL_JVM_INLINE_ANNOTATION\n", "")
+                .into_boxed_str(),
+        ),
+        observed,
+        targets: BOTH,
+    };
+    for &target in defect.targets {
+        reproduces(&defect, target);
+    }
+}
+
 /// Kotlin/Wasm follows the language by default, where a construction initializes the class's
 /// companion; kotlinc-wasm 2.4 reproduced by the pin above does not.
 #[test]
