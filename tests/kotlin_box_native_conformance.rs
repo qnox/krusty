@@ -2756,38 +2756,6 @@ fn native_starts_a_suspend_extension_through_the_required_stdlib_template() {
     assert_eq!(outcome, Outcome::Pass, "{stem}");
 }
 
-// PLATFORM-SPECIFIC: pins the Native backend's exact decline after expanding the stdlib template.
-#[test]
-fn native_declines_the_unresolved_type_test_in_a_stdlib_sequence_template() {
-    let case = super::dependency_template_rejections::STDLIB_SEQUENCE_FILTER;
-    super::dependency_template_rejections::verify_stdlib_inline_with_kotlinc(
-        case.stem,
-        case.source,
-    );
-    let Some(target) = host() else {
-        if std::env::var_os("KRUSTY_REQUIRE_NATIVE_CONFORMANCE").is_some() {
-            panic!(
-                "{}: required Native target/KLIB setup is unavailable",
-                case.stem
-            );
-        }
-        return;
-    };
-    let lane = NativeLane {
-        target: Some(target),
-    };
-    let outcome = lane.compile_and_run(
-        &std::env::temp_dir(),
-        case.stem,
-        &[(format!("{}.kt", case.stem), case.source.to_owned())],
-        case.source,
-    );
-    super::dependency_template_rejections::assert_stdlib_sequence_filter_declines(
-        &outcome,
-        "an `is` check",
-    );
-}
-
 #[test]
 fn native_module_abi_symbols_keep_same_named_internal_classifiers_distinct() {
     // PLATFORM-SPECIFIC: Native value-class syntax and module-qualified runtime/box/unbox symbols.

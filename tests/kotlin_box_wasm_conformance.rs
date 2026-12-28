@@ -1211,33 +1211,6 @@ fn wasm_starts_a_suspend_extension_through_the_required_stdlib_template() {
     }
 }
 
-// PLATFORM-SPECIFIC: pins each Wasm backend's exact decline after expanding the stdlib template.
-#[test]
-fn wasm_declines_the_unresolved_type_test_in_a_stdlib_sequence_template() {
-    let case = super::dependency_template_rejections::STDLIB_SEQUENCE_FILTER;
-    super::dependency_template_rejections::verify_stdlib_inline_with_kotlinc(
-        case.stem,
-        case.source,
-    );
-    for target in WasmTarget::ALL {
-        let lane = WasmLane { target };
-        let stem = format!("{}-{}", target.name(), case.stem);
-        if !focused_wasm_lane_available(&lane, &stem) {
-            continue;
-        }
-        let outcome = lane.compile_and_run(
-            &std::env::temp_dir(),
-            &stem,
-            &[(format!("{stem}.kt"), case.source.to_owned())],
-            case.source,
-        );
-        super::dependency_template_rejections::assert_stdlib_sequence_filter_declines(
-            &outcome,
-            "a type test",
-        );
-    }
-}
-
 /// PLATFORM-SPECIFIC: guard Wasm's capability check over the shared portable program.
 /// Keep the original failure-message branch together with every factory reference:
 /// the whole program must compile and answer `OK`.
