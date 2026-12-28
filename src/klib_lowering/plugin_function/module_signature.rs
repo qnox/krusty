@@ -7,7 +7,7 @@
 use std::borrow::Cow;
 
 use krusty_plugin_api::ir::{
-    ClassName, Classifier, FunctionIr, Modality, TypeArgument, TypeIdentity, Visibility,
+    ClassName, Classifier, FunctionIr, TypeArgument, TypeIdentity, Visibility,
 };
 
 use crate::metadata::id_signature::{
@@ -125,7 +125,7 @@ pub fn module_function_signature(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use krusty_plugin_api::ir::{BodyIr, ParameterIr, Span};
+    use krusty_plugin_api::ir::{BodyIr, Modality, ParameterIr, Span};
 
     fn class(package: &str, name: &str) -> TypeIdentity {
         TypeIdentity {

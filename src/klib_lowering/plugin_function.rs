@@ -7,7 +7,7 @@
 
 use krusty_plugin_api::ir::{
     CallIr, CallableIdentity, Callee, ClassName, Classifier, Constant, ExpressionIr,
-    ExpressionKind, FunctionIr, Modality, TypeIdentity, ValueId,
+    ExpressionKind, FunctionIr, TypeIdentity, ValueId,
 };
 
 use crate::metadata::id_signature::KlibPublicIdSignature;
