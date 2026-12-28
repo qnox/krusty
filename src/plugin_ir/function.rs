@@ -67,9 +67,6 @@ pub(super) fn encode_function(
             format!("the type parameters of `{name}`"),
         ));
     }
-    if !syntax.annotations.is_empty() {
-        return Err(refuse(syntax.span, format!("the annotations of `{name}`")));
-    }
     let owner_kind = owner_class.map(|(_, kind)| kind);
     if let Some(modifier) = modifier(syntax, owner_kind) {
         return Err(refuse(
@@ -154,8 +151,13 @@ pub(super) fn encode_function(
         }
         FunBody::None => return Err(refuse(syntax.span, format!("`{name}` without a body"))),
     };
+    let span = plugin_span(offsets, syntax.span);
+    let annotations =
+        super::annotations::encode_annotations(index, declaration, syntax.annotations.len(), span)
+            .map_err(|what| refuse(syntax.span, what))?;
     Ok(FunctionIr {
-        span: plugin_span(offsets, syntax.span),
+        span,
+        annotations,
         name,
         visibility,
         parameters,

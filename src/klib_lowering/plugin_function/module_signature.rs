@@ -154,6 +154,7 @@ mod tests {
                 ty: class("kotlin", "Boolean"),
             }],
             return_type: class("kotlin", "Unit"),
+            annotations: Vec::new(),
             body: BodyIr {
                 span,
                 statements: Vec::new(),
@@ -179,6 +180,7 @@ mod tests {
             visibility: Visibility::Private,
             parameters: Vec::new(),
             return_type: class("kotlin", "Unit"),
+            annotations: Vec::new(),
             body: BodyIr {
                 span,
                 statements: Vec::new(),
@@ -208,6 +210,7 @@ mod tests {
                 ty: annotated,
             }],
             return_type: class("kotlin", "Unit"),
+            annotations: Vec::new(),
             body: BodyIr {
                 span,
                 statements: Vec::new(),
