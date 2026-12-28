@@ -193,6 +193,41 @@ impl Probe {
     }
 }
 
+/// The command line runs krusty's built-in Power-Assert, so a module with a class property
+/// compiles, and a condition the built-in pass does not cover is a refusal a build hands to kotlinc.
+#[test]
+fn power_assert_runs_as_krustys_native_pass() {
+    let plugin = reference_plugin_jar("power-assert-compiler-plugin.jar");
+    let switches = [
+        format!("-Xplugin={}", plugin.display()),
+        "-P".to_string(),
+        "plugin:org.jetbrains.kotlin.powerassert:function=kotlin.assert".to_string(),
+    ];
+    let classpath = [common::stdlib_jar()];
+    let covered = Probe::new(
+        "power-assert",
+        "class Node(val label: String)\n\
+         fun check(node: Node) {\n\
+         \x20   assert(node.label == \"b\")\n\
+         }\n",
+    );
+    let compiled = covered.krusty(&classpath, &switches);
+    assert_eq!(compiled.code, Some(0), "{}", compiled.stderr);
+    assert_eq!(
+        compiled.classes,
+        covered.kotlinc_classes(&classpath, &switches)
+    );
+
+    let uncovered = Probe::new(
+        "power-assert-elvis",
+        "fun check(name: String?) {\n\
+         \x20   assert((name ?: \"n\") == \"x\")\n\
+         }\n",
+    );
+    let refused = uncovered.krusty(&classpath, &switches);
+    assert_eq!(refused.code, Some(3), "{}", refused.stderr);
+}
+
 fn unsupported(plugin: &str) -> String {
     format!(
         "error: {}\n",

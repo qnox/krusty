@@ -85,10 +85,6 @@ pub enum ExtensionKind {
     /// construct it does not cover yet; a build asking which compilations krusty takes is refused
     /// one that requests it, so the build compiles it with kotlinc until the coverage is complete.
     PartialNative(NativeBuilder),
-    /// A [`ExtensionKind::PartialNative`] pass that covers less than the plugin itself: a driver
-    /// with a module-IR host runs the plugin's own jar, and the pass takes it only where there is
-    /// no host.
-    PartialNativeWithoutHost(NativeBuilder),
     /// krusty hosts the real plugin out-of-process (codegen-only: KSP/APT).
     CodegenHost,
     /// The plugin acts only on Kotlin script sources, which krusty does not compile, so requesting
@@ -662,7 +658,7 @@ impl PluginRegistry {
         r.register(RegisteredExtension {
             plugin_id: POWER_ASSERT_PLUGIN_ID,
             registrar: "org.jetbrains.kotlin.powerassert.PowerAssertCompilerPluginRegistrar",
-            kind: ExtensionKind::PartialNativeWithoutHost(build_powerassert),
+            kind: ExtensionKind::PartialNative(build_powerassert),
             option_keys: Some(&["function"]),
             unimplemented_options: &[],
         });
@@ -724,7 +720,6 @@ impl PluginRegistry {
                         options: Vec::new(),
                     }),
                     ExtensionKind::PartialNative(_)
-                    | ExtensionKind::PartialNativeWithoutHost(_)
                     | ExtensionKind::CodegenHost
                     | ExtensionKind::ScriptsOnly
                     | ExtensionKind::ConfiguredOnly => None,
@@ -793,16 +788,7 @@ impl PluginRegistry {
                 }
             };
 
-        // The extensions that answer this compilation; a host answers for the others.
-        let answering = self
-            .extensions
-            .iter()
-            .filter(|ext| {
-                !(act.module_ir_host
-                    && matches!(ext.kind, ExtensionKind::PartialNativeWithoutHost(_)))
-            })
-            .collect::<Vec<_>>();
-        for ext in answering.iter().copied() {
+        for ext in &self.extensions {
             let jar = jars
                 .iter()
                 .find(|(_, registrars)| {
@@ -838,12 +824,8 @@ impl PluginRegistry {
                         option: option.clone(),
                     }),
             );
-            if let (
-                ExtensionKind::Native(_)
-                | ExtensionKind::PartialNative(_)
-                | ExtensionKind::PartialNativeWithoutHost(_),
-                Some(jar),
-            ) = (&ext.kind, jar.as_deref())
+            if let (ExtensionKind::Native(_) | ExtensionKind::PartialNative(_), Some(jar)) =
+                (&ext.kind, jar.as_deref())
             {
                 if let Some(release) = declared_release(jar)
                     .filter(|release| !reproduces_plugin_release(release, act.reproduced_releases))
@@ -873,8 +855,7 @@ impl PluginRegistry {
                         jar,
                     });
                 }
-                ExtensionKind::PartialNative(build)
-                | ExtensionKind::PartialNativeWithoutHost(build) => {
+                ExtensionKind::PartialNative(build) => {
                     native.enabled.push(EnabledNative {
                         plugin_id: ext.plugin_id,
                         build,
@@ -912,7 +893,8 @@ impl PluginRegistry {
                 registrars
                     .iter()
                     .filter(|registrar| {
-                        !answering
+                        !self
+                            .extensions
                             .iter()
                             .any(|ext| ext.registrar == registrar.as_str())
                     })
@@ -959,7 +941,7 @@ impl PluginRegistry {
         if !act.module_ir_host || hosted_jars.is_empty() {
             let mut flagged_ids: Vec<&str> = Vec::new();
             for opt in &act.config.options {
-                let known = answering.iter().any(|e| e.plugin_id == opt.id);
+                let known = self.extensions.iter().any(|e| e.plugin_id == opt.id);
                 if !known && !flagged_ids.contains(&opt.id.as_str()) {
                     flagged_ids.push(&opt.id);
                     diagnostics.push(PluginDiagnostic::Unsupported {
@@ -972,7 +954,7 @@ impl PluginRegistry {
                 .config
                 .options
                 .iter()
-                .filter(|opt| !answering.iter().any(|e| e.plugin_id == opt.id))
+                .filter(|opt| !self.extensions.iter().any(|e| e.plugin_id == opt.id))
                 .map(|opt| format!("plugin:{}:{}={}", opt.id, opt.key, opt.value))
                 .collect();
         }
@@ -1648,7 +1630,7 @@ mod tests {
         let c = cfg(&[
             &format!("-Xplugin={jar}"),
             "-P",
-            "plugin:org.jetbrains.kotlin.powerassert:function=kotlin.require",
+            "plugin:org.example.widget:function=kotlin.require",
         ]);
         let act = Activation {
             module_ir_host: true,
@@ -1664,7 +1646,7 @@ mod tests {
         );
         assert_eq!(
             resolved.hosted_options,
-            vec!["plugin:org.jetbrains.kotlin.powerassert:function=kotlin.require".to_string()]
+            vec!["plugin:org.example.widget:function=kotlin.require".to_string()]
         );
         assert_eq!(
             resolved.diagnostics,
@@ -1683,7 +1665,7 @@ mod tests {
             "-P",
             &format!("plugin:{SERIALIZATION_PLUGIN_ID}:disableIntrinsic=true"),
             "-P",
-            "plugin:org.jetbrains.kotlin.powerassert:functions=kotlin.require",
+            "plugin:org.example.widget:functions=kotlin.require",
         ]);
         let resolved = PluginRegistry::with_builtins().resolve(&Activation {
             module_ir_host: true,
@@ -1691,7 +1673,7 @@ mod tests {
         });
         assert_eq!(
             resolved.hosted_options,
-            vec!["plugin:org.jetbrains.kotlin.powerassert:functions=kotlin.require".to_string()]
+            vec!["plugin:org.example.widget:functions=kotlin.require".to_string()]
         );
         assert!(!resolved.has_errors());
 
@@ -1710,10 +1692,7 @@ mod tests {
 
     #[test]
     fn a_driver_with_a_module_ir_host_still_rejects_unknown_plugin_options_without_hosted_jars() {
-        let c = cfg(&[
-            "-P",
-            "plugin:org.jetbrains.kotlin.powerassert:function=kotlin.require",
-        ]);
+        let c = cfg(&["-P", "plugin:org.example.widget:function=kotlin.require"]);
         let act = Activation {
             module_ir_host: true,
             ..activation(&c, &[])
@@ -1723,39 +1702,30 @@ mod tests {
         assert_eq!(
             resolved.diagnostics,
             vec![PluginDiagnostic::Unsupported {
-                plugin: "plugin id 'org.jetbrains.kotlin.powerassert'".to_string(),
+                plugin: "plugin id 'org.example.widget'".to_string(),
             }]
         );
         assert!(resolved.has_errors());
     }
 
-    /// Power-Assert's rewrite covers less than its plugin, so the plugin's own jar runs wherever
-    /// a host can run it, and the rewrite takes it only where none can.
+    /// The plugin host does not cover the IR a Power-Assert condition needs, so the built-in pass
+    /// takes the plugin whether or not a driver has a host.
     #[test]
-    fn a_host_takes_the_power_assert_jar_and_the_rewrite_takes_it_without_one() {
+    fn the_built_in_power_assert_takes_its_jar_with_or_without_a_host() {
         let registrar = registrar_of(POWER_ASSERT_PLUGIN_ID);
         let jar = plugin_jar("power-assert.jar", &[registrar]);
         let option = "plugin:org.jetbrains.kotlin.powerassert:function=kotlin.require";
         let c = cfg(&[&format!("-Xplugin={jar}"), "-P", option]);
 
-        let hosted = PluginRegistry::with_builtins().resolve(&Activation {
-            module_ir_host: true,
-            ..activation(&c, &[])
-        });
-        assert_eq!(
-            hosted.hosted_jars,
-            vec![HostedJar {
-                jar: jar.clone(),
-                registrars: vec![registrar.to_string()],
-            }]
-        );
-        assert_eq!(hosted.hosted_options, vec![option.to_string()]);
-        assert_eq!(hosted.native.plugin_ids(), Vec::<&str>::new());
-
-        let rewritten = PluginRegistry::with_builtins().resolve(&activation(&c, &[]));
-        assert_eq!(rewritten.hosted_jars, Vec::new());
-        assert_eq!(rewritten.hosted_options, Vec::<String>::new());
-        assert_eq!(rewritten.native.plugin_ids(), vec![POWER_ASSERT_PLUGIN_ID]);
+        for module_ir_host in [true, false] {
+            let resolved = PluginRegistry::with_builtins().resolve(&Activation {
+                module_ir_host,
+                ..activation(&c, &[])
+            });
+            assert_eq!(resolved.hosted_jars, Vec::new());
+            assert_eq!(resolved.hosted_options, Vec::<String>::new());
+            assert_eq!(resolved.native.plugin_ids(), vec![POWER_ASSERT_PLUGIN_ID]);
+        }
     }
 
     /// kotlinc finds a plugin through the registrar its jar declares, whatever the file is called; so
