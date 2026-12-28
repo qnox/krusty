@@ -101,11 +101,15 @@ impl Checker<'_> {
         name: &str,
         narrowed_members: &[crate::libraries::FunctionInfo],
     ) -> Option<(Ty, Vec<crate::libraries::FunctionInfo>)> {
-        let declared = match (tower_rung.receiver, tower_rung.explicit_receiver) {
+        let (declared, captured) = match (tower_rung.receiver, tower_rung.explicit_receiver) {
             (Some(receiver), _) => {
                 let path = NarrowPath::root_only(PathRoot::Receiver(receiver.identity));
                 self.path_has_narrowing_fact(scope, &path).then_some(())?;
-                receiver.declared_ty
+                let declared = receiver.declared_ty;
+                (
+                    declared,
+                    self.capture_implicit_receiver(receiver.identity, declared),
+                )
             }
             (None, Some(receiver)) => {
                 // Only a value a flow fact narrowed has an expression before the cast: a read
@@ -113,13 +117,17 @@ impl Checker<'_> {
                 // captured intersection) is not a smart cast.
                 let path = self.flow_read_path(receiver)?;
                 self.path_has_narrowing_fact(scope, &path).then_some(())?;
-                self.smart_cast_declared_receiver(scope, receiver)?
+                let declared = self.smart_cast_declared_receiver(scope, receiver)?;
+                (declared, self.capture_receiver(receiver, declared))
             }
             (None, None) => return None,
         };
         if declared == narrowed || declared.is_nullable() || declared.mentions_error() {
             return None;
         }
+        // The declared scope's members read the receiver as an ordinary call on it would: its
+        // projected arguments captured, so a member that takes an `out` element accepts nothing.
+        let declared = captured;
         let members = self
             .stable_receiver_callables(declared, name)
             .functions()

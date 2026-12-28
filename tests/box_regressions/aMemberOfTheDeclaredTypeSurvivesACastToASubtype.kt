@@ -23,7 +23,28 @@ fun box(): String {
     set as Set<Long>
     if (absent !in set) return "in"
     if (!set.contains(absent)) return "contains"
+    val projected = projectedReceiverStaysProjected()
+    if (projected != "extension") return "projected: $projected"
     return overrideStaysSelected()
+}
+
+interface Sink<E> {
+    fun put(element: E): String
+}
+
+fun <T> Sink<T>.put(element: Any?): String = "extension"
+
+class Everything : Sink<Any?> {
+    override fun put(element: Any?): String = "member"
+}
+
+// The declared type reads `out`, so its `put` accepts nothing and the extension is called.
+@Suppress("UNCHECKED_CAST")
+fun projectedReceiverStaysProjected(): String {
+    val sink: Sink<out Any?> = Everything()
+    val absent: String? = null
+    sink as Sink<String>
+    return sink.put(absent)
 }
 
 open class Base {
