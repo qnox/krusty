@@ -105,13 +105,11 @@ impl Emitter<'_> {
         let reader = (!self.export_private_calls)
             .then_some(self.static_owner)
             .flatten();
-        let cross_class_method = {
+        let cross_class_accessor = {
             let planned = self.run.static_accessor_plan.borrow();
-            super::static_accessors::cross_class_backing_field_method(
-                self.cw,
+            super::static_accessors::cross_class_backing_field_accessor_shape(
                 self.ir,
                 self.run,
-                &self.facade,
                 &planned,
                 reader,
                 super::static_accessors::BackingFieldAccess {
@@ -121,7 +119,7 @@ impl Emitter<'_> {
                 },
             )
         };
-        if cross_class_method.is_none()
+        if cross_class_accessor.is_none()
             && self.emit_int_self_sub(receiver, class, index, value, code)
         {
             return;
@@ -165,7 +163,16 @@ impl Emitter<'_> {
         }
         // ... and again before the `putfield`, after a value that marked lines of its own.
         self.mark_expression_start(statement, code);
-        if let Some(method) = cross_class_method {
+        if let Some((accessor_owner, shape)) = cross_class_accessor {
+            // Named where it is invoked, as kotlinc names it after the value's own constants.
+            let method = super::static_accessors::static_methodref(
+                self.cw,
+                self.ir,
+                &self.facade,
+                accessor_owner,
+                &shape.name,
+                &shape.descriptor,
+            );
             code.invokestatic(method, (1 + slot_words(field_ty)) as i32, 0);
         } else {
             let field_ref = self.cw.fieldref(&owner, &name, &type_descriptor(field_ty));
