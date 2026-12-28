@@ -67,6 +67,28 @@ fun interface Echo {
     }
 }
 
+fun interface Nullish {
+    fun f(x: Int): Any?
+
+    companion object {
+        operator fun invoke(b: Any?): String = "nullish"
+    }
+}
+
+fun shown(x: Any?): String = if (x is String) x else "constructed"
+
+fun fromInitializer(f: (Int) -> Int): String {
+    val fn: ((Int) -> Int)? = f
+    return shown(Nullish(fn))
+}
+
+fun afterCheck(fn: ((Int) -> Int)?): String = if (fn != null) shown(Nullish(fn)) else "-"
+
+fun initializerThenCheck(f: (Int) -> Int): String {
+    val fn: ((Int) -> Int)? = f
+    return if (fn != null) shown(Nullish(fn)) else "-"
+}
+
 val property = Named { x -> x }
 
 fun add(interceptor: Interceptor) = interceptor.intercept("K")
@@ -91,5 +113,9 @@ fun box(): String {
     if (Boxed<String>(one) != "invoked") return "unfit type argument"
     if (Mapper(identity) != "mapper") return "unfit parameter"
     if ((Echo) { it } != "echo") return "parenthesized"
+    val increment: (Int) -> Int = { it + 1 }
+    if (fromInitializer(increment) != "nullish") return "initializer cast"
+    if (afterCheck(increment) != "constructed") return "checked"
+    if (initializerThenCheck(increment) != "constructed") return "initializer then check"
     return "OK"
 }
