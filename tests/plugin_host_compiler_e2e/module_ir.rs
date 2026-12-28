@@ -361,6 +361,7 @@ fn parameter(start: i32, end: i32, name: &str, ty: TypeIdentity) -> ParameterIr 
         span: span(start, end),
         name: name.into(),
         ty,
+        annotations: Vec::new(),
     }
 }
 
@@ -591,6 +592,7 @@ fn members() -> ModuleIr {
                     span: span(68, 134),
                     visibility: Visibility::Public,
                     parameters: Vec::new(),
+                    annotations: Vec::new(),
                 }),
                 functions: Vec::new(),
                 properties: vec![
@@ -1294,7 +1296,7 @@ fn a_function_with_what_the_plugin_ir_does_not_carry_is_refused_where_it_is_writ
         (
             "fun f(@Suppress(\"x\") n: Int) {}\n",
             "@Suppress(\"x\") n: Int",
-            "the annotations of the parameter `n` of `f`",
+            "the value of `names` of the annotation `kotlin/Suppress`",
         ),
         (
             "fun f(n: Int = 1) {}\n",

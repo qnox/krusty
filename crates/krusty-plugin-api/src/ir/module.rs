@@ -106,6 +106,8 @@ pub struct ConstructorIr {
     pub span: Span,
     pub visibility: Visibility,
     pub parameters: Vec<ParameterIr>,
+    /// In source order.
+    pub annotations: Vec<AnnotationIr>,
 }
 
 /// A `val` or `var` with a backing field and the default accessors over it.
@@ -141,6 +143,8 @@ pub struct ParameterIr {
     pub span: Span,
     pub name: String,
     pub ty: TypeIdentity,
+    /// In source order.
+    pub annotations: Vec<AnnotationIr>,
 }
 
 /// A block body: what kotlinc builds for an expression body too, its expression returned.

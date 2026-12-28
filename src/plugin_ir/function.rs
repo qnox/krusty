@@ -118,7 +118,8 @@ pub(super) fn encode_function(
         encoder.values.push(ValueSlot::DispatchReceiver);
     }
     let mut parameters = Vec::new();
-    for (parameter, written) in body.parameters().iter().zip(&syntax.params) {
+    for (position, (parameter, written)) in body.parameters().iter().zip(&syntax.params).enumerate()
+    {
         if let Some(what) = parameter_shape(written) {
             return Err(refuse(
                 written.span,
@@ -126,8 +127,18 @@ pub(super) fn encode_function(
             ));
         }
         encoder.values.push(ValueSlot::Local(parameter.value));
+        let span = plugin_span(offsets, written.span);
+        let annotations = super::annotations::encode_parameter_annotations(
+            index,
+            declaration,
+            position as u32,
+            written.annotations.len(),
+            span,
+        )
+        .map_err(|what| refuse(written.span, what))?;
         parameters.push(ParameterIr {
-            span: plugin_span(offsets, written.span),
+            span,
+            annotations,
             name: written.name.clone(),
             ty: encoder.ty(parameter.ty.get(), written.span)?,
         });
@@ -207,9 +218,7 @@ fn type_annotation(file: &File, span: Span) -> Option<&AnnotationRef> {
 /// `crossinline` and `noinline` modifiers belong to an `inline` function, which is refused before
 /// this.
 fn parameter_shape(parameter: &Param) -> Option<&'static str> {
-    if !parameter.annotations.is_empty() {
-        Some("the annotations")
-    } else if parameter.is_vararg {
+    if parameter.is_vararg {
         Some("the `vararg` modifier")
     } else if parameter.default.is_some() {
         Some("the default value")

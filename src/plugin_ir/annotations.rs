@@ -18,7 +18,33 @@ pub(super) fn encode_annotations(
     written: usize,
     span: Span,
 ) -> Result<Vec<AnnotationIr>, String> {
-    let applied = index.declaration_applied_annotations(declaration);
+    encode_applied(
+        index.declaration_applied_annotations(declaration),
+        written,
+        span,
+    )
+}
+
+/// [`encode_annotations`] for the value parameter at `position` of `callable`.
+pub(super) fn encode_parameter_annotations(
+    index: &ResolvedModuleIndex,
+    callable: DeclarationId,
+    position: u32,
+    written: usize,
+    span: Span,
+) -> Result<Vec<AnnotationIr>, String> {
+    encode_applied(
+        index.parameter_applied_annotations(callable, position),
+        written,
+        span,
+    )
+}
+
+fn encode_applied(
+    applied: &[ResolvedAnnotation],
+    written: usize,
+    span: Span,
+) -> Result<Vec<AnnotationIr>, String> {
     if applied.len() != written {
         return Err("an annotation the compiler did not keep".into());
     }

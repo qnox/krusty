@@ -93,12 +93,14 @@ fn put_constructor(payload: &mut Vec<u8>, constructor: &ConstructorIr) {
     put_span(payload, constructor.span);
     put_visibility(payload, constructor.visibility);
     put_list(payload, &constructor.parameters, put_parameter);
+    put_list(payload, &constructor.annotations, put_annotation);
 }
 
 fn put_parameter(payload: &mut Vec<u8>, parameter: &ParameterIr) {
     put_span(payload, parameter.span);
     put_str(payload, &parameter.name);
     put_type(payload, &parameter.ty);
+    put_list(payload, &parameter.annotations, put_annotation);
 }
 
 fn put_body(payload: &mut Vec<u8>, body: &BodyIr) {
@@ -400,6 +402,7 @@ fn read_class(payload: &mut Payload) -> io::Result<ClassIr> {
                 span: read_span(payload)?,
                 visibility: read_visibility(payload)?,
                 parameters: payload.list(read_parameter)?,
+                annotations: payload.list(read_annotation)?,
             }),
         },
         functions: payload.list(read_function)?,
@@ -424,6 +427,7 @@ fn read_parameter(payload: &mut Payload) -> io::Result<ParameterIr> {
         span: read_span(payload)?,
         name: payload.string()?,
         ty: read_type(payload)?,
+        annotations: payload.list(read_annotation)?,
     })
 }
 
@@ -778,6 +782,7 @@ mod tests {
                         span: Span::UNDEFINED,
                         name: "p".into(),
                         ty: int(),
+                        annotations: Vec::new(),
                     }],
                     return_type: int(),
                     body: BodyIr {
@@ -910,11 +915,13 @@ mod tests {
             annotations: Vec::new(),
             constructor: Some(ConstructorIr {
                 span: Span { start: 6, end: 9 },
+                annotations: Vec::new(),
                 visibility: Visibility::Private,
                 parameters: vec![ParameterIr {
                     span: Span { start: 7, end: 8 },
                     name: "held".into(),
                     ty: int.clone(),
+                    annotations: Vec::new(),
                 }],
             }),
             functions: vec![FunctionIr {
