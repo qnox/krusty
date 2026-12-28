@@ -305,7 +305,8 @@ fn specialize_member_type_with_unbound(
             let narrows_projection = matches!(policy.occurrences, Occurrences::Written)
                 && !bound.upper_bound_admits_null();
             let adjusted = |binding: Ty| {
-                if bound.upper_bound_admits_null() {
+                // A flexible `T!` satisfies a not-null bound as it is, and keeps both faces.
+                if bound.upper_bound_admits_null() || binding.is_platform_nullable() {
                     binding
                 } else {
                     // `S & Any` takes the argument's own `& Any` (`T` becomes `T & Any`).

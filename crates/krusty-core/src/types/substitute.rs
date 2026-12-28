@@ -130,7 +130,8 @@ fn compose_out_projection(inner: Ty) -> Ty {
 enum BoundNarrowing {
     /// The binding was validated when its classifier was formed; read it unchanged.
     Keep,
-    /// Strip the binding's `?`.
+    /// Strip the binding's `?`. A flexible `T!` binding stays flexible: it satisfies the bound as
+    /// it is, and the value keeps both of its faces.
     NonNull,
     /// The occurrence is a written `T & Any`: the binding becomes `binding & Any`, which keeps a
     /// type parameter's identity (`V` becomes `V & Any`).
@@ -170,6 +171,7 @@ where
                 BoundNarrowing::Flexible => flexible_binding(binding),
                 _ if bound.upper_bound_admits_null() => binding,
                 BoundNarrowing::Keep => binding,
+                BoundNarrowing::NonNull if binding.is_platform_nullable() => binding,
                 BoundNarrowing::NonNull => binding.non_null(),
                 BoundNarrowing::DefinitelyNonNull => binding.non_null().definitely_non_null(),
             })

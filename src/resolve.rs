@@ -33450,7 +33450,10 @@ impl<'a> Checker<'a> {
             return;
         }
         if !enhanced && !receiver_capture::parameter_admits_null(declared) {
-            self.narrow_platform_value(expected, argument, PlatformNarrowing::Argument);
+            // A parameter that rejects `null` is guarded even where a Java value made its type
+            // flexible (`<T : Any>` solved as `String!`).
+            let guarded = expected.platform_lower_bound();
+            self.narrow_platform_value(guarded, argument, PlatformNarrowing::Argument);
         }
         if self.report_uninferred_call_argument(scope, argument, expected, actual) {
             return;
