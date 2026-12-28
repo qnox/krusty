@@ -1672,6 +1672,10 @@ pub struct FirBody {
     /// Calls whose value carries kotlinc's `EnhancedNullability`: a Java result enhanced to not-null
     /// by the declarations it overrides. The checker decides it for every consumer; targets realize it.
     enhanced_results: HashSet<FirExprId>,
+    /// Reads of a local whose flow type is narrower than its declaration (a smart cast), including
+    /// those whose consumer accepts the declared type and so carry no conversion. kotlinc keeps
+    /// the smart cast as a type operator over the read either way.
+    smart_cast_reads: HashSet<FirExprId>,
     /// Loop variables a destructuring `for ((a, b) in xs)` binds: compiler-generated containers
     /// that only the prepended destructuring reads, with no source identity.
     destructuring_loop_containers: HashSet<LocalValueId>,
@@ -1782,6 +1786,7 @@ impl FirBody {
             direct_suspension: false,
             debug_value_names: HashMap::default(),
             enhanced_results: HashSet::default(),
+            smart_cast_reads: HashSet::default(),
             destructuring_loop_containers: HashSet::default(),
             foldable_temporaries: HashSet::default(),
             debug_lines: Default::default(),
@@ -2010,6 +2015,14 @@ impl FirBody {
 
     pub fn is_enhanced_result(&self, expression: FirExprId) -> bool {
         self.enhanced_results.contains(&expression)
+    }
+
+    pub fn mark_smart_cast_read(&mut self, expression: FirExprId) {
+        self.smart_cast_reads.insert(expression);
+    }
+
+    pub fn is_smart_cast_read(&self, expression: FirExprId) -> bool {
+        self.smart_cast_reads.contains(&expression)
     }
 
     pub fn debug_value_name(&self, value: LocalValueId) -> Option<&str> {
@@ -2872,6 +2885,7 @@ impl FirBody {
             + self.destructuring_loop_containers.len() * std::mem::size_of::<LocalValueId>()
             + self.foldable_temporaries.len() * std::mem::size_of::<LocalValueId>()
             + self.enhanced_results.len() * std::mem::size_of::<FirExprId>()
+            + self.smart_cast_reads.len() * std::mem::size_of::<FirExprId>()
             + self.debug_lines.payload_bytes()
             + self.default_values.len() * std::mem::size_of::<FirDefaultValue>()
             + self.context_receiver_types.len() * std::mem::size_of::<ResolvedTy>()

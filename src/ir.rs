@@ -2203,6 +2203,11 @@ pub struct IrFile {
     /// lambda body starts on the call's own line; a target maps it to its synthetic-line
     /// convention (the JVM records `fake.kt:1` in the class's source map).
     pub inline_synthetic_lines: crate::fx_hash::HashSet<ExprId>,
+    /// Reads of a local narrowed by a smart cast, with or without a conversion over them.
+    /// kotlinc's implicit-not-null lowering repositions its shared builder at every type operator
+    /// it visits inside the checked value, so the check of such a value reads at the line of the
+    /// last one (see the dropped-value lines in the JVM backend).
+    pub smart_cast_reads: crate::fx_hash::HashSet<ExprId>,
     /// Expressions that realize a call of an external inline function from its declaration plan
     /// (the checked inline-body contract), as opposed to a same-module splice. kotlinc's inliner
     /// owns the debug surface around such an expansion: it spills a pending operand-stack value
