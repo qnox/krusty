@@ -1274,6 +1274,42 @@ impl ProductionSignatureSemantics<'_> {
         result_constraint: super::super::CallResultConstraint,
         selection: super::super::MemberExtensionSelection,
     ) -> SignatureMemberExtensionCallSelection {
+        match self.signature_member_extension_selection(
+            scope,
+            extension_receiver,
+            dispatch_receiver,
+            name,
+            call,
+            result_constraint,
+            selection,
+        ) {
+            super::super::MemberExtensionFunctionSelection::Selected(selected) => {
+                SignatureMemberExtensionCallSelection::Selected {
+                    result: selected.ret,
+                    declaration: selected.stable_declaration,
+                }
+            }
+            super::super::MemberExtensionFunctionSelection::None(rejections) => {
+                SignatureMemberExtensionCallSelection::None(rejections.convention_candidates)
+            }
+            super::super::MemberExtensionFunctionSelection::Ambiguous(candidates) => {
+                SignatureMemberExtensionCallSelection::Ambiguous(candidates)
+            }
+        }
+    }
+
+    /// The selected member extension itself, for a caller that reads its declaration's shape
+    /// (the contract description binder identifies a DSL member by its full signature).
+    pub(super) fn signature_member_extension_selection(
+        &self,
+        scope: crate::fir::SignatureScope,
+        extension_receiver: Ty,
+        dispatch_receiver: Ty,
+        name: &str,
+        call: SignatureMemberExtensionArguments<'_>,
+        result_constraint: super::super::CallResultConstraint,
+        selection: super::super::MemberExtensionSelection,
+    ) -> super::super::MemberExtensionFunctionSelection {
         let SignatureMemberExtensionArguments {
             arguments: argument_kinds,
             names,
@@ -1324,20 +1360,7 @@ impl ProductionSignatureSemantics<'_> {
                 super::super::MemberExtensionFunctionSelection::Ambiguous(_) => "ambiguous",
             },
         );
-        match selected {
-            super::super::MemberExtensionFunctionSelection::Selected(selected) => {
-                SignatureMemberExtensionCallSelection::Selected {
-                    result: selected.ret,
-                    declaration: selected.stable_declaration,
-                }
-            }
-            super::super::MemberExtensionFunctionSelection::None(rejections) => {
-                SignatureMemberExtensionCallSelection::None(rejections.convention_candidates)
-            }
-            super::super::MemberExtensionFunctionSelection::Ambiguous(candidates) => {
-                SignatureMemberExtensionCallSelection::Ambiguous(candidates)
-            }
-        }
+        selected
     }
 
     /// Postponed-argument expectations for `receiver.spelling(arguments)` from the member

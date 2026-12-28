@@ -24,6 +24,8 @@ pub enum DslMember {
     CallsInPlace,
     /// `SimpleEffect.implies(booleanExpression)`.
     Implies,
+    /// `ContractBuilder.(Boolean).holdsIn(lambda)`.
+    HoldsIn,
 }
 
 /// The declaration a description call selected, as the provider classifies a DSL member by it:
@@ -348,6 +350,7 @@ impl<'a> Decoder<'a, '_> {
                 })
             }
             DslMember::CallsInPlace => self.calls_in_place(id),
+            DslMember::HoldsIn => self.holds_in(id),
             DslMember::Returns | DslMember::ReturnsValue | DslMember::ReturnsNotNull => {
                 self.simple_returns(id, id).map(Effect::Returns)
             }
@@ -380,6 +383,36 @@ impl<'a> Decoder<'a, '_> {
             },
             _ => Err(None),
         }
+    }
+
+    /// `<condition> holdsIn lambda`: the condition holds inside the lambda parameter's body.
+    fn holds_in(&mut self, id: TermId) -> Result<Effect, Finding> {
+        let TermKind::Call {
+            receiver: Some(condition),
+            args,
+            ..
+        } = &self.term(id).kind
+        else {
+            return Err(None);
+        };
+        let [lambda] = args.as_slice() else {
+            return Err(None);
+        };
+        let lambda = match &self.term(*lambda).kind {
+            TermKind::Name(segments) if segments.len() == 1 => self
+                .param_ref(&segments[0])
+                .ok_or_else(|| Some((self.statement, reference_error(&segments[0]))))?,
+            _ => {
+                return Err(Some((
+                    self.statement,
+                    "element is not a parameter or receiver reference.".to_string(),
+                )))
+            }
+        };
+        Ok(Effect::HoldsIn {
+            condition: self.condition(*condition)?,
+            lambda,
+        })
     }
 
     fn calls_in_place(&mut self, id: TermId) -> Result<Effect, Finding> {
@@ -569,6 +602,15 @@ pub fn dsl_member(callable: &SelectedDslCallable<'_>) -> Option<DslMember> {
                     && *kind == contracts("InvocationKind") =>
             {
                 (DslMember::CallsInPlace, contracts("CallsInPlace"))
+            }
+            // `infix fun <R> Boolean.holdsIn(lambda: Function<R>): HoldsIn`: a member extension, so
+            // the condition is the leading value parameter.
+            ("holdsIn", [condition, lambda])
+                if *condition == Ty::Boolean
+                    && matches!(lambda.kind(), TyKind::Obj(lambda, lambda_args)
+                        if lambda_args.len() == 1 && lambda.matches("kotlin/Function")) =>
+            {
+                (DslMember::HoldsIn, contracts("HoldsIn"))
             }
             _ => return None,
         }
