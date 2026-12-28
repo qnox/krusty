@@ -14,7 +14,7 @@ enum class Color { RED, GREEN }
 
 fun inside(value: Double): Boolean = value in 1.0..2.0
 
-const val BANNER = """
+val BANNER = """
     OK
 """.trimIndent()
 
