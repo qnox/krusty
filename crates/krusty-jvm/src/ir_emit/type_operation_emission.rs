@@ -135,7 +135,19 @@ impl Emitter<'_> {
         {
             return;
         }
-        let distributed_to = (op == IrTypeOp::ImplicitCoercion)
+        // A conditional's value that the flow proved to be its branches' common bound
+        // (`val n: Number = if (c) 1 else 2L`) is converted where each branch produces it, as an
+        // implicit coercion is. A written `as` is not.
+        let flow_cast = op == IrTypeOp::Cast
+            && !self.ir.written_casts.contains(&expression)
+            && matches!(
+                self.ir.expr(expression),
+                IrExpr::TypeOp {
+                    flow_proven: true,
+                    ..
+                }
+            );
+        let distributed_to = (op == IrTypeOp::ImplicitCoercion || flow_cast)
             .then(|| {
                 let target = ir_ty_to_jvm(&stored_value_ty(type_operand));
                 self.conditional_distributing_to(arg, target)
@@ -234,6 +246,10 @@ impl Emitter<'_> {
                 self.emit_instance_check(internal, type_operand, code);
                 self.emit_negated_instance_result(code);
             }
+            IrTypeOp::Cast
+                if distributed_to.is_some_and(|(conditional, _)| {
+                    self.branch_casts.remove(&conditional).is_none()
+                }) => {}
             IrTypeOp::Cast => {
                 // kotlinc writes a `checkcast` for every cast and then deletes the ones whose
                 // operand already has exactly the target's JVM type (an erasure-narrowing tag
