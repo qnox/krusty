@@ -58,6 +58,49 @@ impl BodyLowering<'_> {
         result
     }
 
+    /// Lower the operands a plugin planned for the markers in the compiled body `call` inlines, and
+    /// publish them under the callee's names for its reified type parameters.
+    fn lower_reified_plugin_markers(
+        &mut self,
+        expression_id: FirExprId,
+        call: ExprId,
+    ) -> Result<(), FirLoweringFailure> {
+        let body = self.body;
+        let planned = body.reified_plugin_markers(expression_id);
+        if planned.is_empty() {
+            return Ok(());
+        }
+        // A callee whose body this file holds names its parameters here; a dependency's are named
+        // where the backend binds the call's type arguments to the declaration's metadata.
+        let names = self
+            .ir
+            .compiled_inline_call(call)
+            .and_then(|function| self.ir.signatures.get(&function))
+            .map(|signature| {
+                signature
+                    .type_params
+                    .iter()
+                    .map(|formal| formal.name.clone())
+                    .collect::<Vec<_>>()
+            });
+        let mut lowered = Vec::with_capacity(planned.len());
+        for marker in planned {
+            let parameter = names
+                .as_ref()
+                .and_then(|names| names.get(marker.type_parameter))
+                .cloned()
+                .unwrap_or_default();
+            lowered.push(crate::ir::IrReifiedPluginMarker {
+                type_parameter: marker.type_parameter,
+                parameter,
+                stubs: marker.stubs,
+                operand: self.lower_expression(marker.operand, None)?,
+            });
+        }
+        self.ir.reified_plugin_markers.insert(call, lowered);
+        Ok(())
+    }
+
     fn expression_inner(
         &mut self,
         expression_id: FirExprId,
@@ -387,6 +430,7 @@ impl BodyLowering<'_> {
             FirExprKind::Call(call) => {
                 let source_line = self.body.expression_debug_lines(expression_id).source;
                 let lowered = self.checked_call(call, source_line)?;
+                self.lower_reified_plugin_markers(expression_id, lowered)?;
                 // The checker's `EnhancedNullability` rides on the call's node, as kotlinc keeps it
                 // on the value's type.
                 if self.body.is_enhanced_result(expression_id) {

@@ -119,14 +119,20 @@ pub(super) fn plan_plugin_expressions(
         .collect::<Vec<_>>();
     let classifier_annotations =
         plugin_expression_annotations::classifier_annotations_for_calls(annotation_inputs, &calls);
-    let plans = {
+    let (plans, marker_plans) = {
         let context = crate::plugins::FrontendExpressionContext {
             calls,
             classifier_annotations: &classifier_annotations,
             call_resolver: Some(checker),
         };
-        host.plan_frontend_expressions(&context)
+        (
+            host.plan_frontend_expressions(&context),
+            host.plan_reified_markers(&context),
+        )
     };
+    for (expression, markers) in marker_plans {
+        checker.reified_plugin_markers.insert(expression, markers);
+    }
     for (expression, plan) in plans {
         let previous = checker
             .expr_lowers

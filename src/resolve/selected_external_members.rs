@@ -654,6 +654,15 @@ impl SelectsExternalMembers for crate::plugins::PluginSynthesizedOperand {
     }
 }
 
+/// The dependency members a plugin's replacement for a reified body's markers calls.
+impl SelectsExternalMembers for Vec<crate::plugins::PluginReifiedMarker> {
+    fn selected_external_members(&self, record: &mut dyn FnMut(SelectedExternal)) {
+        for marker in self {
+            marker.operand.selected_external_members(record);
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "selected_external_members_tests.rs"]
 mod tests;
