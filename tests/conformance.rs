@@ -72,8 +72,6 @@ mod kotlin_native_multimodule_support;
 mod kotlinc_argument_conformance;
 #[path = "krusty_case_workers.rs"]
 mod krusty_case_workers;
-#[path = "native_dependency_initializer_captures.rs"]
-mod native_dependency_initializer_captures;
 #[path = "common/mock_runtime.rs"]
 mod mock_runtime_support;
 #[path = "native_dependency_body_conversions.rs"]
@@ -84,6 +82,8 @@ mod native_dependency_default_lambda_twice;
 mod native_dependency_delegated_property_setter;
 #[path = "native_dependency_inherited_stable_property.rs"]
 mod native_dependency_inherited_stable_property;
+#[path = "native_dependency_initializer_captures.rs"]
+mod native_dependency_initializer_captures;
 #[path = "native_dependency_super_secondary_constructor.rs"]
 mod native_dependency_super_secondary_constructor;
 #[path = "native_dependency_suspend_value_when_in_try.rs"]
