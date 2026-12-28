@@ -36,6 +36,7 @@ mod exceptions;
 mod expression_types;
 mod frame_objects;
 mod generated_property_reads;
+mod image_symbols;
 mod intrinsic_operations;
 use arithmetic::scalar_bound;
 use carrier::{box_suffix, machine_carrier, scalar_suffix, Carrier};
@@ -144,7 +145,7 @@ fn isa_for(
         ("is_pic", "false"),
         ("opt_level", "none"),
         ("enable_verifier", if verify { "true" } else { "false" }),
-        ("use_colocated_libcalls", "false"),
+        ("use_colocated_libcalls", "true"),
     ] {
         flags
             .set(name, value)
@@ -1057,6 +1058,7 @@ impl<'a> FileLowering<'a> {
         krusty::trace_compiler!("native", "{name}\n{}", context.func.display());
         self.leaves.inline_into(&mut context)?;
         self.leaves.remember(id, &context.func);
+        image_symbols::mark_in_image(&mut context.func);
         if let Err(error) = self.module.define_function(id, &mut context) {
             return Err(declined!(
                 "compiling `{name}` ({error:?})\n{}",

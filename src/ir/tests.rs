@@ -699,3 +699,28 @@ fn only_a_bodied_member_of_a_class_that_admits_no_subclass_is_final() {
         assert!(ir.is_final_class_member(class, bodied));
     }
 }
+
+#[test]
+fn a_value_namespace_walk_visits_a_shared_child_once_and_leaves_no_trace() {
+    let mut file = IrFile::default();
+    let shared = file.add_expr(IrExpr::Const(IrConst::Int(1)));
+    let first = file.add_expr(IrExpr::Return(Some(shared)));
+    let second = file.add_expr(IrExpr::Return(Some(shared)));
+    let body = file.add_expr(IrExpr::Block {
+        stmts: vec![first, second],
+        value: None,
+    });
+    let other = file.add_expr(IrExpr::Return(Some(shared)));
+
+    let mut walked = value_namespace_expressions(&file, body);
+    walked.sort_unstable();
+    assert_eq!(walked, vec![shared, first, second, body]);
+    // The same walk again, and a walk of another body reaching the same child, see no leftover
+    // mark of the one before.
+    let mut again = value_namespace_expressions(&file, body);
+    again.sort_unstable();
+    assert_eq!(again, walked);
+    let mut beside = value_namespace_expressions(&file, other);
+    beside.sort_unstable();
+    assert_eq!(beside, vec![shared, other]);
+}

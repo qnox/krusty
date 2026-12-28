@@ -99,19 +99,23 @@ pub(crate) fn declare_synthesized_lambda(
 }
 
 /// A literal that is expanded where it is invoked writes no class, so it takes no ordinal from the
-/// lambdas declared beside it. Called before the lambda it now stands in is named.
-pub(crate) fn release_expanded_lambda_name(ir: &mut IrFile, invocation: ExprId) {
+/// lambdas declared beside it. Called before the lambda it now stands in is named, which takes the
+/// implementation ordinal answered here.
+pub(crate) fn release_expanded_lambda_name(ir: &mut IrFile, invocation: ExprId) -> Option<u32> {
     let IrExpr::InvokeFunction { func, .. } = ir.expr(invocation) else {
-        return;
+        return None;
     };
     let func = *func;
     let IrExpr::Lambda { impl_fn, .. } = *ir.expr(func) else {
-        return;
+        return None;
     };
     ir.callable_reference_provenance.remove(&func);
-    if let Some(origin) = ir.lambda_origins.get_mut(&impl_fn) {
-        origin.class_provenance = None;
-    }
+    let origin = ir.lambda_origins.get_mut(&impl_fn)?;
+    origin.class_provenance = None;
+    let ordinal = origin.implementation_ordinal;
+    // Nor does it take a place among the callables lifted out of the enclosing declaration.
+    ir.flatten_inlined_immediate_lambda(impl_fn);
+    Some(ordinal)
 }
 
 /// Expand the invocation of a lambda literal inside the body of a declared plugin lambda, as a
@@ -123,6 +127,9 @@ pub(crate) fn expand_synthesized_invocation(
     values: u32,
     origin: OriginId,
 ) -> Result<(), FirLoweringFailure> {
+    let &IrExpr::InvokeFunction { ret, .. } = ir.expr(invocation) else {
+        unreachable!("only an invocation is expanded");
+    };
     // The plugin's lambda has no checked body: the expansion reads only common IR.
     let body = FirBody::new(BodyOwnerId::from_raw(0));
     let index = ResolvedModuleIndex::default();
@@ -146,9 +153,8 @@ pub(crate) fn expand_synthesized_invocation(
     let expanded = ir.add_expr(expanded);
     ir.copy_types(invocation, expanded);
     ir.copy_position(invocation, expanded);
-    ir.exprs[invocation as usize] =
-        IrExpr::type_op(IrTypeOp::ImplicitCoercion, expanded, Ty::obj("kotlin/Any"));
-    ir.set_logical_type(invocation, Ty::obj("kotlin/Any"));
+    ir.exprs[invocation as usize] = IrExpr::type_op(IrTypeOp::ImplicitCoercion, expanded, ret);
+    ir.set_logical_type(invocation, ret);
     Ok(())
 }
 
