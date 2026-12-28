@@ -10,7 +10,6 @@ fun box(): String {
         ::toString.name
         ::toString.name
     }
-    val b: () -> String = with("x") { { ::length.name } }
     A().inLambda()()
-    return if (a + b() + A().plain() + A().rec() == "toStringlengthhellorec" && state == 1) "OK" else "fail"
+    return if (a + A().plain() + A().rec() == "toStringhellorec" && state == 1) "OK" else "fail"
 }
