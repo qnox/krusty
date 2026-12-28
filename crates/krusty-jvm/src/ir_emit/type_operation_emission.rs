@@ -13,6 +13,7 @@ use krusty::jvm::type_intrinsics::{
 use krusty::kotlin_version::Quirk;
 use krusty::types::{stored_value_ty, Ty};
 
+use super::scalar_coercion::{numeric_unbox_source, unbox_number_then_convert};
 use super::{
     box_prim_free, emit_num_conv, implicit_reference_coercion, ir_ty_to_jvm, load,
     semantic_scalar_adapter, unbox_prim_from, unbox_prim_from_descriptor, Emitter,
@@ -838,6 +839,11 @@ impl Emitter<'_> {
             let source = self.emit_consumed_operand(arg, code);
             return (source, source);
         }
+        if !self.is_elvis_safe_call_selector(arg) {
+            if let Some(source) = self.emit_erased_invocation_box(arg, type_operand, code) {
+                return (source, source);
+            }
+        }
         // A reference target reads an erased result narrowed to a scalar as the callee returned
         // it: kotlinc coerces the `Object` slot straight to the consumer and never unboxes it.
         match self.erased_scalar_result(arg) {
@@ -867,6 +873,15 @@ impl Emitter<'_> {
                 },
             },
         }
+    }
+
+    /// Whether `arg` is the operand of a numeric conversion call the checker recorded
+    /// (`IrBuiltinCallKind::NumericConversion`), as opposed to an operand an operator widens.
+    fn is_numeric_conversion_operand(&self, arg: ExprId) -> bool {
+        self.ir.builtin_calls.iter().any(|(&conversion, call)| {
+            call.kind == krusty::ir::IrBuiltinCallKind::NumericConversion
+                && matches!(self.ir.expr(conversion), IrExpr::TypeOp { arg: operand, .. } if *operand == arg)
+        })
     }
 
     pub(super) fn emit_implicit_coercion(
@@ -918,7 +933,14 @@ impl Emitter<'_> {
                 }
             );
             let adapter = semantic_scalar_adapter(type_operand, target);
-            if checked_platform_value {
+            let converted_source = self
+                .ir
+                .logical_type(arg)
+                .and_then(|logical| numeric_unbox_source(logical, adapter))
+                .filter(|_| physical_arg.is_reference() && self.is_numeric_conversion_operand(arg));
+            if let Some(source) = converted_source {
+                unbox_number_then_convert(self.cw, code, physical_arg, source, adapter);
+            } else if checked_platform_value {
                 unbox_prim_from_descriptor(self.cw, code, "Ljava/lang/Object;", adapter);
             } else {
                 unbox_prim_from(self.cw, code, physical_arg, adapter);
@@ -927,7 +949,10 @@ impl Emitter<'_> {
             emit_num_conv(physical_arg, target, code);
         } else {
             let cast_at = code.bytes.len();
-            let restored_line = matches!(self.ir.expr(arg), IrExpr::Block { .. })
+            let array_temporary_initializer =
+                self.operand_lines.array_temporary_initializer == Some(arg);
+            let restored_line = (matches!(self.ir.expr(arg), IrExpr::Block { .. })
+                || array_temporary_initializer)
                 .then(|| self.ir.source_line(arg))
                 .flatten()
                 .filter(|_| crate::line_numbers::inlined_call_marks_where_it_starts(self.ir, arg))
@@ -1137,6 +1162,30 @@ impl Emitter<'_> {
         self.plain_coercion(boxing)
             .then(|| self.smart_cast_box(unboxed))
             .flatten()
+    }
+
+    /// The box a consumer at a reference slot reads for `value`: the box a smart cast to a
+    /// primitive tested, whether the cast is read as it is or through the coercion that adapts it
+    /// back to a reference. A smart cast read as a reference is that box, whichever consumer reads
+    /// it.
+    pub(super) fn smart_cast_box_read(&self, value: ExprId) -> Option<ExprId> {
+        // Only a coercion that yields a reference reads the box: a scalar one converts the value.
+        let mut current = value;
+        while let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } = *self.ir.expr(current)
+        {
+            if self.value_ty(current).is_jvm_scalar() || !self.plain_coercion(current) {
+                break;
+            }
+            if let Some(boxed) = self.reboxed_smart_cast_operand(current, arg) {
+                return Some(boxed);
+            }
+            current = arg;
+        }
+        self.smart_cast_box(value)
     }
 
     /// The box a reference consumer reads in place of `expression` when `expression` is a smart

@@ -11,6 +11,7 @@ mod checked_types;
 mod city_hash;
 mod mangling;
 mod metadata_declarations;
+mod name_path;
 mod signature_tree;
 
 pub(crate) use checked_types::{kotlin_class_path, kotlin_qualified_name};
@@ -29,34 +30,12 @@ pub use metadata_declarations::{
     package_property_accessor_signature, package_property_signature, CompiledSignatureTypes,
     EnumClassMemberSignatures, MetadataAccessor, MetadataClass, MetadataContainer,
 };
+pub use name_path::KlibNamePath;
 pub use signature_tree::SignatureTree;
 
 /// The signature mask flag kotlinc sets on every declaration a Native interop library serializes
 /// (`IdSignature.Flags.IS_NATIVE_INTEROP_LIBRARY`).
 const NATIVE_INTEROP_LIBRARY_MASK: u64 = 0b100;
-
-/// One exact qualified path in a public KLIB signature.
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct KlibNamePath {
-    /// Shared, so the many references a body makes to one declaration do not each copy its path.
-    segments: std::sync::Arc<[String]>,
-}
-
-impl KlibNamePath {
-    pub fn segments(&self) -> &[String] {
-        &self.segments
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.segments.is_empty()
-    }
-
-    /// Whether both paths are one stored list, which is what makes a clone of a signature cheap.
-    #[cfg(test)]
-    pub(crate) fn shares_segments_with(&self, other: &Self) -> bool {
-        std::sync::Arc::ptr_eq(&self.segments, &other.segments)
-    }
-}
 
 /// The package and declaration paths of a public signature, without its member id and mask: the
 /// key under which a class is found from a member it declares.
@@ -116,18 +95,32 @@ impl KlibPublicIdSignature {
         self.mask
     }
 
+    /// The class that declares this member: the same package and the declaration path without
+    /// its last segment, as a class is identified (no member id, no mask). `None` for a
+    /// top-level declaration.
+    pub(crate) fn owner_class(&self) -> Option<Self> {
+        let (_, owner) = self.declaration.segments().split_last()?;
+        if owner.is_empty() {
+            return None;
+        }
+        Some(Self {
+            package: self.package.clone(),
+            declaration: KlibNamePath::new(owner),
+            member_id: None,
+            mask: 0,
+        })
+    }
+
     /// This member's exact identity as a member of `class`: the same member segment, member id
     /// and mask under the class's paths. kotlinc's member ids hash the member's own mangled
     /// signature, never its owner, so an inherited member keeps them in every class.
     pub(crate) fn as_member_of(&self, class: &Self) -> Option<Self> {
-        let member = self.declaration.segments.last()?;
-        let mut declaration = class.declaration.segments.to_vec();
+        let member = self.declaration.segments().last()?;
+        let mut declaration = class.declaration.segments().to_vec();
         declaration.push(member.clone());
         Some(Self {
             package: class.package.clone(),
-            declaration: KlibNamePath {
-                segments: declaration.into(),
-            },
+            declaration: KlibNamePath::new(declaration),
             member_id: self.member_id,
             mask: self.mask,
         })
@@ -146,13 +139,11 @@ impl KlibPublicIdSignature {
     /// kotlinc writes it (`invoke(1:0;1:1){}`). The mask is that of a declaration that is not
     /// `expect`.
     pub(crate) fn member_function(&self, name: &str, mangled: &str) -> Self {
-        let mut declaration = self.declaration.segments.to_vec();
+        let mut declaration = self.declaration.segments().to_vec();
         declaration.push(name.to_owned());
         Self {
             package: self.package.clone(),
-            declaration: KlibNamePath {
-                segments: declaration.into(),
-            },
+            declaration: KlibNamePath::new(declaration),
             member_id: Some(city_hash::city_hash64(mangled.as_bytes())),
             mask: 0,
         }
@@ -169,12 +160,10 @@ impl KlibPublicIdSignature {
     /// The paths of the class that declares this member: its package, and its declaration path
     /// without the last segment. `None` for an empty declaration path.
     pub(crate) fn owner_path(&self) -> Option<KlibDeclarationPath> {
-        let (_, owner) = self.declaration.segments.split_last()?;
+        let (_, owner) = self.declaration.segments().split_last()?;
         Some(KlibDeclarationPath {
             package: self.package.clone(),
-            declaration: KlibNamePath {
-                segments: owner.into(),
-            },
+            declaration: KlibNamePath::new(owner),
         })
     }
 
@@ -195,12 +184,8 @@ impl KlibPublicIdSignature {
             .map(str::to_owned)
             .collect::<Vec<_>>();
         Self {
-            package: KlibNamePath {
-                segments: package.into(),
-            },
-            declaration: KlibNamePath {
-                segments: classes.into(),
-            },
+            package: KlibNamePath::new(package),
+            declaration: KlibNamePath::new(classes),
             member_id: None,
             mask: 0,
         }
@@ -210,12 +195,10 @@ impl KlibPublicIdSignature {
     /// entry's name appended, and neither a member id nor a mask, as kotlinc serializes it.
     pub(crate) fn enum_entry(classifier: crate::types::TypeName, name: &str) -> Self {
         let class = Self::classifier(classifier);
-        let mut declaration = class.declaration.segments.to_vec();
+        let mut declaration = class.declaration.segments().to_vec();
         declaration.push(name.to_owned());
         Self {
-            declaration: KlibNamePath {
-                segments: declaration.into(),
-            },
+            declaration: KlibNamePath::new(declaration),
             ..class
         }
     }
@@ -232,15 +215,11 @@ impl KlibPublicIdSignature {
             segments
                 .iter()
                 .all(|segment| !segment.is_empty())
-                .then(|| KlibNamePath {
-                    segments: segments.into(),
-                })
+                .then(|| KlibNamePath::new(segments))
         };
         Some(Self {
             package: if package.is_empty() {
-                KlibNamePath {
-                    segments: std::sync::Arc::default(),
-                }
+                KlibNamePath::new(Vec::new())
             } else {
                 path(package)?
             },
@@ -474,9 +453,7 @@ fn path(
             })?;
         segments.push(segment);
     }
-    Ok(KlibNamePath {
-        segments: segments.into(),
-    })
+    Ok(KlibNamePath::new(segments))
 }
 
 /// kotlinc writes a package path as its qualified name split at the dots, so the root package is
@@ -484,10 +461,8 @@ fn path(
 /// deserializer joins the segments back into the same empty name, so both spellings are one
 /// package.
 fn root_package_as_empty(package: KlibNamePath) -> KlibNamePath {
-    match &*package.segments {
-        [segment] if segment.is_empty() => KlibNamePath {
-            segments: std::sync::Arc::default(),
-        },
+    match package.segments() {
+        [segment] if segment.is_empty() => KlibNamePath::new(Vec::new()),
         _ => package,
     }
 }
@@ -637,12 +612,8 @@ mod tests {
         assert_eq!(
             KlibPublicIdSignature::from_rendered("platform.posix/timespec.Companion|null[100]"),
             Some(KlibPublicIdSignature {
-                package: KlibNamePath {
-                    segments: std::sync::Arc::new(package.clone()),
-                },
-                declaration: KlibNamePath {
-                    segments: vec!["timespec".to_owned(), "Companion".to_owned()].into(),
-                },
+                package: KlibNamePath::new(package.to_vec()),
+                declaration: KlibNamePath::new(vec!["timespec".to_owned(), "Companion".to_owned()]),
                 member_id: None,
                 mask: 4,
             })
