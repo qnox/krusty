@@ -36,6 +36,32 @@ fn abs_wraps_at_the_integral_minimum_and_clears_the_floating_sign() {
     expect_native_box(source, "MathAbs", "OK");
 }
 
+/// PLATFORM-SPECIFIC: what the JVM and krusty Native answer and another reference compiler does not,
+/// so the shared regression `mathLogarithmsAndHyperbolics.kt` cannot pin it.
+///
+/// - The cube root of a whole cube is exact. kotlinc-native answers `cbrt` from the libm of the
+///   system it runs on, and glibc 2.39 answers 3.0000000000000004 for 27.0.
+/// - `log2(0.3)` and `acosh(3.0)` differ in the last digit on kotlinc-wasm.
+#[test]
+fn whole_cube_roots_are_exact_and_log2_and_acosh_match_the_jvm() {
+    let source = "import kotlin.math.acosh\n\
+         import kotlin.math.cbrt\n\
+         import kotlin.math.log2\n\
+         fun box(): String {\n\
+         \x20   for (n in 1..1000) {\n\
+         \x20       val cube = n * n * n\n\
+         \x20       if (cbrt(cube.toDouble()) != n.toDouble()) return \"fail cbrt $cube\"\n\
+         \x20       if (cbrt(-cube.toDouble()) != -n.toDouble()) return \"fail cbrt -$cube\"\n\
+         \x20       if (n <= 256 && cbrt(cube.toFloat()) != n.toFloat()) return \"fail cbrt ${cube}f\"\n\
+         \x20   }\n\
+         \x20   if (log2(0.3).toRawBits() != -0x4004356390ac7685L) return \"fail log2\"\n\
+         \x20   if (acosh(3.0).toRawBits() != 0x3ffc34366179d427L) return \"fail acosh\"\n\
+         \x20   return \"OK\"\n\
+         }\n";
+    expect_box_ok_with_stdlib(source, "MathExactRoots");
+    expect_native_box(source, "MathExactRoots", "OK");
+}
+
 /// The bits of a floating-point value, with the one respect `toBits` and `toRawBits` differ in.
 /// The shared multimodule conformance inventory exercises both directions against each selected
 /// target's real stdlib artifact. This focused source-language cross-check remains JVM-only so it

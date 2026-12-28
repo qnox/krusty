@@ -12,8 +12,10 @@ copyright or SPDX line, or a `Third-party:` marker, and its path is missing from
 
 | Component | Where | License | In built Native programs |
 |---|---|---|---|
-| Arm optimized-routines `exp`, `expf`, `log`, `logf`, `pow`, `powf` and their tables, taken from musl 1.2.5 | `crates/krusty-native/runtime/krusty_math_{exp,expf,log,logf,pow,powf,data}.c`, `crates/krusty-native/runtime/krusty_math.h` | MIT (Arm), MIT (musl) | yes |
+| Arm optimized-routines `exp`, `expf`, `log`, `logf`, `log2`, `log2f`, `pow`, `powf` and their tables, taken from musl 1.2.5 | `crates/krusty-native/runtime/krusty_math_{exp,expf,log,logf,log2,pow,powf,data}.c`, `crates/krusty-native/runtime/krusty_math.h` | MIT (Arm), MIT (musl) | yes |
 | fdlibm `atan`, `atan2` (FreeBSD msun) | `crates/krusty-native/runtime/krusty_math_atan.c` | Sun fdlibm notice | yes |
+| fdlibm `log10`, `log1p`, `expm1`, `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh` (netlib), their float versions (newlib 4.4.0) | `crates/krusty-native/runtime/krusty_math_{log10,log1p,expm1,hyperbolic,inverse_hyperbolic}.c` | Sun fdlibm notice | yes |
+| CORE-MATH `cbrt`, by way of the Rust `libm` crate 0.2.15, and FreeBSD msun `cbrtf`, taken from musl 1.2.5 | `crates/krusty-native/runtime/krusty_math_cbrt.c` | MIT, Sun fdlibm notice, MIT (musl) | yes |
 | Kotlin/Native runtime and standard library behaviour: `HashMap`, `HashSet`, collections | `crates/krusty-native/runtime/krusty_maps.c`, `krusty_collections.c` | Apache 2.0 | yes |
 | ASM (`org.objectweb.asm`): `Frame`, `Interpreter`, `InsnList`, `LocalVariablesSorter` | `src/jvm/bytecode_passes/analysis/frame.rs`, `src/jvm/bytecode_passes/insn_list.rs`, `src/jvm/inliner/local_sorter.rs` | BSD-3-Clause | no |
 | Kotlin compiler (kotlinc) ports and mirrors | `src/jvm/jvm_class_map.rs`, `src/jvm/method_node.rs`, `src/jvm/bytecode_passes/**`, `src/jvm/inliner/**`, `crates/krusty-jvm/src/ir_emit/frame_map.rs` | Apache 2.0 | no |
@@ -248,9 +250,43 @@ permissive licensing, and of not having licensing issues being an
 obstacle to adoption, that text has been removed.
 ```
 
-## fdlibm, as FreeBSD msun ships it (Sun notice)
+## CORE-MATH (MIT)
 
-`krusty_math_atan.c` is FreeBSD's `s_atan.c` and `e_atan2.c`. The notice, kept in the file:
+`cbrt` in `krusty_math_cbrt.c` is a C translation of the Rust port in the `libm` crate 0.2.15
+(https://crates.io/crates/libm), whose file names its origin, `core-math/src/binary64/cbrt/cbrt.c`,
+and its license, MIT. The license text is the one the crate ships:
+
+```
+Copyright (c) 2021-2022 Alexei Sibidanov.
+Ported to Rust in 2025 by Trevor Gross.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## fdlibm (Sun notice)
+
+`krusty_math_atan.c` is FreeBSD's `s_atan.c` and `e_atan2.c`, and `cbrtf` in `krusty_math_cbrt.c` is
+its `s_cbrtf.c` (converted to float by Ian Lance Taylor, Cygnus Support; debugged and optimized by
+Bruce D. Evans). `krusty_math_log10.c`, `krusty_math_log1p.c`, `krusty_math_expm1.c`,
+`krusty_math_hyperbolic.c` and `krusty_math_inverse_hyperbolic.c` are netlib's fdlibm, with the float
+versions newlib carries (converted by Ian Lance Taylor, Cygnus Support). The notice, kept in each
+file; some name SunSoft instead of SunPro, and the one of `expm1` is dated 2004 and names neither:
 
 ```
 ====================================================

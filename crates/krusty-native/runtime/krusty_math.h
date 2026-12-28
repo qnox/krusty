@@ -1,16 +1,20 @@
 /* The `kotlin.math` functions Kotlin/Native declares `external` and answers from the platform's
- * libm: `exp`, `pow`, `atan`, `atan2` and `ln`, over `Double` and `Float`. This runtime links no libm,
- * so it carries them.
+ * libm, over `Double` and `Float`: exponentials, logarithms, powers, `cbrt`, `hypot`, `atan`, `atan2`
+ * and the hyperbolic functions. This runtime links no libm, so it carries them.
  *
- * `exp`, `pow`, `ln`, `expf` and `powf` are the routines of Arm's optimized-routines (Szabolcs Nagy),
- * which glibc 2.28 and musl both carry, so a program gets the answers a Kotlin/Native program
- * linked against either gets: results within 0.52 ulp, almost always the correctly rounded one.
+ * `exp`, `pow`, `ln`, `log2` and their float versions are the routines of Arm's optimized-routines
+ * (Szabolcs Nagy), which glibc 2.28 and musl both carry, so a program gets the answers a
+ * Kotlin/Native program linked against either gets: results within 0.55 ulp (`log2f` 0.76), almost
+ * always the correctly rounded one.
  * Copyright (c) 2017-2018, Arm Limited. SPDX-License-Identifier: MIT.
  *
- * `atan` and `atan2` are fdlibm's, as FreeBSD's `msun` ships them.
+ * `atan`, `atan2`, `log10`, `log1p`, `expm1` and the hyperbolic functions are fdlibm's. Each file
+ * names the distribution it was taken from and what was modified.
  * Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved. Developed at SunPro, a Sun
  * Microsystems, Inc. business. Permission to use, copy, modify, and distribute this software is
  * freely granted, provided that this notice is preserved.
+ *
+ * `cbrt` is CORE-MATH's, `cbrtf` is FreeBSD's, and `hypot` is this runtime's own.
  *
  * The files `krusty_math_*.c` share this header: the word access macros, the shared tables, and
  * the error helpers those routines call.
@@ -47,6 +51,9 @@ static inline void fp_force_eval(double x) { volatile double y = x; (void)y; }
 #define INSERT_WORDS(d, hi, lo) do { (d) = asdouble(((uint64_t)(hi) << 32) | (uint32_t)(lo)); } while (0)
 #define SET_HIGH_WORD(d, hi) INSERT_WORDS(d, hi, (uint32_t)asuint64(d))
 #define SET_LOW_WORD(d, lo) INSERT_WORDS(d, asuint64(d) >> 32, lo)
+#define HIGH_WORD(d) ((int32_t)(asuint64(d) >> 32))
+#define LOW_WORD(d) ((uint32_t)asuint64(d))
+#define ADD_EXPONENT(d, k) do { (d) = asdouble(asuint64(d) + ((uint64_t)(k) << 52)); } while (0)
 #define GET_FLOAT_WORD(w, d) do { (w) = asuint(d); } while (0)
 #define SET_FLOAT_WORD(d, w) do { (d) = asfloat(w); } while (0)
 #define STRICT_ASSIGN(type, lval, rval) ((lval) = (rval))
@@ -182,5 +189,42 @@ extern const struct powf_log2_data {
 	} tab[1 << POWF_LOG2_TABLE_BITS];
 	double poly[POWF_LOG2_POLY_ORDER];
 } __powf_log2_data;
+
+/*
+ * Copyright (c) 2018, Arm Limited.
+ * SPDX-License-Identifier: MIT
+ */
+
+#define LOG2_TABLE_BITS 6
+#define LOG2_POLY_ORDER 7
+#define LOG2_POLY1_ORDER 11
+extern const struct log2_data {
+	double invln2hi;
+	double invln2lo;
+	double poly[LOG2_POLY_ORDER - 1];
+	double poly1[LOG2_POLY1_ORDER - 1];
+	struct {
+		double invc, logc;
+	} tab[1 << LOG2_TABLE_BITS];
+#if !__FP_FAST_FMA
+	struct {
+		double chi, clo;
+	} tab2[1 << LOG2_TABLE_BITS];
+#endif
+} __log2_data;
+
+/*
+ * Copyright (c) 2017-2018, Arm Limited.
+ * SPDX-License-Identifier: MIT
+ */
+
+#define LOG2F_TABLE_BITS 4
+#define LOG2F_POLY_ORDER 4
+extern const struct log2f_data {
+	struct {
+		double invc, logc;
+	} tab[1 << LOG2F_TABLE_BITS];
+	double poly[LOG2F_POLY_ORDER];
+} __log2f_data;
 
 #endif
