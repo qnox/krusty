@@ -344,6 +344,13 @@ impl SymbolSource for DependencyPlatform {
         self.platform.api_withheld_callable(owner, name)
     }
 
+    fn erases_collection_argument(
+        &self,
+        declaration: &crate::types::OverriddenDeclaration,
+    ) -> bool {
+        self.platform.erases_collection_argument(declaration)
+    }
+
     fn companion_protected_member_exposure(
         &self,
         member: crate::symbol_source::CompanionMember<'_>,
