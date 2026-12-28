@@ -478,23 +478,9 @@ fn publish_checked_local_signatures_selected(
         info: &TypeInfo,
         index: &crate::fir::ResolvedModuleIndex,
         declaration: DeclarationId,
-        transient: DeclId,
         class: &ClassDecl,
     ) -> Option<Vec<super::super::interface_delegation::InterfaceDelegationInput>> {
-        let anonymous_construction =
-            file.anonymous_object_classes
-                .iter()
-                .find_map(|(construction, candidate)| {
-                    (*candidate == transient).then_some(*construction)
-                });
-        let anonymous_capture_count = anonymous_construction
-            .and_then(|construction| {
-                info.anonymous_object_captures_by_construction
-                    .get(&construction)
-            })
-            .map_or(0, Vec::len);
         let checked_supertypes = info.checked_local_supertypes.get(&declaration);
-        let mut synthetic_delegate_count = 0usize;
         class
             .interface_delegations
             .iter()
@@ -529,15 +515,6 @@ fn publish_checked_local_signatures_selected(
                                 ordinal,
                             )
                         }
-                    }
-                    None if anonymous_construction.is_some() => {
-                        let parameter = anonymous_capture_count
-                            .checked_add(synthetic_delegate_count)
-                            .and_then(|parameter| u32::try_from(parameter).ok())?;
-                        synthetic_delegate_count += 1;
-                        crate::fir::ResolvedInterfaceDelegateSource::SyntheticConstructorParameter(
-                            parameter,
-                        )
                     }
                     None => crate::fir::ResolvedInterfaceDelegateSource::ConstructorBodyInitializer,
                 };
@@ -985,7 +962,7 @@ fn publish_checked_local_signatures_selected(
                 continue;
             }
             let Some(interface_delegations) =
-                local_interface_delegations(file, info, index, declaration, transient, class_decl)
+                local_interface_delegations(file, info, index, declaration, class_decl)
             else {
                 failed.push(declaration);
                 continue;
@@ -1066,7 +1043,7 @@ fn publish_checked_local_signatures_selected(
             continue;
         }
         let Some(interface_delegations) =
-            local_interface_delegations(file, info, index, declaration, transient, class_decl)
+            local_interface_delegations(file, info, index, declaration, class_decl)
         else {
             failed.push(declaration);
             continue;

@@ -335,6 +335,37 @@ impl<'a, 'b> Extraction<'a, 'b> {
         let node = self.ir.exprs[expression as usize].clone();
         Ok(match node {
             IrExpr::Lambda { .. } | IrExpr::SingletonValue { .. } => Draw::Nothing,
+            // A block with no statements of its own is its value.
+            IrExpr::Block {
+                ref stmts,
+                value: Some(value),
+            } if stmts.is_empty() => return self.visit(value),
+            // `a?.b` is one operation on `a`: kotlinc's plugin takes the receiver apart, leaves
+            // what the guarded selector reads, and draws the result under the selector.
+            IrExpr::Block {
+                ref stmts,
+                value: Some(guarded),
+            } if self.ir.safe_calls.contains(&expression) => {
+                // A comparison folded into the guard is no longer the call that was written.
+                let (
+                    Some(IrExpr::Variable {
+                        init: Some(receiver),
+                        ..
+                    }),
+                    IrExpr::When {
+                        origin: IrWhenOrigin::SafeCallGuard { .. },
+                        ..
+                    },
+                ) = (
+                    stmts.first().map(|&stmt| &self.ir.exprs[stmt as usize]),
+                    &self.ir.exprs[guarded as usize],
+                )
+                else {
+                    return Err("a safe call compared with a primitive");
+                };
+                self.extract(*receiver)?;
+                Draw::At(self.selector(expression)?)
+            }
             IrExpr::Const(_) => match self.constant_as_written(expression)? {
                 WrittenConstant::Literal => Draw::Nothing,
                 // A `const val` is a value the condition read, drawn like any other.
