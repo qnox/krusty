@@ -28,6 +28,7 @@ mod classes_literal;
 mod classifier_shapes;
 mod compiler_intrinsics;
 mod conditions;
+mod constant_divisor;
 mod declared_capabilities;
 mod unsupported;
 pub use unsupported::Unsupported;
