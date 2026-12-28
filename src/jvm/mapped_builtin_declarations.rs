@@ -172,6 +172,14 @@ pub fn collection_bridge_policy_for_declaration(
         })
 }
 
+/// Whether a type-safe collection declaration with a checked argument is named `name`: a cheap
+/// filter before walking a class's hierarchy for the declaration one of its methods overrides.
+pub fn names_a_collection_bridge(name: &str) -> bool {
+    collection_bridge_policies()
+        .iter()
+        .any(|row| row.source_name == name)
+}
+
 /// The complete declared signature of one overridden declaration, before any substitution.
 #[derive(Clone, Copy)]
 pub struct OverriddenSignature<'a> {

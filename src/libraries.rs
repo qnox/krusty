@@ -273,6 +273,9 @@ pub enum CollectionBarrierOutcome {
 pub struct CollectionBarrier {
     pub checked_parameters: &'static [u16],
     pub outcome: CollectionBarrierOutcome,
+    /// The role is that of the declaration this class member overrides (`AbstractList.contains`,
+    /// `TreeMap.get`). A call takes it; an override takes it from that declaration's own edge.
+    pub inherited: bool,
 }
 
 /// One member (constructor, member function/property accessor, or companion member) of a library

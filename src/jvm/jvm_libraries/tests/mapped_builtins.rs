@@ -1,5 +1,5 @@
 use super::*;
-use crate::jvm::jvm_libraries::collection_barrier_role;
+use crate::jvm::jvm_libraries::declared_collection_barrier_role;
 use crate::libraries::{CollectionBarrier, CollectionBarrierOutcome};
 
 #[test]
@@ -224,7 +224,7 @@ fn decoded_collection_barrier_role_is_declaration_exact() {
     };
     let classpath = crate::jvm::classpath::Classpath::new(vec![stdlib]);
     assert_eq!(
-        collection_barrier_role(
+        declared_collection_barrier_role(
             &classpath,
             type_name("kotlin/collections/MutableCollection"),
             "remove",
@@ -232,11 +232,12 @@ fn decoded_collection_barrier_role_is_declaration_exact() {
         ),
         Some(CollectionBarrier {
             checked_parameters: &[0],
-            outcome: CollectionBarrierOutcome::False
+            outcome: CollectionBarrierOutcome::False,
+            inherited: false,
         })
     );
     assert_eq!(
-        collection_barrier_role(
+        declared_collection_barrier_role(
             &classpath,
             type_name("kotlin/collections/MutableMap"),
             "remove",
@@ -244,11 +245,12 @@ fn decoded_collection_barrier_role_is_declaration_exact() {
         ),
         Some(CollectionBarrier {
             checked_parameters: &[0, 1],
-            outcome: CollectionBarrierOutcome::False
+            outcome: CollectionBarrierOutcome::False,
+            inherited: false,
         })
     );
     assert_eq!(
-        collection_barrier_role(
+        declared_collection_barrier_role(
             &classpath,
             type_name("kotlin/collections/MutableCollection"),
             "add",
@@ -258,7 +260,7 @@ fn decoded_collection_barrier_role_is_declaration_exact() {
         "a same-signature ordinary collection member must keep its parameter assertion"
     );
     assert_eq!(
-        collection_barrier_role(
+        declared_collection_barrier_role(
             &classpath,
             type_name("example/MutableCollection"),
             "remove",

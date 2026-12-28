@@ -296,12 +296,8 @@ impl JvmLibraries {
                         .then_some(crate::types::SemanticCallRole::KotlinAnyHashCode);
                         let semantic_role = m.semantic_role.or(inherited_wrapper_role);
                         let physical_owner = erased_top_member_owner(cn, m.owner.as_ref().copied());
-                        let collection_barrier = collection_barrier_role(
-                            &self.cp,
-                            builtin_cn,
-                            scope_name,
-                            &m.descriptor,
-                        );
+                        let collection_barrier =
+                            self.collection_barrier_role(cn, builtin_cn, scope_name, &m.descriptor);
                         let callable = LibraryCallable {
                             return_value_status: m.return_value_status,
                             annotations: m.annotations.clone(),

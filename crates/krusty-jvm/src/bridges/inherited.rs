@@ -540,6 +540,7 @@ mod tests {
             collection_barrier: outcome.map(|outcome| CollectionBarrier {
                 checked_parameters: &CHECKED,
                 outcome,
+                inherited: false,
             }),
             parameters: Vec::new(),
             name: "get".to_string(),

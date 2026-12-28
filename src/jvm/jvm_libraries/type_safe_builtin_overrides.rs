@@ -41,21 +41,38 @@ fn is_shadowed_by_explicit_declaration(
     method: &JavaMethod<'_>,
     params: &[Ty],
 ) -> bool {
+    class.methods.iter().any(|other| {
+        other.name == method.name
+            && other.descriptor != method.descriptor
+            && !other.is_static()
+            && takes_erasure_of(&other.descriptor, params)
+    })
+}
+
+/// Whether a method with `descriptor` takes exactly the erasures of `params`.
+fn takes_erasure_of(descriptor: &str, params: &[Ty]) -> bool {
     let erased = params
         .iter()
         .map(|parameter| crate::jvm::bridge_erasure::bridge_erasure(*parameter))
         .collect::<Vec<_>>();
     let spelled = crate::jvm::names::method_descriptor(&erased, Ty::obj("kotlin/Any"));
-    let Some((wanted, _)) = crate::jvm::names::parse_method_descriptor(&spelled) else {
-        return false;
+    let parameters = |descriptor| {
+        crate::jvm::names::parse_method_descriptor(descriptor).map(|(parameters, _)| parameters)
     };
-    class.methods.iter().any(|other| {
-        other.name == method.name
-            && other.descriptor != method.descriptor
-            && !other.is_static()
-            && crate::jvm::names::parse_method_descriptor(&other.descriptor)
-                .is_some_and(|(declared, _)| declared == wanted)
-    })
+    parameters(&spelled).is_some_and(|wanted| parameters(descriptor) == Some(wanted))
+}
+
+/// `descriptor` as a declaration over type parameters erases it: every reference position, and
+/// every value parameter, is `Object`.
+fn generic_erasure(descriptor: &str) -> Option<String> {
+    let (parameters, result) = crate::jvm::names::parse_method_descriptor(descriptor)?;
+    const OBJECT: &str = "Ljava/lang/Object;";
+    let result = if result.starts_with(['L', '[']) {
+        OBJECT
+    } else {
+        result
+    };
+    Some(format!("({}){result}", OBJECT.repeat(parameters.len())))
 }
 
 impl JvmLibraries {
@@ -88,6 +105,35 @@ impl JvmLibraries {
             })
             .params = declaration.params;
         false
+    }
+
+    /// The type-safe collection declaration that the method `name` of `owner` with JVM `descriptor`
+    /// inherits or overrides, with that declaration's own erased descriptor. A method spelling the
+    /// declaration's erasure is its realization; a narrower one (`contains(String)` of a
+    /// `Set<String>`) overrides it when `owner` applies the declaration to those types.
+    pub(super) fn overridden_type_safe_declaration(
+        &self,
+        owner: TypeName,
+        name: &str,
+        descriptor: &str,
+    ) -> Option<(TypeName, String)> {
+        if let Some((declaration, _)) = self.type_safe_builtin_declaration(owner, name, descriptor)
+        {
+            return Some((declaration, descriptor.to_owned()));
+        }
+        let erased = generic_erasure(descriptor).filter(|erased| erased != descriptor)?;
+        let class = self.cp.find_name(owner)?;
+        let (declaration, _) = self.type_safe_builtin_declaration(owner, name, &erased)?;
+        let applied = self.type_safe_builtin_override_params(
+            &class,
+            &self.member_class_formal_bounds(&class),
+            JavaMethod {
+                name,
+                descriptor: &erased,
+                parameter_nullability: &[],
+            },
+        )?;
+        takes_erasure_of(descriptor, &applied.params).then_some((declaration, erased))
     }
 
     /// The type-safe collection declaration `method` overrides, with its parameter types as `class`

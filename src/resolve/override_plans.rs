@@ -691,7 +691,10 @@ fn publish_inherited_interface_function_plans(
                     overridden,
                     overridden_owner: supertype.classifier,
                     overridden_semantic_role: declared.callable.semantic_role,
-                    collection_barrier: declared.callable.collection_barrier,
+                    collection_barrier: declared
+                        .callable
+                        .collection_barrier
+                        .filter(|barrier| !barrier.inherited),
                     overridden_is_interface: true,
                     name: name.clone().into_boxed_str(),
                     declared_parameters,
@@ -1348,7 +1351,10 @@ fn append_function_override_edges(
                 overridden,
                 overridden_owner: supertype.classifier,
                 overridden_semantic_role: declared.callable.semantic_role,
-                collection_barrier: declared.callable.collection_barrier,
+                collection_barrier: declared
+                    .callable
+                    .collection_barrier
+                    .filter(|barrier| !barrier.inherited),
                 overridden_is_interface,
                 name: name.into(),
                 declared_parameters,
