@@ -120,10 +120,18 @@ pub(super) fn emit(
         });
     if elements.len() == 1 && spreads[0] {
         if element_type.is_jvm_scalar() {
-            emit_primitive_copy(emitter, element_type, elements[0], temps.as_deref(), code);
+            emit_primitive_copy(
+                emitter,
+                array,
+                element_type,
+                elements[0],
+                temps.as_deref(),
+                code,
+            );
         } else {
             emit_reference_copy(
                 emitter,
+                array,
                 array_type,
                 elements[0],
                 temps.as_deref(),
@@ -234,13 +242,14 @@ fn element_box_adapter(components: &[Option<Ty>], index: usize, element_type: Ty
 /// stack array.
 fn emit_reference_copy(
     emitter: &mut Emitter<'_>,
+    array: NewArray<'_>,
     array_type: &Ty,
     element: u32,
     temps: Option<&[(u16, Ty, super::backend_temporaries::TemporaryLease)]>,
     narrow: bool,
     code: &mut CodeBuilder,
 ) {
-    place_array_and_length(emitter, element, temps, !narrow, code);
+    place_array_and_length(emitter, array, element, temps, !narrow, code);
     let copy = emitter.cw.methodref(
         "java/util/Arrays",
         "copyOf",
@@ -339,6 +348,7 @@ fn emit_primitive_spread(
 /// any other producer is stored once and then loaded twice.
 fn emit_primitive_copy(
     emitter: &mut Emitter<'_>,
+    array: NewArray<'_>,
     element_type: Ty,
     element: u32,
     temps: Option<&[(u16, Ty, super::backend_temporaries::TemporaryLease)]>,
@@ -350,7 +360,7 @@ fn emit_primitive_copy(
             .set_emit_error("primitive vararg spread has no platform copy".to_string());
         return;
     };
-    place_array_and_length(emitter, element, temps, false, code);
+    place_array_and_length(emitter, array, element, temps, false, code);
     let copy = emitter.cw.methodref(
         "java/util/Arrays",
         "copyOf",
@@ -392,8 +402,21 @@ fn is_nested_array_invoke_parameter(emitter: &Emitter<'_>, local: ExprId) -> boo
             })
 }
 
+/// The bytecode-inlined call that `element` narrows, when it is a coercion of one.
+fn narrowed_inlined_call(ir: &krusty::ir::IrFile, element: u32) -> Option<u32> {
+    match ir.expr(element) {
+        IrExpr::TypeOp {
+            op: krusty::ir::IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } if crate::line_numbers::is_bytecode_inlined_call(ir, *arg) => Some(*arg),
+        _ => None,
+    }
+}
+
 fn place_array_and_length(
     emitter: &mut Emitter<'_>,
+    array: NewArray<'_>,
     element: u32,
     temps: Option<&[(u16, Ty, super::backend_temporaries::TemporaryLease)]>,
     consumed_reference_copy: bool,
@@ -439,7 +462,15 @@ fn place_array_and_length(
     let ty = emitter.value_ty(element);
     let held = emitter.frame.enter_temp(TempRole::VarargArray, ty);
     let slot = held.slot();
+    let enclosing = std::mem::replace(
+        &mut emitter.operand_lines.array_temporary_initializer,
+        narrowed_inlined_call(emitter.ir, element),
+    );
     emitter.emit_value(element, code);
+    emitter.operand_lines.array_temporary_initializer = enclosing;
+    // The temporary is a variable declaration at the vararg's offsets: kotlinc marks its line at
+    // the store.
+    mark_array_line(emitter, array, code);
     store(ty, slot, code);
     let lease = emitter.lease_frame_temporary(held, ty);
     load(ty, slot, code);

@@ -261,19 +261,20 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                     }
                 }
             }
-            program_facts = match crate::resolve::for_checked_klib_bodies_reading(
-                platform,
-                bodies,
-                selected.iter().copied(),
-                &dispatched_classes,
-                &read_objects,
-            ) {
-                Ok(facts) => facts,
-                Err(error) => {
-                    diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
-                    return Vec::new();
-                }
-            };
+            program_facts =
+                match crate::compiler::checked_klib_bodies::for_checked_klib_bodies_reading(
+                    platform,
+                    bodies,
+                    selected.iter().copied(),
+                    &dispatched_classes,
+                    &read_objects,
+                ) {
+                    Ok(facts) => facts,
+                    Err(error) => {
+                        diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
+                        return Vec::new();
+                    }
+                };
             &program_facts
         }
     };
@@ -992,6 +993,12 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 !(bodies.is_synthetic_accessor(identity)
                     && platform.external_callable_by_dependency(identity).is_none())
             })
+            // The function standing for a library's `js(…)` function that no provider declares
+            // (an internal or file-private one) is called by this unit's bodies only.
+            .filter(|(identity, function)| {
+                !(unit.is_js_code_wrapper(*function)
+                    && platform.external_callable_by_dependency(identity).is_none())
+            })
             .map(|(identity, function)| (identity.clone(), function))
             .collect::<Vec<_>>();
         for (identity, function) in &closed {
@@ -1289,6 +1296,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             stems: anchor.stems,
             origins: anchor.origins,
             plugins_realized: false,
+            safe_call_equalities_folded: false,
         };
 
         // Reserve only identities this concrete unit has already proved it will publish. The
@@ -1644,6 +1652,11 @@ fn prepare_bodyless_externals(
     let mut visited = HashSet::default();
     while let Some(identity) = prep.pending.pop_front() {
         if !visited.insert(identity.clone()) {
+            continue;
+        }
+        // A function the host realizes as JavaScript has no emitted body whose callees need
+        // preparing, whatever its serialized body calls.
+        if capabilities.callees.js_external(&identity).is_some() {
             continue;
         }
         if let Some(target) = prep

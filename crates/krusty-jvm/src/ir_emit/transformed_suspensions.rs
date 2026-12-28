@@ -22,7 +22,7 @@ use krusty::jvm::bytecode_passes::coroutines::CoroutinePolicy;
 use krusty::jvm::classfile::{
     ClassWriter, CodeBuilder, CoroutineOutcome, CoroutineRequest, TransformedCoroutine,
 };
-use krusty::types::{Ty, TypeName};
+use krusty::types::{InlineExpansionMode, Ty, TypeName};
 
 /// The suspension points of the function being emitted, by call, with each callee's declared
 /// result, and the continuation reads written as fake continuations. Empty for every function the
@@ -886,6 +886,60 @@ impl Emitter<'_> {
         for read in &machine.block_continuations {
             self.transformed_suspensions.fake_continuations.remove(read);
         }
+    }
+
+    /// Leave unmarked, while a lambda of a body kept for inlining is emitted, the invokes in
+    /// `body` of a captured inline parameter: `captures` are the values the lambda captures, which
+    /// its body numbers first. Returns what [`Self::restore_inlined_invokes`] takes back.
+    pub(super) fn leave_captured_invokes_unmarked(
+        &mut self,
+        body: ExprId,
+        captures: &[ExprId],
+    ) -> Vec<ExprId> {
+        if !self.transformed_suspensions.kept_for_inlining {
+            return Vec::new();
+        }
+        let inline_captures: HashSet<u32> = captures
+            .iter()
+            .enumerate()
+            .filter(|(_, &capture)| match self.ir.expr(capture) {
+                IrExpr::GetValue(value) => self.is_inline_parameter_value(*value),
+                _ => false,
+            })
+            .filter_map(|(position, _)| u32::try_from(position).ok())
+            .collect();
+        let mut added = Vec::new();
+        let mut pending = vec![body];
+        while let Some(expression) = pending.pop() {
+            if let IrExpr::InvokeFunction { func, .. } = self.ir.expr(expression) {
+                if matches!(self.ir.expr(*func), IrExpr::GetValue(value) if inline_captures.contains(value))
+                    && self.transformed_suspensions.inlined.insert(expression)
+                {
+                    added.push(expression);
+                }
+            }
+            krusty::ir::for_each_child(&self.ir.exprs, expression, &mut |child| {
+                pending.push(child)
+            });
+        }
+        added
+    }
+
+    pub(super) fn restore_inlined_invokes(&mut self, added: Vec<ExprId>) {
+        for call in added {
+            self.transformed_suspensions.inlined.remove(&call);
+        }
+    }
+
+    /// Whether `value` of the function being written is one of its inline parameters.
+    fn is_inline_parameter_value(&self, value: u32) -> bool {
+        self.function.is_some_and(|fid| {
+            let receiver = u32::from(!self.ir.functions[fid as usize].is_static);
+            value.checked_sub(receiver).and_then(|parameter| {
+                let info = self.ir.facts(fid).params.as_ref()?;
+                info.expansion_modes.get(parameter as usize)
+            }) == Some(&InlineExpansionMode::Splice)
+        })
     }
 
     /// Whether the body is kept for an inlining caller, whose continuation it borrows: see

@@ -40,7 +40,7 @@ fn int_range_initialization_freezes_any_tostring() {
     let selected = constructor
         .klib_body_callable()
         .expect("IntRange constructor body");
-    let facts = crate::resolve::for_checked_klib_bodies(
+    let facts = crate::compiler::checked_klib_bodies::for_checked_klib_bodies(
         &libraries,
         libraries.declaration_bodies(),
         [selected],
@@ -103,7 +103,7 @@ fn a_reached_member_freezes_its_class_initialization() {
         .expect("Failure constructor body")
         .identity()
         .clone();
-    let facts = crate::resolve::for_checked_klib_bodies(
+    let facts = crate::compiler::checked_klib_bodies::for_checked_klib_bodies(
         &libraries,
         libraries.declaration_bodies(),
         [throw_on_failure
@@ -149,7 +149,7 @@ fn a_read_enum_freezes_its_inherited_dispatch_member() {
         .klib_body_callable()
         .expect("the comparison body")
         .identity();
-    let facts = crate::resolve::for_checked_klib_bodies_reading(
+    let facts = crate::compiler::checked_klib_bodies::for_checked_klib_bodies_reading(
         &libraries,
         libraries.declaration_bodies(),
         [],
@@ -186,7 +186,7 @@ fn successive_walks_extend_one_graph() {
     let progression = progression.klib_body_callable().expect("LongRange body");
 
     let together = libraries.for_compilation();
-    let both = crate::resolve::for_checked_klib_bodies(
+    let both = crate::compiler::checked_klib_bodies::for_checked_klib_bodies(
         &together,
         together.declaration_bodies(),
         [range, progression],
@@ -195,10 +195,14 @@ fn successive_walks_extend_one_graph() {
     .expect("both roots are checked");
 
     let shared = libraries.for_compilation();
-    let first =
-        crate::resolve::for_checked_klib_bodies(&shared, shared.declaration_bodies(), [range], &[])
-            .expect("the first root is checked");
-    let second = crate::resolve::for_checked_klib_bodies(
+    let first = crate::compiler::checked_klib_bodies::for_checked_klib_bodies(
+        &shared,
+        shared.declaration_bodies(),
+        [range],
+        &[],
+    )
+    .expect("the first root is checked");
+    let second = crate::compiler::checked_klib_bodies::for_checked_klib_bodies(
         &shared,
         shared.declaration_bodies(),
         [progression],
@@ -266,7 +270,7 @@ fn a_constructed_class_releases_the_interface_default_a_walked_call_implements()
         .klib_body_callable()
         .expect("Element.fold body")
         .identity();
-    let facts = crate::resolve::for_checked_klib_bodies(
+    let facts = crate::compiler::checked_klib_bodies::for_checked_klib_bodies(
         &libraries,
         libraries.declaration_bodies(),
         [
