@@ -149,3 +149,22 @@ fn an_integer_operator_expression_is_int_or_long_and_never_byte_or_short() {
                   fun negated(): Byte? = 1.unaryMinus()\n";
     common::assert_error_blocks_match_kotlinc(&[("test.kt", source)], &[]);
 }
+
+#[test]
+fn only_literals_and_operations_on_them_become_long() {
+    let source = "annotation class T(val ms: Long)\n\
+                  const val I = 3\n\
+                  @T(I) class A1\n\
+                  @T(I * 2) class A2\n\
+                  @T(1.toInt()) class A3\n\
+                  @T(\"ab\".length) class A4\n\
+                  val read: Long = I\n\
+                  val doubled: Long = 2 * I\n\
+                  val divided: Long = 1.floorDiv(2)\n\
+                  val compared: Long = 1.compareTo(2)\n\
+                  val code: Long = 'a'.code\n\
+                  val spelled: Long = (1 shl 2) and 3 or 4 xor 5\n\
+                  val named: Long = 1.plus(2) + 1.inv() + 1.unaryPlus()\n\
+                  val branched: Long = if (I > 0) 1 + 1 else 2\n";
+    common::assert_error_blocks_match_kotlinc(&[("test.kt", source)], &[]);
+}

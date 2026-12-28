@@ -147,13 +147,11 @@ pub(super) fn checked_integer_constant(
         return IntegerConstant::representative(&values);
     }
 
-    let ty = *context.expression_types.get(expression.0 as usize)?;
-    if contains_compare_member(context, expression) || contains_character_code(context, expression)
-    {
-        // The `Int` result of `compareTo` or of `Char.code` is an ordinary value, not an integer
-        // literal.
+    if !spells_integer_operation(context, expression) {
+        // A constant read, a conversion or any other call has an ordinary type, not a literal's.
         return None;
     }
+    let ty = *context.expression_types.get(expression.0 as usize)?;
     if let Some(constant) = checked_constant_expression(context, expression, ty) {
         return match (ty.non_null(), constant.value) {
             (Ty::Int, LibConst::Int(_))
@@ -165,8 +163,7 @@ pub(super) fn checked_integer_constant(
             }
             (Ty::Int, LibConst::Int(value)) => Some(IntegerConstant::Signed(value)),
             (Ty::UInt, LibConst::Int(value))
-                if matches!(context.file.expr(expression), Expr::UIntLit(_))
-                    || context.resolved_constants.contains_key(&expression) =>
+                if matches!(context.file.expr(expression), Expr::UIntLit(_)) =>
             {
                 Some(IntegerConstant::Unsigned(u64::from(value as u32)))
             }
@@ -180,43 +177,68 @@ pub(super) fn checked_integer_constant(
         .flatten()
 }
 
-/// Whether the operator/call tree under `expression` contains a `compareTo` call.
-fn contains_compare_member(context: CheckedConstantExpression<'_>, expression: ExprId) -> bool {
-    contains_scalar_member_operation(context, expression, |operation| {
-        matches!(
-            operation,
-            ScalarMemberOperation::Compare | ScalarMemberOperation::StringCompare
-        )
-    })
-}
-
-/// Whether the expression tree under `expression` reads `kotlin.Char.code`.
-fn contains_character_code(context: CheckedConstantExpression<'_>, expression: ExprId) -> bool {
-    if super::constant_evaluation::selected_character_code_receiver(context, expression).is_some() {
-        return true;
+/// Whether `expression` is written as integer literals joined by built-in arithmetic and bit
+/// operations. Only such an expression takes its type from where it is used.
+fn spells_integer_operation(context: CheckedConstantExpression<'_>, expression: ExprId) -> bool {
+    if let Some(branches) = integer_constant_branches(context.file, expression) {
+        return branches
+            .into_iter()
+            .all(|branch| spells_integer_operation(context, branch));
     }
     match context.file.expr(expression) {
-        Expr::Member { receiver, .. } => contains_character_code(context, *receiver),
+        Expr::IntLit(_) | Expr::UIntLit(_) => true,
+        Expr::Unary {
+            op: UnOp::Plus | UnOp::Neg,
+            operand,
+        } => spells_integer_operation(context, *operand),
+        Expr::Binary {
+            op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem,
+            lhs,
+            rhs,
+            ..
+        } => spells_integer_operation(context, *lhs) && spells_integer_operation(context, *rhs),
         Expr::Call { callee, args } => {
-            let receiver_matches = matches!(
-                context.file.expr(*callee),
-                Expr::Member { receiver, .. } if contains_character_code(context, *receiver)
-            );
-            receiver_matches
-                || args
+            let Expr::Member { receiver, .. } = context.file.expr(*callee) else {
+                return false;
+            };
+            selects_integer_operation(context, expression)
+                && spells_integer_operation(context, *receiver)
+                && args
                     .iter()
-                    .any(|&arg| contains_character_code(context, arg))
+                    .all(|&argument| spells_integer_operation(context, argument))
         }
-        Expr::Unary { operand, .. } => contains_character_code(context, *operand),
-        Expr::Binary { lhs, rhs, .. } => {
-            contains_character_code(context, *lhs) || contains_character_code(context, *rhs)
-        }
-        _ => integer_constant_branches(context.file, expression).is_some_and(|branches| {
-            branches
-                .into_iter()
-                .any(|branch| contains_character_code(context, branch))
-        }),
+        _ => false,
     }
+}
+
+/// Whether the call selected a built-in arithmetic or bit operation, however it is spelled.
+fn selects_integer_operation(context: CheckedConstantExpression<'_>, expression: ExprId) -> bool {
+    if matches!(
+        context.expr_lowers.get(&expression),
+        Some(super::ExprLowering::BuiltinUnaryCall { .. })
+    ) {
+        return true;
+    }
+    let Some(call) = context.resolved_calls.get(&expression) else {
+        return false;
+    };
+    matches!(
+        selected_scalar_operation(call),
+        Some(ScalarMemberOperation::Binary(_) | ScalarMemberOperation::Unary(_))
+    ) || matches!(
+        call.compiler_intrinsic(),
+        Some(
+            CompilerIntrinsic::PrimitiveUnary(_)
+                | CompilerIntrinsic::PrimitiveBinary(..)
+                | CompilerIntrinsic::PrimitiveBitAnd
+                | CompilerIntrinsic::PrimitiveBitOr
+                | CompilerIntrinsic::PrimitiveBitXor
+                | CompilerIntrinsic::PrimitiveBitNot
+                | CompilerIntrinsic::PrimitiveShiftLeft
+                | CompilerIntrinsic::PrimitiveShiftRight
+                | CompilerIntrinsic::PrimitiveUnsignedShiftRight
+        )
+    )
 }
 
 /// Whether the operator/call tree under `expression` contains an explicit call of a builtin
