@@ -105,6 +105,8 @@ pub(crate) struct SuspendLambdaClass {
     /// Whether the source lambda itself carried the `suspend` modifier, rather than only acquiring
     /// a suspend function type from its expected type.
     pub explicit_suspend: bool,
+    /// The lambda's result is an enhanced Java value, published with `EnhancedNullability`.
+    pub enhanced_result: bool,
     /// The lambda is a deep copy's, which has no declaration to record.
     pub deep_copy: bool,
 }

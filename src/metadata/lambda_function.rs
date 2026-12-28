@@ -8,9 +8,10 @@ use crate::ir::type_reflection::type_parameters_named_by;
 use crate::ir::IrTypeParameter;
 use crate::metadata::protobuf::Pb;
 use crate::metadata::type_encoder::{
-    encode_metadata_type_parameter, encode_type, MetadataTypeParameter, StringTable,
-    TypeParameterRef, TypeParameters,
+    encode_declared_type, encode_metadata_type_parameter, encode_type, MetadataTypeParameter,
+    StringTable, TypeParameterRef, TypeParameters,
 };
+use crate::spelling::Spelled;
 use crate::types::{Ty, TypeName};
 
 /// kotlinc's name for a lambda literal (`{ … }`).
@@ -56,6 +57,9 @@ pub struct LambdaFunction<'a> {
     /// Each value parameter's metadata name and type, in order.
     pub parameters: &'a [(&'a str, Ty)],
     pub result: Ty,
+    /// The result is an enhanced Java value: published as its not-null type with
+    /// `EnhancedNullability`, not as a platform type.
+    pub enhanced_result: bool,
     /// The declarations of the type parameters the function type names, directly or through their
     /// bounds.
     pub type_parameters: &'a [IrTypeParameter],
@@ -127,7 +131,20 @@ pub fn build(lambda: &LambdaFunction<'_>) -> Result<(Vec<u8>, Vec<String>), Stri
     let mut function = Pb::new();
     // Interned in the order kotlinc's serializer visits them.
     function.field_varint(2, strings.local(lambda.function_name) as u64); // Function.name = 2
-    let result = encode(&mut strings, lambda.result);
+    let result = if lambda.enhanced_result {
+        encode_declared_type(
+            &mut strings,
+            lambda.result.non_null(),
+            &Spelled {
+                enhanced_nullability: true,
+                ..Spelled::default()
+            },
+            &parameters,
+        )
+        .unwrap_or_else(|error| panic!("invalid lambda metadata type: {error}"))
+    } else {
+        encode(&mut strings, lambda.result)
+    };
     function.field_message(3, &result); // Function.return_type = 3
     for (id, parameter) in own.iter().enumerate() {
         let parameter = encode_metadata_type_parameter(

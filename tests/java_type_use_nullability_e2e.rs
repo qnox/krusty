@@ -422,6 +422,47 @@ fun first(input: Items): String = input.values().get(0)
 }
 
 #[test]
+fn lambda_result_of_a_marked_type_variable_is_published_as_enhanced() {
+    let java = [
+        (
+            "NullMarked.java",
+            "package org.jspecify.annotations;\n\
+             import java.lang.annotation.*;\n\
+             @Target(ElementType.TYPE) @Retention(RetentionPolicy.RUNTIME)\n\
+             public @interface NullMarked {}\n",
+        ),
+        (
+            "Values.java",
+            "package sample;\n\
+             @org.jspecify.annotations.NullMarked public final class Values {\n\
+                 public static <T> T identity(T value) { return value; }\n\
+             }\n",
+        ),
+    ];
+    let sources = java.map(|(name, source)| (name.to_owned(), source.to_owned()));
+    let (library, _) = common::javac_compile(&sources, &[]).expect("compile the Java fixture");
+    let source = r#"import sample.Values
+
+fun lambda(): suspend () -> Any = suspend { Values.identity("x") }
+"#;
+    let compared = common::compare_with_kotlinc_plugin_jdk_cp(
+        "MarkedLambdaResult",
+        source,
+        "MarkedLambdaResultKt",
+        &[library],
+        "1.8",
+        &[],
+    )
+    .expect("both compilers emit the Kotlin facade");
+    assert!(
+        compared.krusty_bytes == compared.reference_bytes,
+        "a lambda over a marked type variable result must match kotlinc:\nKrusty:\n{}\nkotlinc:\n{}",
+        compared.krusty,
+        compared.reference,
+    );
+}
+
+#[test]
 fn jspecify_method_can_restore_flexibility_inside_a_marked_class() {
     let java = [
         (

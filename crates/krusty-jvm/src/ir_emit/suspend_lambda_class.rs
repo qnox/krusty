@@ -560,6 +560,7 @@ fn lambda_metadata(
             receiver,
             parameters: &parameters,
             result: signature.ret,
+            enhanced_result: lambda.enhanced_result,
             type_parameters: &lambda.type_parameters,
             local_classifiers: &local_classifiers,
             enum_entry_bodies: &enum_entry_bodies,

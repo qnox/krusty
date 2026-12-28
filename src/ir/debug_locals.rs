@@ -255,6 +255,9 @@ pub struct IrLambdaOrigin {
     pub explicit_suspend: bool,
     /// Whether a suspend lambda's extension receiver directly declares `RestrictsSuspension`.
     pub restricted_receiver: bool,
+    /// Whether the body's result is a Java value enhanced to not-null: kotlinc publishes the
+    /// lambda's result with `EnhancedNullability` rather than as a platform type.
+    pub enhanced_result: bool,
     /// The naming walk's position for the class the lambda would compile to. A lambda spliced into
     /// an inline call writes no class, but a target spells its inline-depth marker from this
     /// provenance. The realized spelling stays in that target's own state.

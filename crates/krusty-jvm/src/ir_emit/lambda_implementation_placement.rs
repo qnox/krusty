@@ -257,6 +257,7 @@ mod tests {
                 form: IrLambdaForm::Literal,
                 explicit_suspend: false,
                 restricted_receiver: false,
+                enhanced_result: false,
                 class_provenance: None,
                 deep_copy: false,
             },
