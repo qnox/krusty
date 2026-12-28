@@ -1250,18 +1250,27 @@ kt_boolean kt_mutable_collection_add_all_reading_first(KRef self, KRef elements)
     return kt_collection_add_all(self, elements, true);
 }
 
-KRef kt_list_iterator(KRef list) {
-    const KType *type = &kt_type_list_iterator;
+static const KType *kt_list_iterator_type_of(KRef list) {
     if (kt_is_mutable_list(list)) {
-        type = &kt_type_array_list_iterator;
-    } else if (list->header.type == &kt_type_enum_entries) {
-        type = &kt_type_abstract_list_iterator;
+        return &kt_type_array_list_iterator;
     }
-    KListIterator *iterator = (KListIterator *)kt_gc_allocate(type, sizeof(KListIterator));
+    if (list->header.type == &kt_type_enum_entries) {
+        return &kt_type_abstract_list_iterator;
+    }
+    return &kt_type_list_iterator;
+}
+
+static void kt_list_iterator_fill(KListIterator *iterator, KRef list) {
     iterator->list = list;
     iterator->at = 0;
     iterator->last = -1;
     iterator->modifications = kt_list_version(list);
+}
+
+KRef kt_list_iterator(KRef list) {
+    KListIterator *iterator =
+        (KListIterator *)kt_gc_allocate(kt_list_iterator_type_of(list), sizeof(KListIterator));
+    kt_list_iterator_fill(iterator, list);
     return (KRef)iterator;
 }
 
@@ -2096,6 +2105,22 @@ KRef kt_iterable_with_index(KRef iterable) {
     KWithIndex *wrapper = (KWithIndex *)kt_gc_allocate(&kt_type_with_index, sizeof(KWithIndex));
     wrapper->source = iterable;
     return (KRef)wrapper;
+}
+
+/* `kt_iterable_iterator` for a `for` loop's own iterator, which only the loop's `hasNext()` and
+   `next()` ever see: one of the runtime's lists is walked by an iterator the caller keeps in its
+   frame (`frame` holds 32 bytes, aligned to 8), so the loop allocates nothing. The
+   frame is scanned with the rest of the stack, which keeps the list alive. Anything else is walked
+   as `kt_iterable_iterator` does, because only this runtime's list iterators are known never to let
+   themselves out. */
+KRef kt_iterable_iterator_in_frame(void *frame, KRef iterable) {
+    if (iterable != NULL && kt_is_runtime_list(iterable)) {
+        KListIterator *iterator = (KListIterator *)frame;
+        iterator->header.type = kt_list_iterator_type_of(iterable);
+        kt_list_iterator_fill(iterator, iterable);
+        return (KRef)iterator;
+    }
+    return kt_iterable_iterator(iterable);
 }
 
 KRef kt_iterable_iterator(KRef iterable) {
