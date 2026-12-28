@@ -1051,8 +1051,12 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                         .enumerate()
                         .map(|(rank, owner)| (owner, rank))
                         .collect::<HashMap<_, _>>();
+                    let parser_identities = compact_local_contexts
+                        .and_then(|contexts| contexts.get(i))
+                        .map(|context| context.parser_classifier_identities());
                     extend_header_lexical_nested_classifier_names(
                         file,
+                        parser_identities,
                         (&header_lexical_owner_ranks, internal),
                         &mut header_class_names,
                     );
@@ -1134,6 +1138,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                         let mut ext = header_class_names.clone();
                         extend_lexical_nested_classifier_names(
                             file,
+                            parser_identities,
                             &lexical_owner_ranks,
                             &mut ext,
                         );
@@ -1157,19 +1162,10 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                         // owners in one declaration scan; a nearer owner wins when names shadow.
                         extend_lexical_nested_classifier_names(
                             file,
+                            parser_identities,
                             &lexical_owner_ranks,
                             &mut ext,
                         );
-                        if let (Some(headers), Some(stub)) = (compact_headers, compact_classifier) {
-                            let context = compact_local_contexts
-                                .and_then(|contexts| contexts.get(i))
-                                .unwrap_or(&empty_local_context);
-                            for (simple, internal) in
-                                local_member_classifier_names(headers, context, stub.id)
-                            {
-                                ext.insert_name(simple, internal);
-                            }
-                        }
                         ext
                     };
                     resolve_class_body_annotation_references(
