@@ -78,6 +78,7 @@ fn remap_range(
     first_local: u16,
     liveness: &mut Option<BoundaryLiveness>,
     preprocessed_order: Option<&[(u16, u16)]>,
+    saved_stacks: &[SavedStack],
 ) -> Option<Remap> {
     let body = positions.instructions(nodes.clone());
     let mut sorter = Sorter::new(first_local);
@@ -89,6 +90,16 @@ fn remap_range(
     let mut instructions = Vec::new();
     for (offset, node) in method.nodes[nodes.clone()].iter().enumerate() {
         let Node::Insn(original) = node else { continue };
+        // The operands FixStack saved before the body opened, and the result they wait under,
+        // are not the body's locals: they keep the slots FixStack gave them, above everything the
+        // body uses.
+        let index = nodes.start + offset;
+        if saved_stacks
+            .iter()
+            .any(|stack| stack.saved_at < nodes.start && stack.restored.contains(&index))
+        {
+            continue;
+        }
         let mut changed = original.clone();
         let Some((slot, width)) = instruction_slot(&mut changed) else {
             continue;
@@ -175,7 +186,11 @@ fn preprocessed_slot_order(method: &MethodNode, scope: &InlineLocalRange) -> Vec
 
 /// Apply the ranges in close order. An inner lambda's laid-out slots become inputs to the outer
 /// lambda's sorter, as when the inliner inserts its node before visiting the enclosing body.
-fn sort_ranges(method: &mut MethodNode, preprocess: bool) -> (bool, BTreeSet<LabelId>) {
+fn sort_ranges(
+    method: &mut MethodNode,
+    preprocess: bool,
+    saved_stacks: &[SavedStack],
+) -> (bool, BTreeSet<LabelId>) {
     let ranges = std::mem::take(&mut method.inline_local_ranges);
     if ranges.is_empty() {
         return (false, BTreeSet::new());
@@ -212,6 +227,7 @@ fn sort_ranges(method: &mut MethodNode, preprocess: bool) -> (bool, BTreeSet<Lab
             scope.first_local,
             &mut liveness,
             order.as_deref(),
+            saved_stacks,
         ) else {
             continue;
         };
@@ -228,7 +244,7 @@ fn sort_ranges(method: &mut MethodNode, preprocess: bool) -> (bool, BTreeSet<Lab
 }
 
 fn sort_scoped_locals_with_mode(method: &mut MethodNode, preprocess: bool) -> bool {
-    let (changed, boundaries) = sort_ranges(method, preprocess);
+    let (changed, boundaries) = sort_ranges(method, preprocess, &[]);
     if !boundaries.is_empty() {
         method
             .nodes
@@ -402,6 +418,50 @@ fn preprocess_spliced_bodies(method: &mut MethodNode) -> bool {
     changed
 }
 
+/// One stack FixStack saved: where its operands were stored, and the nodes that restore them under
+/// the call's result (the result's own store and load included).
+struct SavedStack {
+    saved_at: usize,
+    restored: BTreeSet<usize>,
+}
+
+/// The stacks among `saved` (the nodes FixStack inserted), paired by nesting: a run of inserted
+/// nodes holding a load restores the stack the nearest earlier run of stores saved.
+fn saved_stacks(body: &EditableMethod, saved: &HashSet<NodeId>) -> Vec<SavedStack> {
+    let mut runs: Vec<(usize, Vec<usize>, bool)> = Vec::new();
+    let mut previous = None;
+    for (index, id) in body.insns.ids().into_iter().enumerate() {
+        if !saved.contains(&id) {
+            previous = None;
+            continue;
+        }
+        let loads = matches!(
+            body.insns.node(id),
+            Node::Insn(Insn::Var { op, .. }) if (0x15..=0x19).contains(op)
+        );
+        if previous.is_none() {
+            runs.push((index, Vec::new(), false));
+        }
+        let run = runs.last_mut().expect("a run was just opened");
+        run.1.push(index);
+        run.2 |= loads;
+        previous = Some(index);
+    }
+    let mut open: Vec<usize> = Vec::new();
+    let mut stacks = Vec::new();
+    for (start, indices, restores) in runs {
+        if !restores {
+            open.push(start);
+        } else if let Some(saved_at) = open.pop() {
+            stacks.push(SavedStack {
+                saved_at,
+                restored: indices.into_iter().collect(),
+            });
+        }
+    }
+    stacks
+}
+
 /// FixStack has materialized its reservations. Preserve the editable node identities, including
 /// the anchors already owned by the coroutine transformer. `saved` holds the nodes FixStack
 /// inserted to save a live operand stack.
@@ -410,7 +470,8 @@ pub(super) fn sort_after_fix_stack(body: &mut EditableMethod, saved: &HashSet<No
         return;
     }
     let mut method = body.snapshot();
-    let (changed, boundaries) = sort_ranges(&mut method, false);
+    let saved_stacks = saved_stacks(body, saved);
+    let (changed, boundaries) = sort_ranges(&mut method, false, &saved_stacks);
     if !changed {
         // No splice moved its locals here. A splice whose temporaries are not folded yet kept the
         // accesses kotlinc's preprocessed body no longer has, so the layout sorts it once they
