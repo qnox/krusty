@@ -395,6 +395,7 @@ pub use lambda_info::{LambdaCapture, LambdaInfo};
 mod overload_diagnostics;
 mod override_plans;
 mod override_results;
+mod override_visibility;
 mod parameter_defaults;
 use parameter_defaults::{DeclaredParameter, DefaultParameterChecks, ParameterDefaultFlow};
 mod platform_value_narrowing;
@@ -31612,12 +31613,26 @@ impl<'a> Checker<'a> {
                         overrides_super,
                         &candidates,
                     );
+                    if let Some(implementation) = implementation.as_ref() {
+                        self.check_function_override_visibility(
+                            (d, internal),
+                            m,
+                            implementation,
+                            &candidates,
+                        );
+                    }
                 }
                 if !self.signature_defaults_only
                     || default_owned_class
                     || self.has_selected_signature_default_class_init_or_property(d, cl)
                 {
                     self.check_final_property_overrides(&cl.body_props, &direct_supertypes);
+                    self.check_property_override_visibility(
+                        (d, internal),
+                        cl,
+                        receiver,
+                        &direct_supertypes,
+                    );
                 }
             }
             // Parser-hoisted classifiers nested inside a local class are separate arena

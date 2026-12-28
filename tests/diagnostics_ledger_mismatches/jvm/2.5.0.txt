@@ -4468,7 +4468,6 @@ compiler/testData/diagnostics/tests/scopes/invisibleInternalSetterAccessFromDeri
 compiler/testData/diagnostics/tests/scopes/invisibleSetter.kt
 compiler/testData/diagnostics/tests/scopes/kotlinAccessorsLikeFunctionsThrowJavaClass.kt
 compiler/testData/diagnostics/tests/scopes/kt1080.kt
-compiler/testData/diagnostics/tests/scopes/kt1248.kt
 compiler/testData/diagnostics/tests/scopes/kt151.kt
 compiler/testData/diagnostics/tests/scopes/kt1579.kt
 compiler/testData/diagnostics/tests/scopes/kt1579_map_entry.kt

@@ -148,16 +148,6 @@ struct VisibilityStatus {
     effective: Visibility,
 }
 
-/// A Java declaration with no access modifier is package-private; Kotlin has no such visibility
-/// for its own declarations, so an override of it takes `protected`, the visibility kotlinc
-/// normalizes package-private to (`JavaVisibilities.PackageVisibility.normalize()`).
-fn inheritable_visibility(visibility: Visibility) -> Visibility {
-    match visibility {
-        Visibility::PackagePrivate => Visibility::Protected,
-        visibility => visibility,
-    }
-}
-
 /// Permissiveness order, most permissive first: `public` > `internal` > `protected` > `private`.
 /// kotlinc instead reports `internal` and `protected` as incomparable (`Visibilities.compare`
 /// returns null). The choice is unreachable here: both live only on class members, a class has a
@@ -185,7 +175,7 @@ impl Status for VisibilityStatus {
             overridden
                 .iter()
                 .copied()
-                .map(inheritable_visibility)
+                .map(Visibility::normalized)
                 .min_by_key(|visibility| permissiveness(*visibility))
                 .unwrap_or_default()
         });

@@ -171,9 +171,13 @@ impl Checker<'_> {
 
     /// The classifier kotlinc names as the owner of `declaring`'s member seen from `class`: the
     /// nearest class on an inheritance path whose direct supertype on that path carries type
-    /// arguments, else `declaring` itself.
-    fn substituted_member_owner(&self, class: (DeclId, TypeName), declaring: TypeName) -> String {
-        let (declaration, internal) = class;
+    /// arguments, else `declaring` itself. The flag tells which of the two it is.
+    pub(super) fn member_owner_classifier(
+        &self,
+        class: (DeclId, TypeName),
+        declaring: TypeName,
+    ) -> (TypeName, bool) {
+        let (_, internal) = class;
         let mut queue = std::collections::VecDeque::from([(Ty::obj_name(internal), None)]);
         let mut seen = crate::fx_hash::HashSet::default();
         while let Some((current, substituting)) = queue.pop_front() {
@@ -182,13 +186,8 @@ impl Checker<'_> {
             };
             if current_name == declaring {
                 return match substituting {
-                    Some(owner) if owner == internal => self.declared_classifier_label(
-                        declaration,
-                        internal,
-                        self.file.is_anonymous_object_class(declaration),
-                    ),
-                    Some(owner) => super::access_control::owner_display(owner),
-                    None => super::access_control::owner_display(declaring),
+                    Some(owner) => (owner, true),
+                    None => (declaring, false),
                 };
             }
             if !seen.insert(current_name) {
@@ -204,7 +203,20 @@ impl Checker<'_> {
                 queue.push_back((supertype.non_null(), next));
             }
         }
-        super::access_control::owner_display(declaring)
+        (declaring, false)
+    }
+
+    /// [`Self::member_owner_classifier`] as the qualified name a message prints.
+    fn substituted_member_owner(&self, class: (DeclId, TypeName), declaring: TypeName) -> String {
+        let (declaration, internal) = class;
+        match self.member_owner_classifier(class, declaring) {
+            (owner, true) if owner == internal => self.declared_classifier_label(
+                declaration,
+                internal,
+                self.file.is_anonymous_object_class(declaration),
+            ),
+            (owner, _) => super::access_control::owner_display(owner),
+        }
     }
 
     /// Whether a source member is an `override`: by its modifier, or by the status a compiler

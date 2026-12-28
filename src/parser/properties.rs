@@ -110,6 +110,8 @@ impl Parser<'_> {
         let mut getter_span: Option<Span> = None;
         let mut getter_declaration_start = 0;
         let mut getter_inline = false;
+        let mut getter_visibility = None;
+        let mut getter_visibility_span = None;
         let mut getter_ty: Option<TypeRef> = None;
         let mut getter_annotations = Vec::new();
         let mut setter: Option<PropAccessor> = None;
@@ -261,7 +263,8 @@ impl Parser<'_> {
                         "expected '=' or '{' for a property getter".to_string(),
                     );
                 }
-                let _ = visibility; // getter visibility not modeled (rare); ignored
+                getter_visibility = visibility;
+                getter_visibility_span = visibility_span;
             } else {
                 // setter: optional `(param)` then optional body; `private set` has neither.
                 let (param, param_annotations) = self.parse_setter_param();
@@ -340,6 +343,8 @@ impl Parser<'_> {
             getter_declared,
             getter_span,
             getter_declaration_start,
+            getter_visibility,
+            getter_visibility_span,
             getter_inline,
             getter_ty,
             getter_annotations,

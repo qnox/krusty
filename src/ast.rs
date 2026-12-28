@@ -1406,6 +1406,10 @@ pub struct PropDecl {
     /// Byte offset of the first annotation, modifier, or keyword in the getter declaration.
     /// Kept separate from [`Self::getter_span`], whose diagnostic contract begins at `get`.
     pub getter_declaration_start: u32,
+    /// The visibility modifier written on the getter (`private get`), when it wrote one.
+    pub getter_visibility: Option<Visibility>,
+    /// The token of [`Self::getter_visibility`].
+    pub getter_visibility_span: Option<Span>,
     /// The getter carries the semantic `inline` modifier and must retain checked FIR for call sites.
     pub getter_inline: bool,
     /// An explicit getter return type (`get(): T`). Kept apart from the property's annotation so
