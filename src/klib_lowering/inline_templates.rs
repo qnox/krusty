@@ -74,6 +74,11 @@ pub struct TemplateCallees<'a> {
     /// or a declaration a compiler plugin replaces. A template keeps such a call as a call, even
     /// of an inline callable, as a source call keeps it.
     pub compiler_implemented: &'a dyn Fn(crate::fir::ExternalCallableId) -> bool,
+    /// The marker a plugin defines a dependency's inline function as, if any. A call of it in a
+    /// template stays where the template's call site can replace it with what the plugin plans
+    /// for the type argument that call expands the template for.
+    pub reified_marker:
+        &'a dyn Fn(&ExternalCallableRealization) -> Option<crate::ir::ReifiedMarkerFunction>,
 }
 
 impl TemplateCallees<'_> {
@@ -1318,6 +1323,9 @@ impl TemplateCalls<'_, '_> {
         );
         dependencies.active.remove(identity);
         let template = template?;
+        if let Some(marker) = (self.callees.reified_marker)(realization) {
+            ir.facts_mut(template.function).reified_marker = Some(marker);
+        }
         if !template.class_type_parameters.is_empty() {
             return Err(KlibBodyDeclineReason::UnsupportedOperation(
                 "a nested inline call that binds class type parameters",

@@ -127,6 +127,7 @@ fn official_serialized_closure_frames_keep_raw_and_prepared_ownership() {
                     source: &libraries,
                     dependency_facts: &hierarchy,
                     compiler_implemented: &|_| false,
+                    reified_marker: &|_| None,
                 },
             )
             .unwrap()
