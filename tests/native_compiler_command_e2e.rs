@@ -844,6 +844,13 @@ fn expect_box_through_written_library(program: &str) {
     }
     let modules = krusty::conformance::split_modules(program)
         .expect("the program is a valid // MODULE: graph");
+    // The JVM and kotlinc decide the answer first: both modules are one program there.
+    let whole = modules
+        .iter()
+        .flat_map(|module| module.files.iter().map(|(_, text)| text.as_str()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    common::expect_box_ok_with_stdlib(&whole, "writtenLibraryProgram");
     let [library, user] = modules.as_slice() else {
         panic!("the program is a library and its user");
     };

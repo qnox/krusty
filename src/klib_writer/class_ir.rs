@@ -1274,7 +1274,19 @@ fn prepared_delegated_property(
         getter,
         source_order: property.source_order,
     });
+    let field_annotations = super::annotation_ir::prepare_field(
+        class
+            .field_annotations
+            .iter()
+            .find(|annotations| annotations.field == property.name)
+            .map(|field| &field.annotations),
+        facts,
+    )?;
+    let accessor_annotations =
+        super::annotation_ir::prepare_accessors(ir.accessor_annotations.get(&id), false, facts)?;
     prepared.annotations = annotations;
+    prepared.set_field_annotations(field_annotations);
+    prepared.set_accessor_annotations(accessor_annotations);
     Some(prepared)
 }
 
