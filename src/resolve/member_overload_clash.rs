@@ -30,13 +30,14 @@ struct MemberOverloadKey {
 impl Checker<'_> {
     pub(super) fn check_conflicting_member_declarations(
         &mut self,
+        scope: &CheckerScope<'_>,
         class_decl: DeclId,
         owner: Option<TypeName>,
         cl: &ClassDecl,
     ) {
         let methods: Vec<&FunDecl> = cl.methods.iter().collect();
         self.check_conflicting_member_overloads(class_decl, owner, &methods);
-        self.check_conflicting_member_properties(class_decl, owner, cl);
+        self.record_member_property_declarations(scope, class_decl, owner, cl);
     }
 
     pub(super) fn check_conflicting_member_overloads(
@@ -105,68 +106,7 @@ impl Checker<'_> {
         }
     }
 
-    fn check_conflicting_member_properties(
-        &mut self,
-        class_decl: DeclId,
-        owner: Option<TypeName>,
-        cl: &ClassDecl,
-    ) {
-        let mut order = Vec::new();
-        let mut groups: HashMap<&str, Vec<Span>> = HashMap::default();
-        let primary = cl.props.iter().enumerate().filter_map(|(index, param)| {
-            param.is_property.then_some((
-                param.name.as_str(),
-                param.span,
-                self.member_property_declaration(class_decl, owner, index, true),
-            ))
-        });
-        let body = cl
-            .body_props
-            .iter()
-            .enumerate()
-            .filter_map(|(index, prop)| {
-                (prop.receiver.is_none() && prop.context_params.is_empty()).then_some((
-                    prop.name.as_str(),
-                    prop.name_span,
-                    self.member_property_declaration(class_decl, owner, index, false),
-                ))
-            });
-        for (name, span, declaration) in primary.chain(body) {
-            if let (Some(index), Some(declaration)) = (self.resolved_index, declaration) {
-                if index
-                    .declaration_applied_annotations(declaration)
-                    .iter()
-                    .any(crate::types::ResolvedAnnotation::is_deprecated_hidden)
-                {
-                    continue;
-                }
-            }
-            if !groups.contains_key(name) {
-                order.push(name);
-            }
-            groups.entry(name).or_default().push(span);
-        }
-        let mut reported = Vec::new();
-        for name in order {
-            let Some(mut spans) = groups.remove(name) else {
-                continue;
-            };
-            if spans.len() < 2 {
-                continue;
-            }
-            spans.sort_by_key(|span| (span.lo, span.hi));
-            for span in spans {
-                reported.push((span, format!("Conflicting declarations: {name}")));
-            }
-        }
-        reported.sort_by_key(|(span, _)| (span.lo, span.hi));
-        for (span, message) in reported {
-            self.diags
-                .error_named(span, crate::diag::names::REDECLARATION, message);
-        }
-    }
-
-    fn member_property_declaration(
+    pub(super) fn member_property_declaration(
         &self,
         class_decl: DeclId,
         owner: Option<TypeName>,

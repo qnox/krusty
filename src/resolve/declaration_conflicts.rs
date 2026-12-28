@@ -34,6 +34,10 @@ enum DeclarationShape {
     EnumEntry {
         enum_class: TypeName,
     },
+    MemberProperty {
+        ty: Ty,
+        mutable: bool,
+    },
 }
 
 struct RecordedDeclaration {
@@ -221,6 +225,76 @@ impl Checker<'_> {
         }
     }
 
+    /// Record the properties of the class `cl`, the ones its primary constructor declares and the
+    /// ones its body declares, as one scope. A primary property has the type its parameter
+    /// declares; a body property has the type its published signature resolved. A body property
+    /// without a published signature declares nothing a conflict can be listed from.
+    pub(super) fn record_member_property_declarations(
+        &mut self,
+        scope: &super::CheckerScope<'_>,
+        class_decl: crate::ast::DeclId,
+        owner: Option<TypeName>,
+        cl: &crate::ast::ClassDecl,
+    ) {
+        let Some(index) = self.resolved_index else {
+            return;
+        };
+        let is_hidden = |declaration| {
+            index
+                .declaration_applied_annotations(declaration)
+                .iter()
+                .any(crate::types::ResolvedAnnotation::is_deprecated_hidden)
+        };
+        let mut recorded = Vec::new();
+        for (position, parameter) in cl.props.iter().enumerate() {
+            if !parameter.is_property || parameter.span.lo == parameter.span.hi {
+                continue;
+            }
+            let declaration = self.member_property_declaration(class_decl, owner, position, true);
+            if declaration.is_some_and(is_hidden) {
+                continue;
+            }
+            let ty = self.type_ref_ty_silent(scope, &parameter.ty);
+            recorded.push((parameter.name.clone(), parameter.span, ty, parameter.is_var));
+        }
+        for (position, property) in cl.body_props.iter().enumerate() {
+            if property.receiver.is_some() || !property.context_params.is_empty() {
+                continue;
+            }
+            let Some(declaration) =
+                self.member_property_declaration(class_decl, owner, position, false)
+            else {
+                continue;
+            };
+            if is_hidden(declaration) {
+                continue;
+            }
+            let Some(ty) = index
+                .signature(declaration)
+                .map(|signature| signature.result.get())
+            else {
+                continue;
+            };
+            let mutable = index
+                .property_for_declaration(declaration)
+                .and_then(|property| index.property(property))
+                .is_some_and(|property| property.mutable);
+            recorded.push((property.name.clone(), property.name_span, ty, mutable));
+        }
+        let list = ScopeFrame::next();
+        for (name, name_span, ty, mutable) in recorded {
+            self.declaration_conflicts.record(
+                list,
+                ConflictSpace::MemberProperties,
+                &name,
+                RecordedDeclaration {
+                    name_span,
+                    shape: DeclarationShape::MemberProperty { ty, mutable },
+                },
+            );
+        }
+    }
+
     /// Report every group of declarations that share a name, once the file is checked.
     pub(super) fn report_declaration_conflicts(&mut self) {
         let recorded = std::mem::take(&mut self.declaration_conflicts.groups);
@@ -250,6 +324,11 @@ impl Checker<'_> {
                                         &source, &name, ty, vararg, defaulted,
                                     ),
                                     DeclarationShape::TypeParameter => name.clone(),
+                                    DeclarationShape::MemberProperty { ty, mutable } => {
+                                        declaration_rendering::member_property(
+                                            &source, &name, ty, mutable,
+                                        )
+                                    }
                                     DeclarationShape::EnumEntry { enum_class } => {
                                         declaration_rendering::enum_entry(
                                             &source, &name, enum_class,
@@ -259,7 +338,9 @@ impl Checker<'_> {
                             })
                             .collect(),
                         listing: match space {
-                            ConflictSpace::EnumEntries => GroupListing::OtherMembers,
+                            ConflictSpace::EnumEntries | ConflictSpace::MemberProperties => {
+                                GroupListing::OtherMembers
+                            }
                             _ => GroupListing::EveryMember,
                         },
                     }
