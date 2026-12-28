@@ -826,6 +826,29 @@ void kt_mutable_list_trim_to_size(KRef self) {
    `c.toArray()` first, so the same call appends the range; `read_first` asks for that, under
    `-Xfix-kotlinc-defects`. Either way `xs.addAll(xs)` doubles the list: its walk starts after the
    room is made, and reads only the elements that were there. */
+/* Kotlin/Native's `addAllInternal`: room for `count` elements first, then that many read from the
+   argument's iterator, which is never asked `hasNext`. */
+static void kt_list_append_counted(KRef self, KRef elements, kt_int count) {
+    KMutableList *list = (KMutableList *)self;
+    kt_int at = list->size;
+    for (kt_int added = 0; added < count; added++) {
+        kt_mutable_list_reserve(self);
+        kt_elements_of(list->elements)[list->size++] = NULL;
+    }
+    list->modifications++;
+    KRef iterator = kt_iterable_iterator(elements);
+    if (kt_raised()) {
+        return;
+    }
+    for (kt_int read = 0; read < count; read++) {
+        KRef element = kt_iterator_next(iterator);
+        if (kt_raised()) {
+            return;
+        }
+        kt_elements_of(list->elements)[at + read] = element;
+    }
+}
+
 static void kt_list_append_all(KRef self, KRef elements, kt_boolean read_first) {
     if (kt_mutable_list_refuses_write(self)) {
         return;
@@ -837,21 +860,7 @@ static void kt_list_append_all(KRef self, KRef elements, kt_boolean read_first) 
             return;
         }
         if (!read_first && !kt_is_sub_list(self)) {
-            KMutableList *list = (KMutableList *)self;
-            kt_int at = list->size;
-            for (kt_int added = 0; added < count; added++) {
-                kt_mutable_list_reserve(self);
-                kt_elements_of(list->elements)[list->size++] = NULL;
-            }
-            list->modifications++;
-            KRef iterator = kt_iterable_iterator(elements);
-            for (kt_int read = 0; read < count; read++) {
-                KRef element = kt_iterator_next(iterator);
-                if (kt_raised()) {
-                    return;
-                }
-                kt_elements_of(list->elements)[at + read] = element;
-            }
+            kt_list_append_counted(self, elements, count);
             return;
         }
         /* The array is a root across the allocations the appends make. */
@@ -869,6 +878,20 @@ static void kt_list_append_all(KRef self, KRef elements, kt_boolean read_first) 
                 return;
             }
         }
+        return;
+    }
+    /* A collection of the program's own. This runtime walks it until its iterator ends and never
+       asks its size. A program that asks for kotlinc-native's runtime gets that library's calls:
+       `size`, then `iterator()`, then that many `next()`
+       (`Quirk::ArrayListAddAllAsksItsArgumentsSize`). */
+    if (kt_library_quirk(KT_LIBRARY_ADD_ALL_ASKS_ITS_ARGUMENTS_SIZE) && elements != NULL &&
+        !kt_is_sub_list(self) && !kt_is_runtime_collection(elements) &&
+        kt_is_instance(elements, &kt_type_collection_interface)) {
+        kt_int count = kt_collection_size(elements);
+        if (kt_raised()) {
+            return;
+        }
+        kt_list_append_counted(self, elements, count);
         return;
     }
     KRef iterator = kt_iterable_iterator(elements);
@@ -1250,18 +1273,27 @@ kt_boolean kt_mutable_collection_add_all_reading_first(KRef self, KRef elements)
     return kt_collection_add_all(self, elements, true);
 }
 
-KRef kt_list_iterator(KRef list) {
-    const KType *type = &kt_type_list_iterator;
+static const KType *kt_list_iterator_type_of(KRef list) {
     if (kt_is_mutable_list(list)) {
-        type = &kt_type_array_list_iterator;
-    } else if (list->header.type == &kt_type_enum_entries) {
-        type = &kt_type_abstract_list_iterator;
+        return &kt_type_array_list_iterator;
     }
-    KListIterator *iterator = (KListIterator *)kt_gc_allocate(type, sizeof(KListIterator));
+    if (list->header.type == &kt_type_enum_entries) {
+        return &kt_type_abstract_list_iterator;
+    }
+    return &kt_type_list_iterator;
+}
+
+static void kt_list_iterator_fill(KListIterator *iterator, KRef list) {
     iterator->list = list;
     iterator->at = 0;
     iterator->last = -1;
     iterator->modifications = kt_list_version(list);
+}
+
+KRef kt_list_iterator(KRef list) {
+    KListIterator *iterator =
+        (KListIterator *)kt_gc_allocate(kt_list_iterator_type_of(list), sizeof(KListIterator));
+    kt_list_iterator_fill(iterator, list);
     return (KRef)iterator;
 }
 
@@ -1298,11 +1330,38 @@ KRef kt_list_list_iterator_from_start(KRef list) {
    Kotlin/Native does, and `map_mutated_source` declares the difference. */
 kt_boolean kt_list_iterator_has_next(KRef iterator) {
     const KListIterator *self = (const KListIterator *)iterator;
+    /* A list that holds its own storage answers its size from it: a loop asks this once per
+       element, and `kt_list_size` tells the shapes apart each time. */
+    const KType *shape = self->list->header.type;
+    if (shape == &kt_type_mutable_list) {
+        return self->at < ((const KMutableList *)self->list)->size;
+    }
+    if (shape == &kt_type_list) {
+        return self->at < kt_length_of(((const KList *)self->list)->elements);
+    }
     return self->at < kt_list_size(self->list);
 }
 
 KRef kt_list_iterator_next(KRef iterator) {
     KListIterator *self = (KListIterator *)iterator;
+    /* The step of a list that holds its own storage, when nothing is wrong: the list is as it was
+       when the walk began and the cursor is inside it. Everything else, including every error, is
+       the general path below. */
+    const KType *shape = self->list->header.type;
+    if (shape == &kt_type_mutable_list) {
+        const KMutableList *list = (const KMutableList *)self->list;
+        if (list->modifications == self->modifications && self->at >= 0 && self->at < list->size) {
+            self->last = self->at;
+            return kt_elements_of(list->elements)[self->at++];
+        }
+    } else if (shape == &kt_type_list) {
+        const KList *list = (const KList *)self->list;
+        if (self->modifications == 0 && self->at >= 0 &&
+            self->at < kt_length_of(list->elements)) {
+            self->last = self->at;
+            return kt_elements_of(list->elements)[self->at++];
+        }
+    }
     /* Checked BEFORE the bound, because that is the order the difference shows in: a `remove`
        during the walk can leave the cursor inside the shortened list, where the bound says nothing
        is wrong and Kotlin still raises. */
@@ -2096,6 +2155,22 @@ KRef kt_iterable_with_index(KRef iterable) {
     KWithIndex *wrapper = (KWithIndex *)kt_gc_allocate(&kt_type_with_index, sizeof(KWithIndex));
     wrapper->source = iterable;
     return (KRef)wrapper;
+}
+
+/* `kt_iterable_iterator` for a `for` loop's own iterator, which only the loop's `hasNext()` and
+   `next()` ever see: one of the runtime's lists is walked by an iterator the caller keeps in its
+   frame (`frame` holds 32 bytes, aligned to 8), so the loop allocates nothing. The
+   frame is scanned with the rest of the stack, which keeps the list alive. Anything else is walked
+   as `kt_iterable_iterator` does, because only this runtime's list iterators are known never to let
+   themselves out. */
+KRef kt_iterable_iterator_in_frame(void *frame, KRef iterable) {
+    if (iterable != NULL && kt_is_runtime_list(iterable)) {
+        KListIterator *iterator = (KListIterator *)frame;
+        iterator->header.type = kt_list_iterator_type_of(iterable);
+        kt_list_iterator_fill(iterator, iterable);
+        return (KRef)iterator;
+    }
+    return kt_iterable_iterator(iterable);
 }
 
 KRef kt_iterable_iterator(KRef iterable) {

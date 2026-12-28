@@ -71,6 +71,7 @@ impl BodyFirChecker<'_> {
             );
         }
         body.set_header_line(function.sig_line);
+        body.set_parameter_lines(&function.param_lines);
         body.set_debug_name(function.name.clone());
         body.set_type_parameters(self.local_function_type_parameters(function)?);
         if let Some(site) = self.file.local_function_lifting_sites.get(&statement) {
@@ -354,6 +355,12 @@ impl BodyFirChecker<'_> {
                     BodyCheckFailureKind::MissingStableCallTarget,
                 )
             })?;
+        // The receiver is implicit only when it is the call's own callee name: the selection the
+        // table keys by an explicit receiver expression belongs to that expression's own call.
+        let callee = match self.file.expr(expression) {
+            crate::ast::Expr::Call { callee, .. } => Some(*callee),
+            _ => None,
+        };
         Ok(FirExprKind::LocalCall {
             target,
             extension_receiver: selected
@@ -363,6 +370,7 @@ impl BodyFirChecker<'_> {
                         .info
                         .implicit_receiver_selections
                         .get(&receiver)
+                        .filter(|_| callee == Some(receiver))
                         .cloned()
                     {
                         let cause = self.expression_origin(expression)?;

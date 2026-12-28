@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::resolve::implicit_rungs::ImplicitRung;
+use crate::symbol_resolver::qualified_classifiers::ClassifierRootMode;
 
 /// The value a name selected, with the enum entry it denotes when the selected candidate is one.
 #[derive(Clone, Debug)]
@@ -151,9 +152,11 @@ impl ProductionSignatureSemantics<'_> {
                         .selected_super_member_property_result(scope, qualifier, name, demand)
                         .map(SelectedValue::plain);
                 }
-                if let Some(classifier) =
-                    self.qualified_classifier_or_source_alias(scope, qualifier)
-                {
+                if let Some(classifier) = self.qualified_classifier_or_source_alias(
+                    scope,
+                    qualifier,
+                    ClassifierRootMode::ExpressionQualifier,
+                ) {
                     // The enum qualifier's value is its companion, but `Enum.entries` is still the
                     // classifier property. `Enum.Companion.entries` names the companion member.
                     if let Some(result) =
@@ -545,7 +548,11 @@ impl ProductionSignatureSemantics<'_> {
                 // The authoritative classifier operation owns lexical declaration, inherited,
                 // and file/import scope priority, including enum-entry-owned nested declarations.
                 let classifier = self
-                    .qualified_classifier(scope, spelling)
+                    .qualified_classifier_or_source_alias(
+                        scope,
+                        spelling,
+                        ClassifierRootMode::ExpressionQualifier,
+                    )
                     .ok_or_else(Self::failure)?;
                 let Some(value) = self.classifier_value_type(classifier) else {
                     crate::trace_compiler!(

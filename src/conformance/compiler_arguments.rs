@@ -254,7 +254,7 @@ fn case_cli_arguments(
     }
     // A plugin corpus's directive loads that plugin, with the options its descriptor names.
     for corpus in super::plugin_corpus::enabled_by(src) {
-        arguments.extend(corpus.compiler_arguments(compiler, target.compilation_target())?);
+        arguments.extend(corpus.compiler_arguments(src, compiler, target.compilation_target())?);
     }
     Ok(arguments)
 }
