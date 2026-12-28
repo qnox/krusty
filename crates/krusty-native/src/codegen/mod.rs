@@ -187,6 +187,9 @@ pub struct CodegenModule {
     unimplementable_interface_members: krusty::fx_hash::HashMap<Vec<u8>, String>,
     /// What the files lowered so far declare; see [`lower::ProgramDeclarations`].
     program_declarations: lower::ProgramDeclarations,
+    /// How many source files the program has. A class can be extended only by a file of the
+    /// program, so with one file that file holds every override its members have.
+    program_source_files: usize,
     /// The exported entry answering each object instance and enum constant another file reads,
     /// linked by the instance (see `krusty::backend::instance_links`).
     instances: krusty::backend::module_links::ModuleLinks<
@@ -261,6 +264,7 @@ impl Backend for CraneliftBackend {
     }
 
     fn observe_program_sources(&self, state: &mut Self::State, sources: &[&CheckedIrFile<'_>]) {
+        state.program_source_files = sources.len();
         for file in sources {
             state
                 .program_declarations
@@ -409,7 +413,9 @@ impl Backend for CraneliftBackend {
         }
         // Every body now says which accesses it makes; record how each function uses its
         // parameters for the lowering to read.
-        file.ir.compute_function_flows();
+        // With one source file in the program, that file holds every override of its members.
+        file.ir
+            .compute_function_flows(state.program_source_files == 1);
         // The common realizations above add type operations; record what each KLIB platform
         // checks on them.
         file.ir.record_klib_checks();

@@ -150,7 +150,7 @@ impl BodyLowering<'_, '_, '_> {
             };
             let kept_in_frame = uses
                 .iter()
-                .all(|&(read, reader)| self.use_cannot_keep(reader, read, class));
+                .all(|&(read, reader)| self.use_cannot_keep(locals, reader, read, class, 0));
             if kept_in_frame {
                 constructions.insert(construction);
             }
@@ -160,7 +160,14 @@ impl BodyLowering<'_, '_, '_> {
 
     /// Whether `reader`, the node that holds the local read `read`, cannot keep the object: a
     /// field access, or one argument of a direct call whose parameter never escapes.
-    fn use_cannot_keep(&self, reader: ExprId, read: ExprId, class: ClassId) -> bool {
+    fn use_cannot_keep(
+        &self,
+        locals: &LocalUses,
+        reader: ExprId,
+        read: ExprId,
+        class: ClassId,
+        depth: u32,
+    ) -> bool {
         use krusty::ir::{Callee, Escape};
         let ir = self.file.ir;
         let never = |function: krusty::ir::FunId, position: usize| {
@@ -169,6 +176,25 @@ impl BodyLowering<'_, '_, '_> {
                 .is_some_and(|flow| flow.escape == Escape::Never)
         };
         match ir.expr(reader) {
+            // A local that only copies the object, never reassigned: its reads are the object's.
+            IrExpr::Variable {
+                index,
+                init: Some(init),
+                ..
+            } if *init == read
+                && depth < 4
+                && locals
+                    .declarations
+                    .get(index)
+                    .is_some_and(|inits| inits.len() == 1)
+                && !locals.assigned.contains(index) =>
+            {
+                locals.uses.get(index).is_some_and(|uses| {
+                    uses.iter().all(|&(copy, holder)| {
+                        self.use_cannot_keep(locals, holder, copy, class, depth + 1)
+                    })
+                })
+            }
             IrExpr::GetField { receiver, .. } => *receiver == read,
             IrExpr::SetField {
                 receiver, value, ..
@@ -192,6 +218,37 @@ impl BodyLowering<'_, '_, '_> {
                         .position(|&arg| arg == read)
                         .is_some_and(|position| never(*function, position))
             }
+            // A virtual call of a declaration of this module, as the checker selected it: the
+            // fact on the declaration is what every implementation the program holds does.
+            IrExpr::Call {
+                callee,
+                dispatch_receiver: Some(receiver),
+                args,
+            } => {
+                let Callee::Virtual {
+                    module_target: Some(target),
+                    ..
+                } = &**callee
+                else {
+                    return false;
+                };
+                let Some(&function) = ir.checked_callable_functions.get(target) else {
+                    return false;
+                };
+                let held_as_argument = args.iter().filter(|&&arg| arg == read).count();
+                let held_as_receiver = usize::from(*receiver == read);
+                if held_as_argument + held_as_receiver != 1 {
+                    return false;
+                }
+                let position = if held_as_receiver == 1 {
+                    0
+                } else {
+                    1 + args.iter().position(|&arg| arg == read).expect("counted")
+                };
+                never(function, position)
+            }
+            // A member call of this file: the fact on the member is what every implementation the
+            // program holds does, and a member something may extend has none unless they are all known.
             IrExpr::MethodCall {
                 class: owner,
                 index,
@@ -199,15 +256,27 @@ impl BodyLowering<'_, '_, '_> {
                 args,
                 ..
             } => {
-                let declaration = &ir.classes[*owner as usize];
-                let Some(&function) = declaration.methods.get(*index as usize) else {
+                let Some(&function) = ir.classes[*owner as usize].methods.get(*index as usize)
+                else {
                     return false;
                 };
-                *owner == class
-                    && krusty::ir::is_dispatch_final(declaration)
-                    && *receiver == read
-                    && !args.contains(&Some(read))
-                    && never(function, 0)
+                let held_as_argument = args.iter().filter(|&&arg| arg == Some(read)).count();
+                let held_as_receiver = usize::from(*receiver == read);
+                if held_as_argument + held_as_receiver != 1 {
+                    return false;
+                }
+                let position = if held_as_receiver == 1 {
+                    if *owner != class {
+                        return false;
+                    }
+                    0
+                } else {
+                    1 + args
+                        .iter()
+                        .position(|&arg| arg == Some(read))
+                        .expect("counted")
+                };
+                never(function, position)
             }
             _ => false,
         }
@@ -278,8 +347,23 @@ impl BodyLowering<'_, '_, '_> {
             || declaration.is_inner_class
             || declaration.is_local_class
             || declaration.is_anonymous_object);
-        let only_stores_parameters = declaration.init_body.is_none()
-            && !declaration.explicit_param_stores
+        // The constructor may run property initializers and `init` blocks as long as they only
+        // read and write the object's own fields: `this` (value 0) never reaches a call.
+        let init_keeps_this = declaration.init_body.is_none_or(|body| {
+            LocalUses::of(self.file.ir, body)
+                .uses
+                .get(&0)
+                .into_iter()
+                .flatten()
+                .all(|&(read, reader)| match self.file.ir.expr(reader) {
+                    IrExpr::GetField { receiver, .. } => *receiver == read,
+                    IrExpr::SetField {
+                        receiver, value, ..
+                    } => *receiver == read && *value != read,
+                    _ => false,
+                })
+        });
+        let only_stores_parameters = init_keeps_this
             && declaration.constructor_prefix_count == 0
             && declaration.pre_super_param_fields.is_empty()
             && declaration.super_args.is_empty()
