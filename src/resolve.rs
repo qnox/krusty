@@ -22930,6 +22930,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         symbolic_signature_inference: false,
         postponed_call_constraints: Vec::new(),
         postponed_argument_depth: 0,
+        unshaped_argument: None,
         omit_unshaped_any_receiver_type: 0,
         expected_provenance: Default::default(),
         expectation_frames: Vec::new(),
@@ -24922,6 +24923,8 @@ struct Checker<'a> {
     /// constraints, but it cannot finalize an inference diagnostic; the selected argument check
     /// immediately following overload selection owns that decision.
     postponed_argument_depth: usize,
+    /// The argument being checked before its call's parameter is selected: no consumer reaches it yet.
+    unshaped_argument: Option<ExprId>,
     /// Diagnostic-recovery depth for a lambda whose selected generic call could not determine its
     /// input type. Such an input is checked as `Any` only to expose body errors; kotlinc does not
     /// print that recovery placeholder as an explicit receiver type.

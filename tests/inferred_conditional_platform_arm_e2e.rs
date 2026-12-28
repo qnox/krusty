@@ -201,3 +201,36 @@ fn a_plain_java_arm_of_a_conditional_with_no_expected_type_is_checked_like_kotli
         "PlainConditionalPlatformArmKt",
     );
 }
+
+const FLEXIBLE_CONSUMER: &str = r#"import java.util.Optional
+
+class Scope<T, B>(val value: T) {
+    infix fun returns(v: T): Int = 1
+}
+
+class Mock {
+    fun <T> every(block: Mock.() -> T): Scope<T, Unit> = Scope(block(this))
+}
+
+fun platformLedArgument(m: Mock, s: String?): Int =
+    m.every { Optional.ofNullable(s) } returns
+        if (s != null) Optional.of(s) else Optional.empty()
+
+fun platformLedReversed(m: Mock, s: String?): Int =
+    m.every { Optional.ofNullable(s) } returns
+        if (s == null) Optional.empty() else Optional.of(s)
+
+fun box(): String {
+    val m = Mock()
+    return if (platformLedArgument(m, "a") + platformLedReversed(m, null) == 2) "OK" else "fail"
+}
+"#;
+
+#[test]
+fn a_java_led_conditional_passed_to_a_type_variable_parameter_is_not_checked_like_kotlinc() {
+    common::assert_class_code_matches_kotlinc(
+        "FlexibleConsumerConditional",
+        FLEXIBLE_CONSUMER,
+        "FlexibleConsumerConditionalKt",
+    );
+}
