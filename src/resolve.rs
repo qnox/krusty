@@ -524,7 +524,6 @@ mod constructor_receiver_frames;
 use constructor_property_writes::InitializedProperty;
 mod lexical_receivers;
 mod primary_constructor_arguments;
-mod smart_cast_local_declaration;
 mod source_constructors;
 mod source_package;
 mod stable_path;
@@ -13124,11 +13123,8 @@ impl<'a> Checker<'a> {
                     .unwrap_or(it.approximate_captures()),
                 _ => it.approximate_captures(),
             },
-            None => self
-                .smart_cast_initializer_declared_ty(scope, init, it)
-                .unwrap_or(it.approximate_captures()),
+            None => self.smart_cast_initializer_declared_ty(scope, init, it),
         };
-        let smart_cast_declared = declared.is_none() && !is_var && bind != it;
         if declared.is_none() {
             self.narrow_enhanced_value(bind, init);
         }
@@ -13189,11 +13185,7 @@ impl<'a> Checker<'a> {
             self.local_properties
                 .record_initializer_narrowing(flow_identity, bind);
         }
-        if smart_cast_declared && bind != it.approximate_captures() {
-            self.local_properties
-                .record_initializer_narrowing(flow_identity, bind);
-            self.narrow_local_to_initializer_proof(scope, &name, it);
-        }
+        self.keep_smart_cast_local(scope, &name, flow_identity, (declared, is_var), (bind, it));
         if deferred {
             self.local_initialization.declare_deferred(s, flow_identity);
         }
