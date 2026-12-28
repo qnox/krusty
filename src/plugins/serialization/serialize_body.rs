@@ -536,7 +536,14 @@ impl SerializeBody<'_> {
                         def
                     }
                 };
-                let neq = ir.add_expr(IrExpr::primitive_bin_op(crate::ir::IrBinOp::Ne, cur, def));
+                // The comparison a source `value.x != default` is: the checked mode of the
+                // property's own type, so a reference compares structurally on every backend.
+                let neq = ir.add_expr(IrExpr::Equality {
+                    op: crate::ir::IrBinOp::Ne,
+                    mode: crate::types::EqualityMode::of_source_operands(*ty, *ty),
+                    lhs: cur,
+                    rhs: def,
+                });
                 // kotlinc's generated comparison carries the class's own line, which marks the
                 // call that decides it after a default that stands on a later line.
                 let class_line = ir.classes[foo_id as usize].decl_start_line;
