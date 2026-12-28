@@ -150,7 +150,7 @@ pub(super) fn route(
         return Routed::Failed;
     }
     // kotlinc maps a `Unit` function's implicit return to the body's closing `}`.
-    ensure_fallthrough_return(ir, fid, body, unit_return);
+    ensure_fallthrough_return(ir, fid, body, unit_return, route.suspend_set);
 
     // A function only ever inlined is never called: no continuation class re-enters it, so
     // leave continuation naming and declaration paths unset.
