@@ -1410,13 +1410,17 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                                 .map(|(_, types)| types)
                         })
                         .unwrap_or_else(|| selected_argument_types.clone());
+                    let parameter_by_argument =
+                        Self::selected_argument_parameters(&selected, arguments, trailing_lambda);
+                    let selected_types = crate::resolve::selected_literal_arguments::as_selected(
+                        selected_types,
+                        arguments,
+                        &parameter_by_argument,
+                        &callable.params,
+                    );
                     return Some((
                         SelectedTopLevelCall::Callable {
-                            parameter_by_argument: Self::selected_argument_parameters(
-                                &selected,
-                                arguments,
-                                trailing_lambda,
-                            ),
+                            parameter_by_argument,
                             source: selected.source_key,
                             declaration: selected.stable_declaration,
                             selection: Box::new(SelectedSignature::of_call(&selected, &callable)),
@@ -1588,6 +1592,12 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                             &parameters,
                             &selected_argument_types,
                         );
+                        let adapted_kinds =
+                            crate::resolve::selected_literal_arguments::kinds_as_selected(
+                                &argument_kinds,
+                                arguments,
+                                &selected_argument_types,
+                            );
                         let result = self.apply_demanded_source_callable(
                             scope,
                             source,
@@ -1597,7 +1607,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                                 arguments: &selected_argument_types,
                                 argument_kinds: (!trailing_lambda
                                     && arguments.iter().all(|argument| argument.name.is_none()))
-                                .then_some(argument_kinds.as_slice()),
+                                .then_some(adapted_kinds.as_slice()),
                                 explicit_type_arguments: &resolved_type_arguments,
                                 expected: expected.map(crate::fir::ResolvedTy::get),
                             },

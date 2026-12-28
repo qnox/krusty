@@ -28,3 +28,22 @@ pub(crate) fn as_selected(
     }
     types
 }
+
+/// `kinds` with each literal argument carrying the type the selection adapted it to.
+pub(crate) fn kinds_as_selected(
+    kinds: &[CallArgKind],
+    arguments: &[ResolvedSigCallArgument<'_>],
+    types: &[Ty],
+) -> Vec<CallArgKind> {
+    kinds
+        .iter()
+        .zip(arguments)
+        .zip(types)
+        .map(|((kind, argument), &ty)| match argument.integer_literal {
+            Some(constant) if kind.is_integer_literal() => {
+                CallArgKind::integer_constant(ty, constant)
+            }
+            _ => kind.clone(),
+        })
+        .collect()
+}
