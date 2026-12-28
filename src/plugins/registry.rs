@@ -1615,9 +1615,6 @@ mod tests {
         assert!(msg.contains("unsupported"));
     }
 
-    /// A driver that runs a module-IR host hands it the jar of a plugin krusty neither reimplements
-    /// nor substitutes, instead of refusing the compilation. Which jars those are is the registry's
-    /// answer, from the registrars the jars declare; krusty starts nothing itself.
     #[test]
     fn a_driver_hosting_every_plugin_receives_the_jars_krusty_would_substitute() {
         for plugin_id in [ALLOPEN_PLUGIN_ID, COMPOSE_PLUGIN_ID, POWER_ASSERT_PLUGIN_ID] {
@@ -1649,6 +1646,9 @@ mod tests {
         }
     }
 
+    /// A driver that runs a module-IR host hands it the jar of a plugin krusty neither reimplements
+    /// nor substitutes, instead of refusing the compilation. Which jars those are is the registry's
+    /// answer, from the registrars the jars declare; krusty starts nothing itself.
     #[test]
     fn a_driver_with_a_module_ir_host_receives_the_jar_of_a_plugin_krusty_does_not_implement() {
         let jar = plugin_jar("widget-compiler-plugin.jar", &[WIDGET_REGISTRAR]);

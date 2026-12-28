@@ -84,8 +84,6 @@ mod native_dependency_body_conversions;
 mod native_dependency_crossinline_storage;
 #[path = "native_dependency_default_lambda_twice.rs"]
 mod native_dependency_default_lambda_twice;
-#[path = "common/sam_with_receiver_program.rs"]
-mod sam_with_receiver_program;
 #[path = "native_dependency_delegated_property_setter.rs"]
 mod native_dependency_delegated_property_setter;
 #[path = "native_dependency_file_private_class_properties.rs"]
@@ -108,5 +106,7 @@ mod reference_invocation_support;
 mod reference_recording_support;
 #[path = "common/reference_targets/wasm_program.rs"]
 mod reference_wasm_program;
+#[path = "common/sam_with_receiver_program.rs"]
+mod sam_with_receiver_program;
 #[path = "serialization_conformance.rs"]
 mod serialization_conformance;

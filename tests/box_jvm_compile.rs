@@ -565,13 +565,7 @@ fn compile_source(
         &mut diags,
     );
     let backend = options.jvm_backend(cp);
-    let outputs = emit_jvm_analysis(
-        analysis,
-        &stems,
-        &backend,
-        &resolved_plugins,
-        &mut diags,
-    )?;
+    let outputs = emit_jvm_analysis(analysis, &stems, &backend, &resolved_plugins, &mut diags)?;
     T_EMIT.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
     emitted(
         outputs,
@@ -903,13 +897,7 @@ fn compile_blocks_mixed(
         &mut diags,
     );
     let backend = options.jvm_backend(cp);
-    let outputs = emit_jvm_analysis(
-        analysis,
-        &stems,
-        &backend,
-        &resolved_plugins,
-        &mut diags,
-    )?;
+    let outputs = emit_jvm_analysis(analysis, &stems, &backend, &resolved_plugins, &mut diags)?;
     emitted(outputs, module, &inputs, &stems, &diags)
 }
 

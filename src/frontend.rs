@@ -2118,7 +2118,11 @@ where
         .and_then(|queries| queries.take_refusal())
     {
         diags.set_file(0);
-        diags.error_kind(Span::new(0, 0), crate::diag::DiagnosticKind::PluginRefusal, message);
+        diags.error_kind(
+            Span::new(0, 0),
+            crate::diag::DiagnosticKind::PluginRefusal,
+            message,
+        );
     }
     diags.collapse_duplicates_from(diagnostics_start);
     let analysis = SourceSetAnalysis {

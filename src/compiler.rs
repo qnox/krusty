@@ -337,7 +337,11 @@ fn emit_analyzed_into<B: Backend>(
     match queries.and_then(|queries| queries.take_refusal()) {
         Some(message) => {
             diags.set_file(0);
-            diags.error_kind(Span::new(0, 0), crate::diag::DiagnosticKind::PluginRefusal, message);
+            diags.error_kind(
+                Span::new(0, 0),
+                crate::diag::DiagnosticKind::PluginRefusal,
+                message,
+            );
             None
         }
         None => checked,

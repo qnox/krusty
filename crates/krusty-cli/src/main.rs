@@ -982,11 +982,12 @@ pub fn compile(opts: &cli::Options, stderr: Printed<'_>) -> Result<usize, Compil
                     .has("ConcurrentMapPurelyImplemented"),
             )
     });
-    let platform =
-        krusty::frontend::PlatformProvider::jvm(libraries).with_native_plugins(match &started_host {
+    let platform = krusty::frontend::PlatformProvider::jvm(libraries).with_native_plugins(
+        match &started_host {
             Some(started) => started.attach_frontend(plugins.native),
             None => plugins.native,
-        });
+        },
+    );
     let source_inputs = opts
         .sources
         .iter()
