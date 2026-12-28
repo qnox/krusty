@@ -1458,6 +1458,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// The cell a captured `var` lives in, so the closure and the frame that made it share one.
     pub(super) fn ref_new(
         &mut self,
+        id: krusty::ir::ExprId,
         elem: Ty,
         init: Option<u32>,
     ) -> Result<Option<Value>, Unsupported> {
@@ -1474,7 +1475,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         if self.terminated {
             return Ok(None);
         }
-        let holder = self.allocate(descriptor, instance_size)?;
+        let holder = if self.stack_objects.contains(&id) {
+            self.allocate_in_frame(descriptor, instance_size)
+        } else {
+            self.allocate(descriptor, instance_size)?
+        };
         if let Some(value) = value {
             self.builder
                 .ins()
