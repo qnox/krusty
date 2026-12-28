@@ -59,8 +59,8 @@ pub(crate) fn change_boxing(method: &mut EditableMethod) {
             id,
             Node::Insn(Insn::Method {
                 op: INVOKESTATIC,
-                owner: BOXING_CLASS.to_string(),
-                name: boxing.to_string(),
+                owner: BOXING_CLASS.to_string().into(),
+                name: boxing.to_string().into(),
                 desc,
                 interface: false,
             }),

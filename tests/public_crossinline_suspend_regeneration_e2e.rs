@@ -93,3 +93,34 @@ fn a_flow_map_over_callable_references_regenerates_its_objects_like_kotlinc() {
         }
     }
 }
+
+const RESULT_COMPANION: &str =
+    include_str!("box_regressions/continuationLambdaMapsResultCompanion.kt");
+const RESULT_COMPANION_STEM: &str = "continuation_lambda_maps_result_companion";
+
+#[test]
+fn a_lambda_moved_into_a_continuation_object_keeps_its_nested_classes_in_the_host_class() {
+    let jdk = common::jdk_modules();
+    let cp = [common::stdlib_jar(), jdk.clone()];
+    assert_eq!(
+        common::compile_and_run_box(RESULT_COMPANION, "Main", &cp, Some(jdk.as_path()))
+            .expect("the program must compile and run"),
+        "OK"
+    );
+    let facade = "Continuation_lambda_maps_result_companionKt";
+    for class in [
+        facade.to_string(),
+        format!("{facade}$box$$inlined$Continuation$1"),
+    ] {
+        match common::byte_diff_against_kotlinc_cp(
+            RESULT_COMPANION_STEM,
+            RESULT_COMPANION,
+            &class,
+            &[common::stdlib_jar()],
+        ) {
+            None => eprintln!("skip ({class}: reference toolchain unavailable)"),
+            Some(Ok(())) => {}
+            Some(Err(e)) => panic!("{e}"),
+        }
+    }
+}

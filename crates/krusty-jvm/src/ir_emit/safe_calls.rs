@@ -118,8 +118,17 @@ impl Emitter<'_> {
             {
                 return true;
             }
+            // A lambda's body is its own codegen in kotlinc (a spliced one is expanded where the
+            // call places it), so a suspension in it never sits between the guard's load and the
+            // selector's.
+            let body = match self.ir.expr(expression) {
+                IrExpr::Lambda { inline_body, .. } => *inline_body,
+                _ => None,
+            };
             krusty::ir::for_each_child(&self.ir.exprs, expression, &mut |child| {
-                pending.push(child);
+                if Some(child) != body {
+                    pending.push(child);
+                }
             });
         }
         false

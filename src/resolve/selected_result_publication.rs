@@ -495,7 +495,15 @@ impl CompactSelectedResultPublication {
                     .get(index)
                     .copied()
                     .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")));
-                let bound = if !explicit_type_arguments.is_empty() && bound.is_platform_nullable() {
+                // A variable no constructor parameter mentions has no Java usage to take flexibility
+                // from: the enclosing call solves it (`collect(s, ArrayList())`), as for explicit
+                // arguments.
+                let unmentioned = !parameters.iter().any(|parameter| {
+                    crate::types::ty_mentions_param(*parameter, std::slice::from_ref(formal))
+                });
+                let bound = if (!explicit_type_arguments.is_empty() || unmentioned)
+                    && bound.is_platform_nullable()
+                {
                     Ty::nullable(bound.platform_lower_bound())
                 } else {
                     bound
