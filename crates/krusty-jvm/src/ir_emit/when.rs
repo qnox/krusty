@@ -636,7 +636,12 @@ impl Emitter<'_> {
                 .rev()
                 .find(|(_, body)| !self.diverges(*body));
             if let Some((_, last)) = last {
-                self.discarded_values.dropped(self.ir.source_line(*last));
+                let line = self
+                    .ir
+                    .source_line(*last)
+                    .filter(|&line| line != 0)
+                    .map(|line| self.mapped_expression_line(*last, line));
+                self.discarded_values.dropped(line);
             }
         }
         discard_joined_value(keeps_value, result_ty, code);
