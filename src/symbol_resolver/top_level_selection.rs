@@ -552,9 +552,10 @@ impl SymbolResolver<'_> {
         let semantic = o.semantic_signature();
         let mut bindings = seeded_gsig_binds(&semantic, type_args);
         let value_count = semantic.params.len().saturating_sub(o.context_count);
-        let inferred = infer_generic_call_bindings_from_symbols(
+        let inferred = infer_call_bindings_adapting_integer_literals(
             &self.src,
             &semantic,
+            None,
             args.iter()
                 .enumerate()
                 .filter_map(|(argument_index, argument)| {
@@ -581,6 +582,7 @@ impl SymbolResolver<'_> {
                         parameter,
                         argument.inference_type(&self.src, expected),
                         whole_array,
+                        argument,
                     ))
                 }),
             o.call_sig.vararg_index,
