@@ -92,13 +92,12 @@ pub(super) fn materialize_top_level_delegate(
     // conventions against, and every operand built from it carries that one answer.
     let property_reference_ty = plan.property_reference_type.get();
     let metadata = MetadataReference::of(&plan);
-    // kotlinc maps the delegate's store, its `provideDelegate` call and every accessor's convention
-    // call to where the delegate expression starts, not to the line its last call is on.
-    let delegate_line = ir
-        .start_line(initializer)
-        .or_else(|| ir.initializer_store_line(initializer))
-        .unwrap_or(property.decl_line);
-    let accessor_line = delegate_line;
+    let (delegate_line, accessor_line) = delegated_property_lines(
+        ir,
+        initializer,
+        property.decl_line,
+        plan.provide_delegate.is_some(),
+    );
     let reference =
         move |ir: &mut IrFile| delegated_property_reference(ir, property_id, flags, metadata);
     let storage_initializer = if let Some(provide) = &plan.provide_delegate {
@@ -311,13 +310,12 @@ pub(super) fn materialize_member_delegate(
     let owner_type = ir.classes[class_id as usize].fq_name;
     let delegate_field = u32::try_from(ir.classes[class_id as usize].fields.len())
         .map_err(|_| FirFileLoweringFailure::ValueIdentityOverflow)?;
-    // kotlinc maps the delegate's store, its `provideDelegate` call and every accessor's convention
-    // call to where the delegate expression starts, not to the line its last call is on.
-    let delegate_line = ir
-        .start_line(initializer)
-        .or_else(|| ir.initializer_store_line(initializer))
-        .unwrap_or(property.decl_line);
-    let accessor_line = delegate_line;
+    let (delegate_line, accessor_line) = delegated_property_lines(
+        ir,
+        initializer,
+        property.decl_line,
+        plan.provide_delegate.is_some(),
+    );
     let mut storage = IrField::new(
         format!("{}$delegate", property.name),
         plan.storage_type.get(),
@@ -610,13 +608,12 @@ pub(super) fn materialize_member_extension_delegate(
     let owner = ir.classes[class_id as usize].fq_name;
     let delegate_field = u32::try_from(ir.classes[class_id as usize].fields.len())
         .map_err(|_| FirFileLoweringFailure::ValueIdentityOverflow)?;
-    // kotlinc maps the delegate's store, its `provideDelegate` call and every accessor's convention
-    // call to where the delegate expression starts, not to the line its last call is on.
-    let delegate_line = ir
-        .start_line(initializer)
-        .or_else(|| ir.initializer_store_line(initializer))
-        .unwrap_or(property.decl_line);
-    let accessor_line = delegate_line;
+    let (delegate_line, accessor_line) = delegated_property_lines(
+        ir,
+        initializer,
+        property.decl_line,
+        plan.provide_delegate.is_some(),
+    );
     let mut storage = IrField::new(
         format!("{}$delegate", property.name),
         plan.storage_type.get(),
@@ -862,6 +859,27 @@ pub(super) fn materialize_member_extension_delegate(
 /// stable identity on every synthesized expression so backend access realization can walk typed
 /// containment (for example, from an inner class to the enclosing subclass that grants protected
 /// access) without reconstructing ownership from JVM names or generated method shape.
+/// The lines of a delegated property's delegate store and of its accessors' convention calls.
+/// kotlinc maps every accessor's call to where the delegate expression starts. A delegate with a
+/// `provideDelegate` convention has its store and that call there too; one without keeps the store
+/// on the line its last call is on.
+fn delegated_property_lines(
+    ir: &IrFile,
+    initializer: ExprId,
+    declaration_line: u32,
+    provides_delegate: bool,
+) -> (u32, u32) {
+    let start = ir.start_line(initializer);
+    let last = ir.initializer_store_line(initializer);
+    let accessor = start.or(last).unwrap_or(declaration_line);
+    let store = if provides_delegate {
+        accessor
+    } else {
+        last.unwrap_or(accessor)
+    };
+    (store, accessor)
+}
+
 fn stamp_generated_delegate_owner(ir: &mut IrFile, first: usize, owner: TypeName) {
     for raw in first..ir.exprs.len() {
         ir.expression_owners.insert(raw as ExprId, owner);
