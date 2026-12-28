@@ -4101,6 +4101,9 @@ struct Emitter<'a> {
     guard_receiver_declaration: Option<(ExprId, ExprId)>,
     /// The lines of the values dropped while each local's initializer was evaluated.
     discarded_values: discarded_value_lines::DiscardedValueLines,
+    /// The `!!` that is a local declaration's whole initializer: it marks its start line before
+    /// its check, as kotlinc's declaration does.
+    declared_assertion: Option<ExprId>,
     /// Receiver declarations of the block being emitted that take their slot before their operand
     /// is evaluated, because the block reads the receiver more than once.
     receivers_reserved_ahead: krusty::fx_hash::HashSet<ExprId>,
@@ -4254,6 +4257,7 @@ impl<'a> Emitter<'a> {
             inline_only_operand_cast: false,
             guard_receiver_declaration: None,
             discarded_values: Default::default(),
+            declared_assertion: None,
             receivers_reserved_ahead: Default::default(),
             receivers_ahead_evaluating: 0,
             copied_operand_binding: None,
