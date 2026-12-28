@@ -2726,6 +2726,26 @@ void kt_iterable_for_each_indexed(KRef iterable, KRef action) {
    backwards. The array version of both is `kt_array_to_list`/`kt_array_reversed`; this one walks,
    which is what a range and a lazy `withIndex()` need. */
 static KRef kt_iterable_snapshot(KRef iterable, kt_boolean reversed) {
+    /* An iterable that knows its count is copied once into an array of exactly that size: no growing
+       buffer, and no second copy out of it. Walking it runs no program code (a program's own iterable
+       answers no size), so the count cannot change under the walk. */
+    kt_int size = kt_iterable_size(iterable);
+    if (kt_raised()) {
+        return NULL;
+    }
+    if (size >= 0) {
+        KRef elements = kt_array_new(&kt_type_array, size);
+        KRef result = kt_list_of(elements);
+        KRef walk = kt_iterable_iterator(iterable);
+        for (kt_int at = 0; at < size; at++) {
+            KRef element = kt_iterator_next(walk);
+            if (kt_raised()) {
+                return NULL;
+            }
+            kt_elements_of(elements)[reversed ? size - 1 - at : at] = element;
+        }
+        return result;
+    }
     KRef growing = kt_mutable_list_new();
     KRef iterator = kt_iterable_iterator(iterable);
     while (kt_more(iterator)) {
