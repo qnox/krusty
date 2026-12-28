@@ -139,7 +139,9 @@ fn without_node_identity(ledger: Vec<String>) -> Vec<String> {
         .into_iter()
         .map(|line| match line.find("'org.jetbrains.kotlin.fir.") {
             Some(start) => {
-                let end = line[start + 1..].find('\'').map_or(line.len(), |i| start + 1 + i + 1);
+                let end = line[start + 1..]
+                    .find('\'')
+                    .map_or(line.len(), |i| start + 1 + i + 1);
                 format!("{}'<expression>'{}", &line[..start], &line[end..])
             }
             None => line,
