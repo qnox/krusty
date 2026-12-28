@@ -203,10 +203,14 @@ pub(crate) fn realize_copied_lambda_class_names(
             Some((
                 function,
                 provenance_name(provenance, &facade, ir, &mut physical),
+                declaration_path(provenance, &facade, ir),
             ))
         })
         .collect::<Vec<_>>();
-    ir.lambda_class_names.extend(lambdas);
+    for (function, name, path) in lambdas {
+        ir.lambda_class_names.insert(function, name);
+        ir.declaration_paths.insert(name, path);
+    }
     let references = ir
         .callable_reference_provenance
         .iter()
@@ -816,6 +820,7 @@ mod tests {
                 explicit_suspend: false,
                 restricted_receiver: false,
                 class_provenance: None,
+                deep_copy: false,
             },
         );
 

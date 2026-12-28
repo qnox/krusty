@@ -393,15 +393,16 @@ unchanged.
   own does not, one per line as `klib dump-metadata-signatures` prints them. A library body that
   calls one is declined as a call of a declaration Kotlin/Native's library declares and krusty's
   does not, rather than as an unknown callee.
-- **The platform libraries are carried inside krusty** for each release and target, as the runtime
-  is, so a program needs no Kotlin/Native distribution to find them. `just platform-libraries`
-  makes them under `crates/krusty-native/platform/<release>/<target>/` with
-  `scripts/platform-libraries.sh`: a first `krusty cinterop` build from the distribution's `.def`
-  file, the stock-only signatures as `comm -23` of the two libraries' signature dumps, then the
-  packed build that records them. `just platform-libraries-check` checks the carried bytes are what
-  the recipe makes. The compiler writes a carried library to
-  `$XDG_CACHE_HOME/krusty/platform-libraries/` (or `~/.cache/…`) once, under a name made from its
-  bytes, and rewrites it whenever what is there is not those bytes.
+- **The platform libraries are made from sources, never checked in.** For each release and target
+  krusty makes them, `scripts/platform-libraries.sh` builds them with `krusty cinterop` from the
+  Kotlin/Native distribution's `.def` files: a first build, the stock-only signatures as `comm -23`
+  of the two libraries' signature dumps, then the packed build that records them. In a checkout
+  `just platform-libraries <release>` writes `target/cache/platform-libraries/<release>/<target>/`,
+  which tests and the compiler find there; CI makes them before every job that compiles Native
+  programs. A release archive carries the directory as `platform-libraries/` beside the executable,
+  so a user's build needs no Kotlin/Native distribution. `KRUSTY_PLATFORM_LIBRARIES` names another
+  directory of the same layout. A release and target krusty makes libraries for, with no such
+  directory to be found, is an error naming where it looked, never the stock library instead.
 
 ## The compiler command
 

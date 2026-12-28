@@ -54,4 +54,42 @@ impl Checker<'_> {
         self.postponed_diagnostics
             .discard_within(call, self.diags, probe_mark, &lambda_spans);
     }
+
+    /// Type a member call's ordinary argument before its parameter is known. A lambda written
+    /// inside that argument (`put("a" to { it.clear() })`) is judged with no expected shape, so
+    /// its diagnostics are held aside: the selected-argument commit retypes the argument against
+    /// the parameter, which discards them, and a probe nothing retypes reports them when the
+    /// statement completes.
+    pub(super) fn probe_call_argument_holding_lambda_diagnostics(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        argument: ExprId,
+    ) -> Option<Ty> {
+        let holds_lambda = self.contains_lambda_below(argument);
+        let mark = self.diags.diags.len();
+        let probed = self.check_call_argument_or_postpone_context_sensitive_name(scope, argument);
+        if holds_lambda {
+            self.postponed_diagnostics
+                .capture_since(argument, self.diags, mark);
+        }
+        probed
+    }
+
+    fn contains_lambda_below(&self, root: ExprId) -> bool {
+        let mut pending = vec![root];
+        while let Some(expression) = pending.pop() {
+            if expression != root && matches!(self.file.expr(expression), Expr::Lambda { .. }) {
+                return true;
+            }
+            self.file.any_child_expr(
+                expression,
+                &mut |child| {
+                    pending.push(child);
+                    false
+                },
+                &mut |_| false,
+            );
+        }
+        false
+    }
 }

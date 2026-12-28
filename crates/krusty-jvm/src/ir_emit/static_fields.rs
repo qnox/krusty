@@ -9,6 +9,7 @@
 //! field is null.
 
 use super::field_visibility::annotated_field_modifiers;
+use super::null_assertions::PropertyReadRealization;
 use super::*;
 
 /// The visibility of a hoisted `lateinit` property's one physical outer field. Kotlin exposes
@@ -1569,6 +1570,10 @@ impl Emitter<'_> {
                     &type_descriptor(jt),
                 );
                 code.getstatic(fref, slot_words(jt) as i32);
+                self.record_property_read_realization(
+                    expr,
+                    PropertyReadRealization::Named(name.clone()),
+                );
                 emit_hoisted_lateinit_guard = is_lateinit && !probe;
             }
             StaticReadTarget::CompanionHoistedBridge(owner) => {
@@ -1590,6 +1595,10 @@ impl Emitter<'_> {
                     &type_descriptor(jt),
                 );
                 code.getstatic(fref, slot_words(jt) as i32);
+                self.record_property_read_realization(
+                    expr,
+                    PropertyReadRealization::Named(name.clone()),
+                );
                 emit_use_lateinit_guard = is_lateinit && !probe;
             }
             StaticReadTarget::FacadeGetter => {
@@ -1854,16 +1863,17 @@ impl Emitter<'_> {
         code.invokestatic(method, words, 0);
     }
 
-    /// Whether the code being emitted may name top-level property `index`'s facade field: it is
-    /// the facade's own code, and not a body a caller may splice into another class. Such a body (a
-    /// non-private inline function, or code copied from one) reaches a non-private property through
-    /// its accessors, as kotlinc does in a public inline scope; a private property has none and
-    /// keeps its field, and a `@JvmField` property's field is public.
+    /// Whether the code being emitted may name top-level property `index`'s facade field. A
+    /// `@JvmField` property's field is its public surface, so every class of the file names it.
+    /// Otherwise it is the facade's own code, and not a body a caller may splice into another
+    /// class: such a body (a non-private inline function, or code copied from one) reaches a
+    /// non-private property through its accessors, as kotlinc does in a public inline scope; a
+    /// private property has none and keeps its field.
     fn facade_field_reachable(&self, index: u32) -> bool {
-        self.static_owner == Some(StaticOwner::Facade)
-            && (!self.export_private_calls
-                || self.ir.statics[index as usize].visibility.is_private()
-                || self.ir.is_jvm_field_static(index))
+        self.ir.is_jvm_field_static(index)
+            || (self.static_owner == Some(StaticOwner::Facade)
+                && (!self.export_private_calls
+                    || self.ir.statics[index as usize].visibility.is_private()))
     }
 
     /// kotlinc keeps a `lateinit` property's default accessors even inside the facade that owns

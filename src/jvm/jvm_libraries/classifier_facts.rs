@@ -804,6 +804,7 @@ mod tests {
             parameter_nullability: Vec::new(),
             parameter_annotations: Vec::new(),
             parameter_warns_on_null: Vec::new(),
+            return_warns_nullable: false,
             parameter_names: Vec::new(),
             return_nullability: None,
             type_argument_nullability: Default::default(),

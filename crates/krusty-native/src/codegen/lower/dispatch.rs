@@ -331,6 +331,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         {
             return self.direct_method_call(function, receiver, args);
         }
+        if self.file.ir.is_final_class_member(class, function) {
+            return self.final_class_member_call(function, receiver, args);
+        }
         let key = super::super::super::classes::function_key(self.file.ir, class, function);
         let Some(through) = self.file.dispatch_of(class, &key) else {
             return Err(declined!(
@@ -350,7 +353,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         if self.terminated {
             return Ok(None);
         }
-        self.dispatch_through(object, through, &params, ret, &arguments)
+        self.dispatch_in_class(class, object, through, &params, ret, &arguments)
     }
 
     /// A call through the receiver's vtable: `receiver.type.vtable[slot](receiver, args…)`.
@@ -581,7 +584,56 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         if self.terminated {
             return Ok(None);
         }
-        self.dispatch_through(object, slot, &carried, ret, &arguments)
+        self.dispatch_in_class(class, object, slot, &carried, ret, &arguments)
+    }
+
+    /// [`Self::dispatch_through`] for a receiver whose static class is `class`: a class that cannot
+    /// be extended holds in its own table the function every such receiver reaches, so that is
+    /// called without reading the table.
+    pub(super) fn dispatch_in_class(
+        &mut self,
+        class: ClassId,
+        receiver: Value,
+        through: model::Dispatch,
+        params: &[Ty],
+        ret: Ty,
+        arguments: &[Value],
+    ) -> Result<Option<Value>, Unsupported> {
+        if let Some(direct) = self.exact_class_member(class, through) {
+            return self.call_exact_member(receiver, direct, arguments);
+        }
+        self.dispatch_through(receiver, through, params, ret, arguments)
+    }
+
+    /// The function a class-table slot holds when the receiver's class is exactly `class`: the
+    /// class has no subclasses, so the slot of its own table is the one every receiver reads.
+    fn exact_class_member(&self, class: ClassId, through: model::Dispatch) -> Option<FuncId> {
+        let model::Dispatch::Class(slot) = through else {
+            return None;
+        };
+        if !self.file.ir.class_admits_no_subclass(class) {
+            return None;
+        }
+        self.file
+            .class_vtables
+            .get(&class)?
+            .get(slot as usize)
+            .copied()
+    }
+
+    /// A call of `function`, which the receiver's class table holds, made without reading the table.
+    fn call_exact_member(
+        &mut self,
+        receiver: Value,
+        function: FuncId,
+        arguments: &[Value],
+    ) -> Result<Option<Value>, Unsupported> {
+        self.null_check(receiver)?;
+        let func_ref = self.func_ref(function);
+        let mut all_arguments = vec![receiver];
+        all_arguments.extend_from_slice(arguments);
+        let call = self.emit_call(func_ref, &all_arguments)?;
+        Ok(self.builder.inst_results(call).first().copied())
     }
 
     /// A virtual call of a member property's default accessor, which has no function of its own: it
@@ -626,7 +678,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         if self.terminated {
             return Ok(None);
         }
-        self.dispatch_through(object, slot, &carried, ret, &arguments)
+        self.dispatch_in_class(class, object, slot, &carried, ret, &arguments)
     }
 
     /// `super.p` and `super.p = v` — the named class's own realization of a PROPERTY.
@@ -810,10 +862,24 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         };
         match kind {
             krusty::ir::IrSuperCallKind::PropertyGetter(property) => {
-                return self.direct_property(class, property, false, receiver, args);
+                return match self.inherited_accessor(
+                    owner,
+                    property,
+                    model::AccessorRole::Getter,
+                )? {
+                    Some(method) => self.enter_method(method, receiver, args),
+                    None => self.direct_property(class, property, false, receiver, args),
+                };
             }
             krusty::ir::IrSuperCallKind::PropertySetter(property) => {
-                return self.direct_property(class, property, true, receiver, args);
+                return match self.inherited_accessor(
+                    owner,
+                    property,
+                    model::AccessorRole::Setter,
+                )? {
+                    Some(method) => self.enter_method(method, receiver, args),
+                    None => self.direct_property(class, property, true, receiver, args),
+                };
             }
             krusty::ir::IrSuperCallKind::Function => {}
         }
@@ -832,11 +898,59 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 ))
             }
         };
-        let Some(&fid) = method else {
+        let Some(&selected) = method else {
             return Err(declined!("a `super` call to an unknown method (`{name}`)"));
         };
+        // A class the call names may implement the selected interface member by delegation: the
+        // call enters the method that class runs for it, not the interface's own body.
+        let fid = self.inherited_function(owner, selected).unwrap_or(selected);
+        self.enter_method(fid, receiver, args)
+    }
+
+    /// The method class `owner` runs for `function`, an interface's member it does not declare.
+    fn inherited_function(&self, owner: TypeName, function: FunId) -> Option<FunId> {
+        let ir = self.file.ir;
+        let declaring = ir.class_id_by_name(ir.functions[function as usize].dispatch_receiver?)?;
+        let class = krusty::backend::class_tables::delegating_super_class(ir, owner, declaring)?;
+        let key = model::function_key(ir, declaring, function);
+        self.file.model.method(class, &key)
+    }
+
+    /// The method `owner` runs for an accessor of an interface's `property`, if it has one.
+    fn inherited_accessor(
+        &self,
+        owner: TypeName,
+        property: krusty::fir::PropertyId,
+        role: model::AccessorRole,
+    ) -> Result<Option<FunId>, Unsupported> {
+        let CheckedProperty::Member(declaring, _) = self.checked_property(&property)? else {
+            return Ok(None);
+        };
+        let ir = self.file.ir;
+        let Some(class) =
+            krusty::backend::class_tables::delegating_super_class(ir, owner, declaring)
+        else {
+            return Ok(None);
+        };
+        let key = role.key(krusty::fir::ResolvedPropertyOverrideTarget::Module(
+            property,
+        ));
+        Ok(self.file.model.method(class, &key))
+    }
+
+    /// A direct call of method `fid` of this file on `receiver`.
+    fn enter_method(
+        &mut self,
+        fid: FunId,
+        receiver: u32,
+        args: &[u32],
+    ) -> Result<Option<Value>, Unsupported> {
+        let ir = self.file.ir;
         let Some(id) = self.file.functions[fid as usize] else {
-            return Err(declined!("a `super` call to the abstract method `{name}`"));
+            return Err(declined!(
+                "a `super` call to the abstract method `{}`",
+                ir.functions[fid as usize].name
+            ));
         };
         let params = super::super::super::captures::carried_parameters(ir, fid);
         let Some(object) = self.receiver(receiver)? else {

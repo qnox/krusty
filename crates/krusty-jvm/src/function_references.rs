@@ -161,7 +161,10 @@ fn external_reflection(
         }
         // A Java static method is owned by its class, not by a file facade.
         ExternalCallableKind::TopLevel | ExternalCallableKind::Extension => (
-            Some(callable.physical_owner),
+            // An `@InlineOnly` function has a body on its package-private multifile part only; the
+            // reference's reflection owner is the public facade the part's own metadata names, as
+            // kotlinc names it.
+            Some(callable.multifile_facade.unwrap_or(callable.physical_owner)),
             physical_name.as_str(),
             !matches!(
                 callable.declaration_owner,
@@ -909,8 +912,9 @@ fn holder_parameters(ir: &IrFile, function: krusty::ir::FunId, parameters: &[Ty]
 }
 
 /// kotlinc's fields for the values a local function's reference captures: each is named after the
-/// captured value, as the lifted function's own parameter is, whether it holds the value or its
-/// shared mutable cell. `None` for a captured receiver, which keeps the dispatching `invoke`.
+/// captured value or implicit receiver, as the lifted function's own parameter is, whether it holds
+/// the value or its shared mutable cell. `None` for a capture that publishes no such name, which
+/// keeps the dispatching `invoke`.
 fn local_capture_fields(
     ir: &IrFile,
     reference: &krusty::ir::IrCallableReference,
@@ -927,12 +931,16 @@ fn local_capture_fields(
     (skip..reference.captures.len())
         .map(|capture| {
             let identity = captures.get(capture - skip)?;
-            matches!(
-                identity.role,
-                krusty::ir::IrParameterRole::CapturedValue { .. }
-            )
-            .then(|| super::parameter_names::local_variable(identity, ""))
-            .flatten()
+            match identity.role {
+                krusty::ir::IrParameterRole::CapturedValue { .. } => {
+                    super::parameter_names::local_variable(identity, "")
+                }
+                krusty::ir::IrParameterRole::CapturedReceiver { ordinal } => {
+                    super::capture_names::lifted_receiver(ir, function, ordinal as usize)
+                        .map(|(name, _)| name)
+                }
+                _ => None,
+            }
         })
         .collect()
 }
@@ -1743,10 +1751,7 @@ fn fusable_conversions(ir: &IrFile) -> krusty::fx_hash::HashMap<usize, usize> {
             && !(ir
                 .reference
                 .has(krusty::kotlin_version::Quirk::ProjectedFunInterfaceReferenceNotFused)
-                && target
-                    .contravariant_parameters
-                    .iter()
-                    .any(|parameter| *parameter))
+                && target.projects_unbounded_slot())
             && !target.nullable
             && function_target
             // The bound values a fused class stores are the contexts and the receiver.
