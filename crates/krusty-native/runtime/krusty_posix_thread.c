@@ -199,7 +199,12 @@ __attribute__((noreturn)) static void kt_os_thread_finish(KOsThread *self, void 
 __attribute__((noreturn)) static void kt_os_thread_main(void *start) {
     KOsThread *self = (KOsThread *)start;
     kt_os_thread_set(self);
-    kt_os_thread_finish(self, self->routine(self->argument));
+    /* The runtime's record of the thread lasts as long as the thread, so Kotlin run by the routine
+       keeps its thread-local objects across every callback into it. */
+    KThread *lifetime = kt_thread_lifetime_begin();
+    void *result = self->routine(self->argument);
+    kt_thread_lifetime_end(lifetime);
+    kt_os_thread_finish(self, result);
 }
 
 int pthread_create(KOsThread **thread, const void *attributes, void *(*routine)(void *),

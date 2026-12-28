@@ -1786,6 +1786,70 @@ fn several_threads_c_started_enter_kotlin_through_static_c_functions_and_allocat
     );
 }
 
+// PLATFORM-SPECIFIC: `kotlinx.cinterop.staticCFunction` and `platform.posix` exist only in the
+// Kotlin/Native stdlib and platform libraries. A `@ThreadLocal` object lives in the thread record
+// of the OS thread that runs Kotlin, which `pthread_create` makes without the runtime's help.
+const STATIC_C_FUNCTION_THREAD_LOCAL_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.*
+import platform.posix.*
+import kotlin.concurrent.AtomicInt
+import kotlin.native.concurrent.ThreadLocal
+
+@ThreadLocal
+object Counter {
+    var value = 0
+}
+
+val total = AtomicInt(0)
+
+@Suppress(\"RETURN_VALUE_NOT_USED\")
+fun count(data: COpaquePointer?): COpaquePointer? {
+    for (i in 0 until 1000) Counter.value += 1
+    total.addAndGet(Counter.value)
+    return null
+}
+
+fun box(): String {
+    val threads = nativeHeap.allocArray<ULongVar>(3)
+    for (i in 0 until 3) {
+        if (pthread_create(threads + i, null, staticCFunction(::count), null) != 0) return \"create\"
+    }
+    for (i in 0 until 3) pthread_join(threads[i], null)
+    return \"total=${total.value} main=${Counter.value}\"
+}
+";
+
+#[test]
+fn a_thread_c_started_keeps_its_own_thread_local_objects_across_its_callbacks() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    assert_eq!(
+        official_program_output(&oracle, "", STATIC_C_FUNCTION_THREAD_LOCAL_CONSUMER),
+        "total=3000 main=0\n"
+    );
+    let posix = krusty_posix(&scratch.0);
+    let objects = compile_consumer(
+        target,
+        &[stdlib, KlibLibraryInput::dependency(posix)],
+        STATIC_C_FUNCTION_THREAD_LOCAL_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}total=3000 main=0", krusty_native::BOX_RESULT_FRAME),
+        "each C-started thread has a thread record that lasts as long as the thread"
+    );
+}
+
 // PLATFORM-SPECIFIC: `qsort` and `staticCFunction` are Kotlin/Native's posix binding and interop
 // library. The static runtime supplies `qsort` itself, so the program links no C library.
 const QSORT_CONSUMER: &str = "\
