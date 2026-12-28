@@ -1504,9 +1504,6 @@ pub fn actualization(
     let mut incompatible = crate::fx_hash::HashSet::default();
     let mut unactualized_members: Vec<UnactualizedMembers> = Vec::new();
     let mut alias_callables = crate::fx_hash::HashMap::default();
-    // Pairs whose `actual` a nearer member of an alias's dependency target hides: the target's own
-    // declaration answers for the member, and the header cannot say how it is declared.
-    let mut dependency_shadowed = Vec::<ActualizedDeclarationPair>::new();
     let mut incompatible_members = crate::fx_hash::HashMap::default();
     let mut incompatible_actuals = Vec::new();
     let mut ambiguous_expects: Vec<AmbiguousExpect> = Vec::new();
@@ -1840,7 +1837,28 @@ pub fn actualization(
                         .any(|alias| bindings.unprojected_member(*alias, child.kind, &key.1)),
                 ),
             };
-            let Some(candidates) = actual_children.get(&key) else {
+            // A member of an alias's dependency target that overrides a source member inherited
+            // through its supertypes hides it: the target's own declaration is the one in scope.
+            let visible_candidates = actual_children.get(&key).map(|candidates| {
+                candidates
+                    .iter()
+                    .copied()
+                    .filter(|candidate| {
+                        !(dependency_alias_target
+                            && headers.stub(*candidate).is_some_and(|stub| {
+                                dependency_members::hides(
+                                    headers,
+                                    bindings,
+                                    &actualized_aliases,
+                                    stub,
+                                    &key.1,
+                                    dependency_scope(),
+                                )
+                            }))
+                    })
+                    .collect::<Vec<_>>()
+            });
+            let Some(candidates) = visible_candidates.as_ref().filter(|c| !c.is_empty()) else {
                 if !discharged_by_dependency() && owes(child) {
                     owed.push(owed_member());
                 }
@@ -1917,21 +1935,6 @@ pub fn actualization(
                 expect: child.id,
                 actual,
             };
-            if dependency_alias_target
-                && matches!(
-                    dependency_members::implementations(
-                        headers,
-                        bindings,
-                        &actualized_aliases,
-                        child,
-                        &key.1,
-                        dependency_scope(),
-                    ),
-                    dependency_members::Discharge::Implemented(_)
-                )
-            {
-                dependency_shadowed.push(pair);
-            }
             if !pairs.contains(&pair) {
                 pairs.push(pair);
             }
@@ -2020,7 +2023,6 @@ pub fn actualization(
     });
     let weak_incompatibilities = pairs
         .iter()
-        .filter(|pair| !dependency_shadowed.contains(pair))
         .filter_map(|&pair| {
             let mut reasons = Vec::new();
             if let Some((expect, actual)) = modality_differs(headers, pair) {

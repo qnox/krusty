@@ -246,6 +246,28 @@ pub(super) fn implementations<'a>(
     }
 }
 
+/// Whether one of `members`, the target's own declarations, has the shape of `inherited`, a source
+/// member the target reaches through a supertype, and so overrides it.
+pub(super) fn hides<'a>(
+    headers: &StreamedHeaderModule,
+    bindings: &ActualizationTypeBindings,
+    actualized_aliases: &[(crate::types::TypeName, HeaderTypeId, SourceFileId)],
+    inherited: &DeclarationStub,
+    name: &str,
+    mut members: impl Iterator<Item = &'a InheritedDependencyMember>,
+) -> bool {
+    members.any(|member| {
+        implements(
+            headers,
+            bindings,
+            actualized_aliases,
+            inherited,
+            name,
+            member,
+        ) == Some(true)
+    })
+}
+
 /// Whether `member` implements `expect`: `None` when the two have the same kind and name but a
 /// shape the record cannot compare.
 fn implements(
