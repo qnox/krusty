@@ -8,7 +8,7 @@ import kotlin.coroutines.suspendCoroutine
 
 private var trace = ""
 
-const val BANNER = """
+val BANNER = """
     OK
 """.trimIndent()
 
