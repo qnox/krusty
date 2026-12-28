@@ -126,10 +126,9 @@ impl Checker<'_> {
                 } else {
                     match method.body {
                         FunBody::Expr(body) if allow_body_fallback => self.expr(scope, body),
-                        FunBody::Expr(_) => {
-                            let declaration = stable_declaration.expect(
-                                "an unselected enum-entry expression-bodied method must have a stable declaration",
-                            );
+                        // A capture-discovery pass has no identities: a sibling it does not check
+                        // has no result yet.
+                        FunBody::Expr(_) => stable_declaration.map_or(Ty::Pending, |declaration| {
                             self.resolved_index
                                 .expect(
                                     "an unselected enum-entry expression-bodied method requires a finalized signature index",
@@ -140,7 +139,7 @@ impl Checker<'_> {
                                 )
                                 .result
                                 .get()
-                        }
+                        }),
                         FunBody::Block(_) | FunBody::None => Ty::Unit,
                     }
                 };
