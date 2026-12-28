@@ -42,6 +42,7 @@ mod constructor_linking;
 mod declared_parameters;
 mod default_forwarders;
 use declared_parameters::{parameter_defaults, parameter_vararg};
+mod authenticated_singletons;
 mod enum_materialization;
 mod fake_overrides;
 mod file_private_functions;
@@ -720,36 +721,6 @@ impl DependencyBodyUnit {
             .record_external_builtin_implementations(callees.builtin_implementation_facts())
     }
 
-    /// Singleton receiver of the exact call-edge variant which authenticated this emitted body.
-    pub(crate) fn authenticated_singleton_dispatch(
-        &self,
-        identity: &KlibDependencyCallable,
-    ) -> Option<Ty> {
-        self.authenticated_singleton_dispatches
-            .get(identity)
-            .copied()
-    }
-
-    pub(crate) fn authenticated_singleton_classifier(
-        &self,
-        identity: &KlibDependencyCallable,
-    ) -> Option<TypeName> {
-        self.authenticated_singleton_classifiers
-            .get(identity)
-            .copied()
-    }
-
-    fn record_authenticated_singleton(&mut self, callable: KlibBodyCallable<'_>) {
-        if let Some(singleton) = callable.singleton_dispatch() {
-            self.authenticated_singleton_dispatches
-                .insert(callable.identity().clone(), singleton);
-        }
-        if let Some(classifier) = callable.singleton_classifier() {
-            self.authenticated_singleton_classifiers
-                .insert(callable.identity().clone(), classifier);
-        }
-    }
-
     /// Consume the closed dependency-body unit after its roots and all reachable callees have
     /// lowered successfully, with what each KLIB platform checks recorded on its operations.
     pub fn into_ir(self) -> IrFile {
@@ -773,12 +744,6 @@ impl DependencyBodyUnit {
     /// Every exact dependency identity realized by this closed unit that a caller outside it can
     /// name, including functions reached transitively from its selected root. A private member
     /// of a value class is called only by its class's members in this unit.
-    /// Whether `function` calls a `js(…)` import on behalf of a library function whose whole body
-    /// is that call.
-    pub fn is_js_code_wrapper(&self, function: FunId) -> bool {
-        self.js_code_wrappers.contains(&function)
-    }
-
     pub fn callable_functions(
         &self,
     ) -> impl Iterator<Item = (&KlibDependencyCallable, FunId)> + '_ {

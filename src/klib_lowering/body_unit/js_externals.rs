@@ -159,3 +159,11 @@ fn declare_js_code_wrapper(
     ir.functions[wrapper as usize].body = Some(body);
     wrapper
 }
+
+impl super::DependencyBodyUnit {
+    /// Whether `function` calls a `js(…)` import on behalf of a library function whose whole body
+    /// is that call.
+    pub fn is_js_code_wrapper(&self, function: FunId) -> bool {
+        self.js_code_wrappers.contains(&function)
+    }
+}
