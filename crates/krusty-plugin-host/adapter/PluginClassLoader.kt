@@ -1,26 +1,24 @@
 package krusty.pluginhost
 
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
-import java.io.DataInputStream
-import java.io.DataOutputStream
+import java.net.JarURLConnection
 import java.net.URL
 import java.net.URLClassLoader
+import java.security.CodeSource
+import java.security.ProtectionDomain
+import org.jetbrains.org.objectweb.asm.ClassReader
+import org.jetbrains.org.objectweb.asm.ClassWriter
+import org.jetbrains.org.objectweb.asm.commons.ClassRemapper
+import org.jetbrains.org.objectweb.asm.commons.Remapper
 
 /** Where `kotlin-compiler-embeddable` moves the libraries the compiler is built on. */
 private const val RELOCATED = "org/jetbrains/kotlin/"
-
-private val INTERNAL_NAME = Regex("""[A-Za-z_$][\w$]*(/[\w$]+)+""")
-
-/** A class named inside a descriptor or a generic signature. */
-private val DESCRIBED_NAME = Regex("""L([A-Za-z_$][\w$]*(?:/[\w$]+)+)(?=[;<])""")
 
 /**
  * A class loader for a plugin classpath over the [compiler]'s. A jar built against `kotlin-compiler`,
  * as the distribution's plugin jars are, names the libraries the compiler is built on where they
  * come from, such as `com/intellij/psi/PsiElement`, while the embeddable compiler this host runs has
- * them relocated. A name neither the compiler nor the plugin classpath has, but the compiler has
- * relocated, is read as the relocated one, as the plugin's embeddable build would name it.
+ * them relocated. A class name neither the compiler nor the plugin classpath has, but the compiler
+ * has relocated, is read as the relocated one, as the plugin's embeddable build would name it.
  */
 internal class PluginClassLoader(urls: Array<URL>, private val compiler: ClassLoader) :
     URLClassLoader(urls, compiler) {
@@ -28,13 +26,38 @@ internal class PluginClassLoader(urls: Array<URL>, private val compiler: ClassLo
     private val names = HashMap<String, String>()
 
     override fun findClass(name: String): Class<*> {
-        val resource = findResource(name.replace('.', '/') + ".class") ?: return super.findClass(name)
-        val relocated = relocate(resource.openStream().use { it.readBytes() }) ?: return super.findClass(name)
-        val packageName = name.substringBeforeLast('.', "")
-        if (packageName.isNotEmpty() && getPackage(packageName) == null) {
-            definePackage(packageName, null, null, null, null, null, null, null)
+        val path = name.replace('.', '/') + ".class"
+        val resource = findResource(path) ?: return super.findClass(name)
+        val connection = resource.openConnection()
+        connection.useCaches = false
+        // The jar stays open as long as the stream, and its manifest and signers are read from it.
+        connection.getInputStream().use { input ->
+            val relocated = relocate(input.readBytes()) ?: return super.findClass(name)
+            // The class keeps what `URLClassLoader` would give it: the classpath entry it came
+            // from, that entry's signers and manifest.
+            val jar = connection as? JarURLConnection
+            val location = jar?.jarFileURL
+                ?: urLs.first { resource.toExternalForm().startsWith(it.toExternalForm()) }
+            val source = CodeSource(location, jar?.jarEntry?.codeSigners)
+            definePackageOf(name, jar, location)
+            val domain = ProtectionDomain(source, getPermissions(source), this, null)
+            return defineClass(name, relocated, 0, relocated.size, domain)
         }
-        return defineClass(name, relocated, 0, relocated.size)
+    }
+
+    private fun definePackageOf(name: String, jar: JarURLConnection?, location: URL) {
+        val packageName = name.substringBeforeLast('.', "")
+        if (packageName.isEmpty() || getDefinedPackage(packageName) != null) return
+        val manifest = jar?.manifest
+        try {
+            if (manifest != null) {
+                definePackage(packageName, manifest, location)
+            } else {
+                definePackage(packageName, null, null, null, null, null, null, null)
+            }
+        } catch (_: IllegalArgumentException) {
+            // Another thread defined it first.
+        }
     }
 
     private fun readAs(name: String): String = synchronized(names) {
@@ -46,51 +69,21 @@ internal class PluginClassLoader(urls: Array<URL>, private val compiler: ClassLo
         }
     }
 
-    private fun rewrite(constant: String): String =
-        if (INTERNAL_NAME.matches(constant)) {
-            readAs(constant)
-        } else {
-            DESCRIBED_NAME.replace(constant) { "L" + readAs(it.groupValues[1]) }
-        }
-
-    /** [classFile] with its constant pool's names relocated, or `null` when none of them moves. */
+    /**
+     * [classFile] with the classes it names relocated, or `null` when none of them moves. Only names
+     * of classes move, in descriptors and signatures too: a string constant stays what was written.
+     */
     private fun relocate(classFile: ByteArray): ByteArray? {
-        val input = DataInputStream(ByteArrayInputStream(classFile))
-        val bytes = ByteArrayOutputStream(classFile.size)
-        val output = DataOutputStream(bytes)
         var changed = false
-        output.writeInt(input.readInt())
-        output.writeInt(input.readInt())
-        val count = input.readUnsignedShort()
-        output.writeShort(count)
-        var index = 1
-        while (index < count) {
-            val tag = input.readUnsignedByte()
-            output.writeByte(tag)
-            if (tag == 1) {
-                val constant = input.readUTF()
-                val read = rewrite(constant)
-                changed = changed || read != constant
-                output.writeUTF(read)
-            } else {
-                val size = when (tag) {
-                    7, 8, 16, 19, 20 -> 2
-                    15 -> 3
-                    3, 4, 9, 10, 11, 12, 17, 18 -> 4
-                    5, 6 -> 8
-                    else -> throw Refused("a plugin class has a constant of unknown tag $tag")
-                }
-                val entry = ByteArray(size)
-                input.readFully(entry)
-                output.write(entry)
-                // A long or a double takes two slots.
-                if (tag == 5 || tag == 6) index++
+        val remapper = object : Remapper() {
+            override fun map(internalName: String): String {
+                val read = readAs(internalName)
+                changed = changed || read != internalName
+                return read
             }
-            index++
         }
-        if (!changed) return null
-        input.copyTo(output)
-        output.flush()
-        return bytes.toByteArray()
+        val writer = ClassWriter(0)
+        ClassReader(classFile).accept(ClassRemapper(writer, remapper), 0)
+        return if (changed) writer.toByteArray() else null
     }
 }
