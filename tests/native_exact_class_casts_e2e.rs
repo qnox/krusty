@@ -21,6 +21,30 @@ fn casts_and_checks_answer_as_kotlin_does_for_every_class() {
     expect_native_box(CASTS, "ExactAndOtherClasses", "OK");
 }
 
+/// `null as T` is a `NullPointerException` here and on the JVM, raised on the cast's cold path.
+const NULL_CASTS: &str = r#"
+class Base
+
+fun raises(block: () -> Unit): Boolean =
+    try {
+        block()
+        false
+    } catch (e: NullPointerException) {
+        true
+    }
+
+fun box(): String {
+    val missing: Any? = null
+    return if (raises { missing as Base } && raises { missing as Int }) "OK" else "passed"
+}
+"#;
+
+#[test]
+fn a_cast_of_null_raises_the_platform_failure() {
+    expect_box_ok_with_stdlib(NULL_CASTS, "NullCasts");
+    expect_native_box(NULL_CASTS, "NullCasts", "OK");
+}
+
 #[test]
 fn not_null_assertions_call_no_helper() {
     expect_box_ok_with_stdlib(TWO_ASSERTIONS, "TwoAssertions");
