@@ -392,7 +392,7 @@ impl Emitter<'_> {
         } else {
             innermost
         };
-        if let Some(line) = start.and_then(|start| self.expression_start_line(start, code)) {
+        if let Some(line) = start.and_then(|start| self.expression_start_line(start)) {
             code.mark_line(line);
         }
     }

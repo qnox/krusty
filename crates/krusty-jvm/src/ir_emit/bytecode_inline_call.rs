@@ -1162,7 +1162,7 @@ impl Emitter<'_> {
         // ordinary arguments are movable evaluates them where the copied body loads them: kotlinc
         // generated that code, with its lines, before the call marked its own, and the call's
         // entry stands ahead of them (see `CodeBuilder::mark_in_place_call_line`).
-        let call_mark = self.expression_start_line(call_expression, code);
+        let call_mark = self.expression_start_line(call_expression);
         let marks_in_place = supplies.contains(&Supply::InPlace);
         let in_place_mark = marks_in_place.then(|| {
             let pc = code.bytes.len().min(usize::from(u16::MAX)) as u16;

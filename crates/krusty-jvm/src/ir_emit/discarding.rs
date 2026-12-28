@@ -126,7 +126,7 @@ impl Emitter<'_> {
                         // returns by, ahead of the `nop` the return owes it.
                         let on_jump = owned
                             && self
-                                .expression_start_line(expression, code)
+                                .expression_start_line(expression)
                                 .is_some_and(|line| code.mark_line_on_trailing_jump(line));
                         if !on_jump {
                             self.mark_expression_start(expression, code);

@@ -2053,10 +2053,6 @@ pub struct CodeBuilder {
     /// kotlinc's `LineNumberMapper` state for this body (see [`line_numbers::LineNumberMapper`]).
     lines: line_numbers::LineNumberMapper,
     dead_line: line_numbers::DeadLine,
-    /// This method expanded an inline body. kotlinc sorts that method's whole exception table by
-    /// handler pc, then start pc, only after inlining. A method that was not inlined keeps
-    /// emission order (the inner handler of a nested `try` stays ahead of the outer one).
-    inlined_bytecode: bool,
     /// The offsets where kotlinc's closing `InlineMarker.afterInlineCall` of a loop stands. That call sits between the label bound at the end and the line number
     /// of the code that follows, so the line never describes an instruction a rewrite inserts
     /// right after the label.
@@ -2103,7 +2099,6 @@ impl CodeBuilder {
             line_binds: std::collections::BTreeMap::new(),
             lines: Default::default(),
             dead_line: Default::default(),
-            inlined_bytecode: false,
             marker_ends: Vec::new(),
             unnamed_labels: Vec::new(),
             inline_bracket_live: Vec::new(),

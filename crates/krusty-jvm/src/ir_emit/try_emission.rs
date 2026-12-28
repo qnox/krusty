@@ -534,7 +534,7 @@ impl Emitter<'_> {
             // every line to. A lambda whose value closes on that line already left it on the
             // `nop` that anchors its frame's end, which the cleanup removes onto this store.
             if inline_cleanup_result {
-                if let Some(line) = self.expression_start_line(expression, code) {
+                if let Some(line) = self.expression_start_line(expression) {
                     let line = line.min(u32::from(u16::MAX)) as u16;
                     if !code.line_anchored_by_trailing_nop(line) {
                         code.inlined_line(line);

@@ -241,7 +241,7 @@ impl Emitter<'_> {
         let pc = code.bytes.len().min(usize::from(u16::MAX)) as u16;
         self.emit_unsigned_operand(lhs, code);
         self.emit_unsigned_operand(rhs, code);
-        if let Some(line) = self.expression_start_line(expression, code) {
+        if let Some(line) = self.expression_start_line(expression) {
             code.mark_in_place_call_line(index, pc, line);
         }
     }
