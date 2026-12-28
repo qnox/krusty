@@ -87,7 +87,6 @@ casts/kt53677.kt
 casts/mutableCollections/reifiedAsWithMutable.kt
 casts/mutableCollections/weirdMutableCasts.kt
 classes/comanionObjectFieldVsClassField.kt
-classes/kt2224.kt
 classes/kt471.kt
 classes/kt5347.kt
 classes/kt723.kt
@@ -99,10 +98,6 @@ closures/captureInSuperConstructorCall/localFunctionCapturedInLambda.kt
 closures/capturedVarsOptimization/callableReferenceWithSwap.kt
 closures/capturedVarsOptimization/kt45446.kt
 closures/enclosingThis.kt
-closures/kt11634.kt
-closures/kt11634_2.kt
-closures/kt11634_3.kt
-closures/kt11634_4.kt
 closures/kt47894_inlineFunWithObjectWithNothing.kt
 closures/subclosuresWithinInitializers.kt
 collections/addCollectionStubWithCovariantOverride.kt
@@ -268,19 +263,15 @@ delegatedProperty/provideDelegate/kt39588.kt
 delegatedProperty/referenceEnclosingClassFieldInReceiver2.kt
 delegatedProperty/useKPropertyLater.kt
 delegatedProperty/valByMapDelegatedProperty.kt
-delegation/delegatedAnonymousObject_noParametersOnDelegate.kt
 delegation/delegatedAnonymousObject_someParametersOnDelegate.kt
 delegation/delegationByCompanionToNothing.kt
 delegation/delegationByIfExpr.kt
 delegation/delegationComplex.kt
 delegation/delegationToIntersectionType.kt
 delegation/delegationToIntersectionType3.kt
-delegation/genericFunctionInGenericInterface.kt
 delegation/genericProperty.kt
-delegation/hiddenSuperOverrideIn1.0.kt
 delegation/kt30102_comparable.kt
 delegation/smartCastedDelegation.kt
-devirtualization/anonymousObject.kt
 diagnostics/functions/tailRecursion/checkStackDepth.kt
 diagnostics/functions/tailRecursion/kt47084_lambdaInDefaultArgument.kt
 diagnostics/functions/tailRecursion/labeledThisReferences.kt
@@ -467,8 +458,6 @@ inlineClasses/unboxResultParameterWhenCapturingToCrossinlineLambda.kt
 inlineClasses/valueClassInValueClass.kt
 inlineStdlib/callableRefToFunInCurrentModule.kt
 innerClass/inCallableReferenceLHSclassReference.kt
-innerNested/superConstructorCall/objectExtendsClassVararg.kt
-innerNested/superConstructorCall/objectExtendsInnerOfLocalVarargAndDefault.kt
 innerNested/superConstructorCall/objectExtendsInnerOfLocalWithCapture.kt
 intrinsics/kt8666.kt
 ir/kt52677.kt
@@ -531,7 +520,6 @@ reflection/typeOf/nonReifiedTypeParameters/recursiveBoundWithoutInline.kt
 regressions/FunctionValueWrongArityYieldsToReceiverMember.kt
 regressions/NullableFunctionValueSuspendConversion.kt
 regressions/ReceiverLifetimeContrast.kt
-regressions/anonymousInterfaceDelegateOperands.kt
 regressions/anyMembersOfLibraryDeclarations.kt
 regressions/arrayElementWriteOrder.kt
 regressions/arrayFactoriesAreOrdinaryCalls.kt
@@ -549,7 +537,6 @@ regressions/contextParameters/contextualPropertyReferences.kt
 regressions/contextParameters/contextualReferenceNullableValueClassContext.kt
 regressions/crossFileInlineWhenMapping.kt
 regressions/crossinlineReferenceToPrivateFunctionAcrossModules.kt
-regressions/emptyArrayOfConstructorDelegation.kt
 regressions/finallyOnEveryExit.kt
 regressions/floatingSign.kt
 regressions/floatingToString.kt
@@ -564,7 +551,6 @@ regressions/inlineDefaultStubRun.kt
 regressions/inlineLibraryFunctionReference.kt
 regressions/inlineObjectRegeneratesNestedObjectWithSuperArgument.kt
 regressions/inlinePropertyReferenceIdentity.kt
-regressions/interfaceDelegateCaptureLifetimes.kt
 regressions/interfaceDelegationForwardsHiddenDeprecatedMembers.kt
 regressions/intersectionArgumentFixedByInvariantSibling.kt
 regressions/klibIndicesBounds.kt
@@ -646,9 +632,6 @@ strings/rawStringsWithManyQuotes.kt
 strings/trimOptimization.kt
 super/enclosedVar.kt
 super/kt14243_prop.kt
-super/superConstructor/kt18356_2.kt
-super/superConstructor/objectExtendsInner.kt
-super/superConstructor/objectExtendsLocalInner.kt
 suspendConversion/chainedFunSuspendConversionForSimpleExpression.kt
 suspendConversion/suspendAndFunConversionInDisabledMode.kt
 suspendConversion/suspendConversionNullableArgumentStaysNull.kt

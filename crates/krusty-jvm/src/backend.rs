@@ -345,6 +345,7 @@ fn run_backend_passes_after_plugins(
     // Common IR retains source type-parameter identities and complete intersections. Select the JVM
     // class-bound erasure here, once, before any descriptor-sensitive backend pass runs.
     crate::reified_operations::realize(ir, &facts.lambda_methods);
+    crate::anonymous_spread_parameters::erase_forwarded_spreads(ir);
     // A null check over an erased call result reads the call's own slot, ahead of the coercion
     // that narrows it; erasure and call-result boundaries below rewrite that coercion.
     crate::result_null_checks::check_before_result_coercion(ir);

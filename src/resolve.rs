@@ -122,6 +122,7 @@ mod annotation_host_kind;
 use annotation_bindings::{BoundAnnotation, BoundAnnotations};
 mod anonymous_extension_functions;
 mod anonymous_object_capture;
+mod anonymous_vararg_packing;
 mod backing_field_binding;
 pub(crate) mod dependency_annotation_defaults;
 mod dependency_body_call_edges;
@@ -6995,7 +6996,6 @@ impl<'a> Checker<'a> {
                     let written_here = self.fn_reassigned.contains(name)
                         || anonymous_descendant_writes_name(
                             self.file,
-                            declaration,
                             capture_storage::anonymous_descendants(
                                 declaration,
                                 &self.anonymous_lexical_scope,
