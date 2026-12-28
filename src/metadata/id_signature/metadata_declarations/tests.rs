@@ -10,8 +10,7 @@ fn dynamic_parameter_matches_the_official_js_klib_signature() {
 
     // Kotlin/JS 2.4.21 compiled Signatures.kt with kotlin-stdlib-js.klib as its library and
     // -Xklib-relative-path-base pointing to the fixture directory.
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/klib_dynamic/signatures.klib");
+    let path = crate::klib_fixtures::dynamic();
     let archive = KlibArchive::open(&path).unwrap();
     let [fragment]: [_; 1] = archive.package_fragments().try_into().unwrap();
     assert_eq!(fragment.package_fqname, "fixture.dynamictypes");
