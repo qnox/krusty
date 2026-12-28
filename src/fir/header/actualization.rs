@@ -182,6 +182,8 @@ pub enum WeakIncompatibility {
     ParameterNames,
     /// The written result type is another type.
     ReturnType,
+    /// The implementation is visible otherwise than the `expect` allows.
+    Visibility,
 }
 
 /// Every way one paired `actual` differs from its `expect`, in the order the reference compiler
@@ -781,6 +783,43 @@ pub fn actualization(
             value_names(actual_parameters),
         );
         (expect.len() == actual.len()).then(|| expect != actual)
+    }
+
+    /// `Some(true)` when the `actual` callable or property is visible otherwise than its `expect`
+    /// allows. Beside an `expect` class that is not final the two must be the same; elsewhere the
+    /// `actual` may be more visible, never less and never sideways (`protected` and `internal` are
+    /// not comparable).
+    fn visibility_differs(
+        headers: &StreamedHeaderModule,
+        pair: ActualizedDeclarationPair,
+    ) -> Option<bool> {
+        use crate::types::Visibility::{Internal, PackagePrivate, Private, Protected, Public};
+        let expect = headers.stub(pair.expect)?;
+        let actual = headers.stub(pair.actual)?;
+        if !matches!(
+            expect.kind,
+            DeclarationKind::Function | DeclarationKind::Property
+        ) {
+            return None;
+        }
+        let owner_is_final = headers
+            .declarations
+            .anchor(pair.expect)?
+            .owner
+            .and_then(|owner| headers.stub(owner))
+            .is_none_or(|owner| {
+                !(owner.flags.has(DeclarationFlags::OPEN)
+                    || owner.flags.has(DeclarationFlags::ABSTRACT)
+                    || owner.flags.has(DeclarationFlags::SEALED)
+                    || owner.flags.has(DeclarationFlags::INTERFACE))
+            });
+        let compatible = match (expect.visibility, actual.visibility) {
+            (PackagePrivate, _) | (_, PackagePrivate) => return None,
+            (expect, actual) if expect == actual => true,
+            (_, Public) | (Private, _) => owner_is_final,
+            (Internal | Protected | Public, _) => false,
+        };
+        Some(!compatible)
     }
 
     /// Whether an `actual` callable or property declares the result type its `expect` does.
@@ -1907,6 +1946,9 @@ pub fn actualization(
             }
             if results_differ(headers, bindings, &actualized_aliases, pair) == Some(true) {
                 reasons.push(WeakIncompatibility::ReturnType);
+            }
+            if visibility_differs(headers, pair) == Some(true) {
+                reasons.push(WeakIncompatibility::Visibility);
             }
             (!reasons.is_empty()).then_some((
                 pair.actual,
