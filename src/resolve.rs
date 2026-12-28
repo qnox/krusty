@@ -34658,6 +34658,9 @@ impl<'a> Checker<'a> {
             self.expr_inner(scope, e, expected, value_required)
         });
         let t = self.completed_call_result(e, t, expected, provenance.declared);
+        if !provenance.declared {
+            self.narrow_inferred_conditional(e, t, expected);
+        }
         if !self.postponed_context_sensitive_names.contains(&e) {
             expression_finalization::finalize(self, scope, e, t);
         }
