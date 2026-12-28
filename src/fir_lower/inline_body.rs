@@ -1256,7 +1256,7 @@ impl BodyLowering<'_> {
     }
 
     /// The local that holds an inlined type-parameter value keeps the declaration type.
-    fn record_inlined_type_parameter_slot(
+    pub(super) fn record_inlined_type_parameter_slot(
         &mut self,
         statements: &[ExprId],
         slot: u32,

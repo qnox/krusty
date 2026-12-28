@@ -777,6 +777,9 @@ impl Emitter<'_> {
                     let declared_try = matches!(self.ir.expr(initializer), IrExpr::Try { .. })
                         .then_some(initializer);
                     let outer_try = std::mem::replace(&mut self.declared_try, declared_try);
+                    let declared_block = matches!(self.ir.expr(initializer), IrExpr::Block { .. })
+                        .then_some(initializer);
+                    let outer_block = std::mem::replace(&mut self.declared_block, declared_block);
                     // kotlinc's `visitVariable` materializes a generic result or coerced `Unit`
                     // at the slot after it marks the initializer's line, so an inlined call's
                     // erased result or `Unit.INSTANCE` is realized after the initializer line and
@@ -851,6 +854,7 @@ impl Emitter<'_> {
                         },
                     };
                     self.declared_try = outer_try;
+                    self.declared_block = outer_block;
                     self.leave_declared_initializer(previous);
                     adaptation
                 } else if self.ir.destructuring_containers.contains(&declaration) {

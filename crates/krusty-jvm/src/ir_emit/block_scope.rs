@@ -690,12 +690,23 @@ impl Emitter<'_> {
         }
         let before = code.stack_height();
         self.emit_value(arg, code);
-        (code.stack_height() - before == 1).then_some(PendingResultCast::Call(target))
+        // kotlinc writes the call's line again before the cast of an inlined call's result.
+        let restored_line = (self.declared_block == Some(block))
+            .then_some(arg)
+            .filter(|arg| self.ir.inline_call_sites.contains(arg))
+            .and_then(|arg| self.ir.source_line(arg))
+            .map(|line| self.mapped_expression_line(arg, line));
+        (code.stack_height() - before == 1)
+            .then_some(PendingResultCast::Call(target, restored_line))
     }
 
     fn finish_result_cast(&mut self, cast: PendingResultCast, code: &mut CodeBuilder) {
         match cast {
-            PendingResultCast::Call(target) => {
+            PendingResultCast::Call(target, restored_line) => {
+                if let Some(line) = restored_line {
+                    code.forget_line();
+                    code.mark_line(line);
+                }
                 self.coerce_reference_on_stack(Ty::obj("java/lang/Object"), target, code);
             }
             PendingResultCast::Suspension(result) => {
@@ -2983,7 +2994,7 @@ fn jump_to_next(code: &mut CodeBuilder) {
 /// The narrowing of a block's trailing call result that waits for the block's locals to end.
 enum PendingResultCast {
     /// An ordinary call's erased `Object` result, narrowed to this type.
-    Call(Ty),
+    Call(Ty, Option<u32>),
     /// A suspension point's erased result, narrowed to the callee's declared result.
     Suspension(Ty),
 }
