@@ -950,7 +950,6 @@ compiler/testData/diagnostics/tests/contextParameters/diagnostics/dispatchReceiv
 compiler/testData/diagnostics/tests/contextParameters/diagnostics/extensionShadowedWithContextParameters.kt
 compiler/testData/diagnostics/tests/contextParameters/diagnostics/inapplicableModifier.kt
 compiler/testData/diagnostics/tests/contextParameters/diagnostics/multipleContextParameterLists.kt
-compiler/testData/diagnostics/tests/contextParameters/diagnostics/multipleMissingContextArguments.kt
 compiler/testData/diagnostics/tests/contextParameters/diagnostics/noContextArgument.kt
 compiler/testData/diagnostics/tests/contextParameters/diagnostics/receiverShadowed.kt
 compiler/testData/diagnostics/tests/contextParameters/diagnostics/receiverShadowedMemberExtension.kt

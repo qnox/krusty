@@ -369,7 +369,11 @@ impl Checker<'_> {
             ..
         } = mapped_candidate;
         if let Some(missing) = missing_context {
-            self.report_missing_context_parameter(call, *missing, &candidate.call_sig.param_names);
+            self.report_missing_context_parameter(
+                call,
+                missing.clone(),
+                &candidate.call_sig.param_names,
+            );
         }
         if self.report_dnn_null_inference(
             call,

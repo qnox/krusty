@@ -24,6 +24,19 @@ impl Checker<'_> {
         self.diags.report_error(span, report);
     }
 
+    /// Report every missing context parameter of one callable, each as its own
+    /// `NO_CONTEXT_ARGUMENT` at `span`.
+    pub(super) fn no_context_arguments(
+        &mut self,
+        span: Span,
+        missing: &MissingContextParameters,
+        names: &[String],
+    ) {
+        for parameter in missing.displays(names) {
+            self.no_context_argument(span, parameter);
+        }
+    }
+
     /// Probe one already-ordered implicit receiver for a bare property name. Scope-tower ordering
     /// stays at the caller; this operation only commits the selected declaration and receiver-local
     /// constant/accessor handoff.
