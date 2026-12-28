@@ -1,11 +1,10 @@
 // WITH_STDLIB
 
-import java.io.Closeable
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.startCoroutine
 
-class Handle : Closeable {
+class Handle : AutoCloseable {
     var closed = false
 
     override fun close() {
