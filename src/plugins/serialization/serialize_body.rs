@@ -532,7 +532,7 @@ impl SerializeBody<'_> {
                         def
                     }
                 };
-                let neq = ir.add_expr(IrExpr::primitive_bin_op(crate::ir::IrBinOp::Ne, cur, def));
+                let neq = ir.add_expr(differs_from_default(ty, cur, def));
                 // SHORT-CIRCUIT, as kotlinc shapes it: ask the encoder first and answer
                 // `true` without reading the property at all, otherwise fall through to the
                 // comparison. `IrBinOp::Or` here is the EAGER form — it holds the left operand
@@ -667,6 +667,22 @@ impl SerializeBody<'_> {
                 value: None,
             });
             super::complete_generated_body(ir, fid, body);
+        }
+    }
+}
+
+/// The comparison of a property's value with its default: Kotlin `!=`, which is structural
+/// equality for every type but a primitive.
+fn differs_from_default(ty: &Ty, value: ExprId, default: ExprId) -> IrExpr {
+    let op = crate::ir::IrBinOp::Ne;
+    if ty.is_numeric() || ty.is_unsigned() || matches!(*ty, Ty::Char | Ty::Boolean) {
+        IrExpr::primitive_bin_op(op, value, default)
+    } else {
+        IrExpr::Equality {
+            op,
+            mode: crate::ir::EqualityMode::Structural,
+            lhs: value,
+            rhs: default,
         }
     }
 }
