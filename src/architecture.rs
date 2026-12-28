@@ -532,8 +532,13 @@ mod tests {
 
     #[test]
     fn klib_support_bodies_carry_checked_builtin_implementation_facts() {
-        let path = source_path("src/compiler/dependency_body_emission.rs");
-        let text = fs::read_to_string(&path).expect("read KLIB body handoff");
+        let mut text = String::new();
+        for file in [
+            "src/compiler/dependency_body_emission.rs",
+            "src/compiler/dependency_body_emission/support_unit.rs",
+        ] {
+            text += &fs::read_to_string(source_path(file)).expect("read KLIB body handoff");
+        }
         assert!(text.contains("record_checked"));
         assert!(!text.contains("record_dependency_support"));
         assert!(text.contains("checked_dependency_facts"));
