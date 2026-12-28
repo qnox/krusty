@@ -94,6 +94,12 @@ pub(super) fn join_adapted_branches(
         checker,
         &[(left.expression, left.ty), (right.expression, right.ty)],
     );
+    // A constant conditional that took its sibling's primitive adapts its own leaves.
+    for (branch, adapted) in [(left, adapted[0]), (right, adapted[1])] {
+        if adapted != branch.ty {
+            checker.adapt_constant_conditional_leaves(scope, branch.expression, adapted);
+        }
+    }
     join_types(checker, scope, expected, adapted[0], adapted[1], expression)
 }
 
@@ -402,8 +408,60 @@ impl Checker<'_> {
             return None;
         }
         let signature = self.selected_generic_call_signature(expression)?;
-        crate::symbol_resolver::has_result_only_formal(signature)
-            .then_some(std::borrow::Cow::Borrowed(signature))
+        (crate::symbol_resolver::has_result_only_formal(signature)
+            || self.result_formals_fixed_only_by_integer_literals(expression, signature))
+        .then_some(std::borrow::Cow::Borrowed(signature))
+    }
+
+    /// Whether every formal the result mentions is constrained only by arguments whose own result
+    /// is still open to an integer literal (`same(0)`, `same(same(0))`, `same(x = 0)`). Such an
+    /// argument has no type of its own until its use fixes one, so the call is still open to a
+    /// sibling branch exactly like a result-only formal: `if (c) n else same(0)` with `n: Long?`
+    /// completes `same` against `Long?`. The arguments come from the call's recorded mapping, so
+    /// named, defaulted and nested forms read the same way as positional ones.
+    fn result_formals_fixed_only_by_integer_literals(
+        &self,
+        expression: ExprId,
+        signature: &GenericSig,
+    ) -> bool {
+        let Some(commitment) = self.resolved_call_arg_slots.get(&expression) else {
+            return false;
+        };
+        if signature.receiver.is_some() {
+            return false;
+        }
+        let mut result_formals = signature
+            .formals
+            .iter()
+            .filter(|formal| {
+                crate::types::ty_mentions_param(signature.ret, std::slice::from_ref(*formal))
+            })
+            .peekable();
+        result_formals.peek().is_some()
+            && result_formals.all(|formal| {
+                let formal = std::slice::from_ref(formal);
+                let mut mentions = commitment
+                    .argument_bindings
+                    .iter()
+                    .filter(|binding| {
+                        signature
+                            .params
+                            .get(binding.parameter)
+                            .is_some_and(|parameter| {
+                                crate::types::ty_mentions_param(*parameter, formal)
+                            })
+                    })
+                    .peekable();
+                mentions.peek().is_some()
+                    && mentions
+                        .all(|binding| self.argument_is_open_to_integer_literal(binding.argument))
+            })
+    }
+
+    /// An integer-literal argument, or a call whose own result is open in the same way.
+    fn argument_is_open_to_integer_literal(&self, argument: ExprId) -> bool {
+        super::integer_constants::folded_integer_literal(self.file, argument).is_some()
+            || self.conditional_call_result_signature(argument).is_some()
     }
 
     /// Whether the call selected at `call` recorded no solution for its `formal` at `index`. A
@@ -495,6 +553,50 @@ impl Checker<'_> {
             Ty::Error
         } else {
             ty
+        }
+    }
+
+    /// The type a checked conditional branch contributes against `expected`. It must run while
+    /// the branch's lexical flow frame is alive: a branch read may expose one projection of a
+    /// proven intersection even though the conditional's context asks for another. `v: T` in the
+    /// false branch of `v !is A` reads as `A`, but the same value is still `T`; projecting it here
+    /// keeps the enclosing join from widening `T & A` to `Any?`.
+    pub(super) fn branch_result_for_expected(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        branch: ExprId,
+        actual: Ty,
+        expected: Option<Ty>,
+    ) -> Ty {
+        let Some(expected) = expected else {
+            return actual;
+        };
+        // A smart-cast stable value is read at its declared type under a declared expectation
+        // that accepts it.
+        let projected = match self.declared_branch_read(scope, branch, actual, expected) {
+            Some(declared) => {
+                if declared != actual {
+                    self.record_branch_flow_type(branch, actual);
+                }
+                declared
+            }
+            None => self.recorded_branch_type_for_expected(scope, branch, actual, expected),
+        };
+        if projected == actual {
+            return actual;
+        }
+        // The numeric conversion already records the adaptation. The arithmetic expression keeps
+        // its operand width, so `2147483647 + 1` wraps as `Int` before that conversion becomes
+        // `Long`. Rewriting the expression type would fold the same addition in 64 bits.
+        let keeps_operand_width = self
+            .selected_numeric_conversions
+            .get(&branch)
+            .is_some_and(|target| *target == expected)
+            && self.integer_constant_provenance(branch).is_some();
+        if keeps_operand_width {
+            projected
+        } else {
+            self.set(branch, projected)
         }
     }
 

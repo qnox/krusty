@@ -445,6 +445,7 @@ pub(super) fn try_checked_source_set_function_body_rewriting(
                     callable.shape.extension_receiver,
                 ),
             },
+            capture_environment_of: None,
         },
         prepared.sources.origins_mut(),
         &mut session,

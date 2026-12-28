@@ -793,6 +793,7 @@ fn check_and_dispatch_property_body(
                     property_header.extension_receiver,
                 ),
             },
+            capture_environment_of: None,
         },
         origins,
         session,
@@ -1023,6 +1024,7 @@ fn check_and_dispatch_scheduled_function_body_in_session_with_source(
                     callable.shape.extension_receiver,
                 ),
             },
+            capture_environment_of: None,
         },
         origins,
         session,
@@ -1030,6 +1032,7 @@ fn check_and_dispatch_scheduled_function_body_in_session_with_source(
     .map_err(CheckedBodyDriverFailure::Check)?;
     publish_result_type(&mut body, signature.result)?;
     body.set_header_line(function.sig_line);
+    body.set_parameter_lines(&function.param_lines);
     match function.body {
         FunBody::Expr(_) => body.set_implicit_return(),
         // A block body falls off its closing `}`. The line travels with the checked body, so a
@@ -1154,6 +1157,7 @@ pub(crate) fn check_and_dispatch_signature_defaults_in_session(
                     callable.shape.extension_receiver,
                 ),
             },
+            capture_environment_of: Some(work.target),
         },
         origins,
         session,

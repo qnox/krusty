@@ -151,6 +151,9 @@ impl BodyLowering<'_> {
         target: crate::types::Ty,
     ) -> ExprId {
         let read = self.ir.add_expr(IrExpr::GetValue(slot));
+        // Like any checked read, the parameter has its semantic type: a function value is one
+        // the backend reads where it lives instead of copying it.
+        self.ir.set_logical_type(read, source);
         if source != target {
             self.ir.add_expr(IrExpr::type_op(
                 crate::ir::IrTypeOp::ImplicitCoercion,

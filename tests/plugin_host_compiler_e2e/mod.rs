@@ -6,6 +6,7 @@ mod power_assert_support;
 mod support;
 
 mod cli;
+mod header_types;
 mod ksp;
 mod ksp_library_classes;
 mod module_ir;

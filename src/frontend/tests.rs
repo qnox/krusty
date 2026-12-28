@@ -10,6 +10,7 @@ use crate::types::{Ty, TypeName, TypeNameList, Visibility};
 mod analysis;
 mod annotation_publication;
 mod builtin_formals;
+mod module_symbol_records;
 mod retention;
 mod script_definition_lookup;
 mod signature_default_containers;
