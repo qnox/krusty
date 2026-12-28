@@ -16262,7 +16262,7 @@ fun use() {
     }
 
     #[test]
-    fn non_unit_lambda_still_requires_an_exhaustive_trailing_when() {
+    fn non_unit_lambda_with_a_non_exhaustive_trailing_when_is_a_result_mismatch() {
         let (errors, _) = check(
             "fun consumeInt(block: () -> Int): Int = block()\n\
              fun valueWhen(value: Int): Int =\n\
@@ -16271,12 +16271,12 @@ fun use() {
 
         assert_eq!(
             errors,
-            ["'when' expression must be exhaustive. Add an 'else' branch."]
+            ["Return type mismatch: expected 'Int', actual 'Unit'."]
         );
     }
 
     #[test]
-    fn non_unit_member_lambda_still_requires_an_exhaustive_trailing_when() {
+    fn non_unit_member_lambda_with_a_non_exhaustive_trailing_when_is_a_result_mismatch() {
         let (errors, _) = check(
             "class Consumer {\n\
                  fun consumeInt(block: () -> Int): Int = block()\n\
@@ -16287,12 +16287,12 @@ fun use() {
 
         assert_eq!(
             errors,
-            ["'when' expression must be exhaustive. Add an 'else' branch."]
+            ["Return type mismatch: expected 'Int', actual 'Unit'."]
         );
     }
 
     #[test]
-    fn non_unit_safe_call_member_lambda_still_requires_an_exhaustive_trailing_when() {
+    fn non_unit_safe_call_member_lambda_with_a_non_exhaustive_trailing_when_is_a_result_mismatch() {
         let (errors, _) = check(
             "class Consumer {\n\
                  fun consumeInt(block: () -> Int): Int = block()\n\
@@ -16303,7 +16303,7 @@ fun use() {
 
         assert_eq!(
             errors,
-            ["'when' expression must be exhaustive. Add an 'else' branch."]
+            ["Return type mismatch: expected 'Int', actual 'Unit'."]
         );
     }
 
@@ -31529,7 +31529,7 @@ impl<'a> Checker<'a> {
                     <Self as crate::assignable::TypeOracle>::direct_supertypes(self, receiver),
                 );
                 for (method_index, m) in cl.methods.iter().enumerate() {
-                    if !m.is_override() {
+                    if !self.declares_override((d, current_owner, method_index), m) {
                         continue;
                     }
                     let source_member = crate::libraries::SourceMember::Class {
@@ -36053,11 +36053,7 @@ impl<'a> Checker<'a> {
                 }
                 called
             }
-            Expr::If {
-                cond,
-                then_branch,
-                else_branch,
-            } => {
+            Expr::If { .. } => {
                 return self.expr_inner_if(
                     scope,
                     e,
@@ -36065,19 +36061,12 @@ impl<'a> Checker<'a> {
                         expected,
                         value_required,
                     },
-                    cond,
-                    then_branch,
-                    else_branch,
                 )
             }
             Expr::Block { stmts, trailing } => {
                 return self.expr_inner_block(scope, e, expected, value_required, stmts, trailing)
             }
-            Expr::When {
-                subject,
-                arms,
-                keyword_span,
-            } => {
+            Expr::When { .. } => {
                 return self.expr_inner_when(
                     scope,
                     e,
@@ -36085,9 +36074,6 @@ impl<'a> Checker<'a> {
                         expected,
                         value_required,
                     },
-                    subject,
-                    arms,
-                    keyword_span,
                 );
             }
             Expr::CallableRef { receiver, name } => {
@@ -38581,12 +38567,9 @@ impl<'a> Checker<'a> {
                         .strip_prefix("super<")
                         .and_then(|tail| tail.split('>').next());
                     let record_use = dispatch_receiver.singleton.is_none();
-                    if let Some(target) = self.select_super_property_accessor(
-                        dispatch_receiver,
-                        qualifier,
-                        &name,
-                        false,
-                    ) {
+                    if let Some(target) =
+                        self.read_super_property(e, dispatch_receiver, qualifier, &name)
+                    {
                         self.report_shadowed_member(target.shadowing_kotlin_property, &name, e);
                         let ret = target.ret;
                         if record_use {
@@ -38595,8 +38578,6 @@ impl<'a> Checker<'a> {
                         self.resolved_super_calls.insert(e, target);
                         return self.set(e, ret);
                     }
-                    self.diags
-                        .error(self.span(e), format!("unresolved super property '{name}'"));
                     return self.set(e, Ty::Error);
                 }
             }
@@ -38984,6 +38965,7 @@ impl<'a> Checker<'a> {
                         cond,
                         then_branch,
                         else_branch,
+                        ..
                     } = self.file.expr(level).clone()
                     {
                         if self.normal_completion(then_branch) {

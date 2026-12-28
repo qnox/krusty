@@ -1197,7 +1197,7 @@ pub fn parse_class(bytes: &[u8]) -> Result<ClassInfo, ReadError> {
 
     let read_members = |r: &mut Reader| -> Result<Vec<RawMember>, ReadError> {
         let n = r.u2()?;
-        let mut v = Vec::new();
+        let mut v = Vec::with_capacity(usize::from(n));
         for _ in 0..n {
             let access = r.u2()?;
             let name = utf8(r.u2()?);

@@ -140,7 +140,7 @@ impl BodyLowering<'_> {
                             // consumes this producer-owned type rather than rediscovering it.
                             let ty = self.converted_type(part.value, part.conversion)?;
                             self.ir.set_logical_type(lowered, ty);
-                            Ok(lowered)
+                            Ok(self.unboxed_part(lowered, part.unboxed_as))
                         }
                     })
                     .collect::<Result<Vec<_>, FirLoweringFailure>>()?;
