@@ -256,6 +256,7 @@ fn lower<'a>(
         bodies,
         prepared_bodies,
         dependencies,
+        owned_layout: None,
     };
     let statements = match &function.body {
         None => return Err(KlibBodyDeclineReason::NoBody),
@@ -384,6 +385,7 @@ fn lower_constructor(
         ));
     };
     let class = delegation.header;
+    calls.owned_layout = Some(class.contract.classifier);
     let this = class
         .class
         .this_receiver
@@ -613,6 +615,9 @@ struct TemplateCalls<'a, 'expansion> {
     /// came from the ordinary declaration rather than from a prepared copy.
     prepared_bodies: &'a KlibDeclarationBodies,
     dependencies: Option<&'expansion mut InlineDependencies>,
+    /// The class a constructor template belongs to when the target lays that class out itself. Its
+    /// private storage is the target's, so a statement of the constructor cannot read or write it.
+    owned_layout: Option<crate::types::TypeName>,
 }
 
 impl TemplateCalls<'_, '_> {
@@ -1065,6 +1070,14 @@ impl CallLinker for TemplateCalls<'_, '_> {
             return Err(declined(KlibBodyDeclineReason::SignatureMismatch(
                 "the selected callable resolves another accessor of the property".to_owned(),
             )));
+        }
+        if realization.callable.visibility == crate::types::Visibility::Private
+            && self.owned_layout.is_some()
+            && selected.class_contract().map(|class| class.classifier) == self.owned_layout
+        {
+            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a constructor statement that reaches the private storage of a class the target lays out",
+            ));
         }
         let mut linked =
             super::accessor_calls::authenticate_export(selected, self.callees.declarations)?
