@@ -587,8 +587,7 @@ impl BodyLowering<'_, '_, '_> {
                 )
                 .with_receiver(declared_receiver)
                 .with_context_count(realization.context_count)
-                .with_overridden(&realization.overridden_declarations)
-                .as_member(realization.is_member_function());
+                .with_overridden(&realization.overridden_declarations);
                 // A member the runtime's own iteration protocol answers: the receiver may be an
                 // object the runtime made, which has neither an emitted body nor a class table of
                 // the declaring class. The protocol reaches a program class's slots as well.

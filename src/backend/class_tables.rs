@@ -168,7 +168,13 @@ pub use crate::types::any_member::{AnyMember, ANY_SLOTS};
 pub fn any_member_of_declaration(fact: &super::BackendCallableFact) -> Option<AnyMember> {
     let any = crate::types::wk::any();
     AnyMember::of_signature(
-        fact.declaration_owner == Some(crate::types::SemanticCallableOwner::Classifier(any)),
+        // A member of a classifier with one of `Any`'s signatures always overrides `Any`'s, an
+        // interface that redeclares one (`KClass.hashCode`) included, even where a KLIB body
+        // records no override edge.
+        matches!(
+            fact.declaration_owner,
+            Some(crate::types::SemanticCallableOwner::Classifier(_))
+        ),
         fact.reflection_name.as_deref().unwrap_or(&fact.name),
         fact.source_receiver,
         fact.declared_params.as_deref().unwrap_or(&fact.params),

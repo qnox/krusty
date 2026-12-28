@@ -53,3 +53,12 @@ fn native_official_dependency_type_parameter_result_through_a_star_runs() {
         "DependencyCallsATypeParameterResultThroughAStar",
     );
 }
+
+/// A library body calls `Any`'s members on a `KClass`, which declares them itself.
+#[test]
+fn native_official_dependency_calls_any_members_on_a_kclass_runs() {
+    run_native_against_official_producer(
+        include_str!("../box_regressions/multimodule/LibraryCallsAnyMembersOnKClass.kt"),
+        "LibraryCallsAnyMembersOnKClass",
+    );
+}
