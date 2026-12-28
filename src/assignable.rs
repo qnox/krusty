@@ -699,12 +699,23 @@ fn obj_assignable(cx: &TypeRelation<'_>, oracle: &dyn TypeOracle, sub: Ty, sup: 
                             .into_iter()
                             .any(|bound| assignable_inner(cx, oracle, bound, expected));
                     }
-                    return assignable_inner(
-                        cx,
-                        oracle,
-                        a.projection_inner().unwrap_or(a),
-                        expected,
-                    );
+                    // `A<out X>` captures its argument with `X` and the parameter's declared
+                    // upper bounds, so a parameter that excludes null (a Java parameter's `Any!`
+                    // included) makes every value read from it non-null.
+                    let readable = match a.kind() {
+                        TyKind::OutProjection(inner)
+                            if target.is_some_and(|owner| {
+                                oracle
+                                    .type_param_upper_bounds(owner, index)
+                                    .into_iter()
+                                    .any(|bound| bound_admits_null(bound) != Some(true))
+                            }) =>
+                        {
+                            inner.definitely_non_null()
+                        }
+                        _ => a.projection_inner().unwrap_or(a),
+                    };
+                    return assignable_inner(cx, oracle, readable, expected);
                 }
                 TyKind::InProjection(expected) => {
                     if matches!(
