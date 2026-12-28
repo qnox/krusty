@@ -13,7 +13,10 @@
 #   sampling_finish <name> <work dir> <logs dir> <krusty process name>
 #
 # The process name is the one the kernel reports for the compiler the build starts: the binary's
-# file name, which a Gradle build runs as `krusty` and a Bazel build as `krusty.bin`.
+# file name, which a Gradle build runs as `krusty` and a Bazel build as `krusty.bin`. The kernel
+# reports a thread that has a name of its own under that name instead, so the threads of the
+# compiler's pool (`krusty-worker`, src/worker_pool.rs) are asked for beside it: a process that
+# serves a whole build does nearly all of its compiling on them.
 
 sampling_start() {
   local name=$1 work=$2 logs=$3
@@ -35,7 +38,7 @@ sampling_finish() {
   kill -INT "$sampling_pid"
   wait "$sampling_pid" || true
   sampling_pid=
-  $CORPUS_PERF script -i "$work/$name.perf.data" --comms "$process" -F comm,ip,sym,dso 2>>"$logs/$name.perf.log" |
+  $CORPUS_PERF script -i "$work/$name.perf.data" --comms "$process,krusty-worker" -F comm,ip,sym,dso 2>>"$logs/$name.perf.log" |
     python3 "$here/hotspots.py" fold >"$logs/$name.krusty.folded"
   rm -f "$work/$name.perf.data"
   if [ -n "${CORPUS_FLAMEGRAPH:-}" ] && [ -s "$logs/$name.krusty.folded" ]; then
