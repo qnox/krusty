@@ -1,3 +1,6 @@
+// TARGET_BACKEND: JVM
+// PLATFORM-SPECIFIC: the properties read here are Java bean properties of `java.net.Socket`.
+
 import java.net.InetSocketAddress
 import java.net.Socket
 
