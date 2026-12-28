@@ -188,8 +188,7 @@ dependencies = [
 [[package]]
 name = "cranelift-assembler-x64"
 version = "0.138.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0487d91decce9a2d7e0ea1ed15462b15e446de12f5c425812c7aa5e35fe72217"
+source = "git+https://github.com/qnox/wasmtime?rev=9b88d59c5bc191e06661ac193c2ebde19e320a5c#9b88d59c5bc191e06661ac193c2ebde19e320a5c"
 dependencies = [
  "cranelift-assembler-x64-meta",
 ]
@@ -197,8 +196,7 @@ dependencies = [
 [[package]]
 name = "cranelift-assembler-x64-meta"
 version = "0.138.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "191b67d28ba1b977557df63d538cf7941df885e4071db668476df5ee2e3eea40"
+source = "git+https://github.com/qnox/wasmtime?rev=9b88d59c5bc191e06661ac193c2ebde19e320a5c#9b88d59c5bc191e06661ac193c2ebde19e320a5c"
 dependencies = [
  "cranelift-srcgen",
 ]
@@ -206,8 +204,7 @@ dependencies = [
 [[package]]
 name = "cranelift-bforest"
 version = "0.138.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e6dc667f64a03015c29c0e7d4c20837b4d2a353354fa56dc8da7c3b026ad56e4"
+source = "git+https://github.com/qnox/wasmtime?rev=9b88d59c5bc191e06661ac193c2ebde19e320a5c#9b88d59c5bc191e06661ac193c2ebde19e320a5c"
 dependencies = [
  "cranelift-entity",
  "wasmtime-internal-core",
@@ -216,8 +213,7 @@ dependencies = [
 [[package]]
 name = "cranelift-bitset"
 version = "0.138.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7d35c0205801aea47b2040cb7f546ebef04eaaa9bf739e18130ff245ad0d1f58"
+source = "git+https://github.com/qnox/wasmtime?rev=9b88d59c5bc191e06661ac193c2ebde19e320a5c#9b88d59c5bc191e06661ac193c2ebde19e320a5c"
 dependencies = [
  "wasmtime-internal-core",
 ]
@@ -225,8 +221,7 @@ dependencies = [
 [[package]]
 name = "cranelift-codegen"
 version = "0.138.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "12e2ddbf249ae2d83eeba9ede2d630e3fe4ab52b8ed457f48b0f42837db2acdd"
+source = "git+https://github.com/qnox/wasmtime?rev=9b88d59c5bc191e06661ac193c2ebde19e320a5c#9b88d59c5bc191e06661ac193c2ebde19e320a5c"
 dependencies = [
  "bumpalo",
  "cranelift-assembler-x64",
@@ -252,8 +247,7 @@ dependencies = [
 [[package]]
 name = "cranelift-codegen-meta"
 version = "0.138.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d51e9d8f3305b3728ab7d5a6d7012167d4ac2a2ac4c384c77fa01ec0b475b757"
+source = "git+https://github.com/qnox/wasmtime?rev=9b88d59c5bc191e06661ac193c2ebde19e320a5c#9b88d59c5bc191e06661ac193c2ebde19e320a5c"
 dependencies = [
  "cranelift-assembler-x64-meta",
  "cranelift-codegen-shared",
@@ -264,14 +258,12 @@ dependencies = [
 [[package]]
 name = "cranelift-codegen-shared"
 version = "0.138.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "041df7e0b0d62718eae8fc7f3760e8fe0a4f5f5d22742e10af69ea657048f6d9"
+source = "git+https://github.com/qnox/wasmtime?rev=9b88d59c5bc191e06661ac193c2ebde19e320a5c#9b88d59c5bc191e06661ac193c2ebde19e320a5c"
 
 [[package]]
 name = "cranelift-control"
 version = "0.138.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5d8d480044d682eae72505c937e5dab8e0be93c288f5224721e2ff69b289d42e"
+source = "git+https://github.com/qnox/wasmtime?rev=9b88d59c5bc191e06661ac193c2ebde19e320a5c#9b88d59c5bc191e06661ac193c2ebde19e320a5c"
 dependencies = [
  "arbitrary",
 ]
@@ -279,8 +271,7 @@ dependencies = [
 [[package]]
 name = "cranelift-entity"
 version = "0.138.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "92b8d61e08826cd7184396a2a0243841939493125ac7c7197b5a5c177bf596d6"
+source = "git+https://github.com/qnox/wasmtime?rev=9b88d59c5bc191e06661ac193c2ebde19e320a5c#9b88d59c5bc191e06661ac193c2ebde19e320a5c"
 dependencies = [
  "cranelift-bitset",
  "wasmtime-internal-core",
@@ -289,8 +280,7 @@ dependencies = [
 [[package]]
 name = "cranelift-frontend"
 version = "0.138.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fb523c497dee35c50df5bcab58d78d028663c5d2122b75d57c06295c1452c293"
+source = "git+https://github.com/qnox/wasmtime?rev=9b88d59c5bc191e06661ac193c2ebde19e320a5c#9b88d59c5bc191e06661ac193c2ebde19e320a5c"
 dependencies = [
  "cranelift-codegen",
  "hashbrown 0.17.1",
@@ -302,14 +292,12 @@ dependencies = [
 [[package]]
 name = "cranelift-isle"
 version = "0.138.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b2979ad82be7544eac09e1390588a954c874052bd506469baa79a53fb264b0cd"
+source = "git+https://github.com/qnox/wasmtime?rev=9b88d59c5bc191e06661ac193c2ebde19e320a5c#9b88d59c5bc191e06661ac193c2ebde19e320a5c"
 
 [[package]]
 name = "cranelift-module"
 version = "0.138.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ba3f29579a9e4b686c053c4bcb8c2a3f5163e1590f8ff1b494cd5b8ac48b9b9"
+source = "git+https://github.com/qnox/wasmtime?rev=9b88d59c5bc191e06661ac193c2ebde19e320a5c#9b88d59c5bc191e06661ac193c2ebde19e320a5c"
 dependencies = [
  "anyhow",
  "cranelift-codegen",
@@ -320,8 +308,7 @@ dependencies = [
 [[package]]
 name = "cranelift-object"
 version = "0.138.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d0e2bdd5fc4e89943516b6a30d31c4e43d26d2e981719317edf0374a342b6909"
+source = "git+https://github.com/qnox/wasmtime?rev=9b88d59c5bc191e06661ac193c2ebde19e320a5c#9b88d59c5bc191e06661ac193c2ebde19e320a5c"
 dependencies = [
  "anyhow",
  "cranelift-codegen",
@@ -336,8 +323,7 @@ dependencies = [
 [[package]]
 name = "cranelift-srcgen"
 version = "0.138.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "315f24e933b8b99fc75f1955f2a4ec958408b5e92d8df596d199790ca69c5404"
+source = "git+https://github.com/qnox/wasmtime?rev=9b88d59c5bc191e06661ac193c2ebde19e320a5c#9b88d59c5bc191e06661ac193c2ebde19e320a5c"
 
 [[package]]
 name = "crc32fast"
@@ -1808,8 +1794,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-core"
 version = "51.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a418801221f7debb689ec0a4cb5f4375745f974a62e804a64c4eb7e3ab7bd7b1"
+source = "git+https://github.com/qnox/wasmtime?rev=9b88d59c5bc191e06661ac193c2ebde19e320a5c#9b88d59c5bc191e06661ac193c2ebde19e320a5c"
 dependencies = [
  "hashbrown 0.17.1",
  "libm",

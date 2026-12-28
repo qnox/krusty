@@ -188,3 +188,23 @@ path = "tests/e2e.rs"
 [[test]]
 name = "conformance"
 path = "tests/conformance.rs"
+
+# Cranelift 0.138.2 with one patch on top: it removes block parameters that copy another block
+# parameter, which lets loop-invariant code leave an inner loop. All of Cranelift comes from the
+# same commit, so no crate is built twice.
+[patch.crates-io]
+cranelift-assembler-x64 = { git = "https://github.com/qnox/wasmtime", rev = "9b88d59c5bc191e06661ac193c2ebde19e320a5c" }
+cranelift-assembler-x64-meta = { git = "https://github.com/qnox/wasmtime", rev = "9b88d59c5bc191e06661ac193c2ebde19e320a5c" }
+cranelift-bforest = { git = "https://github.com/qnox/wasmtime", rev = "9b88d59c5bc191e06661ac193c2ebde19e320a5c" }
+cranelift-bitset = { git = "https://github.com/qnox/wasmtime", rev = "9b88d59c5bc191e06661ac193c2ebde19e320a5c" }
+cranelift-codegen = { git = "https://github.com/qnox/wasmtime", rev = "9b88d59c5bc191e06661ac193c2ebde19e320a5c" }
+cranelift-codegen-meta = { git = "https://github.com/qnox/wasmtime", rev = "9b88d59c5bc191e06661ac193c2ebde19e320a5c" }
+cranelift-codegen-shared = { git = "https://github.com/qnox/wasmtime", rev = "9b88d59c5bc191e06661ac193c2ebde19e320a5c" }
+cranelift-control = { git = "https://github.com/qnox/wasmtime", rev = "9b88d59c5bc191e06661ac193c2ebde19e320a5c" }
+cranelift-entity = { git = "https://github.com/qnox/wasmtime", rev = "9b88d59c5bc191e06661ac193c2ebde19e320a5c" }
+cranelift-frontend = { git = "https://github.com/qnox/wasmtime", rev = "9b88d59c5bc191e06661ac193c2ebde19e320a5c" }
+cranelift-isle = { git = "https://github.com/qnox/wasmtime", rev = "9b88d59c5bc191e06661ac193c2ebde19e320a5c" }
+cranelift-module = { git = "https://github.com/qnox/wasmtime", rev = "9b88d59c5bc191e06661ac193c2ebde19e320a5c" }
+cranelift-object = { git = "https://github.com/qnox/wasmtime", rev = "9b88d59c5bc191e06661ac193c2ebde19e320a5c" }
+cranelift-srcgen = { git = "https://github.com/qnox/wasmtime", rev = "9b88d59c5bc191e06661ac193c2ebde19e320a5c" }
+wasmtime-internal-core = { git = "https://github.com/qnox/wasmtime", rev = "9b88d59c5bc191e06661ac193c2ebde19e320a5c" }
