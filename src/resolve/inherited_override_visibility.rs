@@ -79,8 +79,11 @@ impl Checker<'_> {
             let specific = implementations
                 .iter()
                 .filter(|implementation| {
-                    !implementations.iter().any(|other| {
-                        declaring_owner(other) != declaring_owner(implementation)
+                    // Any declaration of a subtype that matches overrides this one, even one that
+                    // re-abstracts it.
+                    !functions.iter().any(|other| {
+                        other.visibility != Visibility::Private
+                            && declaring_owner(other) != declaring_owner(implementation)
                             && supertypes_of(other).contains(&declaring_owner(implementation))
                             && crate::symbol_resolver::function_override_input_slots_match(
                                 &source,
@@ -196,7 +199,8 @@ impl Checker<'_> {
             let specific = implementations
                 .iter()
                 .filter(|implementation| {
-                    !implementations.iter().any(|other| {
+                    // Any property of a subtype overrides this one, even one that re-abstracts it.
+                    !properties.iter().any(|other| {
                         other.owner != implementation.owner
                             && supertypes_of(other).contains(&implementation.owner)
                     })

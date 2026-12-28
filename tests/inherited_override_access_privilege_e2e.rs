@@ -67,6 +67,15 @@ fn a_visible_or_overridden_implementation_is_accepted() {
 }
 
 #[test]
+fn a_member_an_intermediate_class_re_abstracts_is_not_the_implementation() {
+    assert_accepted(
+        "open class C { protected open fun foo() {} ; protected open val p: Int = 1 }\n\
+         abstract class D : C() { public abstract override fun foo(); public abstract override val p: Int }\n\
+         abstract class E : D()\n",
+    );
+}
+
+#[test]
 fn only_the_class_that_declares_the_weaker_override_is_reported() {
     assert_matches_kotlinc(
         "interface T { fun foo() }\n\
