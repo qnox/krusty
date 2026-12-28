@@ -112,6 +112,8 @@ pub(super) struct FunctionSignature<'a> {
     pub(super) ret: Ty,
     /// Exact declarations this one overrides, as the member hierarchy froze them.
     pub(super) overridden: &'a [krusty::types::OverriddenDeclaration],
+    /// The declaration is a member of a class or interface rather than a top-level function.
+    pub(super) is_member: bool,
 }
 
 impl<'a> FunctionSignature<'a> {
@@ -124,7 +126,13 @@ impl<'a> FunctionSignature<'a> {
             params,
             ret,
             overridden: &[],
+            is_member: false,
         }
+    }
+
+    pub(super) fn as_member(mut self, is_member: bool) -> Self {
+        self.is_member = is_member;
+        self
     }
 
     pub(super) fn with_receiver(mut self, receiver: Option<Ty>) -> Self {
@@ -1253,6 +1261,7 @@ pub(super) fn iteration_runtime_member(
         params,
         ret,
         overridden: _,
+        is_member: _,
     } = signature;
     if !params.is_empty() {
         return None;
@@ -2116,7 +2125,9 @@ fn string_builder_append_symbol(newline: bool, param: Ty) -> Option<&'static str
 /// nothing at the call site takes part, so an inlined copy of the call asks the same question.
 fn any_runtime_symbol(signature: FunctionSignature<'_>) -> Option<&'static str> {
     AnyMember::of_signature(
-        signature.owner.classifier_matches("kotlin/Any"),
+        // Kotlin admits no member of one of these signatures that does not override `Any`'s, so
+        // an interface that redeclares one (`KClass.hashCode`) answers the same member.
+        signature.owner.classifier_matches("kotlin/Any") || signature.is_member,
         signature.name,
         signature.receiver,
         signature.params,

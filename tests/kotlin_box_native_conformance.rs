@@ -1906,6 +1906,15 @@ fn native_official_dependency_calls_an_abstract_member_of_an_internal_class_runs
     );
 }
 
+/// A library body calls `Any`'s members on a `KClass`, which declares them itself.
+#[test]
+fn native_official_dependency_calls_any_members_on_a_kclass_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/LibraryCallsAnyMembersOnKClass.kt"),
+        "LibraryCallsAnyMembersOnKClass",
+    );
+}
+
 /// A library member reads `name` of a bound function reference.
 #[test]
 fn native_official_dependency_reads_the_name_of_a_function_reference_runs() {
