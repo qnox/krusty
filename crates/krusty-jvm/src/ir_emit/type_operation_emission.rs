@@ -1066,7 +1066,10 @@ impl Emitter<'_> {
                 || array_temporary_initializer)
                 .then(|| self.ir.source_line(arg))
                 .flatten()
-                .filter(|_| crate::line_numbers::inlined_call_marks_where_it_starts(self.ir, arg))
+                .filter(|_| {
+                    crate::line_numbers::inlined_call_marks_where_it_starts(self.ir, arg)
+                        || (code.line_forgotten() && self.block_ends_in_invocation(arg))
+                })
                 .map(|line| self.mapped_expression_line(arg, line));
             let restored = implicit_reference_coercion::emit(
                 self.ir.expr(arg),
@@ -1091,6 +1094,20 @@ impl Emitter<'_> {
                 }
             }
         }
+    }
+
+    /// Whether the block's value is a function value's invocation: the callee returned its erased
+    /// result to the caller's line, which the narrowing then writes again. A value the body
+    /// merely reads back (`also`'s receiver) is not a result of that line.
+    fn block_ends_in_invocation(&self, block: ExprId) -> bool {
+        let mut tail = block;
+        while let IrExpr::Block {
+            value: Some(value), ..
+        } = self.ir.expr(tail)
+        {
+            tail = *value;
+        }
+        matches!(self.ir.expr(tail), IrExpr::InvokeFunction { .. })
     }
 
     /// Finish a consumer-side inline-result coercion after the copied declaration's locals close.
