@@ -95,6 +95,40 @@ fn a_copied_delegate_writes_lambda_classes_of_its_own() {
     assert_same_classes_and_box(&reference, &krusty, &runtime);
 }
 
+/// The delegate's `provideDelegate` is passed a reference to the property, which takes a class-name
+/// position in the constructor's copy: the later delegate's lambda class is numbered after it.
+const PROVIDED: &str = "import kotlinx.serialization.Serializable\n\
+    import kotlin.properties.ReadOnlyProperty\n\
+    import kotlin.reflect.KProperty\n\
+    class Provider {\n\
+    \x20   operator fun provideDelegate(\n\
+    \x20       owner: Any?,\n\
+    \x20       property: KProperty<*>,\n\
+    \x20   ): ReadOnlyProperty<Any?, String> = ReadOnlyProperty { _, _ -> \"a\" }\n\
+    }\n\
+    @Serializable\n\
+    class H(val id: Int = 1) {\n\
+    \x20   val a by Provider()\n\
+    \x20   private val c by lazy { \"c\" }\n\
+    \x20   fun go(): String = c + a\n\
+    }\n\
+    fun box(): String = if (H().go() == \"ca\") \"OK\" else \"fail\"\n";
+
+#[test]
+fn a_copy_after_a_provided_delegate_numbers_its_lambda_classes_as_kotlinc() {
+    let (plugin, runtime) = plugin_and_runtime()
+        .expect("the serialization plugin and runtime must be available to this regression");
+    let switches = vec![
+        format!("-Xplugin={}", plugin.display()),
+        "-Xlambdas=class".to_owned(),
+    ];
+    let fixture = PluginFixture::new("serializable-provided-delegate");
+    let sources = [("Main.kt", PROVIDED)];
+    let reference = fixture.kotlinc("main", &sources, &runtime, &switches);
+    let krusty = fixture.krusty("main", &sources, &runtime, &switches);
+    assert_same_classes_and_box(&reference, &krusty, &runtime);
+}
+
 /// The elements are chosen in shared code, so the program runs on every backend.
 #[test]
 fn the_shared_delegated_property_program_runs_on_the_jvm() {

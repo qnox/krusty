@@ -97,6 +97,25 @@ pub struct IrLocalClassNameProvenance {
     pub parents: Box<[EnclosingDeclaration]>,
 }
 
+impl IrLocalClassNameProvenance {
+    /// The position a delegated member property reserves for the property reference its delegate
+    /// is passed, the first of the property's chain. kotlinc names that reference in the member
+    /// initializer.
+    pub(crate) fn delegate_reference(
+        source: super::IrModuleSource,
+        class: super::ClassId,
+        property: &str,
+    ) -> Self {
+        Self {
+            source: IrLocalClassNameRoot::Source(source),
+            lexical_owner: Some(IrLocalClassOwner::Class(class)),
+            segments: Box::new([property.to_owned()]),
+            ordinal: Some(1),
+            parents: Box::new([EnclosingDeclaration::MemberInitializer]),
+        }
+    }
+}
+
 impl crate::ir::IrFile {
     /// Returns the next 1-based local-class-name ordinal for a generated local/lambda class under
     /// `source`, `lexical_owner`, and `segments`.
