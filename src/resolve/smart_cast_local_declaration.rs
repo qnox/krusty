@@ -18,8 +18,7 @@ impl Checker<'_> {
         }
         let path = self.flow_read_path(init)?;
         let declared = StablePathRead::new(self).declared_ty(scope, &path)?;
-        (declared != narrowed
-            && !declared.is_nullable()
+        (declared.non_null() != narrowed
             && declared.is_reference()
             && crate::assignable::is_subtype(
                 &crate::assignable::TyCtx::new(),
