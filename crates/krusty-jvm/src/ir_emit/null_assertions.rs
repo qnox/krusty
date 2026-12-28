@@ -17,6 +17,36 @@ pub(super) enum PropertyReadRealization {
 }
 
 impl Emitter<'_> {
+    /// kotlinc checks a Java value of a value class (`V!`) as its box: the carrier on the stack is
+    /// boxed, null-guarded, before the check reads it.
+    pub(super) fn box_flexible_value_class_operand(
+        &mut self,
+        operand: ExprId,
+        code: &mut CodeBuilder,
+    ) {
+        let Some(logical) = self.ir.logical_type(operand) else {
+            return;
+        };
+        let krusty::types::TyKind::PlatformNullable(inner) = logical.kind() else {
+            return;
+        };
+        let carrier = self.value_ty(operand);
+        let Some(value_class) = inner.obj_internal().filter(|&class| {
+            self.ir.is_value_class_name(class)
+                && carrier.is_reference()
+                && carrier.obj_internal() != Some(class)
+        }) else {
+            return;
+        };
+        super::value_class_adapters::emit_value_class_box_adapter(
+            self.cw,
+            code,
+            value_class,
+            carrier,
+            true,
+        );
+    }
+
     /// Remember how the property read `read` was physically realized, for the platform-value
     /// check that may wrap it.
     pub(super) fn record_property_read_realization(

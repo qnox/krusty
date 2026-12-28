@@ -288,6 +288,7 @@ impl Emitter<'_> {
                     if !self.emit_check_read_at_dropped_value_line(*operand, code) {
                         self.emit_value(*operand, code);
                     }
+                    self.box_flexible_value_class_operand(*operand, code);
                     let check = self.cw.methodref(
                         "kotlin/jvm/internal/Intrinsics",
                         "checkNotNull",

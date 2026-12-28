@@ -279,10 +279,13 @@ fn complete_lambda_bridge(
         .iter()
         .map(|parameter| super::bridge_parameters::carried_value_class(parameter, callable_under))
         .collect();
+    // A Java value's flexible `V!` reaches `invoke` as it does `V?`: kotlinc unboxes it null-guarded.
     bridge.unbox_param_nullable = bridge
         .param_tys
         .iter()
-        .map(|parameter| parameter.is_nullable())
+        .map(|parameter| {
+            parameter.is_nullable() || matches!(parameter.kind(), TyKind::PlatformNullable(_))
+        })
         .collect();
     bridge.box_ret = super::bridge_parameters::carried_value_class(&bridge.ret_ty, callable_under);
     bridge.invoke_renamed = renamed_functions.contains(&lambda.invoke);

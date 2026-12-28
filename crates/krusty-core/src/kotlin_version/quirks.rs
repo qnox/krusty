@@ -535,6 +535,14 @@ quirks! {
         kind: Output,
         platforms: [Jvm],
     }
+    /// A lambda class's bridge to a Java interface method leaves that method's unnamed parameter
+    /// out of its local-variable table through 2.4. From 2.5 kotlinc lists it as `p<ordinal>`.
+    LambdaBridgeOmitsUnnamedJavaParameter {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// A feature's `forcesPreReleaseBinariesBefore` bound includes the named language level.
     /// From 2.5 it excludes that level.
     FeaturePreReleaseBoundIsInclusive {
