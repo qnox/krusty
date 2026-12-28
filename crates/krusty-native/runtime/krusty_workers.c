@@ -504,6 +504,8 @@ typedef struct KExecuteFuture {
 } KExecuteFuture;
 
 static KExecuteFuture *kt_execute_futures;
+/* Consumed futures, reused so the records do not grow with the number of jobs run. */
+static KExecuteFuture *kt_execute_futures_free;
 
 /* Advanced whenever an execute future is computed or dropped; `consume` sleeps on it. */
 static uint32_t kt_future_changes;
@@ -573,7 +575,19 @@ int32_t kt_worker_execute(int32_t id, KRef producer, KRef job) {
     KWorkerJob *queued = kt_job_allocate();
     queued->argument = Kotlin_native_internal_ref_createRetainedExternalRCRef(input);
     queued->operation = Kotlin_native_internal_ref_createRetainedExternalRCRef(job);
-    KExecuteFuture *future = (KExecuteFuture *)kt_map(sizeof(KExecuteFuture));
+    KExecuteFuture *future = kt_execute_futures_free;
+    if (future != NULL) {
+        kt_execute_futures_free = future->next;
+    } else {
+        future = (KExecuteFuture *)kt_map(KT_SLAB_BYTES);
+        for (size_t i = 1; i < KT_SLAB_BYTES / sizeof(KExecuteFuture); i++) {
+            future[i].next = kt_execute_futures_free;
+            kt_execute_futures_free = &future[i];
+        }
+    }
+    future->computed = false;
+    future->dropped = false;
+    future->result = NULL;
     future->id = kt_next_termination_future++;
     future->worker = id;
     future->next = kt_execute_futures;
@@ -615,7 +629,10 @@ static void *kt_consume_execute_future(KExecuteFuture *future) {
     for (KExecuteFuture **link = &kt_execute_futures; *link != NULL; link = &(*link)->next) {
         if (*link == future) {
             *link = future->next;
-            return future->result;
+            void *result = future->result;
+            future->next = kt_execute_futures_free;
+            kt_execute_futures_free = future;
+            return result;
         }
     }
     KT_WORKER_FAIL("Future is invalid");

@@ -85,6 +85,7 @@ workers	kt_next_termination_future	lock	future numbering
 workers	kt_next_worker_id	lock	worker numbering
 workers	kt_termination_futures	lock	termination futures
 workers	kt_execute_futures	lock	futures of Worker.execute
+workers	kt_execute_futures_free	lock	consumed futures kept for reuse
 workers	kt_future_changes	atomic	futex word advanced when an execute future is computed or dropped
 workers	kt_worker_exits	atomic	futex word advanced with C11 atomics
 workers	kt_workers	lock	worker registry
