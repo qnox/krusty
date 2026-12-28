@@ -179,5 +179,23 @@ actual=$(env -u CARGO_INCREMENTAL KRUSTY_SMOKE_PRINT_INCREMENTAL=1 bash scripts/
 actual=$(CARGO_INCREMENTAL=1 KRUSTY_SMOKE_PRINT_INCREMENTAL=1 bash scripts/smoke.sh master)
 [ "$actual" = 1 ] || fail "an explicit CARGO_INCREMENTAL is kept: got '$actual'"
 
+# The lint list is read from the merge with origin/master, so a branch behind master runs master's
+# checks, never a list naming a script the merged tree no longer has.
+git checkout -q master
+git branch -q -D change
+printf 'lint_job "removed on master" scripts/check-old.sh\n' >scripts/smoke-lint-checks.sh
+git add scripts/smoke-lint-checks.sh
+git commit -q -m "a lint list"
+git checkout -q -b change
+echo more >>docs/guide.md
+git commit -q -am docs
+git checkout -q master
+printf 'lint_job "added on master" scripts/check-new.sh\n' >scripts/smoke-lint-checks.sh
+git commit -q -am "another lint list"
+git update-ref refs/remotes/origin/master master
+git checkout -q change
+actual=$(KRUSTY_SMOKE_PRINT_LINT=1 bash scripts/smoke.sh master 2>/dev/null)
+[ "$actual" = "added on master" ] || fail "the lint list is the merged tree's: got '$actual'"
+
 [ "$failures" -eq 0 ] || exit 1
 echo "smoke selection tests passed"

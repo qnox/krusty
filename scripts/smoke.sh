@@ -17,7 +17,8 @@
 # In order, stopping at the first failure:
 #   1. attribution and outcome lists of the commits in base..HEAD;
 #   2. every check of CI's lint job, run on this branch merged into origin/master (what the merge
-#      queue builds), as parallel jobs beside the build of step 3: rustfmt (`just fmt-check`, which
+#      queue builds), as parallel jobs beside the build of step 3, listed by that merged tree's
+#      scripts/smoke-lint-checks.sh: rustfmt (`just fmt-check`, which
 #      also covers `tests/*_e2e.rs`), the legacy baseline, the workflow pins, the Gradle wrappers,
 #      the pinned IntelliJ patch, the site's build and tests, and, when the change
 #      touches scripts, the justfile or workflows, the script self-tests (`just lint-tests`). Each
@@ -132,7 +133,7 @@ select_lanes() {
       crates/krusty-native/* | tests/box_expected_failures/native* | tests/klib_uncovered_implementations/native/*) native=1 ;;
       crates/krusty-wasm/* | tests/box_expected_failures/wasm*) wasm=1 ;;
       src/klib_lowering/* | src/klib/*) native=1 wasm=1 ;;
-      *.md | docs/* | scripts/smoke.sh | scripts/smoke-provision.sh | scripts/test-smoke-selection.sh | scripts/test-smoke-provision.sh | .github/*) ;;
+      *.md | docs/* | scripts/smoke.sh | scripts/smoke-lint-checks.sh | scripts/smoke-provision.sh | scripts/test-smoke-selection.sh | scripts/test-smoke-provision.sh | .github/*) ;;
       src/* | crates/* | tests/* | scripts/* | build.rs | Cargo.toml | Cargo.lock | .cargo/* | justfile)
         jvm=1 native=1 wasm=1 ;;
     esac
@@ -199,6 +200,44 @@ if [ "${KRUSTY_SMOKE_PRINT_RUSTC_MEMORY:-}" = 1 ]; then
   exit 0
 fi
 
+# What cleanup removes. Each stays empty until the step that creates it.
+merge_dir=""
+lint_logs=""
+artifacts=""
+logdir=""
+cleanup() {
+  [ "${#lint_pids[@]}" = 0 ] || kill "${lint_pids[@]}" 2>/dev/null || true
+  [ -z "$merge_dir" ] || { git worktree remove --force "$merge_dir" >/dev/null 2>&1 || true; rm -rf "$merge_dir"; }
+  [ -z "$lint_logs" ] || rm -rf "$lint_logs"
+  [ -z "$logdir" ] || rm -rf "$logdir"
+  [ -z "$artifacts" ] || rm -f "$artifacts"
+}
+trap cleanup EXIT
+
+# Checks out what the merge queue builds, this branch merged into origin/master, into the throwaway
+# worktree $merge_dir.
+merge_with_master() {
+  local merge_tree merge_commit
+  step "fetching origin/master"
+  git fetch --quiet origin master || echo "smoke: could not fetch origin/master; merging with the local copy" >&2
+  step "merging with origin/master"
+  merge_tree="$(git merge-tree --write-tree HEAD origin/master)" || {
+    echo "smoke: this branch does not merge cleanly into origin/master; resolve the conflict first" >&2
+    exit 1
+  }
+  merge_commit="$(git commit-tree "$merge_tree" -p HEAD -p origin/master -m 'smoke merge')"
+  merge_dir="$(mktemp -d)"
+  git worktree add --quiet --detach "$merge_dir" "$merge_commit"
+}
+
+# The lint list alone, for the scenario test: the checks' names, without running them.
+if [ "${KRUSTY_SMOKE_PRINT_LINT:-}" = 1 ]; then
+  merge_with_master
+  lint_job() { printf '%s\n' "$1"; }
+  source "$merge_dir/scripts/smoke-lint-checks.sh"
+  exit 0
+fi
+
 require_smoke_tools "$lanes"
 
 step "attribution and outcome lists ($fork..HEAD)"
@@ -211,42 +250,13 @@ bash scripts/check-outcome-lists.sh "$fork" HEAD
 # drift in a neighbouring file), so none of them is judged on the branch alone. The checks are
 # independent, so they run as parallel jobs while the test binaries build; their logs are printed
 # only for a failure, and the step after the build waits for all of them.
-step "fetching origin/master"
-git fetch --quiet origin master || echo "smoke: could not fetch origin/master; merging with the local copy" >&2
-step "merging with origin/master"
-merge_tree="$(git merge-tree --write-tree HEAD origin/master)" || {
-  echo "smoke: this branch does not merge cleanly into origin/master; resolve the conflict first" >&2
-  exit 1
-}
-merge_commit="$(git commit-tree "$merge_tree" -p HEAD -p origin/master -m 'smoke merge')"
-merge_dir="$(mktemp -d)"
+merge_with_master
 lint_logs="$(mktemp -d)"
-artifacts=""
-logdir=""
-cleanup() {
-  [ "${#lint_pids[@]}" = 0 ] || kill "${lint_pids[@]}" 2>/dev/null || true
-  git worktree remove --force "$merge_dir" >/dev/null 2>&1 || true
-  rm -rf "$lint_logs" "$merge_dir"
-  [ -z "$logdir" ] || rm -rf "$logdir"
-  [ -z "$artifacts" ] || rm -f "$artifacts"
-}
-trap cleanup EXIT
-git worktree add --quiet --detach "$merge_dir" "$merge_commit"
 
 step "lint checks on the merge with origin/master (parallel)"
-lint_job "rustfmt" just fmt-check
-lint_job "legacy baseline" just legacy-baseline-check
-lint_job "workflow pins" scripts/check-workflow-pins.sh
-lint_job "cache writers" scripts/check-cache-writers.sh
-lint_job "gradle wrappers" scripts/check-gradle-wrappers.sh origin/master
-lint_job "pinned IntelliJ patch" scripts/check-intellij-patch.sh
-# The site is built from files outside site/; CI rejects a change the page cannot follow.
-lint_job "the site builds and its tests pass" scripts/check-site.sh
-# The scripts' own tests, which `just lint` depends on. A merge that changes none of them runs the
-# very scripts and recipes master's own run already checked.
-if [ -n "$(affected 'scripts/*' 'justfile' '.github/*')" ]; then
-  lint_job "script self-tests" just lint-tests
-fi
+# The list is read from the tree the checks run on, not from this branch: a branch behind master
+# would otherwise name a script master has removed, or miss a check master has added.
+source "$merge_dir/scripts/smoke-lint-checks.sh"
 
 # Exported here as well as inside the locked builds below, which run in subshells: whatever builds
 # later (an e2e test, the packaging script) then shares the same target and the same admission.
