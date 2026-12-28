@@ -60,7 +60,6 @@ callableReference/bound/equals/nullableReceiverInEquals.kt
 callableReference/bound/genericValOnLHS.kt
 callableReference/bound/kCallableNameIntrinsic.kt
 callableReference/bound/kt15446.kt
-callableReference/bound/multiFieldValueClassBoundValuesOrder.kt
 callableReference/equality/unboundVsNullBoundReceiver.kt
 callableReference/function/constructorFromInnerClassWithTypeParam.kt
 callableReference/function/genericCallableReferenceWithReifiedTypeParam.kt
@@ -549,7 +548,6 @@ regressions/knownPrimaryConstructorRoles.kt
 regressions/kt47279.kt
 regressions/librarySamLambdaComparator.kt
 regressions/localInnerSuperclassProjection.kt
-regressions/memberLocalFunctions.kt
 regressions/multimodule/dependencyInnerClasses.kt
 regressions/multimodule/dependencyMapErasedKeyBarrier.kt
 regressions/multimodule/distinctScalarBackingFieldExport.kt
