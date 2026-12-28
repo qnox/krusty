@@ -92,5 +92,3 @@ pub mod worker_pool;
 
 #[cfg(test)]
 mod architecture;
-#[cfg(test)]
-mod local_property_accessor_tests;

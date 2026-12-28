@@ -163,7 +163,7 @@ pub(super) fn memoize(
 }
 
 /// The file's generated singleton object has a named top-level declaration.
-fn singletons_class(singletons: TypeName) -> crate::ir::IrClass {
+pub(crate) fn singletons_class(singletons: TypeName) -> crate::ir::IrClass {
     let mut class = crate::plugins::synthetic_class_name(singletons);
     class.is_object = true;
     class.is_compiler_generated = true;
@@ -311,25 +311,6 @@ fn read_from_singletons(ir: &mut IrFile, lambda: &ComposableLambda, class: Class
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn generated_singletons_have_their_declared_class_name() {
-        for (internal, qualified) in [
-            ("ComposableSingletons$MainKt", "ComposableSingletons$MainKt"),
-            (
-                "demo/ui/ComposableSingletons$MainKt",
-                "demo.ui.ComposableSingletons$MainKt",
-            ),
-        ] {
-            let mut ir = IrFile::default();
-            let class = ir.add_class(singletons_class(crate::types::type_name(internal)));
-            assert!(ir.classes[class as usize].is_compiler_generated);
-            let names = crate::backend::class_names::source_class_names(&ir, class)
-                .expect("a singleton declaration has its own Kotlin IR class name");
-            assert_eq!(names.simple, "ComposableSingletons$MainKt");
-            assert_eq!(names.qualified, qualified);
-        }
-    }
 
     #[test]
     fn the_bundled_plugin_decides_where_singletons_are_created() {

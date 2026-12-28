@@ -78,7 +78,9 @@ pub(crate) use expression_copy::{
     rebind_declaration_argument_boundaries, truncate_expression_facts,
 };
 mod expression_provenance;
-pub use emitted_body_roots::{emitted_body_roots, emitted_declaration_roots, EmittedDeclaration};
+pub use emitted_body_roots::{
+    emitted_body_roots, emitted_declaration_roots, EmittedDeclaration, EmittedRoot,
+};
 mod cast_erasure;
 pub mod field_flags;
 pub mod fields;

@@ -1,8 +1,13 @@
-use super::*;
+//! The generated `copy` of a data class is described over its complete checked self type.
+
 use crate::backend::{BackendModuleFacts, CheckedBackendClassifiers};
+use crate::ir::IrDataClassMemberRole;
+use crate::metadata::class_declarations::{build, FunctionOrigin, NestedClassifierInventory};
+use crate::metadata::local_classifiers;
 use crate::metadata::type_encoder::{
     encode_type, StringTable, TypeEncodeError, TypeParameterRef, TypeParameters,
 };
+use crate::types::Ty;
 
 fn copy_application(source: &str, own: usize, captured: usize) -> Vec<Ty> {
     let ir =
@@ -17,7 +22,7 @@ fn copy_application(source: &str, own: usize, captured: usize) -> Vec<Ty> {
     };
     assert_eq!(class.type_params.len(), own);
     assert_eq!(class.captured_type_params.len(), captured);
-    let record = build(&ir, class, &super::NestedClassifierInventory::new(&ir))
+    let record = build(&ir, class, &NestedClassifierInventory::new(&ir))
         .expect("complete generated member declarations");
     let copies = record
         .methods

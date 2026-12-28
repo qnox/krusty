@@ -88,6 +88,8 @@ mod argument_parameter_mapping;
 pub(crate) mod builtin_implementation;
 mod char_sequence_protocol;
 mod coroutine_runtime;
+#[cfg(test)]
+pub(crate) use coroutine_runtime::selected as selected_coroutine_runtime;
 pub(crate) mod enum_entries_factory;
 mod equality_argument_admission;
 mod floating_point_text;

@@ -15,6 +15,8 @@ mod lowering_failure;
 mod metadata_handoff;
 mod module_transform;
 #[cfg(test)]
+mod signature_recovery_tests;
+#[cfg(test)]
 mod streaming_tests;
 mod target_emission;
 

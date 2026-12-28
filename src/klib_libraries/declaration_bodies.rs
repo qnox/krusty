@@ -2520,11 +2520,11 @@ fn read_local_object<'a>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     mod direct_member_slots;
     mod inherited_implementations;
     mod metadata_class_inheritance;
-    mod parameter_default_errors;
+    pub(crate) mod parameter_default_errors;
     mod stable_property_getter;
 
     use super::*;

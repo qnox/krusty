@@ -216,6 +216,3 @@ impl super::IrFile {
         false
     }
 }
-
-#[cfg(test)]
-mod tests;
