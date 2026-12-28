@@ -1633,13 +1633,30 @@ impl Emitter<'_> {
         inline_only: bool,
         argument: u32,
     ) -> bool {
-        inline_only
-            && !self.is_extension_receiver_argument(
-                call_expression,
-                leading_non_argument_operands,
-                index,
+        // A suspension's result bound to a temporary before the call is stored into the parameter
+        // straight from the resumption: kotlinc has no read of it to give a line.
+        self.reads_suspension_result_temporary(argument)
+            || inline_only
+                && !self.is_extension_receiver_argument(
+                    call_expression,
+                    leading_non_argument_operands,
+                    index,
+                )
+                && self.gen_or_get_local_operand(argument)
+    }
+
+    /// Whether `argument` reads an unnamed local that was declared as the result of a suspension.
+    fn reads_suspension_result_temporary(&self, argument: u32) -> bool {
+        let IrExpr::GetValue(read) = self.ir.expr(argument) else {
+            return false;
+        };
+        self.ir.exprs.iter().any(|declaration| {
+            matches!(
+                declaration,
+                IrExpr::Variable { index, named: false, init: Some(init), .. }
+                    if index == read && self.erased_suspension_point(*init).is_some()
             )
-            && self.gen_or_get_local_operand(argument)
+        })
     }
 
     /// Whether `argument` is a caller local variable (possibly wrapped in a backend-inserted
