@@ -1053,6 +1053,9 @@ impl Translation<'_> {
                 type_argument: true,
             } if self.is_reified_parameter(*parameter) => {
                 let logical = ir.logical_type(expression)?;
+                if !self.supported(*parameter) || !self.supported(logical) {
+                    return None;
+                }
                 self.push(
                     logical,
                     BodyKind::TypeParameterClassReference {
