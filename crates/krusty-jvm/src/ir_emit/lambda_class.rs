@@ -672,7 +672,8 @@ fn emit_sam_bridge(
                 &mut code,
                 value_class,
                 parameter,
-                bridge.unbox_param_nullable[index],
+                // A primitive carrier cannot join the null branch's `aconst_null`.
+                bridge.unbox_param_nullable[index] && !parameter.is_jvm_scalar(),
             );
         } else if type_descriptor(slot_ty) != type_descriptor(parameter) {
             if parameter.is_jvm_scalar() {
