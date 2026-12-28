@@ -75,7 +75,7 @@ pub use parameters::{Binding, Parameter, Parameters};
 pub use preparation::{
     inline_only_body_moves_with_its_arguments, loads_local_repeatedly, reads_local,
 };
-pub use reified::has_reified_markers;
+pub use reified::{has_reified_markers, plugin_marker_uses, PluginMarkerUse};
 pub use returns::{is_non_local_return_marker, non_local_return_marker, non_local_return_name};
 
 /// Why a body could not be inlined.

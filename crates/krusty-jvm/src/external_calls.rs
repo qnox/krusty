@@ -2080,6 +2080,16 @@ fn publish_inline_substitutions(
     let Some(signature) = callable.generic_sig.as_deref() else {
         return;
     };
+    if let Some(markers) = ir.reified_plugin_markers.get_mut(&expression) {
+        for marker in markers
+            .iter_mut()
+            .filter(|marker| marker.parameter.is_empty())
+        {
+            if let Some(name) = signature.formals.get(marker.type_parameter) {
+                marker.parameter = name.to_string();
+            }
+        }
+    }
     let bindings = substitutions
         .iter()
         .filter_map(|substitution| {
