@@ -88,6 +88,82 @@ impl Checker<'_> {
         (exposes_selected && accessible && !delegated).then_some(declared)
     }
 
+    /// The members the receiver's declared type exposes beside a smart cast to `narrowed`. kotlinc
+    /// collects a stable smart-cast receiver's members from the scope of the expression before the
+    /// cast as well as from the cast type's, so `set: Set<Any?>` cast to `Set<Long>` still
+    /// offers `Set<Any?>.contains(Any?)`. A member the narrowed type exposes as the same
+    /// declaration with the same parameters is that one candidate, read at the narrowed type.
+    pub(super) fn declared_members_beside_smart_cast(
+        &self,
+        scope: &CheckerScope<'_>,
+        tower_rung: &MemberCallTowerRung,
+        narrowed: Ty,
+        name: &str,
+        narrowed_members: &[crate::libraries::FunctionInfo],
+    ) -> Option<(Ty, Vec<crate::libraries::FunctionInfo>)> {
+        let declared = match (tower_rung.receiver, tower_rung.explicit_receiver) {
+            (Some(receiver), _) => {
+                let path = NarrowPath::root_only(PathRoot::Receiver(receiver.identity));
+                self.path_has_narrowing_fact(scope, &path).then_some(())?;
+                receiver.declared_ty
+            }
+            (None, Some(receiver)) => {
+                // Only a value a flow fact narrowed has an expression before the cast: a read
+                // whose type merely differs from its declaration (a lambda parameter typed by a
+                // captured intersection) is not a smart cast.
+                let path = self.flow_read_path(receiver)?;
+                self.path_has_narrowing_fact(scope, &path).then_some(())?;
+                self.smart_cast_declared_receiver(scope, receiver)?
+            }
+            (None, None) => return None,
+        };
+        if declared == narrowed || declared.is_nullable() || declared.mentions_error() {
+            return None;
+        }
+        let members = self
+            .stable_receiver_callables(declared, name)
+            .functions()
+            .iter()
+            .filter(|candidate| {
+                candidate.kind == crate::libraries::FnKind::Member
+                    && !narrowed_members.iter().any(|exposed| {
+                        crate::symbol_resolver::same_callable_declaration(exposed, candidate)
+                            && exposed.semantic_params() == candidate.semantic_params()
+                    })
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        // Ranks count supertype distance from each view's own root. Behind every narrowed
+        // member, a declared member that the narrowed type overrides is the farther member of its
+        // slot and the override wins, as it does in the narrowed scope alone.
+        let behind = narrowed_members
+            .iter()
+            .map(|exposed| exposed.receiver_rank)
+            .max()
+            .map_or(0, |rank| rank.saturating_add(1));
+        let members = members
+            .into_iter()
+            .map(|mut member| {
+                member.receiver_rank = member.receiver_rank.saturating_add(behind);
+                member
+            })
+            .collect::<Vec<_>>();
+        (!members.is_empty()).then_some((declared, members))
+    }
+
+    /// Whether a flow fact, not just the read's own type, narrowed the value on `path`.
+    fn path_has_narrowing_fact(&self, scope: &CheckerScope<'_>, path: &NarrowPath) -> bool {
+        if !self.lookup_intersection_narrowing(scope, path).is_empty() {
+            return true;
+        }
+        match (&path.root, path.segments.is_empty()) {
+            (PathRoot::Value(identity), true) => self
+                .visible_flow_value(scope, *identity)
+                .is_some_and(|(name, _)| self.local_narrowing(scope, &name).is_some()),
+            _ => self.lookup_path_narrowing(scope, path).is_some(),
+        }
+    }
+
     /// The type an explicit receiver read had before the smart cast that narrowed it.
     fn smart_cast_declared_receiver(
         &self,
