@@ -76,7 +76,6 @@ compiler/testData/diagnostics/tests/annotations/withUseSiteTarget/kt26638.kt
 compiler/testData/diagnostics/tests/annotations/withUseSiteTarget/prohibitUseSiteGetTargetAnnotationsOn.kt
 compiler/testData/diagnostics/tests/annotationsSameLineSuggestion.kt
 compiler/testData/diagnostics/tests/annotationsSameLineSuggestion_Vanilla.kt
-compiler/testData/diagnostics/tests/arguments/dnnMismatch.kt
 compiler/testData/diagnostics/tests/arguments/fieldPlusAssign.kt
 compiler/testData/diagnostics/tests/backingField/FieldReassignment.kt
 compiler/testData/diagnostics/tests/backingField/InitCustomSetter.kt
@@ -144,7 +143,6 @@ compiler/testData/diagnostics/tests/collectionLiterals/deprecatedCompanionObject
 compiler/testData/diagnostics/tests/collectionLiterals/multipleOverloads/extensionVsDispatch.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/companionExtension.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/contexts.kt
-compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/contractsOnOfs.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/defaultValuesForParameters.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/extensions.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/nonCompanionMember.kt
@@ -304,7 +302,6 @@ compiler/testData/diagnostics/tests/evaluate/numberBinaryOperations.kt
 compiler/testData/diagnostics/tests/evaluate/parentesized.kt
 compiler/testData/diagnostics/tests/exceptions/keywordsInsteadOfIdentifiers.kt
 compiler/testData/diagnostics/tests/exhaustiveness/negative/exhaustiveWithNegativeEnums_Disabled.kt
-compiler/testData/diagnostics/tests/explicitDefinitelyNotNullableViaIntersection/isAsOperators.kt
 compiler/testData/diagnostics/tests/exposed/functional.kt
 compiler/testData/diagnostics/tests/exposed/implictlyExposed.kt
 compiler/testData/diagnostics/tests/exposed/internal.kt
@@ -398,7 +395,6 @@ compiler/testData/diagnostics/tests/inference/pcla/stubTypes/capturedTypesId.kt
 compiler/testData/diagnostics/tests/inference/reportNotEnoughTypeInformationErrorsOnBlockExpressions.kt
 compiler/testData/diagnostics/tests/inference/resolveWithUnknownLambdaParameterType.kt
 compiler/testData/diagnostics/tests/inference/samConversionTopLevelFeatureDisabled.kt
-compiler/testData/diagnostics/tests/inference/typeMismatchOnUninferred.kt
 compiler/testData/diagnostics/tests/inference/upperBounds/inferringVariableByMaterializeAndUpperBound.kt
 compiler/testData/diagnostics/tests/inference/violatingUpperBoundForSelfTypeError.kt
 compiler/testData/diagnostics/tests/initializedAfterRethrow.kt
@@ -893,7 +889,6 @@ compiler/testData/diagnostics/tests/typeExposureAsAnInternalBound.kt
 compiler/testData/diagnostics/tests/typeParameters/cannotHaveManyClassUpperBounds.kt
 compiler/testData/diagnostics/tests/typeParameters/extFunctionTypeAsUpperBound.kt
 compiler/testData/diagnostics/tests/typeParameters/functionTypeAsUpperBound.kt
-compiler/testData/diagnostics/tests/typeParameters/inProjectedDnnParameter.kt
 compiler/testData/diagnostics/tests/typeParameters/kt46186withEmptyIntersections.kt
 compiler/testData/diagnostics/tests/typeParameters/misplacedConstraints.kt
 compiler/testData/diagnostics/tests/typeParameters/propertyTypeParametersWithUpperBounds.kt

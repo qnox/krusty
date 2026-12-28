@@ -36522,7 +36522,11 @@ impl<'a> Checker<'a> {
                         self.file.written_type_span(ty.span),
                         crate::diagnostic_wording::cannot_check_for_erased(&rendered),
                     );
-                    return Ty::Error;
+                    // The test still has a plan: an inline body is checked into FIR before the
+                    // compilation stops at its errors.
+                    if tt.contains_error() {
+                        return Ty::Error;
+                    }
                 }
             }
             let runtime_type = if function_shape.is_some() && function_type_ref_shape(&ty).is_none()

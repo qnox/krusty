@@ -502,8 +502,8 @@ fn specialize_member_type_with_unbound(
 /// What a Java type variable that a slot binds to a type parameter becomes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BoundTypeParameters {
-    /// An override slot: the overriding declaration states its own type parameters, which stay
-    /// rigid, so a Kotlin override that drops the flexibility does not match.
+    /// An override slot: it stays as flexible as the declaration wrote it, whatever the
+    /// overriding class binds the variable to.
     Rigid,
     /// A result slot: substituting the caller's `T` for the flexible variable gives `T!`
     /// (`Arrays.asList(t)` is a `List<T!>`), as any other substituted type.
@@ -578,6 +578,14 @@ pub(crate) fn callback_parameter_type(declared: Ty, specialized: Ty) -> Ty {
 /// One classifier argument of [`retain_flexible_type_arguments`].
 fn flexible_argument(declared: Ty, specialized: Ty, type_parameters: BoundTypeParameters) -> Ty {
     match (declared.kind(), specialized.kind()) {
+        // A projected override slot keeps a type parameter rigid: kotlinc lets `K` or `K?`
+        // override `out T!` at `T := K`, but not `K & Any`.
+        (TyKind::OutProjection(_), TyKind::OutProjection(inner))
+        | (TyKind::InProjection(_), TyKind::InProjection(inner))
+            if type_parameters == BoundTypeParameters::Rigid && inner.is_ty_param() =>
+        {
+            specialized
+        }
         (TyKind::OutProjection(declared), TyKind::OutProjection(specialized)) => {
             Ty::out_projection(flexible_argument(declared, specialized, type_parameters))
         }
@@ -594,9 +602,8 @@ fn flexible_argument(declared: Ty, specialized: Ty, type_parameters: BoundTypePa
                         if specialized_bound.is_platform_nullable()
                 )
                 && match type_parameters {
-                    BoundTypeParameters::Rigid => {
-                        specialized.is_reference() && !specialized.is_ty_param()
-                    }
+                    // `J<T>` implemented by `K<T>` spans `(T & Any)..T?` as any other binding.
+                    BoundTypeParameters::Rigid => specialized.is_reference(),
                     // A Java type variable is a reference. An explicit primitive argument is
                     // that variable's boxed platform type (`Box.create<Int>()` is `Box<Int!>!`),
                     // not the rigid scalar `Int`.
