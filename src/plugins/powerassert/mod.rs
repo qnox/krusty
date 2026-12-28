@@ -324,7 +324,7 @@ fn transform_call(
                 extraction.ir,
                 PluginLambda {
                     at: call,
-                    enclosing: extraction.ir.functions[enclosing as usize].name.clone(),
+                    enclosing,
                     owner: owning_class(extraction.ir, enclosing),
                     captures,
                     body,
@@ -563,6 +563,9 @@ fn owning_class(ir: &IrFile, function: u32) -> Option<ClassId> {
 /// are not accessible from it.
 fn place_in_owner(ir: &mut IrFile, enclosing: u32, implementation: u32) {
     if let Some(class) = owning_class(ir, enclosing) {
-        ir.classes[class as usize].methods.push(implementation);
+        let methods = &mut ir.classes[class as usize].methods;
+        if !methods.contains(&implementation) {
+            methods.push(implementation);
+        }
     }
 }

@@ -197,8 +197,8 @@ pub trait PluginRuntime {
 pub struct PluginLambda {
     /// The call the lambda is written at; it takes the call's source position.
     pub at: ExprId,
-    /// The name of the function whose body the call is in.
-    pub enclosing: String,
+    /// The function whose body the call is in.
+    pub enclosing: crate::ir::FunId,
     /// The class that function is a member of, when it is one.
     pub owner: Option<crate::ir::ClassId>,
     /// The locals the body reads, with their types and names. The body reads them as its values

@@ -113,7 +113,10 @@ pub(crate) fn release_expanded_lambda_name(ir: &mut IrFile, invocation: ExprId) 
     ir.callable_reference_provenance.remove(&func);
     let origin = ir.lambda_origins.get_mut(&impl_fn)?;
     origin.class_provenance = None;
-    Some(origin.implementation_ordinal)
+    let ordinal = origin.implementation_ordinal;
+    // Nor does it take a place among the callables lifted out of the enclosing declaration.
+    ir.flatten_inlined_immediate_lambda(impl_fn);
+    Some(ordinal)
 }
 
 /// Expand the invocation of a lambda literal inside the body of a declared plugin lambda, as a

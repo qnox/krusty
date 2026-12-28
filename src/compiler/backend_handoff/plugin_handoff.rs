@@ -6,13 +6,15 @@ use super::module_functions;
 use crate::backend::{BackendClassifierSource, CheckedBackendCallables};
 use crate::diag::Span;
 use crate::fir::{
-    ExternalCallableId, ExternalPropertyId, OriginStore, ResolvedModuleIndex, SourceFileId,
+    ExternalCallableId, ExternalPropertyId, OriginId, OriginStore, ResolvedModuleIndex,
+    SourceFileId,
 };
 use crate::fir_lower::{
     captured_value_parameter_identity, declare_synthesized_lambda, expand_synthesized_invocation,
     finish_synthesized_lambda, release_expanded_lambda_name, SynthesizedLambdaBody,
     SynthesizedLambdaDeclaration,
 };
+use crate::fx_hash::HashMap;
 use crate::ir::{
     Callee, ExprId, IrCapturedDeclaration, IrCapturingCallable, IrExpr, IrFile, IrLocalClassOwner,
     IrModuleSource,
@@ -120,6 +122,11 @@ pub(super) struct HandoffRuntime<'a> {
     bound: Vec<(ExternalCallableId, Box<[Ty]>)>,
     source: SourceFileId,
     lambdas: usize,
+    /// How many lambdas each call has been given.
+    written_at: HashMap<ExprId, u32>,
+    /// The first lambda written for the nth request of a source call in a function: its
+    /// expression and its implementation.
+    placed: HashMap<(u32, OriginId, u32), (ExprId, u32)>,
 }
 
 impl<'a> HandoffRuntime<'a> {
@@ -132,6 +139,8 @@ impl<'a> HandoffRuntime<'a> {
         Self {
             source,
             lambdas: 0,
+            written_at: HashMap::default(),
+            placed: HashMap::default(),
             runtime,
             classifiers,
             index,
@@ -211,7 +220,17 @@ impl PluginRuntime for HandoffRuntime<'_> {
             .get(&lambda.at)
             .ok_or("a call without a source position")?
             .fir_origin();
-        let name = format!("{}$plugin_lambda_{}", lambda.enclosing, self.lambdas);
+        // A lambda's body is kept both for its method and for splicing, so it holds a source call
+        // twice, and both copies write one lambda: the nth written for a call is the nth of the
+        // other copy.
+        let nth = self.written_at.entry(lambda.at).or_default();
+        let key = (lambda.enclosing, origin, *nth);
+        *nth += 1;
+        if let Some(&(first, function)) = self.placed.get(&key) {
+            return Ok((written_again(ir, first, &lambda), function));
+        }
+        let enclosing = ir.functions[lambda.enclosing as usize].name.clone();
+        let name = format!("{enclosing}$plugin_lambda_{}", self.lambdas);
         self.lambdas += 1;
         let identities = lambda
             .captures
@@ -238,7 +257,7 @@ impl PluginRuntime for HandoffRuntime<'_> {
                 identities,
                 ret: lambda.result,
                 lexical_owner: lambda.owner.map(IrLocalClassOwner::Class),
-                enclosing_name: lambda.enclosing,
+                enclosing_name: enclosing,
                 parent_lambdas: 0,
                 source: IrModuleSource {
                     source: self.source,
@@ -251,19 +270,13 @@ impl PluginRuntime for HandoffRuntime<'_> {
         if let (Some(ordinal), Some(origin)) = (released, ir.lambda_origins.get_mut(&function)) {
             origin.implementation_ordinal = ordinal;
         }
+        let (all, following) = lambdas_of(ir, lambda.enclosing, lambda.at);
+        ir.place_generated_call_lambda(lambda.enclosing, &following, &all, function);
         for &(capture, element) in &lambda.shared {
             ir.shared_capture_parameters
                 .insert((function, capture), element);
         }
-        let captures = lambda
-            .captures
-            .iter()
-            .map(|&(local, ty, _)| {
-                let value = ir.add_expr(IrExpr::GetValue(local));
-                ir.set_logical_type(value, ty);
-                value
-            })
-            .collect();
+        let captures = captured_values(ir, &lambda);
         if let Some(invocation) = lambda.expand {
             ir.copy_position(lambda.at, invocation);
             let values = u32::try_from(lambda.captures.len()).map_err(|_| "this lambda")?;
@@ -299,6 +312,7 @@ impl PluginRuntime for HandoffRuntime<'_> {
         if let Some(line) = line {
             ir.set_end_line(expression, line);
         }
+        self.placed.insert(key, (expression, function));
         Ok((expression, function))
     }
 
@@ -364,4 +378,61 @@ fn order_captures_by_first_use(ir: &mut IrFile, lambda: &mut PluginLambda) {
         .iter()
         .map(|&value| lambda.captures[value as usize].clone())
         .collect();
+}
+
+/// The lambdas written in the body of `function`, and those of them written after the call at
+/// `call`.
+fn lambdas_of(ir: &IrFile, function: u32, call: ExprId) -> (Vec<u32>, Vec<u32>) {
+    let mut all = Vec::new();
+    let mut following = Vec::new();
+    let mut passed = false;
+    let mut pending = ir.functions[function as usize]
+        .body
+        .into_iter()
+        .collect::<Vec<_>>();
+    while let Some(expression) = pending.pop() {
+        if expression == call {
+            passed = true;
+            continue;
+        }
+        if let IrExpr::Lambda { impl_fn, .. } = ir.exprs[expression as usize] {
+            all.push(impl_fn);
+            if passed {
+                following.push(impl_fn);
+            }
+        }
+        let start = pending.len();
+        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+        pending[start..].reverse();
+    }
+    (all, following)
+}
+
+/// The lambda expression `first` again, capturing what `lambda` captures.
+fn written_again(ir: &mut IrFile, first: ExprId, lambda: &PluginLambda) -> ExprId {
+    let captures = captured_values(ir, lambda);
+    let mut copy = ir.exprs[first as usize].clone();
+    if let IrExpr::Lambda {
+        captures: passed, ..
+    } = &mut copy
+    {
+        *passed = captures;
+    }
+    let copy = ir.add_expr(copy);
+    ir.copy_types(first, copy);
+    ir.copy_position(lambda.at, copy);
+    copy
+}
+
+/// The reads of the locals `lambda` captures.
+fn captured_values(ir: &mut IrFile, lambda: &PluginLambda) -> Vec<ExprId> {
+    lambda
+        .captures
+        .iter()
+        .map(|&(local, ty, _)| {
+            let value = ir.add_expr(IrExpr::GetValue(local));
+            ir.set_logical_type(value, ty);
+            value
+        })
+        .collect()
 }
