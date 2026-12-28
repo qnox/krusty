@@ -49,11 +49,19 @@ impl Emitter<'_> {
         )
     }
 
+    /// A non-`Unit` value of `expression` was dropped on `line`. The line is the one the check of
+    /// the enclosing block's result marks, so a copy inside an inline expansion maps it first.
+    pub(super) fn note_dropped_value(&mut self, expression: u32, line: Option<u32>) {
+        let line = line
+            .filter(|&line| line != 0)
+            .map(|line| self.mapped_expression_line(expression, line));
+        self.discarded_values.dropped(line);
+    }
+
     /// Pop the `words` a discarded statement pushed, and remember the line it was dropped on.
     fn drop_pushed_value(&mut self, statement: u32, words: i32, code: &mut CodeBuilder) {
         if words > 0 {
-            self.discarded_values
-                .dropped(self.ir.source_line(statement));
+            self.note_dropped_value(statement, self.ir.source_line(statement));
         }
         match words {
             1 => code.pop(),
@@ -417,8 +425,7 @@ impl Emitter<'_> {
             self.value_ty(expression)
         };
         if slot_words(discarded_ty) > 0 {
-            self.discarded_values
-                .dropped(self.ir.source_line(expression));
+            self.note_dropped_value(expression, self.ir.source_line(expression));
         }
         discard(discarded_ty, code);
     }

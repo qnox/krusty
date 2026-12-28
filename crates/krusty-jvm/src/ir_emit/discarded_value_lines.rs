@@ -39,8 +39,11 @@ impl DiscardedValueLines {
 
     /// The initializer of `local` is evaluated. Its dropped values stay visible to the initializer
     /// of an enclosing local, as an `if` block's statements stay visible to its block.
-    pub(super) fn leave_initializer(&mut self, local: u32, before: Option<u32>) {
-        match self.last {
+    ///
+    /// Only a compiler temporary keeps the line: the check of a block's result reads the temporary
+    /// kotlinc made for it, while a source local read later is checked where it is read.
+    pub(super) fn leave_initializer(&mut self, local: u32, named: bool, before: Option<u32>) {
+        match self.last.filter(|_| !named) {
             Some(line) => {
                 self.by_local.insert(local, line);
             }

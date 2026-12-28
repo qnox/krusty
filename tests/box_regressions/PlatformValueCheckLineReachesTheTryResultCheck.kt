@@ -22,7 +22,24 @@ fun statementOverAPlatformArgument(name: String): Optional<out Any> =
         Optional.empty<Any>()
     }
 
+fun sourceLocalCheckedLater(name: String): Optional<out Any> =
+    try {
+        val value =
+            if (name.isEmpty()) {
+                StringBuilder().append("p")
+                System.getProperty(name)
+            } else {
+                System.getProperty(name)
+            }
+        label(value)
+        Optional.of(value)
+    } catch (_: IllegalStateException) {
+        Optional.empty<Any>()
+    }
+
 fun box(): String {
+    if (sourceLocalCheckedLater("user.dir").isEmpty) return "source local"
+
     if (declaredAfterAPlatformArgument("user.dir").isEmpty) return "declared"
     if (statementOverAPlatformArgument("user.dir").isEmpty) return "statement"
     return "OK"

@@ -1,6 +1,6 @@
 //! JVM layout for safe-call guards and chains.
 
-use super::{when, CodeBuilder, Emitter, IrConst, IrExpr, IrTypeOp, Label, Ty};
+use super::{slot_words, when, CodeBuilder, Emitter, IrConst, IrExpr, IrTypeOp, Label, Ty};
 use krusty::fx_hash::{HashMap, HashSet};
 
 /// Folded safe-call chain state tracked across one method body.
@@ -175,6 +175,11 @@ impl Emitter<'_> {
     ) -> bool {
         // A discarded chain keeps its own line rows.
         self.safe_call_chains.mark_member(expression);
+        // The statement's value is coerced to `Unit`, a type operator the check of an enclosing
+        // block's result takes its line from.
+        if slot_words(self.value_ty(expression)) > 0 {
+            self.note_dropped_value(expression, self.ir.start_line(expression));
+        }
         if let IrExpr::Block {
             value: Some(value), ..
         } = node

@@ -137,12 +137,7 @@ impl Emitter<'_> {
             self.mark_expression_start(expression, code);
             // The check of a platform value is a statement of its block as well: its line is the
             // one kotlinc gives the check of the block's result, as for a dropped value.
-            let line = self
-                .ir
-                .source_line(expression)
-                .filter(|&line| line != 0)
-                .map(|line| self.mapped_expression_line(expression, line));
-            self.discarded_values.dropped(line);
+            self.note_dropped_value(expression, self.ir.source_line(expression));
         }
         if let Some(kept) = kept {
             code.mark_line(kept.line);
