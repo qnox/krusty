@@ -646,6 +646,7 @@ void kt_list_iterator_add(KRef iterator, KRef element);
    two iterable things this runtime has may turn up. The descriptor decides which, and `next`
    answers a reference because an interface-typed receiver has its element type erased. */
 KRef kt_iterable_iterator(KRef iterable);
+KRef kt_iterable_iterator_in_frame(void *frame, KRef iterable);
 kt_boolean kt_iterator_has_next(KRef iterator);
 KRef kt_iterator_next(KRef iterator);
 
@@ -959,6 +960,10 @@ KRef kt_string_from_char_array(KRef chars, kt_int start, kt_int size);
 KRef kt_string_to_char_array(KRef text, KRef destination, kt_int destination_offset, kt_int start,
                              kt_int size);
 
+/* Kotlin/Native's `Kotlin_String_replace`: `self` with every UTF-16 unit equal to `old_char`
+   replaced by `new_char`; a string holding none comes back as itself. */
+KRef kt_string_replace_char(KRef self, kt_char old_char, kt_char new_char);
+
 /* `s.substring(start)`: from there to the end. */
 KRef kt_string_substring_from(KRef self, kt_int start);
 
@@ -980,6 +985,8 @@ enum {
     KT_LIBRARY_RANGES_USE_PROGRESSION_MEMBERS = 8,
     /* `Quirk::NativeEncodesALoneSurrogateAsTheReplacementCharacter`. */
     KT_LIBRARY_ENCODES_LONE_SURROGATE_AS_REPLACEMENT = 16,
+    /* `Quirk::ArrayListAddAllAsksItsArgumentsSize`. */
+    KT_LIBRARY_ADD_ALL_ASKS_ITS_ARGUMENTS_SIZE = 32,
 };
 
 /* The library behaviours `kt_runtime_library_quirks` set. */

@@ -22,6 +22,13 @@ pub(super) struct TryBodyWrites {
     implication_replacements: HashSet<BindingIdentity>,
 }
 
+impl TryBodyWrites {
+    /// Whether the region wrote the binding with this identity.
+    pub(super) fn writes(&self, identity: u32) -> bool {
+        self.all.contains_key(&BindingIdentity::new(identity))
+    }
+}
+
 /// The read types the writes of one binding leave behind. A write that leaves no narrower read
 /// type than the declaration makes the binding unknown at every successor of the region.
 #[derive(Default)]

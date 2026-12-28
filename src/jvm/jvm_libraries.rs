@@ -52,7 +52,7 @@ mod java_nullability;
 mod java_nullness_scope;
 mod java_operator_convention;
 mod java_type_qualifiers;
-mod mapped_builtin_member_status;
+pub(super) mod mapped_builtin_member_status;
 mod member_function_declarations;
 mod object_methods;
 mod override_slots;
@@ -1623,8 +1623,8 @@ impl JvmLibraries {
             if is_mapped_builtin {
                 super::mapped_builtin_declarations::overlay_constructor_semantics(
                     &mut constructors,
+                    (internal_name, ci.this_class),
                     self.cp.builtin_constructors_name(internal_name),
-                    super::jvm_class_map::mapped_builtin_is_one_way(internal_name),
                 );
             }
             // Members and supertypes must switch provenance together. Presence of the decoded

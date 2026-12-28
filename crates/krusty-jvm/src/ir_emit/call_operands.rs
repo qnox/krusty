@@ -331,6 +331,27 @@ impl Emitter<'_> {
     /// call, default realization has inserted placeholders, mask words, and the marker into `ops`;
     /// preserve their recorded line ownership while materializing every operand at the stub's
     /// already-realized parameter type.
+    /// A call whose line the checker generated starts it at its first operand's cast to the
+    /// selected owner when that operand is a read with no line of its own: kotlinc enters the
+    /// line there, between the read's own narrowing and the upcast that follows it.
+    fn mark_generated_call_line_before_receiver_cast(
+        &mut self,
+        call: u32,
+        receiver: u32,
+        source: Ty,
+        target: Ty,
+        code: &mut CodeBuilder,
+    ) {
+        if self.ir.dispatch_line(call).is_some()
+            && self.ir.source_line(receiver).is_none()
+            && source.is_reference()
+            && target.is_reference()
+            && !krusty::jvm::names::same_type_descriptor(source, target)
+        {
+            self.mark_dispatch_line(call, code);
+        }
+    }
+
     pub(super) fn emit_source_default_call_operands(
         &mut self,
         call: u32,
@@ -351,6 +372,11 @@ impl Emitter<'_> {
                 .default_call_operands
                 .is_continuation(call, parameter_index)
             {
+                if parameter_index == 0 {
+                    this.mark_generated_call_line_before_receiver_cast(
+                        call, ops[0], source, target, code,
+                    );
+                }
                 this.coerce_reference_on_stack(source, target, code);
                 // A primitive-bounded type parameter is a primitive on the real method and the JDK
                 // wrapper on `$default`. A supplied argument, and the primitive-zero placeholder,
@@ -435,6 +461,15 @@ impl Emitter<'_> {
                 let expression = ops[physical_index];
                 let target = physical[physical_index];
                 index += 1;
+                if physical_index == 0 {
+                    this.mark_generated_call_line_before_receiver_cast(
+                        call_expression,
+                        expression,
+                        source,
+                        target,
+                        code,
+                    );
+                }
                 if let Some(argument_index) =
                     call_argument_index(physical_index, leading_non_argument_operands)
                 {
