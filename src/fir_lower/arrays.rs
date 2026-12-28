@@ -243,10 +243,12 @@ impl BodyLowering<'_> {
         statements.push(initialization);
 
         let result = self.ir.add_expr(IrExpr::GetValue(array_slot));
-        Ok(self.ir.add_expr(IrExpr::Block {
+        let construction = self.ir.add_expr(IrExpr::Block {
             stmts: statements,
             value: Some(result),
-        }))
+        });
+        self.ir.constructed_arrays.insert(construction);
+        Ok(construction)
     }
 
     /// `value` as an operand read more than once: a constant or a stable read is read again where

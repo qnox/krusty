@@ -78,13 +78,7 @@ pub(super) fn emit(
     let element_type = array_jvm_element(array_type);
     // A sole spread of an array built for this argument is that array. Every other sole spread is
     // `Arrays.copyOf(array, array.length)`, so the caller's array is not aliased.
-    if elements.len() == 1
-        && spreads[0]
-        && matches!(
-            ir.expr(elements[0]),
-            IrExpr::Vararg { .. } | IrExpr::NewArray { .. }
-        )
-    {
+    if elements.len() == 1 && spreads[0] && is_built_for_spread(ir, elements[0]) {
         emitter.emit_value(elements[0], code);
         return;
     }
@@ -189,6 +183,19 @@ fn flatten_spread_inputs(
     let flat_spreads = flat.iter().map(|element| element.spread).collect();
     let components = flat.iter().map(|element| element.component).collect();
     (values, flat_spreads, components)
+}
+
+/// Whether `expression` is an array kotlinc's `VarargLowering` sees built where it is spread: an
+/// array literal or factory, or an array constructor. `emptyArray()` is an ordinary call there.
+fn is_built_for_spread(ir: &IrFile, expression: ExprId) -> bool {
+    match ir.expr(expression) {
+        IrExpr::Vararg { elements, .. } => {
+            !elements.is_empty()
+                || crate::line_numbers::is_offsetless_empty_factory_array(ir, expression)
+        }
+        IrExpr::NewArray { .. } => true,
+        _ => ir.constructed_arrays.contains(&expression),
+    }
 }
 
 /// kotlinc's `VarargLowering` does not copy an array literal spread into a vararg
