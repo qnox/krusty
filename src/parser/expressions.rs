@@ -503,6 +503,11 @@ impl Parser<'_> {
                         Span::new(lspan.lo, rspan.hi),
                     );
                     self.file.infix_calls.insert(lhs.0);
+                    if matches!(self.file.expr(rhs), Expr::Lambda { .. })
+                        && !self.parenthesized_expressions.contains(&rhs.0)
+                    {
+                        self.file.lambda_only_calls.insert(lhs.0);
+                    }
                     continue;
                 }
             }
@@ -1126,6 +1131,10 @@ impl Parser<'_> {
                     // Mark this call as having a SYNTACTIC trailing lambda so default-omission lowering
                     // binds it to the callee's LAST parameter (preceding gaps take defaults).
                     self.file.call_has_trailing_lambda.insert(lhs.0);
+                    if !append_to_existing_call && !self.parenthesized_expressions.contains(&old.0)
+                    {
+                        self.file.lambda_only_calls.insert(lhs.0);
+                    }
                     if let Some(close_paren_end) = close_paren_end {
                         self.file
                             .trailing_call_close_paren_ends
