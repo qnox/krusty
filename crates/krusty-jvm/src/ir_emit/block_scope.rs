@@ -657,8 +657,7 @@ impl Emitter<'_> {
             return None;
         };
         let target = krusty::types::stored_value_ty(type_operand);
-        if self.inline_coercions.is_deferred(value) || !super::ir_ty_to_jvm(&target).is_reference()
-        {
+        if self.inline_coercions.is_deferred(value) {
             return None;
         }
         if self.erased_suspension_point(value) == Some(arg) {
@@ -677,15 +676,30 @@ impl Emitter<'_> {
         {
             return None;
         }
+        // An unboxing is owned here only where the call leaves a reference slot.
+        let physical = super::ir_ty_to_jvm(&target);
+        if !physical.is_reference() && !self.value_ty(arg).is_reference() {
+            return None;
+        }
         let before = code.stack_height();
         self.emit_value(arg, code);
-        (code.stack_height() - before == 1).then_some(PendingResultCast::Call(target))
+        (code.stack_height() - before == 1).then_some(if physical.is_reference() {
+            PendingResultCast::Call(target)
+        } else {
+            PendingResultCast::Unboxing {
+                call: arg,
+                target: physical,
+            }
+        })
     }
 
     fn finish_result_cast(&mut self, cast: PendingResultCast, code: &mut CodeBuilder) {
         match cast {
             PendingResultCast::Call(target) => {
                 self.coerce_reference_on_stack(Ty::obj("java/lang/Object"), target, code);
+            }
+            PendingResultCast::Unboxing { call, target } => {
+                self.adapt_physical_operand_for(call, self.value_ty(call), target, code);
             }
             PendingResultCast::Suspension(result) => {
                 self.coerce_erased_suspension_result(result, code);
@@ -2917,6 +2931,8 @@ fn jump_to_next(code: &mut CodeBuilder) {
 enum PendingResultCast {
     /// An ordinary call's erased `Object` result, narrowed to this type.
     Call(Ty),
+    /// An ordinary call's boxed result, unboxed to this primitive.
+    Unboxing { call: u32, target: Ty },
     /// A suspension point's erased result, narrowed to the callee's declared result.
     Suspension(Ty),
 }
