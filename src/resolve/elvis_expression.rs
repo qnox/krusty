@@ -19,12 +19,22 @@ impl Checker<'_> {
             let hint = expected.filter(|_| self.checking_under_lower_bound());
             let conditional_expected =
                 conditional_branch::usable_expected(scope, expected).filter(|_| hint.is_none());
+            // Both operands are arguments of the elvis operator's one generic call, so a declared
+            // expectation of the elvis constrains each of them the way a declaration's own type
+            // constrains a lone call (`val r: Wide = a?.let { if (c) A() else B() } ?: B()` types
+            // `let`'s result as `Wide`).
+            let declared = conditional_expected.is_some()
+                && self
+                    .expectation_frames
+                    .last()
+                    .is_some_and(|frame| frame.expression() == e && frame.is_declared());
             let lt0 = match conditional_expected.or(hint) {
                 // The left branch is observed only after an implicit null test. Its NON-null value
                 // must fit the enclosing expectation, but the expression itself may return null;
                 // therefore `String` contextually types the left as `String?`. Passing the exact
                 // non-null expectation into a generic call prematurely constrained its result and
                 // rejected valid shapes such as `nullable.let(::nullableResult) ?: fallback`.
+                Some(ty) if declared => self.expr_declared(scope, lhs, Ty::nullable(ty)),
                 Some(ty) => self.expr_expected(scope, lhs, Ty::nullable(ty)),
                 None => self.expr(scope, lhs),
             };
