@@ -173,7 +173,9 @@ pub fn expand(
             *entry = true;
         }
         if condition.keeps_default {
-            if let Some(parameter) = condition.parameter {
+            // A default that ends the body (`TODO()`) stores nothing, so its parameter is
+            // described from where that default ends, which no code reaches: no range is left.
+            if let Some(parameter) = condition.parameter.or(condition.expected_parameter) {
                 if let Some(variable) = node
                     .local_variables
                     .iter_mut()

@@ -69,8 +69,9 @@ impl PlatformLibraries {
         Self::from_paths(prebuilt::materialized(release, target)?)
     }
 
-    /// krusty's library for the stock module `module`, if it has one.
-    pub(crate) fn replacement(&self, module: &str) -> Option<&Path> {
+    /// krusty's library for the stock module `module`, if it has one: the made `.klib` the
+    /// compilation reads, which a test that needs its path asks for here.
+    pub fn replacement(&self, module: &str) -> Option<&Path> {
         self.replacements
             .iter()
             .find(|(name, _)| name == module)
