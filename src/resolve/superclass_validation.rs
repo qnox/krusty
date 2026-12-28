@@ -482,13 +482,35 @@ impl Checker<'_> {
         );
     }
 
+    /// Only a typealias can hide the `?` of a supertype; the parser rejects a written one. The
+    /// published classifier header holds the type without it.
+    fn check_nullable_supertype(&mut self, span: Span) {
+        let nullable = self
+            .resolved_type_tys
+            .get(&(span.lo, span.hi))
+            .is_some_and(|ty| ty.is_nullable());
+        if nullable {
+            self.diags.error_named(
+                self.file.written_type_span(span),
+                crate::diag::names::NULLABLE_SUPERTYPE_THROUGH_TYPEALIAS_ERROR,
+                "supertypes through typealias cannot be nullable.",
+            );
+        }
+    }
+
     fn check_uninitialized_and_singleton_supertypes(
         &mut self,
         declaration: DeclId,
         class: &ClassDecl,
         current_owner: Option<TypeName>,
     ) {
-        if self.has_cyclic_supertype_diagnostic(class) || class.is_enum() {
+        if self.has_cyclic_supertype_diagnostic(class) {
+            return;
+        }
+        if class.is_enum() {
+            for reference in &class.supertypes {
+                self.check_nullable_supertype(reference.span);
+            }
             return;
         }
         let requires_init =
@@ -519,6 +541,7 @@ impl Checker<'_> {
             if class.is_interface() {
                 self.check_interface_supertype(parent, span);
             }
+            self.check_nullable_supertype(span);
             self.check_written_supertype_validity(
                 parent,
                 span,
