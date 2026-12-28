@@ -1,3 +1,7 @@
+// TARGET_BACKEND: JVM
+// PLATFORM-SPECIFIC: the values come from Java APIs (`java.util.Optional`, `String.format`,
+// `Objects.hash`), and a Java value reaches Kotlin as a flexible type, which only the JVM has.
+
 @JvmInline
 value class Id(val value: String)
 
