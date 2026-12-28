@@ -220,12 +220,24 @@ pub(super) fn realize(ir: &mut IrFile) {
         realize_function(ir, function);
     }
 
-    for class in &mut ir.classes {
-        // kotlinc guards no private function's parameters: a declared private primary, and a
-        // sealed class's, which is private in the class file.
+    // A sealed class's constructor is private in the class file and unguarded, except one kotlinc
+    // hides for taking a value class: that keeps its declared visibility when the guards are chosen.
+    let hidden_for_value_class = ir
+        .classes
+        .iter()
+        .map(|class| {
+            crate::value_classes::member_signature_is_mangled(
+                ir,
+                class.ctor_args.iter().map(|parameter| &parameter.ty),
+                &Ty::Unit,
+            )
+        })
+        .collect::<Vec<_>>();
+    for (class, hidden) in ir.classes.iter_mut().zip(hidden_for_value_class) {
+        // kotlinc guards no private function's parameters.
         let private = ir.ctor_visibilities.get(&class.fq_name_id())
             == Some(&krusty::types::Visibility::Private);
-        if !class.is_source_declared || class.is_sealed || private {
+        if !class.is_source_declared || (class.is_sealed && !hidden) || private {
             continue;
         }
         let assertion_names = crate::parameter_names::constructor_assertions(&class.ctor_args);
@@ -249,7 +261,7 @@ pub(super) fn realize(ir: &mut IrFile) {
 
 /// kotlinc guards a declared secondary constructor's non-null reference parameters like a
 /// function's, unless no source caller outside the class can reach it: a private one, an enum's, a
-/// sealed class's (private in the class file) and one the compiler generated. A value class's
+/// sealed class's that takes no value class (private in the class file) and one the compiler generated. A value class's
 /// secondary constructor becomes a static `constructor-impl` carrying these contracts, and one
 /// taking a value class is hidden behind a marker overload in the class file while keeping its
 /// declared visibility; value-class lowering keeps the contracts its carriers admit.
@@ -265,12 +277,37 @@ fn realize_secondary_constructors(ir: &mut IrFile) {
                 .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
-    for (class, generated) in ir.classes.iter_mut().zip(generated) {
-        if !class.is_source_declared || class.is_sealed || class.is_enum {
+    let hidden_for_value_class = ir
+        .classes
+        .iter()
+        .map(|class| {
+            class
+                .secondary_ctors
+                .iter()
+                .map(|constructor| {
+                    crate::value_classes::member_signature_is_mangled(
+                        ir,
+                        &constructor.params,
+                        &Ty::Unit,
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    for ((class, generated), hidden) in ir
+        .classes
+        .iter_mut()
+        .zip(generated)
+        .zip(hidden_for_value_class)
+    {
+        if !class.is_source_declared || class.is_enum {
             continue;
         }
-        for (constructor, generated) in class.secondary_ctors.iter_mut().zip(generated) {
+        for ((constructor, generated), hidden) in
+            class.secondary_ctors.iter_mut().zip(generated).zip(hidden)
+        {
             if generated
+                || (class.is_sealed && !hidden)
                 || constructor.synthetic
                 || constructor.metadata_visibility == Some(krusty::types::Visibility::Private)
             {
@@ -372,6 +409,7 @@ mod tests {
                 explicit_suspend: false,
                 restricted_receiver: false,
                 class_provenance: None,
+                deep_copy: false,
             },
         );
         fid

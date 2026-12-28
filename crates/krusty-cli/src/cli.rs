@@ -203,6 +203,9 @@ pub struct Options {
     /// Quirks selected by `-Xfix-kotlinc-defects`, `-Xjvm-platform-behavior` and
     /// `-Xkotlinc-native-runtime`.
     pub quirk_fixes: krusty::kotlin_version::QuirkFixes,
+    /// `-Xkotlinc-compatible`, read after argument files are expanded: a Kotlin/Native compilation
+    /// reproduces kotlinc-native instead of fixing its defects by default.
+    pub kotlinc_compatible: bool,
     /// `-Xmetadata-version <major.minor>`: the artifact stamp written as every `@kotlin.Metadata`
     /// `mv` and as the `.kotlin_module` header version (`[X, Y, 0]`). This does not select language
     /// semantics. `None` keeps the default stamp, the implemented language version.
@@ -290,6 +293,7 @@ impl Default for Options {
             worker_threads: None,
             kotlin_reference_version: None,
             quirk_fixes: krusty::kotlin_version::QuirkFixes::NONE,
+            kotlinc_compatible: false,
             metadata_version: None,
             jvm_default: JvmDefaultMode::default(),
             java_parameters: false,

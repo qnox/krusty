@@ -305,6 +305,8 @@ pub(in super::super) fn represents_dependency_classifier(internal: TypeName) -> 
         || super::super::super::classes::external_base(internal).is_some()
         || is_pair(internal)
         || is_indexed_value(internal)
+        // A class literal is the runtime's own object (`kt_type_kclass`), with no interface table.
+        || is_identity(internal, &["kotlin/reflect/KClass"])
         || integral_range_element(internal).is_some()
         || standard_collection_implementation(internal).is_some()
 }
@@ -766,6 +768,40 @@ fn runtime_interface_descriptors(
     markers
 }
 
+/// How many concrete classes of `ir` the instance tests of `arms` answer for: each arm and every
+/// concrete class below it, since an instance test of a class also matches its subclasses.
+fn classes_answered_by(ir: &IrFile, arms: &[ClassId]) -> usize {
+    let answered_by_arm = |mut class: ClassId| loop {
+        if arms.contains(&class) {
+            return true;
+        }
+        let superclass = ir.classes[class as usize].superclass;
+        match ir.class_id_by_name(superclass) {
+            Some(next) if next != class => class = next,
+            _ => return false,
+        }
+    };
+    (0..ir.classes.len() as ClassId)
+        .filter(|&id| {
+            let class = &ir.classes[id as usize];
+            !class.is_interface && !class.is_abstract && answered_by_arm(id)
+        })
+        .count()
+}
+
+/// See [`FileLowering::arms_answer_every_instance`].
+fn arms_answer_every_instance(
+    ir: &IrFile,
+    arms: &[ClassId],
+    source_implementors: &[TypeName],
+) -> bool {
+    let materialized = arms
+        .iter()
+        .filter(|&&class| !source_implementors.contains(&ir.classes[class as usize].fq_name))
+        .count();
+    classes_answered_by(ir, arms) == source_implementors.len() + materialized
+}
+
 impl<'a> FileLowering<'a> {
     pub(super) fn collection_shape(&self, internal: TypeName) -> Option<CollectionShape> {
         collection_shape(self.classifiers, internal)
@@ -836,26 +872,16 @@ impl<'a> FileLowering<'a> {
             .collect()
     }
 
-    /// How many concrete classes of this file the instance tests of `arms` answer for: each arm and
-    /// every concrete class below it, since an instance test of a class also matches its
-    /// subclasses.
-    pub(super) fn classes_answered_by(&self, arms: &[ClassId]) -> usize {
-        let answered_by_arm = |mut class: ClassId| loop {
-            if arms.contains(&class) {
-                return true;
-            }
-            let superclass = self.ir.classes[class as usize].superclass;
-            match self.ir.class_id_by_name(superclass) {
-                Some(next) if next != class => class = next,
-                _ => return false,
-            }
-        };
-        (0..self.ir.classes.len() as ClassId)
-            .filter(|&id| {
-                let class = &self.ir.classes[id as usize];
-                !class.is_interface && !class.is_abstract && answered_by_arm(id)
-            })
-            .count()
+    /// Whether the instance tests of `arms` answer exactly the classes of this file that can be an
+    /// instance of an interface: every class a source file of the module declares that implements
+    /// it, and each class of a dependency this unit materializes that stands behind it. Such a
+    /// class is an arm without being a source class of the module.
+    pub(super) fn arms_answer_every_instance(
+        &self,
+        arms: &[ClassId],
+        source_implementors: &[TypeName],
+    ) -> bool {
+        arms_answer_every_instance(self.ir, arms, source_implementors)
     }
 
     /// Whether a concrete class of this file can be an instance of `internal`.
@@ -1046,6 +1072,7 @@ mod tests {
             annotations: Box::new([]),
             own_type_parameter_count: 0,
             type_param_variances: Box::new([]),
+            own_type_parameter_names: Box::default(),
             value_underlying: None,
             value_declaration: None,
             role,
@@ -1286,6 +1313,37 @@ mod tests {
                 "kt_type_suspend_function1",
                 "kt_type_function2"
             ]
+        );
+    }
+
+    /// A unit holds a class of its own module that implements a range interface and a class of the
+    /// dependency that unit materializes (`ClosedDoubleRange`, which a source class never
+    /// subclasses), both behind that interface: the arms answer the first as a source implementor
+    /// and the second as a materialized one. Counting only source classes against the classes the
+    /// arms answer made every read of `start` through that interface decline.
+    #[test]
+    fn arms_answer_a_materialized_dependency_class_beside_the_source_implementors() {
+        let source = type_name("sample/SourceRange");
+        let materialized = type_name("fixture/MaterializedRange");
+        let mut ir = IrFile::default();
+        let source_class = ir.add_class(krusty::ir::IrClass::synthetic(source));
+        let materialized_class = ir.add_class(krusty::ir::IrClass::synthetic(materialized));
+        assert!(arms_answer_every_instance(
+            &ir,
+            &[source_class, materialized_class],
+            &[source]
+        ));
+        // A source implementor no arm answers is still refused.
+        assert!(!arms_answer_every_instance(
+            &ir,
+            &[materialized_class],
+            &[source]
+        ));
+        // Counting the arms' classes against the source implementors alone, as the check did,
+        // refuses the materialized class.
+        assert_eq!(
+            classes_answered_by(&ir, &[source_class, materialized_class]),
+            2
         );
     }
 }

@@ -310,12 +310,12 @@ impl<'a> SignatureTable<'a> {
         }
         let fields = message(bytes, ENTRY, 0)?;
         // IdSignature.accessor_sig; the public decoder above already proved exactly one kind.
-        if let Some(accessor) = unique_bytes(&fields, 3, "accessor signature", ENTRY)? {
+        if let Some(accessor) = unique_bytes(fields, 3, "accessor signature", ENTRY)? {
             let accessor = message(accessor.value, ENTRY, accessor.value_offset)?;
-            let property = unique_varint(&accessor, 1, "accessor property", ENTRY)?;
-            let name = unique_varint(&accessor, 2, "accessor name", ENTRY)?;
-            let hash = unique_varint(&accessor, 3, "accessor hash", ENTRY)?;
-            let mask = unique_varint(&accessor, 4, "accessor flags", ENTRY)?.unwrap_or(0);
+            let property = unique_varint(accessor, 1, "accessor property", ENTRY)?;
+            let name = unique_varint(accessor, 2, "accessor name", ENTRY)?;
+            let hash = unique_varint(accessor, 3, "accessor hash", ENTRY)?;
+            let mask = unique_varint(accessor, 4, "accessor flags", ENTRY)?.unwrap_or(0);
             let (Some(property), Some(name), Some(hash)) = (property, name, hash) else {
                 return Err(KlibIrDecodeError::malformed(
                     ENTRY,
@@ -341,23 +341,23 @@ impl<'a> SignatureTable<'a> {
         // stays file-local, and its inner identity is kept beside it: a fake override of a
         // file-private class, which no declaration defines, is linked by it to the member it
         // inherits. Neither path reconstructs an identity from a spelling.
-        let inner = self.file_composite_identity(&fields, slot)?;
+        let inner = self.file_composite_identity(fields, slot)?;
         if self.prepared_inline {
             if let Some(KlibDeclarationSignature::Public(public)) = inner {
                 return Ok(KlibIrSignature::Public(public));
             }
         }
-        if let Some((owner, index)) = self.public_type_parameter(&fields)? {
+        if let Some((owner, index)) = self.public_type_parameter(fields)? {
             return Ok(KlibIrSignature::TypeParameter { owner, index });
         }
         let local = KlibIrSignature::FileLocal {
             file: self.file,
             slot: u32::try_from(slot).expect("a table slot fits u32"),
         };
-        if let Some(private) = unique_bytes(&fields, 2, "file-local signature", ENTRY)? {
+        if let Some(private) = unique_bytes(fields, 2, "file-local signature", ENTRY)? {
             let private = message(private.value, ENTRY, private.value_offset)?;
-            let container = unique_varint(&private, 1, "file-local container", ENTRY)?;
-            let id = unique_varint(&private, 2, "file-local id", ENTRY)?;
+            let container = unique_varint(private, 1, "file-local container", ENTRY)?;
+            let id = unique_varint(private, 2, "file-local id", ENTRY)?;
             if let (Some(container), Some(id)) = (container, id) {
                 let container = self.slot(container, "file-local container")?;
                 // A signature of a declaration the file serializes never contains itself.
@@ -383,7 +383,7 @@ impl<'a> SignatureTable<'a> {
     /// signature scopes to its file.
     fn file_composite_identity(
         &mut self,
-        fields: &[super::wire::WireField<'_>],
+        fields: super::wire::Fields<'_>,
         slot: usize,
     ) -> Result<Option<KlibDeclarationSignature>, KlibIrDecodeError> {
         let Some(composite) = unique_bytes(fields, 5, "composite signature", ENTRY)? else {
@@ -391,8 +391,8 @@ impl<'a> SignatureTable<'a> {
         };
         let composite_offset = composite.value_offset;
         let composite = message(composite.value, ENTRY, composite_offset)?;
-        let container = unique_varint(&composite, 1, "composite signature container", ENTRY)?;
-        let inner = unique_varint(&composite, 2, "composite inner signature", ENTRY)?;
+        let container = unique_varint(composite, 1, "composite signature container", ENTRY)?;
+        let inner = unique_varint(composite, 2, "composite inner signature", ENTRY)?;
         let (Some(container), Some(inner)) = (container, inner) else {
             return Err(KlibIrDecodeError::malformed(
                 ENTRY,
@@ -426,15 +426,15 @@ impl<'a> SignatureTable<'a> {
     /// parameter `index` of a public declaration. A composite of any other shape stays file-local.
     fn public_type_parameter(
         &self,
-        fields: &[super::wire::WireField<'_>],
+        fields: super::wire::Fields<'_>,
     ) -> Result<Option<(KlibPublicIdSignature, u32)>, KlibIrDecodeError> {
         let Some(composite) = unique_bytes(fields, 5, "composite signature", ENTRY)? else {
             return Ok(None);
         };
         let composite_offset = composite.value_offset;
         let composite = message(composite.value, ENTRY, composite_offset)?;
-        let container = unique_varint(&composite, 1, "composite signature container", ENTRY)?;
-        let inner = unique_varint(&composite, 2, "composite inner signature", ENTRY)?;
+        let container = unique_varint(composite, 1, "composite signature container", ENTRY)?;
+        let inner = unique_varint(composite, 2, "composite inner signature", ENTRY)?;
         let (Some(container), Some(inner)) = (container, inner) else {
             return Ok(None);
         };
@@ -449,18 +449,18 @@ impl<'a> SignatureTable<'a> {
             0,
         )?;
         // IdSignature.local_sig: LocalSignature { local_fq_name, local_hash, debug_info }.
-        let Some(local) = unique_bytes(&inner_fields, 6, "local signature", ENTRY)? else {
+        let Some(local) = unique_bytes(inner_fields, 6, "local signature", ENTRY)? else {
             return Ok(None);
         };
         let local = message(local.value, ENTRY, local.value_offset)?;
-        let name = super::wire::packed_values(&local, 1, ENTRY, "local signature name")?;
+        let name = super::wire::packed_values(local, 1, ENTRY, "local signature name")?;
         let [name] = name.as_slice() else {
             return Ok(None);
         };
         if string(self.strings, *name, "local signature name")? != "<TP>" {
             return Ok(None);
         }
-        let Some(index) = unique_varint(&local, 2, "local signature hash", ENTRY)? else {
+        let Some(index) = unique_varint(local, 2, "local signature hash", ENTRY)? else {
             return Ok(None);
         };
         let Ok(index) = u32::try_from(index) else {
@@ -499,7 +499,7 @@ impl<'a> SignatureTable<'a> {
             ENTRY,
             0,
         )?;
-        Ok(unique_bytes(&fields, 7, "file signature", ENTRY)?.is_some())
+        Ok(unique_bytes(fields, 7, "file signature", ENTRY)?.is_some())
     }
 }
 

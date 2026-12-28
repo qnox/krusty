@@ -79,10 +79,110 @@
 //! `tests/native_runtime_e2e.rs` builds C drivers together with every runtime source using the
 //! host's clang, and runs them on the host.
 
+/// The text of `krusty_rt.h`, which marks the helpers that never leave an exception pending.
+const HEADER: &str = include_str!("../runtime/krusty_rt.h");
+
+/// Whether the runtime helper `symbol` is declared `KT_NEVER_THROWS` in `krusty_rt.h`: it records no
+/// exception through `kt_throw`, and nothing it calls does. Generated code skips the
+/// pending-exception check after a call to one. The marker sits next to the declaration, where
+/// whoever edits the helper sees it; this reads it, so the compiler keeps no list of its own.
+pub(crate) fn never_throws(symbol: &str) -> bool {
+    static NEVER_THROWS: std::sync::OnceLock<std::collections::HashSet<&'static str>> =
+        std::sync::OnceLock::new();
+    NEVER_THROWS
+        .get_or_init(|| marked_helpers(HEADER))
+        .contains(symbol)
+}
+
+/// The names declared on a line that starts with `KT_NEVER_THROWS`: the identifier before the
+/// parameter list.
+fn marked_helpers(header: &str) -> std::collections::HashSet<&str> {
+    header
+        .lines()
+        .filter_map(|line| line.strip_prefix("KT_NEVER_THROWS "))
+        .filter_map(|declaration| {
+            let before_parameters = declaration.split('(').next()?;
+            before_parameters
+                .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .find(|word| !word.is_empty())
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
     use std::process::Command;
+
+    /// A helper marked `KT_NEVER_THROWS` must not record an exception, or generated code would
+    /// carry on after it as though nothing had happened. This reads each marked definition and
+    /// rejects one that names `kt_throw` or the pending slot itself. It cannot follow a call into
+    /// another helper, so a marker still needs to be removed by hand when a callee starts to throw.
+    #[test]
+    fn a_helper_marked_never_throws_does_not_throw() {
+        let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime");
+        let sources: Vec<String> = std::fs::read_dir(&runtime)
+            .expect("read the runtime directory")
+            .map(|entry| entry.expect("a directory entry").path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "c"))
+            .map(|path| std::fs::read_to_string(path).expect("read a runtime source"))
+            .collect();
+        let marked = super::marked_helpers(super::HEADER);
+        assert_eq!(marked.len(), 15, "the marked helpers: {marked:?}");
+        for name in marked {
+            let definition = format!("{name}(");
+            let body = sources
+                .iter()
+                .find_map(|source| {
+                    definition_body(source, &definition)
+                        .or_else(|| macro_generated_definition(source, name))
+                })
+                .unwrap_or_else(|| panic!("no definition of `{name}` in the runtime"));
+            assert!(
+                !body.contains("kt_throw") && !body.contains("kt_pending"),
+                "`{name}` is marked KT_NEVER_THROWS but its body raises an exception"
+            );
+        }
+    }
+
+    /// The line of a macro that defines `name` once per type, as `kt_compare_##suffix` does for
+    /// `kt_compare_int`, `kt_compare_long` and the rest: the macro's own text stands for each.
+    fn macro_generated_definition<'a>(source: &'a str, name: &str) -> Option<&'a str> {
+        let (stem, _) = name.rsplit_once('_')?;
+        let pattern = format!("{stem}_##");
+        source
+            .lines()
+            .find(|line| line.contains(&pattern) && line.contains('{'))
+    }
+
+    /// The braces of the function whose definition starts at `definition` (name and open
+    /// parenthesis), or `None` when `source` only declares or calls it.
+    fn definition_body<'a>(source: &'a str, definition: &str) -> Option<&'a str> {
+        let (start, _) = source.match_indices(definition).find(|(index, _)| {
+            let named_whole = source[..*index]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
+            let rest = &source[*index..];
+            let line_end = rest.find('\n').unwrap_or(rest.len());
+            named_whole && rest[..line_end].trim_end().ends_with('{')
+        })?;
+        let open = start + source[start..].find('{')?;
+        let mut depth = 0usize;
+        for (offset, c) in source[open..].char_indices() {
+            match c {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(&source[open..open + offset]);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
 
     /// A C driver needs only the public runtime declarations and the system interface.
     #[test]

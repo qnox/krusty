@@ -822,8 +822,13 @@ impl Emitter<'_> {
                     .is_some_and(|parameter| {
                         self.lambda_result_erased_by_callee(call_expression, parameter)
                     });
-            let argument =
-                self.inline_lambda_node(argument, target.name, crossinline, erased_by_callee)?;
+            let argument = self.inline_lambda_node(
+                argument,
+                target.name,
+                crossinline,
+                erased_by_callee,
+                call_expression,
+            )?;
             let start = captured.len();
             for &capture in &argument.captures {
                 captured.push(Parameter {
@@ -1183,31 +1188,38 @@ impl Emitter<'_> {
         let call_line = outermost_call_line.or(caller_line).unwrap_or(1);
         let claimable = self.claimable_lines();
         let bodies = self.bodies;
+        // A call inside a body expanded in IR is numbered after that body's scope.
+        self.number_enclosing_scope_frames(code);
         // The body is numbered from the method's scopes so far, its own scope at the call's line
         // (`currentCallSiteLineNumber = lastLineNumber`).
-        let mapped_default_line = self.inline_scopes.is_some_and(|scopes| {
+        let default_numbers_root_first = self.inline_scopes.is_some_and(|scopes| {
             self.copied_frames
                 .open
                 .iter()
                 .rfind(|frame| frame.default.is_some())
                 .is_some_and(|frame| {
-                    frame.default_body_scope.is_some()
-                        || frame
+                    frame.default_body_scope.is_none()
+                        && frame
                             .scopes_numbered
-                            .is_some_and(|before| scopes.inlined > before)
+                            .is_none_or(|before| scopes.inlined <= before)
                 })
         });
-        let marker_line = if mapped_default_line {
-            // A previously numbered scope keeps the stub's mapped call line. Earlier releases
-            // use the first marker's line for the outer call, even if it is in a default body.
-            caller_line.or(outermost_call_line)
-        } else {
+        // A nested call site keeps its own mapped line, as kotlinc's inliner remaps it with the
+        // body it sits in. Releases before 2.5 use the first marker's line for the outer call,
+        // even if it is in a default body nothing was numbered in yet.
+        let marker_line = if default_numbers_root_first {
             outermost_call_line.or(caller_line)
+        } else {
+            caller_line.or(outermost_call_line)
         };
         let mut scopes = self.inline_scopes.take().map(|mut scopes| {
             scopes.call_site_line = marker_line.map_or(-1, i32::from);
             scopes
         });
+        let enclosing_expansions = self
+            .ir
+            .inline_copy_provenance(call_expression)
+            .map_or(0, <[_]>::len);
         let mut lines = CallLines {
             emitter: self,
             body,
@@ -1248,6 +1260,9 @@ impl Emitter<'_> {
                 enum_entries: &mut enum_entries,
                 scopes: scopes.as_mut(),
                 keep_finally_markers,
+                // A call inside another expansion's copy is inlined once more for each enclosing
+                // expansion; kotlinc suffixes the callee's values with one more `$iv` per level.
+                enclosing_expansions,
             },
         );
         self.inline_scopes = scopes;
@@ -1299,6 +1314,13 @@ impl Emitter<'_> {
         }
         let started_live = code.can_fall_through();
         self.write_inlined_node(&inlined, placement, code);
+        for argument in reified.classes.values() {
+            if let krusty::jvm::reified_arguments::ReifiedArgument::Class { internal, .. } =
+                argument
+            {
+                self.cw.claim_reified_class(internal);
+            }
+        }
         if let (Some((index, pc)), Some(line)) = (in_place_mark, call_mark) {
             code.mark_in_place_call_line(index, pc, line);
         }
@@ -1834,6 +1856,14 @@ impl Emitter<'_> {
         // own slot narrows it, as for an ordinary call's operand.
         let source = if ir_ty_to_jvm(&physical[index]).is_jvm_scalar() {
             self.emit_consumed_operand(expression, code)
+        } else if self.emit_erased_suspension_result(
+            expression,
+            ir_ty_to_jvm(&physical[index]),
+            code,
+        ) {
+            // An `Object` slot takes a suspension point's result as the callee returned it,
+            // whatever type it was substituted to.
+            Ty::obj("java/lang/Object")
         } else if let Some(wrapper) = self.emit_retained_array_element(expression, code) {
             wrapper
         } else if let Some(wrapper) = self.emit_retained_wrapper(expression, code) {
@@ -1865,10 +1895,6 @@ impl Emitter<'_> {
         code: &mut CodeBuilder,
     ) {
         let shapes = stack_shapes(inlined).expect("an inlined body's stack was already followed");
-        let enclosing_frames = self
-            .ir
-            .inline_copy_provenance(placement.call_expression)
-            .map_or(0, <[_]>::len);
         let baseline = code.stack_height();
         let labels: Vec<Label> = (0..inlined.label_count())
             .map(|_| code.new_label())
@@ -2036,15 +2062,7 @@ impl Emitter<'_> {
             ) else {
                 continue;
             };
-            // A call inside another expansion's copy is inlined once more for each enclosing
-            // expansion; kotlinc suffixes its values with one more `$iv` per level.
-            // Numbered scopes carry their declaration-site names already, so only the suffix
-            // scheme gains the extra levels, and its exemption is the one `prepare` makes.
-            let name = if self.inline_scopes.is_some() || local.name.starts_with("$i$f$") {
-                local.name.clone()
-            } else {
-                format!("{}{}", local.name, "$iv".repeat(enclosing_frames))
-            };
+            let name = local.name.clone();
             if bound_dead[local.start.index()] && length == 0 {
                 code.add_dead_local_entry(local.slot, &name, &local.desc);
             } else {
