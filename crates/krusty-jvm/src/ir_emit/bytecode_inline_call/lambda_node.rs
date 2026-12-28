@@ -1576,9 +1576,9 @@ fn load_unit_landing(node: &mut MethodNode) {
             [
                 Node::Insn(Insn::Field {
                     op: GETSTATIC,
-                    owner: "kotlin/Unit".to_string(),
-                    name: "INSTANCE".to_string(),
-                    desc: "Lkotlin/Unit;".to_string(),
+                    owner: "kotlin/Unit".into(),
+                    name: "INSTANCE".into(),
+                    desc: "Lkotlin/Unit;".into(),
                 }),
                 Node::Insn(Insn::Op(ARETURN)),
             ],
