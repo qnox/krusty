@@ -118,6 +118,11 @@ impl Body {
         self.spliced_nops.contains(&id)
     }
 
+    /// Whether `label` stands in the body.
+    pub(super) fn places(&self, label: LabelId) -> bool {
+        self.label_nodes.contains_key(&label)
+    }
+
     pub(super) fn insn(&self, id: NodeId) -> &Insn {
         match self.list.node(id) {
             Node::Insn(insn) => insn,

@@ -6,40 +6,30 @@
 //! inline body tests the lambda's result (`takeIf`, `takeUnless`), the test stays behind the return
 //! and the receiver keeps its temporary.
 
+// PLATFORM: complete JVM class inventory and raw artifact comparison.
+
 use super::common;
-use super::common::{compare_with_kotlinc_plugin, method_instructions};
 
 const PROGRAM: &str = include_str!("box_regressions/safeCallLambdaNonLocalReturn.kt");
 
 #[test]
-fn a_returning_lambda_leaves_the_safe_call_receiver_on_the_stack() {
-    let Some(built) = compare_with_kotlinc_plugin(
-        "safeCallLambdaNonLocalReturn",
-        PROGRAM,
-        "SafeCallLambdaNonLocalReturnKt",
-        &[common::stdlib_jar(), common::jdk_modules()],
-        "25",
-        &[],
-    ) else {
-        eprintln!("skipping: reference kotlinc or javap unavailable");
-        return;
-    };
-    for member in [
-        "String letReturn(",
-        "String runReturn(",
-        "void letReturnUnit(",
-        "int takeIfReturn(",
-        "int takeUnlessReturn(",
-        "int takeIfResult(",
-    ] {
-        let reference = method_instructions(&built.reference, member);
-        assert!(!reference.is_empty(), "{member} not found");
-        assert_eq!(
-            method_instructions(&built.krusty, member),
-            reference,
-            "{member}"
-        );
-    }
+fn the_returning_safe_call_program_matches_kotlin() {
+    let classes =
+        common::classes_against_kotlinc_module(&[("safeCallLambdaNonLocalReturn.kt", PROGRAM)]);
+    assert_eq!(
+        classes.krusty.keys().collect::<Vec<_>>(),
+        classes.reference.keys().collect::<Vec<_>>(),
+        "complete class inventory"
+    );
+    let differences = classes
+        .reference
+        .iter()
+        .filter_map(|(name, reference)| {
+            let ours = &classes.krusty[name];
+            (reference != ours).then(|| common::exact_class_difference(name, reference, ours))
+        })
+        .collect::<Vec<_>>();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
 }
 
 #[test]
