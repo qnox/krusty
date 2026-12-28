@@ -143,7 +143,6 @@ coroutines/controlFlow/throwFromCatch.kt
 coroutines/controlFlow/throwFromFinally.kt
 coroutines/controlFlow_finally1.kt
 coroutines/createCoroutinesOnManualInstances.kt
-coroutines/crossInlineWithCapturedOuterReceiver.kt
 coroutines/deepRecursiveFunction.kt
 coroutines/delegatedSuspendMember.kt
 coroutines/emptyCommonConstraintSystemForCoroutineInferenceCall.kt
@@ -423,7 +422,6 @@ ktype/nonReified_reifiedUpperBound.kt
 lambda/lambda_kt49360_withFlow.kt
 lateinit/innerIsInitialized.kt
 localClass/localFunctionInLocalClass.kt
-localClasses/closureWithSelfInstantiation.kt
 localClasses/kt10835.kt
 localClasses/kt10835a.kt
 localClasses/kt2700.kt

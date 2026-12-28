@@ -235,6 +235,25 @@ fn closure_of(
             depth: *depth,
             path: path.clone(),
         }),
+        // A lambda in a local class member captures the class's captured value, not the instance.
+        FirExprKind::ClassStorageCaptureRead {
+            owner,
+            field,
+            enclosing_depth,
+            ..
+        }
+        | FirExprKind::ClassStorageCaptureSharedWrite {
+            owner,
+            field,
+            enclosing_depth,
+            ..
+        } => Some(CaptureKey::Value {
+            supplier: supplier(*enclosing_depth)?,
+            source: FirCaptureSource::ClassStorage {
+                owner: *owner,
+                field: *field,
+            },
+        }),
         _ => None,
     };
     // A local class declared outside this body takes its captures as operands of the
