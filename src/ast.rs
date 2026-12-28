@@ -1803,6 +1803,10 @@ pub struct File {
     /// ordinary `Member { receiver: a, name: "foo" }`, but resolver/lowering need the source form for
     /// primitive builtin names where Kotlin treats `a rem b` differently from `a.rem(b)`.
     pub infix_calls: crate::fx_hash::HashSet<u32>,
+    /// `ExprId`s of `Expr::Call`s written with a lambda literal and no value-argument list: `f { … }`
+    /// and `a f { … }`, as opposed to `f() { … }`, `f({ … })` or `a f ({ … })`. A type-argument list
+    /// is not a value-argument list, so `f<T> { … }` is one of them.
+    pub lambda_only_calls: crate::fx_hash::HashSet<u32>,
     /// Explicit type arguments on a call or classifier segment (`Foo<Int>()`, `E<Int>.entries`),
     /// keyed by the expression that owns the written list. Keeping its type references and exact
     /// `<…>` span in one retained value prevents compaction from remapping semantic input while
@@ -2070,6 +2074,7 @@ impl File {
         self.call_has_trailing_lambda = Default::default();
         self.trailing_call_close_paren_ends = Default::default();
         self.infix_calls = Default::default();
+        self.lambda_only_calls = Default::default();
         self.call_type_args = Default::default();
         self.parenthesized_expression_spans = Default::default();
         self.annotation_type_references = Default::default();
