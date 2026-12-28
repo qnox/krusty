@@ -600,7 +600,6 @@ safeCall/kt3430.kt
 safeCall/parenthesizedSafeCallsAndOperators.kt
 safeCall/primitive.kt
 safeCall/safeCallOnLong.kt
-safeCall/safeCallWithElvisFolding.kt
 sam/constructors/sameWrapperClass2.kt
 sam/constructors/suspendSamConstructorAdaptation.kt
 sam/kt64116.kt
