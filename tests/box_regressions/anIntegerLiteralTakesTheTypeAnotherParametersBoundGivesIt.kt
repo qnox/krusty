@@ -33,6 +33,10 @@ fun inferredInvoke(pairing: Pairing) = pairing(100L, 500)
 
 fun inferredMember(pairing: Pairing) = pairing.pair(100L, 500)
 
+fun <A, B : A> pairOf(first: B, second: A): A = second
+
+fun inferredTopLevel() = pairOf(100L, 500)
+
 fun inferredBoundCall() = compareTo(5L, 5)
 
 fun box(): String {
@@ -44,7 +48,7 @@ fun box(): String {
     val picked: Long = pick(Comparator<Long> { _, _ -> 0 }, 7)
     if (picked != 7L) return "comparator $picked"
     val pairing = Pairing()
-    val results = listOf<Any>(inferredIndex(pairing), inferredInvoke(pairing), inferredMember(pairing))
+    val results = listOf<Any>(inferredIndex(pairing), inferredInvoke(pairing), inferredMember(pairing), inferredTopLevel())
     for (result in results) if (result !is Long) return "pairing ${result::class.simpleName}"
     return if (inferredBoundCall() == 1) "OK" else "bound call"
 }
