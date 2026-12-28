@@ -318,6 +318,7 @@ impl Checker<'_> {
         self.mark_context_extension_receiver_used(scope, call, &context_args);
         let ret = signature.ret;
         self.mark_local_function_call(
+            scope,
             call,
             ResolvedLocalFunctionCall {
                 stmt_id: statement,

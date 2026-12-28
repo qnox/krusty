@@ -705,15 +705,6 @@ pub struct FirControlTarget {
     pub kind: FirControlTargetKind,
 }
 
-/// One checked interface-delegate value evaluated at an anonymous-object construction site. The
-/// stable delegation ordinal binds it to the resolved classifier plan; the value itself is ordinary
-/// checked FIR, so lowering performs no lexical lookup or source reconstruction.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct FirInterfaceDelegateArgument {
-    pub delegation: u32,
-    pub value: FirExprId,
-}
-
 /// One anonymous-object super-constructor argument evaluated at the construction site and forwarded
 /// through a synthetic constructor parameter. `type_operator_shells` is the number of source casts
 /// and not-null assertions that stay inside the anonymous constructor around that value.
@@ -731,13 +722,23 @@ pub struct FirAnonymousObject {
     /// `order[position]` is the capture field at that constructor position. The same first-use
     /// permutation a local class records on its declaration.
     pub capture_order: Box<[u32]>,
-    pub delegate_arguments: Box<[FirInterfaceDelegateArgument]>,
     pub super_arguments: Box<[FirAnonymousSuperArgument]>,
     /// The declaration's source lines. An object a foreign inline template declares is lowered
     /// after its own file's syntax is gone, so they travel with the checked expression.
     pub decl_line: u32,
     pub decl_start_line: u32,
     pub decl_end_line: u32,
+    /// The source lines of each declared method, for the same reason as the object's own.
+    pub method_lines: Box<[FirMethodLines]>,
+}
+
+/// The source lines of one method of an anonymous object, keyed by its stable declaration.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FirMethodLines {
+    pub declaration: DeclarationId,
+    pub decl_line: u32,
+    pub signature_line: u32,
+    pub end_line: u32,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -788,6 +789,9 @@ pub struct FirCastPlan {
     /// The type flow narrowed the operand read to, when it differs from the stored type the cast
     /// takes the operand at.
     pub narrowed_operand: Option<Ty>,
+    /// The declared type of the property the cast reads, when a smart cast narrowed that read:
+    /// the cast takes the declared value, and the plan's other facts are about that type.
+    pub declared_operand: Option<Ty>,
 }
 
 /// Resolver-finalized facts used only by runtime type tests. Casts and null assertions carry no

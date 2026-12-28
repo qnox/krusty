@@ -38,6 +38,10 @@ pub(super) struct SerializationRuntime {
     pub(super) type_parameters_serializers: BoundRuntimeFunction,
     /// `KSerializer.descriptor`'s getter.
     pub(super) serializer_descriptor: BoundRuntimeFunction,
+    /// `SerializationStrategy.descriptor`'s getter, which `KSerializer.descriptor` overrides.
+    pub(super) serialization_strategy_descriptor: BoundRuntimeFunction,
+    /// `DeserializationStrategy.descriptor`'s getter, which `KSerializer.descriptor` overrides.
+    pub(super) deserialization_strategy_descriptor: BoundRuntimeFunction,
     /// `SerializationStrategy.serialize(encoder, value)`.
     pub(super) strategy_serialize: BoundRuntimeFunction,
     /// `DeserializationStrategy.deserialize(decoder)`.
@@ -330,6 +334,20 @@ impl SerializationRuntime {
             })?,
             serializer_descriptor: runtime.function(&RuntimeFunction {
                 declaration: RuntimeDeclaration::MemberGetter(type_name(KSERIALIZER)),
+                name: "descriptor",
+                params: Vec::new(),
+                ret: Ty::obj(SERIAL_DESCRIPTOR),
+                appended: Vec::new(),
+            })?,
+            serialization_strategy_descriptor: runtime.function(&RuntimeFunction {
+                declaration: RuntimeDeclaration::MemberGetter(type_name(SERIALIZATION_STRATEGY)),
+                name: "descriptor",
+                params: Vec::new(),
+                ret: Ty::obj(SERIAL_DESCRIPTOR),
+                appended: Vec::new(),
+            })?,
+            deserialization_strategy_descriptor: runtime.function(&RuntimeFunction {
+                declaration: RuntimeDeclaration::MemberGetter(type_name(DESERIALIZATION_STRATEGY)),
                 name: "descriptor",
                 params: Vec::new(),
                 ret: Ty::obj(SERIAL_DESCRIPTOR),
@@ -715,6 +733,7 @@ pub(super) fn record_for_test(ir: &mut IrFile) {
         type_parameters: Vec::new(),
         params,
         ret,
+        extension_receiver_position: None,
     };
     let descriptor = Ty::obj(PLUGIN_GENERATED_DESCRIPTOR);
     ir.plugin_facts.record(SerializationRuntime {
@@ -729,6 +748,7 @@ pub(super) fn record_for_test(ir: &mut IrFile) {
             type_parameters: Vec::new(),
             params: vec![Ty::String, Ty::Boolean],
             ret: Ty::Unit,
+            extension_receiver_position: None,
         },
         type_parameters_serializers: bound(
             super::generated_serializer_member_shapes(Ty::obj("kotlin/Any"))[2].result,
@@ -736,6 +756,8 @@ pub(super) fn record_for_test(ir: &mut IrFile) {
             8,
         ),
         serializer_descriptor: bound(Ty::obj(SERIAL_DESCRIPTOR), Vec::new(), 9),
+        serialization_strategy_descriptor: bound(Ty::obj(SERIAL_DESCRIPTOR), Vec::new(), 40),
+        deserialization_strategy_descriptor: bound(Ty::obj(SERIAL_DESCRIPTOR), Vec::new(), 41),
         strategy_serialize: bound(
             Ty::Unit,
             vec![Ty::obj(ENCODER), strategy_type_variable()],

@@ -23,16 +23,21 @@ pub(super) enum Placement {
     },
 }
 
-impl BodyLowering<'_, '_, '_> {
-    /// The constructions in `body` whose object may live in this frame, each with the local it
-    /// initializes.
-    pub(super) fn frame_constructions(&self, body: ExprId) -> HashMap<ExprId, u32> {
-        let ir = self.file.ir;
-        // Each local's declarations, its uses with the node that reads them, and whether anything
-        // assigns it.
+/// What one walk over a function body learns about its locals: every declaration, every read with
+/// the node that reads it, and which locals are assigned after they are declared.
+pub(super) struct LocalUses {
+    declarations: HashMap<u32, Vec<Option<ExprId>>>,
+    uses: HashMap<u32, Vec<(ExprId, ExprId)>>,
+    assigned: HashSet<u32>,
+    types: HashMap<u32, Ty>,
+}
+
+impl LocalUses {
+    pub(super) fn of(ir: &krusty::ir::IrFile, body: ExprId) -> Self {
         let mut declarations: HashMap<u32, Vec<Option<ExprId>>> = HashMap::default();
         let mut uses: HashMap<u32, Vec<(ExprId, ExprId)>> = HashMap::default();
         let mut assigned: HashSet<u32> = HashSet::default();
+        let mut types: HashMap<u32, Ty> = HashMap::default();
         let mut pending = vec![body];
         let mut seen = HashSet::default();
         while let Some(parent) = pending.pop() {
@@ -40,8 +45,11 @@ impl BodyLowering<'_, '_, '_> {
                 continue;
             }
             match ir.expr(parent) {
-                IrExpr::Variable { index, init, .. } => {
+                IrExpr::Variable {
+                    index, init, ty, ..
+                } => {
                     declarations.entry(*index).or_default().push(*init);
+                    types.insert(*index, *ty);
                 }
                 IrExpr::SetValue { var, .. } => {
                     assigned.insert(*var);
@@ -55,18 +63,52 @@ impl BodyLowering<'_, '_, '_> {
                 pending.push(child);
             });
         }
+        Self {
+            declarations,
+            uses,
+            assigned,
+            types,
+        }
+    }
+
+    /// Whether `slot` was declared with one of the standard iterator interfaces, whose members
+    /// none stores the iterator it is called on.
+    fn is_iterator_typed(&self, _ir: &krusty::ir::IrFile, slot: u32) -> bool {
+        self.types.get(&slot).is_some_and(|ty| {
+            ty.non_null().obj_internal().is_some_and(|name| {
+                [
+                    "Iterator",
+                    "MutableIterator",
+                    "ListIterator",
+                    "MutableListIterator",
+                ]
+                .iter()
+                .any(|candidate| name.matches(&format!("kotlin/collections/{candidate}")))
+            })
+        })
+    }
+}
+
+impl BodyLowering<'_, '_, '_> {
+    /// The constructions in `body` whose object may live in this frame, each with the local it
+    /// initializes.
+    pub(super) fn frame_constructions(
+        &self,
+        body: ExprId,
+        locals: &LocalUses,
+    ) -> HashMap<ExprId, u32> {
         let mut constructions = HashMap::default();
-        for (slot, inits) in declarations {
+        for (&slot, inits) in &locals.declarations {
             let [Some(construction)] = inits[..] else {
                 continue;
             };
             let Some(class) = self.frame_class(construction) else {
                 continue;
             };
-            if assigned.contains(&slot) {
+            if locals.assigned.contains(&slot) {
                 continue;
             }
-            let only_fields_read = uses.get(&slot).is_none_or(|uses| {
+            let only_fields_read = locals.uses.get(&slot).is_none_or(|uses| {
                 uses.iter()
                     .all(|&(read, reader)| self.reads_a_field(reader, read, class))
             });
@@ -74,7 +116,42 @@ impl BodyLowering<'_, '_, '_> {
                 constructions.insert(construction, slot);
             }
         }
+        let _ = body;
         constructions
+    }
+
+    /// The `iterator()` calls in `body` whose iterator may live in this frame: each initializes a
+    /// local of an iterator type that is never assigned again and is only ever the receiver of a
+    /// member call, so no member can let it out. A `for` loop's own iterator is one, and so is the
+    /// `val iterator = iterator()` a library function writes by hand.
+    pub(super) fn frame_iterator_calls(&self, locals: &LocalUses) -> HashSet<ExprId> {
+        let ir = self.file.ir;
+        let mut calls = HashSet::default();
+        for (&slot, inits) in &locals.declarations {
+            let [Some(init)] = inits[..] else {
+                continue;
+            };
+            let init = match ir.expr(init) {
+                IrExpr::NotNullAssert { operand, .. } => *operand,
+                _ => init,
+            };
+            if !matches!(ir.expr(init), IrExpr::Call { .. }) || locals.assigned.contains(&slot) {
+                continue;
+            }
+            let only_member_receiver = locals.uses.get(&slot).is_some_and(|uses| {
+                uses.iter().all(|&(read, reader)| {
+                    matches!(
+                        ir.expr(reader),
+                        IrExpr::Call { dispatch_receiver: Some(receiver), args, .. }
+                            if *receiver == read && !args.contains(&read)
+                    )
+                })
+            });
+            if only_member_receiver && locals.is_iterator_typed(ir, slot) {
+                calls.insert(init);
+            }
+        }
+        calls
     }
 
     /// The class `construction` builds, when its object could live in a frame: a final class

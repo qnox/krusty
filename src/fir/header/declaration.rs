@@ -97,3 +97,23 @@ pub struct HeaderDeclaration {
     pub annotation_class_literals: HeaderParameterAnnotationClassLiteralRange,
     pub kind: HeaderDeclarationKind,
 }
+
+impl super::StreamedHeaderModule {
+    /// Source file, range, and kind of a declaration, falling back to its retained anchor when an
+    /// excluded declaration has no stub.
+    pub(crate) fn declaration_location(
+        &self,
+        declaration: DeclarationId,
+    ) -> Option<(
+        crate::fir::SourceFileId,
+        crate::fir::TextRange,
+        crate::fir::DeclarationKind,
+    )> {
+        if let Some(stub) = self.stub(declaration) {
+            return Some((stub.source, stub.range, stub.kind));
+        }
+        self.declarations
+            .anchor(declaration)
+            .map(|anchor| (anchor.source, anchor.range, anchor.kind))
+    }
+}
