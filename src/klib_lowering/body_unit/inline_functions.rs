@@ -799,14 +799,16 @@ impl Expansion {
             .collect();
         let written = self.definition_stacks.get(&lambda.function).cloned();
         let running = written.map(|written| std::mem::replace(&mut self.stack, written));
-        let expanded = self.splice_bound(
-            ir,
-            site,
-            lambda.function,
-            operands,
-            Vec::new(),
-            &lambda.bindings,
-        );
+        let expanded = self.prepare_lambda(ir, &lambda).and_then(|()| {
+            self.splice_bound(
+                ir,
+                site,
+                lambda.function,
+                operands,
+                Vec::new(),
+                &lambda.bindings,
+            )
+        });
         if let Some(running) = running {
             self.stack = running;
         }
@@ -894,6 +896,55 @@ impl Expansion {
         }
         self.stack.remove(&function);
         Ok(site)
+    }
+
+    /// Expand the calls the inlined `lambda` makes in its own body, once, before its body is
+    /// expanded at an invocation, as [`Self::prepare`] does for an inline function. A lambda
+    /// passed to one of them is then expanded inside this lambda, and a `return` from this lambda
+    /// in it is this lambda's own return, which leaves each expansion of the lambda's body. Were
+    /// the calls expanded after the body, the frame the body's expansion builds would already be
+    /// closed and such a return would leave the function around it.
+    fn prepare_lambda(
+        &mut self,
+        ir: &mut IrFile,
+        lambda: &InlinedLambda,
+    ) -> Result<(), KlibBodyDeclineReason> {
+        if !self.prepared.insert(lambda.function) {
+            return Ok(());
+        }
+        // The captured values that stand in for lambdas are this body's parameters of the same
+        // ordinals. One passed on keeps standing in for its lambda.
+        let parameters = lambda
+            .captures
+            .iter()
+            .enumerate()
+            .filter(|(_, slot)| self.lambdas.contains_key(slot) || self.passed_on.contains(slot))
+            .map(|(ordinal, _)| u32::try_from(ordinal).expect("a lambda has few captures"))
+            .collect::<HashSet<_>>();
+        let mut sites = Vec::new();
+        let mut pending = vec![Self::body(ir, lambda.function)?];
+        let mut seen = HashSet::default();
+        while let Some(expression) = pending.pop() {
+            if !seen.insert(expression) {
+                continue;
+            }
+            if inline_callee(ir, expression)?.is_some() {
+                sites.push(expression);
+            }
+            crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+        }
+        if sites.is_empty() {
+            return Ok(());
+        }
+        sites.sort_unstable();
+        let enclosing = std::mem::replace(&mut self.passed_on, parameters);
+        let entered = self.stack.insert(lambda.function);
+        let prepared = sites.into_iter().try_for_each(|site| self.call(ir, site));
+        if entered {
+            self.stack.remove(&lambda.function);
+        }
+        self.passed_on = enclosing;
+        prepared
     }
 
     /// Expand the calls the inline `function` makes in its own body, once, so that a call of it
