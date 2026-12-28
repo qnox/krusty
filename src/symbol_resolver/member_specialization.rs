@@ -1,7 +1,7 @@
 //! Receiver-bound specialization of declared member signatures.
 
 use super::{
-    infer_generic_call_bindings_from_symbols, merge_call_argument_bindings,
+    infer_call_bindings_adapting_integer_literals, merge_call_argument_bindings,
     merge_specialized_return, seed_undeclared_return_bindings, seeded_gsig_binds, ty_subst,
     ty_subst_keep_unbound, unify_receiver_from_symbols, CallArgKind, CallSig, GSigBinds,
 };
@@ -174,9 +174,10 @@ pub(super) fn bind_member_return_from_call_args_tracking(
         seed_undeclared_return_bindings(gsig.ret, provider_ret, &gsig.formals, &mut binds);
     }
     let receiver_bindings = binds.clone();
-    let inferred = infer_generic_call_bindings_from_symbols(
+    let inferred = infer_call_bindings_adapting_integer_literals(
         source,
         gsig,
+        gsig.receiver.map(|_| receiver),
         gsig.params.iter().zip(args).enumerate().filter_map(
             |(parameter, (&declared, argument))| {
                 (!no_infer_params.get(parameter).copied().unwrap_or(false)
@@ -187,6 +188,7 @@ pub(super) fn bind_member_return_from_call_args_tracking(
                     parameter,
                     argument.inference_type(source, declared),
                     argument.is_spread(),
+                    argument,
                 ))
             },
         ),

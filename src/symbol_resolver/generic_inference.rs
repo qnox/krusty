@@ -40,9 +40,9 @@ pub(crate) use call_constraints::{
     collect_assignability_constraints_from_symbols, infer_generic_call_constraints_from_symbols,
     infer_generic_call_constraints_with_argument_ordinals,
     infer_generic_call_constraints_with_receiver_from_symbols,
-    integer_literal_adapts_to_existing_bindings, publish_denotable_upper_bindings,
-    seed_denotable_upper_placeholders, update_preliminary_argument_bindings,
-    AssignabilityConstraints, GenericBoundViolation,
+    integer_literal_adapts_to_existing_bindings, integer_literal_upper_bound_target,
+    publish_denotable_upper_bindings, seed_denotable_upper_placeholders,
+    update_preliminary_argument_bindings, AssignabilityConstraints, GenericBoundViolation,
 };
 pub(crate) use call_site_variables::{CallSiteVariableMap, CallSiteVariables};
 pub(crate) use conditional_result::{

@@ -63,3 +63,24 @@ pub(super) fn signed_unary_literal_ty(
     };
     fits.then_some(expected)
 }
+
+impl super::Checker<'_> {
+    /// An integer literal argument takes the scalar type its selected parameter expects; its
+    /// natural `Int`/`UInt` is only the no-context default.
+    pub(super) fn contextual_integer_literal_argument(
+        &mut self,
+        argument: crate::ast::ExprId,
+        expected: Ty,
+    ) -> Option<Ty> {
+        let literal = match self.file.expr(argument) {
+            crate::ast::Expr::IntLit(value) => {
+                self.contextual_signed_integer_literal_type(*value, Some(expected))
+            }
+            crate::ast::Expr::UIntLit(value) => {
+                self.contextual_unsigned_integer_literal_type(*value, Some(expected))
+            }
+            _ => return None,
+        };
+        Some(self.set(argument, literal))
+    }
+}
