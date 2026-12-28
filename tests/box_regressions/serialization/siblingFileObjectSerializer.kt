@@ -1,6 +1,5 @@
 // WITH_STDLIB
 // WITH_SERIALIZATION
-// MODULE: main
 // FILE: Declarations.kt
 import kotlinx.serialization.Serializable
 

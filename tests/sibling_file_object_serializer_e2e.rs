@@ -13,19 +13,16 @@ const PORTABLE_REGRESSION: &str =
 
 #[test]
 fn a_sibling_file_object_serializer_is_its_singleton() {
-    let modules = krusty::conformance::source_modules(PORTABLE_REGRESSION)
+    let (files, java) = krusty::conformance::split_files(PORTABLE_REGRESSION)
         .expect("siblingFileObjectSerializer.kt declares its files");
-    let [module] = modules.as_slice() else {
-        panic!("expected one module");
-    };
-    let names = module
-        .files
+    assert!(java.is_empty(), "the program has no Java file");
+    let names = files
         .iter()
         .map(|(name, _)| format!("{name}.kt"))
         .collect::<Vec<_>>();
     let sources = names
         .iter()
-        .zip(&module.files)
+        .zip(&files)
         .map(|(name, (_, source))| (name.as_str(), source.as_str()))
         .collect::<Vec<_>>();
     assert_eq!(
