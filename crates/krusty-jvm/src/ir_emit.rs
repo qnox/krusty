@@ -4714,18 +4714,20 @@ impl<'a> Emitter<'a> {
         // spills BOTH operands in source order (receiver, then value), then reloads them. Spilling
         // only the value would reverse observable side effects. An ordinary branchy value keeps the
         // receiver on the stack, as kotlinc does.
+        let erased_scalar = self.inlined_invoke_scalar(value);
         let spilled = if takes_receiver && self.spills_operand_prefix(value) {
-            Some(
-                self.spill_to_temps(
-                    &[
-                        operation
-                            .receiver
-                            .expect("instance property writes have a dispatch receiver"),
-                        value,
-                    ],
-                    code,
-                ),
-            )
+            let receiver = operation
+                .receiver
+                .expect("instance property writes have a dispatch receiver");
+            Some(if erased_scalar.is_some() {
+                // The receiver is saved as the invoke is reached and the invoke's result is held
+                // as the `Object` it returns, unboxed once the receiver is loaded back.
+                let mut temps = self.spill_to_temps(&[receiver], code);
+                temps.push(self.spill_erased_invoke_result(value, code));
+                temps
+            } else {
+                self.spill_to_temps(&[receiver, value], code)
+            })
         } else {
             None
         };
@@ -4765,8 +4767,12 @@ impl<'a> Emitter<'a> {
         // The assigned value is bridged to what the realization stores, the mirror of the read's bridge.
         let target = property_access::property_store_slot(&access, *operation.ty);
         if let Some(temps) = &spilled {
-            let (slot, value_ty, _) = temps[1];
-            load(value_ty, slot, code);
+            if let Some(scalar) = erased_scalar {
+                self.load_unboxed_invoke_result(value, temps[1], scalar, code);
+            } else {
+                let (slot, value_ty, _) = temps[1];
+                load(value_ty, slot, code);
+            }
             self.release_operand_spills(temps);
         } else {
             self.emit_value(value, code);

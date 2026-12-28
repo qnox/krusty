@@ -378,16 +378,11 @@ impl Emitter<'_> {
         // Only the operands up to the last one that cannot carry its prefix are held in locals;
         // the ones after it are evaluated onto the stack once the prefix is reloaded, as the
         // reference compiler's stack fixing saves just what is live at the suspension.
-        let spilled = ops
-            .iter()
-            .enumerate()
-            .skip(1)
-            .filter(|&(_, &o)| self.spills_operand_prefix(o))
-            .map(|(index, _)| index + 1)
-            .next_back()
-            .unwrap_or(0);
+        let spilled = self.operand_prefix_end(ops);
         if let Some(scalar) = self.inlined_invoke_scalar_result(default_plan, ops, spilled) {
-            self.sequence_operands_across_inlined_invoke(ops, scalar, operand_use, code, adapt);
+            let (_, held) =
+                self.sequence_operands_across_inlined_invoke(ops, scalar, operand_use, code, adapt);
+            self.release_operand_spills(&held);
             return;
         }
         if spilled > 0 {
@@ -411,6 +406,18 @@ impl Emitter<'_> {
         }
     }
 
+    /// The count of leading operands held in locals: up to and including the last one after the
+    /// first that cannot carry the operands before it.
+    fn operand_prefix_end(&self, ops: &[u32]) -> usize {
+        ops.iter()
+            .enumerate()
+            .skip(1)
+            .filter(|&(_, &o)| self.spills_operand_prefix(o))
+            .map(|(index, _)| index + 1)
+            .next_back()
+            .unwrap_or(0)
+    }
+
     /// The scalar type of the last spilled operand when it is an invoke of an inline lambda
     /// parameter in a body kept for inlining and a prefix of operands is held below it.
     fn inlined_invoke_scalar_result(
@@ -422,10 +429,46 @@ impl Emitter<'_> {
         if default_plan.is_some() || spilled < 2 {
             return None;
         }
-        let last = ops[spilled - 1];
-        let scalar = ir_ty_to_jvm(&self.value_ty(last));
-        (scalar.is_jvm_scalar() && self.is_inlined_invoke(self.without_implicit_coercions(last)))
+        self.inlined_invoke_scalar(ops[spilled - 1])
+    }
+
+    /// The scalar type of `value` when it is an invoke of an inline lambda parameter in a body kept
+    /// for inlining: the caller's lambda body may suspend, so the result stays the `Object` it
+    /// returns until the operands saved below it are loaded back.
+    pub(super) fn inlined_invoke_scalar(&self, value: u32) -> Option<Ty> {
+        let scalar = ir_ty_to_jvm(&self.value_ty(value));
+        (scalar.is_jvm_scalar() && self.is_inlined_invoke(self.without_implicit_coercions(value)))
             .then_some(scalar)
+    }
+
+    /// Run the inlined invoke `value` and hold its result as the `Object` it returns.
+    pub(super) fn spill_erased_invoke_result(
+        &mut self,
+        value: u32,
+        code: &mut CodeBuilder,
+    ) -> (u16, Ty, TemporaryLease) {
+        let result = self.without_implicit_coercions(value);
+        self.emit_erased_suspension(value, code);
+        self.spill_operand(result, Ty::obj("java/lang/Object"), code)
+    }
+
+    /// Load the erased result held by [`Self::spill_erased_invoke_result`] and unbox it to `scalar`.
+    pub(super) fn load_unboxed_invoke_result(
+        &mut self,
+        value: u32,
+        held: (u16, Ty, TemporaryLease),
+        scalar: Ty,
+        code: &mut CodeBuilder,
+    ) {
+        load(held.1, held.0, code);
+        // The semantic result picks the accessor: an unsigned box is not a `Number`.
+        let semantic = self.value_ty(value);
+        unbox_prim_from(
+            self.cw,
+            code,
+            held.1,
+            semantic_scalar_adapter(semantic, scalar),
+        );
     }
 
     /// Sequence operands whose last spilled one invokes an inline lambda the caller replaces. The
@@ -439,9 +482,11 @@ impl Emitter<'_> {
         operand_use: OperandUse<'_>,
         code: &mut CodeBuilder,
         mut adapt: F,
-    ) where
+    ) -> (Vec<Ty>, Vec<(u16, Ty, TemporaryLease)>)
+    where
         F: FnMut(&mut Self, Ty, &mut CodeBuilder),
     {
+        let mut pushed = Vec::with_capacity(ops.len());
         let invoke = ops.len().min(
             ops.iter()
                 .rposition(|&o| self.spills_operand_prefix(o))
@@ -460,6 +505,7 @@ impl Emitter<'_> {
         for &(slot, t, _) in &temps[..invoke] {
             load(t, slot, code);
             adapt(self, t, code);
+            pushed.push(t);
         }
         load(erased, temps[invoke].0, code);
         // The semantic result picks the accessor: an unsigned box is not a `Number`.
@@ -471,11 +517,13 @@ impl Emitter<'_> {
             semantic_scalar_adapter(semantic, scalar),
         );
         adapt(self, scalar, code);
-        self.release_operand_spills(&temps);
+        pushed.push(scalar);
         for (index, &o) in ops.iter().enumerate().skip(invoke + 1) {
             let source = self.emit_sequenced_operand(o, index, operand_use, code);
             adapt(self, source, code);
+            pushed.push(source);
         }
+        (pushed, temps)
     }
 
     /// Evaluate `ops` into fresh temporaries, in order, each emitted against its consumer's
@@ -502,6 +550,23 @@ impl Emitter<'_> {
         in_place: bool,
         code: &mut CodeBuilder,
     ) -> Vec<(u16, Ty, TemporaryLease)> {
+        if !in_place {
+            let spilled = self.operand_prefix_end(ops);
+            if let Some(scalar) = self.inlined_invoke_scalar_result(None, ops, spilled) {
+                // The operands are pushed across the invoke as a call's are, then all saved with
+                // the top of the stack first.
+                let (types, held) = self.sequence_operands_across_inlined_invoke(
+                    ops,
+                    scalar,
+                    operand_use,
+                    code,
+                    |_, _, _| {},
+                );
+                let temps = self.spill_pushed_operands_top_first(&types, code);
+                self.release_operand_spills(&held);
+                return temps;
+            }
+        }
         ops.iter()
             .enumerate()
             .map(|(operand_index, &o)| {
