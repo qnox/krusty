@@ -264,6 +264,7 @@ struct Inventor<'a> {
     names: InventedLocalNames,
     expression_depth: u32,
     visited_exprs: HashSet<ExprId>,
+    visited_nested_classifiers: HashSet<DeclId>,
     /// What resolution decided, once it has run.
     resolved: Option<&'a ResolvedNamingFacts>,
     /// Conversions numbered so far in each enclosing callable, innermost last.
@@ -287,6 +288,7 @@ fn walk<'a>(
         names: InventedLocalNames::default(),
         expression_depth: 0,
         visited_exprs: HashSet::default(),
+        visited_nested_classifiers: HashSet::default(),
         resolved,
         // A script's top-level statements convert in the file's own scope.
         conversion_scopes: vec![0],
@@ -621,10 +623,13 @@ impl Inventor<'_> {
             return;
         };
         for &declaration in nested {
+            // A local class declared inside a member lists its own nested classifiers too, so
+            // the outer class's list repeats them. Each body is numbered once.
             if file
                 .anonymous_object_classes
                 .values()
                 .any(|&object| object == declaration)
+                || !self.visited_nested_classifiers.insert(declaration)
             {
                 continue;
             }

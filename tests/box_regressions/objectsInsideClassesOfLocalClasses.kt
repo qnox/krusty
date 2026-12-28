@@ -13,9 +13,13 @@ fun box(): String {
 
             fun lambda(): () -> String = { "K" }
 
+            suspend fun later() {}
+
             fun local(): String {
                 class Deep {
                     inner class Deeper {
+                        suspend fun later() {}
+
                         val obj = object : I {
                             override fun get() = ""
                         }
