@@ -85,6 +85,26 @@ data class Marker(val label: Int, val at: Point = Point(0, 0))
 @Serializable
 class Reading(val level: Double = 0.0, val ratio: Float = Float.NaN)
 
+// The default of a property declared as a sealed class is an object, a subclass of the declared type:
+// the comparison reads both sides as `Object`, so neither is cast to the declared class first.
+@Serializable
+sealed class Access {
+    @Serializable
+    data object Plain : Access()
+
+    @Serializable
+    data object Admin : Access()
+}
+
+@Serializable
+data class Account(val name: String, val access: Access = Access.Plain)
+
+private fun writtenAccount(value: Account): List<Any?> {
+    val encoder = RecordingEncoder(false)
+    Account.serializer().serialize(encoder, value)
+    return encoder.tokens.toList()
+}
+
 private fun writtenReading(value: Reading): List<Any?> {
     val encoder = RecordingEncoder(false)
     Reading.serializer().serialize(encoder, value)
@@ -114,5 +134,9 @@ fun box(): String {
     if (nanDefault != listOf<Any?>()) return "FAIL NaN default omitted: $nanDefault"
     val changedRatio = writtenReading(Reading(0.0, 1.5f))
     if (changedRatio != listOf<Any?>("1=1.5")) return "FAIL changed ratio written: $changedRatio"
+    val plainAccess = writtenAccount(Account("a"))
+    if (plainAccess != listOf<Any?>("a")) return "FAIL object default omitted: $plainAccess"
+    val adminAccess = writtenAccount(Account("a", Access.Admin))
+    if (adminAccess != listOf<Any?>("a", "Access.Admin")) return "FAIL object changed written: $adminAccess"
     return "OK"
 }

@@ -1023,6 +1023,24 @@ impl Emitter<'_> {
                 .is_some()
     }
 
+    /// Whether `arg`'s class is a proper subclass of the non-null class `type_operand` names: the
+    /// coercion between them is an upcast, which kotlinc leaves to the consumer's own slot.
+    fn upcasts_class_to_supertype(&self, type_operand: Ty, arg: ExprId) -> bool {
+        let source = self
+            .ir
+            .logical_type(arg)
+            .unwrap_or_else(|| self.value_ty(arg));
+        let (Some(class), Some(ancestor)) = (
+            source.non_null().obj_internal(),
+            type_operand.non_null().obj_internal(),
+        ) else {
+            return false;
+        };
+        class != ancestor
+            && crate::member_dispatch::inherits(self.dispatch_classifiers.as_ref(), class, ancestor)
+                .unwrap_or(false)
+    }
+
     /// The operand of `expression` when it is a compiler-inserted reference narrowing of a
     /// reference (a smart cast): kotlinc's `IMPLICIT_CAST`, which its codegen emits as the operand
     /// itself (`ExpressionCodegen.visitTypeOperator`), leaving the consumer to materialize it at its
@@ -1054,7 +1072,8 @@ impl Emitter<'_> {
                 let widens_nullability = type_operand.is_nullable()
                     && self.value_ty(arg).non_null() == type_operand.non_null();
                 (type_operand.is_nullable()
-                    || self.narrows_class_to_type_parameter(type_operand, arg))
+                    || self.narrows_class_to_type_parameter(type_operand, arg)
+                    || self.upcasts_class_to_supertype(type_operand, arg))
                     && !self.ir.jvm_storage_coercions.contains(&expression)
                     && !self.ir.declaration_result_coercions.contains(&expression)
                     && (widens_nullability || self.erased_reference_result(arg).is_none())
