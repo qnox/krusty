@@ -78,6 +78,21 @@ fn next_free_value(ir: &IrFile, root: ExprId) -> u32 {
         .unwrap_or(0)
 }
 
+/// Where the frame of a guarded external expansion (`use`) opens: its callee's `cause` local comes
+/// right after the operands, and the frame marker sits inside the protected region, so the copies
+/// of the captured values belong ahead of that local.
+fn guarded_frame_start(ir: &IrFile, root: ExprId) -> Option<usize> {
+    if !ir.external_inline_expansions.contains(&root) {
+        return None;
+    }
+    let IrExpr::Block { stmts, .. } = ir.expr(root) else {
+        return None;
+    };
+    stmts
+        .iter()
+        .position(|statement| !ir.call_operand_bindings.contains(statement))
+}
+
 /// Give every inline expansion under `body` a local copy of each captured field its code reads.
 /// The outermost expansion takes the copy; an expansion nested in it reads the local.
 pub(super) fn copy_captures_for_inline_expansions(
@@ -94,10 +109,11 @@ pub(super) fn copy_captures_for_inline_expansions(
     let mut pending = vec![body];
     while let Some(root) = pending.pop() {
         if let IrExpr::Block { stmts, .. } = ir.expr(root) {
-            if let Some(marker) = stmts
+            let marker = stmts
                 .iter()
                 .position(|&statement| matches!(ir.expr(statement), IrExpr::InlineFrameMarker))
-            {
+                .or_else(|| guarded_frame_start(ir, root));
+            if let Some(marker) = marker {
                 let frame = stmts[marker..].to_vec();
                 let mut reads = Vec::new();
                 for &statement in &frame {
