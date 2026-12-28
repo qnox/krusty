@@ -22716,6 +22716,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         resolved_type_tys: HashMap::default(),
         unresolved_type_segments: HashMap::default(),
         active_lexical_policies: Vec::new(),
+        written_lambda_policies: HashMap::default(),
         lexical_policy_facts: HashMap::default(),
         command_line_opt_ins: std::cell::OnceCell::new(),
         call_argument_expressions: std::cell::OnceCell::new(),
@@ -24471,6 +24472,9 @@ struct Checker<'a> {
     /// Lexical policies (`@Suppress`, opt-in acceptance) inherited from annotated enclosing
     /// declarations, statements and expressions.
     active_lexical_policies: Vec<LexicalPolicy>,
+    /// The policies the annotations written on a lambda opened while it was checked, for the
+    /// diagnostics decided once its call is selected.
+    written_lambda_policies: HashMap<ExprId, Vec<LexicalPolicy>>,
     /// Each annotation application's policies, keyed by the application's span, resolved once
     /// from its checked application.
     lexical_policy_facts: HashMap<(u32, u32), std::rc::Rc<[LexicalPolicy]>>,
@@ -27358,6 +27362,7 @@ impl<'a> Checker<'a> {
         call: ExprId,
         inline: crate::libraries::InlineKind,
         call_sig: &CallSig,
+        declared_params: &[Ty],
     ) {
         let Some(slots) = self.resolved_call_arg_slots.get(&call).cloned() else {
             return;
@@ -27367,12 +27372,16 @@ impl<'a> Checker<'a> {
             if !matches!(self.file.expr(argument), Expr::Lambda { .. }) {
                 continue;
             }
-            if inline.can_inline()
-                && call_sig
+            let expansion = crate::types::InlineExpansionMode::declared(
+                false,
+                declared_params.get(parameter).is_some_and(|ty| ty.is_fun()),
+                call_sig
                     .inline_modifiers
                     .get(parameter)
-                    .is_some_and(|modifier| modifier.inlines_lambda())
-            {
+                    .copied()
+                    .unwrap_or_default(),
+            );
+            if inline.can_inline() && expansion == crate::types::InlineExpansionMode::Splice {
                 self.check_inlined_lambda_annotations(argument);
             }
             let target = if inline.can_inline()
@@ -27560,7 +27569,12 @@ impl<'a> Checker<'a> {
         }
         let reopened_return = self.apply_reopened_call_solutions(call, &mut selected_bindings);
         let reopened_bindings = reopened_return.then(|| selected_bindings.clone());
-        self.mark_selected_inline_lambdas(call, selected.flags.inline, &shape.call_sig);
+        self.mark_selected_inline_lambdas(
+            call,
+            selected.flags.inline,
+            &shape.call_sig,
+            &declared_params,
+        );
         if let Some(signature) = selected.generic_sig.as_ref() {
             let mut actuals = Vec::new();
             let infer_all_arguments = selected_bindings.is_empty();
@@ -40737,7 +40751,12 @@ impl<'a> Checker<'a> {
         } else {
             self.clear_selected_generic_call(e);
         }
-        self.mark_selected_inline_lambdas(e, selected.flags.inline, &shape.call_sig);
+        self.mark_selected_inline_lambdas(
+            e,
+            selected.flags.inline,
+            &shape.call_sig,
+            &declared_params,
+        );
         let context_args = shape.context_sources.clone();
         let implicit_context_args = context_args.iter().flatten().cloned().collect::<Vec<_>>();
         self.mark_context_extension_receiver_used(scope, e, &implicit_context_args);
