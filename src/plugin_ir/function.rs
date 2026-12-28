@@ -25,9 +25,9 @@ use super::encoder::ModuleFunctionPosition;
 use super::operators::bool_const;
 #[cfg(test)]
 use super::operators::{int_type, kotlin_simple_type};
-use super::types::{class_name, identity, package_name, TypeParameters};
 use super::Refusal;
 use crate::diag::kotlinc_offsets::Utf16Offsets;
+use crate::plugin_types::{class_name, identity, package_name, TypeParameters};
 
 /// The function `declaration` whose checked body `observed` holds.
 pub(super) fn encode_function(

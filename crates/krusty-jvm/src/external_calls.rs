@@ -1549,7 +1549,8 @@ fn realize_expressions(
                 }
                 krusty::libraries::MemberRealization::Direct { pass_receiver } => {
                     if krusty::jvm::jvm_libraries::unsigned_intrinsics::realizes_jdk_unsigned_operation(
-                        &callable,
+                        callable.declaration_owner,
+                        callable.physical_owner,
                     ) {
                         is_intrinsic_call = true;
                     }

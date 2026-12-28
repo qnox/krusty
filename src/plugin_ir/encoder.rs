@@ -14,9 +14,9 @@ use krusty_plugin_api::ir::{
 
 use super::call_spans::CallSpans;
 use super::function::{encode_function, plugin_span};
-use super::types::package_name;
 use super::Refusal;
 use crate::diag::kotlinc_offsets::{kotlinc_text, Utf16Offsets};
+use crate::plugin_types::package_name;
 
 /// One encoded class's checked declaration, classifier identity, and member callable ids.
 pub(crate) struct EncodedClass {

@@ -693,6 +693,35 @@ mod tests {
     }
 
     #[test]
+    fn the_checker_does_not_name_the_plugin_ir_stage() {
+        // Building the plugin IR drives lowering, so the checker takes only the type spelling
+        // the two share.
+        let mut files = rust_files_under("src/resolve");
+        files.push(source_path("src/resolve.rs"));
+        files.push(source_path("src/plugin_types.rs"));
+        for path in files {
+            let text = fs::read_to_string(&path).expect("read checker source");
+            assert!(
+                !text.contains("crate::plugin_ir::"),
+                "{} names the plugin IR stage",
+                path.display()
+            );
+        }
+    }
+
+    #[test]
+    fn the_class_file_layer_does_not_name_the_backend_stage() {
+        for path in rust_files_under("src/jvm") {
+            let text = fs::read_to_string(&path).expect("read class-file layer source");
+            assert!(
+                !text.contains("crate::backend::"),
+                "{} names the backend stage",
+                path.display()
+            );
+        }
+    }
+
+    #[test]
     fn plugin_runtime_binding_uses_provider_declarations() {
         let path = source_path("src/compiler/backend_handoff/plugin_handoff.rs");
         let text = fs::read_to_string(&path).expect("read plugin runtime handoff");
@@ -1415,6 +1444,7 @@ mod tests {
             "fir",
             "frontend",
             "libraries",
+            "plugin_types",
             "types",
         ];
         assert_allowed_crate_modules("src/plugin_ir.rs", &allowed);
@@ -1435,6 +1465,7 @@ mod tests {
             "kt_string",
             "libraries",
             "plugin_ir",
+            "plugin_types",
             "resolve",
             "symbol_resolver",
             "symbol_source",

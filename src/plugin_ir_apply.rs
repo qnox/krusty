@@ -32,7 +32,8 @@ use crate::ir::{
 };
 use crate::kt_string::KtString;
 use crate::libraries::{SemanticPlatform, TypeKind};
-use crate::plugin_ir::{classifier_type_name, ty_from_identity, EncodedModule, ModuleIrEncoder};
+use crate::plugin_ir::{EncodedModule, ModuleIrEncoder};
+use crate::plugin_types::{classifier_type_name, ty_from_identity};
 use crate::symbol_resolver::SourceOracle;
 use crate::symbol_source::{CompositeSource, SymbolSource};
 use crate::types::{Ty, TypeName};

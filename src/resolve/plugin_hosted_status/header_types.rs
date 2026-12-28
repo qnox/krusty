@@ -7,7 +7,7 @@ use crate::fir::{
     HeaderParameter, HeaderResultType, HeaderTypeParameterRange, LookupNameId,
 };
 use crate::fx_hash::HashMap;
-use crate::plugin_ir::types::{class_name, identity, TypeParameters};
+use crate::plugin_types::{class_name, identity, TypeParameters};
 use crate::types::{type_parameter_source_name, Ty, TyParamName, TypeName, TypeVariance};
 use krusty_plugin_api::fir::{
     CapturedTypeParameter, MemberHeader, ParameterHeader, TypeParameterHeader, Variance,
