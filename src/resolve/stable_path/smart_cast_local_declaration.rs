@@ -6,7 +6,8 @@ use crate::resolve::{Checker, CheckerScope, ExprId, Ty};
 impl Checker<'_> {
     /// The declared type of a stable initializer whose smart cast narrowed it to `narrowed`.
     /// kotlinc stores such a `val` at the initializer's declared type and casts at each use
-    /// (`val t = x` after `x is C` keeps `T`), so the local does not take the narrowed type.
+    /// (`val t = x` after `x is C` keeps `T`, or `T?` where `x` is nullable), so the local does not
+    /// take the narrowed type.
     pub(in crate::resolve) fn smart_cast_initializer_declared_ty(
         &self,
         scope: &CheckerScope<'_>,
@@ -28,8 +29,7 @@ impl Checker<'_> {
         }
         let path = self.flow_read_path(init)?;
         let declared = StablePathRead::new(self).declared_ty(scope, &path)?;
-        (declared != narrowed
-            && !declared.is_nullable()
+        (declared.non_null() != narrowed
             && declared.is_reference()
             && crate::assignable::is_subtype(
                 &crate::assignable::TyCtx::new(),
