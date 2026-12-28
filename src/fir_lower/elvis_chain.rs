@@ -1,0 +1,97 @@
+//! The safe calls `JvmSafeCallChainFoldingLowering` folds into an elvis chain: which ones qualify,
+//! and the rewrite that inlines a right-hand safe call into the chain.
+
+use crate::fir::{FirExprId, FirExprKind};
+use crate::ir::{ExprId, IrExpr};
+use crate::types::Ty;
+
+use super::expression::BottomAssertionCoercion;
+use super::{BodyLowering, ElvisChainLink, FirLoweringFailure};
+
+impl BodyLowering<'_> {
+    /// Whether the safe call at `expression` selects a value that is not nullable, so its folded
+    /// branch yields a value no later check of the chain can find `null`.
+    pub(super) fn safe_call_selects_non_null(&self, expression: FirExprId) -> bool {
+        let Some(FirExprKind::SafeCall { selector, .. }) = self
+            .body
+            .expr(expression)
+            .map(|expression| &expression.kind)
+        else {
+            return false;
+        };
+        self.body
+            .expr(*selector)
+            .is_some_and(|checked| !checked.ty.get().admits_null())
+            && !self.body.is_enhanced_result(*selector)
+    }
+
+    /// Whether the safe call at `expression` selects a reference that is not nullable.
+    pub(super) fn safe_call_selects_non_null_reference(&self, expression: FirExprId) -> bool {
+        let Some(FirExprKind::SafeCall { selector, .. }) = self
+            .body
+            .expr(expression)
+            .map(|expression| &expression.kind)
+        else {
+            return false;
+        };
+        self.body.expr(*selector).is_some_and(|checked| {
+            let ty = checked.ty.get();
+            !ty.admits_null()
+                && !ty.is_jvm_scalar()
+                && ty
+                    .obj_internal()
+                    .is_some_and(|classifier| !self.ir.is_value_class_name(classifier))
+        }) && !self.body.is_enhanced_result(*selector)
+    }
+
+    /// The right side of a safe-call head, itself a safe call that selects a non-null reference:
+    /// `JvmSafeCallChainFoldingLowering` inlines its branches into the chain, so its `null` goes to
+    /// the next link and its selected value leaves the chain unchecked. The safe call's own guard
+    /// takes the next link where it would yield `null`.
+    pub(super) fn safe_call_inlined_into_chain(
+        &mut self,
+        (safe_call, rhs): (ExprId, FirExprId),
+        chain_start: u32,
+        elvis_ty: Ty,
+        bottom_assertion: Option<BottomAssertionCoercion>,
+    ) -> Result<ExprId, FirLoweringFailure> {
+        let IrExpr::Block {
+            value: Some(guard), ..
+        } = self.ir.expr(safe_call).clone()
+        else {
+            unreachable!("a safe call is a block over its guard");
+        };
+        let IrExpr::When { branches, origin } = self.ir.expr(guard).clone() else {
+            unreachable!("a safe call's value is its guard");
+        };
+        let [(Some(condition), _), (None, selector)] = branches.as_slice() else {
+            unreachable!("a safe call's guard has a null arm and a selector");
+        };
+        let (condition, selector) = (*condition, *selector);
+        let chained = matches!(
+            self.body.expr(rhs).map(|rhs| &rhs.kind),
+            Some(FirExprKind::Elvis { .. })
+        );
+        if chained && chain_start != 0 {
+            self.elvis_chain_start = Some(ElvisChainLink {
+                start: chain_start,
+                follows_safe_call_head: false,
+            });
+        }
+        let fallback = self.lower_expression(
+            rhs,
+            bottom_assertion.map(|c| BottomAssertionCoercion::Direct(c.target())),
+        );
+        self.elvis_chain_start = None;
+        let fallback = self.coerce_result(fallback?, elvis_ty);
+        let selector = self.coerce_result(selector, elvis_ty);
+        self.ir.exprs[guard as usize] = IrExpr::When {
+            branches: vec![(Some(condition), fallback), (None, selector)],
+            origin,
+        };
+        self.ir.whens.exhaustive.insert(guard, elvis_ty);
+        self.ir.set_logical_type(guard, elvis_ty);
+        self.ir.set_logical_type(safe_call, elvis_ty);
+        Ok(safe_call)
+    }
+}
