@@ -228,6 +228,20 @@ fn validate_checked_operation(operation: &IrCheckedOperation) -> Result<(), Unde
             }
             Ok(())
         }
+        IrCheckedOperation::StaticCStructEntry {
+            parameters,
+            result,
+            function_result,
+            ..
+        } => {
+            reject_all(
+                "static C struct entry parameter",
+                parameters.iter().copied(),
+            )?;
+            reject("static C struct entry result", *result)?;
+            reject("static C struct entry function result", *function_result)?;
+            Ok(())
+        }
         IrCheckedOperation::ForeignStructCall {
             parameters, result, ..
         } => {
