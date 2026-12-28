@@ -508,6 +508,9 @@ impl Checker<'_> {
         let checked = self.check_lambda_with_implicit_receivers_and_return_labeled_now(
             scope, e, shape, label, mode,
         );
+        if depth.is_some() {
+            self.check_lambda_rules(scope, e, checked);
+        }
         if let Some(depth) = depth {
             self.active_lexical_policies.truncate(depth);
         }
