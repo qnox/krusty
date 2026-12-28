@@ -279,9 +279,20 @@ The goal is compatibility with Kotlin/Native's cinterop at the source level. Cod
 unchanged.
 
 - **Direct calls, never bridges.** Kotlin/Native's platform klibs reach C through LLVM-bitcode
-  stubs (`@CCall(id = "knifunptr_…")` plus `cstubs.bc`), which krusty cannot link. Kotlin/Native's
-  *direct* call mode (`cinterop -Xccall-mode direct`, the `both` default for user libraries) puts
-  everything a direct call needs into the metadata:
+  stubs (`@CCall(id = "knifunptr_…")` plus `cstubs.bc`). krusty links no LLVM: it reads that
+  bitcode itself (`crates/krusty-native/src/bitcode`) and translates the helpers a program
+  reaches into Cranelift functions. The translator handles helpers that only call and return
+  pointers, integers and floats; any other helper is an error that names it and the instruction,
+  and so is one whose parameters or result carry an attribute that changes the C calling
+  convention (`byval`, `sret`, `inreg`, `signext`, `zeroext`, …), never a translation that passes
+  the value plainly. A program links a published library's stubs the same way: a declaration
+  annotated `@CCall(id = …)` references the id as a symbol, and when the program leaves that symbol
+  undefined the link looks it up among the globals of each interop library's `cstubs.bc`,
+  translates the helper the global points at and defines the symbol with it. Only helpers the
+  program reaches are translated, so an unused helper the translator would refuse is harmless; a
+  reached one it refuses fails the link with its name. Kotlin/Native's *direct* call mode
+  (`cinterop -Xccall-mode direct`, the `both` default for user libraries) puts everything a direct
+  call needs into the metadata:
   - `@CCall.Direct(name = "deflate")` on each function
   - `@CStruct.MemberAt(offset)` on struct fields
   - `@CStruct.VarType(size, align)` on struct companions
