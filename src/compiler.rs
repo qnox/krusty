@@ -5,6 +5,7 @@ mod backend_handoff;
 mod builtin_implementations;
 mod capture_storage;
 mod checked_body_observer;
+pub(crate) mod checked_klib_bodies;
 mod declaration_metadata;
 mod dependency_body_emission;
 mod dependency_inline_serialization;
