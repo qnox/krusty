@@ -148,15 +148,60 @@ impl Checker<'_> {
             .get(index)
             .copied()
             .flatten()?;
-        self.lambda_result_completes_unconstrained_producer(args, solution)
-            .then(|| {
-                signature
-                    .formal_bounds
-                    .get(index)
-                    .and_then(|bounds| bounds.first())
-                    .copied()
-                    .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")))
-            })
+        (self.lambda_result_completes_unconstrained_producer(args, solution)
+            || self.result_formal_is_constrained_only_by_lambda_results(args, &signature, formal))
+        .then(|| {
+            signature
+                .formal_bounds
+                .get(index)
+                .and_then(|bounds| bounds.first())
+                .copied()
+                .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")))
+        })
+    }
+
+    /// Whether the result formal of `signature` is constrained by nothing but the results of the
+    /// call's lambda arguments (`wrap { remove(s) }` for `fun <T> wrap(block: () -> T): T`): not
+    /// by the receiver, a value argument or a lambda's parameters. kotlinc coerces such a lambda to
+    /// the `Unit` the formal takes from a unit-coerced tail, rather than fixing it to the
+    /// lambda's own result.
+    fn result_formal_is_constrained_only_by_lambda_results(
+        &self,
+        arguments: &[ExprId],
+        signature: &crate::libraries::GenericSig,
+        formal: &str,
+    ) -> bool {
+        let Some(formal) = signature
+            .formals
+            .iter()
+            .find(|candidate| candidate.as_str() == formal)
+        else {
+            return false;
+        };
+        let formals = std::slice::from_ref(formal);
+        let mentions = |ty: Ty| crate::types::ty_mentions_param(ty, formals);
+        if signature.receiver.is_some_and(mentions) {
+            return false;
+        }
+        let mut lambda_results = 0;
+        for parameter in &signature.params {
+            if !mentions(*parameter) {
+                continue;
+            }
+            let crate::types::TyKind::Fun(function) = parameter.non_null().kind() else {
+                return false;
+            };
+            if function.params.iter().any(|input| mentions(*input))
+                || function.ret.non_null().ty_param_name() != Some(formal.as_str())
+            {
+                return false;
+            }
+            lambda_results += 1;
+        }
+        lambda_results > 0
+            && arguments
+                .iter()
+                .any(|argument| matches!(self.file.expr(*argument), Expr::Lambda { .. }))
     }
 
     /// Record a source constructor call's inferred declaration-order `bindings`, where a type
