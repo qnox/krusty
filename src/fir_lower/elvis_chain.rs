@@ -2,7 +2,7 @@
 //! and the rewrite that inlines a right-hand safe call into the chain.
 
 use crate::fir::{FirExprId, FirExprKind};
-use crate::ir::{ExprId, IrExpr};
+use crate::ir::{ExprId, IrExpr, IrTypeOp};
 use crate::types::Ty;
 
 use super::expression::BottomAssertionCoercion;
@@ -41,6 +41,22 @@ impl BodyLowering<'_> {
                 && ty
                     .obj_internal()
                     .is_some_and(|classifier| !self.ir.is_value_class_name(classifier))
+        }) && !self.body.is_enhanced_result(*selector)
+    }
+
+    /// Whether the safe call at `expression` selects a primitive that is not nullable. kotlinc reads
+    /// such a selector at the elvis's own primitive type, so no second null test follows it.
+    pub(super) fn safe_call_selects_non_null_scalar(&self, expression: FirExprId) -> bool {
+        let Some(FirExprKind::SafeCall { selector, .. }) = self
+            .body
+            .expr(expression)
+            .map(|expression| &expression.kind)
+        else {
+            return false;
+        };
+        self.body.expr(*selector).is_some_and(|checked| {
+            let ty = checked.ty.get();
+            !ty.admits_null() && ty.is_jvm_scalar()
         }) && !self.body.is_enhanced_result(*selector)
     }
 
@@ -84,6 +100,17 @@ impl BodyLowering<'_> {
         );
         self.elvis_chain_start = None;
         let fallback = self.coerce_result(fallback?, elvis_ty);
+        // kotlinc folds the safe call into the elvis, so its selector is read at the elvis's own
+        // type; the safe call's nullable join around it does not exist.
+        let selector = match self.ir.expr(selector) {
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                type_operand,
+                ..
+            } if type_operand.is_nullable() => *arg,
+            _ => selector,
+        };
         let selector = self.coerce_result(selector, elvis_ty);
         self.ir.exprs[guard as usize] = IrExpr::When {
             branches: vec![(Some(condition), fallback), (None, selector)],
