@@ -267,6 +267,11 @@ pub(super) enum BodyKind {
         class: crate::types::TypeName,
         class_type: Ty,
     },
+    /// `T::class` of the reified type parameter `parameter`, `IrClassReference` of its symbol,
+    /// whose type is the parameter's own type.
+    TypeParameterClassReference {
+        parameter: Ty,
+    },
     /// The constant `name` of the enum class `classifier`, `IrGetEnumValue`.
     GetEnumValue {
         classifier: crate::types::TypeName,
@@ -1039,6 +1044,21 @@ impl Translation<'_> {
                     return None;
                 }
                 self.push(logical, BodyKind::GetObject(*classifier))
+            }
+            // `T::class` of a reified parameter: Kotlin IR's `IrClassReference` of the parameter's
+            // own symbol, which an expansion replaces with the call's type argument.
+            IrExpr::KClassLiteral {
+                classifier: Some(parameter),
+                value: None,
+                type_argument: true,
+            } if self.is_reified_parameter(*parameter) => {
+                let logical = ir.logical_type(expression)?;
+                self.push(
+                    logical,
+                    BodyKind::TypeParameterClassReference {
+                        parameter: *parameter,
+                    },
+                )
             }
             // An enum constant read: Kotlin IR's `IrGetEnumValue` of the entry's own symbol.
             IrExpr::EnumEntry {
