@@ -598,6 +598,50 @@ mod tests {
     }
 
     #[test]
+    fn a_tail_call_under_two_coercions_is_returned_from_its_branch() {
+        let mut ir = IrFile::with_package(None);
+        let cond = ir.add_expr(IrExpr::Const(IrConst::Boolean(true)));
+        let call = dummy_call(&mut ir, Ty::obj("demo/Value"));
+        let declared = ir.add_expr(IrExpr::type_op(
+            IrTypeOp::ImplicitCoercion,
+            call,
+            Ty::obj("demo/Value"),
+        ));
+        let substituted = ir.add_expr(IrExpr::type_op(
+            IrTypeOp::ImplicitCoercion,
+            declared,
+            Ty::obj("demo/Value"),
+        ));
+        let other = ir.add_expr(IrExpr::Const(IrConst::Null));
+        let branch = ir.add_expr(IrExpr::Block {
+            stmts: Vec::new(),
+            value: Some(substituted),
+        });
+        let when_expr = ir.add_expr(IrExpr::When {
+            branches: vec![(Some(cond), branch), (None, other)],
+            origin: IrWhenOrigin::If,
+        });
+        let ret = ir.add_expr(IrExpr::Return(Some(when_expr)));
+        let body = ir.add_expr(IrExpr::Block {
+            stmts: vec![ret],
+            value: None,
+        });
+
+        return_tail_calls(&mut ir, body, &[call], false, None);
+        let IrExpr::When { branches, .. } = ir.expr(when_expr) else {
+            panic!("expected when");
+        };
+        let IrExpr::Block {
+            value: Some(returned),
+            ..
+        } = ir.expr(branches[0].1)
+        else {
+            panic!("expected a block ending in a return");
+        };
+        assert!(matches!(ir.expr(*returned), IrExpr::Return(Some(value)) if *value == substituted));
+    }
+
+    #[test]
     fn return_tail_calls_descends_into_coerced_unit_blocks_and_preserves_explicit_unit() {
         let mut ir = IrFile::with_package(None);
         let cond = ir.add_expr(IrExpr::Const(IrConst::Boolean(true)));

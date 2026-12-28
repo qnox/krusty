@@ -576,6 +576,36 @@ impl BodyLowering<'_, '_, '_> {
         Ok(Some(self.builder.block_params(merge)[0]))
     }
 
+    /// The primitive or unsigned type a type parameter is bounded by: through each bound the
+    /// parameter was declared with (`T : X, X : Comparable<UInt>` and `where X : UInt` bounds `X`
+    /// by both) and through the constituents of an intersection. It is the type whose box a value
+    /// of the parameter is.
+    fn primitive_bound(&self, ty: Ty, seen: &mut Vec<krusty::types::TyParamName>) -> Option<Ty> {
+        let ty = ty.non_null();
+        match ty.kind() {
+            krusty::types::TyKind::TyParam(name, bound) => {
+                if seen.contains(&name) {
+                    return None;
+                }
+                seen.push(name);
+                let declared: Vec<Ty> = match self.file.ir.type_parameter_declaration(name) {
+                    Some(declaration) => {
+                        declaration.bounds.iter().map(|&(bound, _)| bound).collect()
+                    }
+                    None => vec![bound],
+                };
+                declared
+                    .into_iter()
+                    .find_map(|bound| self.primitive_bound(bound, seen))
+            }
+            krusty::types::TyKind::Intersection(parts) => parts
+                .as_slice()
+                .iter()
+                .find_map(|&part| self.primitive_bound(part, seen)),
+            _ => (box_suffix(ty).is_some() && self.carrier(ty) != Carrier::Ref).then_some(ty),
+        }
+    }
+
     /// A representation change between carriers of types already PROJECTED: boxing a scalar into
     /// a reference, unboxing one out, or widening/narrowing between scalars. An undetermined
     /// source leaves the value alone.
@@ -644,14 +674,10 @@ impl BodyLowering<'_, '_, '_> {
                 // type, which checks it, and the number is converted from there. Unboxing it as the
                 // target would reject a box that is exactly what it should be.
                 let mut converts_from = None;
-                if let Some(krusty::types::TyKind::TyParam(_, bound)) =
-                    source.map(|source| source.non_null().kind())
+                if let Some(bound) =
+                    source.and_then(|source| self.primitive_bound(source, &mut vec![]))
                 {
-                    let bound = bound.non_null();
-                    if bound != ty
-                        && box_suffix(bound).is_some()
-                        && self.carrier(bound) != Carrier::Ref
-                    {
+                    if bound != ty {
                         converts_from = Some(bound);
                         ty = bound;
                     }
