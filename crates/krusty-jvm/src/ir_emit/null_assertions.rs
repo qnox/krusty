@@ -64,6 +64,10 @@ impl Emitter<'_> {
             || (matches!(check, NullCheck::Source) && self.declared_assertion == Some(expression))
         {
             self.mark_expression_start(expression, code);
+            // The check of a platform value is a statement of its block as well: its line is the
+            // one kotlinc gives the check of the block's result, as for a dropped value.
+            self.discarded_values
+                .dropped(self.ir.source_line(expression));
         }
         code.dup();
         // A platform value narrowed to a declared non-null type names the checked expression
