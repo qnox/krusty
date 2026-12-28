@@ -27,8 +27,9 @@ fn run(mut command: Command, log: &Path) -> Cost {
         .stderr(output);
     let started = Instant::now();
     // `wait4` reaps the child and reports its resource use.
-    let child = command.spawn().expect("start the compiler");
-    let pid = libc::pid_t::try_from(child.id()).expect("a process id");
+    // Only the pid is kept: `wait4` reaps the child and reports its resource use.
+    let pid = command.spawn().expect("start the compiler").id();
+    let pid = libc::pid_t::try_from(pid).expect("a process id");
     let mut status = 0;
     // SAFETY: `status` and `usage` are valid for writes, and `pid` is this process's own child,
     // which nothing else waits for.
