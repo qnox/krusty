@@ -380,3 +380,9 @@ not be used in advertising or otherwise to promote the sale, use or other
 dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 ```
+
+## `strerror` messages
+
+The message table in `crates/krusty-native/runtime/krusty_posix_string.c` uses the wording of
+glibc's `strerror` ("No such file or directory"), because a program can print these texts and
+expects the platform's. Only the short message texts follow glibc; no glibc source code is used.
