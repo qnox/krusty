@@ -390,10 +390,24 @@ pub(in super::super) fn expand_calls_from(
 fn lambdas_of_inline_bodies(ir: &IrFile) -> HashSet<FunId> {
     let mut created = HashSet::default();
     let mut seen = HashSet::default();
+    // A default of an inline function's parameter is copied into each call that omits it, and the
+    // lambda it writes is the one implementation they all expand.
     let mut pending: Vec<ExprId> = ir
         .inline_only_fns
         .iter()
-        .filter_map(|function| ir.functions.get(*function as usize)?.body)
+        .flat_map(|function| {
+            let body = ir
+                .functions
+                .get(*function as usize)
+                .and_then(|function| function.body);
+            let defaults = ir
+                .param_defaults(*function)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .copied();
+            body.into_iter().chain(defaults)
+        })
         .collect();
     while let Some(expression) = pending.pop() {
         if !seen.insert(expression) {
@@ -642,7 +656,22 @@ impl Expansion {
             } => {
                 let types = ir.functions[impl_fn as usize].params.clone();
                 let mut slots = Vec::with_capacity(captures.len());
-                for (capture, ty) in captures.into_iter().zip(types) {
+                for (ordinal, (capture, ty)) in captures.into_iter().zip(types).enumerate() {
+                    // A captured `var` reaches the lambda as its shared cell. The expansion
+                    // reads that cell in place, as an inlined checked lambda does: copying the
+                    // holder into a temporary of the element's type would read it as a value.
+                    if ir.shared_capture_parameters.contains_key(&(
+                        impl_fn,
+                        u32::try_from(ordinal).expect("a lambda has few captures"),
+                    )) {
+                        let IrExpr::GetValue(slot) = *ir.expr(capture) else {
+                            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                                "an inlined lambda captures a shared cell it does not read in place",
+                            ));
+                        };
+                        slots.push(slot);
+                        continue;
+                    }
                     // A captured parameter that stands in for a lambda keeps standing in for it,
                     // so that the lambda's invocations of it are expanded too.
                     if let IrExpr::GetValue(captured) = *ir.expr(capture) {
@@ -850,6 +879,8 @@ impl Expansion {
             value: Some(value),
         };
         ir.inline_regions.insert(site);
+        // The site is no longer a call: the suspensions of the expanded body are its own points.
+        ir.suspend_calls.remove(&site);
         let mut copies = spliced.copies.into_values().collect::<Vec<_>>();
         copies.sort_unstable();
         for copy in copies {
@@ -1029,16 +1060,22 @@ fn used_as_value(ir: &IrFile, body: ExprId, slot: u32) -> bool {
                 let modes = ir.inline_expansion_modes(callee).unwrap_or_default();
                 pending.extend(dispatch_receiver.iter().copied());
                 for (position, argument) in args.iter().enumerate() {
-                    let passed_on = modes.get(position) == Some(&InlineExpansionMode::Splice)
-                        && expected(*argument);
-                    if !passed_on {
-                        pending.push(*argument);
+                    let spliced = modes.get(position) == Some(&InlineExpansionMode::Splice);
+                    if spliced && expected(*argument) {
+                        continue;
+                    }
+                    // A lambda this call expands in place binds a captured parameter to the
+                    // same lambda; any other lambda is created, and holds what it captures.
+                    match spliced
+                        .then(|| expanded_lambda_captures(ir, *argument))
+                        .flatten()
+                    {
+                        Some(captures) => {
+                            pending.extend(captures.iter().copied().filter(|c| !expected(*c)));
+                        }
+                        None => pending.push(*argument),
                     }
                 }
-                continue;
-            }
-            IrExpr::Lambda { captures, .. } => {
-                pending.extend(captures.iter().copied().filter(|c| !expected(*c)));
                 continue;
             }
             _ => {}
@@ -1049,6 +1086,32 @@ fn used_as_value(ir: &IrFile, body: ExprId, slot: u32) -> bool {
         crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
     }
     false
+}
+
+/// The captures of the lambda `argument` an inline call expands in place, looking through the
+/// coercions that bind a generic callee's type arguments.
+fn expanded_lambda_captures(ir: &IrFile, argument: ExprId) -> Option<Vec<ExprId>> {
+    let mut argument = argument;
+    while let IrExpr::TypeOp {
+        op: IrTypeOp::ImplicitCoercion,
+        arg,
+        type_operand,
+        ..
+    } = ir.expr(argument)
+    {
+        if !matches!(type_operand.kind(), TyKind::Fun(_)) {
+            return None;
+        }
+        argument = *arg;
+    }
+    match ir.expr(argument) {
+        IrExpr::Lambda {
+            captures,
+            sam: None,
+            ..
+        } => Some(captures.to_vec()),
+        _ => None,
+    }
 }
 
 /// Whether the tree under `root` reads the local `slot`.

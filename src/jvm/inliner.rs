@@ -133,6 +133,10 @@ pub struct InliningContext<'a> {
     /// Keep spliced `InlineMarker.finallyStart`/`finallyEnd` markers when inlining into an `inline`
     /// caller, so a downstream inliner can copy those `finally` blocks ahead of non-local returns.
     pub keep_finally_markers: bool,
+    /// How many inline expansions the call itself sits in. Each one inlines the callee's code
+    /// once more, and kotlinc suffixes the callee's own locals with one more `$iv` per level; a
+    /// lambda argument names its own locals, from the code it was written in.
+    pub enclosing_expansions: usize,
 }
 
 /// Rewrite `callee` into the code that replaces a call to it: kotlinc's `MethodInliner.doInline`
@@ -159,6 +163,7 @@ pub fn inline(
         enum_entries,
         mut scopes,
         keep_finally_markers,
+        enclosing_expansions,
     } = call;
     let mut node = callee.clone();
     reified::specialize(&mut node, reified_arguments, enum_entries)?;
@@ -166,7 +171,13 @@ pub fn inline(
         let own_scope = scopes.number(&mut node, false);
         inline_scopes::nested_markers(&node, own_scope)
     });
-    let mut node = preparation::prepare(&node, inline_only, parameters, scopes.is_some());
+    let mut node = preparation::prepare(
+        &node,
+        inline_only,
+        parameters,
+        scopes.is_some(),
+        enclosing_expansions,
+    );
     default_lambda::store_captured_values(&mut node, parameters, lambdas)?;
     try_blocks::move_try_starts_to_their_first_instruction(&mut node)?;
     let mut node = preprocess_node_before_inline(node, parameters)?;

@@ -228,10 +228,6 @@ pub enum IrCtorParameterProvenance {
     Value,
     /// A closure value carried ahead of the parameters the source wrote.
     Capture,
-    /// An anonymous classifier's constructor operand for one checked `Interface by value`.
-    /// Its explicit constructor initializer stores the operand at `field`; this is neither a
-    /// source property parameter nor a pre-super capture. The containing argument owns its slot.
-    InterfaceDelegate { interface: Ty, field: u32 },
     /// The enclosing instance of an inner class. A backend may format this as `this$0`.
     EnclosingInstance,
     /// The completion parameter of a generated continuation constructor.
@@ -455,6 +451,14 @@ pub enum IrCheckedConstructorTarget {
 pub struct IrExternalConstructorTarget {
     pub declaration: crate::fir::ExternalCallableId,
     pub descriptor: Option<String>,
+    /// The delegation leaves arguments out, so it reaches the dependency's default-argument entry
+    /// of this constructor: the constructor's whole frame, with a placeholder in each omitted
+    /// parameter, then the omission masks.
+    pub default_entry: bool,
+    /// The operands ahead of the declared parameters in the delegation: the enclosing instance of
+    /// an inner dependency superclass. The default entry's omission masks count only the
+    /// declared parameters after them.
+    pub prefix: u32,
 }
 
 impl IrExternalConstructorTarget {
@@ -462,6 +466,8 @@ impl IrExternalConstructorTarget {
         Self {
             declaration,
             descriptor: None,
+            default_entry: false,
+            prefix: 0,
         }
     }
 }

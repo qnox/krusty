@@ -439,6 +439,38 @@ impl CompactSelectedResultPublication {
         (member, publication)
     }
 
+    /// The publication of a call `selected` through a receiver: a member or constructor as the
+    /// selection instantiated it, else an extension with its instantiated `parameters`.
+    pub(super) fn selected_call(
+        selected: &FunctionInfo,
+        result: Ty,
+        parameters: Vec<Ty>,
+        parameter_by_argument: Box<[Option<u32>]>,
+        whole_array_arguments: Box<[bool]>,
+        explicit_type_arguments: Box<[Ty]>,
+    ) -> (Option<LibraryMember>, Option<Vec<Ty>>, Self) {
+        if selected.kind == crate::libraries::FnKind::Member || selected.constructor.is_some() {
+            let (member, publication) = Self::member_call(
+                selected,
+                result,
+                parameters,
+                parameter_by_argument,
+                whole_array_arguments,
+                explicit_type_arguments,
+            );
+            return (Some(member), None, publication);
+        }
+        let publication = Self::extension(
+            selected,
+            result,
+            &parameters,
+            parameter_by_argument,
+            whole_array_arguments,
+            explicit_type_arguments,
+        );
+        (None, Some(parameters), publication)
+    }
+
     pub(super) fn member(
         member: &LibraryMember,
         receiver: Option<Ty>,
@@ -495,7 +527,15 @@ impl CompactSelectedResultPublication {
                     .get(index)
                     .copied()
                     .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")));
-                let bound = if !explicit_type_arguments.is_empty() && bound.is_platform_nullable() {
+                // A variable no constructor parameter mentions has no Java usage to take flexibility
+                // from: the enclosing call solves it (`collect(s, ArrayList())`), as for explicit
+                // arguments.
+                let unmentioned = !parameters.iter().any(|parameter| {
+                    crate::types::ty_mentions_param(*parameter, std::slice::from_ref(formal))
+                });
+                let bound = if (!explicit_type_arguments.is_empty() || unmentioned)
+                    && bound.is_platform_nullable()
+                {
                     Ty::nullable(bound.platform_lower_bound())
                 } else {
                     bound
