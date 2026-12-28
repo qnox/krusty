@@ -1839,6 +1839,13 @@ impl Checker<'_> {
         (span, expected): (Span, Option<Ty>),
     ) -> Option<Ty> {
         let (property_ty, selection) = self.callee_property(scope, receiver, name).ok()??;
+        // Extension properties and associated properties stay on their own tower rungs.
+        if !matches!(
+            selection,
+            CalleeProperty::Member(PropertyReadSelection::Member(_))
+        ) {
+            return None;
+        }
         let public = selection
             .access()
             .is_none_or(|(visibility, _)| visibility == Visibility::Public);

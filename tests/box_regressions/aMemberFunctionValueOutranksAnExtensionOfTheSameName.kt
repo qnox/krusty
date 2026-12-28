@@ -25,5 +25,14 @@ fun box(): String {
     if (tagged.run { tag + 1 } != "t1") return "Fail lambda"
     val body: Taker.() -> String = { "arg" }
     if (Taker { "member" }.run(body) != "member") return "Fail value argument"
-    return "OK"
+    return boxExtensionPropertyBesideFunction()
 }
+
+class Plain
+
+val Plain.pick: (Int) -> String get() = { "property" }
+
+fun Plain.pick(x: Int): String = "function"
+
+fun boxExtensionPropertyBesideFunction(): String =
+    if (Plain().pick(1) == "function") "OK" else "Fail: an extension function precedes an extension property's invoke"
