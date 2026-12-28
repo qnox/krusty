@@ -66,6 +66,14 @@ impl IrFile {
                 {
                     continue;
                 }
+                // A value class's receiver is its representation, which a null check would reject
+                // when the class wraps a nullable value.
+                if target.dispatch_receiver.is_some_and(|receiver| {
+                    self.class_id_by_name(receiver)
+                        .is_some_and(|class| self.classes[class as usize].is_value)
+                }) {
+                    continue;
+                }
                 let statement = self.functions[function as usize].ret == crate::types::Ty::Unit;
                 let mut operands = operands;
                 // The call checked its receiver before entering the member, whether or not the
@@ -103,7 +111,11 @@ impl IrFile {
                         self.add_expr(IrExpr::UnitInstance)
                     }
                 };
-                self.exprs[site as usize] = IrExpr::Block {
+                // The call's argument boundaries named its operands; the block has none, and a copy
+                // of this body would look for them among the block's children.
+                self.declaration_argument_boundaries.remove(&site);
+                self.declaration_argument_boundaries.remove(&site);
+        self.exprs[site as usize] = IrExpr::Block {
                     stmts: statements,
                     value: Some(value),
                 };
