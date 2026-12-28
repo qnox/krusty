@@ -460,11 +460,18 @@ fn realize_adapter_reference(
     let adaptation_flags = i32::from(reference.adaptation_flags(ir.reference));
     let adapted = reference.is_adapted();
     let constructor = reference.constructs();
-    let capture_fields = local_capture_fields(ir, &reference).unwrap_or_else(|| {
-        (0..reference.captures.len() - bound_contexts)
-            .map(|index| format!("$captured${index}"))
-            .collect()
-    });
+    let (capture_fields, capture_parameters): (Vec<_>, Vec<_>) =
+        local_capture_fields(ir, &reference)
+            .unwrap_or_else(|| {
+                (0..reference.captures.len() - bound_contexts)
+                    .map(|index| {
+                        let name = format!("$captured${index}");
+                        (name.clone(), name)
+                    })
+                    .collect()
+            })
+            .into_iter()
+            .unzip();
     let mut module_reflection = None;
     let reflected_function = match reference.target {
         krusty::ir::IrCallableReferenceTarget::Module(target) => {
@@ -678,6 +685,7 @@ fn realize_adapter_reference(
             field_capture_count: u32::try_from(reference.captures.len())
                 .map_err(|_| FunctionReferenceRealizationTarget::Invalid)?,
             capture_fields,
+            capture_parameters,
             arity,
             is_suspend: function_type.suspend,
             declaration_suspend: reference.declaration_suspend,
@@ -913,12 +921,13 @@ fn holder_parameters(ir: &IrFile, function: krusty::ir::FunId, parameters: &[Ty]
 
 /// kotlinc's fields for the values a local function's reference captures: each is named after the
 /// captured value or implicit receiver, as the lifted function's own parameter is, whether it holds
-/// the value or its shared mutable cell. `None` for a capture that publishes no such name, which
-/// keeps the dispatching `invoke`.
+/// the value or its shared mutable cell; a captured receiver's constructor parameter is named as
+/// kotlinc names it. `None` for a capture that publishes no such name, which keeps the dispatching
+/// `invoke`.
 fn local_capture_fields(
     ir: &IrFile,
     reference: &krusty::ir::IrCallableReference,
-) -> Option<Vec<String>> {
+) -> Option<Vec<(String, String)>> {
     // Bound context values live in the runtime base class, not in fields of the carrier.
     let skip = reference.bound_contexts as usize;
     if reference.captures.len() == skip {
@@ -934,10 +943,20 @@ fn local_capture_fields(
             match identity.role {
                 krusty::ir::IrParameterRole::CapturedValue { .. } => {
                     super::parameter_names::local_variable(identity, "")
+                        .map(|name| (name.clone(), name))
                 }
+                // kotlinc passes a captured receiver as `$receiver` to the field it names.
                 krusty::ir::IrParameterRole::CapturedReceiver { ordinal } => {
-                    super::capture_names::lifted_receiver(ir, function, ordinal as usize)
-                        .map(|(name, _)| name)
+                    super::capture_names::lifted_receiver(ir, function, ordinal as usize).map(
+                        |(field, receiver)| {
+                            let parameter = if receiver {
+                                "$receiver".to_owned()
+                            } else {
+                                field.clone()
+                            };
+                            (field, parameter)
+                        },
+                    )
                 }
                 _ => None,
             }
