@@ -101,6 +101,26 @@ fun delegated(): String {
     return read()
 }
 
+// A receiver that runs, unlike a plain read, still captures what it reads.
+fun calledReceiver(p: String): String = object {
+    fun read() = p.trim()::length.name
+}.read()
+
+fun calledReceiverInClass(p: String): String {
+    class Reader {
+        fun read() = p.trim()::length.name
+    }
+    return Reader().read()
+}
+
+fun castReceiver(p: Any): String = object {
+    fun read() = (p as String)::length.name
+}.read()
+
+fun assertedReceiver(p: String?): String = object {
+    fun read() = p!!::length.name
+}.read()
+
 fun box(): String {
     val names = listOf(
         Outer().anonymousObject(),
@@ -121,8 +141,13 @@ fun box(): String {
         "n".extensionFunction(),
         alsoRead("p"),
         delegated(),
+        calledReceiver("p"),
+        calledReceiverInClass("p"),
+        castReceiver("p"),
+        assertedReceiver("p"),
     )
     val expected = "member,member,length,length,length,length,length,length,length,length," +
-        "length,length,length,length,length,length,lengthp,length"
+        "length,length,length,length,length,length,lengthp,length," +
+        "length,length,length,length"
     return if (names.joinToString(",") == expected) "OK" else names.toString()
 }

@@ -5,16 +5,18 @@
 
 use super::*;
 
-/// The receiver written before `::` in `reference`, the receiver of a `name` read. `name` is a
-/// member of every callable reference, so the read always selects `KCallable.name`.
-pub(super) fn read_value(file: &File, reference: ExprId) -> Option<ExprId> {
+/// The bare name written before `::` in `reference`, the receiver of a `name` read: the only
+/// receiver that such a read can leave unevaluated. A call, a cast or any other receiver
+/// expression runs and captures what it reads. `name` is a member of every callable reference, so
+/// the read always selects `KCallable.name`.
+pub(super) fn plain_read_value(file: &File, reference: ExprId) -> Option<ExprId> {
     if file.class_literal_references.contains(&reference.0) {
         return None;
     }
     let Expr::CallableRef { receiver, .. } = file.expr(reference) else {
         return None;
     };
-    *receiver
+    receiver.filter(|&value| matches!(file.expr(value), Expr::Name(_)))
 }
 
 /// The references of the file's `name` reads, and the names written as their receivers.
@@ -28,11 +30,7 @@ pub(super) fn of(file: &File) -> crate::fx_hash::HashSet<ExprId> {
             continue;
         }
         receivers.insert(*receiver);
-        if let Some(value) = read_value(file, *receiver) {
-            if matches!(file.expr(value), Expr::Name(_)) {
-                receivers.insert(value);
-            }
-        }
+        receivers.extend(plain_read_value(file, *receiver));
     }
     receivers
 }

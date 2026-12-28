@@ -611,7 +611,7 @@ fn lexical_uses_any(
             Expr::Member { receiver, name }
                 if active.drops_name_reads
                     && name == "name"
-                    && super::name_read_receivers::read_value(file, *receiver).is_some() =>
+                    && super::name_read_receivers::plain_read_value(file, *receiver).is_some() =>
             {
                 false
             }
