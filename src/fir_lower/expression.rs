@@ -1190,7 +1190,8 @@ impl BodyLowering<'_> {
                                     .debug_value_name(catch.parameter)
                                     .map(|name| crate::ir::IrCatchBinding::source(name.to_owned()))
                             },
-                            ty: parameter_ty,
+                            // A clause tests a class, which `E & Any` takes from `E`'s bound.
+                            ty: super::type_operations::runtime_type_operand(parameter_ty),
                             body: self.expression(catch.body)?,
                             line: (catch.debug_line != 0).then_some(catch.debug_line),
                         })

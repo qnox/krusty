@@ -289,7 +289,7 @@ impl IrFile {
                 self.rendered_cast_target(inner, names, top_level_owner, qualify_root_classifier)
             }
             TyKind::DefinitelyNotNull(inner) => format!(
-                "{} & Any",
+                "{{{} & Any}}",
                 self.rendered_cast_target(inner, names, top_level_owner, qualify_root_classifier)
             ),
             TyKind::Intersection(parts) => parts

@@ -10,7 +10,7 @@ use crate::ir::admits_null_at_runtime;
 
 /// What a run-time type operation names for `target`: `T & Any` is tested through `T`'s compact
 /// non-null face, which a reified `T`'s substitution and marker read.
-fn runtime_type_operand(target: Ty) -> Ty {
+pub(super) fn runtime_type_operand(target: Ty) -> Ty {
     match target.kind() {
         TyKind::DefinitelyNotNull(parameter) => parameter.definitely_non_null(),
         TyKind::Nullable(inner) => Ty::nullable(runtime_type_operand(inner)),
@@ -123,6 +123,9 @@ impl BodyLowering<'_> {
         operand_id: FirExprId,
         target: Ty,
     ) -> Result<ExprId, FirLoweringFailure> {
+        // A cast keeps the written type, which its failure message spells; a reified target's
+        // marker reads the compact face.
+        let written = target;
         let target = runtime_type_operand(target);
         let operand_ty = self
             .body
@@ -160,6 +163,11 @@ impl BodyLowering<'_> {
                 plan.same_erased_upper_bound,
             )),
             crate::fir::FirTypeOperation::Cast(plan) => {
+                let target = if self.is_reified_type_parameter(target) {
+                    target
+                } else {
+                    written
+                };
                 let cast = self.ir.add_expr(
                     IrExpr::type_op(crate::ir::IrTypeOp::cast_to(target), operand, target)
                         .with_erased(plan.erased)
