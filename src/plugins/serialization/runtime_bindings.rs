@@ -38,6 +38,9 @@ pub(super) struct SerializationRuntime {
     pub(super) type_parameters_serializers: BoundRuntimeFunction,
     /// `KSerializer.descriptor`'s getter.
     pub(super) serializer_descriptor: BoundRuntimeFunction,
+    /// The `descriptor` getters of the two interfaces `KSerializer` overrides it from,
+    /// `SerializationStrategy` and `DeserializationStrategy`.
+    pub(super) strategy_descriptors: [BoundRuntimeFunction; 2],
     /// `SerializationStrategy.serialize(encoder, value)`.
     pub(super) strategy_serialize: BoundRuntimeFunction,
     /// `DeserializationStrategy.deserialize(decoder)`.
@@ -108,6 +111,7 @@ pub(super) const COMPOSITE_ENCODER: &str = "kotlinx/serialization/encoding/Compo
 pub(super) const DECODER: &str = "kotlinx/serialization/encoding/Decoder";
 pub(super) const COMPOSITE_DECODER: &str = "kotlinx/serialization/encoding/CompositeDecoder";
 
+pub(super) const POLYMORPHIC_SERIALIZER: &str = "kotlinx/serialization/PolymorphicSerializer";
 pub(super) const REFERENCE_ARRAY_SERIALIZER: &str =
     "kotlinx/serialization/internal/ReferenceArraySerializer";
 
@@ -146,7 +150,28 @@ fn standard_constructor_signatures() -> Vec<(&'static str, Vec<Ty>)> {
             Ty::obj_args(KSERIALIZER, &[element]),
         ],
     ));
+    // `PolymorphicSerializer<T : Any>(KClass<T>, Array<Annotation>)`, the constructor the plugin
+    // calls with the class's serial-info annotations.
+    let base_class = Ty::ty_param("T", Ty::obj("kotlin/Any"));
+    signatures.push((
+        POLYMORPHIC_SERIALIZER,
+        vec![
+            Ty::obj_args("kotlin/reflect/KClass", &[base_class]),
+            Ty::obj_args("kotlin/Array", &[Ty::obj("kotlin/Annotation")]),
+        ],
+    ));
     signatures
+}
+
+/// The getter of the `descriptor` property the runtime interface `owner` declares.
+fn descriptor_getter(owner: &str) -> RuntimeFunction {
+    RuntimeFunction {
+        declaration: RuntimeDeclaration::MemberGetter(type_name(owner)),
+        name: "descriptor",
+        params: Vec::new(),
+        ret: Ty::obj(SERIAL_DESCRIPTOR),
+        appended: Vec::new(),
+    }
 }
 
 /// The primitives `encode<T>Element` and `decode<T>Element` take and return directly, with the
@@ -328,13 +353,11 @@ impl SerializationRuntime {
                 ret: super::generated_serializer_member_shapes(Ty::obj("kotlin/Any"))[2].result,
                 appended: Vec::new(),
             })?,
-            serializer_descriptor: runtime.function(&RuntimeFunction {
-                declaration: RuntimeDeclaration::MemberGetter(type_name(KSERIALIZER)),
-                name: "descriptor",
-                params: Vec::new(),
-                ret: Ty::obj(SERIAL_DESCRIPTOR),
-                appended: Vec::new(),
-            })?,
+            serializer_descriptor: runtime.function(&descriptor_getter(KSERIALIZER))?,
+            strategy_descriptors: [
+                runtime.function(&descriptor_getter(SERIALIZATION_STRATEGY))?,
+                runtime.function(&descriptor_getter(DESERIALIZATION_STRATEGY))?,
+            ],
             strategy_serialize: runtime.function(&RuntimeFunction {
                 declaration: RuntimeDeclaration::Member(type_name(SERIALIZATION_STRATEGY)),
                 name: "serialize",
@@ -736,6 +759,8 @@ pub(super) fn record_for_test(ir: &mut IrFile) {
             8,
         ),
         serializer_descriptor: bound(Ty::obj(SERIAL_DESCRIPTOR), Vec::new(), 9),
+        strategy_descriptors: [31, 32]
+            .map(|raw| bound(Ty::obj(SERIAL_DESCRIPTOR), Vec::new(), raw)),
         strategy_serialize: bound(
             Ty::Unit,
             vec![Ty::obj(ENCODER), strategy_type_variable()],

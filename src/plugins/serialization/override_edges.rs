@@ -96,34 +96,45 @@ pub(super) fn publish(
         .entry(serializer)
         .or_default()
         .extend(edges);
-    let descriptor = &runtime.serializer_descriptor;
-    let descriptor_ty = descriptor.ret;
-    ir.property_overrides
-        .entry(serializer)
-        .or_default()
-        .push(IrPropertyOverride {
-            implementation: (crate::ir::ResolvedPropertyOverrideTarget::External(
-                descriptor.target,
-            ))
-            .into(),
-            implementation_getter: Some(members.descriptor),
-            implementation_setter: None,
-            implementation_owner: serializer,
-            overridden: crate::ir::ResolvedPropertyOverrideTarget::External(descriptor.target),
-            overridden_owner: crate::types::type_name(KSERIALIZER),
-            overridden_is_interface: true,
-            name: "descriptor".to_owned(),
-            declared_type: descriptor_ty,
-            applied_type: descriptor_ty,
-            implementation_type: descriptor_ty,
-            declared_receiver: None,
-            implementation_receiver: None,
-            declared_contexts: Vec::new(),
-            implementation_contexts: Vec::new(),
-            declared_context_identities: Vec::new(),
-            overridden_setter_value: None,
-            implementation_mutable: false,
-            has_kotlin_superclass_override: false,
-            depth: 0,
-        });
+    // `KSerializer` overrides `descriptor` of both strategies, so a caller typed as either reaches
+    // the generated getter through that interface's own declaration.
+    let [serialization, deserialization] = &runtime.strategy_descriptors;
+    let descriptors = [
+        (&runtime.serializer_descriptor, KSERIALIZER),
+        (serialization, SERIALIZATION_STRATEGY),
+        (deserialization, DESERIALIZATION_STRATEGY),
+    ];
+    for (descriptor, owner) in descriptors {
+        let descriptor_ty = descriptor.ret;
+        ir.property_overrides
+            .entry(serializer)
+            .or_default()
+            .push(IrPropertyOverride {
+                implementation: (crate::ir::ResolvedPropertyOverrideTarget::External(
+                    // One generated getter realizes one declaration, `KSerializer`'s; the
+                    // strategies' are what it overrides.
+                    runtime.serializer_descriptor.target,
+                ))
+                .into(),
+                implementation_getter: Some(members.descriptor),
+                implementation_setter: None,
+                implementation_owner: serializer,
+                overridden: crate::ir::ResolvedPropertyOverrideTarget::External(descriptor.target),
+                overridden_owner: crate::types::type_name(owner),
+                overridden_is_interface: true,
+                name: "descriptor".to_owned(),
+                declared_type: descriptor_ty,
+                applied_type: descriptor_ty,
+                implementation_type: descriptor_ty,
+                declared_receiver: None,
+                implementation_receiver: None,
+                declared_contexts: Vec::new(),
+                implementation_contexts: Vec::new(),
+                declared_context_identities: Vec::new(),
+                overridden_setter_value: None,
+                implementation_mutable: false,
+                has_kotlin_superclass_override: false,
+                depth: 0,
+            });
+    }
 }
