@@ -1596,7 +1596,7 @@ fn realize_expressions(
                                 krusty::ir::IrIntrinsic::array_get()
                             }
                             krusty::libraries::CompilerIntrinsic::ArraySet => {
-                                krusty::ir::IrIntrinsic::ArraySet
+                                krusty::ir::IrIntrinsic::array_set()
                             }
                             _ => krusty::ir::IrIntrinsic::ArraySize,
                         },

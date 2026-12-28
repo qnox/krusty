@@ -726,7 +726,7 @@ fn callee(callee: &mut Callee, names: &IdentityRemap<'_>) {
                 } => *classifier = ty(*classifier, names),
                 super::IrIntrinsic::Assert { .. }
                 | super::IrIntrinsic::ArrayGet { .. }
-                | super::IrIntrinsic::ArraySet
+                | super::IrIntrinsic::ArraySet { .. }
                 | super::IrIntrinsic::ArraySize
                 | super::IrIntrinsic::StringGet
                 | super::IrIntrinsic::StringLength

@@ -2,6 +2,17 @@
 
 use crate::types::Ty;
 
+/// Whether an array access still has to check its index against the array's length.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IrIndexCheck {
+    /// The index may be outside the array.
+    #[default]
+    Required,
+    /// The index is inside the array on every path that reaches the access
+    /// ([`crate::backend::index_bounds`]).
+    Proven,
+}
+
 /// A compiler-supplied operation selected from a real semantic declaration. This is an operation
 /// identity, not a library name: backends implement it without recovering signature facts from text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,8 +28,12 @@ pub enum IrIntrinsic {
     /// `ClassCastException` ([`crate::ir::IrFile::record_klib_checks`]).
     ArrayGet {
         element_null_is_class_cast: crate::ir::IrKlibChecks<bool>,
+        index: IrIndexCheck,
     },
-    ArraySet,
+    /// An array element store.
+    ArraySet {
+        index: IrIndexCheck,
+    },
     ArraySize,
     StringGet,
     StringLength,
@@ -116,10 +131,18 @@ impl IrIntrinsic {
         }
     }
 
+    /// A store that checks its index.
+    pub fn array_set() -> Self {
+        Self::ArraySet {
+            index: IrIndexCheck::Required,
+        }
+    }
+
     /// An array element read whose KLIB checks are yet to be recorded.
     pub fn array_get() -> Self {
         Self::ArrayGet {
             element_null_is_class_cast: crate::ir::IrKlibChecks::default(),
+            index: IrIndexCheck::Required,
         }
     }
 }

@@ -2997,7 +2997,7 @@ pub(crate) fn lower_value_classes(
                     dispatch_receiver: Some(array),
                     args,
                 } if let Callee::Intrinsic {
-                    operation: krusty::ir::IrIntrinsic::ArraySet,
+                    operation: krusty::ir::IrIntrinsic::ArraySet { .. },
                     ..
                 } = &**call_callee =>
                 {

@@ -92,13 +92,6 @@ pub(super) struct Shape {
     pub(super) stored: Ty,
 }
 
-/// Whether an element access proves its index against the array's length.
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) enum IndexCheck {
-    Checked,
-    Unchecked,
-}
-
 impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     pub(super) fn array_shape(&mut self, array: Ty) -> Result<Shape, Unsupported> {
         let (symbol, stride) = array_type(array)?;
@@ -139,19 +132,19 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         index: Value,
         stride: u32,
     ) -> Result<Value, Unsupported> {
-        self.checked_element_address(array, index, stride, IndexCheck::Checked)
+        self.checked_element_address(array, index, stride, IrIndexCheck::Required)
     }
 
-    /// The address of one element; with [`IndexCheck::Unchecked`] the caller has guaranteed the
+    /// The address of one element; with [`IrIndexCheck::Proven`] the caller has guaranteed the
     /// index is inside the array and no bounds test is emitted.
     fn checked_element_address(
         &mut self,
         array: Value,
         index: Value,
         stride: u32,
-        check: IndexCheck,
+        check: IrIndexCheck,
     ) -> Result<Value, Unsupported> {
-        if check == IndexCheck::Checked {
+        if check == IrIndexCheck::Required {
             self.bounds_check(array, index)?;
         }
         let offset = element_offset(self.builder, index, stride);
@@ -331,7 +324,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         receiver: u32,
         index: u32,
         ret: Ty,
-        check: IndexCheck,
+        check: IrIndexCheck,
     ) -> Result<Option<Value>, Unsupported> {
         let (array, shape) = self.array_of(receiver)?;
         let index = self.coerce(index, Ty::Int)?;
@@ -355,7 +348,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         receiver: u32,
         index: u32,
         value: u32,
-        check: IndexCheck,
+        check: IrIndexCheck,
     ) -> Result<Option<Value>, Unsupported> {
         let (array, shape) = self.array_of(receiver)?;
         let index = self.coerce(index, Ty::Int)?;

@@ -76,7 +76,9 @@ pub(crate) use expression_copy::{
     rebind_declaration_argument_boundaries, truncate_expression_facts,
 };
 mod expression_provenance;
-pub use emitted_body_roots::{emitted_body_roots, emitted_declaration_roots, EmittedDeclaration};
+pub use emitted_body_roots::{
+    emitted_body_roots, emitted_declaration_roots, EmittedDeclaration, EmittedRoot,
+};
 mod cast_erasure;
 pub mod field_flags;
 pub mod fields;
@@ -214,7 +216,7 @@ pub use expression_provenance::{
 pub use field_flags::IrfFlags;
 pub use fields::IrField;
 pub use function_scope::IrFunctionScope;
-pub use intrinsic::IrIntrinsic;
+pub use intrinsic::{IrIndexCheck, IrIntrinsic};
 pub use ktype_construction::{KTypeConstruction, ListFunction};
 pub use lambda_classes::{IrInvokeBridge, IrLambdaCapture, IrLambdaClass, IrSamWrapperClass};
 pub(crate) use lifting_sequences::IrLiftingEntry;

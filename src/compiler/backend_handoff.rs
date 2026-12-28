@@ -483,6 +483,7 @@ pub(super) fn prepare_common_ir(
             ))
         })?;
     file.callables = callables;
+    crate::backend::index_bounds::prove(&mut file.ir, &file.callables);
     Ok(())
 }
 

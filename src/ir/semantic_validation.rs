@@ -88,7 +88,7 @@ fn validate_intrinsic(operation: &IrIntrinsic) -> Result<(), UndeterminedIrType>
         | IrIntrinsic::GeneratedPropertyArrayToString { ty } => reject("intrinsic property", *ty),
         IrIntrinsic::Assert { .. }
         | IrIntrinsic::ArrayGet { .. }
-        | IrIntrinsic::ArraySet
+        | IrIntrinsic::ArraySet { .. }
         | IrIntrinsic::ArraySize
         | IrIntrinsic::StringGet
         | IrIntrinsic::StringLength

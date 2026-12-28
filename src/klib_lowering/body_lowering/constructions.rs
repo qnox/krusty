@@ -263,7 +263,7 @@ impl BodyLowering<'_> {
         let position = self.ir.add_expr(IrExpr::GetValue(index_slot));
         let set = self.ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::Intrinsic {
-                operation: IrIntrinsic::ArraySet,
+                operation: IrIntrinsic::array_set(),
                 ret: Ty::Unit,
             }),
             dispatch_receiver: Some(array),

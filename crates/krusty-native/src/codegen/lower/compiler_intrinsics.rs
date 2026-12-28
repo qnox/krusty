@@ -733,7 +733,7 @@ impl<'a> BodyLowering<'a, '_, '_> {
                         "an unchecked array read of an array of another type".into()
                     ));
                 }
-                return Some(self.array_get(*source, *index, ret, IndexCheck::Unchecked));
+                return Some(self.array_get(*source, *index, ret, IrIndexCheck::Proven));
             }
             Some(krusty::backend::BackendCompilerIntrinsic::UncheckedArraySet { array }) => {
                 let (None, [target, index, value]) = (receiver, args) else {
@@ -746,7 +746,7 @@ impl<'a> BodyLowering<'a, '_, '_> {
                         "an unchecked array store into an array of another type".into(),
                     ));
                 }
-                return Some(self.array_set(*target, *index, *value, IndexCheck::Unchecked));
+                return Some(self.array_set(*target, *index, *value, IrIndexCheck::Proven));
             }
             Some(krusty::backend::BackendCompilerIntrinsic::ArrayCopy { array }) => {
                 let (None, [source, from, destination, to, count]) = (receiver, args) else {
@@ -888,7 +888,7 @@ impl<'a> BodyLowering<'a, '_, '_> {
                 Some(IrIntrinsic::array_get())
             }
             Some(krusty::backend::BackendCompilerIntrinsic::ArraySet) => {
-                Some(IrIntrinsic::ArraySet)
+                Some(IrIntrinsic::array_set())
             }
             Some(krusty::backend::BackendCompilerIntrinsic::ArraySize) => {
                 Some(IrIntrinsic::ArraySize)

@@ -134,7 +134,7 @@ fn element_accesses(ir: &IrFile) -> Vec<&'static str> {
             },
             IrExpr::Call { callee, .. } => match &**callee {
                 crate::ir::Callee::Intrinsic {
-                    operation: crate::ir::IrIntrinsic::ArraySet,
+                    operation: crate::ir::IrIntrinsic::ArraySet { .. },
                     ..
                 } => Some("array write"),
                 crate::ir::Callee::Intrinsic { operation, .. }

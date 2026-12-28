@@ -102,17 +102,18 @@ impl Body<'_> {
         match operation {
             IrIntrinsic::ArrayGet {
                 element_null_is_class_cast,
+                index: check,
             } => {
                 let (Some(receiver), [index]) = (receiver, args) else {
                     return Err("an array read with malformed operands".into());
                 };
-                self.array_get(receiver, *index, element_null_is_class_cast.wasm)
+                self.array_get(receiver, *index, element_null_is_class_cast.wasm, check)
             }
-            IrIntrinsic::ArraySet => {
+            IrIntrinsic::ArraySet { index: check } => {
                 let (Some(receiver), [index, value]) = (receiver, args) else {
                     return Err("an array store with malformed operands".into());
                 };
-                self.array_set(receiver, *index, *value)
+                self.array_set(receiver, *index, *value, check)
             }
             IrIntrinsic::ArraySize => {
                 let (Some(receiver), []) = (receiver, args) else {

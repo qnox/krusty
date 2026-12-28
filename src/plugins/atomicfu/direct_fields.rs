@@ -429,7 +429,7 @@ impl Lowering<'_> {
                 self.atomic(AtomicOperation::Store, location, vec![value], Ty::Unit)
             }
             Location::Element { array, index } => self.element(
-                crate::ir::IrIntrinsic::ArraySet,
+                crate::ir::IrIntrinsic::array_set(),
                 Ty::Unit,
                 array,
                 vec![index, value],

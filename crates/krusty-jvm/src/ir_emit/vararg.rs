@@ -765,7 +765,7 @@ mod tests {
         let set_value = erased_generic_call(&mut ir, fizz, set_arg);
         let store = ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::Intrinsic {
-                operation: IrIntrinsic::ArraySet,
+                operation: IrIntrinsic::array_set(),
                 ret: Ty::Unit,
             }),
             dispatch_receiver: Some(target_array),

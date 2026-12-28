@@ -400,7 +400,7 @@ fn intrinsic_type_operand_mut(operation: &mut IrIntrinsic) -> Option<&mut Ty> {
         | IrIntrinsic::TypeOf { ty: operand } => Some(operand),
         IrIntrinsic::Assert { .. }
         | IrIntrinsic::ArrayGet { .. }
-        | IrIntrinsic::ArraySet
+        | IrIntrinsic::ArraySet { .. }
         | IrIntrinsic::ArraySize
         | IrIntrinsic::StringGet
         | IrIntrinsic::StringLength

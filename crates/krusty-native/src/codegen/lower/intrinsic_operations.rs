@@ -217,17 +217,17 @@ impl BodyLowering<'_, '_, '_> {
                 }
                 self.ieee_equality(IrBinOp::Eq, *left, *right)
             }
-            IrIntrinsic::ArrayGet { .. } => {
+            IrIntrinsic::ArrayGet { index: check, .. } => {
                 let (Some(receiver), [index]) = (receiver, args) else {
                     return Err("a malformed array read".into());
                 };
-                self.array_get(receiver, *index, ret, IndexCheck::Checked)
+                self.array_get(receiver, *index, ret, check)
             }
-            IrIntrinsic::ArraySet => {
+            IrIntrinsic::ArraySet { index: check } => {
                 let (Some(receiver), [index, value]) = (receiver, args) else {
                     return Err("a malformed array store".into());
                 };
-                self.array_set(receiver, *index, *value, IndexCheck::Checked)
+                self.array_set(receiver, *index, *value, check)
             }
             IrIntrinsic::ArraySize => {
                 let Some(receiver) = receiver else {

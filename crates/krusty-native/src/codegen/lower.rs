@@ -15,7 +15,6 @@ use krusty::fx_hash::HashMap;
 mod accessor_definitions;
 mod arithmetic;
 mod arrays;
-use arrays::IndexCheck;
 mod boxed;
 mod c_abi;
 mod c_globals;
@@ -92,8 +91,8 @@ use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 
 use krusty::ir::{
-    Callee, ClassId, FunId, IrBinOp, IrCheckedOperation, IrConst, IrExpr, IrFile, IrIntrinsic,
-    IrLocalPropertyLayout, IrTypeOp, MainEntryParameters,
+    Callee, ClassId, FunId, IrBinOp, IrCheckedOperation, IrConst, IrExpr, IrFile, IrIndexCheck,
+    IrIntrinsic, IrLocalPropertyLayout, IrTypeOp, MainEntryParameters,
 };
 use krusty::types::{Ty, TypeName};
 

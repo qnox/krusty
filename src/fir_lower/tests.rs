@@ -25,6 +25,7 @@ mod enum_realization;
 mod external_constructions;
 mod external_references;
 mod function_type_class_literals;
+mod index_bounds;
 mod inline_only;
 mod inline_plan_tests;
 mod integral_constants;

@@ -173,7 +173,7 @@ fn straight_line_intrinsic(operation: &IrIntrinsic) -> bool {
     matches!(
         operation,
         IrIntrinsic::ArrayGet { .. }
-            | IrIntrinsic::ArraySet
+            | IrIntrinsic::ArraySet { .. }
             | IrIntrinsic::ArraySize
             | IrIntrinsic::StringGet
             | IrIntrinsic::StringLength
