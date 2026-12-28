@@ -34,6 +34,21 @@ impl Emitter<'_> {
         }
     }
 
+    /// Open the builder of a concatenation, on the concatenation's line: the builder is the
+    /// concatenation. An `invokedynamic` concatenation has no constructor and leaves the line to
+    /// its operands.
+    fn open_string_builder(
+        &mut self,
+        concat: u32,
+        (builder, constructor): (u16, u16),
+        code: &mut CodeBuilder,
+    ) {
+        self.mark_expression_start(concat, code);
+        code.new_obj(builder);
+        code.dup();
+        code.invokespecial(constructor, 0, 0);
+    }
+
     fn emit_string_concat_parts(&mut self, concat: u32, parts: &[u32], code: &mut CodeBuilder) {
         if parts.len() == 1 {
             let part = parts[0];
@@ -85,10 +100,7 @@ impl Emitter<'_> {
             // kotlinc keeps the builder on the stack: it is saved as the invoke is reached, the
             // invoke's result stays the `Object` it returns, and a scalar is unboxed once the
             // builder is loaded back.
-            self.mark_expression_start(concat, code);
-            code.new_obj(builder);
-            code.dup();
-            code.invokespecial(constructor, 0, 0);
+            self.open_string_builder(concat, (builder, constructor), code);
             let builder_ty = Ty::obj("java/lang/StringBuilder");
             for (index, &part) in parts.iter().enumerate() {
                 if index != invoke {
@@ -109,10 +121,7 @@ impl Emitter<'_> {
                 .collect::<Vec<_>>();
             // Spilling the parts leaves the last part's line in effect. The builder is the
             // concatenation, so it opens on the concatenation's line.
-            self.mark_expression_start(concat, code);
-            code.new_obj(builder);
-            code.dup();
-            code.invokespecial(constructor, 0, 0);
+            self.open_string_builder(concat, (builder, constructor), code);
             for &(slot, ty, _) in &temps {
                 load(ty, slot, code);
                 self.mark_expression_start(concat, code);
@@ -122,10 +131,7 @@ impl Emitter<'_> {
         } else {
             // The builder is the concatenation, so it opens on the concatenation's line. An
             // `invokedynamic` concatenation has no constructor and leaves the line to its operands.
-            self.mark_expression_start(concat, code);
-            code.new_obj(builder);
-            code.dup();
-            code.invokespecial(constructor, 0, 0);
+            self.open_string_builder(concat, (builder, constructor), code);
             if parts.len() < APPEND_CHUNK {
                 for &part in parts {
                     self.append_part(concat, part, code);
