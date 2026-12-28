@@ -41,6 +41,7 @@ impl IrFile {
                 continue;
             }
             let holders = self.ref_holder_slots(body);
+            let allocated = super::exact_local_calls::allocated_slots(self, body);
             for site in self.call_sites_in(body) {
                 if matches!(self.expr(site), IrExpr::New { .. }) {
                     if self.expand_construction(
@@ -66,6 +67,19 @@ impl IrFile {
                     continue;
                 }
                 let statement = self.functions[function as usize].ret == crate::types::Ty::Unit;
+                let mut operands = operands;
+                // The call checked its receiver before entering the member, whether or not the
+                // member reads `this`: the copy keeps that check unless the receiver cannot be null.
+                if target.dispatch_receiver.is_some()
+                    && !self.is_known_non_null(caller, operands[0], &allocated)
+                {
+                    operands[0] = self.add_expr(IrExpr::NotNullAssert {
+                        operand: operands[0],
+                        check: crate::ir::NullCheck::Unnamed {
+                            site: crate::ir::NullCheckSite::Value,
+                        },
+                    });
+                }
                 let Ok(spliced) = splice_inline_body(
                     self,
                     InlineBodySplice {
@@ -99,6 +113,17 @@ impl IrFile {
             }
         }
         expanded
+    }
+
+    /// Whether `value`, an operand in `caller`, is never null: the caller's own `this`, an
+    /// allocation, or a local that holds one.
+    fn is_known_non_null(&self, caller: usize, value: ExprId, allocated: &HashSet<u32>) -> bool {
+        match self.expr(value) {
+            IrExpr::Allocation { .. } => true,
+            IrExpr::GetValue(slot) if allocated.contains(slot) => true,
+            IrExpr::GetValue(0) => self.functions[caller].dispatch_receiver.is_some(),
+            _ => false,
+        }
     }
 
     /// The function a call or member call names exactly, and its operands in the order the function
@@ -384,6 +409,25 @@ impl IrFile {
                 continue;
             };
             if suspend.contains(&(index as u32)) {
+                continue;
+            }
+            // A parameter that carries a mutable capture's holder keeps its element type in the
+            // function's signature: the copy's binding would read the holder as the element.
+            if self
+                .shared_capture_parameters
+                .keys()
+                .any(|&(owner, _)| owner == index as u32)
+            {
+                continue;
+            }
+            // Entering a top-level function initializes its file, which a copy of its body would
+            // skip.
+            if !self.package_properties.is_empty()
+                && self
+                    .package_functions
+                    .iter()
+                    .any(|declared| declared.function == index as u32)
+            {
                 continue;
             }
             let mut nodes = HashSet::default();

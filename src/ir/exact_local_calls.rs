@@ -116,6 +116,18 @@ impl IrFile {
     }
 }
 
+/// The locals of `body` that hold an object the body allocated: declared once, never assigned
+/// again, and bound to an allocation beneath blocks that only produce it. Such a local is never null.
+pub(super) fn allocated_slots(ir: &IrFile, body: ExprId) -> HashSet<u32> {
+    let locals = Locals::of(ir, body);
+    locals
+        .inits
+        .iter()
+        .filter(|(_, &init)| locals.exact_class(ir, init, 0).is_some())
+        .map(|(&slot, _)| slot)
+        .collect()
+}
+
 /// What one walk over a body learns about its locals and member calls.
 struct Locals {
     /// The initializer of each local declared once with one and never assigned again.
