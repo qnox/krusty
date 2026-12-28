@@ -762,7 +762,13 @@ impl Emitter<'_> {
         (result_ty, branch_cast, uncast_smart_casts): (Ty, Option<Ty>, bool),
         code: &mut CodeBuilder,
     ) -> bool {
-        let value_class_owner = if discarded_join && branch_cast.is_none() && !is_stmt {
+        // Only a join the arms meet at an erased `Object` (an arm that is not the value class): two arms
+        // of the same value class keep the carrier join and its own discard.
+        let value_class_owner = if discarded_join
+            && branch_cast.is_none()
+            && !is_stmt
+            && crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(&result_ty))
+        {
             self.non_null_value_class_arm(body)
         } else {
             None
