@@ -71,7 +71,10 @@ fn mangling_info(
     t: &Ty,
     value_classes: &(impl ValueClassNames + ?Sized),
 ) -> krusty::jvm::inline_class::InfoForMangling {
-    let is_nullable = t.is_nullable() || t.is_ty_param() && t.upper_bound_admits_null();
+    // kotlinc reads a Java value's flexible `V!` as `V?` here, so its mangling is the nullable one.
+    let is_nullable = t.is_nullable()
+        || matches!(t.kind(), TyKind::PlatformNullable(_))
+        || t.is_ty_param() && t.upper_bound_admits_null();
     let (fq_name, is_value, is_nullable) = match erased_upper_bound(t) {
         Some(fq_name) => (
             fq_name.render(),

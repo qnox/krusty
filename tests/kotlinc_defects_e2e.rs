@@ -1110,6 +1110,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::CompanionExtensionMetadataUsesStaticFlag
         | Quirk::TailrecDotlessCallReportedAtOperator
         | Quirk::BoundFunctionReferenceNumbersReceiver
+        | Quirk::LambdaBridgeOmitsUnnamedJavaParameter
         | Quirk::ContextualFunctionReferenceUsesReceiverSlot
         | Quirk::TailrecUnitObjectReturnFollowsCall
         | Quirk::NamedArgumentsMoveUnboundCallableReferences
