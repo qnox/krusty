@@ -150,37 +150,18 @@ impl BodyLowering<'_> {
             }))))
     }
 
-    /// The type each wrapper parameter has where the forwarding call reads it: a parameter the
-    /// call widens implicitly (a `StringBuilder` passed as the `CharSequence` an extension
-    /// declares) is read at that wider type, which the declaration's own signature is checked
-    /// against. The call lowering performs the widening itself.
-    fn forwarded_parameter_types(
-        &self,
-        reference: &DeclarationReference<'_>,
-        header: &FunctionHeader,
-    ) -> Vec<Ty> {
-        let mut forwarded = header.params().to_vec();
-        let crate::metadata::klib_ir::tree::KlibIrArguments::Flat(values) =
-            &reference.access.arguments
-        else {
-            return forwarded;
-        };
-        for (slot, value) in forwarded.iter_mut().zip(values) {
-            let Some(value) = *value else { continue };
-            let expression = self.arena.expr(value);
-            if matches!(
-                expression.kind,
-                KlibIrExprKind::TypeOperator {
-                    operator: KlibIrTypeOperator::ImplicitCast,
-                    ..
-                }
-            ) {
-                if let Some(widened) = expression.ty.and_then(|ty| self.semantic(ty).ok()) {
-                    *slot = widened;
-                }
-            }
-        }
-        forwarded
+    /// Whether every wrapper parameter is the declared parameter type or a subtype of it: a
+    /// reference to an extension of a supertype (`StringBuilder::isNotEmpty`, declared on
+    /// `CharSequence`) invokes with the wider receiver's subtype. The forwarding call upcasts, as
+    /// any call does.
+    fn parameters_widen_to(&self, wrapper: &[Ty], declared: &[Ty]) -> bool {
+        wrapper.len() == declared.len()
+            && wrapper.iter().zip(declared).all(|(&actual, &expected)| {
+                actual == expected
+                    || self
+                        .linker
+                        .is_subtype(self.header.type_parameters(), actual, expected)
+            })
     }
 
     fn function_reference_invocation(
@@ -189,7 +170,6 @@ impl BodyLowering<'_> {
         header: &FunctionHeader,
     ) -> Lowered<FunctionReferenceInvocation> {
         let bound_count = usize::from(reference.receiver.is_some());
-        let forwarded = self.forwarded_parameter_types(reference, header);
         let linked = match reference.target {
             KlibIrSignature::Public(target) => self.linker.link_reference(self.ir, target)?,
             // A top-level function private to its file has no provider declaration: the unit
@@ -280,7 +260,8 @@ impl BodyLowering<'_> {
                 )
             };
         if !kind_matches
-            || (!generic && declared_params != forwarded[receiver_slot..])
+            || (!generic
+                && !self.parameters_widen_to(&header.params()[receiver_slot..], &declared_params))
             || (!generic && declared_ret != header.result())
             || declared_receiver_type != declared_receiver
             || declared.context_count != 0
@@ -298,9 +279,10 @@ impl BodyLowering<'_> {
             (declared_params.clone().into_boxed_slice(), declared_ret)
         } else {
             (
-                forwarded[receiver_slot
+                declared_params[receiver_slot
                     .max(bound_count)
-                    .max(usize::from(extension_receiver.is_some()))..]
+                    .max(usize::from(extension_receiver.is_some()))
+                    - receiver_slot..]
                     .to_vec()
                     .into_boxed_slice(),
                 declared_ret,

@@ -2259,6 +2259,22 @@ pub(super) fn run_native_against_official_producer(source: &str, stem: &str) {
     compile_native_against_official_producer(source, stem);
 }
 
+/// The same, with each library written at `version`, as a library published by an older compiler
+/// is: its serialized IR keeps the forms that compiler wrote.
+pub(super) fn run_native_against_official_producer_at_language_version(
+    source: &str,
+    stem: &str,
+    version: &str,
+) {
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the whole producer and consumer");
+    compile_native_against_official_producer_with(
+        source,
+        stem,
+        &["-language-version", version, "-api-version", version],
+    );
+}
+
 // PLATFORM-SPECIFIC: kotlinx.cinterop.convert is provided by Kotlin/Native.
 #[test]
 fn native_c_integer_conversions_link_from_an_official_klib_body() {
@@ -2360,6 +2376,14 @@ fun box(): String {
 }
 
 fn compile_native_against_official_producer(source: &str, stem: &str) {
+    compile_native_against_official_producer_with(source, stem, &[]);
+}
+
+fn compile_native_against_official_producer_with(
+    source: &str,
+    stem: &str,
+    producer_arguments: &[&str],
+) {
     let Some(target) = host() else {
         if std::env::var_os("KRUSTY_REQUIRE_NATIVE_CONFORMANCE").is_some() {
             panic!("required Native target/KLIB setup is unavailable");
@@ -2383,6 +2407,11 @@ fn compile_native_against_official_producer(source: &str, stem: &str) {
             "-module-name".to_owned(),
             producer.name.clone(),
         ];
+        arguments.extend(
+            producer_arguments
+                .iter()
+                .map(|argument| (*argument).to_owned()),
+        );
         for dependency in &producer.deps {
             let (_, library): &(String, std::path::PathBuf) = official
                 .iter()
