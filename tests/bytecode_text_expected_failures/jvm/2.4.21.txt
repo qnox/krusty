@@ -42,7 +42,6 @@ nullCheckOptimization/safeCallAndElvisChains.kt
 properties/lateinit/companionObject.kt
 properties/lateinit/companionObjectFromLambda.kt
 properties/openDataClass.kt
-statements/ifSingleBranch.kt
 stringOperations/concatDynamic.kt
 stringOperations/concatDynamicSpecialSymbols.kt
 stringOperations/concatDynamicUnit.kt
