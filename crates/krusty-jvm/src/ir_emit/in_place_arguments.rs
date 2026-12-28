@@ -1,6 +1,8 @@
 //! Emission-side admission for reading an `@InlineOnly` call's arguments in place.
 
-use krusty::ir::{Callee, IrBinOp, IrExpr, IrFile, IrIntrinsic, IrTypeOp, NullCheck};
+use krusty::ir::{
+    Callee, IrBinOp, IrBindingStability, IrExpr, IrFile, IrIntrinsic, IrTypeOp, NullCheck,
+};
 use krusty::libraries::InlineKind;
 use krusty::types::TyKind;
 
@@ -255,6 +257,10 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
         // A template is `String.valueOf`, a `StringBuilder` chain or one `invokedynamic` over
         // its parts.
         IrExpr::StringConcat(parts, ..) => arguments_movable(ir, parts, shape),
+        // `invokedynamic` over the captured values: a lambda literal stores nothing, as kotlinc's
+        // `error("${items.joinToString { it.name }}")` keeps the exception on the stack while the
+        // template is built.
+        IrExpr::Lambda { captures, .. } => arguments_movable(ir, captures, shape),
         IrExpr::KClassLiteral { value, .. } => {
             value.is_none_or(|value| evaluates_without_local_writes(ir, value, shape))
         }
@@ -289,6 +295,16 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
             operand,
             check: NullCheck::Source,
         } => evaluates_without_local_writes(ir, *operand, shape),
+        // An implicit check over a stable local reads the local again after the check, as a
+        // non-null cast does: nothing is stored, so `String(out.toByteArray(), cs)` over a
+        // platform-typed `out` keeps `new String` ahead of the argument's code.
+        IrExpr::NotNullAssert { operand, check }
+            if check.is_implicit()
+                && matches!(ir.expr(*operand), IrExpr::GetValue(_))
+                && ir.binding_read_stability.get(operand) == Some(&IrBindingStability::Stable) =>
+        {
+            true
+        }
         IrExpr::PropertyRead { receiver, .. }
         | IrExpr::EnumEntry {
             self_receiver: receiver,

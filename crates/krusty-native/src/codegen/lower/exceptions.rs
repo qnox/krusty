@@ -37,7 +37,11 @@ impl BodyLowering<'_, '_, '_> {
         arguments: &[Value],
     ) -> Result<Inst, Unsupported> {
         let call = self.builder.ins().call(func_ref, arguments);
-        self.check_pending()?;
+        let cannot_throw = super::leaf_inlining::callee_id(self.builder.func, func_ref)
+            .is_some_and(|callee| self.file.cannot_throw.contains(&callee));
+        if !cannot_throw {
+            self.check_pending()?;
+        }
         Ok(call)
     }
 
@@ -169,9 +173,12 @@ impl BodyLowering<'_, '_, '_> {
         if let Some(&handler) = self.handlers.last() {
             return handler;
         }
-        *self
-            .propagate
-            .get_or_insert_with(|| self.builder.create_block())
+        *self.propagate.get_or_insert_with(|| {
+            let block = self.builder.create_block();
+            // Leaving with an exception is the rare way out of a frame.
+            self.builder.set_cold_block(block);
+            block
+        })
     }
 
     /// The check after a call: if the callee left an exception pending, go where it goes.

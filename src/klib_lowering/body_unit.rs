@@ -47,6 +47,7 @@ mod fake_overrides;
 mod file_private_functions;
 mod host_imports;
 mod inherited_defaults;
+mod intrinsic_lookups;
 mod js_externals;
 #[cfg(test)]
 pub(crate) use fake_overrides::derive_emitted_body;
@@ -1191,17 +1192,14 @@ impl<'s> CallLinker for Linker<'_, 's> {
         Option<super::continuation_intrinsics::ContinuationIntrinsicCall>,
         KlibBodyDeclineReason,
     > {
-        let identity = match self
-            .sources
-            .bodies
-            .linked_origin(&self.active_module, signature)
-        {
-            KlibCalleeOrigin::Exact(identity) => identity,
-            // An intrinsic is a positive fact about one exact declaration; the call's own
-            // linking reports the canonical producer-origin ambiguity.
-            KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => return Ok(None),
-        };
-        self.sources.callees.continuation_intrinsic(&identity)
+        self.selected_continuation_intrinsic(signature)
+    }
+
+    fn coroutine_context(
+        &self,
+        signature: &KlibDeclarationSignature,
+    ) -> Result<bool, KlibBodyDeclineReason> {
+        self.selected_coroutine_context(signature)
     }
 
     fn unintercepted_suspension(
@@ -1209,19 +1207,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
         signature: &KlibDeclarationSignature,
     ) -> Result<Option<super::body_lowering::UninterceptedSuspensionCall>, KlibBodyDeclineReason>
     {
-        let identity = match self
-            .sources
-            .bodies
-            .linked_origin(&self.active_module, signature)
-        {
-            KlibCalleeOrigin::Exact(identity) => identity,
-            // An intrinsic is a positive fact about one exact declaration; the call's own
-            // linking reports the canonical producer-origin ambiguity.
-            KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => return Ok(None),
-        };
-        self.sources
-            .callees
-            .unintercepted_suspension(&identity, self.sources.bodies)
+        self.selected_unintercepted_suspension(signature)
     }
 
     fn sam_declaration(
@@ -1657,6 +1643,16 @@ impl<'s> CallLinker for Linker<'_, 's> {
         field: &KlibIrSymbol,
     ) -> Result<Option<StaticField>, KlibBodyDeclineReason> {
         self.static_storage(ir, field)
+    }
+
+    fn field_getter(
+        &mut self,
+        function: &KlibIrSymbol,
+        field: &KlibIrSymbol,
+    ) -> Option<KlibIrSymbol> {
+        self.sources
+            .bodies
+            .module_property_getter_of_field(&self.active_module, function, field)
     }
 
     fn singleton(
@@ -2286,29 +2282,6 @@ impl<'s> Linker<'_, 's> {
             vararg: parameter_vararg(declaration),
             edge: self.external_member_edge(identity)?,
         })
-    }
-
-    /// The exact declaration of the `indices` getter a loop calls, which dependency preparation
-    /// reached as the loop's edge.
-    fn indices_getter_identity(
-        &self,
-        getter: &KlibAccessorIdSignature,
-    ) -> Result<KlibDependencyCallable, KlibBodyDeclineReason> {
-        let signature = KlibDeclarationSignature::Accessor(getter.clone());
-        match self
-            .sources
-            .bodies
-            .callee_origin(&self.active_module, &signature)
-        {
-            KlibCalleeOrigin::Exact(identity) => Ok(identity),
-            // Dependency preparation omitted this getter's edge: the loop is not one this unit counts.
-            KlibCalleeOrigin::Missing => Err(KlibBodyDeclineReason::UnsupportedOperation(
-                "a `for` loop over an `indices` getter without a provider declaration",
-            )),
-            KlibCalleeOrigin::Ambiguous => Err(KlibBodyDeclineReason::AmbiguousCalleeOrigin(
-                Box::new(getter.property().clone()),
-            )),
-        }
     }
 
     /// A call of the value class member `selected`, which this unit emits as a member of its
