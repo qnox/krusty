@@ -6,11 +6,49 @@
 //! completes, which a target needs to know to leave the frame's value position unreachable.
 
 use super::{for_each_child, ExprId, IrConst, IrExpr, IrFile};
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+/// The `break`s one evaluation of an expression can reach: an unlabelled one, and the labelled
+/// ones by label.
+#[derive(Clone, Default)]
+pub(super) struct Exits<'a> {
+    unlabeled: bool,
+    labels: Vec<&'a str>,
+}
+
+impl<'a> Exits<'a> {
+    fn merge(&mut self, other: Exits<'a>) {
+        self.unlabeled |= other.unlabeled;
+        for label in other.labels {
+            if !self.labels.contains(&label) {
+                self.labels.push(label);
+            }
+        }
+    }
+
+    /// Whether a `break` of the loop labelled `label` is among them.
+    fn leaves(&self, label: Option<&str>) -> bool {
+        self.unlabeled || label.is_some_and(|label| self.labels.contains(&label))
+    }
+}
+
+/// The exits of every expression one query has walked. A query reads one immutable file, so a
+/// result cannot go stale; each expression is walked once, however deeply loops nest.
+pub(super) type LoopExitsWalked<'a> = RefCell<HashMap<ExprId, Exits<'a>>>;
 
 impl IrFile {
     /// Whether `expression` is a `while (true)` loop that no reachable `break` leaves, so that
     /// evaluating it never completes normally.
     pub fn loop_never_exits(&self, expression: ExprId) -> bool {
+        self.never_exits(expression, &LoopExitsWalked::default())
+    }
+
+    pub(super) fn never_exits<'a>(
+        &'a self,
+        expression: ExprId,
+        walked: &LoopExitsWalked<'a>,
+    ) -> bool {
         let IrExpr::While {
             cond,
             body,
@@ -24,49 +62,54 @@ impl IrFile {
         // A counted loop whose counter can overflow leaves from its update, the guard that
         // breaks once the counter reaches the last value.
         matches!(self.expr(*cond), IrExpr::Const(IrConst::Boolean(true)))
-            && !self.reaches_exit(*body, label.as_deref(), true)
-            && !update.is_some_and(|update| self.reaches_exit(update, label.as_deref(), true))
+            && !self.exits(*body, walked).leaves(label.as_deref())
+            && !update.is_some_and(|update| self.exits(update, walked).leaves(label.as_deref()))
     }
 
-    /// Whether evaluating `expression` can reach a `break` leaving the loop labelled `label`, or,
-    /// while `unlabeled` holds, an unlabelled `break` of that loop. A statement after one that
-    /// always diverges is never reached.
-    fn reaches_exit(&self, expression: ExprId, label: Option<&str>, unlabeled: bool) -> bool {
+    /// The `break`s evaluating `expression` can reach. A statement after one that always diverges
+    /// is never reached, and an unlabelled `break` inside a nested loop leaves that loop.
+    fn exits<'a>(&'a self, expression: ExprId, walked: &LoopExitsWalked<'a>) -> Exits<'a> {
+        if let Some(known) = walked.borrow().get(&expression) {
+            return known.clone();
+        }
+        let mut reached = Exits::default();
         match self.expr(expression) {
-            IrExpr::Break { label: None, .. } => unlabeled,
+            IrExpr::Break { label: None, .. } => reached.unlabeled = true,
             IrExpr::Break {
                 label: Some(target),
                 ..
-            } => label == Some(target.as_str()),
+            } => reached.labels.push(target.as_str()),
             IrExpr::Block { stmts, value } => {
+                let mut diverged = false;
                 for &statement in stmts {
-                    if self.reaches_exit(statement, label, unlabeled) {
-                        return true;
-                    }
-                    if self.expr_discarding_diverges_by(statement, &|leaf, _| {
-                        self.loop_never_exits(leaf)
-                    }) {
-                        return false;
+                    reached.merge(self.exits(statement, walked));
+                    if self.diverges_walk(
+                        statement,
+                        true,
+                        &|_| true,
+                        &|leaf, _| self.never_exits(leaf, walked),
+                        walked,
+                    ) {
+                        diverged = true;
+                        break;
                     }
                 }
-                value.is_some_and(|value| self.reaches_exit(value, label, unlabeled))
+                if let Some(value) = value.filter(|_| !diverged) {
+                    reached.merge(self.exits(value, walked));
+                }
             }
-            // An unlabelled `break` inside a nested loop leaves that loop.
             IrExpr::While { .. } => {
-                let mut reaches = false;
                 for_each_child(&self.exprs, expression, &mut |child| {
-                    reaches |= self.reaches_exit(child, label, false);
+                    reached.merge(self.exits(child, walked));
                 });
-                reaches
+                reached.unlabeled = false;
             }
-            _ => {
-                let mut reaches = false;
-                for_each_child(&self.exprs, expression, &mut |child| {
-                    reaches |= self.reaches_exit(child, label, unlabeled);
-                });
-                reaches
-            }
+            _ => for_each_child(&self.exprs, expression, &mut |child| {
+                reached.merge(self.exits(child, walked));
+            }),
         }
+        walked.borrow_mut().insert(expression, reached.clone());
+        reached
     }
 }
 
@@ -110,6 +153,16 @@ mod tests {
             value: None,
         });
         assert!(ir.expr_diverges_by(outer, &|leaf, _| ir.loop_never_exits(leaf)));
+    }
+
+    #[test]
+    fn endless_loops_nested_deeply_are_decided_in_linear_time() {
+        let mut ir = IrFile::default();
+        let mut nested = frame(&mut ir, Vec::new());
+        for _ in 0..2000 {
+            nested = frame(&mut ir, vec![nested]);
+        }
+        assert!(ir.loop_never_exits(nested));
     }
 
     #[test]
