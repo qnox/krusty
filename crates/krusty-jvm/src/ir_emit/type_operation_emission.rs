@@ -1318,12 +1318,7 @@ impl Emitter<'_> {
                     // The success branch of a safe cast writes the cast the safe cast itself is.
                     && !matches!(
                         self.ir.expr(operand),
-                        IrExpr::GetValue(slot) if self.ir.safe_cast_temporaries.iter().any(
-                            |&declaration| matches!(
-                                self.ir.expr(declaration),
-                                IrExpr::Variable { index, .. } if index == slot
-                            )
-                        )
+                        IrExpr::GetValue(slot) if self.safe_cast_locals.contains(slot)
                     )
             })
     }
