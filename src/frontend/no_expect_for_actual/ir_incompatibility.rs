@@ -25,67 +25,25 @@ pub(in crate::frontend) fn report_ir_unactualized_members(
     if !session.actualizes_past_frontend_errors() || owed.is_empty() {
         return;
     }
-    let sites = super::ambiguous::member_sites(files, headers);
+    let naming = Naming {
+        sites: super::ambiguous::member_sites(files, headers),
+        headers,
+        session,
+        target,
+        modules,
+    };
+    let sites = &naming.sites;
     for entry in owed {
         let Some(actual) = headers.declarations.anchor(entry.classifier) else {
             continue;
         };
-        // The classifier owing members and every classifier enclosing it are incompatible: a
-        // top-level one at its `expect` keyword, a nested one at the name it wrote.
-        let mut enclosing = vec![entry.expect];
-        while let Some(owner) = enclosing
-            .last()
-            .and_then(|&id| headers.declarations.anchor(id))
-            .and_then(|anchor| anchor.owner)
-        {
-            if headers
-                .declarations
-                .anchor(owner)
-                .is_none_or(|anchor| anchor.kind != crate::fir::DeclarationKind::Classifier)
-            {
-                break;
-            }
-            enclosing.push(owner);
-        }
-        for &classifier in &enclosing {
-            let Some(anchor) = headers.declarations.anchor(classifier) else {
-                continue;
-            };
-            let site = sites.get(&classifier);
-            let Some(position) = headers
-                .expect_keywords
-                .get(&classifier)
-                .copied()
-                .or_else(|| site.map(|site| site.name))
-            else {
-                continue;
-            };
-            let name = headers
-                .stubs
-                .iter()
-                .find(|stub| stub.id == classifier)
-                .and_then(|stub| stub.lookup_name)
-                .and_then(|name| headers.lookup_names.get(name))
-                .or_else(|| site.map(|site| site.member.as_str()))
-                .unwrap_or("<anonymous>");
-            diags.set_file(anchor.source.raw());
-            diags.error_named_kind(
-                position,
-                DiagnosticKind::Actualization,
-                crate::diag::names::EXPECT_ACTUAL_IR_INCOMPATIBILITY,
-                crate::diagnostic_wording::expect_actual_ir_incompatibility(
-                    session.reference(),
-                    &crate::diagnostic_wording::IrIncompatiblePair {
-                        name,
-                        package: headers.sources.get(anchor.source).map(|file| file.package),
-                        expect_module: &modules.of_source(anchor.source.raw()),
-                        actual_module: &modules.of_source(actual.source.raw()),
-                    },
-                    crate::diagnostic_wording::CLASS_SCOPES_REASON,
-                    target,
-                ),
-            );
-        }
+        report_incompatible_classifiers_from(
+            &naming,
+            entry.expect,
+            actual.source,
+            crate::diagnostic_wording::CLASS_SCOPES_REASON,
+            diags,
+        );
         for member in &entry.expected {
             let Some(site) = sites.get(&member.declaration) else {
                 continue;
@@ -225,5 +183,184 @@ pub(in crate::frontend) fn report_mismatched_callables(
                 target,
             ),
         );
+    }
+}
+
+/// What naming an incompatible `expect` reads: where each member is, the headers, and how a module
+/// is spelled.
+struct Naming<'a> {
+    sites: crate::fx_hash::HashMap<crate::fir::DeclarationId, super::ambiguous::MemberSite>,
+    headers: &'a crate::fir::StreamedHeaderModule,
+    session: &'a Session,
+    target: crate::compilation_target::CompilationTarget,
+    modules: &'a ModuleNames<'a>,
+}
+
+/// Names the `expect` classifier `start` and every classifier enclosing it as incompatible with the
+/// declaration in `actual_source`: a top-level one at its `expect` keyword, a nested one at the name
+/// it wrote.
+fn report_incompatible_classifiers_from(
+    naming: &Naming<'_>,
+    start: crate::fir::DeclarationId,
+    actual_source: crate::fir::SourceFileId,
+    reason: &str,
+    diags: &mut DiagSink,
+) {
+    let Naming {
+        sites,
+        headers,
+        session,
+        target,
+        modules,
+    } = naming;
+    let target = *target;
+    let mut enclosing = vec![start];
+    while let Some(owner) = enclosing
+        .last()
+        .and_then(|&id| headers.declarations.anchor(id))
+        .and_then(|anchor| anchor.owner)
+    {
+        if headers
+            .declarations
+            .anchor(owner)
+            .is_none_or(|anchor| anchor.kind != crate::fir::DeclarationKind::Classifier)
+        {
+            break;
+        }
+        enclosing.push(owner);
+    }
+    for &classifier in &enclosing {
+        let Some(anchor) = headers.declarations.anchor(classifier) else {
+            continue;
+        };
+        let site = sites.get(&classifier);
+        let Some(position) = headers
+            .expect_keywords
+            .get(&classifier)
+            .copied()
+            .or_else(|| site.map(|site| site.name))
+        else {
+            continue;
+        };
+        let name = headers
+            .stubs
+            .iter()
+            .find(|stub| stub.id == classifier)
+            .and_then(|stub| stub.lookup_name)
+            .and_then(|name| headers.lookup_names.get(name))
+            .or_else(|| site.map(|site| site.member.as_str()))
+            .unwrap_or("<anonymous>");
+        diags.set_file(anchor.source.raw());
+        diags.error_named_kind(
+            position,
+            DiagnosticKind::Actualization,
+            crate::diag::names::EXPECT_ACTUAL_IR_INCOMPATIBILITY,
+            crate::diagnostic_wording::expect_actual_ir_incompatibility(
+                session.reference(),
+                &crate::diagnostic_wording::IrIncompatiblePair {
+                    name,
+                    package: headers.sources.get(anchor.source).map(|file| file.package),
+                    expect_module: &modules.of_source(anchor.source.raw()),
+                    actual_module: &modules.of_source(actual_source.raw()),
+                },
+                reason,
+                target,
+            ),
+        );
+    }
+}
+
+/// Names each `expect` callable whose `actual` differs from it only in a way kotlinc checks after
+/// pairing the two, and the classifiers around a member. A top-level callable is named at its
+/// `expect` keyword and a member at its own name.
+pub(in crate::frontend) fn report_weak_incompatibilities(
+    results: &crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::fir::DeclarationId>,
+    files: &[crate::ast::File],
+    headers: &crate::fir::StreamedHeaderModule,
+    session: &Session,
+    target: crate::compilation_target::CompilationTarget,
+    modules: &ModuleNames<'_>,
+    diags: &mut DiagSink,
+) {
+    if !session.actualizes_past_frontend_errors() || results.is_empty() {
+        return;
+    }
+    let naming = Naming {
+        sites: super::ambiguous::member_sites(files, headers),
+        headers,
+        session,
+        target,
+        modules,
+    };
+    let sites = &naming.sites;
+    let mut pairs = results.iter().collect::<Vec<_>>();
+    pairs.sort_by_key(|(actual, expect)| (**expect, **actual));
+    for (&actual, &expect) in pairs {
+        let (Some(actual_anchor), Some(expect_anchor)) = (
+            headers.declarations.anchor(actual),
+            headers.declarations.anchor(expect),
+        ) else {
+            continue;
+        };
+        let reason = crate::diagnostic_wording::RETURN_TYPE_REASON;
+        let name = match expect_anchor.owner {
+            None => {
+                let (Some(&keyword), Some(stub)) = (
+                    headers.expect_keywords.get(&expect),
+                    headers.stubs.iter().find(|stub| stub.id == expect),
+                ) else {
+                    continue;
+                };
+                let name = stub
+                    .lookup_name
+                    .and_then(|name| headers.lookup_names.get(name))
+                    .unwrap_or("<anonymous>");
+                (keyword, name.to_string(), None)
+            }
+            Some(owner) => {
+                let Some(site) = sites.get(&expect) else {
+                    continue;
+                };
+                (
+                    site.name,
+                    crate::diagnostic_wording::member_display(
+                        session.reference(),
+                        site.owner.as_deref(),
+                        &site.member,
+                    ),
+                    Some(owner),
+                )
+            }
+        };
+        let (position, name, owner) = name;
+        diags.set_file(expect_anchor.source.raw());
+        diags.error_named_kind(
+            position,
+            DiagnosticKind::Actualization,
+            crate::diag::names::EXPECT_ACTUAL_IR_INCOMPATIBILITY,
+            crate::diagnostic_wording::expect_actual_ir_incompatibility(
+                session.reference(),
+                &crate::diagnostic_wording::IrIncompatiblePair {
+                    name: &name,
+                    package: headers
+                        .sources
+                        .get(expect_anchor.source)
+                        .map(|file| file.package),
+                    expect_module: &modules.of_source(expect_anchor.source.raw()),
+                    actual_module: &modules.of_source(actual_anchor.source.raw()),
+                },
+                reason,
+                target,
+            ),
+        );
+        if let Some(owner) = owner {
+            report_incompatible_classifiers_from(
+                &naming,
+                owner,
+                actual_anchor.source,
+                crate::diagnostic_wording::CLASS_SCOPES_REASON,
+                diags,
+            );
+        }
     }
 }

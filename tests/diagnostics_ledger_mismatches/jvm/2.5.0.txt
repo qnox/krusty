@@ -2675,8 +2675,6 @@ compiler/testData/diagnostics/tests/inference/pcla/issues/kt63841.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt64222.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt67875.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt67993.kt
-compiler/testData/diagnostics/tests/inference/pcla/issues/kt72238.kt
-compiler/testData/diagnostics/tests/inference/pcla/issues/kt72272.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt74819f.kt
 compiler/testData/diagnostics/tests/inference/pcla/lambdaBelongsToOuterCallUnitConstraint.kt
 compiler/testData/diagnostics/tests/inference/pcla/lambdaParameterForBareTypeEarlyFixationAffectsBehavior.kt
@@ -2704,7 +2702,6 @@ compiler/testData/diagnostics/tests/inference/pcla/stubTypes/nullability.kt
 compiler/testData/diagnostics/tests/inference/pcla/stubTypes/stubTypeReceiverRestriction.kt
 compiler/testData/diagnostics/tests/inference/pcla/stubTypes/stubTypeReceiverRestrictionDisabled.kt
 compiler/testData/diagnostics/tests/inference/pcla/substitutedSyntheticPropertyUsage.kt
-compiler/testData/diagnostics/tests/inference/pcla/unitElvisWithRun.kt
 compiler/testData/diagnostics/tests/inference/possibleCycleOnConstraints.kt
 compiler/testData/diagnostics/tests/inference/publicApproximation/intersectionAfterSmartCastInLambdaReturn.kt
 compiler/testData/diagnostics/tests/inference/publicApproximation/intersectionLocations.kt
@@ -3702,7 +3699,6 @@ compiler/testData/diagnostics/tests/multiplatform/optionalExpectationDiagnostics
 compiler/testData/diagnostics/tests/multiplatform/packageConflictsWithClassifierInMultiplatform.kt
 compiler/testData/diagnostics/tests/multiplatform/privateTopLevelDeclarations.kt
 compiler/testData/diagnostics/tests/multiplatform/referenceWithVararg.kt
-compiler/testData/diagnostics/tests/multiplatform/returnTypeVsGenericsUpperBoundIncompatibility.kt
 compiler/testData/diagnostics/tests/multiplatform/scopes/actualFakeOverride_defaultParamsIncompatibility.kt
 compiler/testData/diagnostics/tests/multiplatform/scopes/actualFakeOverride_substitutionFakeOverride.kt
 compiler/testData/diagnostics/tests/multiplatform/scopes/actualFakeOverride_transitiveFakeOverrides_incompatible.kt
