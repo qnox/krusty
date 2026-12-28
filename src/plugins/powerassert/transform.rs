@@ -342,26 +342,13 @@ impl<'a, 'b> Extraction<'a, 'b> {
             } if stmts.is_empty() => return self.visit(value),
             // `a?.b` is one operation on `a`: kotlinc's plugin takes the receiver apart, leaves
             // what the guarded selector reads, and draws the result under the selector.
-            IrExpr::Block {
-                ref stmts,
-                value: Some(guarded),
-            } if self.ir.safe_calls.contains(&expression) => {
-                // A comparison folded into the guard is no longer the call that was written.
-                let (
-                    Some(IrExpr::Variable {
-                        init: Some(receiver),
-                        ..
-                    }),
-                    IrExpr::When {
-                        origin: IrWhenOrigin::SafeCallGuard { .. },
-                        ..
-                    },
-                ) = (
-                    stmts.first().map(|&stmt| &self.ir.exprs[stmt as usize]),
-                    &self.ir.exprs[guarded as usize],
-                )
+            IrExpr::Block { ref stmts, .. } if self.ir.safe_calls.contains(&expression) => {
+                let Some(IrExpr::Variable {
+                    init: Some(receiver),
+                    ..
+                }) = stmts.first().map(|&stmt| &self.ir.exprs[stmt as usize])
                 else {
-                    return Err("a safe call compared with a primitive");
+                    return Err("this safe call");
                 };
                 self.extract(*receiver)?;
                 Draw::At(self.selector(expression)?)

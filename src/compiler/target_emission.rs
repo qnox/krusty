@@ -536,6 +536,10 @@ pub(super) fn lower_checked_file<B: Backend>(
 ) -> Vec<Artifact> {
     use crate::compilation_target::CompilationTarget;
     let target = backend.compilation_target();
+    // Equality with a safe-call operand short-circuits the other operand when the receiver is
+    // null. Record that source evaluation order in common IR before the backend consumes it, and
+    // after compiler plugins have seen the comparison as written.
+    crate::fir_lower::fold_safe_call_equalities(&mut file.ir);
     if matches!(
         target,
         CompilationTarget::Native | CompilationTarget::WasmJs | CompilationTarget::WasmWasi
