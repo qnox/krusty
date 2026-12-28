@@ -1488,6 +1488,16 @@ impl Emitter<'_> {
         .then_some(line)
     }
 
+    /// Whether the variable `declaration` is bound straight from a local's read: the read is the
+    /// first instruction of its store, where the call's line starts.
+    fn binds_local_read(&self, declaration: u32) -> bool {
+        matches!(
+            self.ir.expr(declaration),
+            IrExpr::Variable { init: Some(init), .. }
+                if matches!(self.ir.expr(*init), IrExpr::GetValue(_))
+        )
+    }
+
     /// The inline callable's parameters bound before an external expansion's first frame marker hold
     /// the call's operands. kotlinc's `genValueAndPut` stores each straight into its parameter
     /// slot, with no line of its own, as a same-module call's operands are bound
@@ -1505,6 +1515,26 @@ impl Emitter<'_> {
         };
         if index < opening.marker_index {
             if opening.binds_operands {
+                self.copied_operand_binding = Some(statement);
+            } else if matches!(
+                self.ir.debug_local_provenance(statement),
+                Some(IrDebugLocalProvenance::InlineLambdaParameter { .. })
+            ) && !code.is_dead()
+            {
+                // The lambda's parameter takes the call's operand ahead of the frame marker, and
+                // the call's line starts at that store, after the operand's own lines.
+                if let Some(line) = opening.line {
+                    if self.binds_local_read(statement) {
+                        self.mark_expression_line(opening.block, line, code);
+                        self.operand_lines.receiver_line_written = Some(statement);
+                    } else {
+                        self.operand_lines.value_class_receiver_line = Some((opening.block, line));
+                    }
+                }
+            } else if self.ir.debug_local_provenance(statement).is_none()
+                && self.ir.call_operand_bindings.contains(&statement)
+            {
+                // The call's receiver is stored into its parameter slot with no line of its own.
                 self.copied_operand_binding = Some(statement);
             } else if opening.receiver_anchor == Some(index) && !code.is_dead() {
                 // In a direct lambda expansion, the receiver load starts the call's line.
