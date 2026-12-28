@@ -140,7 +140,7 @@ impl FileLowering<'_> {
             if let Some(inner) = frame_class(self, construction) {
                 let kept = reads.get(field).is_none_or(|uses| {
                     uses.iter()
-                        .all(|&(read, reader)| use_cannot_keep(ir, reader, read, inner))
+                        .all(|&(read, reader)| use_cannot_keep(ir, reader, read, inner, true))
                 });
                 if kept {
                     let layout = self.model.layout(inner);
