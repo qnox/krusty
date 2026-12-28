@@ -818,7 +818,7 @@ impl Emitter<'_> {
                                             || self
                                                 .operand_lines
                                                 .value_class_receiver_line
-                                                .is_some();
+                                                .is_some_and(|(owner, ..)| owner == declaration);
                                     let adaptation = match self
                                         .reference_slot_operand(initializer, slot_ty)
                                         .filter(|&uncast| {
@@ -836,8 +836,10 @@ impl Emitter<'_> {
                                         ),
                                     };
                                     self.operand_lines.suppress_unsigned_local_line = saved;
-                                    if let Some((block, line)) =
-                                        self.operand_lines.value_class_receiver_line.take()
+                                    if let Some((_, block, line)) = self
+                                        .operand_lines
+                                        .value_class_receiver_line
+                                        .take_if(|(owner, ..)| *owner == declaration)
                                     {
                                         self.mark_expression_line(block, line, code);
                                         self.operand_lines.receiver_line_written =
@@ -927,7 +929,11 @@ impl Emitter<'_> {
             && !default_value
             && !is_defaulted_parameter(self.ir, declaration);
         // A call line still pending for this store, for an initializer that took another path.
-        if let Some((block, line)) = self.operand_lines.value_class_receiver_line.take() {
+        if let Some((_, block, line)) = self
+            .operand_lines
+            .value_class_receiver_line
+            .take_if(|(owner, ..)| *owner == declaration)
+        {
             self.mark_expression_line(block, line, code);
             self.operand_lines.receiver_line_written = Some(declaration);
         }

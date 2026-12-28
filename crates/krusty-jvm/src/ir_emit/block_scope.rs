@@ -1561,7 +1561,8 @@ impl Emitter<'_> {
                         self.mark_expression_line(opening.block, line, code);
                         self.operand_lines.receiver_line_written = Some(statement);
                     } else if !self.binds_local_read(statement) {
-                        self.operand_lines.value_class_receiver_line = Some((opening.block, line));
+                        self.operand_lines.value_class_receiver_line =
+                            Some((statement, opening.block, line));
                     }
                 }
             } else if self.ir.debug_local_provenance(statement).is_none()
@@ -1577,7 +1578,8 @@ impl Emitter<'_> {
                 // inliner erases, so the line starts at that store.
                 if let Some(line) = opening.line {
                     if self.receiver_stores_value_class_local(statement) {
-                        self.operand_lines.value_class_receiver_line = Some((opening.block, line));
+                        self.operand_lines.value_class_receiver_line =
+                            Some((statement, opening.block, line));
                     } else {
                         self.mark_expression_line(opening.block, line, code);
                     }

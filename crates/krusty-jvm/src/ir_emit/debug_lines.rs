@@ -42,9 +42,10 @@ pub(super) struct OperandLines {
     /// The inline call a `when` arm yields as a value: its `Unit` is materialized for the join, so
     /// the call's line resumes before it. A `Unit` nothing consumes marks no line there.
     pub(super) unit_value_arm: Option<ExprId>,
-    /// The call line a value class local receiver marks at its store, the block it belongs to
-    /// and the line (see [`Emitter::loads_value_class_local_receiver`]).
-    pub(super) value_class_receiver_line: Option<(ExprId, u32)>,
+    /// The call line marked at a receiver's or lambda parameter's store: the declaration that
+    /// takes it (an operand of the receiver that declares locals of its own does not), the block
+    /// it belongs to and the line (see [`Emitter::loads_value_class_local_receiver`]).
+    pub(super) value_class_receiver_line: Option<(ExprId, ExprId, u32)>,
     /// The receiver variable whose store the call line was just marked at: its initializer's own
     /// line is not marked again ahead of the store.
     pub(super) receiver_line_written: Option<ExprId>,
