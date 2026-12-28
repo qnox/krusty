@@ -649,8 +649,15 @@ mod tests {
 /// `source` parameters are the declaration's own, and what follows is the tail a compiler plugin
 /// appended. Empty when the entry has none, or does not begin with the source parameters.
 fn compiled_synthetic_parameters(descriptor: &str, source: usize) -> Box<[crate::types::Ty]> {
-    crate::jvm::jvm_libraries::parse_method_desc(descriptor)
-        .map(|(entry, _)| entry.into_iter().skip(source).collect())
+    // Only the tail is typed: nearly every entry ends with its source parameters.
+    crate::jvm::names::parse_method_descriptor(descriptor)
+        .map(|(entry, _)| {
+            entry
+                .into_iter()
+                .skip(source)
+                .map(crate::jvm::jvm_libraries::declared_desc_to_ty)
+                .collect()
+        })
         .unwrap_or_default()
 }
 
