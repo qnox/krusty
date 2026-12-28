@@ -323,6 +323,17 @@ impl Emitter<'_> {
         }
     }
 
+    /// Claim the result slot of an inlined `return` whose value `code` has just left on the stack.
+    pub(super) fn activate_stored_inline_return_result(
+        &mut self,
+        value: u32,
+        ty: Ty,
+        code: &CodeBuilder,
+    ) -> u16 {
+        let on_empty_stack = code.stack_height() == i32::from(slot_words(ty));
+        self.activate_inline_return_frame_result(value, ty, on_empty_stack)
+    }
+
     /// Claim a deferred result slot after the expression producing its first value has closed its
     /// nested local scopes. Ordinary locals already occupy their frame entry and keep their slot.
     ///

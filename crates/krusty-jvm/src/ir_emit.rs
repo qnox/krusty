@@ -4602,9 +4602,7 @@ impl<'a> Emitter<'a> {
                         self.emit_adapted_assignment_operand(value, jt, deferred, code);
                         // An inlined `return` stores on the return's line, after the value.
                         self.mark_expression_start(e, code);
-                        let on_empty_stack = code.stack_height() == i32::from(slot_words(jt));
-                        let slot =
-                            self.activate_inline_return_frame_result(var, jt, on_empty_stack);
+                        let slot = self.activate_stored_inline_return_result(var, jt, code);
                         self.store_frame_result(e, jt, slot, code);
                     }
                 }
