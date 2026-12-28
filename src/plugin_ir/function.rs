@@ -150,6 +150,8 @@ pub(super) fn encode_declared_function(
         name,
         visibility,
         modality,
+        is_operator: syntax.is_operator(),
+        is_infix: syntax.is_infix(),
         parameters,
         return_type,
         body: None,
@@ -242,7 +244,7 @@ pub(super) fn encode_function(
 }
 
 /// The first modifier of `function` that [`FunctionIr`] does not carry, which kotlinc's IR records.
-/// The others it could write are refused before this: `operator` and `infix` need a receiver,
+/// `operator` and `infix` are carried. The others it could write are refused before this:
 /// `external` has no body, `inline` is not checked as an ordinary body, and `actual` needs a
 /// multiplatform module.
 fn modifier(function: &FunDecl) -> Option<&'static str> {

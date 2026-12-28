@@ -186,6 +186,8 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             visibility = pending.visibility
             origin = IrDeclarationOrigin.DEFINED
             modality = pending.modality
+            isOperator = pending.isOperator
+            isInfix = pending.isInfix
         }
         function.parent = parent
         function.annotations = pending.annotations.map { it() }
@@ -438,6 +440,8 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         val name: String,
         val visibility: DescriptorVisibility,
         val modality: Modality,
+        val isOperator: Boolean,
+        val isInfix: Boolean,
         val parameters: List<Parameter>,
         val returnType: (IrSimpleFunction?) -> IrType,
         val annotations: List<() -> IrAnnotation>,
@@ -530,11 +534,15 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         val name = readString()
         val visibility = readVisibility()
         val modality = readModality()
+        val isOperator = readBoolean()
+        val isInfix = readBoolean()
         val parameters = readParameters()
         val returnType = readTypeNode()
         val annotations = readList { readAnnotation(start, end) }
         val body = if (readBoolean()) BodyReader(readBody()) else null
-        return PendingFunction(start, end, name, visibility, modality, parameters, returnType, annotations, body)
+        return PendingFunction(
+            start, end, name, visibility, modality, isOperator, isInfix, parameters, returnType, annotations, body,
+        )
     }
 
     private fun DataInputStream.readParameters(): List<Parameter> =

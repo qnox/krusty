@@ -143,6 +143,8 @@ pub struct FunctionIr {
     pub name: String,
     pub visibility: Visibility,
     pub modality: Modality,
+    pub is_operator: bool,
+    pub is_infix: bool,
     pub parameters: Vec<ParameterIr>,
     pub return_type: TypeIdentity,
     /// In source order.

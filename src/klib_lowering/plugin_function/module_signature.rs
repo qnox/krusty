@@ -149,6 +149,8 @@ mod tests {
             name: "check".to_string(),
             visibility: Visibility::Public,
             modality: Modality::Final,
+            is_operator: false,
+            is_infix: false,
             parameters: vec![ParameterIr {
                 span,
                 name: "ok".to_string(),
@@ -181,6 +183,8 @@ mod tests {
             name: "helper".to_string(),
             visibility: Visibility::Private,
             modality: Modality::Final,
+            is_operator: false,
+            is_infix: false,
             parameters: Vec::new(),
             return_type: class("kotlin", "Unit"),
             annotations: Vec::new(),
@@ -208,6 +212,8 @@ mod tests {
             name: "take".to_string(),
             visibility: Visibility::Public,
             modality: Modality::Final,
+            is_operator: false,
+            is_infix: false,
             parameters: vec![ParameterIr {
                 span,
                 name: "text".to_string(),

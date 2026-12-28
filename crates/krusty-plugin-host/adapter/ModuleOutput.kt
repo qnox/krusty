@@ -380,6 +380,8 @@ internal class ModuleWriter(
         writeString(function.name.asString())
         writeVisibility(function, function.visibility)
         writeModality(function, function.modality)
+        writeBoolean(function.isOperator)
+        writeBoolean(function.isInfix)
         if (function.typeParameters.isNotEmpty()) throw uncovered(function, "a function with type parameters")
         if (function.overriddenSymbols.isNotEmpty()) throw uncovered(function, "an overriding function")
         checkFunctionShape(function, ownerClass)
@@ -419,8 +421,6 @@ internal class ModuleWriter(
         val modifiers = listOfNotNull(
             "inline".takeIf { function.isInline },
             "suspend".takeIf { function.isSuspend },
-            "operator".takeIf { function.isOperator },
-            "infix".takeIf { function.isInfix },
             "tailrec".takeIf { function.isTailrec },
             "external".takeIf { function.isExternal },
             "expect".takeIf { function.isExpect },
@@ -573,6 +573,7 @@ internal class ModuleWriter(
                 if (lambda.typeParameters.isNotEmpty()) throw uncovered(lambda, "a generic lambda")
                 if (lambda.annotations.isNotEmpty()) throw uncovered(lambda, "an annotated lambda")
                 checkFunctionShape(lambda, null)
+                if (lambda.isOperator || lambda.isInfix) throw uncovered(lambda, "an operator or infix lambda")
                 val lambdaBody = lambda.body as? IrBlockBody
                     ?: throw uncovered(lambda, "a lambda without a block body")
                 writeByte(7)

@@ -24,6 +24,18 @@ abstract class Base(val seed: Int) {
     fun run(): Int = start()
 }
 
+interface Items {
+    operator fun get(index: Int): Int
+
+    infix fun merge(other: Int): Int
+}
+
+class Bag(val size: Int) {
+    operator fun plus(other: Bag): Int = size + other.size
+
+    infix fun grow(by: Int): Int = size + by
+}
+
 open class Plain {
     open fun value(): Int = 1
 }

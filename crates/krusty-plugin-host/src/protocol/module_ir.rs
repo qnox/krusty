@@ -87,6 +87,8 @@ fn put_function(payload: &mut Vec<u8>, function: &FunctionIr) {
     put_str(payload, &function.name);
     put_visibility(payload, function.visibility);
     put_modality(payload, function.modality);
+    payload.push(u8::from(function.is_operator));
+    payload.push(u8::from(function.is_infix));
     put_list(payload, &function.parameters, put_parameter);
     put_type(payload, &function.return_type);
     put_list(payload, &function.annotations, put_annotation);
@@ -479,6 +481,8 @@ fn read_function(payload: &mut Payload) -> io::Result<FunctionIr> {
         name: payload.string()?,
         visibility: read_visibility(payload)?,
         modality: read_modality(payload)?,
+        is_operator: payload.byte()? != 0,
+        is_infix: payload.byte()? != 0,
         parameters: payload.list(read_parameter)?,
         return_type: read_type(payload)?,
         annotations: payload.list(read_annotation)?,
@@ -696,6 +700,8 @@ mod tests {
                     name: "f".into(),
                     visibility: Visibility::Private,
                     modality: Modality::Final,
+                    is_operator: false,
+                    is_infix: false,
                     parameters: Vec::new(),
                     return_type: int(),
                     annotations: Vec::new(),
@@ -724,10 +730,11 @@ mod tests {
         put_str(&mut expected, "/a.kt");
         put_str(&mut expected, "");
         put_str(&mut expected, "fun f() = 7");
-        // One function, its offsets, its name, private, final, no parameters.
+        // One function, its offsets, its name, private, final, neither operator nor infix, no
+        // parameters.
         expected.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 11]);
         put_str(&mut expected, "f");
-        expected.extend_from_slice(&[2, 0, 0, 0, 0, 0]);
+        expected.extend_from_slice(&[2, 0, 0, 0, 0, 0, 0, 0]);
         put_type(&mut expected, &int);
         // No annotations.
         expected.extend_from_slice(&[0, 0, 0, 0]);
@@ -967,6 +974,8 @@ mod tests {
                 name: "helper".into(),
                 visibility: Visibility::Protected,
                 modality: Modality::Final,
+                is_operator: false,
+                is_infix: false,
                 parameters: Vec::new(),
                 return_type: int.clone(),
                 annotations: Vec::new(),

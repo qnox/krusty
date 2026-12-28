@@ -456,6 +456,8 @@ fn verify_signature(
 ) -> Result<(), (SourceFileId, String)> {
     if output.name != input.name
         || output.modality != input.modality
+        || output.is_operator != input.is_operator
+        || output.is_infix != input.is_infix
         || output.body.is_some() != input.body.is_some()
         || output.visibility != input.visibility
         || output.parameters != input.parameters

@@ -109,6 +109,9 @@ pub fn klib_function(
         });
     }
     let mut statements = Vec::new();
+    if function.is_operator || function.is_infix {
+        return Err("an operator or infix function".to_string());
+    }
     let Some(body) = &function.body else {
         return Err("an abstract function".to_string());
     };
@@ -484,6 +487,8 @@ mod tests {
             name: "f".to_string(),
             visibility: Visibility::Public,
             modality: Modality::Final,
+            is_operator: false,
+            is_infix: false,
             parameters: vec![ParameterIr {
                 span,
                 name: "a".to_string(),
@@ -587,6 +592,8 @@ mod tests {
             name: "g".to_string(),
             visibility: Visibility::Public,
             modality: Modality::Final,
+            is_operator: false,
+            is_infix: false,
             parameters: Vec::new(),
             return_type: kotlin("Int"),
             annotations: Vec::new(),
