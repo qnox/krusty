@@ -1707,7 +1707,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
         symbol: &KlibIrSymbol,
         supertypes: &[Ty],
         declared_supertypes: &[crate::metadata::id_signature::KlibPublicIdSignature],
-        property: bool,
+        accessor: Option<crate::libraries::KlibAccessorRole>,
     ) -> Result<Vec<super::same_library_class::MemberOverride>, KlibBodyDeclineReason> {
         let signature = match &symbol.signature {
             KlibIrSignature::Public(public) => KlibDeclarationSignature::Public(public.clone()),
@@ -1738,7 +1738,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
                 self.sources.declarations,
                 self.sources.bodies,
                 supertypes,
-                property,
+                accessor,
                 &|sub, owner| self.applied_supertype(sub, owner),
             )? {
                 overrides.push(record);

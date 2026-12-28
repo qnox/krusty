@@ -34,7 +34,9 @@ use crate::ir::{
     IrCtorParameterProvenance, IrField,
 };
 use crate::klib_libraries::{KlibDeclarationBodies, LocatedClass, LocatedMember};
-use crate::libraries::{KlibBodyClassParameters, KlibDependencyCallable, TypeKind};
+use crate::libraries::{
+    KlibAccessorRole, KlibBodyClassParameters, KlibDependencyCallable, TypeKind,
+};
 use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::metadata::klib_ir::tree::{
     KlibIrArena, KlibIrArguments, KlibIrBody, KlibIrClass, KlibIrExprId, KlibIrExprKind,
@@ -256,36 +258,36 @@ pub(super) fn substitute_applied_signature(
 /// published as the member's overridden symbol.
 ///
 /// `declarations` is the provider's registry. `None` when it realizes no declaration of that exact
-/// identity. A getter answers only a property member and a function only a function member; a
-/// setter is never an object literal's override.
+/// identity. An accessor answers only an accessor of the same role, `accessor`, and a function,
+/// whose `accessor` is `None`, only a function member.
 pub(super) fn declared_override(
     identity: KlibDependencyCallable,
     declarations: &dyn crate::symbol_source::SymbolSource,
     bodies: &KlibDeclarationBodies,
     supertypes: &[Ty],
-    property: bool,
+    accessor: Option<KlibAccessorRole>,
     applied_supertype: &dyn Fn(Ty, TypeName) -> Option<Ty>,
 ) -> Result<Option<MemberOverride>, KlibBodyDeclineReason> {
     let Some((_, realization)) = declarations.external_callable_by_dependency(&identity) else {
         return Ok(None);
     };
-    let getter = realization
+    let declared = realization
         .klib_body_accessor
         .as_ref()
-        .map(|accessor| matches!(accessor.role, crate::libraries::KlibAccessorRole::Getter));
-    match getter {
-        Some(false) => {
-            return Err(mismatch("an object literal overrides a property setter"));
+        .map(|accessor| accessor.role);
+    match (declared, accessor) {
+        (Some(_), None) => return Err(mismatch("a function overrides a property")),
+        (None, Some(_)) => return Err(mismatch("a property overrides a function")),
+        (Some(declared), Some(accessor)) if declared != accessor => {
+            return Err(mismatch("a getter and a setter override each other"));
         }
-        Some(true) if !property => return Err(mismatch("a function overrides a property")),
-        None if property => return Err(mismatch("a property overrides a function")),
-        Some(true) | None => {}
+        _ => {}
     }
     realized_member_override(
         identity,
         &realization,
         bodies,
-        property,
+        accessor,
         supertypes,
         applied_supertype,
     )
@@ -296,13 +298,13 @@ pub(super) fn declared_override(
 ///
 /// The owner is the realization's classifier. The applied signature substitutes that classifier's
 /// own type parameters with the arguments of the supertype whose hierarchy reaches it. A
-/// supertype is never selected by its position. `property` declines a getter whose declaration
-/// still has value parameters.
+/// supertype is never selected by its position. A getter whose declaration still has value
+/// parameters declines.
 fn realized_member_override(
     identity: KlibDependencyCallable,
     realization: &crate::libraries::ExternalCallableRealization,
     bodies: &KlibDeclarationBodies,
-    property: bool,
+    accessor: Option<KlibAccessorRole>,
     supertypes: &[Ty],
     applied_supertype: &dyn Fn(Ty, TypeName) -> Option<Ty>,
 ) -> Result<MemberOverride, KlibBodyDeclineReason> {
@@ -331,7 +333,7 @@ fn realized_member_override(
             (params, ret, Vec::new())
         }
     };
-    if property && !declared_parameters.is_empty() {
+    if accessor == Some(KlibAccessorRole::Getter) && !declared_parameters.is_empty() {
         return Err(mismatch(
             "an object literal overrides a property with parameters",
         ));

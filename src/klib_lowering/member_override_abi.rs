@@ -89,7 +89,7 @@ mod tests {
             &libraries,
             bodies,
             &[Ty::obj_args_name(owner, &[Ty::String])],
-            false,
+            None,
             &|_, _| None,
         )
         .expect("authenticate the exact override declaration")
