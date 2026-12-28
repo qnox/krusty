@@ -21,8 +21,18 @@ fun guard(p: Any?): String {
     return "some"
 }
 
+inline fun guardInline(p: Any?): String {
+    if (p == null || p is A) return "none"
+    return "some"
+}
+
+fun callsTheInlineGuard(p: Any?): String =
+    guardInline(
+        p,
+    )
+
 fun box(): String =
-    if (statement(null) == 1 && statement(A()) == 1 && statement(B()) == 0 &&
+    if (callsTheInlineGuard(null) != "none") "inline" else if (statement(null) == 1 && statement(A()) == 1 && statement(B()) == 0 &&
         expression(A()) == "ab" && expression(B()) == "ab" && expression("s") == "x" &&
         guard(null) == "none" && guard(A()) == "none" && guard("s") == "some"
     ) "OK" else "fail"
