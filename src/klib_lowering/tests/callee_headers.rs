@@ -200,8 +200,7 @@ fn a_compiled_dependency_function_authenticates_the_provider_paired_parameter_ty
     use crate::symbol_source::{SymbolNamespace, SymbolSource};
     use crate::types::type_name;
 
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/klib_compose/composable.klib");
+    let path = crate::klib_fixtures::composable();
     let libraries = KlibLibraries::open(&[KlibLibraryInput::dependency(path.clone())])
         .expect("open the kotlinc producer library");
     let trees = read_declaration_trees(&KlibArchive::open(&path).unwrap()).unwrap();
@@ -261,8 +260,7 @@ fn a_compiled_dependency_function_authenticates_the_provider_paired_parameter_ty
 
 fn compiled_inline_fixture() -> crate::klib_libraries::KlibLibraries {
     // Kotlin/Wasm 2.5.0 with the Compose plugin, from Inline.kt beside the archive.
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/klib_compiled_inline/compileInline.klib");
+    let path = crate::klib_fixtures::compiled_inline();
     crate::klib_libraries::KlibLibraries::open(&[
         crate::klib_libraries::KlibLibraryInput::dependency(path),
     ])

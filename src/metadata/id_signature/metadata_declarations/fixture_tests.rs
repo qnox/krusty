@@ -6,7 +6,6 @@
 //! split them into `common` and `native` fragments are there).
 
 use crate::fx_hash::HashSet;
-use std::path::Path;
 
 use super::super::{KlibAccessorIdSignature, KlibPublicIdSignature};
 use super::*;
