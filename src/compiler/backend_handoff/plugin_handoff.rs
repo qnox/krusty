@@ -259,6 +259,10 @@ impl PluginRuntime for HandoffRuntime<'_> {
                 lexical_owner: lambda.owner.map(IrLocalClassOwner::Class),
                 enclosing_name: enclosing,
                 parent_lambdas: 0,
+                enclosing_lambda: ir
+                    .lambda_origins
+                    .get(&lambda.enclosing)
+                    .and_then(|origin| origin.class_provenance.clone()),
                 source: IrModuleSource {
                     source: self.source,
                     package: crate::types::type_name(
