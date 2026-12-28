@@ -4096,11 +4096,6 @@ struct Emitter<'a> {
     /// Receiver declarations of the block being emitted that take their slot before their operand
     /// is evaluated, because the block reads the receiver more than once.
     receivers_reserved_ahead: krusty::fx_hash::HashSet<ExprId>,
-    /// The temporary a safe-call guard's selector result is stored in, keyed by that guard: kotlinc
-    /// declares it before the selector is evaluated, so the selector's own temporaries sit above it.
-    selector_result_holds: HashMap<u32, (u32, Ty)>,
-    /// The temporaries of the later links of folded elvis chains (`a ?: b ?: c`), found on first use.
-    elvis_chain_link_temporaries: std::cell::OnceCell<HashSet<ExprId>>,
     /// The operand binding of a same-module inline call being emitted: kotlinc stores the operand
     /// into its parameter slot without marking a line.
     copied_operand_binding: Option<ExprId>,
@@ -4245,8 +4240,6 @@ impl<'a> Emitter<'a> {
             inline_only_operand_cast: false,
             guard_receiver_declaration: None,
             receivers_reserved_ahead: Default::default(),
-            selector_result_holds: HashMap::default(),
-            elvis_chain_link_temporaries: std::cell::OnceCell::new(),
             copied_operand_binding: None,
             copied_frames: Default::default(),
             operand_lines: Default::default(),

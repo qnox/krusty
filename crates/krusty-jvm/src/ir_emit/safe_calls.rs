@@ -20,6 +20,13 @@ pub(super) struct SafeCallChainState {
     /// Safe-call receiver temporaries whose slot was reused from a stable local rather than
     /// entered into `FrameMap`.
     reused_receivers: HashSet<u32>,
+    /// The temporary a safe-call guard's selector result is stored in, keyed by that guard:
+    /// kotlinc declares it before the selector is evaluated, so the selector's own temporaries sit
+    /// above it.
+    selector_result_holds: HashMap<u32, (u32, Ty)>,
+    /// The declarations of the temporaries of the later links of folded elvis chains, found on
+    /// first use.
+    elvis_chain_links: std::cell::OnceCell<HashSet<u32>>,
 }
 
 impl SafeCallChainState {
@@ -56,13 +63,16 @@ impl SafeCallChainState {
         self.null_results.remove(&exit)
     }
 
-    /// A guard temporary kotlinc's fold removed because its receiver is a stable binding.
-    pub(super) fn mark_aliased_receiver(&mut self, temporary: u32) {
-        self.aliased_receivers.insert(temporary);
+    pub(super) fn hold_selector_result(&mut self, guard: u32, temporary: u32, ty: Ty) {
+        self.selector_result_holds.insert(guard, (temporary, ty));
     }
 
-    pub(super) fn is_aliased_receiver(&self, temporary: u32) -> bool {
-        self.aliased_receivers.contains(&temporary)
+    pub(super) fn take_selector_result_hold(&mut self, guard: u32) -> Option<(u32, Ty)> {
+        self.selector_result_holds.remove(&guard)
+    }
+
+    pub(super) fn elvis_chain_links(&self, find: impl FnOnce() -> HashSet<u32>) -> &HashSet<u32> {
+        self.elvis_chain_links.get_or_init(find)
     }
 
     pub(super) fn mark_member(&mut self, block: u32) {
@@ -83,14 +93,6 @@ impl SafeCallChainState {
 
     pub(super) fn is_reused_receiver(&self, index: u32) -> bool {
         self.reused_receivers.contains(&index)
-    }
-
-    pub(super) fn record_elvis_temporary_for_guard(&mut self, guard: u32, index: u32, ty: Ty) {
-        self.elvis_temporaries_for_guards.insert(guard, (index, ty));
-    }
-
-    pub(super) fn take_elvis_temporary_for_guard(&mut self, guard: u32) -> Option<(u32, Ty)> {
-        self.elvis_temporaries_for_guards.remove(&guard)
     }
 }
 

@@ -299,8 +299,8 @@ impl Emitter<'_> {
         // kotlinc declares the temporary the selector's result is stored in before evaluating it,
         // so the selector's own temporaries sit above it. Its declaration enters it for good.
         let result_hold = self
-            .selector_result_holds
-            .remove(&expression)
+            .safe_call_chains
+            .take_selector_result_hold(expression)
             .filter(|(index, _)| !self.slots.contains_key(index));
         if let Some((index, ty)) = result_hold {
             self.frame
