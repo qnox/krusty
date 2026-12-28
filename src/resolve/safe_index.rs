@@ -70,7 +70,8 @@ impl Checker<'_> {
     ) -> Ty {
         let expected = self.expected.take();
         let declared = std::mem::take(&mut self.expected_declared) && expected.is_some();
-        let open_bound = std::mem::take(&mut self.expected_open_bound) && declared;
+        let inherited = std::mem::take(&mut self.expected_inherited) && expected.is_some();
+        let open_bound = std::mem::take(&mut self.expected_open_bound) && (declared || inherited);
         self.expr_depth += 1;
         if self.expr_depth > crate::wide_stack::MAX_SEMANTIC_EXPR_DEPTH {
             self.expr_depth -= 1;
@@ -78,7 +79,7 @@ impl Checker<'_> {
         }
         self.extension_receiver_expr_uses[expression.0 as usize].clear();
         self.resolved_source_calls.remove(&expression);
-        self.push_expectation_frame(expression, declared, open_bound);
+        self.push_expectation_frame(expression, declared, inherited, open_bound);
         let ty = crate::wide_stack::on_wide_stack(|| body(self, expected));
         self.conditional_flow.expectation_frames.pop();
         self.expr_depth -= 1;

@@ -22918,6 +22918,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         postponed_argument_depth: 0,
         omit_unshaped_any_receiver_type: 0,
         expected_declared: false,
+        expected_inherited: false,
         expected_open_bound: false,
         conditional_flow: conditional_branch::ConditionalFlowState::default(),
         unreachable_statement_depth: 0,
@@ -24902,6 +24903,7 @@ struct Checker<'a> {
     /// Whether [`Self::expected`] comes from a declaration, assignment or return (see
     /// [`Self::expr_declared`]). Consumed with it.
     expected_declared: bool,
+    expected_inherited: bool,
     expected_open_bound: bool,
     /// Conditional expectation frames and branch-joined types kept for assignment smart-cast flow.
     conditional_flow: conditional_branch::ConditionalFlowState,
@@ -34659,7 +34661,8 @@ impl<'a> Checker<'a> {
         }
         let expected = self.expected.take();
         let declared = std::mem::take(&mut self.expected_declared) && expected.is_some();
-        let open_bound = std::mem::take(&mut self.expected_open_bound) && declared;
+        let inherited = std::mem::take(&mut self.expected_inherited) && expected.is_some();
+        let open_bound = std::mem::take(&mut self.expected_open_bound) && (declared || inherited);
         // Guard against a stack overflow on a pathologically deep expression: past the limit the
         // expression types as `Error` (the file is skipped, never crashed).
         self.expr_depth += 1;
@@ -34676,7 +34679,7 @@ impl<'a> Checker<'a> {
         // a `&&`-chain level), so 500 levels overrun any single grown segment. The per-call check
         // is a stack-pointer read; `stacker` chains further segments only when the current one
         // runs low (see [`crate::wide_stack`]).
-        self.push_expectation_frame(e, declared, open_bound);
+        self.push_expectation_frame(e, declared, inherited, open_bound);
         let policy_depth = self.push_expression_policies(scope, e);
         let t = crate::wide_stack::on_wide_stack(|| {
             self.expr_inner(scope, e, expected, value_required)

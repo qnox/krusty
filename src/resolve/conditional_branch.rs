@@ -76,7 +76,9 @@ fn declared_expectation_keeps_literals(
         .expectation_frames
         .last()
         .is_some_and(|frame| {
-            frame.expression == conditional && frame.declared && !frame.open_bound
+            frame.expression == conditional
+                && (frame.declared || frame.inherited)
+                && !frame.open_bound
         });
     let Some(expected) = usable_expected(scope, expected).filter(|_| declared) else {
         return false;
@@ -913,15 +915,19 @@ impl Checker<'_> {
         let Some(frame) = self.conditional_flow.expectation_frames.last() else {
             return;
         };
-        if frame.declared
-            && matches!(
-                self.file.expr(frame.expression),
-                Expr::Block { .. } | Expr::If { .. } | Expr::When { .. } | Expr::Elvis { .. }
-            )
-        {
-            self.expected_declared = true;
-            self.expected_open_bound |= frame.open_bound;
+        if !(frame.declared || frame.inherited) {
+            return;
         }
+        let open_bound = frame.open_bound;
+        match self.file.expr(frame.expression) {
+            // A block's result is the value the declaration receives.
+            Expr::Block { .. } if frame.declared => self.expected_declared = true,
+            Expr::Block { .. } | Expr::If { .. } | Expr::When { .. } | Expr::Elvis { .. } => {
+                self.expected_inherited = true;
+            }
+            _ => return,
+        }
+        self.expected_open_bound |= open_bound;
     }
 
     /// Recheck a branch whose selected generic call has an unbound result formal, using a sibling's
@@ -988,11 +994,14 @@ impl Checker<'_> {
         &mut self,
         expression: ExprId,
         declared: bool,
+        inherited: bool,
         open_bound: bool,
     ) {
         self.conditional_flow
             .expectation_frames
-            .push(ExpectationFrame::new(expression, declared, open_bound));
+            .push(ExpectationFrame::new(
+                expression, declared, inherited, open_bound,
+            ));
     }
 
     pub(super) fn assignment_narrowing_for_value(
@@ -1026,6 +1035,10 @@ enum ConditionalCompletionOwner {
 pub(super) struct ExpectationFrame {
     expression: ExprId,
     declared: bool,
+    /// The expectation is a declared one that an enclosing conditional or elvis forwarded to this
+    /// value position. It closes literal arms like a declaration, but it completes nothing: the
+    /// enclosing conditional completes at the declared type, not each branch.
+    inherited: bool,
     /// The declared expectation bounds a result variable a call still owns (a lambda argument's
     /// result), so the value is not closed against it: a literal arm still adapts to its sibling.
     open_bound: bool,
@@ -1040,10 +1053,16 @@ impl ExpectationFrame {
         self.declared
     }
 
-    pub(super) fn new(expression: ExprId, declared: bool, open_bound: bool) -> Self {
+    pub(super) fn new(
+        expression: ExprId,
+        declared: bool,
+        inherited: bool,
+        open_bound: bool,
+    ) -> Self {
         Self {
             expression,
             declared,
+            inherited,
             open_bound,
         }
     }
