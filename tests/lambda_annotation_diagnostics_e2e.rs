@@ -235,12 +235,12 @@ fn a_serializable_lambda_annotation_names_the_nearest_declaration_like_kotlinc()
         )
     };
     let hosts = [
-        (3, 12, "getter"),
-        (5, 19, "setter"),
-        (6, 29, "value parameter"),
-        (8, 33, "constructor"),
-        (12, 20, "local function"),
-        (15, 24, "member property with backing field"),
+        (3, 13, "getter"),
+        (5, 18, "setter"),
+        (6, 26, "value parameter"),
+        (8, 35, "constructor"),
+        (12, 19, "local function"),
+        (15, 22, "member property with backing field"),
     ];
     let expected = hosts
         .iter()
