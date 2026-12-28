@@ -173,9 +173,12 @@ impl BodyLowering<'_, '_, '_> {
         if let Some(&handler) = self.handlers.last() {
             return handler;
         }
-        *self
-            .propagate
-            .get_or_insert_with(|| self.builder.create_block())
+        *self.propagate.get_or_insert_with(|| {
+            let block = self.builder.create_block();
+            // Leaving with an exception is the rare way out of a frame.
+            self.builder.set_cold_block(block);
+            block
+        })
     }
 
     /// The check after a call: if the callee left an exception pending, go where it goes.
