@@ -138,8 +138,7 @@ impl Emitter<'_> {
         // The statement's value is coerced to `Unit`, a type operator the check of an enclosing
         // block's result takes its line from.
         if slot_words(self.value_ty(expression)) > 0 {
-            self.discarded_values
-                .dropped(self.ir.start_line(expression));
+            self.note_dropped_value(expression, self.ir.start_line(expression));
         }
         if let IrExpr::Block {
             value: Some(value), ..
