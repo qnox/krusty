@@ -1181,7 +1181,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 super::super::DispatchedMemberExtension {
                     origin,
                     extension_receiver: receiver,
-                    spelling: spelling,
+                    spelling,
                     arguments: super::lookups::SignatureMemberExtensionArguments {
                         arguments: &argument_kinds,
                         names: argument_names.as_deref(),
