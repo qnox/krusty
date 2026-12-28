@@ -406,6 +406,11 @@ impl Backend for CraneliftBackend {
             })
             .collect();
         file.ir.expand_known_calls(&not_allocatable);
+        // A member called on an object the function allocated has one target: its class's own.
+        // Calls that now name their function exactly expand in turn.
+        if file.ir.call_members_of_allocated_locals() > 0 {
+            file.ir.expand_known_calls(&not_allocatable);
+        }
         // An object a function only reads and writes through its fields becomes locals.
         file.ir.replace_allocations_by_fields();
         // Every body now says which accesses it makes; record how each function uses its

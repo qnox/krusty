@@ -60,6 +60,7 @@ mod plugin_file_facts;
 pub use plugin_file_facts::PluginFileFacts;
 mod allocation_fields;
 mod enums;
+mod exact_local_calls;
 mod fresh_values;
 mod parameter_flow;
 pub use parameter_flow::{
