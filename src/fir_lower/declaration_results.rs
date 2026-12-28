@@ -71,6 +71,13 @@ impl BodyLowering<'_> {
         // wrappers: no `Number` read applies to it.
         let producer = self.operand_bound_calls.get(&call).copied().unwrap_or(call);
         let suspends = self.ir.suspend_calls.contains_key(&producer);
+        // A declaration naming no type parameter has nothing to substitute: its result reaching
+        // the call site as a narrower class is the flow-proven smart cast of a stable read.
+        if declared.is_some_and(|declared| narrows_plain_declaration(declared, result)) {
+            return self.ir.add_expr(
+                IrExpr::type_op(IrTypeOp::smart_cast(result), call, result).with_flow_proven(true),
+            );
+        }
         let coercion = self.ir.add_expr(
             IrExpr::type_op(IrTypeOp::ImplicitCoercion, call, result)
                 .with_leaves_number_read(suspends),
@@ -112,4 +119,16 @@ impl BodyLowering<'_> {
             self.ir.set_logical_type_if_absent(read, declared);
         }
     }
+}
+
+/// Whether `result` is a class narrower than `declared`, a declaration result that mentions no
+/// type parameter and is neither nullable nor platform.
+fn narrows_plain_declaration(declared: Ty, result: Ty) -> bool {
+    declared != result
+        && !declared.mentions_ty_param()
+        && !declared.is_nullable()
+        && !matches!(declared.kind(), TyKind::PlatformNullable(_))
+        && !result.is_nullable()
+        && matches!(declared.kind(), TyKind::Obj(..))
+        && matches!(result.kind(), TyKind::Obj(..))
 }
