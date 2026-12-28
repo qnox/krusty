@@ -84,6 +84,8 @@ workers	kt_job_free	lock	free list of worker jobs
 workers	kt_next_termination_future	lock	future numbering
 workers	kt_next_worker_id	lock	worker numbering
 workers	kt_termination_futures	lock	termination futures
+workers	kt_execute_futures	lock	futures of Worker.execute
+workers	kt_future_changes	atomic	futex word advanced when an execute future is computed or dropped
 workers	kt_worker_exits	atomic	futex word advanced with C11 atomics
 workers	kt_workers	lock	worker registry
 threads	kt_holder_away	atomic	true while the lock holder is inside a foreign call: a waiting thread takes the lock from it with one compare-and-swap

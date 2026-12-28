@@ -173,6 +173,7 @@ fn record_callable(
                         || signature.is_native_pointer_size()
                         || signature.is_static_c_function()
                         || signature.is_associated_object_lookup()
+                        || signature.is_worker_execute()
                 })
             || libraries
                 .inventory
