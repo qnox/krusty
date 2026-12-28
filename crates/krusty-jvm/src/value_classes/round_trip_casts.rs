@@ -9,7 +9,7 @@ use krusty::types::{wk, Ty};
 
 use super::Under;
 
-/// Replace each cast back to a value class with the operand under the upcasts to `Any` written
+/// Make each cast back to a value class read the operand under the upcasts to `Any` written
 /// before it.
 pub(super) fn fold(ir: &mut IrFile, under: &Under) {
     for id in 0..ir.exprs.len() as ExprId {
@@ -40,13 +40,20 @@ pub(super) fn fold(ir: &mut IrFile, under: &Under) {
             .logical_type(operand)
             .is_some_and(|ty| ty.non_null().obj_internal() == Some(target));
         if operand != *arg && same_class {
-            // A direct `x as X` of an `X?` leaves no cast behind: the value is read out of its
-            // box wherever the carrier is wanted.
-            ir.exprs[id as usize] = IrExpr::Block {
-                stmts: vec![],
-                value: Some(operand),
+            // The cast takes the form of a direct `x as X`, which the checker proves from the
+            // operand's own class; the representation pass then treats the two alike.
+            let IrExpr::TypeOp {
+                arg,
+                upcast,
+                same_erased_upper_bound,
+                ..
+            } = &mut ir.exprs[id as usize]
+            else {
+                unreachable!("matched as a type operation above");
             };
-            ir.written_casts.remove(&id);
+            *arg = operand;
+            *upcast = true;
+            *same_erased_upper_bound = true;
         }
     }
 }

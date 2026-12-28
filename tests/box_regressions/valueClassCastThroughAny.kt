@@ -18,11 +18,17 @@ fun twice(name: Name): Name = ((name as Any) as Any?) as Name
 
 fun nullable(count: Count): Count? = (count as Any?) as Count?
 
+fun text(name: Name?): String = "${(name as Any?) as Name}"
+
+fun same(name: Name?, other: Name): Boolean = ((name as Any?) as Name) == other
+
 fun box(): String {
     if (count(Count(1)).value != 1) return "fail 1"
     if (checkedCount(Count(2)).value != 2) return "fail 2"
     if (name(Name("a")).value != "a") return "fail 3"
     if (twice(Name("b")).value != "b") return "fail 4"
     if (nullable(Count(3))!!.value != 3) return "fail 5"
+    if (text(Name("c")) != "Name(value=c)") return "fail 6"
+    if (!same(Name("d"), Name("d"))) return "fail 7"
     return "OK"
 }
