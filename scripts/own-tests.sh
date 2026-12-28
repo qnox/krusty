@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Run krusty's own test suite, uninstrumented, in the `gate` profile: CI's merge gate.
+# Run krusty's own test suite, uninstrumented, in the `gate` profile with an unoptimized `krusty`:
+# CI's merge gate.
 #
 # The binaries are the ones instrumented coverage measures (scripts/own-test-binaries.jq) except the
 # product `e2e` target, which CI builds in build-tool-bins and runs in its own job; it is not built
@@ -48,9 +49,15 @@ done < <(cargo metadata --no-deps --format-version 1 | jq -r --args '
     .packages[] | select(.name != "krusty" and (.name | IN($ARGS.positional[])))
     | .targets[] | select(.kind == ["test"]) | .name' "${own_packages[@]}")
 [ "${#integration_tests[@]}" -ne 0 ] || { echo "own-tests: no integration test targets found" >&2; exit 1; }
+# The compiler is built unoptimized here. These suites spend about two minutes running it and most of
+# this job compiling it, so `gate`'s opt-level 2 for `krusty`, which the box corpus and e2e need,
+# costs more than it returns. Assertions and overflow checks stay as `gate` sets them. On a 4-core
+# host the cold build and unit run took 1163 s at opt-level 1 and 658 s at opt-level 0, and the
+# unit harness peaked at 12.1 and 10.7 GiB; at opt-level 2 it did not fit in 13.7 GiB.
+own_profile=(--profile gate --config 'profile.gate.package.krusty.opt-level=0')
 phase_begin build
 stream="$(mktemp)"
-if ! cargo test --no-run --profile gate --message-format=json \
+if ! cargo test --no-run "${own_profile[@]}" --message-format=json \
     "${own_packages[@]/#/--package=}" \
     --lib --bins "${integration_tests[@]}" >"$stream"; then
   jq -r 'select(.reason == "compiler-message") | .message.rendered // empty' "$stream" >&2 || true
@@ -61,7 +68,7 @@ fi
 # which leaves out the CLI. The same packages and test targets again keep the dev-dependencies'
 # features on, so every unit is already fresh and only the binaries link; a lone
 # `cargo build -p krusty-cli` resolves another feature set and compiles krusty a second time.
-cargo build --profile gate "${own_packages[@]/#/--package=}" \
+cargo build "${own_profile[@]}" "${own_packages[@]/#/--package=}" \
   --lib "${integration_tests[@]}" --bin krusty --bin krusty-lsp
 phase_end build
 own_bins="$(jq -r -f scripts/own-test-binaries.jq "$stream")"
