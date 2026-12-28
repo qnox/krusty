@@ -8,6 +8,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::ops::Range;
 
 use super::analysis::{analyze_liveness_with_graph, ControlFlowGraph, VariableLiveness};
+use super::fix_stack::InlineSpill;
 use super::insn_list::{EditableMethod, NodeId};
 use super::optimization_limits::fits_optimization;
 use crate::jvm::inliner::local_sorter::{instruction_slot, local_width, Sorter};
@@ -425,52 +426,36 @@ struct SavedStack {
     restored: BTreeSet<usize>,
 }
 
-/// The stacks among `saved` (the nodes FixStack inserted), paired by nesting: a run of inserted
-/// nodes holding a load restores the stack the nearest earlier run of stores saved.
-fn saved_stacks(body: &EditableMethod, saved: &HashSet<NodeId>) -> Vec<SavedStack> {
-    let mut runs: Vec<(usize, Vec<usize>, bool)> = Vec::new();
-    let mut previous = None;
-    for (index, id) in body.insns.ids().into_iter().enumerate() {
-        if !saved.contains(&id) {
-            previous = None;
-            continue;
-        }
-        let loads = matches!(
-            body.insns.node(id),
-            Node::Insn(Insn::Var { op, .. }) if (0x15..=0x19).contains(op)
-        );
-        if previous.is_none() {
-            runs.push((index, Vec::new(), false));
-        }
-        let run = runs.last_mut().expect("a run was just opened");
-        run.1.push(index);
-        run.2 |= loads;
-        previous = Some(index);
-    }
-    let mut open: Vec<usize> = Vec::new();
-    let mut stacks = Vec::new();
-    for (start, indices, restores) in runs {
-        if !restores {
-            open.push(start);
-        } else if let Some(saved_at) = open.pop() {
-            stacks.push(SavedStack {
-                saved_at,
-                restored: indices.into_iter().collect(),
-            });
-        }
-    }
-    stacks
+fn saved_stacks(body: &EditableMethod, spills: &[InlineSpill]) -> Vec<SavedStack> {
+    spills
+        .iter()
+        .filter_map(|spill| {
+            let first = spill.stores.first()?;
+            Some(SavedStack {
+                saved_at: body.insns.index_of(*first),
+                restored: spill
+                    .restores
+                    .iter()
+                    .map(|id| body.insns.index_of(*id))
+                    .collect(),
+            })
+        })
+        .collect()
 }
 
 /// FixStack has materialized its reservations. Preserve the editable node identities, including
 /// the anchors already owned by the coroutine transformer. `saved` holds the nodes FixStack
 /// inserted to save a live operand stack.
-pub(super) fn sort_after_fix_stack(body: &mut EditableMethod, saved: &HashSet<NodeId>) {
+pub(super) fn sort_after_fix_stack(
+    body: &mut EditableMethod,
+    saved: &HashSet<NodeId>,
+    spills: &[InlineSpill],
+) {
     if body.method.inline_local_ranges.is_empty() {
         return;
     }
     let mut method = body.snapshot();
-    let saved_stacks = saved_stacks(body, saved);
+    let saved_stacks = saved_stacks(body, spills);
     let (changed, boundaries) = sort_ranges(&mut method, false, &saved_stacks);
     if !changed {
         // No splice moved its locals here. A splice whose temporaries are not folded yet kept the
