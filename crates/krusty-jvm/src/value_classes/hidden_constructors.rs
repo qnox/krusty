@@ -13,7 +13,7 @@
 
 use krusty::fx_hash::{HashMap, HashSet};
 
-use krusty::ir::{ExprId, IrClass, IrFile, IrSecondaryCtor};
+use krusty::ir::{ExprId, IrClass, IrConstructorAccess, IrFile, IrSecondaryCtor};
 use krusty::types::{Ty, TypeName, Visibility};
 
 /// Whether `class`'s primary constructor is `private` without its class hiding it.
@@ -52,6 +52,43 @@ pub(super) fn merely_private_signatures(ir: &IrFile) -> HashSet<(TypeName, Vec<T
     signatures
 }
 
+/// A primary constructor over a value class: its class, whether it is hidden, and its declared
+/// parameters, which name the value classes only until they are erased.
+pub(super) type DeclaredPrimary = (TypeName, bool, Vec<Ty>);
+
+pub(super) fn declared(
+    class: &IrClass,
+    visibilities: &HashMap<TypeName, Visibility>,
+) -> DeclaredPrimary {
+    let hidden = !primary_is_merely_private(class, visibilities);
+    let declared = class.ctor_args.iter().map(|argument| argument.ty).collect();
+    (class.fq_name, hidden, declared)
+}
+
+pub(super) fn record_declared(ir: &mut IrFile, constructors: Vec<DeclaredPrimary>) {
+    for (class, hidden, declared) in constructors {
+        if hidden {
+            ir.mark_value_param_ctor_name(class);
+        }
+        ir.record_vc_ctor_declared_params(class, declared);
+    }
+}
+
+/// Mark a secondary `constructor` hidden where a value-class parameter hides it. A synthetic
+/// marker-disambiguated one keeps its own convention.
+pub(super) fn mark_secondary(
+    (class_is_enum, class_is_sealed): (bool, bool),
+    constructor: &mut IrSecondaryCtor,
+    is_value_class: impl Fn(&Ty) -> bool,
+) {
+    if !constructor.synthetic
+        && !secondary_is_merely_private(class_is_enum, class_is_sealed, constructor)
+        && constructor.params.iter().any(is_value_class)
+    {
+        constructor.vc_params = true;
+    }
+}
+
 /// Per primary-constructor slot of `class`, whether a value class there selects the hidden
 /// constructor.
 pub(super) fn selecting_slots(class: &IrClass) -> impl Iterator<Item = bool> + '_ {
@@ -77,6 +114,7 @@ pub(super) fn primary_has_value_class(
 pub(super) struct PrimaryConstructorSelection {
     selecting_slots: HashMap<TypeName, Vec<bool>>,
     constructions: HashSet<ExprId>,
+    private: HashSet<ExprId>,
 }
 
 impl PrimaryConstructorSelection {
@@ -98,14 +136,23 @@ impl PrimaryConstructorSelection {
                     .then_some(expression)
             })
             .collect();
+        let private = ir
+            .construction_targets
+            .iter()
+            .filter(|(_, target)| target.access == IrConstructorAccess::Private)
+            .map(|(&expression, _)| expression)
+            .collect();
         Self {
             selecting_slots,
             constructions,
+            private,
         }
     }
 
     /// Whether this construction selects a hidden constructor. A call without a recorded
     /// local declaration keeps the existing parameter-type rule for external constructors.
+    /// A private constructor is reached like any other private one, decided by its caller where
+    /// the call is emitted.
     pub(super) fn hides_value_class(
         &self,
         expression: ExprId,
@@ -113,6 +160,9 @@ impl PrimaryConstructorSelection {
         parameters: &[Ty],
         is_value_class: impl Fn(&Ty) -> bool,
     ) -> bool {
+        if self.private.contains(&expression) {
+            return false;
+        }
         let declared = self.selecting_slots.get(&owner).filter(|slots| {
             slots.len() == parameters.len() && self.constructions.contains(&expression)
         });
