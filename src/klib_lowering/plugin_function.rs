@@ -83,6 +83,14 @@ pub fn klib_function(
         kind: KlibIrSymbolKind::Function,
         signature,
     };
+    let annotated = !function.annotations.is_empty()
+        || function
+            .parameters
+            .iter()
+            .any(|parameter| !parameter.annotations.is_empty());
+    if annotated {
+        return Err("an annotated declaration".to_string());
+    }
     let return_type = builder.ty(&function.return_type)?;
     let mut regular_parameters = Vec::new();
     for parameter in &function.parameters {
@@ -256,6 +264,9 @@ impl Builder<'_> {
                     .arena
                     .push_expr(Some(ty), KlibIrExprKind::Const(constant)))
             }
+            ExpressionKind::GetInitializerParameter(_) => {
+                Err("a property initialized from a constructor parameter in a function body".into())
+            }
             ExpressionKind::GetValue(id) | ExpressionKind::GetImplicitArgument(id) => {
                 let value = self.value(*id)?;
                 let (symbol, ty) = (value.symbol.clone(), value.ty);
@@ -320,7 +331,9 @@ impl Builder<'_> {
                 .symbol(callee)
                 .cloned()
                 .ok_or("a call to a classpath declaration the plugin boundary did not bind")?,
-            Callee::ModuleMember { .. } => {
+            Callee::ModuleMember { .. }
+            | Callee::ModuleAccessor { .. }
+            | Callee::ModuleConstructor { .. } => {
                 return Err(
                     "krusty's KLIB plugin function lowering does not cover module member calls yet"
                         .into(),
@@ -418,9 +431,9 @@ mod tests {
     use crate::plugin_callee_binding::fixture::Fixture;
     use crate::plugin_callee_binding::{bind_external_callees, ClasspathPackages, PackageFragment};
     use krusty_plugin_api::ir::{
-        BodyIr, CallIr, CallableIdentity, CallableKind, Callee, ClassName, Classifier, Constant,
-        ExpressionIr, ExpressionKind, FunctionIr, ParameterIr, Span, StatementIr, TypeIdentity,
-        TypeParameterOwner, ValueId, VariableIr, Visibility,
+        AnnotationIr, BodyIr, CallIr, CallableIdentity, CallableKind, Callee, ClassName,
+        Classifier, Constant, ExpressionIr, ExpressionKind, FunctionIr, ParameterIr, Span,
+        StatementIr, TypeIdentity, TypeParameterOwner, ValueId, VariableIr, Visibility,
     };
 
     struct NoClasspath;
@@ -471,8 +484,10 @@ mod tests {
                 span,
                 name: "a".to_string(),
                 ty: kotlin("Int"),
+                annotations: Vec::new(),
             }],
             return_type: kotlin("Int"),
+            annotations: Vec::new(),
             body: BodyIr {
                 span,
                 statements: vec![
@@ -569,6 +584,7 @@ mod tests {
             visibility: Visibility::Public,
             parameters: Vec::new(),
             return_type: kotlin("Int"),
+            annotations: Vec::new(),
             body: BodyIr {
                 span,
                 statements: vec![StatementIr::Expression(at(ExpressionKind::Return(
@@ -692,6 +708,35 @@ mod tests {
             error,
             "the module function 9 of file 0, which has no signature"
         );
+    }
+
+    #[test]
+    fn an_annotated_declaration_is_refused() {
+        let mut function = caller(
+            Callee::Module {
+                file: 0,
+                function: 0,
+            },
+            Vec::new(),
+        );
+        function.annotations.push(AnnotationIr {
+            class: ClassName {
+                package: "kotlin".into(),
+                classes: vec!["Deprecated".into()],
+            },
+            arguments: Vec::new(),
+        });
+        let error = klib_function(
+            &function,
+            KlibIrSignature::Public(public("g")),
+            0,
+            20,
+            &|_, _| None,
+            &ExternalCallees::none(),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(error, "an annotated declaration");
     }
 
     fn bounded() -> Callee {

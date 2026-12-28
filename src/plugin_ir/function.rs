@@ -11,17 +11,17 @@ use crate::ast::{AnnotationRef, File, FunBody, FunDecl, Param};
 use crate::compiler::ObservedBody;
 use crate::diag::Span;
 use crate::fir::{
-    DeclarationId, FirCall, FirCallArgument, FirCallTarget, FirConstant, FirConversion,
-    FirConversionKind, FirExprId, FirExprKind, FirIntrinsic, FirJumpKind, FirPropertyDispatch,
-    FirPropertyTarget, FirStatementId, FirStatementKind, FirTypeParameterRef, LocalValueId, Origin,
-    SyntheticOriginKind,
+    DeclarationId, FirCall, FirCallArgument, FirCallTarget, FirConstant, FirConstructorCall,
+    FirConstructorTarget, FirConversion, FirConversionKind, FirExprId, FirExprKind, FirIntrinsic,
+    FirJumpKind, FirPropertyDispatch, FirPropertyTarget, FirStatementId, FirStatementKind,
+    FirTypeParameterRef, LocalValueId, Origin, PropertyId, SyntheticOriginKind,
 };
 use crate::fx_hash::HashMap;
 use crate::libraries::ExternalCallableKind;
 use crate::types::{SemanticCallableOwner, Ty, TyKind, TypeName};
 
 use super::call_spans::CallSpans;
-use super::encoder::ModuleFunctionPosition;
+use super::encoder::{ModuleFunctionPosition, PropertyPosition};
 use super::operators::bool_const;
 #[cfg(test)]
 use super::operators::{int_type, kotlin_simple_type};
@@ -31,14 +31,20 @@ use crate::diag::kotlinc_offsets::Utf16Offsets;
 
 /// The function `declaration` whose checked body `observed` holds.
 pub(super) fn encode_function(
-    observed: &ObservedBody<'_>,
+    scope: BodyScope<'_, '_>,
     declaration: DeclarationId,
-    raw_text: &str,
-    offsets: &Utf16Offsets,
-    calls: &CallSpans,
-    positions: &HashMap<DeclarationId, ModuleFunctionPosition>,
     owner_class: Option<(TypeName, PluginClassKind)>,
 ) -> Result<FunctionIr, Refusal> {
+    let BodyScope {
+        observed,
+        raw_text,
+        offsets,
+        calls,
+        positions,
+        property_positions,
+        constructors,
+        ..
+    } = scope;
     let index = observed.index;
     let name = index
         .declaration_name(declaration)
@@ -60,9 +66,6 @@ pub(super) fn encode_function(
             syntax.span,
             format!("the type parameters of `{name}`"),
         ));
-    }
-    if !syntax.annotations.is_empty() {
-        return Err(refuse(syntax.span, format!("the annotations of `{name}`")));
     }
     let owner_kind = owner_class.map(|(_, kind)| kind);
     if let Some(modifier) = modifier(syntax, owner_kind) {
@@ -106,6 +109,8 @@ pub(super) fn encode_function(
         offsets,
         calls,
         positions,
+        property_positions,
+        constructors,
         has_dispatch_receiver,
         values: Vec::new(),
     };
@@ -113,7 +118,8 @@ pub(super) fn encode_function(
         encoder.values.push(ValueSlot::DispatchReceiver);
     }
     let mut parameters = Vec::new();
-    for (parameter, written) in body.parameters().iter().zip(&syntax.params) {
+    for (position, (parameter, written)) in body.parameters().iter().zip(&syntax.params).enumerate()
+    {
         if let Some(what) = parameter_shape(written) {
             return Err(refuse(
                 written.span,
@@ -121,8 +127,18 @@ pub(super) fn encode_function(
             ));
         }
         encoder.values.push(ValueSlot::Local(parameter.value));
+        let span = plugin_span(offsets, written.span);
+        let annotations = super::annotations::encode_parameter_annotations(
+            index,
+            declaration,
+            position as u32,
+            written.annotations.len(),
+            span,
+        )
+        .map_err(|what| refuse(written.span, what))?;
         parameters.push(ParameterIr {
-            span: plugin_span(offsets, written.span),
+            span,
+            annotations,
             name: written.name.clone(),
             ty: encoder.ty(parameter.ty.get(), written.span)?,
         });
@@ -146,8 +162,13 @@ pub(super) fn encode_function(
         }
         FunBody::None => return Err(refuse(syntax.span, format!("`{name}` without a body"))),
     };
+    let span = plugin_span(offsets, syntax.span);
+    let annotations =
+        super::annotations::encode_annotations(index, declaration, syntax.annotations.len(), span)
+            .map_err(|what| refuse(syntax.span, what))?;
     Ok(FunctionIr {
-        span: plugin_span(offsets, syntax.span),
+        span,
+        annotations,
         name,
         visibility,
         parameters,
@@ -197,9 +218,7 @@ fn type_annotation(file: &File, span: Span) -> Option<&AnnotationRef> {
 /// `crossinline` and `noinline` modifiers belong to an `inline` function, which is refused before
 /// this.
 fn parameter_shape(parameter: &Param) -> Option<&'static str> {
-    if !parameter.annotations.is_empty() {
-        Some("the annotations")
-    } else if parameter.is_vararg {
+    if parameter.is_vararg {
         Some("the `vararg` modifier")
     } else if parameter.default.is_some() {
         Some("the default value")
@@ -215,19 +234,75 @@ enum ValueSlot {
     Temporary,
 }
 
+/// What encoding a declaration's checked body reads.
+#[derive(Clone, Copy)]
+pub(super) struct BodyScope<'a, 'o> {
+    pub(super) observed: &'a ObservedBody<'o>,
+    pub(super) raw_text: &'a str,
+    pub(super) offsets: &'a Utf16Offsets,
+    pub(super) calls: &'a CallSpans,
+    pub(super) positions: &'a HashMap<DeclarationId, ModuleFunctionPosition>,
+    pub(super) property_positions: &'a HashMap<DeclarationId, PropertyPosition>,
+    /// The module's primary constructors, by the file and class that declare them.
+    pub(super) constructors: &'a HashMap<DeclarationId, (u32, u32)>,
+    pub(super) owner_is_class: bool,
+}
+
+impl BodyScope<'_, '_> {
+    pub(super) fn has_type_annotation(&self, span: Span) -> bool {
+        type_annotation(self.observed.file, span).is_some()
+    }
+}
+
 pub(super) struct BodyEncoder<'a, 'o> {
     pub(super) observed: &'a ObservedBody<'o>,
     pub(super) raw_text: &'a str,
     pub(super) offsets: &'a Utf16Offsets,
     pub(super) calls: &'a CallSpans,
     positions: &'a HashMap<DeclarationId, ModuleFunctionPosition>,
+    property_positions: &'a HashMap<DeclarationId, PropertyPosition>,
+    constructors: &'a HashMap<DeclarationId, (u32, u32)>,
     has_dispatch_receiver: bool,
     /// Lexical stack of active value declarations: optional `<this>`, parameters, then locals in
     /// active scopes.
     values: Vec<ValueSlot>,
 }
 
-impl BodyEncoder<'_, '_> {
+impl<'a, 'o> BodyEncoder<'a, 'o> {
+    /// An encoder of a property's initializer. A class's sees its `this`, then its primary
+    /// constructor's parameters; a top-level one sees neither.
+    pub(super) fn for_initializer(scope: BodyScope<'a, 'o>) -> Self {
+        let mut encoder = Self::without_receiver(scope);
+        if scope.owner_is_class {
+            encoder.has_dispatch_receiver = true;
+            encoder.values.push(ValueSlot::DispatchReceiver);
+            encoder.values.extend(
+                scope
+                    .observed
+                    .body
+                    .parameters()
+                    .iter()
+                    .map(|parameter| ValueSlot::Local(parameter.value)),
+            );
+        }
+        encoder
+    }
+
+    /// An encoder of a body with no values of its own yet.
+    fn without_receiver(scope: BodyScope<'a, 'o>) -> Self {
+        Self {
+            observed: scope.observed,
+            raw_text: scope.raw_text,
+            offsets: scope.offsets,
+            calls: scope.calls,
+            positions: scope.positions,
+            property_positions: scope.property_positions,
+            constructors: scope.constructors,
+            has_dispatch_receiver: false,
+            values: Vec::new(),
+        }
+    }
+
     pub(super) fn refuse(&self, span: Span, what: impl Into<String>) -> Refusal {
         Refusal {
             source: self.observed.source,
@@ -575,6 +650,9 @@ impl BodyEncoder<'_, '_> {
                 };
                 return self.call_expression(call, expression.ty.get(), span, written);
             }
+            FirExprKind::ConstructorCall(call) => ExpressionKind::Call(Box::new(
+                self.constructor_call(call, expression.ty.get(), span)?,
+            )),
             FirExprKind::PropertyRead {
                 target,
                 dispatch_receiver,
@@ -633,8 +711,17 @@ impl BodyEncoder<'_, '_> {
                     expression.ty.get(),
                     span,
                 )?;
-                // A write through a receiver starts at the property's name, as a read does.
-                let written = if dispatch_receiver.is_some() {
+                // A write through a written receiver starts at the property's name, as a read does.
+                // A written `this` is one, unlike the receiver a bare name implies.
+                let explicit_receiver = dispatch_receiver.is_some()
+                    && !matches!(
+                        call.arguments.first(),
+                        Some(Some(ExpressionIr {
+                            kind: ExpressionKind::GetImplicitArgument(_),
+                            ..
+                        }))
+                    );
+                let written = if explicit_receiver {
                     self.calls
                         .get(span)
                         .ok_or_else(|| self.refuse(span, "a property write not written as one"))?
@@ -1007,7 +1094,7 @@ impl BodyEncoder<'_, '_> {
         span: Span,
         written: Span,
     ) -> Result<ExpressionIr, Refusal> {
-        if !call_reorders_arguments(call) {
+        if !arguments_reordered(&call.arguments) {
             let call_ir = self.call(call, ty, span)?;
             return Ok(ExpressionIr {
                 span: plugin_span(self.offsets, written),
@@ -1099,7 +1186,7 @@ impl BodyEncoder<'_, '_> {
     }
 
     pub(super) fn call(&mut self, call: &FirCall, ty: Ty, span: Span) -> Result<CallIr, Refusal> {
-        if call_reorders_arguments(call) {
+        if arguments_reordered(&call.arguments) {
             return Err(self.refuse(span, "reordered named arguments in direct call encoding"));
         }
         if let FirCallTarget::Intrinsic {
@@ -1166,8 +1253,136 @@ impl BodyEncoder<'_, '_> {
         })
     }
 
-    /// A read of a dependency property as the call of its getter, or, when `written` carries the
-    /// assigned value, a write as the call of its setter: kotlinc's IR spells both as calls.
+    /// A call of one of the module's primary constructors.
+    fn constructor_call(
+        &mut self,
+        call: &FirConstructorCall,
+        ty: Ty,
+        span: Span,
+    ) -> Result<CallIr, Refusal> {
+        let (declaration, external) = match &call.target {
+            FirConstructorTarget::Module {
+                declaration,
+                annotation: None,
+            } => (Some(*declaration), None),
+            FirConstructorTarget::External {
+                declaration,
+                annotation: None,
+                ..
+            } => (None, Some(*declaration)),
+            _ => return Err(self.refuse(span, "a construction of an annotation")),
+        };
+        if call.outer_receiver.is_some()
+            || call.context_parameter_count != 0
+            || call
+                .external_capture_arguments
+                .as_ref()
+                .is_some_and(|captures| !captures.is_empty())
+            || !call.substitutions.is_empty()
+        {
+            return Err(self.refuse(
+                span,
+                "a constructor call with an outer instance, captures or type arguments",
+            ));
+        }
+        let callee = match (declaration, external) {
+            (_, Some(external)) => self.external_callee(external, None, span)?.0,
+            (Some(declaration), None) => {
+                let position = self
+                    .observed
+                    .index
+                    .callable(declaration)
+                    .and_then(|header| self.constructors.get(&header.declaration))
+                    .copied();
+                let Some((file, class)) = position else {
+                    return Err(
+                        self.refuse(span, "a call of a constructor other than a primary one")
+                    );
+                };
+                Callee::ModuleConstructor { file, class }
+            }
+            (None, None) => unreachable!("every constructor target names its declaration"),
+        };
+        if arguments_reordered(&call.arguments) {
+            return Err(self.refuse(span, "reordered named arguments in a constructor call"));
+        }
+        let mut arguments: Vec<Option<ExpressionIr>> = Vec::new();
+        arguments.resize_with(call.parameter_types.len(), || None);
+        for argument in call.arguments.iter() {
+            let (parameter, value, conversion) = match argument {
+                FirCallArgument::Expression {
+                    parameter,
+                    value,
+                    conversion,
+                } => (parameter, value, conversion),
+                // A dependency declares its own default, which the call leaves to it.
+                FirCallArgument::Default { .. } if external.is_some() => continue,
+                _ => {
+                    return Err(self.refuse(span, "a defaulted or vararg constructor argument"));
+                }
+            };
+            let Some(slot) = arguments.get_mut(*parameter as usize) else {
+                return Err(self.refuse(span, "an argument beyond the constructor's parameters"));
+            };
+            *slot = Some(self.converted(*value, *conversion, span)?);
+        }
+        Ok(CallIr {
+            callee,
+            origin: CallOrigin::None,
+            ty: self.ty(ty, span)?,
+            type_arguments: Vec::new(),
+            arguments,
+        })
+    }
+
+    /// [`Self::property_call`] of one of the module's own properties, named by its position.
+    fn module_property_call(
+        &mut self,
+        property: PropertyId,
+        dispatch_receiver: Option<&crate::fir::FirReceiver>,
+        written: Option<(FirExprId, Option<FirConversion>)>,
+        ty: Ty,
+        span: Span,
+    ) -> Result<CallIr, Refusal> {
+        let position = self
+            .observed
+            .index
+            .property(property)
+            .and_then(|header| self.property_positions.get(&header.declaration))
+            .copied();
+        let Some(position) = position else {
+            return Err(self.refuse(span, "a property that is not one of the module's own"));
+        };
+        if position.class.is_some() != dispatch_receiver.is_some() {
+            return Err(self.refuse(span, "a property accessor with unexpected arguments"));
+        }
+        let mut arguments = Vec::new();
+        if let Some(receiver) = self.converted_receiver(dispatch_receiver, span)? {
+            arguments.push(Some(receiver));
+        }
+        if let Some((value, conversion)) = written {
+            arguments.push(Some(self.converted(value, conversion, span)?));
+        }
+        Ok(CallIr {
+            callee: Callee::ModuleAccessor {
+                file: position.file,
+                class: position.class,
+                property: position.property,
+                setter: written.is_some(),
+            },
+            origin: if written.is_some() {
+                CallOrigin::None
+            } else {
+                CallOrigin::GetProperty
+            },
+            ty: self.ty(ty, span)?,
+            type_arguments: Vec::new(),
+            arguments,
+        })
+    }
+
+    /// A read of a property as the call of its getter, or, when `written` carries the assigned
+    /// value, a write as the call of its setter: kotlinc's IR spells both as calls.
     fn property_call(
         &mut self,
         target: &FirPropertyTarget,
@@ -1176,6 +1391,13 @@ impl BodyEncoder<'_, '_> {
         ty: Ty,
         span: Span,
     ) -> Result<CallIr, Refusal> {
+        if let FirPropertyTarget::Module {
+            property,
+            inline_splice: None,
+        } = target
+        {
+            return self.module_property_call(*property, dispatch_receiver, written, ty, span);
+        }
         let FirPropertyTarget::External {
             property,
             extension_receiver_parameter: None,
@@ -1185,7 +1407,7 @@ impl BodyEncoder<'_, '_> {
         else {
             return Err(self.refuse(
                 span,
-                "a property that is not an ordinary dependency member or top-level property",
+                "a property that is not an ordinary member or top-level property",
             ));
         };
         let platform = self.observed.symbols.semantic_platform();
@@ -1345,10 +1567,14 @@ pub(crate) fn external_callable_identity(
         ExternalCallableKind::TopLevel => (false, false),
         ExternalCallableKind::Extension => (false, true),
         ExternalCallableKind::Member => (true, false),
+        ExternalCallableKind::Constructor => (false, false),
         other => return Err(format!("a call realized as {other:?}")),
     };
     if callable.context_count != 0 {
         return Err("a call to a function with context parameters".into());
+    }
+    if realization.kind == ExternalCallableKind::Constructor {
+        return external_constructor_identity(platform, realization);
     }
     let (package, classes, class_record) =
         match (&realization.declaration_owner, dispatch, receiver) {
@@ -1492,6 +1718,53 @@ pub(crate) fn external_callable_identity(
     ))
 }
 
+/// [`external_callable_identity`] of a constructor, which its class names. A generic class's and an
+/// inner class's constructors are not covered.
+fn external_constructor_identity(
+    platform: &dyn crate::libraries::SemanticPlatform,
+    realization: &crate::libraries::ExternalCallableRealization,
+) -> Result<(CallableIdentity, Layout), String> {
+    let Some(SemanticCallableOwner::Classifier(owner)) = realization.declaration_owner else {
+        return Err("a constructor of unknown class".into());
+    };
+    let Some(classifier) = platform.classifier(owner) else {
+        return Err("a constructor of a class the platform does not describe".into());
+    };
+    if !classifier.type_params().is_empty() {
+        return Err("a construction of a generic dependency class".into());
+    }
+    if classifier.outer_instance.is_some() {
+        return Err("a construction of a dependency's inner class".into());
+    }
+    let value_parameters = realization
+        .callable
+        .declared_params
+        .as_deref()
+        .ok_or_else(|| "a call to a dependency without declared parameters".to_string())?
+        .iter()
+        .map(|ty| identity(*ty, TypeParameters::NONE))
+        .collect::<Result<Vec<_>, _>>()?;
+    let values = value_parameters.len();
+    let class = class_name(owner);
+    Ok((
+        CallableIdentity {
+            kind: CallableKind::Constructor,
+            package: class.package,
+            classes: class.classes,
+            type_parameters: 0,
+            context_parameters: Vec::new(),
+            extension_receiver: None,
+            value_parameters,
+        },
+        Layout {
+            dispatch: false,
+            extension: false,
+            values,
+            type_parameters: 0,
+        },
+    ))
+}
+
 /// Where a callee's arguments go in kotlinc's parameter order.
 pub(crate) struct Layout {
     pub(crate) dispatch: bool,
@@ -1540,9 +1813,9 @@ fn expression_kind(kind: &FirExprKind) -> String {
     format!("`{name}`")
 }
 
-fn call_reorders_arguments(call: &FirCall) -> bool {
+fn arguments_reordered(arguments: &[FirCallArgument]) -> bool {
     let mut prev_param = None;
-    for argument in call.arguments.iter() {
+    for argument in arguments {
         if let FirCallArgument::Expression { parameter, .. } = argument {
             if prev_param.is_some_and(|prev| *parameter <= prev) {
                 return true;
@@ -1600,15 +1873,17 @@ mod tests {
             let offsets = Utf16Offsets::new(raw_text);
             let calls = CallSpans::new(observed.file);
             let positions = HashMap::default();
-            match encode_function(
-                &observed,
-                declaration,
+            let scope = BodyScope {
+                observed: &observed,
                 raw_text,
-                &offsets,
-                &calls,
-                &positions,
-                None,
-            ) {
+                offsets: &offsets,
+                calls: &calls,
+                positions: &positions,
+                property_positions: &HashMap::default(),
+                constructors: &HashMap::default(),
+                owner_is_class: false,
+            };
+            match encode_function(scope, declaration, None) {
                 Ok(function) => self.functions.push((name, function)),
                 Err(refusal) => {
                     self.refusal.get_or_insert(refusal.what);

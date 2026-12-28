@@ -1,5 +1,6 @@
 package krusty.pluginhost
 
+import java.io.DataOutputStream
 import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.descriptors.DescriptorVisibility
@@ -8,11 +9,14 @@ import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.IrStatement
 import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrConstructor
+import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationParent
+import org.jetbrains.kotlin.ir.declarations.IrField
 import org.jetbrains.kotlin.ir.declarations.IrFile
 import org.jetbrains.kotlin.ir.declarations.IrFunction
 import org.jetbrains.kotlin.ir.declarations.IrPackageFragment
 import org.jetbrains.kotlin.ir.declarations.IrParameterKind
+import org.jetbrains.kotlin.ir.declarations.IrProperty
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
 import org.jetbrains.kotlin.ir.declarations.IrValueDeclaration
 import org.jetbrains.kotlin.ir.declarations.IrVariable
@@ -21,13 +25,16 @@ import org.jetbrains.kotlin.ir.expressions.IrBlockBody
 import org.jetbrains.kotlin.ir.expressions.IrCall
 import org.jetbrains.kotlin.ir.expressions.IrConst
 import org.jetbrains.kotlin.ir.expressions.IrConstKind
+import org.jetbrains.kotlin.ir.expressions.IrConstructorCall
 import org.jetbrains.kotlin.ir.expressions.IrDelegatingConstructorCall
 import org.jetbrains.kotlin.ir.expressions.IrExpression
 import org.jetbrains.kotlin.ir.expressions.IrFunctionExpression
+import org.jetbrains.kotlin.ir.expressions.IrGetField
 import org.jetbrains.kotlin.ir.expressions.IrGetObjectValue
 import org.jetbrains.kotlin.ir.expressions.IrGetValue
 import org.jetbrains.kotlin.ir.expressions.IrInstanceInitializerCall
 import org.jetbrains.kotlin.ir.expressions.IrReturn
+import org.jetbrains.kotlin.ir.expressions.IrSetField
 import org.jetbrains.kotlin.ir.expressions.IrSetValue
 import org.jetbrains.kotlin.ir.expressions.IrStatementOrigin
 import org.jetbrains.kotlin.ir.expressions.IrStringConcatenation
@@ -36,19 +43,19 @@ import org.jetbrains.kotlin.ir.expressions.IrTry
 import org.jetbrains.kotlin.ir.expressions.IrWhen
 import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
 import org.jetbrains.kotlin.ir.symbols.IrTypeParameterSymbol
-import org.jetbrains.kotlin.ir.types.SimpleTypeNullability
 import org.jetbrains.kotlin.ir.types.IrSimpleType
 import org.jetbrains.kotlin.ir.types.IrStarProjection
 import org.jetbrains.kotlin.ir.types.IrType
 import org.jetbrains.kotlin.ir.types.IrTypeArgument
 import org.jetbrains.kotlin.ir.types.IrTypeProjection
+import org.jetbrains.kotlin.ir.types.SimpleTypeNullability
 import org.jetbrains.kotlin.ir.types.isMarkedNullable
+import org.jetbrains.kotlin.ir.types.isUnit
 import org.jetbrains.kotlin.ir.util.classId
 import org.jetbrains.kotlin.ir.util.parentClassOrNull
 import org.jetbrains.kotlin.ir.util.render
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.types.Variance
-import java.io.DataOutputStream
 
 /**
  * Writes the module the loaded plugins left, in the framing [ModuleBuilder] reads
@@ -69,12 +76,18 @@ internal class ModuleWriter(
     private sealed interface ModuleCallee {
         class TopLevel(val file: Int, val function: Int) : ModuleCallee
         class Member(val file: Int, val classIndex: Int, val function: Int) : ModuleCallee
+        class Constructor(val file: Int, val classIndex: Int) : ModuleCallee
+        class Accessor(val file: Int, val classIndex: Int?, val property: Int, val setter: Boolean) : ModuleCallee
     }
 
     /** Each function of the module as it is now, by its file (and class) and position. */
     private val functions = HashMap<IrSimpleFunction, ModuleCallee>()
+    private val constructors = HashMap<IrConstructor, ModuleCallee.Constructor>()
     private val fileTopLevelFunctions = HashMap<IrFile, List<IrSimpleFunction>>()
     private val fileClasses = HashMap<IrFile, List<Pair<IrClass, List<IrSimpleFunction>>>>()
+    private val fileProperties = HashMap<IrFile, List<IrProperty>>()
+    private val classProperties = HashMap<IrClass, List<IrProperty>>()
+    private val primaryConstructors = HashMap<IrClass, IrConstructor>()
 
     fun write(files: List<IrFile>): ByteArray {
         val added = files.filter { it !in sent }
@@ -86,6 +99,7 @@ internal class ModuleWriter(
         files.forEachIndexed { fileIndex, file ->
             val topFunctions = mutableListOf<IrSimpleFunction>()
             val classes = mutableListOf<Pair<IrClass, List<IrSimpleFunction>>>()
+            val properties = mutableListOf<IrProperty>()
             for (declaration in file.declarations) {
                 when (declaration) {
                     is IrSimpleFunction -> {
@@ -98,13 +112,24 @@ internal class ModuleWriter(
                         memberFunctions.forEachIndexed { fnIndex, fn ->
                             functions[fn] = ModuleCallee.Member(fileIndex, classIndex, fnIndex)
                         }
+                        primaryConstructors[declaration]?.let {
+                            constructors[it] = ModuleCallee.Constructor(fileIndex, classIndex)
+                        }
+                        classProperties.getValue(declaration).forEachIndexed { index, property ->
+                            numberAccessors(fileIndex, classIndex, index, property)
+                        }
                         classes += declaration to memberFunctions
                     }
-                    else -> throw uncovered(declaration, "a top-level declaration other than a function or class")
+                    is IrProperty -> {
+                        numberAccessors(fileIndex, null, properties.size, declaration)
+                        properties += declaration
+                    }
+                    else -> throw uncovered(declaration, "a top-level declaration other than a function, property or class")
                 }
             }
             fileTopLevelFunctions[file] = topFunctions
             fileClasses[file] = classes
+            fileProperties[file] = properties
         }
         val bytes = java.io.ByteArrayOutputStream()
         DataOutputStream(bytes).apply {
@@ -114,9 +139,13 @@ internal class ModuleWriter(
         return bytes.toByteArray()
     }
 
+    private fun numberAccessors(file: Int, classIndex: Int?, index: Int, property: IrProperty) {
+        property.getter?.let { functions[it] = ModuleCallee.Accessor(file, classIndex, index, setter = false) }
+        property.setter?.let { functions[it] = ModuleCallee.Accessor(file, classIndex, index, setter = true) }
+    }
+
     private fun classFunctions(irClass: IrClass): List<IrSimpleFunction> {
         if (irClass.typeParameters.isNotEmpty()) throw uncovered(irClass, "a class with type parameters")
-        if (irClass.annotations.isNotEmpty()) throw uncovered(irClass, "an annotated class")
         val flags = listOfNotNull(
             "data".takeIf { irClass.isData },
             "inner".takeIf { irClass.isInner },
@@ -128,7 +157,8 @@ internal class ModuleWriter(
         )
         if (flags.isNotEmpty()) throw uncovered(irClass, "a class with the ${flags.joinToString(" ")} modifier")
         val memberFunctions = mutableListOf<IrSimpleFunction>()
-        var seenDefaultCtor = false
+        val properties = mutableListOf<IrProperty>()
+        classProperties[irClass] = properties
         for (declaration in irClass.declarations) {
             when (declaration) {
                 is IrSimpleFunction -> {
@@ -137,28 +167,35 @@ internal class ModuleWriter(
                     }
                 }
                 is IrConstructor -> {
-                    if (seenDefaultCtor || !isDefaultPrimaryConstructor(irClass, declaration)) {
-                        throw uncovered(declaration, "a non-default constructor")
+                    if (primaryConstructors.put(irClass, declaration) != null || !declaration.isPrimary) {
+                        throw uncovered(declaration, "a secondary constructor")
                     }
-                    seenDefaultCtor = true
+                    checkPrimaryConstructor(irClass, declaration)
                 }
-                else -> throw uncovered(declaration, "a class member other than a function")
+                is IrProperty -> if (!declaration.isFakeOverride) properties += declaration
+                else -> throw uncovered(declaration, "a class member other than a function or property")
             }
         }
         return memberFunctions
     }
 
-    private fun isDefaultPrimaryConstructor(irClass: IrClass, ctor: IrConstructor): Boolean {
-        if (irClass.kind != ClassKind.CLASS && irClass.kind != ClassKind.OBJECT) return false
-        if (!ctor.isPrimary || ctor.typeParameters.isNotEmpty() || ctor.annotations.isNotEmpty()) return false
-        if (ctor.parameters.isNotEmpty()) return false
-        val body = ctor.body as? IrBlockBody ?: return false
-        return body.statements.all { stmt ->
-            when (stmt) {
-                is IrDelegatingConstructorCall -> stmt.symbol.owner.parentClassOrNull?.classId?.asFqNameString() == "kotlin.Any"
-                is IrInstanceInitializerCall -> stmt.classSymbol == irClass.symbol
-                else -> false
-            }
+    /** Its body is not sent, so it must be the one [ModuleBuilder] gives a primary constructor. */
+    private fun checkPrimaryConstructor(irClass: IrClass, constructor: IrConstructor) {
+        if (irClass.kind != ClassKind.CLASS && irClass.kind != ClassKind.OBJECT) {
+            throw uncovered(constructor, "a constructor of a ${irClass.kind}")
+        }
+        if (constructor.typeParameters.isNotEmpty()) throw uncovered(constructor, "a constructor with type parameters")
+        if (constructor.parameters.any { it.kind != IrParameterKind.Regular }) {
+            throw uncovered(constructor, "a constructor with a receiver")
+        }
+        val statements = (constructor.body as? IrBlockBody)?.statements
+        val delegating = statements?.getOrNull(0) as? IrDelegatingConstructorCall
+        val initializer = statements?.getOrNull(1) as? IrInstanceInitializerCall
+        if (statements?.size != 2 ||
+            delegating?.symbol?.owner?.parentClassOrNull?.classId?.asFqNameString() != "kotlin.Any" ||
+            initializer?.classSymbol != irClass.symbol
+        ) {
+            throw uncovered(constructor, "a constructor body other than the default one")
         }
     }
 
@@ -169,6 +206,9 @@ internal class ModuleWriter(
         val topFunctions = fileTopLevelFunctions.getValue(file)
         writeInt(topFunctions.size)
         for (declaration in topFunctions) writeFunction(declaration, ownerClass = null)
+        val properties = fileProperties.getValue(file)
+        writeInt(properties.size)
+        for (property in properties) writeProperty(property, ownerClass = null)
         val classes = fileClasses.getValue(file)
         writeInt(classes.size)
         for ((irClass, memberFunctions) in classes) writeClass(irClass, memberFunctions)
@@ -196,8 +236,115 @@ internal class ModuleWriter(
         )
         writeInt(irClass.superTypes.size)
         for (superType in irClass.superTypes) writeType(superType, null)
+        writeAnnotations(irClass.annotations)
+        val constructor = primaryConstructors[irClass]
+        writeBoolean(constructor != null)
+        if (constructor != null) {
+            writeOffsets(constructor)
+            writeVisibility(constructor, constructor.visibility)
+            writeParameters(constructor)
+            writeAnnotations(constructor.annotations)
+        }
         writeInt(memberFunctions.size)
         for (function in memberFunctions) writeFunction(function, ownerClass = irClass)
+        val properties = classProperties.getValue(irClass)
+        writeInt(properties.size)
+        for (property in properties) writeProperty(property, ownerClass = irClass)
+    }
+
+    private fun DataOutputStream.writeProperty(property: IrProperty, ownerClass: IrClass?) {
+        val flags = listOfNotNull(
+            "const".takeIf { property.isConst },
+            "lateinit".takeIf { property.isLateinit },
+            "delegated".takeIf { property.isDelegated },
+            "external".takeIf { property.isExternal },
+            "expect".takeIf { property.isExpect },
+        )
+        if (flags.isNotEmpty()) throw uncovered(property, "a ${flags.joinToString(" ")} property")
+        val expectedModality =
+            if (ownerClass != null && ownerClass.kind == ClassKind.INTERFACE) Modality.OPEN else Modality.FINAL
+        if (property.modality != expectedModality) throw uncovered(property, "a ${property.modality} property")
+        val field = property.backingField ?: throw uncovered(property, "a property without a backing field")
+        if (field.name != property.name ||
+            field.origin != IrDeclarationOrigin.PROPERTY_BACKING_FIELD ||
+            field.visibility != DescriptorVisibilities.PRIVATE ||
+            field.isFinal == property.isVar ||
+            field.isStatic != (ownerClass == null)
+        ) {
+            throw uncovered(field, "a backing field other than the default one")
+        }
+        for (accessor in listOfNotNull(property.getter, property.setter)) {
+            if (accessor.origin != IrDeclarationOrigin.DEFAULT_PROPERTY_ACCESSOR ||
+                accessor.visibility != property.visibility ||
+                accessor.modality != property.modality ||
+                accessor.isInline ||
+                accessor.overriddenSymbols.isNotEmpty() ||
+                !hasDefaultBody(accessor, field, accessor === property.getter, ownerClass)
+            ) {
+                throw uncovered(accessor, "an accessor other than the default one")
+            }
+        }
+        if (property.getter == null || (property.setter != null) != property.isVar) {
+            throw uncovered(property, "a property without its default accessors")
+        }
+        val initializer = field.initializer?.expression
+            ?: throw uncovered(property, "a property without an initializer")
+        val getter = property.getter!!
+        val setter = property.setter
+        if (setter != null && (setter.startOffset != getter.startOffset || setter.endOffset != getter.endOffset)) {
+            throw uncovered(setter, "a setter at another place than the getter")
+        }
+        writeOffsets(property)
+        writeOffsets(getter)
+        writeString(property.name.asString())
+        writeVisibility(property, property.visibility)
+        writeBoolean(property.isVar)
+        writeType(field.type, getter)
+        val scope = mutableListOf<IrValueDeclaration>()
+        if (ownerClass != null) {
+            scope += ownerClass.thisReceiver ?: throw uncovered(ownerClass, "a class without a this receiver")
+            primaryConstructors[ownerClass]?.let { scope += it.parameters }
+        }
+        writeExpression(initializer, getter, scope)
+        writeAnnotations(property.annotations)
+        writeAnnotations(field.annotations)
+        writeAnnotations(getter.annotations)
+        writeAnnotations(setter?.annotations.orEmpty())
+    }
+
+    /**
+     * Whether [accessor] has the parameters fir2ir gives a default accessor over [field] and does
+     * nothing but read or write it: the body is not sent, so any other one would be lost.
+     */
+    private fun hasDefaultBody(
+        accessor: IrSimpleFunction,
+        field: IrField,
+        isGetter: Boolean,
+        ownerClass: IrClass?,
+    ): Boolean {
+        val receivers = accessor.parameters.filter { it.kind == IrParameterKind.DispatchReceiver }
+        val values = accessor.parameters.filter { it.kind == IrParameterKind.Regular }
+        if (accessor.parameters.size != receivers.size + values.size) return false
+        if (receivers.size != (if (ownerClass == null) 0 else 1)) return false
+        if (accessor.typeParameters.isNotEmpty()) return false
+        if (values.any { it.defaultValue != null || it.annotations.isNotEmpty() }) return false
+        fun isReceiver(expression: IrExpression?) =
+            if (ownerClass == null) expression == null
+            else (expression as? IrGetValue)?.symbol == receivers.single().symbol
+        val statement = (accessor.body as? IrBlockBody)?.statements?.singleOrNull() ?: return false
+        if (isGetter) {
+            if (values.isNotEmpty() || accessor.returnType != field.type) return false
+            if (statement !is IrReturn || statement.returnTargetSymbol != accessor.symbol) return false
+            val read = statement.value as? IrGetField ?: return false
+            return read.symbol == field.symbol && read.superQualifierSymbol == null && isReceiver(read.receiver)
+        }
+        val value = values.singleOrNull() ?: return false
+        if (value.type != field.type || !accessor.returnType.isUnit()) return false
+        val write = statement as? IrSetField ?: return false
+        return write.symbol == field.symbol &&
+            write.superQualifierSymbol == null &&
+            isReceiver(write.receiver) &&
+            (write.value as? IrGetValue)?.symbol == value.symbol
     }
 
     private fun DataOutputStream.writeVisibility(at: IrElement, visibility: DescriptorVisibility) {
@@ -217,11 +364,11 @@ internal class ModuleWriter(
         writeString(function.name.asString())
         writeVisibility(function, function.visibility)
         if (function.typeParameters.isNotEmpty()) throw uncovered(function, "a function with type parameters")
-        if (function.annotations.isNotEmpty()) throw uncovered(function, "an annotated function")
         if (function.overriddenSymbols.isNotEmpty()) throw uncovered(function, "an overriding function")
         checkFunctionShape(function, ownerClass)
         val regular = writeParameters(function)
         writeType(function.returnType, function)
+        writeAnnotations(function.annotations)
         val body = function.body as? IrBlockBody
             ?: throw uncovered(function, "a function without a block body")
         val values = function.parameters.toMutableList<IrValueDeclaration>()
@@ -262,19 +409,19 @@ internal class ModuleWriter(
         if (modifiers.isNotEmpty()) throw uncovered(function, "a function with the ${modifiers.joinToString(" ")} modifier")
     }
 
-    private fun DataOutputStream.writeParameters(function: IrSimpleFunction): Int {
+    private fun DataOutputStream.writeParameters(function: IrFunction): Int {
         val regular = function.parameters.filter { it.kind == IrParameterKind.Regular }
         writeInt(regular.size)
         for (parameter in regular) {
             if (parameter.defaultValue != null) throw uncovered(parameter, "a parameter with a default value")
             if (parameter.varargElementType != null) throw uncovered(parameter, "a vararg parameter")
-            if (parameter.annotations.isNotEmpty()) throw uncovered(parameter, "an annotated parameter")
             if (parameter.isCrossinline || parameter.isNoinline) {
                 throw uncovered(parameter, "a crossinline or noinline parameter")
             }
             writeOffsets(parameter)
             writeString(parameter.name.asString())
             writeType(parameter.type, function)
+            writeAnnotations(parameter.annotations)
         }
         return regular.size
     }
@@ -361,6 +508,7 @@ internal class ModuleWriter(
                 val tag = when (expression.origin) {
                     null -> 1
                     IrStatementOrigin.IMPLICIT_ARGUMENT -> 12
+                    IrStatementOrigin.INITIALIZE_PROPERTY_FROM_PARAMETER -> 13
                     else -> throw uncovered(expression, "a value read with origin ${expression.origin}")
                 }
                 writeByte(tag)
@@ -381,6 +529,10 @@ internal class ModuleWriter(
             is IrCall -> {
                 writeByte(4)
                 writeCall(expression, function, values)
+            }
+            is IrConstructorCall -> {
+                writeByte(4)
+                writeConstructorCall(expression, function, values)
             }
             is IrBlock -> {
                 writeByte(5)
@@ -489,7 +641,7 @@ internal class ModuleWriter(
         return id
     }
 
-    private fun DataOutputStream.writeConstant(constant: IrConst, function: IrSimpleFunction) {
+    private fun DataOutputStream.writeConstant(constant: IrConst, function: IrSimpleFunction?) {
         when (constant.kind) {
             IrConstKind.Boolean -> {
                 writeByte(0)
@@ -557,6 +709,16 @@ internal class ModuleWriter(
                 writeInt(module.classIndex)
                 writeInt(module.function)
             }
+            is ModuleCallee.Accessor -> {
+                writeByte(3)
+                writeInt(module.file)
+                writeBoolean(module.classIndex != null)
+                module.classIndex?.let(::writeInt)
+                writeInt(module.property)
+                writeBoolean(module.setter)
+            }
+            // A constructor is not a simple function, so no call names one.
+            is ModuleCallee.Constructor -> throw uncovered(call, "a constructor called as a function")
             null -> {
                 writeByte(1)
                 writeCallable(callee, call)
@@ -570,6 +732,70 @@ internal class ModuleWriter(
         }
         writeInt(call.arguments.size)
         for (argument in call.arguments) writeOptionalExpression(argument, function, values)
+    }
+
+    /** Each annotation as its class and the arguments it has; only constant ones are covered. */
+    private fun DataOutputStream.writeAnnotations(annotations: List<IrConstructorCall>) {
+        writeInt(annotations.size)
+        for (call in annotations) {
+            if (call.typeArguments.isNotEmpty()) throw uncovered(call, "a generic annotation")
+            val declaring = call.symbol.owner.parentClassOrNull ?: throw uncovered(call, "an annotation of no class")
+            val (packageName, classes) = owner(declaring, call)
+            writeString(packageName)
+            writeInt(classes.size)
+            for (name in classes) writeString(name)
+            val written = call.symbol.owner.parameters.zip(call.arguments).filter { it.second != null }
+            writeInt(written.size)
+            for ((parameter, argument) in written) {
+                if (argument !is IrConst) throw uncovered(call, "an annotation argument that is not a constant")
+                writeString(parameter.name.asString())
+                writeOffsets(argument)
+                writeByte(0)
+                writeConstant(argument, null)
+            }
+        }
+    }
+
+    /** A call of one of the module's primary constructors, or of a dependency's constructor. */
+    private fun DataOutputStream.writeConstructorCall(
+        call: IrConstructorCall,
+        function: IrSimpleFunction,
+        values: MutableList<IrValueDeclaration>,
+    ) {
+        val callee = call.symbol.owner
+        if (call.typeArguments.isNotEmpty()) throw uncovered(call, "a generic constructor call")
+        val module = constructors[callee]
+        if (module != null) {
+            writeByte(4)
+            writeInt(module.file)
+            writeInt(module.classIndex)
+        } else {
+            writeConstructor(callee, call)
+        }
+        writeByte(callOriginTag(call.origin))
+        writeType(call.type, function)
+        writeInt(0)
+        writeInt(call.arguments.size)
+        for (argument in call.arguments) writeOptionalExpression(argument, function, values)
+    }
+
+    /** A dependency's constructor, named by its class and signature as [readCallable] reads it. */
+    private fun DataOutputStream.writeConstructor(callee: IrConstructor, at: IrElement) {
+        val declaring = callee.parentClassOrNull
+        if (declaring == null || declaring.isInner || callee.parameters.any { it.kind != IrParameterKind.Regular }) {
+            throw uncovered(at, "a call of the constructor of ${declaring?.name}")
+        }
+        writeByte(1)
+        writeByte(2)
+        val (packageName, classes) = owner(declaring, at)
+        writeString(packageName)
+        writeInt(classes.size)
+        for (name in classes) writeString(name)
+        writeInt(0)
+        writeInt(0)
+        writeBoolean(false)
+        writeInt(callee.parameters.size)
+        for (parameter in callee.parameters) writeType(parameter.type, null)
     }
 
     /** [callee] named by its owner and signature, as [readCallable] reads it. */

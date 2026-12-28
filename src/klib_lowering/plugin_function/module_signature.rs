@@ -152,8 +152,10 @@ mod tests {
                 span,
                 name: "ok".to_string(),
                 ty: class("kotlin", "Boolean"),
+                annotations: Vec::new(),
             }],
             return_type: class("kotlin", "Unit"),
+            annotations: Vec::new(),
             body: BodyIr {
                 span,
                 statements: Vec::new(),
@@ -179,6 +181,7 @@ mod tests {
             visibility: Visibility::Private,
             parameters: Vec::new(),
             return_type: class("kotlin", "Unit"),
+            annotations: Vec::new(),
             body: BodyIr {
                 span,
                 statements: Vec::new(),
@@ -206,8 +209,10 @@ mod tests {
                 span,
                 name: "text".to_string(),
                 ty: annotated,
+                annotations: Vec::new(),
             }],
             return_type: class("kotlin", "Unit"),
+            annotations: Vec::new(),
             body: BodyIr {
                 span,
                 statements: Vec::new(),

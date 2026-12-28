@@ -246,6 +246,7 @@ fn bind_expression(
         ExpressionKind::Constant(_)
         | ExpressionKind::GetValue(_)
         | ExpressionKind::GetImplicitArgument(_)
+        | ExpressionKind::GetInitializerParameter(_)
         | ExpressionKind::GetObject(_) => Ok(()),
         ExpressionKind::SetValue { to: inner, .. }
         | ExpressionKind::Return(inner)

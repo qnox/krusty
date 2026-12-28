@@ -20,6 +20,7 @@ pub struct FileIr {
     /// offsets are measured in it.
     pub text: String,
     pub functions: Vec<FunctionIr>,
+    pub properties: Vec<PropertyIr>,
     pub classes: Vec<ClassIr>,
 }
 
@@ -78,7 +79,55 @@ pub struct ClassIr {
     pub visibility: Visibility,
     pub modality: Modality,
     pub super_types: Vec<TypeIdentity>,
+    /// In source order.
+    pub annotations: Vec<AnnotationIr>,
+    /// The primary constructor, which a class or an object has whether or not it declares one.
+    pub constructor: Option<ConstructorIr>,
     pub functions: Vec<FunctionIr>,
+    pub properties: Vec<PropertyIr>,
+}
+
+/// An annotation of a declaration: its class and the arguments it wrote, by parameter name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AnnotationIr {
+    pub class: ClassName,
+    pub arguments: Vec<AnnotationArgumentIr>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AnnotationArgumentIr {
+    pub name: String,
+    pub value: ExpressionIr,
+}
+
+/// A primary constructor: it calls `Any`'s and runs the class's initializers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConstructorIr {
+    pub span: Span,
+    pub visibility: Visibility,
+    pub parameters: Vec<ParameterIr>,
+    /// In source order.
+    pub annotations: Vec<AnnotationIr>,
+}
+
+/// A `val` or `var` with a backing field and the default accessors over it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PropertyIr {
+    pub span: Span,
+    /// The declaration without its initializer, which kotlinc gives the default accessors.
+    pub accessors: Span,
+    pub name: String,
+    pub visibility: Visibility,
+    pub mutable: bool,
+    pub ty: TypeIdentity,
+    /// The backing field's initializer.
+    pub initializer: ExpressionIr,
+    /// The annotations on the property, its backing field, its getter and its setter, each in
+    /// source order.
+    pub annotations: Vec<AnnotationIr>,
+    pub field_annotations: Vec<AnnotationIr>,
+    pub getter_annotations: Vec<AnnotationIr>,
+    pub setter_annotations: Vec<AnnotationIr>,
 }
 
 /// A top-level function with a body.
@@ -89,6 +138,8 @@ pub struct FunctionIr {
     pub visibility: Visibility,
     pub parameters: Vec<ParameterIr>,
     pub return_type: TypeIdentity,
+    /// In source order.
+    pub annotations: Vec<AnnotationIr>,
     pub body: BodyIr,
 }
 
@@ -98,6 +149,8 @@ pub struct ParameterIr {
     pub span: Span,
     pub name: String,
     pub ty: TypeIdentity,
+    /// In source order.
+    pub annotations: Vec<AnnotationIr>,
 }
 
 /// A block body: what kotlinc builds for an expression body too, its expression returned.
@@ -140,6 +193,8 @@ pub enum ExpressionKind {
     GetValue(ValueId),
     /// Implicit value read (`IrGetValue` with `IrStatementOrigin.IMPLICIT_ARGUMENT`), e.g. an implicit `<this>` dispatch receiver.
     GetImplicitArgument(ValueId),
+    /// A primary constructor's parameter as the initializer of the property it declares.
+    GetInitializerParameter(ValueId),
     /// A plain assignment, `value = to`.
     SetValue {
         value: ValueId,
@@ -272,6 +327,16 @@ pub enum Callee {
         class: u32,
         function: u32,
     },
+    /// The getter or setter of the module's own property: the `property`th of the `file`th file,
+    /// or of its `class`th top-level class.
+    ModuleAccessor {
+        file: u32,
+        class: Option<u32>,
+        property: u32,
+        setter: bool,
+    },
+    /// The primary constructor of the `class`th top-level class of the `file`th file.
+    ModuleConstructor { file: u32, class: u32 },
     /// A function on the session's classpath.
     External(Box<CallableIdentity>),
 }
