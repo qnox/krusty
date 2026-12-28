@@ -927,6 +927,25 @@ fn a_library_whose_functions_use_lambdas_with_a_receiver_is_written_and_runs() {
     expect_box_through_written_library(LAMBDAS_WITH_RECEIVERS);
 }
 
+/// A library whose classes declare delegated properties, one of them overriding an interface's
+/// property and subclassed by the consumer, is written and its consumer runs it.
+const DELEGATED_PROPERTIES: &str =
+    include_str!("box_regressions/multimodule/DependencyWritesDelegatedProperties.kt");
+
+#[test]
+fn a_library_with_delegated_properties_is_written_and_runs() {
+    if native_compiler_available() {
+        // kotlinc-native builds and runs the same whole program first.
+        if let Some(oracle) = common::kotlin_native_multimodule_outcome(DELEGATED_PROPERTIES) {
+            assert_eq!(
+                oracle,
+                common::NativeModulesOutcome::Answer("OK".to_string())
+            );
+        }
+    }
+    expect_box_through_written_library(DELEGATED_PROPERTIES);
+}
+
 /// A library compiled against another records it in its manifest's `depends`, so a consumer
 /// resolves the chain.
 #[test]

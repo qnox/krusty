@@ -42,6 +42,8 @@ const CLASS_MEMBER_REFERENCES: &str =
     include_str!("box_regressions/multimodule/libraryClassMemberReferences.kt");
 const LAMBDAS_WITH_RECEIVERS: &str =
     include_str!("box_regressions/multimodule/DependencyWritesLambdasWithReceivers.kt");
+const DELEGATED_PROPERTIES: &str =
+    include_str!("box_regressions/multimodule/DependencyWritesDelegatedProperties.kt");
 const VARARGS: &str = include_str!("box_regressions/multimodule/libraryVarargBodies.kt");
 const INLINE_FUNCTIONS: &str =
     include_str!("box_regressions/multimodule/libraryInlineFunctionBodies.kt");
@@ -259,6 +261,11 @@ fn kotlinc_reads_krusty_written_class_member_lambdas_as_it_writes_them() {
 #[test]
 fn kotlinc_native_runs_a_program_against_krusty_written_lambdas_with_receivers() {
     kotlinc_native_runs(LAMBDAS_WITH_RECEIVERS, "lambdas-with-receivers");
+}
+
+#[test]
+fn kotlinc_native_runs_a_program_against_krusty_written_delegated_properties() {
+    kotlinc_native_runs(DELEGATED_PROPERTIES, "delegated-properties");
 }
 
 #[test]

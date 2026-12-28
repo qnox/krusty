@@ -24,8 +24,8 @@ use super::ir_tables::{
     RECEIVER_PARAMETER_SYMBOL, TYPE_PARAMETER_SYMBOL, VALUE_PARAMETER_SYMBOL,
 };
 use super::property_ir::{
-    default_property, getter_only_property, write_property, ClassInitializerScope,
-    DefaultAccessors, FieldInitializer, PreparedProperty,
+    default_property, delegated_property, getter_only_property, write_property,
+    ClassInitializerScope, DefaultAccessors, DelegatedProperty, FieldInitializer, PreparedProperty,
 };
 use crate::fir::ResolvedPropertyOverrideTarget;
 use crate::ir::{
@@ -618,7 +618,9 @@ fn ordinary_class(class: &IrClass) -> bool {
             == class
                 .properties
                 .iter()
-                .filter(|property| property.backing_field.is_some())
+                .filter(|property| {
+                    property.backing_field.is_some() || property.delegate_field.is_some()
+                })
                 .count()
 }
 
@@ -634,7 +636,7 @@ fn initializers(
         return class
             .properties
             .iter()
-            .all(|property| property.initializer.is_none())
+            .all(|property| property.initializer.is_none() && !property.modifiers.delegated)
             .then(Vec::new);
     };
     let IrExpr::Block { stmts, value: None } = ir.expr(body) else {
@@ -654,8 +656,10 @@ fn initializers(
                 *owner == class_id
                     && matches!(ir.expr(*receiver), IrExpr::GetValue(0))
                     && class.properties.iter().any(|property| {
-                        property.initializer == Some(*value)
-                            && property.backing_field == Some(*index)
+                        (property.initializer == Some(*value)
+                            && property.backing_field == Some(*index))
+                            || (property.modifiers.delegated
+                                && property.delegate_field == Some(*index))
                     })
             }
             _ => false,
@@ -673,7 +677,7 @@ fn initializers(
     let declared = class
         .properties
         .iter()
-        .filter(|property| property.initializer.is_some())
+        .filter(|property| property.initializer.is_some() || property.modifiers.delegated)
         .count();
     (initialized == declared).then_some(blocks)
 }
@@ -839,6 +843,9 @@ fn prepared_property(
     facts: &BodyFacts<'_>,
 ) -> Option<PreparedProperty> {
     let modifiers = &property.modifiers;
+    if modifiers.delegated {
+        return prepared_delegated_property(ir, file_name, class, index, property, scope, facts);
+    }
     if property.backing_field.is_none() {
         return prepared_getter_only_property(ir, file_name, class, index, property, scope, facts);
     }
@@ -1142,6 +1149,131 @@ fn prepared_getter_only_property(
         getter,
         property.source_order,
     );
+    prepared.annotations = annotations;
+    Some(prepared)
+}
+
+/// A member `val` delegated to a value its initializer computes, read through the getter that asks
+/// the delegate for it.
+fn prepared_delegated_property(
+    ir: &IrFile,
+    file_name: &str,
+    class: &IrClass,
+    index: usize,
+    property: &IrProperty,
+    scope: &BodyScope<'_>,
+    facts: &BodyFacts<'_>,
+) -> Option<PreparedProperty> {
+    let modifiers = &property.modifiers;
+    if modifiers.declared_setter
+        || modifiers.lateinit
+        || modifiers.getter_inline
+        || property.is_var
+        || property.setter.is_some()
+        || property.backing_field.is_some()
+        || property.storage_ty.is_some()
+        || property.initializer.is_some()
+        || !property.context_params.is_empty()
+        || !property.type_params.is_empty()
+        || property.needs_access_bridge
+        || property.visibility != Visibility::Public
+        || property.setter_visibility != property.visibility
+        || !matches!(property.origin, crate::ir::IrPropertyOrigin::Declaration)
+    {
+        return None;
+    }
+    let modality = match modifiers.modality {
+        crate::ir::IrPropertyModality::Final => 0,
+        crate::ir::IrPropertyModality::Open => 1,
+        crate::ir::IrPropertyModality::Abstract => return None,
+    };
+    let field = property.delegate_field?;
+    let delegate = class.fields.get(field as usize)?.ty;
+    let id = ir
+        .local_property_layouts
+        .iter()
+        .find_map(|(id, layout)| match layout {
+            IrLocalPropertyLayout::Member {
+                owner,
+                property: at,
+                ..
+            } if *owner == class.fq_name && *at as usize == index => Some(*id),
+            _ => None,
+        })?;
+    let ty = property.ty;
+    if !supported_type(ty, scope.type_parameters)
+        || !supported_type(delegate, scope.type_parameters)
+    {
+        return None;
+    }
+    let self_type = scope.parameters.first().copied()?;
+    // The delegate is the value the class's initialization stores in the `$delegate` field.
+    let class_id = ir.class_id_by_name(class.fq_name)?;
+    let init_body = class.init_body?;
+    let IrExpr::Block { stmts, .. } = ir.expr(init_body) else {
+        return None;
+    };
+    let initializer = stmts
+        .iter()
+        .find_map(|statement| match ir.expr(*statement) {
+            IrExpr::SetField {
+                receiver,
+                class: owner,
+                index: stored,
+                value,
+            } if *owner == class_id
+                && *stored == field
+                && matches!(ir.expr(*receiver), IrExpr::GetValue(0)) =>
+            {
+                Some(*value)
+            }
+            _ => None,
+        })?;
+    let (initializer_body, initializer) = expression_body(scope, initializer)?;
+    let getter_function = ir.functions.get(property.getter? as usize)?;
+    let signature =
+        super::body_tree::property_accessor(ir, facts.exports, scope.declarations, id, false)?;
+    let CallTarget::Accessor(getter_signature) = &signature else {
+        return None;
+    };
+    let property_signature = getter_signature.property().clone();
+    let slots = [self_type];
+    let getter_scope = body_scope(ir, scope.declarations, facts, &slots, scope.type_parameters);
+    let body = super::body_tree::function_body(&getter_scope, getter_function.body?)?;
+    let (overridden_getters, _) = overridden_accessors(ir, class, id, scope.declarations, facts)?;
+    let visibility =
+        crate::metadata::declaration_flags::declaration_visibility_bits(property.visibility) << 1;
+    let getter = PreparedFunction {
+        signature,
+        name: format!("<get-{}>", property.name),
+        origin: "DELEGATED_PROPERTY_ACCESSOR",
+        file_name: file_name.to_owned(),
+        flags: visibility | (modality << 4),
+        inline_only: false,
+        prepared: None,
+        dispatch_receiver: Some(self_type),
+        parameters: Vec::new(),
+        context_count: 0,
+        extension_parameter: None,
+        result: ty,
+        type_parameters: Vec::new(),
+        overridden: overridden_getters,
+        source_order: None,
+        annotations: Vec::new(),
+        body: Some(body),
+    };
+    let annotations = member_annotations(ir, class, property, id, None, false, facts)?;
+    let mut prepared = delegated_property(DelegatedProperty {
+        signature: property_signature,
+        name: &property.name,
+        visibility: property.visibility,
+        modality,
+        ty,
+        delegate,
+        initializer: FieldInitializer::Expression(initializer_body, initializer),
+        getter,
+        source_order: property.source_order,
+    });
     prepared.annotations = annotations;
     Some(prepared)
 }
