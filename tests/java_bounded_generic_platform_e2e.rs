@@ -48,6 +48,11 @@ fun constructed(): String {\n\
     val v: String = Box(System.getProperty(\"java.version\")).t\n\
     return v\n\
 }\n\
+\n\
+fun written(m: MutableMap<String, String>) {\n\
+    m[same(System.getProperty(\"a\"))] = same(System.getProperty(\"b\"))\n\
+    m.put(same(System.getProperty(\"a\")), same(System.getProperty(\"b\")))\n\
+}\n\
 ";
 
 #[test]

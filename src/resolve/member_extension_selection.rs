@@ -624,6 +624,7 @@ impl Checker<'_> {
                 true,
                 args,
                 arg_tys,
+                candidate.generic_sig.as_deref(),
             ) {
                 return Err(());
             }

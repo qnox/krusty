@@ -55,6 +55,26 @@ impl ParameterTypeExpectation {
     }
 }
 
+/// The declaration's spelling of a subscript operator's value parameter, where it is one of the
+/// operator's own type parameters: `map[key] = value` guards `key` and `value` against `set(K, V)`,
+/// not against the types this call applied. `values` counts the value parameters, which follow any
+/// context parameters in `signature`.
+pub(super) fn declared_operator_parameter(
+    signature: Option<&crate::libraries::GenericSig>,
+    values: usize,
+    parameter: usize,
+) -> Option<Ty> {
+    let signature = signature?;
+    let first = signature.params.len().checked_sub(values)?;
+    let declared = *signature.params.get(first + parameter)?;
+    let name = declared.non_null().ty_param_name()?;
+    signature
+        .formals
+        .iter()
+        .any(|formal| formal.as_str() == name)
+        .then_some(declared)
+}
+
 impl Checker<'_> {
     /// Record that `e`'s PLATFORM type is committed to a declared non-null `expected` here.
     ///
@@ -77,6 +97,12 @@ impl Checker<'_> {
         e: ExprId,
         position: PlatformNarrowing,
     ) {
+        // A parameter narrowed here rejects `null`, even where a Java value made its type flexible
+        // (`<T : Any>` solved as `String!`).
+        let expected = match position {
+            PlatformNarrowing::Argument => expected.platform_lower_bound(),
+            _ => expected,
+        };
         if self.guard_platform_value(expected, e, position) {
             self.note_java_nullable_result(e, expected);
         }

@@ -32776,6 +32776,7 @@ impl<'a> Checker<'a> {
         set: bool,
         args: &[ExprId],
         arg_tys: &[Ty],
+        signature: Option<&crate::libraries::GenericSig>,
     ) -> bool {
         let Some(parameters) =
             indexed_operator_argument_parameters(params, vararg_index, arg_tys.len(), set)
@@ -32783,13 +32784,20 @@ impl<'a> Checker<'a> {
             return false;
         };
         for (source, parameter) in parameters.into_iter().enumerate() {
-            let declared = params[parameter];
-            let expected = if vararg_index == Some(parameter) {
-                declared.array_read_elem().unwrap_or(declared)
-            } else {
-                declared
+            let element = |ty: Ty| match vararg_index == Some(parameter) {
+                true => ty.array_read_elem().unwrap_or(ty),
+                false => ty,
             };
-            self.expect_call_arg(scope, expected, args[source], arg_tys[source]);
+            let expected = element(params[parameter]);
+            let declared = platform_value_narrowing::declared_operator_parameter(
+                signature,
+                params.len(),
+                parameter,
+            )
+            .map_or(expected, element);
+            let expectation = ParameterTypeExpectation::new(expected, declared);
+            let (argument, actual) = (args[source], arg_tys[source]);
+            self.expect_call_arg_labeled(scope, expectation, argument, actual, false, None);
         }
         true
     }
@@ -33450,10 +33458,7 @@ impl<'a> Checker<'a> {
             return;
         }
         if !enhanced && !receiver_capture::parameter_admits_null(declared) {
-            // A parameter that rejects `null` is guarded even where a Java value made its type
-            // flexible (`<T : Any>` solved as `String!`).
-            let guarded = expected.platform_lower_bound();
-            self.narrow_platform_value(guarded, argument, PlatformNarrowing::Argument);
+            self.narrow_platform_value(expected, argument, PlatformNarrowing::Argument);
         }
         if self.report_uninferred_call_argument(scope, argument, expected, actual) {
             return;
@@ -36352,9 +36357,16 @@ impl<'a> Checker<'a> {
                     .call_sig
                     .vararg_index
                     .and_then(|index| index.checked_sub(selected.context_count));
-                if !self
-                    .expect_indexed_operator_params(scope, &params, vararg, false, &indices, &its)
-                {
+                let signature = Some(selected.semantic_signature());
+                if !self.expect_indexed_operator_params(
+                    scope,
+                    &params,
+                    vararg,
+                    false,
+                    &indices,
+                    &its,
+                    signature.as_deref(),
+                ) {
                     return self.set(e, Ty::Error);
                 }
                 if !self.commit_indexed_operator_arguments(
