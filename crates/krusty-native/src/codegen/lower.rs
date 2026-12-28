@@ -80,6 +80,7 @@ mod strings;
 mod struct_members;
 mod thread_state;
 mod type_checks;
+mod window_loops;
 mod worker_execute;
 use type_checks::CastFacts;
 mod type_of;
@@ -1026,6 +1027,7 @@ impl<'a> FileLowering<'a> {
                     result_type: result,
                     unit_values: krusty::fx_hash::HashSet::default(),
                     loops: Vec::new(),
+                    window: None,
                     terminated: false,
                     handlers: Vec::new(),
                     propagate: None,
@@ -1236,6 +1238,8 @@ struct BodyLowering<'a, 'b, 'c> {
     result_type: Ty,
     /// Loops the current position is inside, innermost last.
     loops: Vec<LoopFrame>,
+    /// The thread record of the unlocked window the loop being lowered runs in, if it does.
+    window: Option<Value>,
     /// Whether control has left the current block for good — a `return`, `break` or `continue`
     /// was emitted and the builder now sits in a fresh block nothing jumps to. Statement walkers
     /// stop at the first terminated statement; whatever a dead block does receive is harmless.
@@ -1800,6 +1804,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let body_block = self.builder.create_block();
         let exit = self.builder.create_block();
         let update_block = update.map(|_| self.builder.create_block());
+        let window = self.open_window_for_loop(cond, body, update, label.as_ref())?;
         // A condition that is never false takes the exit OUT of the graph rather than leaving it
         // unreachable in it: nothing branches there, so a loop no `break` leaves keeps the exit
         // pristine and it is dropped. Kotlin reads `while (true)` the same way, which is why a
@@ -1831,7 +1836,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             broken: false,
         });
         self.continue_in(body_block);
-        self.safepoint_poll()?;
+        self.loop_poll()?;
         self.statement(body)?;
         if !self.terminated {
             self.builder.ins().jump(update_block.unwrap_or(header), &[]);
@@ -1863,6 +1868,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             return Ok(());
         }
         self.continue_in(exit);
+        self.close_window_of_loop(window)?;
         Ok(())
     }
 

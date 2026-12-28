@@ -706,3 +706,148 @@ fn a_failed_or_dropped_execute_job_is_recorded_in_its_future() {
         assert_eq!(output, expected, "{arguments:?}");
     }
 }
+
+// PLATFORM-SPECIFIC: `Worker` exists only on Native. Each worker runs a loop of scalar arithmetic,
+// which runs in an unlocked window under `-Xnative-parallel`, while the main thread allocates
+// until the collector has run many times; every result must still be what the loop computes alone.
+const WINDOW_LOOP_PROGRAM: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class)
+
+import kotlin.native.concurrent.*
+
+fun spin(n: Int, seed: Long): Long {
+    var x = seed
+    for (i in 0 until n) {
+        x = x * 6364136223846793005L + 1442695040888963407L
+        if (x % 7L == 3L) x += i
+    }
+    return x
+}
+
+class Node(val value: Int, val next: Node?)
+
+fun main() {
+    val workers = Array(3) { Worker.start() }
+    val futures = Array(3) { i ->
+        workers[i].execute(TransferMode.SAFE, { i + 1 }) { seed -> spin(60_000_000, seed.toLong()) }
+    }
+    var kept: Node? = null
+    var total = 0L
+    for (round in 0 until 400) {
+        var list: Node? = null
+        for (i in 0 until 2_000) list = Node(i, list)
+        var sum = 0L
+        var node = list
+        while (node != null) { sum += node.value; node = node.next }
+        total += sum
+        if (round % 100 == 0) kept = list
+    }
+    println("alloc=$total kept=${kept != null}")
+    for (i in 0 until 3) println(futures[i].result == spin(60_000_000, (i + 1).toLong()))
+    workers.forEach { it.requestTermination().result }
+}
+"#;
+
+#[test]
+fn loops_of_scalar_arithmetic_run_in_windows_while_another_thread_allocates_and_collects() {
+    let Some(plain) = run(WINDOW_LOOP_PROGRAM, &["-target", "linux_x64"]) else {
+        eprintln!("skipping: no Kotlin/Native distribution or linkable linux_x64 host");
+        return;
+    };
+    let parallel = run(
+        WINDOW_LOOP_PROGRAM,
+        &["-target", "linux_x64", "-Xnative-parallel"],
+    )
+    .expect("the same host");
+    assert_eq!(parallel, plain);
+    assert_eq!(plain, "alloc=799600000 kept=true\ntrue\ntrue\ntrue\n");
+}
+
+// PLATFORM-SPECIFIC: `Worker` exists only on Native. N workers each run the same arithmetic loop:
+// without the switch they take N times as long as one; with it, on a host with the cores, they
+// take about as long as one.
+const SCALING_PROGRAM: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class)
+
+import kotlin.native.concurrent.*
+
+fun spin(n: Int): Long {
+    var x = 1L
+    for (i in 0 until n) x = x * 6364136223846793005L + 1442695040888963407L
+    return x
+}
+
+fun main(args: Array<String>) {
+    val count = args[0].toInt()
+    val workers = Array(count) { Worker.start() }
+    val futures = workers.map { worker -> worker.execute(TransferMode.SAFE, { 300_000_000 }) { n -> spin(n) } }
+    var folded = 0L
+    for (future in futures) folded = folded xor future.result
+    println(folded)
+    workers.forEach { it.requestTermination().result }
+}
+"#;
+
+fn seconds_for(program: &Path, workers: usize) -> f64 {
+    let start = std::time::Instant::now();
+    let run = std::process::Command::new(program)
+        .arg(workers.to_string())
+        .output()
+        .expect("run the program");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    start.elapsed().as_secs_f64()
+}
+
+#[test]
+fn workers_running_arithmetic_loops_scale_with_cores_under_the_parallel_switch() {
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    if cores < 4 {
+        eprintln!("skipping: fewer than four cores");
+        return;
+    }
+    let Some(target) = krusty_native::NativeTarget::host() else {
+        return;
+    };
+    if !krusty_native::can_link(target) || target.konan_name() != Some("linux_x64") {
+        return;
+    }
+    if std::env::var_os("KRUSTY_KOTLIN_NATIVE").is_none_or(|root| root.is_empty()) {
+        return;
+    }
+    let work = common::scratch_dir().expect("allocate a scratch directory");
+    let path = work.join("Program.kt");
+    std::fs::write(&path, SCALING_PROGRAM).expect("write the program");
+    let compile = |name: &str, extra: &[&str]| {
+        let output = std::process::Command::new(common::krusty_binary())
+            .arg("kotlinc-native")
+            .args(["-target", "linux_x64"])
+            .args(extra)
+            .arg(&path)
+            .arg("-o")
+            .arg(work.join(name))
+            .output()
+            .expect("run krusty kotlinc-native");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        work.join(format!("{name}.kexe"))
+    };
+    let parallel = compile("parallel", &["-Xnative-parallel"]);
+    let one = seconds_for(&parallel, 1);
+    let four = seconds_for(&parallel, 4);
+    assert!(
+        four < one * 2.0,
+        "four workers took {four:.2}s, one took {one:.2}s: the loops did not run side by side"
+    );
+    let plain = compile("plain", &[]);
+    assert!(
+        seconds_for(&plain, 4) > four * 1.5,
+        "without the switch four workers must still take longer than with it"
+    );
+}

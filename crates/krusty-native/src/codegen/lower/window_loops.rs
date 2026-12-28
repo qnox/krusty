@@ -1,0 +1,183 @@
+//! Loops that run in an unlocked window (`-Xnative-parallel`): a loop that does arithmetic on local
+//! scalars and nothing else touches no shared runtime state, so the thread gives up the mutator
+//! lock for the whole loop and other threads run Kotlin meanwhile. A window opens before the
+//! outermost such loop, its back edges poll the collector's stop flag instead of the lock's
+//! request word, and it closes where the loop is left.
+//!
+//! What qualifies is decided by what the loop can reach. It may declare, read and assign local
+//! scalars, compute with the built-in operators that cannot throw, branch, and nest loops of the
+//! same kind with their own `break` and `continue`. A call, an allocation, a reference, a heap
+//! access, a `return` or an operator that can throw ends the analysis, and the loop keeps the lock.
+
+use cranelift_codegen::isa::CallConv;
+use target_lexicon::Architecture;
+
+use super::*;
+
+impl BodyLowering<'_, '_, '_> {
+    /// Open a window before the loop `cond`/`body`/`update` form when it qualifies and no window is
+    /// open. Answers the thread record this loop opened, so that the loop closes it.
+    pub(super) fn open_window_for_loop(
+        &mut self,
+        cond: u32,
+        body: u32,
+        update: Option<u32>,
+        label: Option<&String>,
+    ) -> Result<Option<Value>, Unsupported> {
+        if self.window.is_some()
+            || !self.file.parallel
+            || !self.file.window_target()
+            || matches!(
+                self.file.ir.expr(cond),
+                IrExpr::Const(IrConst::Boolean(true))
+            )
+        {
+            return Ok(None);
+        }
+        let mut labels: Vec<String> = label.into_iter().cloned().collect();
+        let qualifies = self.runs_in_window(cond, &mut labels)
+            && self.runs_in_window(body, &mut labels)
+            && update.is_none_or(|update| self.runs_in_window(update, &mut labels));
+        if !qualifies {
+            return Ok(None);
+        }
+        let Some(thread) = self.runtime_call_unchecked("kt_window_open", &[], Ty::Long, &[])?
+        else {
+            return Err("a window opened without a thread record".into());
+        };
+        self.window = Some(thread);
+        Ok(Some(thread))
+    }
+
+    /// Close the window `opened` names, at the loop's exit.
+    pub(super) fn close_window_of_loop(
+        &mut self,
+        opened: Option<Value>,
+    ) -> Result<(), Unsupported> {
+        if let Some(thread) = opened {
+            self.window = None;
+            if !self.terminated {
+                self.runtime_call_unchecked("kt_window_close", &[Ty::Long], Ty::Unit, &[thread])?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The poll on a loop's back edge: the lock's request word, or the collector's stop flag when
+    /// the loop runs in a window.
+    pub(super) fn loop_poll(&mut self) -> Result<(), Unsupported> {
+        let Some(thread) = self.window else {
+            return self.safepoint_poll();
+        };
+        let flag = self.file.import_data("kt_world_stopping")?;
+        let address = self.data_address(flag);
+        let stopping = self.builder.ins().load(types::I32, trusted(), address, 0);
+        let park = self.builder.create_block();
+        let continuation = self.builder.create_block();
+        self.builder.set_cold_block(park);
+        self.builder
+            .ins()
+            .brif(stopping, park, &[], continuation, &[]);
+        self.builder.switch_to_block(park);
+        self.builder.seal_block(park);
+        match self.file.module.isa().triple().architecture {
+            Architecture::Riscv64(_) => {
+                self.runtime_call_unchecked("kt_window_poll", &[Ty::Long], Ty::Unit, &[thread])?;
+            }
+            _ => {
+                let mut signature = self.file.signature_of(&[Ty::Long], Ty::Unit)?;
+                signature.call_conv = CallConv::PreserveAll;
+                let id = self
+                    .file
+                    .import_signature("kt_window_poll_preserved", signature)?;
+                let function = self.func_ref(id);
+                self.builder.ins().call(function, &[thread]);
+            }
+        }
+        self.builder.ins().jump(continuation, &[]);
+        self.builder.switch_to_block(continuation);
+        self.builder.seal_block(continuation);
+        Ok(())
+    }
+
+    /// Whether `id` only computes with local scalars: every path through it stays out of the
+    /// runtime, so it can run without the lock. `labels` collects the labels of the loops met on
+    /// the way, which are the only ones a labeled `break` or `continue` may name.
+    fn runs_in_window(&self, id: u32, labels: &mut Vec<String>) -> bool {
+        let scalar = |ty: Option<Ty>| {
+            ty.is_some_and(|ty| {
+                matches!(
+                    ty,
+                    Ty::Boolean
+                        | Ty::Byte
+                        | Ty::Short
+                        | Ty::Char
+                        | Ty::Int
+                        | Ty::Long
+                        | Ty::Float
+                        | Ty::Double
+                )
+            })
+        };
+        match self.file.ir.expr(id) {
+            IrExpr::Const(constant) => !matches!(constant, IrConst::String(_)),
+            IrExpr::GetValue(_) => scalar(self.checked_type(id)),
+            IrExpr::SetValue { value, .. } => {
+                scalar(self.checked_type(*value)) && self.runs_in_window(*value, labels)
+            }
+            IrExpr::Variable { ty, init, .. } => {
+                scalar(Some(*ty)) && init.is_none_or(|init| self.runs_in_window(init, labels))
+            }
+            IrExpr::PrimitiveBinOp {
+                lhs,
+                rhs,
+                zero_divisor: None,
+                ..
+            } => self.runs_in_window(*lhs, labels) && self.runs_in_window(*rhs, labels),
+            IrExpr::PrimitiveNeg { operand, .. } => self.runs_in_window(*operand, labels),
+            IrExpr::Equality { lhs, rhs, .. } => {
+                scalar(self.checked_type(*lhs))
+                    && scalar(self.checked_type(*rhs))
+                    && self.runs_in_window(*lhs, labels)
+                    && self.runs_in_window(*rhs, labels)
+            }
+            IrExpr::Block { stmts, value } => {
+                stmts.iter().all(|stmt| self.runs_in_window(*stmt, labels))
+                    && value.is_none_or(|value| self.runs_in_window(value, labels))
+            }
+            IrExpr::When { branches, .. } => branches.iter().all(|(condition, body)| {
+                condition.is_none_or(|condition| self.runs_in_window(condition, labels))
+                    && self.runs_in_window(*body, labels)
+            }),
+            IrExpr::While {
+                cond,
+                body,
+                update,
+                label,
+                inline_return_frame: false,
+                ..
+            } => {
+                labels.extend(label.iter().cloned());
+                self.runs_in_window(*cond, labels)
+                    && self.runs_in_window(*body, labels)
+                    && update.is_none_or(|update| self.runs_in_window(update, labels))
+            }
+            IrExpr::Break {
+                label,
+                inline_return: false,
+            } => label.as_ref().is_none_or(|label| labels.contains(label)),
+            IrExpr::Continue { label } => label.as_ref().is_none_or(|label| labels.contains(label)),
+            _ => false,
+        }
+    }
+}
+
+impl FileLowering<'_> {
+    /// Whether the target has a way to poll from a loop without disturbing its registers.
+    pub(super) fn window_target(&self) -> bool {
+        matches!(
+            self.module.isa().triple().operating_system,
+            target_lexicon::OperatingSystem::Linux
+        )
+    }
+}
