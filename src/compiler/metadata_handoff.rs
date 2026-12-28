@@ -639,46 +639,11 @@ fn attach_accessor_annotations(
     ir.accessor_annotations.insert(property_id, annotations);
 }
 
-/// Record the checked annotations of each top-level typealias on the alias the file publishes.
-fn attach_type_alias_annotations(
-    source: crate::fir::SourceFileId,
-    index: &ResolvedModuleIndex,
-    ir: &mut IrFile,
-) {
-    for &declaration in index.source_inventory(source) {
-        let is_package_alias = index.declaration_anchor(declaration).is_some_and(|anchor| {
-            anchor.kind == DeclarationKind::TypeAlias && anchor.owner.is_none()
-        });
-        let applications = index.declaration_applied_annotations(declaration);
-        if !is_package_alias || applications.is_empty() {
-            continue;
-        }
-        let Some(source_order) = index.source_order(declaration) else {
-            continue;
-        };
-        let annotations = crate::ir::DeclarationAnnotations::from_resolved(
-            applications.iter().map(|application| {
-                let retention = index
-                    .checked_annotation_retention(application.annotation)
-                    .expect("a checked alias annotation has retention");
-                (application, retention)
-            }),
-        );
-        if let Some(alias) = ir
-            .package_type_aliases
-            .iter_mut()
-            .find(|alias| alias.source_order == source_order)
-        {
-            alias.annotations = annotations;
-        }
-    }
-}
-
 pub(super) fn attach_checked_declaration_metadata(
     file: &File,
     active: &ActiveSourceDeclarations,
     info: &crate::resolve::TypeInfo,
-    source: SourceFileId,
+    _source: SourceFileId,
     selected_root: DeclarationId,
     index: &ResolvedModuleIndex,
     ir: &mut IrFile,
@@ -692,7 +657,6 @@ pub(super) fn attach_checked_declaration_metadata(
         ir.file_annotations =
             super::declaration_metadata::declaration_annotations(&annotations, info);
         ir.file_annotations_attached = true;
-        attach_type_alias_annotations(source, index, ir);
     }
     if let Some(function) = active.function(file, selected_root) {
         attach_function_metadata(function, selected_root, info, index, ir);

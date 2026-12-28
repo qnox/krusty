@@ -939,7 +939,6 @@ pub(crate) fn type_alias_pb(
     alias: &TypeAliasMeta,
     first_type_parameter: usize,
     requirements: &mut VersionRequirementTable,
-    annotations_in_metadata: bool,
 ) -> Pb {
     let mut p = Pb::new();
     let vis = visibility_bits(alias.visibility);
@@ -981,13 +980,11 @@ pub(crate) fn type_alias_pb(
     st.put_type(&mut p, 4, 5, &underlying); // TypeAlias.underlying_type(_id) = 4 / 5
     let expanded = type_pb_declared(st, alias.expansion, &alias.expansion_spelling, &tps);
     st.put_type(&mut p, 6, 7, &expanded); // TypeAlias.expanded_type(_id) = 6 / 7
-                                          // TypeAlias.annotation = 8, interned after the alias's types; the language level gates the
-                                          // records, not the flag.
-    if annotations_in_metadata {
-        let field = AnnotationSite::TypeAlias.field(st.uses_legacy_klib_annotation_fields());
-        for annotation in alias.annotations.records() {
-            p.repeated_message(field, &annotation_pb(st, annotation));
-        }
+                                          // TypeAlias.annotation = 8, interned after the alias's types. It is a core field, so every
+                                          // language level writes it, unlike the declaration annotations `AnnotationsInMetadata` added.
+    let field = AnnotationSite::TypeAlias.field(st.uses_legacy_klib_annotation_fields());
+    for annotation in alias.annotations.records() {
+        p.repeated_message(field, &annotation_pb(st, annotation));
     }
     requirements.write_definitely_non_null(
         &mut p,
@@ -1421,13 +1418,7 @@ pub(crate) fn write_package_members(
             ),
             PackageMember::Alias(index) => (
                 &mut alias_pbs[index],
-                type_alias_pb(
-                    st,
-                    &members.aliases[index],
-                    0,
-                    tables.requirements,
-                    annotations_in_metadata,
-                ),
+                type_alias_pb(st, &members.aliases[index], 0, tables.requirements),
             ),
         };
         finish(st, member, &mut record);
