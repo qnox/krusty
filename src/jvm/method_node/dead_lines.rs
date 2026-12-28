@@ -1,7 +1,7 @@
 //! Lines of dead code that kotlinc's dead-code pass removes: how a written table carries them and
 //! where a method node stands them.
 
-use super::{AssembledCode, MethodNode, Node};
+use super::{AssembledCode, Constant, Insn, LabelId, MethodNode, Node};
 
 /// A line of removed dead code: how many other entries of the table precede it, the line, and the
 /// bytecode offset where reachable code resumed (when known from the builder).
@@ -32,7 +32,12 @@ pub(crate) fn split_dead_lines(
 /// Put each line of removed dead code back where it stood in `node`, starting at a label no
 /// instruction stands at, as kotlinc's line number keeps the label its dead-code pass removed. It
 /// is written at offset 0 in this place.
-pub(crate) fn place_dead_lines(node: &mut MethodNode, dead: &[DeadLineEntry], offsets: &[usize]) {
+pub(crate) fn place_dead_lines(
+    node: &mut MethodNode,
+    dead: &[DeadLineEntry],
+    offsets: &[usize],
+) -> Vec<LabelId> {
+    let mut placed = Vec::with_capacity(dead.len());
     for &(before, line, resume_pc) in dead.iter().rev() {
         let at = if let Some(pc) = resume_pc {
             let insn_index = offsets.partition_point(|&at| at < usize::from(pc));
@@ -66,7 +71,16 @@ pub(crate) fn place_dead_lines(node: &mut MethodNode, dead: &[DeadLineEntry], of
         };
         let start = node.new_label();
         node.nodes.insert(at, Node::Line { line, start });
+        placed.push(start);
     }
+    placed
+}
+
+/// Remove the line nodes `place_dead_lines` stood, where kotlinc's constant-condition pass removed
+/// them.
+pub(crate) fn remove_dead_lines(node: &mut MethodNode, placed: &[LabelId]) {
+    node.nodes
+        .retain(|entry| !matches!(entry, Node::Line { start, .. } if placed.contains(start)));
 }
 
 /// For each line node of `node`, in node order (the order of the table assembly writes), the offset
@@ -93,4 +107,49 @@ pub(crate) fn dead_line_resumes(node: &MethodNode, assembled: &AssembledCode) ->
         }
     }
     resumes
+}
+
+/// Whether kotlinc's `ConstantConditionEliminationMethodTransformer` runs over `node`: it needs an
+/// int comparison jump (`ifeq`..`ifle`, `if_icmpeq`..`if_icmple`) and an int constant. When it
+/// runs it removes every dead instruction, a dead line node included, before the later dead-code
+/// pass keeps the line of dead code that live code follows on the same line.
+pub(crate) fn has_optimizable_conditions(node: &MethodNode) -> bool {
+    let mut jump = false;
+    let mut constant = false;
+    for entry in &node.nodes {
+        let Node::Insn(insn) = entry else { continue };
+        match insn {
+            Insn::Jump { op, .. } if (0x99..=0xa4).contains(op) => jump = true,
+            Insn::Op(op) if (0x02..=0x08).contains(op) => constant = true,
+            Insn::Int { op, .. } if matches!(op, 0x10 | 0x11) => constant = true,
+            Insn::Ldc(Constant::Int(_)) => constant = true,
+            _ => {}
+        }
+    }
+    jump && constant
+}
+
+/// The line node of a method's first line written again before its first instruction is the line
+/// of dead code that `ConstantConditionEliminationMethodTransformer` removed, which kotlinc's table
+/// does not carry.
+pub(crate) fn drop_repeated_first_line(node: &mut MethodNode) {
+    let mut first = None;
+    let mut repeated = None;
+    for (index, entry) in node.nodes.iter().enumerate() {
+        match entry {
+            Node::Line { line, .. } => match first {
+                None => first = Some(*line),
+                Some(first) if first == *line => {
+                    repeated = Some(index);
+                    break;
+                }
+                Some(_) => break,
+            },
+            Node::Label(_) => {}
+            Node::Insn(_) => break,
+        }
+    }
+    if let Some(index) = repeated {
+        node.nodes.remove(index);
+    }
 }
