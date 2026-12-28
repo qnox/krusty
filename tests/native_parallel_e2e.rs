@@ -650,3 +650,59 @@ fn worker_execute_runs_the_producer_here_and_the_job_on_the_worker() {
     .expect("the same host");
     assert_eq!(parallel, output);
 }
+
+// PLATFORM-SPECIFIC: how a `Worker.execute` job that throws or is dropped answers its future is
+// Kotlin/Native's own. The expected output is what kotlinc-native prints for the same program.
+const WORKER_EXECUTE_OUTCOMES_PROGRAM: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class, kotlin.experimental.ExperimentalNativeApi::class)
+
+import kotlin.native.concurrent.*
+
+fun pause() { Worker.current.park(200_000) }
+
+@Suppress("RETURN_VALUE_NOT_USED")
+fun main() {
+    setUnhandledExceptionHook { println("hook: ${it.message}") }
+    val w = Worker.start(errorReporting = false)
+    val f = w.execute(TransferMode.SAFE, { 1 }) { n -> if (n == 1) error("job failed"); n }
+    val g = w.execute(TransferMode.SAFE, { 2 }) { it }
+    println(g.result)
+    println(f.state)
+    try { println(f.result) } catch (e: Throwable) { println("${e::class.simpleName}: ${e.message}") }
+    println(f.state)
+    val slow = w.execute(TransferMode.SAFE, { 1 }) { n -> pause(); if (n == 1) error("late"); n }
+    try { println(slow.result) } catch (e: Throwable) { println("${e::class.simpleName}: ${e.message}") }
+    println(slow.state)
+    w.execute(TransferMode.SAFE, { 0 }) { pause(); it }
+    pause()
+    val stop = w.requestTermination(false)
+    val queued = w.execute(TransferMode.SAFE, { 1 }) { it }
+    stop.result
+    println(queued.state)
+    try { println(queued.result) } catch (e: Throwable) { println("${e::class.simpleName}: ${e.message}") }
+    println(queued.state)
+    val reporting = Worker.start()
+    val reported = reporting.execute(TransferMode.SAFE, { 1 }) { n -> if (n == 1) error("reported"); n }
+    reporting.execute(TransferMode.SAFE, { 1 }) { it }.result
+    println(reported.state)
+    println("end")
+}
+"#;
+
+#[test]
+fn a_failed_or_dropped_execute_job_is_recorded_in_its_future() {
+    let expected = "2\nTHROWN\nIllegalStateException: null\nTHROWN\n\
+                    IllegalStateException: null\nTHROWN\n\
+                    CANCELLED\nIllegalStateException: Future is cancelled\nINVALID\n\
+                    THROWN\nend\n";
+    for arguments in [
+        &["-target", "linux_x64"][..],
+        &["-target", "linux_x64", "-Xnative-parallel"][..],
+    ] {
+        let Some(output) = run(WORKER_EXECUTE_OUTCOMES_PROGRAM, arguments) else {
+            eprintln!("skipping: no Kotlin/Native distribution or linkable linux_x64 host");
+            return;
+        };
+        assert_eq!(output, expected, "{arguments:?}");
+    }
+}

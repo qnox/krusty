@@ -1132,18 +1132,30 @@ static void kt_write_uncaught_exception(KRef thrown, const char *thread, size_t 
     kt_sys_write(2, "\n", 1);
 }
 
-/* Report `thrown` and its causes on stderr, under `header` (the text before the exception), and end
-   the process with status 134. `thread` is the name of the thread that reports it, which the
-   report names where a `toString` raises. The one reporter of an exception nothing handled. */
-static void kt_report_and_terminate(KRef thrown, const char *header, size_t header_length,
-                                    const char *thread, size_t thread_length) {
+/* Write `thrown` and its causes on stderr, under `header` (the text before the exception).
+   `thread` is the name of the thread that reports it, which the report names where a `toString`
+   raises. The one report of an exception nothing handled. */
+static void kt_write_report(KRef thrown, const char *header, size_t header_length,
+                            const char *thread, size_t thread_length) {
     kt_sys_write(2, header, header_length);
     kt_write_uncaught_exception(thrown, thread, thread_length);
     for (KRef cause = kt_throwable_cause(thrown); cause != NULL; cause = kt_throwable_cause(cause)) {
         kt_sys_write(2, "Caused by: ", 11);
         kt_write_uncaught_exception(cause, thread, thread_length);
     }
+}
+
+/* Report `thrown` and end the process with status 134. */
+static void kt_report_and_terminate(KRef thrown, const char *header, size_t header_length,
+                                    const char *thread, size_t thread_length) {
+    kt_write_report(thrown, header, header_length, thread, thread_length);
     kt_sys_exit(134);
+}
+
+void kt_report_unhandled(KRef thrown) {
+    char name[20];
+    size_t length = kt_current_thread_name(name);
+    kt_write_report(thrown, "Uncaught Kotlin exception: ", 27, name, length);
 }
 
 void kt_report_uncaught(const char *thread, size_t thread_length) {
