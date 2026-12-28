@@ -66,6 +66,16 @@ impl super::Emitter<'_> {
         node: &IrExpr,
         code: &mut CodeBuilder,
     ) {
+        if self.ir.smart_cast_reads.contains(&e) {
+            // kotlinc's smart cast is a type operator over the read; the implicit not-null lowering
+            // of an enclosing checked value repositions its builder at it.
+            let line = self
+                .ir
+                .source_line(e)
+                .filter(|&line| line != 0)
+                .map(|line| self.mapped_expression_line(e, line));
+            self.discarded_values.dropped(line);
+        }
         // A `Companion` field this class may not read is read through the accessor the plan
         // placed for it.
         if let (Some(context), Some(read)) = (
