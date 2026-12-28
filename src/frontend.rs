@@ -2111,6 +2111,15 @@ where
         diags.set_file(0);
         diags.error(Span::new(0, 0), error.message);
     }
+    if let Some(message) = symbols
+        .annotation_conventions
+        .hosted
+        .as_ref()
+        .and_then(|queries| queries.take_refusal())
+    {
+        diags.set_file(0);
+        diags.error_kind(Span::new(0, 0), crate::diag::DiagnosticKind::PluginRefusal, message);
+    }
     diags.collapse_duplicates_from(diagnostics_start);
     let analysis = SourceSetAnalysis {
         target,

@@ -45,11 +45,15 @@ mod box_vendored;
 #[path = "bytecode_corpus.rs"]
 mod bytecode_corpus;
 mod class_initialization_order;
+#[path = "common/compiler_plugin_fixture.rs"]
+mod compiler_plugin_fixture;
 mod dependency_template_rejections;
 #[path = "diagnostic_markers.rs"]
 mod diagnostic_markers;
 #[path = "common/reference_targets/fixture_klib.rs"]
 mod fixture_klib_support;
+#[path = "hosted_fir_extensions.rs"]
+mod hosted_fir_extensions;
 #[path = "kotlin_box_ir_jvm_conformance.rs"]
 mod kotlin_box_ir_jvm_conformance;
 #[path = "kotlin_box_native_conformance.rs"]
@@ -80,6 +84,8 @@ mod native_dependency_body_conversions;
 mod native_dependency_crossinline_storage;
 #[path = "native_dependency_default_lambda_twice.rs"]
 mod native_dependency_default_lambda_twice;
+#[path = "common/sam_with_receiver_program.rs"]
+mod sam_with_receiver_program;
 #[path = "native_dependency_delegated_property_setter.rs"]
 mod native_dependency_delegated_property_setter;
 #[path = "native_dependency_file_private_class_properties.rs"]

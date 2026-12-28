@@ -103,6 +103,8 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
     table.annotation_conventions = crate::symbol_source::AnnotationConventions {
         sam_with_receiver: frontend_plugins.sam_with_receiver_annotations(),
         assignment: frontend_plugins.assignment_annotations(),
+        // Set with the plugins themselves, which the table holds only after collection.
+        hosted: None,
     };
     let mut declaration_annotation_resolution_attempts = crate::fx_hash::HashSet::default();
     for file_index in 0..source_packages.len() {

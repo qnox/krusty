@@ -8,7 +8,7 @@ use std::sync::{Mutex, OnceLock};
 use krusty::kotlin_version::KotlinVersion;
 use krusty::plugins::registry::HostedJar;
 use krusty_plugin_host::{
-    provision, Curl, Environment, Host, HostRuntime, Pins, Request, SessionRequest,
+    provision, Curl, Environment, Host, HostRuntime, LoadedPlugin, Pins, Request, SessionRequest,
     COMPILER_MIN_JAVA,
 };
 
@@ -76,6 +76,14 @@ pub(crate) struct HostConfig<'a> {
 /// Start a module-IR plugin host for `version`, load `hosted_jars` with `plugin_options`, and open
 /// a session over the provisioned compiler stdlib plus any non-JDK `extra_classpath` entries.
 pub(crate) fn start_host(version: KotlinVersion, config: HostConfig<'_>) -> Result<Host, String> {
+    start_host_with_plugins(version, config).map(|(host, _)| host)
+}
+
+/// [`start_host`], with what the host loaded, which says what the frontend asks it.
+pub(crate) fn start_host_with_plugins(
+    version: KotlinVersion,
+    config: HostConfig<'_>,
+) -> Result<(Host, Vec<LoadedPlugin>), String> {
     let (runtime, env) = runtime_for(version)?;
     let mut host =
         Host::start(&runtime, &env, &mut std::io::stderr()).map_err(|error| error.to_string())?;
@@ -86,7 +94,8 @@ pub(crate) fn start_host(version: KotlinVersion, config: HostConfig<'_>) -> Resu
             entries.push(hosted.jar.clone());
         }
     }
-    host.load(&entries, config.plugin_options)
+    let loaded = host
+        .load(&entries, config.plugin_options)
         .map_err(|error| error.to_string())?;
 
     let expected_stdlib = format!("kotlin-stdlib-{}.jar", runtime.kotlin_version);
@@ -111,5 +120,5 @@ pub(crate) fn start_host(version: KotlinVersion, config: HostConfig<'_>) -> Resu
         jvm_target: config.jvm_target.to_string(),
     })
     .map_err(|error| error.to_string())?;
-    Ok(host)
+    Ok((host, loaded))
 }

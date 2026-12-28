@@ -1,0 +1,89 @@
+//! The questions the frontend asks the FIR extensions of plugins the driver hosts outside the
+//! compiler, each asked once per compilation.
+
+use std::sync::{Arc, Mutex};
+
+use krusty_plugin_api::fir::{FirQueryPlugin, ModuleHeaders};
+use krusty_plugin_api::ir::ClassName;
+
+use crate::fx_hash::HashMap;
+
+/// The hosted plugins' answers, shared by every phase of one compilation. A question the plugins
+/// refuse is answered as if they had no say, and the refusal is reported after analysis.
+#[derive(Clone, Debug)]
+pub struct HostedQueries(Arc<Shared>);
+
+#[derive(Debug)]
+struct Shared {
+    plugin: Arc<dyn FirQueryPlugin>,
+    state: Mutex<State>,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    sam_receivers: HashMap<(ClassName, String), bool>,
+    refusal: Option<String>,
+}
+
+impl HostedQueries {
+    pub fn new(plugin: Arc<dyn FirQueryPlugin>) -> Self {
+        Self(Arc::new(Shared {
+            plugin,
+            state: Mutex::default(),
+        }))
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.0
+            .state
+            .lock()
+            .expect("no thread panics while it holds the hosted answers")
+    }
+
+    /// Records the module's declarations, which the plugins' answers may depend on.
+    pub(crate) fn sources(&self, module: &ModuleHeaders) {
+        if let Err(refusal) = self.0.plugin.sources(module) {
+            self.refuse(refusal.message);
+        }
+    }
+
+    /// Keeps the first refusal. Later questions are not asked, since the compilation has failed.
+    pub(crate) fn refuse(&self, message: String) {
+        self.state().refusal.get_or_insert(message);
+    }
+
+    pub(crate) fn sam_takes_receiver(&self, declaring: &ClassName, method: &str) -> bool {
+        let mut state = self.state();
+        if state.refusal.is_some() {
+            return false;
+        }
+        let key = (declaring.clone(), method.to_string());
+        if let Some(&answer) = state.sam_receivers.get(&key) {
+            return answer;
+        }
+        match self.0.plugin.sam_takes_receiver(declaring, method) {
+            Ok(answer) => {
+                state.sam_receivers.insert(key, answer);
+                answer
+            }
+            Err(refusal) => {
+                state.refusal = Some(refusal.message);
+                false
+            }
+        }
+    }
+
+    /// The first refusal, once.
+    pub(crate) fn take_refusal(&self) -> Option<String> {
+        self.state().refusal.take()
+    }
+}
+
+/// Two compilations' answers are the same only when they are one.
+impl PartialEq for HostedQueries {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for HostedQueries {}

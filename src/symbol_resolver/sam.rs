@@ -259,7 +259,8 @@ fn specialized_sam_signature(source: &dyn SymbolSource, target: Ty) -> Option<Sa
         return None;
     }
     let kotlin_interface = target_classifier.is_kotlin;
-    let receiver_annotations = &source.annotation_conventions().sam_with_receiver;
+    let conventions = source.annotation_conventions();
+    let receiver_annotations = &conventions.sam_with_receiver;
 
     let mut declarations: Vec<OverrideSlot> = Vec::new();
     // Every member property of the hierarchy by its declaring interface and name, with the
@@ -314,7 +315,16 @@ fn specialized_sam_signature(source: &dyn SymbolSource, target: Ty) -> Option<Sa
                 owner,
                 MemberRole {
                     retain_direct_kotlin_object_method: depth == 0 && classifier.is_kotlin,
-                    receiver_convention,
+                    // A hosted plugin is asked about the abstract functions themselves.
+                    receiver_convention: receiver_convention
+                        || (!function_type
+                            && member.is_abstract()
+                            && conventions.hosted.as_ref().is_some_and(|queries| {
+                                queries.sam_takes_receiver(
+                                    &crate::plugin_ir::types::class_name(owner),
+                                    &member.name,
+                                )
+                            })),
                     java_declaration: !classifier.is_kotlin,
                 },
                 &specialization,

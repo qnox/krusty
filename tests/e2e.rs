@@ -21,6 +21,8 @@ pub(crate) use common_core::server_pool::{Budget as ServerBudget, Pool as Server
 mod class_calls_support;
 #[path = "common/compiler_plugin_fixture.rs"]
 mod compiler_plugin_fixture;
+#[path = "common/sam_with_receiver_program.rs"]
+mod sam_with_receiver_program;
 #[path = "common/diagnostic_ledger.rs"]
 mod diagnostic_ledger_support;
 #[path = "common/e2e.rs"]
