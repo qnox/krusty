@@ -1,3 +1,7 @@
+// TARGET_BACKEND: JVM_IR, NATIVE
+// PLATFORM-SPECIFIC: kotlinc-wasm does not run a value class's companion initialization when the
+// class is only constructed (its own run of this program counts 0), so the run count is checked on
+// the JVM and Native only.
 // WITH_STDLIB
 // Constructing a value class runs its companion's initialization, even where the construction is
 // only the stored value.

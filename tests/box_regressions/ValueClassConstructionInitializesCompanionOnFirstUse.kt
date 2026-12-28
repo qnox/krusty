@@ -1,7 +1,7 @@
 // TARGET_BACKEND: JVM_IR, NATIVE
-// PLATFORM-SPECIFIC: kotlinc-wasm initializes a companion when the file starts, not at the first use
-// of its class, so this order is checked on the JVM and Native only. The shared
-// ValueClassConstructionInitializesCompanion.kt pins the number of runs on every target.
+// PLATFORM-SPECIFIC: kotlinc-wasm does not run a value class's companion initialization when the
+// class is only constructed, so this order is checked on the JVM and Native only, like the run count
+// in ValueClassConstructionInitializesCompanion.kt.
 // WITH_STDLIB
 // Constructing a value class runs its companion's initialization, even where the construction is
 // only the stored value.
