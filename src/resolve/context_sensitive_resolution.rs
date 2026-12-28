@@ -3,6 +3,7 @@
 //! Contextual candidates use the ordinary classifier and property selectors. This rung
 //! checks that the selected declaration belongs to the expected classifier's scope.
 
+use super::classifier_binding::LexicalRung;
 use super::{
     Checker, CheckerScope, ExprLowering, ImplicitReceiver, PropertyReadSelection,
     ResolvedPropertyAccess, TopLevelPropertySelection,
@@ -48,6 +49,20 @@ impl Checker<'_> {
         name: &str,
         expected: Option<Ty>,
     ) -> Option<Ty> {
+        match self.lexical_singleton_rung(scope, name) {
+            LexicalRung::Bound((classifier, through_alias)) => {
+                return self.classifier_name_value_of(
+                    scope,
+                    expression,
+                    name,
+                    expected,
+                    classifier,
+                    through_alias,
+                );
+            }
+            LexicalRung::InvalidAlias | LexicalRung::Ambiguous => return None,
+            LexicalRung::Absent => {}
+        }
         let mut explicit = Vec::new();
         for (namespace, declared_name) in self.function_import_scope.explicit_targets(name) {
             let record = self.fed_source().symbols(namespace, &declared_name);
