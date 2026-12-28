@@ -136,7 +136,6 @@ compiler/testData/diagnostics/tests/annotations/DanglingWithBrackets.kt
 compiler/testData/diagnostics/tests/annotations/DeprecatedInJavaDoc.kt
 compiler/testData/diagnostics/tests/annotations/DeprecationOnAny.kt
 compiler/testData/diagnostics/tests/annotations/InheritingAnnotationClass.kt
-compiler/testData/diagnostics/tests/annotations/JvmSerializableLambdaAnnotation.kt
 compiler/testData/diagnostics/tests/annotations/LoadAnnotationsOnAnnotationProperties_after.kt
 compiler/testData/diagnostics/tests/annotations/MultiDeclarationOld.kt
 compiler/testData/diagnostics/tests/annotations/NonAnnotationClass.kt
@@ -157,7 +156,6 @@ compiler/testData/diagnostics/tests/annotations/annotationOnLocalFunctionObserve
 compiler/testData/diagnostics/tests/annotations/annotationOnParameterInFunctionType.kt
 compiler/testData/diagnostics/tests/annotations/annotationParameterMustBeConstant/standaloneInExpression.kt
 compiler/testData/diagnostics/tests/annotations/annotationRenderingInTypes.kt
-compiler/testData/diagnostics/tests/annotations/annotationsOnLambdaAsCallArgument.kt
 compiler/testData/diagnostics/tests/annotations/annotationsOnNullableTypes.kt
 compiler/testData/diagnostics/tests/annotations/blockLevelOnTheSameLineWarning.kt
 compiler/testData/diagnostics/tests/annotations/classAnnotationsInLocalClass.kt
@@ -5577,13 +5575,7 @@ compiler/testData/diagnostics/testsWithStdLib/coroutines/kt28658.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/kt38179.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/kt55072.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/mixingSuspendability.kt
-compiler/testData/diagnostics/testsWithStdLib/coroutines/modifierFormForNonBuiltInSuspend.kt
-compiler/testData/diagnostics/testsWithStdLib/coroutines/modifierFormForNonBuiltInSuspendAfter.kt
-compiler/testData/diagnostics/testsWithStdLib/coroutines/modifierFormForNonBuiltInSuspendWithAnyParameter.kt
-compiler/testData/diagnostics/testsWithStdLib/coroutines/modifierFormForNonBuiltInSuspendWithAnyParameterAfter.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/nonLocalSuspension.kt
-compiler/testData/diagnostics/testsWithStdLib/coroutines/nonModifierFormForBuiltIn.kt
-compiler/testData/diagnostics/testsWithStdLib/coroutines/nonModifierFormForBuiltInAfter.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/nonModifierFormForBuiltInRenameOnImport.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/nonModifierFormForBuiltInRenameOnImportAfter.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/nonModifierFormForBuiltInWithFun.kt
@@ -5607,8 +5599,6 @@ compiler/testData/diagnostics/testsWithStdLib/coroutines/suspendOverridability.k
 compiler/testData/diagnostics/testsWithStdLib/coroutines/suspendTest.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/suspensionPointInMonitorNewInf.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/suspesionInDefaultValue.kt
-compiler/testData/diagnostics/testsWithStdLib/coroutines/synchronizedOnSuspend.kt
-compiler/testData/diagnostics/testsWithStdLib/coroutines/synchronizedOnSuspendAfter.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/usageOfResultTypeInReturnType.kt
 compiler/testData/diagnostics/testsWithStdLib/delegates/propertyWithFunctionalType.kt
 compiler/testData/diagnostics/testsWithStdLib/delegationTypeMismatchAnonymous.kt
