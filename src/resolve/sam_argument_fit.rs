@@ -46,6 +46,82 @@ impl Checker<'_> {
         )
     }
 
+    /// Whether a functional interface's SAM constructor answers this call, outranking the
+    /// companion's `invoke`. `(C)(args)` calls the value `C`, so only `invoke` answers it.
+    pub(super) fn sam_constructor_answers(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        call: ExprId,
+        callee: ExprId,
+        classifier: TypeName,
+        arguments: &[ExprId],
+        argument_types: &[Ty],
+    ) -> bool {
+        !self
+            .file
+            .parenthesized_expression_spans
+            .contains_key(&callee.0)
+            && self.sam_constructor_takes(scope, call, classifier, arguments, argument_types)
+    }
+
+    /// Whether the SAM constructor of `classifier` is a candidate for these arguments. A lambda is
+    /// judged by its written parameters only: its result is checked after the constructor is chosen.
+    fn sam_constructor_takes(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        call: ExprId,
+        classifier: TypeName,
+        arguments: &[ExprId],
+        argument_types: &[Ty],
+    ) -> bool {
+        let ([argument], [actual]) = (arguments, argument_types) else {
+            return false;
+        };
+        if self
+            .semantic_sam_signature(Ty::obj_name(classifier))
+            .is_none()
+        {
+            return false;
+        }
+        // Written type arguments are part of the constructor's applicability: `Source<String>(f)`
+        // takes only a function producing a `String`.
+        let type_arguments = self.resolved_explicit_type_args(scope, call);
+        let target = if type_arguments.is_empty() {
+            Ty::obj_name(classifier)
+        } else {
+            Ty::obj_args_name(classifier, &type_arguments)
+        };
+        let Some(sam) = self.semantic_sam_signature(target) else {
+            return false;
+        };
+        let Expr::Lambda { params, .. } = self.file.expr(*argument) else {
+            // A function value's parameters have to accept what the method passes: ask what the
+            // constructor itself asks. A reference adapts to the method's shape instead.
+            let refused_value = matches!(actual.non_null().kind(), TyKind::Fun(_))
+                && !matches!(self.file.expr(*argument), Expr::CallableRef { .. })
+                && super::select_sam_constructor(
+                    &self.fed_source(),
+                    sam.clone()
+                        .for_constructor_application(!type_arguments.is_empty()),
+                    (!type_arguments.is_empty())
+                        .then_some(super::sam_constructors::FixedSamTarget::Explicit(target)),
+                    actual.non_null(),
+                )
+                .is_none();
+            return !refused_value && self.sam_argument_fits(scope, target, *actual, *argument);
+        };
+        let values =
+            sam.argument_parameters().len() - sam.context_count - usize::from(sam.has_receiver);
+        let arity_fits = params.len() == values || (params.is_empty() && values <= 1);
+        let TyKind::Fun(written) = actual.non_null().kind() else {
+            return arity_fits;
+        };
+        let sam_function = sam.argument_function_shape();
+        arity_fits
+            && (params.is_empty()
+                || self.written_lambda_parameters_fit(*argument, written, sam_function))
+    }
+
     pub(super) fn function_value_fits_selected_sam(
         &self,
         argument: ExprId,
