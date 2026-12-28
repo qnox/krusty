@@ -1232,9 +1232,13 @@ impl CopiedLines {
                 )
             }
         };
+        // The calls an original already inlines stay named by its own debug stratum; the calls of
+        // the lambdas expanded into it are the caller's.
         let map = match caller.call_owner() {
-            Some((name, path)) => map.with_call_owner(name, path),
-            None => map,
+            Some((name, path)) if !parsed.as_ref().is_some_and(DependencyMap::has_call_sites) => {
+                map.with_call_owner(name, path)
+            }
+            _ => map,
         };
         Ok(CopiedLines {
             map,

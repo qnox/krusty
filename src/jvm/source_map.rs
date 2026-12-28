@@ -617,6 +617,12 @@ impl DependencyMap {
         ))
     }
 
+    /// Whether the dependency's code already inlines something, so its own debug stratum names
+    /// the calls it was expanded by.
+    pub fn has_call_sites(&self) -> bool {
+        !self.debug.rows.is_empty()
+    }
+
     /// The path and length of the file named `name` (`FileMapping.toSourceInfo`): the highest input
     /// line any of its ranges covers.
     pub fn source_info(&self, name: &str) -> Option<(&str, u16)> {
