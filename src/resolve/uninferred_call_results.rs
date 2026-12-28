@@ -99,7 +99,7 @@ impl Checker<'_> {
                 return false;
             };
             if function.params.iter().any(|input| mentions(*input))
-                || function.ret.non_null().ty_param_name() != Some(formal.as_str())
+                || function.ret.ty_param_name() != Some(formal.as_str())
             {
                 return false;
             }
