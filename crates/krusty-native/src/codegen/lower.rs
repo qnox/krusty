@@ -21,6 +21,8 @@ mod c_abi;
 mod c_globals;
 mod calls;
 mod carrier;
+mod check_failures;
+use check_failures::CheckFailure;
 mod class_statics;
 mod classes_literal;
 mod classifier_shapes;
@@ -1012,6 +1014,7 @@ impl<'a> FileLowering<'a> {
                     terminated: false,
                     handlers: Vec::new(),
                     propagate: None,
+                    check_failures: check_failures::CheckFailures::default(),
                     finallys: Vec::new(),
                     dead: Vec::new(),
                     unresolved_reified: Vec::new(),
@@ -1225,6 +1228,8 @@ struct BodyLowering<'a, 'b, 'c> {
     /// The block that leaves this frame with the exception still pending — created on first use,
     /// because a function whose body makes no call cannot observe one.
     propagate: Option<Block>,
+    /// The blocks this frame's failed checks raise their exceptions in.
+    check_failures: check_failures::CheckFailures,
     /// The `finally` blocks the current position sits inside, innermost last. Every way out of a
     /// `try` runs them, so `return`, `break` and `continue` consult this before jumping.
     finallys: Vec<PendingFinally>,
