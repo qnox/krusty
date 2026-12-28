@@ -320,14 +320,31 @@ fn forwarder(
     let signed = default
         .suspend
         .then(|| crate::value_classes::specialized_member_types(ir, callables, default));
+    let (params, result) = match &signed {
+        Some(applied) => (&applied.semantic_params, applied.semantic_ret),
+        None => (&semantic_params, semantic_ret),
+    };
+    // A value class carried unboxed is signed from the type the class applies, which the
+    // formatter expands with its arguments: the carrier alone still names the value class's own
+    // type parameters. One still typed as a value class (a boxed collection element) stays.
+    let written = |applied: Option<&Ty>, carried: Ty| match applied {
+        Some(applied) if is_value_class(ir, *applied) && !is_value_class(ir, carried) => *applied,
+        _ => carried,
+    };
+    let params = params
+        .iter()
+        .enumerate()
+        .map(|(index, carried)| written(default.applied_parameters.get(index), *carried))
+        .collect::<Vec<_>>();
+    let result = written(
+        (!default.suspend).then_some(&default.applied_result),
+        result,
+    );
     let signature = forwarder_signature(
         formatter,
         class_type_params,
         &default.type_parameters,
-        match &signed {
-            Some(applied) => (&applied.semantic_params, applied.semantic_ret),
-            None => (&semantic_params, semantic_ret),
-        },
+        (&params, result),
         (&param_tys, ret),
         default.suspend,
         default.vararg,
@@ -413,6 +430,12 @@ fn forwarder(
         target_descriptor,
         dispatch,
         varargs,
+    })
+}
+
+fn is_value_class(ir: &IrFile, ty: Ty) -> bool {
+    ty.non_null().obj_internal().is_some_and(|classifier| {
+        ir.is_value_class_name(classifier) || ir.external_value_class_name(classifier).is_some()
     })
 }
 
