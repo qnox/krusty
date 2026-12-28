@@ -67,6 +67,7 @@ mod constructor_defaults;
 mod constructor_descriptors;
 mod constructor_initialization;
 mod constructor_signatures;
+use constructor_signatures::{field_is_inlined_capture, primary_constructor_signature};
 mod enum_primary_constructor;
 use constructor_defaults::{constructor_default_masks, emit_constructor_default_arguments};
 use constructor_descriptors::{
@@ -1734,14 +1735,7 @@ fn emit_class(
                 format!("(Lkotlin/coroutines/Continuation<-L{fq_name};>;)V")
             }
         })
-        .or_else(|| {
-            constructor_signatures::primary_constructor_signature(
-                &signature_formatter,
-                ir,
-                class_id,
-                c,
-            )
-        });
+        .or_else(|| primary_constructor_signature(&signature_formatter, ir, class_id, c));
     let value_param_ctor = ir.has_value_param_ctor(&fq_name);
     let ctor_access =
         method_access::primary_constructor_access(ir, c, is_continuation, value_param_ctor);
@@ -1857,14 +1851,7 @@ fn emit_class(
         let field_sig = signature_formatter
             .backing_field_signature(c, field_index, ty, type_parameter)
             .filter(|_| !field.is_property_delegate())
-            .filter(|_| {
-                !constructor_signatures::field_is_inlined_capture(
-                    ir,
-                    Some(class_id),
-                    c,
-                    field_index,
-                )
-            });
+            .filter(|_| !field_is_inlined_capture(ir, Some(class_id), c, field_index));
         let physical_name = instance_field_jvm_name(ir, env.run, c, field_index);
         let field_desc = type_descriptor(jvm_value_ty(ty));
         // Coroutine continuation fields are compiler-generated storage, visited eagerly with no
@@ -2786,9 +2773,7 @@ fn emit_enum_class(
         let signature = signature_formatter
             .backing_field_signature(c, field_index, &f.ty, f.type_param.as_deref())
             .filter(|_| !f.is_property_delegate())
-            .filter(|_| {
-                !constructor_signatures::field_is_inlined_capture(ir, None, c, field_index)
-            });
+            .filter(|_| !field_is_inlined_capture(ir, None, c, field_index));
         cw.add_field_late_sig(
             access,
             &physical_name,
