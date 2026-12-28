@@ -1,3 +1,7 @@
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.coroutines.startCoroutine
+
 fun anyIf(c: Boolean, x: Long): Any = if (c) 1 else x
 
 fun numberIf(c: Boolean): Number = if (c) 1 else 2L
@@ -25,12 +29,27 @@ fun numberWhen(n: Int): Number = when (n) {
 
 fun anyElvis(x: Long?): Any = x ?: 1
 
+// `try` is the one conditional whose literal arm still adapts to its sibling under a declared `Any`:
+// kotlinc types this as `Long`, so the result stays `Long` and nobody should make it follow `if`.
 fun anyTry(c: Boolean): Any = try {
     if (c) throw IllegalStateException()
     1
 } catch (e: IllegalStateException) {
     2L
 }
+
+fun <T> runLambda(block: suspend () -> T): T {
+    var outcome: Any? = null
+    block.startCoroutine(Continuation(EmptyCoroutineContext) { outcome = it.getOrThrow() })
+    @Suppress("UNCHECKED_CAST")
+    return outcome as T
+}
+
+suspend fun later(): List<String> = listOf("a")
+
+fun suspendAnyTail(c: Boolean): Any = runLambda<Any> { if (c) 1 else 2L }
+
+fun suspendListTail(c: Boolean): List<String> = runLambda { if (c) later() else emptyList() }
 
 fun name(value: Any): String? = value::class.simpleName
 
@@ -61,10 +80,13 @@ fun box(): String {
         name(anyTry(false)),
         local(true),
         argument(true),
+        name(suspendAnyTail(true)),
+        suspendListTail(true).toString(),
+        suspendListTail(false).toString(),
     )
     val expected = listOf(
         "Int", "Int", "Int", "Int", "Long", "Long", "Long", "Int", "Int", "Long", "Double",
-        "Int", "Long", "Inttrue", "Long",
+        "Int", "Long", "Inttrue", "Long", "Long", "[a]", "[]",
     )
     return if (results == expected) "OK" else results.toString()
 }
