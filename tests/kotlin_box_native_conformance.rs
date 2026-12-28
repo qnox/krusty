@@ -21,14 +21,9 @@ use krusty_native::{CraneliftBackend, Entry, NativeTarget};
 use super::box_lane::{self, Lane, ModuleCase, Outcome};
 use super::box_ratchet::Platform;
 
-#[path = "kotlin_box_native_conformance/overrides.rs"]
-mod overrides;
-#[path = "kotlin_box_native_conformance/projected_library_types.rs"]
-mod projected_library_types;
-
-// Every other file of `tests/kotlin_box_native_conformance/` is a module here: build.rs declares
-// the ones this file does not declare itself, so a new one is a new file and no line of this one.
-include!(concat!(env!("OUT_DIR"), "/native_conformance_modules.rs"));
+// Every file of `tests/kotlin_box_native_conformance/` is a module here, so a new one is a new file
+// and no line of this one.
+krusty_test_modules::declare_test_modules!("kotlin_box_native_conformance/*.rs");
 
 /// The prefix the native backend puts on every decline; what follows names the construct.
 const DECLINE_PREFIX: &str = "krusty: the native backend does not support ";

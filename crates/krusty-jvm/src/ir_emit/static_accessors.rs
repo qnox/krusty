@@ -1271,11 +1271,23 @@ impl Walk<'_> {
                     }
                     _ => {
                         stack.push((expression, inherited, true, export_private));
+                        // A lambda the callee does not inline becomes a method of its own, whose
+                        // body is a root of the class: its uses are collected there, in the
+                        // order kotlinc visits lifted lambdas, not where the literal is written.
+                        let lifted_body = match ir.expr(expression) {
+                            IrExpr::Lambda {
+                                impl_fn,
+                                inline_body,
+                                ..
+                            } if !ir.facts(*impl_fn).inlined_by_callee => *inline_body,
+                            _ => None,
+                        };
                         stack.extend(
                             crossinline
                                 .children(ir, expression, export_private)
                                 .into_iter()
                                 .rev()
+                                .filter(|(child, _)| Some(*child) != lifted_body)
                                 .map(|(child, exports)| (child, line, false, exports)),
                         );
                     }
