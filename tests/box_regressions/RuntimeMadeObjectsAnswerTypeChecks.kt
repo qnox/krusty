@@ -1,5 +1,6 @@
 // WITH_STDLIB
-// `IndexedValue`, `Pair` and the progression classes are classifiers whose instances the Native
+// OPTIONAL_JVM_INLINE_ANNOTATION
+// `IndexedValue`, `Pair`, the progression classes, the primitive iterators and boxes are classifiers whose instances the Native
 // runtime makes. A type check against one, through `Any`, answers true for an instance however the
 // instance was made, and false for anything else.
 fun isIndexed(value: Any?): Boolean = value is IndexedValue<*>
@@ -10,6 +11,16 @@ fun isCharProgression(value: Any?): Boolean = value is CharProgression
 fun isUIntProgression(value: Any?): Boolean = value is UIntProgression
 fun isULongProgression(value: Any?): Boolean = value is ULongProgression
 fun isAppendable(value: Any?): Boolean = value is Appendable
+
+fun isEnum(value: Any?): Boolean = value is Enum<*>
+fun isTag(value: Any?): Boolean = value is Tag
+fun isIntIterator(value: Any?): Boolean = value is IntIterator
+fun isCharIterator(value: Any?): Boolean = value is CharIterator
+
+enum class Shade { Dark }
+
+OPTIONAL_JVM_INLINE_ANNOTATION
+value class Tag(val code: Int)
 
 fun box(): String {
     val fromWithIndex: Any = listOf("a", "b").withIndex().first()
@@ -41,5 +52,14 @@ fun box(): String {
     if (isIntProgression(fromWithIndex) || isLongProgression("a") || isCharProgression(null)) return "a non-progression is a progression"
     if (!isAppendable(StringBuilder("a")) || !isAppendable(StringBuilder().apply { append("b") })) return "a StringBuilder is not an Appendable"
     if (isAppendable("a") || isAppendable(fromWithIndex) || isAppendable(null)) return "a non-Appendable is an Appendable"
+    if (!isEnum(Shade.Dark) || !isEnum(listOf(Shade.Dark).first())) return "an enum entry is not an Enum"
+    if (isEnum("Dark") || isEnum(1) || isEnum(null)) return "a non-enum is an Enum"
+    val boxedTags: List<Any> = listOf(Tag(1), Tag(2))
+    if (!boxedTags.all { isTag(it) }) return "a boxed value class is not its class"
+    if (isTag(1) || isTag(fromWithIndex) || isTag(null)) return "a non-Tag is a Tag"
+    val ints: Any = intArrayOf(1, 2).iterator()
+    val chars: Any = charArrayOf('a').iterator()
+    if (!isIntIterator(ints) || !isCharIterator(chars)) return "a primitive array's iterator is not its iterator class"
+    if (isIntIterator(chars) || isCharIterator(ints) || isIntIterator(listOf(1).iterator())) return "a wrong iterator is a primitive iterator"
     return "OK"
 }
