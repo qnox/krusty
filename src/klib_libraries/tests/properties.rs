@@ -518,8 +518,7 @@ fn a_klib_property_is_published_without_a_compiler_intrinsic() {
 }
 
 fn fixture_libraries() -> (KlibLibraries, HashSet<KlibAccessorIdSignature>) {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/klib_signatures/signatures.klib");
+    let path = crate::klib_fixtures::signatures();
     let archive = KlibArchive::open(&path).expect("the signature fixture KLIB opens");
     let packages = archive
         .package_fragments()

@@ -57,3 +57,40 @@ pub fn native_whole_program_link() -> BTreeMap<String, Vec<u8>> {
 pub fn native_whole_program_inheritance() -> BTreeMap<String, Vec<u8>> {
     native_program_klibs(&fixture_klib::native_whole_program_inheritance_libraries())
 }
+
+/// The packed library `kotlinc-native` of Kotlin `release` produces from `sources` (file name,
+/// text) with `arguments`, named `name`, recorded like any kotlinc-native observation and written
+/// to a new scratch directory. Returns the archive's path.
+pub fn native_library_klib(
+    release: &str,
+    name: &str,
+    arguments: &[&str],
+    sources: &[(&str, &str)],
+) -> std::path::PathBuf {
+    let mut args = vec![
+        format!("-Xfixture-release={release}"),
+        format!("-module-name={name}"),
+    ];
+    args.extend(arguments.iter().map(|argument| (*argument).to_owned()));
+    let mut files = crate::reference_recording_support::recorded(
+        CompilationTarget::Native,
+        "fixture-klib",
+        sources,
+        &args,
+        |_| {
+            let root = fixture_klib::kotlin_native_root(release)?;
+            let archive = fixture_klib::native_library(&root, name, arguments, sources)
+                .unwrap_or_else(|error| panic!("Kotlin/Native {release} fixture {name}: {error}"));
+            Some(BTreeMap::from([("klib".to_owned(), archive)]))
+        },
+    )
+    .unwrap_or_else(|| panic!("Kotlin/Native {release} is not provisioned for {name}"));
+    let directory = crate::common::scratch_dir().expect("allocate a fixture KLIB directory");
+    let path = directory.join(format!("{name}.klib"));
+    std::fs::write(
+        &path,
+        files.remove("klib").expect("a recorded fixture KLIB"),
+    )
+    .expect("write a fixture KLIB");
+    path
+}

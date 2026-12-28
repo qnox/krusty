@@ -1,16 +1,9 @@
 //! Every public signature computed from a real KLIB's metadata, compared with the signatures its
 //! serialized IR declares.
 //!
-//! `tests/fixtures/klib_signatures/signatures.klib` is kotlinc-native 2.4.20's library for the two
-//! Kotlin files beside it, built in a directory named `/tmp/klib_signatures` (so no host path
-//! leaks into the archive) with:
-//!
-//! ```text
-//! kotlinc-native -p library -Xmulti-platform -Xexpect-actual-classes \
-//!     -XXLanguage:+CompanionBlocksAndExtensions -Xfragments=common,native \
-//!     -Xfragment-sources=common:Signatures.kt,native:NativeSignatures.kt \
-//!     -Xfragment-refines=native:common -o signatures Signatures.kt NativeSignatures.kt
-//! ```
+//! The KLIB is kotlinc-native 2.4.20's library for the two Kotlin files in
+//! `tests/fixtures/klib_signatures`, built by `crate::klib_fixtures::signatures` (the flags that
+//! split them into `common` and `native` fragments are there).
 
 use crate::fx_hash::HashSet;
 use std::path::Path;
@@ -33,8 +26,7 @@ struct Signatures {
 }
 
 fn fixture() -> KlibArchive {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/klib_signatures/signatures.klib");
+    let path = crate::klib_fixtures::signatures();
     KlibArchive::open(&path).expect("the signature fixture KLIB opens")
 }
 

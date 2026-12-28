@@ -91,8 +91,7 @@ pub(crate) fn non_public_member_library() -> (
 ) {
     let root = crate::toolchain::environment_kotlin_native_distribution()
         .expect("the Kotlin/Native distribution is provisioned");
-    let library = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/klib_internal_member/holder.klib");
+    let library = crate::klib_fixtures::internal_member();
     let libraries = KlibLibraries::open(&[
         KlibLibraryInput::platform_stdlib(
             root.join("klib/common/stdlib"),
