@@ -380,7 +380,16 @@ KRef kt_list_viewing(KRef elements) {
     return (KRef)list;
 }
 
-KRef kt_list_empty(void) { return kt_list_of(kt_array_new(&kt_type_array, 0)); }
+/* The storage of every list with nothing in it. A zero-length array holds nothing to write and no
+   list shows its storage, so lists share this one instead of each allocating its own: a growing list
+   replaces its storage on the first `add` (`kt_mutable_list_reserve`), never writes into this. It is
+   a constant of the image, not an object of the heap, so it is no root and the collector never sees
+   it. */
+static const KArray kt_empty_elements = {{&kt_type_array}, 0};
+
+static inline KRef kt_shared_empty_elements(void) { return (KRef)&kt_empty_elements; }
+
+KRef kt_list_empty(void) { return kt_list_of(kt_shared_empty_elements()); }
 
 /* `E.entries` over `values`, an array the caller made for it alone and never writes again. */
 KRef kt_enum_entries_of(KRef values) {
@@ -645,7 +654,7 @@ kt_boolean kt_list_contains(KRef list, KRef value) { return kt_list_index_of(lis
 
 KRef kt_mutable_list_new(void) {
     KMutableList *list = (KMutableList *)kt_gc_allocate(&kt_type_mutable_list, sizeof(KMutableList));
-    list->elements = kt_array_new(&kt_type_array, 0);
+    list->elements = kt_shared_empty_elements();
     list->size = 0;
     list->modifications = 0;
     return (KRef)list;
