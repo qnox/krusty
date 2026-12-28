@@ -328,6 +328,7 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         dispatch_entries: _,
         runtime_bindings: _,
         enum_initializers: _,
+        enum_initialized_flags: _,
         host_imports: _,
         js_externals: _,
         dependency_file_initializers: _,

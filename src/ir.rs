@@ -2081,6 +2081,10 @@ pub struct IrFile {
     /// function of this file. A target whose companion getter runs first calls it before building
     /// the companion, so touching the companion builds the constants first.
     pub(crate) enum_initializers: crate::fx_hash::HashMap<ClassId, FunId>,
+    /// The static slot of the flag each realized enum's initializer sets once the enum is built,
+    /// so a backend that guards the initializer reads the flag by identity, not by its generated
+    /// name (a user's top-level property can spell the same name).
+    pub(crate) enum_initialized_flags: crate::fx_hash::HashMap<ClassId, u32>,
     /// Bodyless dependency functions the target imports from its host ([`IrHostImport`]).
     pub host_imports: crate::fx_hash::HashMap<FunId, IrHostImport>,
     /// JavaScript host implementations of checked source and dependency declarations.

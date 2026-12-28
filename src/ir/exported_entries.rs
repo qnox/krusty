@@ -27,4 +27,10 @@ impl IrFile {
     pub fn enum_initializers(&self) -> &HashMap<ClassId, FunId> {
         &self.enum_initializers
     }
+
+    /// The static slot of the flag an enum's initializer sets once the enum is built, keyed by the
+    /// exact realized enum class.
+    pub fn enum_initialized_flags(&self) -> &HashMap<ClassId, u32> {
+        &self.enum_initialized_flags
+    }
 }

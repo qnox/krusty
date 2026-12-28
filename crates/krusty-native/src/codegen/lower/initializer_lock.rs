@@ -133,18 +133,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         class: ClassId,
         build: &mut dyn FnMut(&mut Self) -> Result<(), Unsupported>,
     ) -> Result<(), Unsupported> {
-        let flag_name = format!(
-            "{}$initialized",
-            self.file.ir.classes[class as usize].fq_name()
-        );
-        let flag = self
+        let flag = *self
             .file
             .ir
-            .statics
-            .iter()
-            .position(|candidate| candidate.name == flag_name)
+            .enum_initialized_flags()
+            .get(&class)
             .ok_or_else(|| declined!("an enum initializer without its flag"))?;
-        let slot = self.file.statics[flag];
+        let slot = self.file.statics[flag as usize];
         let retry = self.retry_point();
         let address = self.data_address(slot);
         let built = self.builder.ins().load(types::I8, trusted(), address, 0);
