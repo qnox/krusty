@@ -4,7 +4,7 @@
 //! needed by variance diagnostics: complete function-type shapes, nullability markers before a
 //! type parameter's owner wording, and Java collection mutability flexibility.
 
-use super::{type_parameter_source_name, FnSig, Ty, TypeName};
+use super::{type_parameter_source_name, CaptureId, FnSig, Ty, TypeName};
 use crate::types::TyKind;
 
 pub(super) fn function_type(
@@ -221,6 +221,40 @@ pub(super) fn raw_type(
         mark(nullability.lower),
         mark(nullability.upper)
     )
+}
+
+/// kotlinc words a capture by its projection alone, naming a parameter as written, without its
+/// owner; the identity stays in `name`. Captures of one projection that a single diagnostic tells
+/// apart are numbered in order of appearance across `context`, as kotlinc numbers them.
+pub(super) fn captured_type(
+    id: CaptureId,
+    projection: Ty,
+    context: &[Ty],
+    classifier: &dyn Fn(TypeName) -> Option<String>,
+    platform_upper_bound: &dyn Fn(Ty) -> Ty,
+) -> String {
+    let mut mentioned = Vec::new();
+    for ty in context {
+        ty.captures_in_order(&mut mentioned);
+    }
+    let same = mentioned
+        .iter()
+        .filter(|(_, known)| *known == projection)
+        .map(|(known, _)| *known)
+        .collect::<Vec<_>>();
+    let name = format!(
+        "CapturedType({})",
+        projection.source_name_with_classifier_in(
+            context,
+            &|name| type_parameter_source_name(name).to_string(),
+            classifier,
+            platform_upper_bound,
+        )
+    );
+    match same.iter().position(|known| *known == id) {
+        Some(position) if same.len() > 1 => format!("{name}#{}", position + 1),
+        _ => name,
+    }
 }
 
 #[cfg(test)]

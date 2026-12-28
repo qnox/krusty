@@ -480,3 +480,60 @@ fun box(): String {
 "#;
     common::expect_box_same_as_kotlinc(SRC, "SubstitutedDefinitelyNonNull");
 }
+
+fn expect_rejection_as_kotlinc(source: &str, tag: &str) {
+    let result = common::compiler_diagnostics(&[("Main.kt", source)], &[common::stdlib_jar()]);
+    common::expect_identical_rejection(&result, tag);
+}
+
+#[test]
+fn a_nullable_parameter_does_not_fit_its_definitely_non_null_face() {
+    expect_rejection_as_kotlinc(
+        "fun <T> take(v: T & Any) {}\n\
+         class Cell<T>(var held: T & Any) { fun set(v: T) { held = v } }\n\
+         fun <T> initialized(v: T) { val x: T & Any = v }\n\
+         fun <T> marked(v: T?) { val x: T & Any = v }\n\
+         fun <T> returned(v: T): T & Any = v\n\
+         fun <T> passed(v: T) { take<T>(v) }\n\
+         fun <T : CharSequence?> bounded(v: T) { val x: T & Any = v }\n\
+         fun <T> listed(v: List<T>): List<T & Any> = v\n\
+         fun <T> reassigned(v: T, w: T & Any) { var held = w; held = v }\n",
+        "T into T & Any",
+    );
+}
+
+#[test]
+fn a_parameter_that_admits_null_is_not_an_any() {
+    expect_rejection_as_kotlinc(
+        "fun any(a: Any) {}\n\
+         class Held(val a: Any)\n\
+         fun <X : Any> bounded(x: X) {}\n\
+         fun <T> argument(v: T) { any(v) }\n\
+         fun <T> generic(v: T) { bounded(v) }\n\
+         fun <T> constructor(v: T) { Held(v) }\n\
+         fun <T> assigned(v: T) { var z: Any = 1; z = v }\n\
+         fun <T> returned(v: T): Any { return v }\n\
+         fun <T> expression(v: T): Any = v\n\
+         fun <T> lambda(v: T): () -> Any = { v }\n\
+         fun <T> listed(v: List<T>): List<Any> = v\n\
+         fun <T : Any?> explicit(v: T) { val x: Any = v }\n",
+        "T into Any",
+    );
+}
+
+#[test]
+fn a_captured_projection_is_named_without_its_owner() {
+    expect_rejection_as_kotlinc(
+        "class Ref<V> { fun put(v: V) {} }\n\
+         fun <R> offer(ref: Ref<R>, value: R) {}\n\
+         fun <T> member(r: Ref<in T>, v: Any?) { r.put(v) }\n\
+         fun <T> intersection(r: Ref<in T & Any>, v: T) { r.put(v) }\n\
+         fun <T> nested(r: Ref<in List<T>>) { r.put(1) }\n\
+         class Owner<U> { fun put(r: Ref<in U>) { r.put(1) } }\n\
+         fun <T> solved(ref: Ref<in T>, value: Any?) = offer(ref, value)\n\
+         fun <T> solvedIntersection(ref: Ref<in T & Any>, value: T) = offer(ref, value)\n\
+         fun solvedIn(ref: Ref<in Int>) = offer(ref, \"\")\n\
+         fun solvedOut(ref: Ref<out Number>) = offer(ref, \"\")\n",
+        "captured projections",
+    );
+}

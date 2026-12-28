@@ -866,16 +866,9 @@ pub(crate) fn lower_value_classes(
                 // declared type decides. A lowered member's checks start after its carrier.
                 let source_index =
                     k.checked_sub(usize::from(lowered_value_members.contains(&(fid as u32))));
-                let declared_drops_guard = source_index
-                    .and_then(|index| orig_params[fid].get(index))
-                    .is_some_and(|t| {
-                        is_vc_ty(t) && !parameter_guards::carrier_keeps_guard(&t.non_null(), &under)
-                    });
-                let physical_is_ref = f
-                    .params
-                    .get(k)
-                    .is_some_and(parameter_guards::holds_reference);
-                if chk.is_some() && (!physical_is_ref || declared_drops_guard) {
+                let declared = source_index.and_then(|index| orig_params[fid].get(index));
+                if chk.is_some() && parameter_guards::drops_guard(f.params.get(k), declared, &under)
+                {
                     *chk = None;
                 }
             }

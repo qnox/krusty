@@ -439,6 +439,7 @@ mod package_qualifier_type_arguments;
 mod receiver_tower;
 mod tower_facts;
 pub use receiver_tower::ImplicitReceiverSelection;
+mod null_inference;
 mod receiver_uses;
 mod reflection_locals;
 mod reified_type_arguments;
@@ -22216,6 +22217,9 @@ pub(crate) fn binary_result_with(
     }
     Ok(match op {
         BinOp::And | BinOp::Or => {
+            // A condition typed by a parameter bounded by `Boolean` (`T`, `T & Any`) is that
+            // `Boolean`.
+            let (lt, rt) = (lt.range_operand_bound(), rt.range_operand_bound());
             if (lt == Ty::Boolean && matches!(rt, Ty::Boolean | Ty::Nothing))
                 || (rt == Ty::Boolean && lt == Ty::Nothing)
                 || (lt == Ty::Nothing && rt == Ty::Nothing)
@@ -27853,82 +27857,6 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn dnn_null_inference_formal(
-        &self,
-        selected: &crate::libraries::FunctionInfo,
-        args: &[ExprId],
-        argument_names: Option<&[Option<String>]>,
-        trailing_lambda: bool,
-        explicit_type_argument_count: usize,
-    ) -> Option<String> {
-        let signature = selected.generic_sig.as_ref()?;
-        unshaped_lambdas::argument_signature_parameters(
-            selected,
-            args,
-            argument_names,
-            trailing_lambda,
-        )?
-        .into_iter()
-        .find_map(|(parameter, argument)| {
-            if !Self::null_only_type(self.expr_types[argument.0 as usize]) {
-                return None;
-            }
-            Self::dnn_inference_formal_for_parameter(signature, parameter, |formal_index| {
-                formal_index < explicit_type_argument_count
-            })
-        })
-    }
-
-    fn dnn_inference_formal_for_parameter(
-        signature: &crate::libraries::GenericSig,
-        parameter: usize,
-        fixed: impl FnOnce(usize) -> bool,
-    ) -> Option<String> {
-        let (TyKind::TyParam(formal, bound) | TyKind::Var(formal, bound)) =
-            (*signature.params.get(parameter)?).kind()
-        else {
-            return None;
-        };
-        let formal_index = signature
-            .formals
-            .iter()
-            .position(|candidate| candidate == formal)?;
-        let declared_bounds = signature.formal_bounds.get(formal_index)?;
-        (!fixed(formal_index)
-            && !bound.admits_null()
-            && declared_bounds.iter().all(|bound| bound.admits_null()))
-        .then(|| crate::types::type_parameter_source_name(formal.as_str()).to_string())
-    }
-
-    fn null_only_type(ty: Ty) -> bool {
-        ty == Ty::Null || matches!(ty.kind(), TyKind::Nullable(inner) if inner == Ty::Nothing)
-    }
-
-    fn report_dnn_null_inference(
-        &mut self,
-        call: ExprId,
-        selected: &crate::libraries::FunctionInfo,
-        args: &[ExprId],
-        argument_names: Option<&[Option<String>]>,
-        trailing_lambda: bool,
-        explicit_type_argument_count: usize,
-    ) -> bool {
-        let Some(formal) = self.dnn_null_inference_formal(
-            selected,
-            args,
-            argument_names,
-            trailing_lambda,
-            explicit_type_argument_count,
-        ) else {
-            return false;
-        };
-        self.diags.report_error(
-            self.call_callee_name_span(call),
-            crate::diagnostic_wording::cannot_infer_parameter_type(&formal),
-        );
-        true
-    }
-
     fn source_generic_argument_expectations(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -33417,8 +33345,11 @@ impl<'a> Checker<'a> {
                 .visible_flow_value(scope, identity)
                 .filter(|_| path.segments.is_empty())?;
             self.stable_path_ty(scope, &path, self.span(argument))?;
+            // A parameter's proven `T & Any` read already is an `Any`: a second view converts
+            // nothing.
             (!self.receiver_is_assignable(local.declared_ty, expected)
-                && self.receiver_is_assignable(actual, expected))
+                && self.receiver_is_assignable(actual, expected)
+                && !(expected == Ty::obj("kotlin/Any") && actual.is_ty_param()))
             .then_some(expected)
         });
         if let Some(projected) =
@@ -34450,7 +34381,11 @@ impl<'a> Checker<'a> {
         // `Any` never becomes an arbitrary concrete type without an explicit cast.
         // A capture is rigid: its upper bound being `Any` makes it no more the top type than a
         // declaration's type parameter is.
-        if expected.is_erased_top() && !expected.non_null().is_captured() {
+        // The one value that is no `Any` is a parameter whose bound admits null.
+        if expected.is_erased_top()
+            && !expected.non_null().is_captured()
+            && (expected.is_nullable() || !crate::assignable::can_be_null(self, actual))
+        {
             return;
         }
         if primitive_reference::reaches_reference(self, actual, expected) {

@@ -313,6 +313,7 @@ impl BodyFirChecker<'_> {
             }
             BinOp::And | BinOp::Or | BinOp::RefEq | BinOp::RefNe => false,
         };
+        let logical = matches!(operation, BinOp::And | BinOp::Or);
         let operation = match operation {
             BinOp::Add => FirBinaryOperation::Add,
             BinOp::Sub => FirBinaryOperation::Subtract,
@@ -330,9 +331,12 @@ impl BodyFirChecker<'_> {
             BinOp::RefEq => FirBinaryOperation::ReferentialEqual,
             BinOp::RefNe => FirBinaryOperation::ReferentialNotEqual,
         };
+        // A logical operand is read as the `Boolean` it is, which unboxes one typed by a parameter
+        // bounded by `Boolean`.
         let promoted = promotes_operands
             .then(|| Ty::promote(lhs_type.get(), rhs_type.get()))
             .flatten()
+            .or(logical.then_some(Ty::Boolean))
             .map(|ty| {
                 self.resolved_type(
                     self.file
