@@ -1123,8 +1123,6 @@ compiler/testData/diagnostics/tests/contracts/varCapturing/directReassignmentAft
 compiler/testData/diagnostics/tests/contracts/varCapturing/nestedScopes.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/UninitializedEnumCompanionVals.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/UninitializedOrReassignedVariables.kt
-compiler/testData/diagnostics/tests/controlFlowAnalysis/accessToCompanionInBaseEnumInitSection_function.kt
-compiler/testData/diagnostics/tests/controlFlowAnalysis/accessToCompanionInBaseEnumInitSection_property.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/accessValueParameterInDefaultValue.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/assignmentInLocalsInConstructor.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/backingFieldInsideGetter.kt
@@ -1175,7 +1173,6 @@ compiler/testData/diagnostics/tests/controlFlowAnalysis/delegatedMemberProperyWr
 compiler/testData/diagnostics/tests/controlFlowAnalysis/delegatedPropertyEarlyAccess.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/doWhileNotDefined.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/elvisNotProcessed.kt
-compiler/testData/diagnostics/tests/controlFlowAnalysis/enumEntryAccessInCapturedBlockWithProperAnalysis.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/enumEntryAssignment.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/enumInterdependence.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/fieldAsClassDelegate.kt
