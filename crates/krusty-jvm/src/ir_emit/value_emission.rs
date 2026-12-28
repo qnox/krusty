@@ -1805,6 +1805,8 @@ impl super::Emitter<'_> {
                 // and only then cast to the variable's type (`getfield; dup; checkNotNull;
                 // checkcast`), and so is an erased result, such as a suspension point's `Object`.
                 let mut erased = None;
+                let mut kept_check = None;
+                let mut kept_check_temp = None;
                 let shared_cell = match *self.ir.expr(*operand) {
                     IrExpr::RefGet { holder, elem } if ir_ty_to_jvm(&elem).is_reference() => {
                         self.emit_shared_cell_read(holder, elem, false, code);
@@ -1856,7 +1858,12 @@ impl super::Emitter<'_> {
                         });
                         self.emit_value(*operand, code);
                         if let Some(reserved) = reserved {
-                            self.frame.leave_temp(reserved);
+                            kept_check = self.kept_check_temporary(*operand, &reserved, code);
+                            if kept_check.is_none() {
+                                self.frame.leave_temp(reserved);
+                            } else {
+                                kept_check_temp = Some(reserved);
+                            }
                         }
                         None
                     }
@@ -1868,7 +1875,10 @@ impl super::Emitter<'_> {
                 if self.value_ty(*operand).is_jvm_scalar() {
                     return;
                 }
-                self.emit_null_assertion_check(e, *operand, check, code);
+                self.emit_null_assertion_check_with(e, *operand, check, kept_check, code);
+                if let Some(reserved) = kept_check_temp {
+                    self.frame.leave_temp(reserved);
+                }
                 if let Some(elem) = shared_cell {
                     if !self.erased_results.contains(&e) {
                         self.narrow_shared_cell_element(elem, code);
