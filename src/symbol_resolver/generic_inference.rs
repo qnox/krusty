@@ -17,6 +17,8 @@ pub(crate) use common_supertype::{
     common_super_types, published_declaration_type, reified_runtime_type, ReifiedDeclarations,
 };
 mod conditional_result;
+mod expected_result;
+pub(crate) use expected_result::ExpectedResult;
 mod declaration_comparison;
 pub(crate) use declaration_comparison::generic_declaration_accepts_parameters_of;
 mod intersection_fixation;
@@ -2616,30 +2618,6 @@ pub(crate) fn result_classifier_reaches(
     expected: Ty,
 ) -> bool {
     return_shape_at_expected_owner(source, declared, expected).is_some()
-}
-
-/// What a call's expected result asks of its formals: the bindings the expected type spells for
-/// them, and that type.
-pub(crate) struct ExpectedResult<'a> {
-    bindings: &'a GSigBinds,
-    ty: Ty,
-    /// Variables an argument fixes exactly. The expectation does not widen them: the result is
-    /// checked against it afterwards.
-    argument_fixed: &'a crate::fx_hash::HashSet<String>,
-}
-
-impl<'a> ExpectedResult<'a> {
-    pub(crate) fn new(
-        bindings: &'a GSigBinds,
-        ty: Ty,
-        argument_fixed: &'a crate::fx_hash::HashSet<String>,
-    ) -> Self {
-        Self {
-            bindings,
-            ty,
-            argument_fixed,
-        }
-    }
 }
 
 /// Widen argument-derived bindings that an expected result fixes invariantly. Value arguments only
