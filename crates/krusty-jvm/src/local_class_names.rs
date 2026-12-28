@@ -85,8 +85,18 @@ fn declaration_path(
         Some(IrLocalClassOwner::External(owner)) => qualified_name(owner),
         None => qualified_name(provenance.source.facade(facade)),
     };
-    push_declaration_tail(&mut path, provenance, &provenance.parents);
+    push_declaration_tail(&mut path, provenance, row_parents(&provenance.parents));
     path
+}
+
+/// The declarations a row's qualified name runs through. kotlinc lifts a class written in a member
+/// initializer to the class itself before it names the row, so only a constructor's own classes
+/// keep `<init>` there.
+fn row_parents(parents: &[EnclosingDeclaration]) -> &[EnclosingDeclaration] {
+    match parents.split_first() {
+        Some((EnclosingDeclaration::MemberInitializer, nested)) => nested,
+        _ => parents,
+    }
 }
 
 fn interface_companion_keeps_initializer(ir: &IrFile, outer: TypeName, companion: ClassId) -> bool {
@@ -290,11 +300,16 @@ pub(crate) fn realize_lifted_declaration_paths(ir: &mut IrFile) {
             Some(IrLocalClassOwner::External(owner)) => Some(owner),
             None => None,
         };
+        let in_member_initializer =
+            provenance.parents.first() == Some(&EnclosingDeclaration::MemberInitializer);
         let lambdas = std::iter::successors(class.exact_nested_owner(), |owner| {
             owner.exact_nested_owner()
         })
         .take_while(|&owner| Some(owner) != lexical_owner)
         .filter_map(|owner| match lambda_classes.get(&owner).copied() {
+            // Lifting a class out of a member initializer takes it out of that initializer's
+            // lambdas too, whether they are inlined there or lifted to methods of their own.
+            Some(Some(_)) if in_member_initializer => Some(LambdaParent::Elided),
             Some(Some(lifted)) => Some(LambdaParent::Lifted(lifted)),
             Some(None) => Some(if ir.class_id_by_name(owner).is_some() {
                 LambdaParent::Class
@@ -315,13 +330,17 @@ pub(crate) fn realize_lifted_declaration_paths(ir: &mut IrFile) {
             continue;
         };
         let mut lexical_tail = String::new();
-        push_declaration_tail(&mut lexical_tail, provenance, &provenance.parents);
+        push_declaration_tail(
+            &mut lexical_tail,
+            provenance,
+            row_parents(&provenance.parents),
+        );
         if let Some(owner) = path.strip_suffix(&lexical_tail) {
             let mut path = updated_owner.map_or_else(|| owner.to_owned(), String::clone);
             push_declaration_tail(
                 &mut path,
                 provenance,
-                parents.as_deref().unwrap_or(&provenance.parents),
+                row_parents(parents.as_deref().unwrap_or(&provenance.parents)),
             );
             updated.insert(class, path);
         }
@@ -427,7 +446,34 @@ fn realized_parents(
     let mut lambdas = (lambda_count == lambdas.len()).then(|| lambdas.into_iter());
     let mut parents = Vec::new();
     let mut changed = false;
-    for declaration in source.iter().rev() {
+    for (position, declaration) in source.iter().enumerate().rev() {
+        // A lambda that is a class of its own is `<no name provided>`, and the method its body
+        // lowers into (`invokeSuspend`) is a segment below it. The function written around the
+        // lambda keeps its own name above it.
+        if let (EnclosingDeclaration::Lambda, Some(LambdaParent::Class)) = (
+            declaration,
+            lambdas.as_ref().and_then(|lambdas| lambdas.clone().next()),
+        ) {
+            let outer = position.checked_sub(1).and_then(|outer| source.get(outer));
+            let method = match (named, outer) {
+                (Some((written, method)), Some(EnclosingDeclaration::Function(outer)))
+                    if written == outer =>
+                {
+                    Some(method)
+                }
+                _ => None,
+            };
+            if let Some(method) = method {
+                named = None;
+                lambdas.as_mut().and_then(Iterator::next);
+                changed = true;
+                parents.push(EnclosingDeclaration::Function(method.name.to_owned()));
+                parents.push(EnclosingDeclaration::Function(
+                    "<no name provided>".to_owned(),
+                ));
+                continue;
+            }
+        }
         let mut matched_elided_lambda = false;
         let parent = match declaration {
             EnclosingDeclaration::Lambda => match lambdas.as_mut().and_then(Iterator::next) {
