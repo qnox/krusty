@@ -246,7 +246,13 @@ fn discarded_coercions(ir: &IrFile, uses: &HashMap<ExprId, usize>) -> HashMap<Ex
             }
         }
     }
-    propagate_consumed_coercions(ir, uses, discarded_uses, false, |_| true)
+    propagate_consumed_coercions(
+        ir,
+        uses,
+        discarded_uses,
+        Through::BlocksAndCoercions,
+        |_| true,
+    )
 }
 
 /// Implicit coercions over `unbox_nulls` whose result only feeds a null comparison (`== null`,
@@ -281,18 +287,28 @@ fn null_compared_coercions(
             }
         }
     }
-    propagate_consumed_coercions(ir, uses, null_compared_uses, true, |arg| {
+    propagate_consumed_coercions(ir, uses, null_compared_uses, Through::EmptyBlocks, |arg| {
         unbox_nulls.contains(&arg)
     })
 }
 
-/// Resolve direct consumer counts backward through `Block` tails to a fixed point and group
-/// matched `ImplicitCoercion` nodes by their operand.
+/// What passes a consumer's use on to the value it wraps.
+#[derive(Clone, Copy)]
+enum Through {
+    /// A block with no statements: `run { b.x } == null` materializes the unbox in a scope.
+    EmptyBlocks,
+    /// Every block tail, and every implicit coercion: a value nothing reads is popped as the
+    /// callee left it, whatever coercions the checker stacked over it.
+    BlocksAndCoercions,
+}
+
+/// Resolve direct consumer counts backward through `Block` tails (and, as `through` says,
+/// implicit coercions) to a fixed point and group matched `ImplicitCoercion` nodes by their operand.
 fn propagate_consumed_coercions(
     ir: &IrFile,
     uses: &HashMap<ExprId, usize>,
     mut consumed_uses: HashMap<ExprId, usize>,
-    empty_blocks_only: bool,
+    through: Through,
     mut include_operand: impl FnMut(ExprId) -> bool,
 ) -> HashMap<ExprId, Vec<ExprId>> {
     let mut fully_consumed = HashSet::default();
@@ -309,14 +325,21 @@ fn propagate_consumed_coercions(
         }
         for id in newly_consumed {
             fully_consumed.insert(id);
-            if let IrExpr::Block {
-                stmts,
-                value: Some(value),
-            } = ir.expr(id)
-            {
-                if !empty_blocks_only || stmts.is_empty() {
+            match ir.expr(id) {
+                IrExpr::Block {
+                    stmts,
+                    value: Some(value),
+                } if matches!(through, Through::BlocksAndCoercions) || stmts.is_empty() => {
                     *consumed_uses.entry(*value).or_default() += 1;
                 }
+                IrExpr::TypeOp {
+                    op: IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } if matches!(through, Through::BlocksAndCoercions) => {
+                    *consumed_uses.entry(*arg).or_default() += 1;
+                }
+                _ => {}
             }
         }
     }
