@@ -1366,6 +1366,44 @@ fn a_program_class_is_no_mutable_collection_by_default_on_native() {
     }
 }
 
+/// The Native default's JVM answer for the collections the runtime builds reaches each kind of
+/// them, iterators included, and `-Xkotlinc-compatible` reverses it. `emptyMap()` is the standard
+/// library's own class, which implements only `Map` and so is no `MutableMap` on the JVM either.
+#[test]
+fn the_runtime_collections_are_mutable_by_default_on_native_only() {
+    let source = "fun box(): String {\n\
+        val all: List<Any> = listOf(\n\
+            listOf(1, 2), listOf(1, 2).iterator(), arrayOf(1).iterator(), (1..3).iterator(),\n\
+            mapOf(1 to 2).entries.iterator(), emptyMap<Int, Int>(), emptySet<Int>(),\n\
+            setOf(1, 2).iterator(), mapOf(1 to 2), mapOf(1 to 2).entries.first(),\n\
+        )\n\
+        return all.joinToString(\",\") { when {\n\
+            it is MutableList<*> -> \"L\"\n\
+            it is MutableMap<*, *> -> \"M\"\n\
+            it is MutableSet<*> -> \"S\"\n\
+            it is MutableIterator<*> -> \"I\"\n\
+            it is MutableMap.MutableEntry<*, *> -> \"E\"\n\
+            else -> \"-\" } }\n\
+    }\n";
+    for (compatible, expected) in [
+        (false, "L,I,I,I,I,-,S,I,M,E"),
+        (true, "-,-,-,-,I,-,-,I,M,E"),
+    ] {
+        if let Some((outcome, _)) = native_outcome_and_diagnostics(
+            source,
+            common::FragmentCompilation::Together,
+            &[],
+            compatible,
+        ) {
+            assert_eq!(
+                outcome,
+                Outcome::Answer(expected.to_string()),
+                "compatible: {compatible}"
+            );
+        }
+    }
+}
+
 /// The flag of the quirk's kind fixes it, alone or naming it; the other kind's flag does not.
 #[test]
 fn the_flag_of_each_quirks_kind_fixes_it() {

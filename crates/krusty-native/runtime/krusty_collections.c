@@ -1560,7 +1560,7 @@ static const uint32_t kt_walk_offsets[] = {offsetof(KWalk, over)};
                               .vtable = kt_any_vtable,                                             \
                               .vtable_length = 3,                                                  \
                               .interfaces = kt_iterator_interfaces,                                \
-                              .interface_count = 1};
+                              .interface_count = sizeof(kt_iterator_interfaces) / sizeof(KType *)};
 KT_ABSTRACT_ITERATOR(kt_type_boolean_iterator, "BooleanIterator")
 KT_ABSTRACT_ITERATOR(kt_type_byte_iterator, "ByteIterator")
 KT_ABSTRACT_ITERATOR(kt_type_short_iterator, "ShortIterator")
@@ -1586,7 +1586,8 @@ KT_ABSTRACT_ITERATOR(kt_type_double_iterator, "DoubleIterator")
      .interfaces = marker,                                                                         \
      .interface_count = markers}
 static const KType kt_array_iterators[] = {
-    KT_ARRAY_ITERATOR("kotlin.", "ArrayIterator", &kt_type_any, kt_iterator_interfaces, 1),
+    KT_ARRAY_ITERATOR("kotlin.", "ArrayIterator", &kt_type_any, kt_iterator_interfaces,
+                       sizeof(kt_iterator_interfaces) / sizeof(KType *)),
     KT_ARRAY_ITERATOR("kotlin.", "BooleanArrayIterator", &kt_type_boolean_iterator, NULL, 0),
     KT_ARRAY_ITERATOR("kotlin.", "ByteArrayIterator", &kt_type_byte_iterator, NULL, 0),
     KT_ARRAY_ITERATOR("kotlin.", "CharArrayIterator", &kt_type_char_iterator, NULL, 0),
@@ -1595,10 +1596,14 @@ static const KType kt_array_iterators[] = {
     KT_ARRAY_ITERATOR("kotlin.", "LongArrayIterator", &kt_type_long_iterator, NULL, 0),
     KT_ARRAY_ITERATOR("kotlin.", "FloatArrayIterator", &kt_type_float_iterator, NULL, 0),
     KT_ARRAY_ITERATOR("kotlin.", "DoubleArrayIterator", &kt_type_double_iterator, NULL, 0),
-    KT_ARRAY_ITERATOR("kotlin.UByteArray.", "Iterator", &kt_type_any, kt_iterator_interfaces, 1),
-    KT_ARRAY_ITERATOR("kotlin.UShortArray.", "Iterator", &kt_type_any, kt_iterator_interfaces, 1),
-    KT_ARRAY_ITERATOR("kotlin.UIntArray.", "Iterator", &kt_type_any, kt_iterator_interfaces, 1),
-    KT_ARRAY_ITERATOR("kotlin.ULongArray.", "Iterator", &kt_type_any, kt_iterator_interfaces, 1),
+    KT_ARRAY_ITERATOR("kotlin.UByteArray.", "Iterator", &kt_type_any, kt_iterator_interfaces,
+                       sizeof(kt_iterator_interfaces) / sizeof(KType *)),
+    KT_ARRAY_ITERATOR("kotlin.UShortArray.", "Iterator", &kt_type_any, kt_iterator_interfaces,
+                       sizeof(kt_iterator_interfaces) / sizeof(KType *)),
+    KT_ARRAY_ITERATOR("kotlin.UIntArray.", "Iterator", &kt_type_any, kt_iterator_interfaces,
+                       sizeof(kt_iterator_interfaces) / sizeof(KType *)),
+    KT_ARRAY_ITERATOR("kotlin.ULongArray.", "Iterator", &kt_type_any, kt_iterator_interfaces,
+                       sizeof(kt_iterator_interfaces) / sizeof(KType *)),
 };
 #undef KT_ARRAY_ITERATOR
 

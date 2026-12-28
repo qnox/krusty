@@ -230,7 +230,7 @@ KT_MAP_CLASS(static, kt_type_entries_view, "kotlin.collections.", "HashMapEntryS
         .vtable = kt_any_vtable,                                                                   \
         .vtable_length = 3,                                                                        \
         .interfaces = kt_mutable_iterator_interfaces,                                              \
-        .interface_count = 2,                                                                      \
+        .interface_count = sizeof(kt_mutable_iterator_interfaces) / sizeof(KType *),         \
         .walk_has_next = kt_map_iterator_has_next,                                                 \
         .walk_next = kt_map_iterator_next};
 KT_MAP_ITERATOR(kt_type_keys_iterator, "KeysItr")
@@ -295,7 +295,7 @@ static const KType kt_type_empty_iterator = {KT_NAMED("kotlin.collections.", "Em
                                              .vtable = kt_any_vtable,
                                              .vtable_length = 3,
                                              .interfaces = kt_iterator_interfaces,
-                                             .interface_count = 1,
+                                             .interface_count = sizeof(kt_iterator_interfaces) / sizeof(KType *),
                                              .walk_has_next = kt_empty_iterator_has_next,
                                              .walk_next = kt_empty_iterator_next};
 

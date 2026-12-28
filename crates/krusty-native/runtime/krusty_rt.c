@@ -2731,7 +2731,7 @@ static const KType *const kt_range_iterator_interfaces[] = {&kt_type_iterator_in
                               .vtable = kt_any_vtable,                                             \
                               .vtable_length = 3,                                                  \
                               .interfaces = kt_range_iterator_interfaces,                          \
-                              .interface_count = 1};
+                              .interface_count = sizeof(kt_range_iterator_interfaces) / sizeof(KType *)};
 KT_ITERATOR_TYPE(kt_type_int_iterator, "kotlin.collections.", "IntIterator", KObjectHeader)
 KT_ITERATOR_TYPE(kt_type_long_iterator, "kotlin.collections.", "LongIterator", KObjectHeader)
 KT_ITERATOR_TYPE(kt_type_char_iterator, "kotlin.collections.", "CharIterator", KObjectHeader)
