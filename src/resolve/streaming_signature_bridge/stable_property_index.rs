@@ -26,7 +26,7 @@ struct ConstructorFact {
     implicit_integer_coercion: Vec<bool>,
 }
 
-pub(super) struct StableMemberIndex {
+pub(in crate::resolve) struct StableMemberIndex {
     properties: HashMap<DeclarationId, PropertyFact>,
     constructors: HashMap<DeclarationId, ConstructorFact>,
 }
@@ -184,7 +184,10 @@ impl StableMemberIndex {
         }
     }
 
-    pub(super) fn property(&self, declaration: DeclarationId) -> Option<(Vec<Ty>, Ty, Option<Ty>)> {
+    pub(in crate::resolve) fn property(
+        &self,
+        declaration: DeclarationId,
+    ) -> Option<(Vec<Ty>, Ty, Option<Ty>)> {
         self.properties
             .get(&declaration)
             .map(|property| (property.parameters.clone(), property.ty, property.receiver))
@@ -214,7 +217,7 @@ impl StableMemberIndex {
     }
 
     /// [`Self::declared`] as an owned list, empty where none was recorded.
-    pub(super) fn stated(
+    pub(in crate::resolve) fn stated(
         &self,
         table: &SymbolTable,
         headers: &crate::fir::StreamedHeaderModule,
@@ -232,7 +235,7 @@ impl StableMemberIndex {
             .map(|property| property.annotations.as_slice())
     }
 
-    pub(super) fn constructor(
+    pub(in crate::resolve) fn constructor(
         &self,
         declaration: DeclarationId,
     ) -> Option<(Vec<Ty>, Ty, Option<Ty>)> {

@@ -316,7 +316,11 @@ fn put_type(payload: &mut Vec<u8>, ty: &TypeIdentity) {
             put_class_name(payload, class);
             put_list(payload, arguments, put_argument);
         }
-        Classifier::TypeParameter { owner, index } => {
+        Classifier::TypeParameter {
+            owner,
+            index,
+            definitely_non_null,
+        } => {
             payload.push(1);
             match owner {
                 TypeParameterOwner::Callable => payload.push(0),
@@ -326,6 +330,7 @@ fn put_type(payload: &mut Vec<u8>, ty: &TypeIdentity) {
                 }
             }
             payload.extend_from_slice(&index.to_be_bytes());
+            payload.push(u8::from(*definitely_non_null));
         }
     }
     payload.push(u8::from(ty.nullable));
@@ -398,6 +403,7 @@ fn read_type(payload: &mut Payload) -> io::Result<TypeIdentity> {
             Classifier::TypeParameter {
                 owner,
                 index: payload.u32()?,
+                definitely_non_null: payload.byte()? != 0,
             }
         }
         tag => return Err(malformed(format!("unknown type kind {tag}"))),
@@ -575,13 +581,17 @@ mod tests {
     #[test]
     fn a_type_parameter_is_framed_with_the_declaration_that_owns_it() {
         let parameter = |owner| TypeIdentity {
-            classifier: Classifier::TypeParameter { owner, index: 1 },
+            classifier: Classifier::TypeParameter {
+                owner,
+                index: 1,
+                definitely_non_null: true,
+            },
             nullable: false,
             annotations: Vec::new(),
         };
         let mut callable = Vec::new();
         put_type(&mut callable, &parameter(TypeParameterOwner::Callable));
-        assert_eq!(callable, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0]);
+        assert_eq!(callable, [1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0]);
         let mut class = Vec::new();
         put_type(
             &mut class,
@@ -594,8 +604,8 @@ mod tests {
         put_str(&mut expected, "a");
         expected.extend_from_slice(&[0, 0, 0, 1]);
         put_str(&mut expected, "Outer");
-        // The index, then not nullable, with no annotations.
-        expected.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 0, 0]);
+        // The index, definitely non-null, then not nullable, with no annotations.
+        expected.extend_from_slice(&[0, 0, 0, 1, 1, 0, 0, 0, 0, 0]);
         assert_eq!(class, expected);
     }
 
@@ -672,6 +682,7 @@ mod tests {
             modality: Some(Modality::Open),
             annotations: vec![],
             type_parameters: vec![],
+            captured_type_parameters: vec![],
             supertypes: vec![],
             members: vec![MemberHeader {
                 kind: MemberKind::Var,
@@ -716,8 +727,9 @@ mod tests {
         expected.extend_from_slice(&1u32.to_be_bytes());
         put_str(&mut expected, "Service");
         expected.extend_from_slice(&[1, 1, 2]);
-        // No annotations, type parameters or supertypes, and one member.
-        expected.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+        // No annotations, type parameters, captured ones or supertypes, and one member.
+        expected.extend_from_slice(&[0; 16]);
+        expected.extend_from_slice(&[0, 0, 0, 1]);
         expected.push(2);
         put_str(&mut expected, "run");
         expected.extend_from_slice(&[3, 0, 1, 0, 0, 0, 0]);

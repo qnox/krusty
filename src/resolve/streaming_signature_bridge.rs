@@ -60,6 +60,7 @@ mod semantics;
 mod source_contracts;
 mod stable_function_index;
 mod stable_property_index;
+pub(super) use stable_property_index::StableMemberIndex;
 mod top_level_call;
 mod type_alias_publication;
 mod type_parameter_publication;
@@ -2160,7 +2161,7 @@ pub(crate) struct StreamedSignatureIndex {
 /// differently). A declaration that can never own a `Signature` (a property, a classifier, …)
 /// answers `None` at once. The scan alone was linear in the module and asked once per type
 /// reference resolved, i.e. quadratic in module size.
-fn stable_function_signature<'a>(
+pub(super) fn stable_function_signature<'a>(
     table: &'a SymbolTable,
     headers: &crate::fir::StreamedHeaderModule,
     classifier_types: &HashMap<crate::fir::DeclarationId, TypeName>,
@@ -3422,7 +3423,9 @@ pub(crate) fn finalized_streamed_signature_index(
             headers,
             table,
             classifier_types: &classifier_types,
-            annotations: &|stub| stable_members.stated(table, headers, &classifier_types, stub),
+            members: &stable_members,
+            index: &index,
+            receivers: &resolved_receivers,
             suppressed: &suppressed_generated_callables,
             open_by_default: &open_by_default,
         },
