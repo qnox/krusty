@@ -320,14 +320,16 @@ fn sam_dispatch_keeps_both_diamond_declarations_and_their_declared_frames() {
                     crate::fir::ExternalCallableId::from_raw(31)
                 )),
                 parameters: vec![left_t],
-                result: left_t
+                result: left_t,
+                answers_function_invoke: false,
             },
             SamMethodFrame {
                 declaration: Some(SamMethodDeclaration::External(
                     crate::fir::ExternalCallableId::from_raw(47)
                 )),
                 parameters: vec![right_t],
-                result: right_t
+                result: right_t,
+                answers_function_invoke: false,
             },
         ]
     );
@@ -380,6 +382,7 @@ fn sam_default_is_the_declaration_no_other_inherited_one_overrides() {
             )),
             parameters: vec![],
             result: Ty::String,
+            answers_function_invoke: false,
         }]
     );
 }
@@ -423,14 +426,16 @@ fn sam_dispatch_retains_erased_parent_and_effective_default_without_selecting_it
                     crate::fir::ExternalCallableId::from_raw(5)
                 )),
                 parameters: vec![Ty::Int],
-                result: Ty::Int
+                result: Ty::Int,
+                answers_function_invoke: false,
             },
             SamMethodFrame {
                 declaration: Some(SamMethodDeclaration::External(
                     crate::fir::ExternalCallableId::from_raw(3)
                 )),
                 parameters: vec![formal],
-                result: formal
+                result: formal,
+                answers_function_invoke: false,
             },
         ]
     );
@@ -443,6 +448,7 @@ fn sam_dispatch_retains_erased_parent_and_effective_default_without_selecting_it
             )),
             parameters: vec![],
             result: Ty::String,
+            answers_function_invoke: false,
         }]
     );
 }
