@@ -104,19 +104,23 @@ fn a_failing_iconv_call_sets_the_errno_the_program_reads() {
     );
 }
 
-fn dynamic_program_prints_what_kotlinc_native_prints(source: &str, official: &str) {
-    let Some(target) = host() else { return };
+/// kotlinc-native's output for `source`, and what krusty's dynamic program prints. `None` when
+/// this host or checkout lacks a requirement (which `require` turns into a failure where CI
+/// demands it); a result always carries kotlinc-native's real, non-empty answer.
+fn dynamic_program_outputs(source: &str) -> Option<(String, String)> {
+    let target = host()?;
     let Some(stdlib) = stdlib() else {
-        return require("the Native stdlib KLIB");
+        require("the Native stdlib KLIB");
+        return None;
     };
     let Some(root) = crate::reference_recording_support::kotlin_native_root() else {
-        return require("the Kotlin/Native distribution");
+        require("the Kotlin/Native distribution");
+        return None;
     };
     let scratch = Scratch::new();
     let oracle = scratch.0.join("oracle");
     std::fs::create_dir_all(&oracle).expect("create the oracle directory");
     let expected = official_program_output(&oracle, "", source);
-    assert_eq!(expected, official, "kotlinc-native's answer");
     let stock = |name: &str| {
         KlibLibraryInput::dependency(
             root.join("klib/platform/linux_x64")
@@ -153,13 +157,170 @@ fn dynamic_program_prints_what_kotlinc_native_prints(source: &str, official: &st
     let output = common::run_freshly_written(Command::new(&executable).env_clear())
         .expect("run the Native program");
     assert_eq!(output.status.code(), Some(0));
-    assert_eq!(
+    assert!(
+        !expected.is_empty(),
+        "kotlinc-native printed nothing, so it proves nothing"
+    );
+    Some((
+        expected,
         String::from_utf8(output.stdout).expect("UTF-8 output"),
+    ))
+}
+
+/// A dynamic program's `box()` answer must be what kotlinc-native's program printed.
+fn dynamic_program_prints_what_kotlinc_native_prints(source: &str, official: &str) {
+    let Some((expected, krusty)) = dynamic_program_outputs(source) else {
+        return;
+    };
+    assert_eq!(expected, official, "kotlinc-native's answer");
+    assert_eq!(
+        krusty,
         format!(
             "{}{}",
             krusty_native::BOX_RESULT_FRAME,
             expected.trim_end_matches('\n')
         ),
-        "the C library's `iconv` answers as it does in the program kotlinc-native builds"
+        "the C library answers as it does in the program kotlinc-native builds"
     );
+}
+
+const ICONV_THREAD_SOURCE: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.*
+import platform.iconv.*
+import platform.posix.*
+
+fun cString(vararg codes: Int): CPointer<ByteVar> {
+    val p = malloc((codes.size + 1).toULong())!!.reinterpret<ByteVar>()
+    for (i in codes.indices) p[i] = codes[i].toByte()
+    p[codes.size] = 0
+    return p
+}
+
+fun convertedSum(): Int {
+    val cd = iconv_open(cString(0x49, 0x53, 0x4f, 0x2d, 0x38, 0x38, 0x35, 0x39, 0x2d, 0x31), cString(0x55, 0x54, 0x46, 0x2d, 0x38))
+    val input = cString(0x63, 0x61, 0x66, 0xc3, 0xa9)
+    val out = malloc(16u)!!.reinterpret<ByteVar>()
+    val inLeft = malloc(8u)!!.reinterpret<LongVar>()
+    inLeft.pointed.value = 5
+    val outLeft = malloc(8u)!!.reinterpret<LongVar>()
+    outLeft.pointed.value = 16
+    val inCell = malloc(8u)!!.reinterpret<LongVar>()
+    inCell.pointed.value = input.toLong()
+    val outCell = malloc(8u)!!.reinterpret<LongVar>()
+    outCell.pointed.value = out.toLong()
+    iconv(cd, inCell.reinterpret<CPointerVar<ByteVar>>(), inLeft.reinterpret<ULongVar>(), outCell.reinterpret<CPointerVar<ByteVar>>(), outLeft.reinterpret<ULongVar>())
+    var sum = 0
+    for (i in 0 until (16 - outLeft.pointed.value).toInt()) sum += out[i].toInt() and 0xff
+    return sum
+}
+
+fun worker(data: COpaquePointer?): COpaquePointer? {
+    val cell = data!!.reinterpret<IntVar>()
+    cell.pointed.value = convertedSum()
+    return null
+}
+
+fun box(): String {
+    val thread = nativeHeap.alloc<pthread_tVar>()
+    val cell = nativeHeap.alloc<IntVar>()
+    cell.value = 0
+    if (pthread_create(thread.ptr, null, staticCFunction(::worker), cell.ptr) != 0) return \"create\"
+    pthread_join(thread.value, null)
+    return \"thread=\" + cell.value + \" main=\" + convertedSum()
+}
+";
+
+/// A thread the C library starts calls `iconv`, as a Ktor server's worker threads do.
+#[test]
+fn a_thread_started_through_the_c_library_calls_iconv_in_a_dynamic_program() {
+    dynamic_program_prints_what_kotlinc_native_prints(ICONV_THREAD_SOURCE, "thread=531 main=531\n");
+}
+
+/// What `atexit` registered runs when the program ends, after `box()`'s answer. The handler writes
+/// through `write(2)`, which needs neither `printf` nor the `stdout` variable.
+#[test]
+fn an_atexit_handler_runs_when_a_dynamic_program_ends() {
+    let source = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.*
+import platform.iconv.*
+import platform.posix.*
+
+fun bye() {
+    val text = malloc(4u)!!.reinterpret<ByteVar>()
+    text[0] = 0x62
+    text[1] = 0x79
+    text[2] = 0x65
+    text[3] = 0x0a
+    write(1, text, 4u)
+}
+
+fun box(): String {
+    if (atexit(staticCFunction(::bye)) != 0) return \"atexit\"
+    return \"OK\"
+}
+";
+    let Some((expected, krusty)) = dynamic_program_outputs(source) else {
+        return;
+    };
+    assert_eq!(
+        expected, "OK\nbye\n",
+        "kotlinc-native runs the handler at exit"
+    );
+    assert_eq!(
+        krusty,
+        format!("{}OKbye\n", krusty_native::BOX_RESULT_FRAME),
+        "the C library's exit runs the handler after the answer"
+    );
+}
+
+/// The runtime's own thread (`Worker.start`) runs a job that calls `iconv`.
+const ICONV_WORKER_SOURCE: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.*
+import platform.iconv.*
+import platform.posix.*
+import kotlin.concurrent.AtomicInt
+
+fun cString(vararg codes: Int): CPointer<ByteVar> {
+    val p = malloc((codes.size + 1).toULong())!!.reinterpret<ByteVar>()
+    for (i in codes.indices) p[i] = codes[i].toByte()
+    p[codes.size] = 0
+    return p
+}
+
+fun convertedSum(): Int {
+    val cd = iconv_open(cString(0x49, 0x53, 0x4f, 0x2d, 0x38, 0x38, 0x35, 0x39, 0x2d, 0x31), cString(0x55, 0x54, 0x46, 0x2d, 0x38))
+    val input = cString(0x63, 0x61, 0x66, 0xc3, 0xa9)
+    val out = malloc(16u)!!.reinterpret<ByteVar>()
+    val inLeft = malloc(8u)!!.reinterpret<LongVar>()
+    inLeft.pointed.value = 5
+    val outLeft = malloc(8u)!!.reinterpret<LongVar>()
+    outLeft.pointed.value = 16
+    val inCell = malloc(8u)!!.reinterpret<LongVar>()
+    inCell.pointed.value = input.toLong()
+    val outCell = malloc(8u)!!.reinterpret<LongVar>()
+    outCell.pointed.value = out.toLong()
+    iconv(cd, inCell.reinterpret<CPointerVar<ByteVar>>(), inLeft.reinterpret<ULongVar>(), outCell.reinterpret<CPointerVar<ByteVar>>(), outLeft.reinterpret<ULongVar>())
+    var sum = 0
+    for (i in 0 until (16 - outLeft.pointed.value).toInt()) sum += out[i].toInt() and 0xff
+    return sum
+}
+
+val cell = AtomicInt(0)
+
+@OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class)
+fun box(): String {
+    val worker = kotlin.native.concurrent.Worker.start()
+    worker.executeAfter(0L, { cell.value = convertedSum() })
+    worker.requestTermination(true).result
+    return \"worker=\" + cell.value + \" main=\" + convertedSum()
+}
+";
+
+/// A thread the runtime starts itself (`kt_thread_start`) calls `iconv` in a dynamic program.
+#[test]
+fn a_worker_thread_calls_iconv_in_a_dynamic_program() {
+    dynamic_program_prints_what_kotlinc_native_prints(ICONV_WORKER_SOURCE, "worker=531 main=531\n");
 }

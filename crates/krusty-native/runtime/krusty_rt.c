@@ -4,7 +4,7 @@
 
 /* ---- kernel interface ---------------------------------------------------------------------- */
 
-void kt_exit(kt_int status) { kt_sys_exit(status); }
+void kt_exit(kt_int status) { kt_exit_process((int)status); }
 
 /* ---- freestanding C support --------------------------------------------------------------- */
 

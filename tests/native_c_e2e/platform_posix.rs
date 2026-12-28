@@ -212,7 +212,7 @@ fn compile(
             .iter()
             .map(|library| library.soname())
             .collect::<Vec<_>>(),
-        ["libc.so.6"],
+        ["libc.so.6", "libpthread.so.0"],
         "the stand-in is offered the target C library only"
     );
     let sources = [SourceInput::kotlin(source).with_file_stem(stem)];

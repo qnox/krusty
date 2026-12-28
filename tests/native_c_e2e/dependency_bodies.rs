@@ -408,7 +408,7 @@ fn compile_consumer_with_platform(
     assert!(
         imports
             .iter()
-            .all(|library| library.soname() == "libc.so.6"),
+            .all(|library| matches!(library.soname(), "libc.so.6" | "libpthread.so.0")),
         "the consumer is offered no library but the target C library"
     );
     Ok(objects)
