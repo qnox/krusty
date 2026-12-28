@@ -26,6 +26,3 @@ tests/fixtures/klib_compose/composable_pre24.klib  # test KLIB input
 tests/fixtures/klib_compose_split_entries/split.klib  # test KLIB input
 tests/fixtures/klib_dynamic/signatures.klib  # test KLIB input
 tests/fixtures/klib_function_type_annotations/annotations.klib  # test KLIB input
-tests/fixtures/klib_internal_member/holder.klib  # test KLIB input
-tests/fixtures/klib_private_member/holder.klib  # test KLIB input
-tests/fixtures/klib_signatures/signatures.klib  # test KLIB input
