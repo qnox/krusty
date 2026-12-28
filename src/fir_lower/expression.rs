@@ -1050,9 +1050,14 @@ impl BodyLowering<'_> {
                     self.ir.expr(lhs_value),
                     IrExpr::Block { value: Some(guard), .. } if self.ir.null_guards.contains(guard)
                 );
-                let inlined = chain_link.is_some_and(|link| link.follows_safe_call_head)
-                    && lhs_is_safe_call
-                    && self.safe_call_selects_non_null_reference(lhs_expression);
+                let inlined = lhs_is_safe_call
+                    && match chain_link {
+                        Some(link) => {
+                            link.follows_safe_call_head
+                                && self.safe_call_selects_non_null_reference(lhs_expression)
+                        }
+                        None => self.safe_call_selects_non_null_scalar(lhs_expression),
+                    };
                 if inlined {
                     self.safe_call_inlined_into_chain(
                         (lhs_value, *rhs),
