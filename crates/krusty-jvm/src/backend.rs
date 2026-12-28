@@ -575,8 +575,15 @@ fn run_backend_passes_after_plugins(
     );
     // A call-site-specialized lambda is already a function class. Its `$$inlined$` name depends
     // on the caller's lifted spelling, which exists only now.
-    let closure_names =
-        crate::lambda_classes::rename_specialized_lambda_classes(ir, facade, lambda_modes);
+    let closure_names = crate::lambda_classes::rename_specialized_lambda_classes(
+        ir,
+        facade,
+        lambda_modes,
+        crate::reified_anonymous::Continuations {
+            machines: &mut facts.emit_time_machines,
+            metadata: &mut facts.continuation_metadata,
+        },
+    );
     crate::reified_anonymous::rename(
         ir,
         facade,

@@ -1884,18 +1884,25 @@ pub(super) fn rename_specialized_lambda_classes(
     ir: &mut IrFile,
     facade: &str,
     modes: crate::ir_emit::LambdaModes,
+    continuations: crate::reified_anonymous::Continuations<'_>,
 ) -> krusty::fx_hash::HashMap<TypeName, TypeName> {
     let pending = ir
         .classes
         .iter()
-        .filter_map(|class| {
-            let invoke = class.lambda.as_ref()?.invoke;
-            let from = class.fq_name_id();
-            (from == specialized_lambda_placeholder(facade, invoke)).then_some((invoke, from))
+        .enumerate()
+        .filter_map(|(class, declaration)| {
+            let invoke = declaration.lambda.as_ref()?.invoke;
+            let from = declaration.fq_name_id();
+            (from == specialized_lambda_placeholder(facade, invoke)).then_some((
+                class as krusty::ir::ClassId,
+                invoke,
+                from,
+            ))
         })
         .collect::<Vec<_>>();
     let mut all_names = krusty::fx_hash::HashMap::default();
-    for (function, from) in pending {
+    let mut renamed_continuations = Vec::new();
+    for (class, function, from) in pending {
         let name = crate::ir_emit::lambda_class_names::specialized_name(
             ir,
             function,
@@ -1903,10 +1910,15 @@ pub(super) fn rename_specialized_lambda_classes(
             crate::ir_emit::LambdaClassLookup::Lowering(modes),
         )
         .expect("a specialized reified lambda retains complete caller provenance");
-        let names = krusty::fx_hash::HashMap::from_iter([(from, krusty::types::type_name(&name))]);
+        let mut names =
+            krusty::fx_hash::HashMap::from_iter([(from, krusty::types::type_name(&name))]);
+        renamed_continuations.extend(crate::reified_anonymous::name_copy_continuations(
+            ir, class, &name, &mut names,
+        ));
         ir.remap_classifier_identities(&names);
         all_names.extend(names);
     }
+    crate::reified_anonymous::apply_continuation_names(continuations, renamed_continuations);
     all_names
 }
 

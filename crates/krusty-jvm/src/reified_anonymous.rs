@@ -53,26 +53,44 @@ pub(crate) fn rename(
             crate::ir_emit::LambdaClassLookup::Lowering(modes),
         )
         .expect("a specialized anonymous object retains complete caller provenance");
-        // Coroutine lowering named each continuation of the copy's methods under the copy's
-        // placeholder. kotlinc numbers the classes a regenerated object declares under the copy:
-        // its continuations take `{copy}$N`, in the order of the methods they re-enter.
-        for (ordinal, (continuation, function)) in
-            copy_continuations(ir, class).into_iter().enumerate()
-        {
-            let placeholder = ir.classes[continuation as usize].fq_name;
-            let to = krusty::types::type_name(&format!("{name}${}", ordinal + 1));
-            names.insert(placeholder, to);
-            renamed_continuations.push((
-                function,
-                placeholder,
-                to,
-                krusty::types::type_name(&name),
-            ));
-        }
+        renamed_continuations.extend(name_copy_continuations(ir, class, &name, &mut names));
         names.insert(from, krusty::types::type_name(&name));
     }
     ir.remap_classifier_identities(&names);
-    for (function, from, to, host) in renamed_continuations {
+    apply_continuation_names(continuations, renamed_continuations);
+}
+
+/// A copy's continuation classes under their final names: the function whose machine drives it,
+/// its placeholder, its new name and the copy that hosts it.
+pub(crate) type RenamedContinuation = (krusty::ir::FunId, TypeName, TypeName, TypeName);
+
+/// Name each continuation of `class`'s methods, a copy now named `name`. Coroutine lowering named
+/// them under the copy's placeholder. kotlinc numbers the classes a regenerated object declares
+/// under the copy: its continuations take `{copy}$N`, in the order of the methods they re-enter.
+pub(crate) fn name_copy_continuations(
+    ir: &krusty::ir::IrFile,
+    class: krusty::ir::ClassId,
+    name: &str,
+    names: &mut krusty::fx_hash::HashMap<TypeName, TypeName>,
+) -> Vec<RenamedContinuation> {
+    copy_continuations(ir, class)
+        .into_iter()
+        .enumerate()
+        .map(|(ordinal, (continuation, function))| {
+            let placeholder = ir.classes[continuation as usize].fq_name;
+            let to = krusty::types::type_name(&format!("{name}${}", ordinal + 1));
+            names.insert(placeholder, to);
+            (function, placeholder, to, krusty::types::type_name(name))
+        })
+        .collect()
+}
+
+/// Give the machines and `@DebugMetadata` of renamed continuations their final names.
+pub(crate) fn apply_continuation_names(
+    continuations: Continuations<'_>,
+    renamed: Vec<RenamedContinuation>,
+) {
+    for (function, from, to, host) in renamed {
         continuations.machines.rename_continuation(function, to);
         if let Some(mut metadata) = continuations.metadata.remove(&from) {
             // The classfile and `@DebugMetadata` spell the host; the map keeps its identity.
