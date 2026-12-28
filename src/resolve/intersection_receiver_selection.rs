@@ -117,6 +117,7 @@ impl Checker<'_> {
         // A member the subscript selected through the intersection is dispatched through the
         // constituent that declares it; an extension keeps the intersection it applies to.
         let at = match declaring_constituent(&bounds, &selected)
+            .or_else(|| self.exposing_constituent(&bounds, &selected))
             .filter(|_| selected.kind == crate::libraries::FnKind::Member)
         {
             Some(declaring) => self.project_receiver_view(receiver, declaring),
@@ -147,6 +148,26 @@ impl Checker<'_> {
             },
             None => IndexedGetThroughIntersection::selected(selected, at, ret),
         }
+    }
+
+    /// The one constituent whose own member scope exposes the `selected` declaration: a class
+    /// constituent inheriting a member that no constituent names as its owner.
+    fn exposing_constituent(
+        &self,
+        bounds: &[Ty],
+        selected: &crate::libraries::FunctionInfo,
+    ) -> Option<Ty> {
+        let mut exposing = bounds.iter().copied().filter(|&bound| {
+            self.stable_receiver_callables(bound, &selected.callable.name)
+                .functions()
+                .iter()
+                .any(|candidate| {
+                    candidate.kind == crate::libraries::FnKind::Member
+                        && crate::symbol_resolver::same_callable_declaration(candidate, selected)
+                })
+        });
+        let only = exposing.next()?;
+        exposing.next().is_none().then_some(only)
     }
 
     /// The constituents of the intersection `receiver` is known to have: its own inferred

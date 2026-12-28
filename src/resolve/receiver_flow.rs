@@ -100,7 +100,10 @@ impl Checker<'_> {
     /// them, else the type read.
     pub(super) fn indexed_receiver(&mut self, scope: &CheckerScope<'_>, receiver: ExprId) -> Ty {
         let read = self.expr(scope, receiver);
+        // Instantiations of one classifier are not a class intersection: the read type is the
+        // latest proof, as a member call's.
         self.receiver_intersection_view(scope, receiver)
+            .filter(|view| !same_classifier_intersection(*view))
             .unwrap_or(read)
     }
 
@@ -1019,4 +1022,16 @@ impl Checker<'_> {
             ty: runtime_tt,
         })
     }
+}
+
+/// Whether every constituent of the intersection `view` is an instantiation of one classifier.
+fn same_classifier_intersection(view: Ty) -> bool {
+    let TyKind::Intersection(bounds) = view.kind() else {
+        return false;
+    };
+    let mut owners = bounds.iter().map(|bound| bound.non_null().obj_internal());
+    owners
+        .next()
+        .flatten()
+        .is_some_and(|first| owners.all(|owner| owner == Some(first)))
 }
