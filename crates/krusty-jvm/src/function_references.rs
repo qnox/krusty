@@ -1232,12 +1232,21 @@ fn realize_own_invoke(
             index: u32::try_from(field).expect("a reference carrier has few fields"),
         };
         ir.exprs[current as usize] = match coerced {
-            // The runtime base class stores the bound receiver as an object.
-            Some(receiver_ty) => IrExpr::type_op(
-                krusty::ir::IrTypeOp::ImplicitCoercion,
-                ir.add_expr(read),
-                receiver_ty,
-            ),
+            // The runtime base class stores the bound receiver as an object. Reading it back is a
+            // storage narrowing kotlinc writes as a `checkcast` whatever the callee's slot, which
+            // a generic callee's `Object` slot would otherwise drop as it drops a smart cast. A
+            // suspend reference's receiver is the function value it converts, in its own
+            // representation.
+            Some(receiver_ty) => {
+                if receiver_ty.is_reference() && !function_type.suspend {
+                    ir.jvm_storage_coercions.insert(current);
+                }
+                IrExpr::type_op(
+                    krusty::ir::IrTypeOp::ImplicitCoercion,
+                    ir.add_expr(read),
+                    receiver_ty,
+                )
+            }
             None => read,
         };
         if coerced.is_some() {
