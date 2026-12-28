@@ -57,6 +57,7 @@ mod leaf_inlining;
 mod lists;
 pub(super) use classifier_shapes::represents_dependency_classifier;
 pub(super) use lists::{leaves_represented_member_to_library, realizes_dependency_getter};
+mod list_iterator_steps;
 mod local_delegates;
 mod maps;
 mod member_calls;
@@ -1354,20 +1355,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
 
     fn func_ref(&mut self, id: FuncId) -> FuncRef {
         self.file.module.declare_func_in_func(id, self.builder.func)
-    }
-
-    /// Call a runtime function by symbol.
-    fn runtime_call(
-        &mut self,
-        symbol: &str,
-        params: &[Ty],
-        ret: Ty,
-        arguments: &[Value],
-    ) -> Result<Option<Value>, Unsupported> {
-        let id = self.file.import(symbol, params, ret)?;
-        let func_ref = self.func_ref(id);
-        let call = self.emit_call(func_ref, arguments)?;
-        Ok(self.builder.inst_results(call).first().copied())
     }
 
     /// The current block has been terminated: move to a block nothing reaches, so that anything

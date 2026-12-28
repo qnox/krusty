@@ -531,7 +531,15 @@ extern const KType kt_type_mutable_map_interface;
    `Collection`, an `Iterable` and `RandomAccess`, and not a `MutableList`: Kotlin/Native's
    `listOf(vararg)` answers an anonymous read-only `AbstractList`, which this class stands for. */
 extern const KType kt_type_list;
-extern const KType kt_type_list_iterator;
+/* The classes of the iterators of the runtime's lists, in one array; see its definition. */
+enum {
+    KT_LIST_ITERATOR,
+    KT_ARRAY_LIST_ITERATOR,
+    KT_READ_ONLY_LIST_ITERATOR,
+    KT_ABSTRACT_LIST_ITERATOR,
+    KT_LIST_ITERATOR_TYPE_COUNT,
+};
+extern const KType kt_list_iterator_types[KT_LIST_ITERATOR_TYPE_COUNT];
 /* The view `List.subList` answers: the range of a list, reading the list as it is. A `List`, not a
    `MutableList`; its size is fixed, and a growable parent that changes shape after it was made
    makes each read raise `ConcurrentModificationException`. */
