@@ -76,7 +76,8 @@ impl Emitter<'_> {
         code: &mut CodeBuilder,
     ) {
         // A discarded `Unit` is no code at all, so it marks no line either.
-        if !matches!(node, IrExpr::UnitInstance) {
+        // An `if` dispatching through a type switch marks its line on the switch instead.
+        if !matches!(node, IrExpr::UnitInstance) && self.if_type_switch_line(expression).is_none() {
             if crate::line_numbers::marks_line_at_start(self.ir, expression) {
                 self.mark_expression_start(expression, code);
             } else if crate::line_numbers::marks_line_before_operands(

@@ -511,6 +511,7 @@ impl Emitter<'_> {
             } else {
                 (is_stmt, result_ty, keeps_value, terminal_target)
             };
+            plan.switch_line = self.if_type_switch_line(expression);
             if !has_else && exhaustive_result.is_some() {
                 plan.no_branch_matched = Some(self.ir.whens.source_lines.get(&expression).copied());
             }

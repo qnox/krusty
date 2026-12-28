@@ -32,6 +32,10 @@ impl Emitter<'_> {
         {
             return;
         }
+        // An `if` dispatching through a type switch marks its line on the switch.
+        if self.if_type_switch_line(expression).is_some() {
+            return;
+        }
         if crate::line_numbers::marks_value_line_at_start(
             self.ir,
             self.default_call_operands,
