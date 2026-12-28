@@ -4784,14 +4784,25 @@ impl<'a> Emitter<'a> {
         }
         // The assigned value is bridged to what the realization stores, the mirror of the read's bridge.
         let target = property_access::property_store_slot(&access, *operation.ty);
+        let mut uncast = None;
         if let Some(temps) = &spilled {
             let (slot, value_ty, _) = temps[1];
             load(value_ty, slot, code);
             self.release_operand_spills(temps);
+        } else if let Some(operand) = (target.is_reference()
+            && self.value_ty(value).is_reference()
+            && !krusty::jvm::names::same_type_descriptor(self.value_ty(value), target))
+        .then(|| self.uncast_for_declared_consumer(value))
+        .flatten()
+        {
+            // A smart cast is kotlinc's implicit cast, which the stored slot materializes at its
+            // own declared type: the value is stored as the operand beneath it.
+            self.emit_value(operand, code);
+            uncast = Some(operand);
         } else {
             self.emit_value(value, code);
         }
-        let source = self.value_ty(value);
+        let source = self.value_ty(uncast.unwrap_or(value));
         if source.is_jvm_scalar() && !target.is_jvm_scalar() && target.is_reference() {
             // The property operation retains the substituted Kotlin type even when the selected
             // field/accessor descriptor is erased. Use it to choose the wrapper before the carrier
