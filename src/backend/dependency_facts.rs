@@ -1633,8 +1633,8 @@ impl CheckedBackendCallables {
         self.freeze_callables(dependencies.conversions, |identity| {
             provider.external_callable(identity)
         })?;
-        for size in dependencies.sizes {
-            self.freeze_property(size, provider)?;
+        for property in dependencies.properties {
+            self.freeze_property(property, provider)?;
         }
         Ok(())
     }
