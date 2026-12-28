@@ -4099,6 +4099,9 @@ struct Emitter<'a> {
     /// The operand binding of a same-module inline call being emitted: kotlinc stores the operand
     /// into its parameter slot without marking a line.
     copied_operand_binding: Option<ExprId>,
+    /// The `!!` that is a local declaration's whole initializer: it marks its start line before
+    /// its check, as kotlinc's declaration does.
+    declared_assertion: Option<ExprId>,
     /// The same-module callee frames that have opened but not yet reached their frame marker,
     /// innermost last. A default evaluated ahead of the marker can run an inline call of its own,
     /// so each expansion keeps its own entry.
@@ -4241,6 +4244,7 @@ impl<'a> Emitter<'a> {
             guard_receiver_declaration: None,
             receivers_reserved_ahead: Default::default(),
             copied_operand_binding: None,
+            declared_assertion: None,
             copied_frames: Default::default(),
             operand_lines: Default::default(),
             this_uninitialized: false,
