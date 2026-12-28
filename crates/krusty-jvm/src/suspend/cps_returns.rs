@@ -424,7 +424,7 @@ fn collect_tail_calls(
             arg,
             type_operand,
             ..
-        } if type_operand == Ty::Unit => {
+        } if type_operand == Ty::Unit || tail_calls.contains(&arg) => {
             if tail_calls.contains(&arg) {
                 if let Some(slot) = slot.filter(|_| !immediate_return) {
                     found.push((expression, slot));

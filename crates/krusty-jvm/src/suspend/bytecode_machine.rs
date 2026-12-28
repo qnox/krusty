@@ -142,7 +142,18 @@ pub(super) fn route(
     let own_result = route.context.orig_rets[fid as usize];
     let tail_calls: Vec<ExprId> = suspensions
         .iter()
-        .filter(|suspension| unit_return || suspension.result == own_result)
+        .filter(|suspension| {
+            unit_return
+                || suspension.result == own_result
+                // A generic result is the erased `Object` kotlinc returns as it is for a declared
+                // reference result; the function's own cast is the consumer's, not the tail's.
+                || (suspension.result.is_ty_param()
+                    && matches!(
+                        own_result.non_null().kind(),
+                        krusty::types::TyKind::Obj(classifier, _)
+                            if !ir.is_value_class_name(classifier)
+                    ))
+        })
         .map(|suspension| suspension.call)
         .collect();
     return_tail_calls(ir, body, &tail_calls, unit_return, tail_return_line);

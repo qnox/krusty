@@ -275,6 +275,14 @@ impl Body {
             .any(|bound| self.origins[bound] == origin)
     }
 
+    /// Whether a protected range ends or is handled in front of instruction `id`; one starting
+    /// there does not count.
+    pub(super) fn protected_end_or_handler(&self, id: NodeId) -> bool {
+        self.labels_before(id)
+            .iter()
+            .any(|label| self.protected_ends.contains(label) || self.handlers.contains(label))
+    }
+
     /// Whether a protected range starts, ends or is handled in front of instruction `id`.
     pub(super) fn protected_label(&self, id: NodeId) -> bool {
         self.labels_before(id).iter().any(|label| {
