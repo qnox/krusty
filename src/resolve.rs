@@ -8631,17 +8631,14 @@ impl<'a> Checker<'a> {
                                     // POSITION. Only the declared result says whether the last
                                     // expression is a statement, which is what makes a trailing
                                     // `when` with no `else` legal in a `T.() -> Unit` builder block.
-                                    let coerce_return_to_unit = ext_callable_types
-                                        .as_ref()
-                                        .and_then(|types| types.get(i))
-                                        .copied()
-                                        .flatten()
-                                        .is_some_and(|expected| {
-                                            matches!(
-                                                expected.non_null().kind(),
-                                                TyKind::Fun(signature) if signature.ret == Ty::Unit
-                                            )
-                                        });
+                                    let coerce_return_to_unit =
+                                        lambda_call_shapes::expects_unit_result(
+                                            ext_callable_types
+                                                .as_ref()
+                                                .and_then(|types| types.get(i))
+                                                .copied()
+                                                .flatten(),
+                                        );
                                     if let Some(checked) =
                                         explicit_receiver.check_lambda(c, scope, a, i)
                                     {
@@ -35542,7 +35539,35 @@ impl<'a> Checker<'a> {
                                 Some(name),
                             )
                         } else {
-                            self.check_lambda_with_types_labeled(scope, x, pt, Some(name))
+                            // The same result handling as the call written without `?.`: a result
+                            // the shape fixed bounds the lambda's tail, and a `Unit` result puts it
+                            // in statement position.
+                            if let Some(TyKind::Fun(signature)) = shape
+                                .as_ref()
+                                .and_then(|shape| shape.fixed_expected_types.as_ref())
+                                .and_then(|types| types.get(i))
+                                .copied()
+                                .flatten()
+                                .map(|expected| expected.non_null().kind())
+                            {
+                                return self.check_shaped_lambda_literal(
+                                    scope,
+                                    x,
+                                    (signature, pt),
+                                    (shape.as_ref(), i, call),
+                                    Some(name),
+                                );
+                            }
+                            let coerce_return_to_unit = lambda_call_shapes::expects_unit_result(
+                                expected_types.and_then(|types| types.get(i)).copied().flatten(),
+                            );
+                            self.check_lambda_with_types_and_return(
+                                scope,
+                                x,
+                                pt,
+                                coerce_return_to_unit,
+                                Some(name),
+                            )
                         }
                     }
                     _ => {

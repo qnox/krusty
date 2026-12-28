@@ -22,7 +22,13 @@ impl Checker<'_> {
                 .unit_coerced_open_result_bound(e, ty)
                 .is_some_and(|bound| self.receiver_is_assignable(Ty::Unit, bound))
         {
-            return self.expr_expected(scope, e, Ty::Unit);
+            // A safe call's value is `R?`, so the `Unit` its tail is coerced to is `Unit?` there.
+            let expected = if matches!(self.file.expr(e), Expr::SafeCall { .. }) {
+                Ty::nullable(Ty::Unit)
+            } else {
+                Ty::Unit
+            };
+            return self.expr_expected(scope, e, expected);
         }
         if let Some(unit) = self.check_declared_unit_value(scope, e, e) {
             return unit;
@@ -134,7 +140,11 @@ impl Checker<'_> {
         if self.unbound_call_result_signature(call).is_some() {
             return ty.ty_param_bound();
         }
-        let Expr::Call { args, .. } = self.file.expr(call) else {
+        let (Expr::Call { args, .. }
+        | Expr::SafeCall {
+            args: Some(args), ..
+        }) = self.file.expr(call)
+        else {
             return None;
         };
         let signature = self.selected_result_signature(call)?;
