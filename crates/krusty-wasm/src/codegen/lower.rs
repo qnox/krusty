@@ -333,6 +333,13 @@ pub(super) fn lower_file(
             }
             continue;
         };
+        module.name_function(
+            index,
+            match function.dispatch_receiver {
+                Some(owner) => format!("{}.{}", owner.render(), function.name),
+                None => function.name.to_string(),
+            },
+        );
         if let Some(external) = ir.js_externals.get(&(id as FunId)) {
             if ir.host_imports.contains_key(&(id as FunId)) {
                 return Err("a JavaScript external with a second host declaration".into());

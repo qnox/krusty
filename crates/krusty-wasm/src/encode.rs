@@ -268,6 +268,8 @@ pub(super) struct Module {
     referenced: Vec<u32>,
     /// One passive data segment: the bytes `array.new_data` copies constants out of.
     data: Vec<u8>,
+    /// The source name of a function, by reserved index, for the name section a trap's stack reads.
+    function_names: Vec<(u32, String)>,
 }
 
 impl Module {
@@ -326,6 +328,11 @@ impl Module {
     pub(super) fn declare(&mut self) -> u32 {
         self.functions.push(FunctionSlot::Declared);
         (self.functions.len() - 1) as u32
+    }
+
+    /// Record `name` as the debug name of the reserved function `index`.
+    pub(super) fn name_function(&mut self, index: u32, name: String) {
+        self.function_names.push((index, name));
     }
 
     pub(super) fn define(&mut self, index: u32, function: Function) {
@@ -583,6 +590,27 @@ impl Module {
             uleb(body, self.data.len() as u64);
             body.extend_from_slice(&self.data);
         });
+        if !self.function_names.is_empty() {
+            let mut names: Vec<(u32, &str)> = self
+                .function_names
+                .iter()
+                .map(|(index, text)| (numbering[*index as usize], text.as_str()))
+                .collect();
+            names.sort_by_key(|(index, _)| *index);
+            names.dedup_by_key(|(index, _)| *index);
+            section(&mut out, 0, |body| {
+                name(body, "name");
+                let mut map = Vec::new();
+                uleb(&mut map, names.len() as u64);
+                for (index, text) in &names {
+                    uleb(&mut map, u64::from(*index));
+                    name(&mut map, text);
+                }
+                body.push(1);
+                uleb(body, map.len() as u64);
+                body.extend_from_slice(&map);
+            });
+        }
         out
     }
 }
@@ -942,6 +970,37 @@ mod tests {
                 7, 1, 0, 12, 1, 1, 10, 1, 0, 11, 3, 1, 1, 0,
             ]
         );
+    }
+
+    #[test]
+    fn the_name_section_numbers_functions_as_the_format_does_with_imports_first() {
+        let mut module = Module::default();
+        let defined = module.declare();
+        let imported = module.declare();
+        let signature = module.func_type(Vec::new(), Vec::new());
+        module.define(
+            defined,
+            Function {
+                ty: signature,
+                locals: Vec::new(),
+                code: Code::default(),
+            },
+        );
+        module.define_import(
+            imported,
+            FunctionImport {
+                module: "env".to_string(),
+                name: "host".to_string(),
+                ty: signature,
+            },
+        );
+        module.name_function(defined, "a.F".to_string());
+        module.name_function(imported, "h".to_string());
+        let bytes = module.encode();
+        let names = [
+            0, 16, 4, b'n', b'a', b'm', b'e', 1, 9, 2, 0, 1, b'h', 1, 3, b'a', b'.', b'F',
+        ];
+        assert!(bytes.ends_with(&names), "{bytes:?}");
     }
 
     #[test]
