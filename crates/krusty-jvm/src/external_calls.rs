@@ -2077,6 +2077,11 @@ fn external_constructor_descriptor(
         }
         return Ok(default.descriptor.clone());
     }
+    // A constructor kotlinc hides behind its `DefaultConstructorMarker` overload is called through
+    // that overload, as a construction of the class is.
+    if let Some(realization) = callable.nonvirtual_realization.as_deref() {
+        return Ok(realization.descriptor.clone());
+    }
     Ok(if callable.descriptor.is_empty() {
         krusty::jvm::names::method_descriptor(&callable.physical_params, krusty::types::Ty::Unit)
     } else {
