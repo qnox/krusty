@@ -680,6 +680,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::WasmValueClassConstructionSkipsItsCompanion => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm, KotlincPlatform::Native],
+            source: include_str!("kotlinc_defects/wasmValueClassConstructionCompanion.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("order ab".to_string()),
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::WasmSkipsSuperinterfaceCompanionsWithoutBlockStatics => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: include_str!("kotlinc_defects/wasmSuperinterfaceCompanionInitialization.kt"),
@@ -1770,6 +1780,7 @@ fn plugin_arguments(source: &str) -> Vec<String> {
         .flat_map(|corpus| {
             corpus
                 .compiler_arguments(
+                    source,
                     environment_release(),
                     krusty::compilation_target::CompilationTarget::Jvm,
                 )

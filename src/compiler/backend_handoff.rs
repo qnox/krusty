@@ -260,7 +260,7 @@ pub(super) fn record_checked_klib_dependency_facts(
     let Some(dependency_bodies) = platform.klib_dependency_body_facts() else {
         return Ok(());
     };
-    let checked = crate::resolve::for_checked_klib_bodies_reading(
+    let checked = crate::compiler::checked_klib_bodies::for_checked_klib_bodies_reading(
         platform,
         dependency_bodies.bodies(),
         callables.klib_body_callables(),

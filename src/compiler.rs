@@ -5,6 +5,7 @@ mod backend_handoff;
 mod builtin_implementations;
 mod capture_storage;
 mod checked_body_observer;
+pub(crate) mod checked_klib_bodies;
 mod declaration_metadata;
 mod dependency_body_emission;
 mod dependency_inline_serialization;
@@ -375,7 +376,7 @@ fn emit_analyzed_into<B: Backend>(
             "fir",
             "production streaming state is unavailable after Pass 1"
         );
-        if !diags.has_errors() {
+        if !diags.has_errors() && !diags.report_unexplained_failures() {
             diags.internal_error(
                 Span::new(0, 0),
                 "internal error: module signatures were not finalized before body lowering",

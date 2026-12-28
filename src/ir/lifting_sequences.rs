@@ -217,21 +217,35 @@ impl super::IrFile {
             }
         }
         for (other_sequence, other_site) in self.lifted_functions.values_mut() {
-            if *other_sequence == sequence
-                && other_site
-                    .path
-                    .iter()
-                    .any(|step| step.position == spliced_position)
-            {
-                other_site.path = other_site
-                    .path
-                    .iter()
-                    .filter(|step| step.position != spliced_position)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .into_boxed_slice();
+            if *other_sequence == sequence {
+                leave_scope(other_site, spliced_position);
             }
         }
+        // A delegated local's accessors are lifted by the target from these recorded sites.
+        for plan in &mut self.local_delegate_plans {
+            let source = plan.reference.source.source;
+            for accessor in std::iter::once(&mut plan.getter).chain(plan.setter.as_mut()) {
+                if source == sequence.source
+                    && accessor.site.owner == sequence.owner
+                    && accessor.site.container == sequence.container
+                {
+                    leave_scope(&mut accessor.site, spliced_position);
+                }
+            }
+        }
+    }
+}
+
+/// Drop the step at `position` from the path of a callable written inside it.
+fn leave_scope(site: &mut crate::fir::FirLiftingSite, position: u32) {
+    if site.path.iter().any(|step| step.position == position) {
+        site.path = site
+            .path
+            .iter()
+            .filter(|step| step.position != position)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
     }
 }
 
