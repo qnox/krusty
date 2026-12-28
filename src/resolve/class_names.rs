@@ -30,6 +30,8 @@ pub struct ClassNames {
     /// Resolved type-use annotation classifiers by the start offset of the annotated type
     /// occurrence in this file, in source order.
     type_use_annotations: HashMap<u32, Vec<TypeName>>,
+    /// The span of each segment of this file's qualified type names, by the type's anchor span.
+    type_segment_spans: crate::ast::TypeSegmentSpans,
 }
 
 pub(super) enum ClassifierBindingError<'a> {
@@ -47,6 +49,37 @@ impl ClassNames {
             .into_iter()
             .filter(|(_, annotations)| !annotations.is_empty())
             .collect();
+    }
+
+    /// Record the segment spans of this file's qualified type names.
+    pub(super) fn record_type_segment_spans(&mut self, spans: crate::ast::TypeSegmentSpans) {
+        self.type_segment_spans = spans;
+    }
+
+    /// The span of segment `index` of the type name written at `anchor`; the anchor itself for a
+    /// single-segment type.
+    pub(super) fn type_segment_span(
+        &self,
+        anchor: crate::diag::Span,
+        index: u32,
+    ) -> crate::diag::Span {
+        self.type_segment_spans
+            .segment(anchor, index)
+            .unwrap_or(anchor)
+    }
+
+    /// Report an unresolved supertype at the failing segment of the type written at `written`.
+    pub(super) fn report_unresolved_supertype(
+        &self,
+        diags: &mut DiagSink,
+        written: crate::diag::Span,
+        spelling: &str,
+    ) {
+        let segment = self.unresolved_segment(spelling);
+        diags.report_error(
+            self.type_segment_span(written, segment.index),
+            crate::diagnostic_wording::unresolved_type_reference(&segment.name),
+        );
     }
 
     /// The type-use annotations written on the type occurrence starting at `occurrence`.
@@ -67,6 +100,7 @@ impl ClassNames {
             unresolved_segments: HashMap::default(),
             classifier_segments: HashMap::default(),
             type_use_annotations: HashMap::default(),
+            type_segment_spans: Default::default(),
         }
     }
 
@@ -196,6 +230,7 @@ impl ClassNames {
             unresolved_segments,
             classifier_segments,
             type_use_annotations,
+            type_segment_spans,
         } = self;
         let merged = if base.is_empty() {
             user
@@ -214,6 +249,7 @@ impl ClassNames {
             unresolved_segments,
             classifier_segments,
             type_use_annotations,
+            type_segment_spans,
         }
     }
 

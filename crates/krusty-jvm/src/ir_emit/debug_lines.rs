@@ -360,6 +360,7 @@ impl Emitter<'_> {
         if self.ir.callable_scopes.contains(&expression)
             || self.ir.dispatch_line(expression).is_some()
             || crate::line_numbers::is_offsetless_empty_factory_array(self.ir, expression)
+            || self.ir.short_circuits.contains_key(&expression)
         {
             return None;
         }
@@ -681,6 +682,17 @@ impl Emitter<'_> {
                 )
             })
             .map_or(frame.line, u32::from)
+    }
+
+    /// A retained inline `Unit` whose call line comes from its inline provenance and which has no
+    /// source line of its own.
+    pub(super) fn has_retained_inline_unit_without_line(&self, expression: ExprId) -> bool {
+        self.ir.retains_inline_unit_line(expression)
+            && self
+                .ir
+                .inline_copy_provenance(expression)
+                .is_some_and(|provenance| provenance.iter().any(|frame| frame.call_line.is_some()))
+            && self.ir.source_line(expression).is_none()
     }
 
     pub(super) fn has_retained_mapped_inline_unit_line(&self, expression: ExprId) -> bool {

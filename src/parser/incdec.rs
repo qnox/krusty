@@ -254,6 +254,7 @@ impl Parser<'_> {
                 cond: condition,
                 then_branch: update,
                 else_branch: Some(null_result),
+                used_as_expression: true,
             },
             target_span,
         );

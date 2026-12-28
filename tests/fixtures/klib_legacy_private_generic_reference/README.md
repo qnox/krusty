@@ -6,10 +6,4 @@ and reflection target, two unbound values, and one type argument naming the
 factory's own type parameter. The consumer invokes two applications and checks
 both the preserved value and the new segment ID.
 
-Regenerate in this directory with Kotlin 2.0.0 and its Wasm JS standard library.
-
-```sh
-kotlinc-js -Xwasm -Xwasm-target=wasm-js -Xir-produce-klib-file \
-  -Xklib-relative-path-base="$PWD" -ir-output-name privateGenericReference \
-  -ir-output-dir "$PWD" -libraries "$stdlib" "$PWD/Producer.kt"
-```
+The test builds the archive at run time from the sources here (or the shared program's library module) with Kotlin 2.0.0, `kotlinc-js -Xwasm` and that release's Wasm JS standard library (`tests/common/reference_targets/fixture_klib.rs`). No archive is committed.
