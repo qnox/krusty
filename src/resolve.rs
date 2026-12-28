@@ -27365,6 +27365,14 @@ impl<'a> Checker<'a> {
             if !matches!(self.file.expr(argument), Expr::Lambda { .. }) {
                 continue;
             }
+            if inline.can_inline()
+                && call_sig
+                    .inline_modifiers
+                    .get(parameter)
+                    .is_some_and(|modifier| modifier.inlines_lambda())
+            {
+                self.check_inlined_lambda_annotations(argument);
+            }
             let target = if inline.can_inline()
                 && call_sig
                     .inline_modifiers

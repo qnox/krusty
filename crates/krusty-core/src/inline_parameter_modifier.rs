@@ -40,6 +40,13 @@ impl InlineParameterModifier {
         matches!(self, InlineParameterModifier::None)
     }
 
+    /// Whether a lambda for this parameter of an inline function is inlined at all: every one but a
+    /// `noinline` parameter's, `crossinline` included. kotlinc calls such a lambda an inlined
+    /// argument, which has no function object to carry an annotation.
+    pub const fn inlines_lambda(self) -> bool {
+        !matches!(self, InlineParameterModifier::Noinline)
+    }
+
     /// Whether a lambda for `parameter` of an inline function with these per-parameter
     /// `modifiers` runs in the caller's frame. A parameter the modifiers do not cover has no
     /// published fact, so it is not assumed to inline.
