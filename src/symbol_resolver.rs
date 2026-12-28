@@ -43,6 +43,7 @@ pub(crate) use builtin_overrides::{
 };
 pub(crate) mod hierarchy_projection;
 mod indexed_convention_selection;
+pub(crate) use indexed_convention_selection::IndexedSelection;
 mod lambda_call_shape;
 mod mapped_top_level_expectation;
 pub(crate) use mapped_top_level_expectation::{MappedTopLevelFamily, MappedTopLevelSelection};

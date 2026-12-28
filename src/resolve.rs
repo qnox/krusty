@@ -26044,6 +26044,17 @@ impl<'a> Checker<'a> {
         )
     }
 
+    /// Report kotlinc's ambiguity over the tied `candidates` of `name`.
+    pub(super) fn report_ambiguous_member_candidates(
+        &mut self,
+        span: Span,
+        name: &str,
+        candidates: &[crate::libraries::FunctionInfo],
+    ) {
+        let report = self.ambiguous_member_candidates_message(name, candidates);
+        self.diags.report_error(span, report);
+    }
+
     fn ordered_distinct_candidate_displays(
         rendered: impl IntoIterator<Item = String>,
     ) -> Vec<String> {
@@ -36208,15 +36219,12 @@ impl<'a> Checker<'a> {
                     &members,
                     expected,
                 ) {
-                crate::symbol_resolver::CandidateSelection::Selected(selected) => Some(selected),
-                crate::symbol_resolver::CandidateSelection::Ambiguous => {
-                    self.diags.error(
-                        self.span(e),
-                        "overload resolution ambiguity for operator 'get'".to_string(),
-                    );
+                crate::symbol_resolver::IndexedSelection::Selected(selected) => Some(*selected),
+                crate::symbol_resolver::IndexedSelection::Ambiguous(tied) => {
+                    self.report_ambiguous_member_candidates(self.span(e), "get", &tied);
                     return self.set(e, Ty::Error);
                 }
-                crate::symbol_resolver::CandidateSelection::None => None,
+                crate::symbol_resolver::IndexedSelection::None => None,
             };
             if selected_get.is_none() {
                 match self.select_local_extension_candidate(
@@ -36297,8 +36305,9 @@ impl<'a> Checker<'a> {
                     return self.set(e, ret);
                 }
             }
-            let selected_get = selected_get.or_else(|| {
-                match self
+            let selected_get = match selected_get {
+                Some(selected) => Some(selected),
+                None => match self
                     .resolver()
                     .select_receiver_indexed_get_function_with_params(
                         at,
@@ -36307,19 +36316,14 @@ impl<'a> Checker<'a> {
                         &callables,
                         expected,
                     ) {
-                    crate::symbol_resolver::CandidateSelection::Selected(selected) => {
-                        Some(selected)
+                    crate::symbol_resolver::IndexedSelection::Selected(selected) => Some(*selected),
+                    crate::symbol_resolver::IndexedSelection::None => None,
+                    crate::symbol_resolver::IndexedSelection::Ambiguous(tied) => {
+                        self.report_ambiguous_member_candidates(self.span(e), "get", &tied);
+                        return self.set(e, Ty::Error);
                     }
-                    crate::symbol_resolver::CandidateSelection::None => None,
-                    crate::symbol_resolver::CandidateSelection::Ambiguous => {
-                        self.diags.error(
-                            self.span(e),
-                            "overload resolution ambiguity for operator 'get'".to_string(),
-                        );
-                        None
-                    }
-                }
-            });
+                },
+            };
             if let Some((selected, params, ret, bindings)) = selected_get {
                 let through = match selected_receiver {
                     None => self.indexed_get_through_intersection(scope, array, selected, at, ret),

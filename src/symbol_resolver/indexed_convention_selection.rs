@@ -8,6 +8,17 @@ use super::overload_selection::{
 };
 use super::*;
 
+/// A selected indexed-access function with its parameter types, result and bindings.
+pub(crate) type SelectedIndexedFunction = (FunctionInfo, Vec<Ty>, Ty, GSigBinds);
+
+/// The outcome of selecting an indexed-access convention. A tie keeps its candidates, which
+/// kotlinc lists in the ambiguity it reports.
+pub(crate) enum IndexedSelection {
+    None,
+    Selected(Box<SelectedIndexedFunction>),
+    Ambiguous(Vec<FunctionInfo>),
+}
+
 impl SymbolResolver<'_> {
     pub(crate) fn select_receiver_indexed_get_function_with_params(
         &self,
@@ -16,7 +27,7 @@ impl SymbolResolver<'_> {
         type_args: &[Ty],
         callables: &Callables,
         expected: Option<Ty>,
-    ) -> CandidateSelection<(FunctionInfo, Vec<Ty>, Ty, GSigBinds)> {
+    ) -> IndexedSelection {
         let selected = match select_receiver_overload_from_functions_tracking(
             self.lib,
             OverloadCall {
@@ -30,8 +41,10 @@ impl SymbolResolver<'_> {
             callables.functions(),
         ) {
             CandidateSelectionWithTies::Selected(selected) => selected,
-            CandidateSelectionWithTies::Ambiguous(_) => return CandidateSelection::Ambiguous,
-            CandidateSelectionWithTies::None => return CandidateSelection::None,
+            CandidateSelectionWithTies::Ambiguous(tied) => {
+                return IndexedSelection::Ambiguous(tied)
+            }
+            CandidateSelectionWithTies::None => return IndexedSelection::None,
         };
         let binding_receiver = selected
             .semantic_receiver()
@@ -87,7 +100,7 @@ impl SymbolResolver<'_> {
         ) {
             shape
         } else {
-            return CandidateSelection::None;
+            return IndexedSelection::None;
         };
         let (ret, bindings) = match expected {
             Some(expected) => {
@@ -95,7 +108,7 @@ impl SymbolResolver<'_> {
             }
             None => (ret, bindings),
         };
-        CandidateSelection::Selected((selected, params, ret, bindings))
+        IndexedSelection::Selected(Box::new((selected, params, ret, bindings)))
     }
 
     /// The result of a selected `get` once the type a subscript is expected to yield binds the type
@@ -131,7 +144,7 @@ impl SymbolResolver<'_> {
         args: &[CallArgKind],
         type_args: &[Ty],
         callables: &Callables,
-    ) -> CandidateSelection<FunctionInfo> {
+    ) -> CandidateSelectionWithTies<FunctionInfo> {
         select_receiver_overload_from_functions_tracking(
             self.lib,
             OverloadCall {
@@ -144,7 +157,6 @@ impl SymbolResolver<'_> {
             self.ext_ctx(),
             callables.functions(),
         )
-        .collapse()
     }
 
     pub(crate) fn select_receiver_indexed_set_function_with_params(
@@ -154,13 +166,15 @@ impl SymbolResolver<'_> {
         args: &[CallArgKind],
         type_args: &[Ty],
         callables: &Callables,
-    ) -> CandidateSelection<(FunctionInfo, Vec<Ty>, Ty, GSigBinds)> {
+    ) -> IndexedSelection {
         let selected = match self
             .select_receiver_indexed_set_function(receiver, name, args, type_args, callables)
         {
-            CandidateSelection::Selected(selected) => selected,
-            CandidateSelection::Ambiguous => return CandidateSelection::Ambiguous,
-            CandidateSelection::None => return CandidateSelection::None,
+            CandidateSelectionWithTies::Selected(selected) => selected,
+            CandidateSelectionWithTies::Ambiguous(tied) => {
+                return IndexedSelection::Ambiguous(tied)
+            }
+            CandidateSelectionWithTies::None => return IndexedSelection::None,
         };
         let binding_receiver = selected
             .semantic_receiver()
@@ -197,7 +211,7 @@ impl SymbolResolver<'_> {
                 .0
             };
             let ret = selected.ret.apply(inferred_ret);
-            return CandidateSelection::Selected((selected, params, ret, bindings));
+            return IndexedSelection::Selected(Box::new((selected, params, ret, bindings)));
         }
         let Some((params, ret, bindings)) = indexed_call_shape(
             self.lib,
@@ -208,8 +222,8 @@ impl SymbolResolver<'_> {
             type_args,
             true,
         ) else {
-            return CandidateSelection::None;
+            return IndexedSelection::None;
         };
-        CandidateSelection::Selected((selected, params, ret, bindings))
+        IndexedSelection::Selected(Box::new((selected, params, ret, bindings)))
     }
 }

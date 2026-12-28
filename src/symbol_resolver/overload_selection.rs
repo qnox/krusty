@@ -1021,13 +1021,16 @@ fn select_among_overloads(
                         .map(|projected| (*candidate, projected))
                 })
                 .collect::<Vec<_>>();
-            match best_by_args(lib, assign_src, &fixed, args) {
-                CandidateSelection::Selected(overload) => return Some(overload.clone()),
-                CandidateSelection::Ambiguous => {
+            match best_by_args_with_ties(lib, assign_src, &fixed, args, false) {
+                CandidateSelectionWithTies::Selected(overload) => return Some(overload.clone()),
+                CandidateSelectionWithTies::Ambiguous(candidates) => {
                     *ambiguous = true;
+                    if let Some(ambiguous_candidates) = &mut ambiguous_candidates {
+                        ambiguous_candidates.extend(candidates.into_iter().cloned());
+                    }
                     return None;
                 }
-                CandidateSelection::None => {}
+                CandidateSelectionWithTies::None => {}
             }
             let indexed_candidates = cands
                 .iter()
@@ -1050,13 +1053,16 @@ fn select_among_overloads(
                     Some((*o, expanded))
                 })
                 .collect::<Vec<_>>();
-            match best_by_args(lib, assign_src, &indexed_candidates, args) {
-                CandidateSelection::Selected(overload) => return Some(overload.clone()),
-                CandidateSelection::Ambiguous => {
+            match best_by_args_with_ties(lib, assign_src, &indexed_candidates, args, false) {
+                CandidateSelectionWithTies::Selected(overload) => return Some(overload.clone()),
+                CandidateSelectionWithTies::Ambiguous(candidates) => {
                     *ambiguous = true;
+                    if let Some(ambiguous_candidates) = &mut ambiguous_candidates {
+                        ambiguous_candidates.extend(candidates.into_iter().cloned());
+                    }
                     return None;
                 }
-                CandidateSelection::None => {}
+                CandidateSelectionWithTies::None => {}
             }
         }
         return None;

@@ -477,7 +477,7 @@ impl<'a> Checker<'a> {
                 && self.member_candidate_accessible(candidate, Some(bound))
         });
         let members = crate::libraries::Callables::from_parts(members, properties);
-        use crate::symbol_resolver::CandidateSelection;
+        use crate::symbol_resolver::{CandidateSelection, IndexedSelection};
         let resolver = self.resolver();
         let applicable = match name {
             "get" => !matches!(
@@ -488,7 +488,7 @@ impl<'a> Checker<'a> {
                     &members,
                     None,
                 ),
-                CandidateSelection::None
+                IndexedSelection::None
             ),
             "set" => !matches!(
                 resolver.select_receiver_indexed_set_function_with_params(
@@ -498,7 +498,7 @@ impl<'a> Checker<'a> {
                     &[],
                     &members,
                 ),
-                CandidateSelection::None
+                IndexedSelection::None
             ),
             _ => !matches!(
                 resolver.select_receiver_function_with_params_tracking(
@@ -598,16 +598,13 @@ impl<'a> Checker<'a> {
             );
             drop(resolver);
             let (selected, params, ret, bindings) = match indexed {
-                crate::symbol_resolver::CandidateSelection::Selected(selected) => selected,
-                crate::symbol_resolver::CandidateSelection::Ambiguous => {
+                crate::symbol_resolver::IndexedSelection::Selected(selected) => *selected,
+                crate::symbol_resolver::IndexedSelection::Ambiguous(tied) => {
                     self.indexed_operator_ambiguous = true;
-                    self.diags.error(
-                        span,
-                        "overload resolution ambiguity for operator 'set'".to_string(),
-                    );
+                    self.report_ambiguous_member_candidates(span, name, &tied);
                     return None;
                 }
-                crate::symbol_resolver::CandidateSelection::None => {
+                crate::symbol_resolver::IndexedSelection::None => {
                     return match self.member_extension_operator_call(
                         scope,
                         CallArgs {
@@ -1031,11 +1028,9 @@ impl<'a> Checker<'a> {
                 &[],
                 &callables,
             ) {
-                crate::symbol_resolver::CandidateSelection::Selected((_, params, _, _)) => {
-                    Some(params)
-                }
-                crate::symbol_resolver::CandidateSelection::None
-                | crate::symbol_resolver::CandidateSelection::Ambiguous => None,
+                crate::symbol_resolver::IndexedSelection::Selected(selected) => Some(selected.1),
+                crate::symbol_resolver::IndexedSelection::None
+                | crate::symbol_resolver::IndexedSelection::Ambiguous(_) => None,
             }
         } else {
             resolver
