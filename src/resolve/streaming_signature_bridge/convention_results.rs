@@ -49,6 +49,13 @@ impl ProductionSignatureSemantics<'_> {
                 &mut bindings,
             );
         }
+        if selected.generic_sig.is_some() {
+            crate::symbol_resolver::complete_dependency_instantiated_bound_bindings(
+                &selected.semantic_signature(),
+                &mut bindings,
+                0,
+            );
+        }
         crate::fir::ResolvedTy::new(crate::symbol_resolver::ty_subst_keep_unbound(
             specialize_dispatch(signature.result.get()),
             &bindings,
