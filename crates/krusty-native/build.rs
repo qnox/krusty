@@ -112,8 +112,22 @@ fn publish_generator_identity() -> Result<(), String> {
     let mut files = Vec::new();
     collect_files(Path::new("src/cinterop"), &mut files)?;
     files.push(script.to_path_buf());
-    files.sort();
-    // FNV-1a over each file's path and bytes: this detects a changed generator, nothing more.
+    // Each file by a name spelled with `/` whatever the host's separator is, sorted by that name: a
+    // release packages libraries made on one host with executables built on another, and both
+    // must name the same generator.
+    let mut named: Vec<(String, PathBuf)> = files
+        .into_iter()
+        .map(|file| {
+            let name = file
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            (name, file)
+        })
+        .collect();
+    named.sort();
+    // FNV-1a over each file's name and bytes: this detects a changed generator, nothing more.
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let mut absorb = |bytes: &[u8]| {
         for byte in bytes {
@@ -121,11 +135,11 @@ fn publish_generator_identity() -> Result<(), String> {
             hash = hash.wrapping_mul(0x0100_0000_01b3);
         }
     };
-    for file in &files {
+    for (name, file) in &named {
         println!("cargo:rerun-if-changed={}", file.display());
         let contents = std::fs::read(file)
             .map_err(|error| format!("cannot read {}: {error}", file.display()))?;
-        absorb(file.to_string_lossy().as_bytes());
+        absorb(name.as_bytes());
         absorb(&contents);
     }
     println!("cargo:rerun-if-changed=src/cinterop");

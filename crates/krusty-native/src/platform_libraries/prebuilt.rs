@@ -238,9 +238,15 @@ mod tests {
         std::fs::write(directory.join("a.klib"), b"a").expect("write a library");
         let error = libraries_in(std::slice::from_ref(&root), "2.4.21", "linux_x64")
             .expect_err("nothing records the generator");
-        assert!(
-            error.to_string().contains("generator not recorded"),
-            "{error}"
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "krusty's platform libraries for Kotlin 2.4.21 in {} were made by a different \
+                 krusty (generator not recorded, this krusty's is {}); run `just \
+                 platform-libraries 2.4.21` in a checkout to make them again",
+                directory.display(),
+                super::super::GENERATOR
+            )
         );
         let _ = std::fs::remove_dir_all(&root);
     }
