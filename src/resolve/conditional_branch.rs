@@ -94,6 +94,12 @@ pub(super) fn join_adapted_branches(
         checker,
         &[(left.expression, left.ty), (right.expression, right.ty)],
     );
+    // A constant conditional that took its sibling's primitive adapts its own leaves.
+    for (branch, adapted) in [(left, adapted[0]), (right, adapted[1])] {
+        if adapted != branch.ty {
+            checker.adapt_constant_conditional_leaves(scope, branch.expression, adapted);
+        }
+    }
     join_types(checker, scope, expected, adapted[0], adapted[1], expression)
 }
 

@@ -3632,7 +3632,6 @@ compiler/testData/diagnostics/tests/multiplatform/headerClass/morePermissiveVisi
 compiler/testData/diagnostics/tests/multiplatform/headerClass/morePermissiveVisibilityOnActualViaTypeAlias_openMember.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/nestedClasses.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/nestedClassesWithErrors.kt
-compiler/testData/diagnostics/tests/multiplatform/headerClass/noImplKeywordOnMember.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/privateMembers.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/superClass.kt
 compiler/testData/diagnostics/tests/multiplatform/headerFunInNonHeaderClass.kt
@@ -3861,8 +3860,6 @@ compiler/testData/diagnostics/tests/operatorsOverloading/unresolvedOperatorWrong
 compiler/testData/diagnostics/tests/overload/ConflictingOlverloadsGenericFunctions.kt
 compiler/testData/diagnostics/tests/overload/ConflictingOverloadsFunsDifferentReturnInClass.kt
 compiler/testData/diagnostics/tests/overload/ConflictingOverloadsIdenticalFunsInClass.kt
-compiler/testData/diagnostics/tests/overload/ConflictingOverloadsIdenticalValsInClass.kt
-compiler/testData/diagnostics/tests/overload/ConflictingOverloadsValsDifferentTypeInClass.kt
 compiler/testData/diagnostics/tests/overload/ConstructorVsFunOverload.kt
 compiler/testData/diagnostics/tests/overload/LocalFunctions.kt
 compiler/testData/diagnostics/tests/overload/OverloadingByTypeParameterNullability.kt
@@ -4210,7 +4207,6 @@ compiler/testData/diagnostics/tests/redeclarations/kt470.kt
 compiler/testData/diagnostics/tests/redeclarations/privateClasses.kt
 compiler/testData/diagnostics/tests/redeclarations/privateNestedClasses.kt
 compiler/testData/diagnostics/tests/redeclarations/privateTypeAliases.kt
-compiler/testData/diagnostics/tests/redeclarations/redeclarationInsideObjectExpression.kt
 compiler/testData/diagnostics/tests/redeclarations/shadowedExtension/extensionFunShadowedByMemberFun.kt
 compiler/testData/diagnostics/tests/redeclarations/shadowedExtension/extensionFunShadowedByMemberPropertyWithInvoke.kt
 compiler/testData/diagnostics/tests/redeclarations/shadowedExtension/extensionFunShadowedBySynthesizedMemberFun.kt
@@ -4699,7 +4695,6 @@ compiler/testData/diagnostics/tests/smartCasts/loops/nestedLoopsShort.kt
 compiler/testData/diagnostics/tests/smartCasts/loops/nestedLoopsWithBreak.kt
 compiler/testData/diagnostics/tests/smartCasts/loops/nestedLoopsWithLongBreak.kt
 compiler/testData/diagnostics/tests/smartCasts/loops/nestedLoopsWithLongContinue.kt
-compiler/testData/diagnostics/tests/smartCasts/loops/plusAssignWhenInsideDoWhile.kt
 compiler/testData/diagnostics/tests/smartCasts/loops/safeCallBreakInsideDoWhile.kt
 compiler/testData/diagnostics/tests/smartCasts/loops/safeCallInsideDoWhile.kt
 compiler/testData/diagnostics/tests/smartCasts/loops/useInsideDoWhile.kt
