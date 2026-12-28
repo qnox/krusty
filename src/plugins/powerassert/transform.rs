@@ -26,8 +26,9 @@ pub(super) struct Extraction<'a, 'b> {
     pub branched: bool,
     pub statements: Vec<ExprId>,
     pub marks: Vec<Mark>,
-    /// The locals the drawn values are kept in, with their types, by the number a mark holds.
-    pub values: Vec<(u32, Ty)>,
+    /// The locals the drawn values are kept in, with their types and names, by the number a mark
+    /// holds.
+    pub values: Vec<(u32, Ty, String)>,
 }
 
 /// How a constant is written in source.
@@ -247,7 +248,8 @@ impl<'a, 'b> Extraction<'a, 'b> {
         local
     }
 
-    fn declare_temporary(&mut self, local: u32, ty: Ty, init: ExprId) {
+    /// Declare `local` as the next temporary and answer its name.
+    fn declare_temporary(&mut self, local: u32, ty: Ty, init: ExprId) -> String {
         let declaration = self.ir.add_expr(IrExpr::Variable {
             index: local,
             ty,
@@ -255,13 +257,13 @@ impl<'a, 'b> Extraction<'a, 'b> {
             named: true,
         });
         // The names kotlinc's plugin gives its temporaries.
-        self.ir
-            .value_names
-            .insert(declaration, format!("tmp{}_Explain", self.temporaries));
+        let name = format!("tmp{}_Explain", self.temporaries);
+        self.ir.value_names.insert(declaration, name.clone());
         self.temporaries += 1;
         // kotlinc's plugin declares its temporaries at the call.
         self.ir.copy_position(self.call, declaration);
         self.statements.push(declaration);
+        name
     }
 
     /// The branches of the `&&`, `||`, `if` or `when` at `expression`.
@@ -313,7 +315,7 @@ impl<'a, 'b> Extraction<'a, 'b> {
         self.next += 1;
         // Every fact of the operation, such as that its cast was written, moves with it.
         let moved = crate::ir::relocate_with_operands(self.ir, expression, |operand| operand);
-        self.declare_temporary(local, ty, moved);
+        let name = self.declare_temporary(local, ty, moved);
         self.ir.exprs[expression as usize] = IrExpr::GetValue(local);
         // A read of a temporary is at the call, like its declaration.
         self.ir.clear_position(expression);
@@ -323,7 +325,7 @@ impl<'a, 'b> Extraction<'a, 'b> {
                 offset,
                 value: self.values.len(),
             });
-            self.values.push((local, ty));
+            self.values.push((local, ty, name));
         }
         Ok(())
     }
@@ -333,6 +335,37 @@ impl<'a, 'b> Extraction<'a, 'b> {
         let node = self.ir.exprs[expression as usize].clone();
         Ok(match node {
             IrExpr::Lambda { .. } | IrExpr::SingletonValue { .. } => Draw::Nothing,
+            // A block with no statements of its own is its value.
+            IrExpr::Block {
+                ref stmts,
+                value: Some(value),
+            } if stmts.is_empty() => return self.visit(value),
+            // `a?.b` is one operation on `a`: kotlinc's plugin takes the receiver apart, leaves
+            // what the guarded selector reads, and draws the result under the selector.
+            IrExpr::Block {
+                ref stmts,
+                value: Some(guarded),
+            } if self.ir.safe_calls.contains(&expression) => {
+                // A comparison folded into the guard is no longer the call that was written.
+                let (
+                    Some(IrExpr::Variable {
+                        init: Some(receiver),
+                        ..
+                    }),
+                    IrExpr::When {
+                        origin: IrWhenOrigin::SafeCallGuard { .. },
+                        ..
+                    },
+                ) = (
+                    stmts.first().map(|&stmt| &self.ir.exprs[stmt as usize]),
+                    &self.ir.exprs[guarded as usize],
+                )
+                else {
+                    return Err("a safe call compared with a primitive");
+                };
+                self.extract(*receiver)?;
+                Draw::At(self.selector(expression)?)
+            }
             IrExpr::Const(_) => match self.constant_as_written(expression)? {
                 WrittenConstant::Literal => Draw::Nothing,
                 // A `const val` is a value the condition read, drawn like any other.

@@ -226,7 +226,11 @@ fn directive_dependencies(
         for corpus in krusty::conformance::plugin_corpus::enabled_by(&source) {
             arguments.extend(
                 corpus
-                    .compiler_arguments(krusty::kotlin_version::environment_release(), target)
+                    .compiler_arguments(
+                        &source,
+                        krusty::kotlin_version::environment_release(),
+                        target,
+                    )
                     .unwrap_or_else(|reason| panic!("{reason}")),
             );
         }
