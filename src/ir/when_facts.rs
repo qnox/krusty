@@ -28,10 +28,6 @@ pub struct IrWhenFacts {
     /// one block (`JvmSafeCallChainFoldingLowering`), so a later link opens no elvis block of its
     /// own and its code takes the position the chain starts at.
     pub elvis_chain_links: HashSet<ExprId>,
-    /// The later chain links that are a safe call whose selector is never null: the elvis folds
-    /// into the safe call's guard, which then is the chain's link. Each maps to the line the chain
-    /// starts on, where its last link marks the fold's condition.
-    pub inlined_chain_links: HashMap<ExprId, u32>,
     /// The guard and cast of an `as?` form one operation. The flag is whether the written target
     /// was nullable before the guard removed its outer nullability.
     pub safe_casts: HashMap<ExprId, bool>,
@@ -50,7 +46,6 @@ impl InheritedFacts for IrWhenFacts {
             temporary_subjects,
             elvises,
             elvis_chain_links,
-            inlined_chain_links,
             safe_casts,
             unit_value_wrappers,
         } = self;
@@ -59,7 +54,6 @@ impl InheritedFacts for IrWhenFacts {
         temporary_subjects.inherit(source, target);
         elvises.inherit(source, target);
         elvis_chain_links.inherit(source, target);
-        inlined_chain_links.inherit(source, target);
         safe_casts.inherit(source, target);
         unit_value_wrappers.inherit(source, target);
     }
@@ -70,7 +64,6 @@ impl InheritedFacts for IrWhenFacts {
         self.temporary_subjects.truncate_from(first);
         self.elvises.truncate_from(first);
         self.elvis_chain_links.truncate_from(first);
-        self.inlined_chain_links.truncate_from(first);
         self.safe_casts.truncate_from(first);
         self.unit_value_wrappers.truncate_from(first);
     }

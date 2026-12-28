@@ -285,7 +285,7 @@ impl Emitter<'_> {
         let selector_boundary = super::safe_calls::safe_call_selector_boundary(self.ir, selector);
         let non_null_local = match self.ir.expr(expression) {
             IrExpr::When {
-                origin: krusty::ir::IrWhenOrigin::SafeCallGuard { guarded_local },
+                origin: krusty::ir::IrWhenOrigin::SafeCallGuard { guarded_local, .. },
                 ..
             } => Some(*guarded_local),
             _ => None,
@@ -332,13 +332,8 @@ impl Emitter<'_> {
         }
         code.restore_stack(&emission.entry_stack);
         let next_link = self.is_elvis_chain_link(null_result);
-        let chain_end = self
-            .ir
-            .whens
-            .inlined_chain_links
-            .get(&expression)
-            .copied()
-            .filter(|&line| line != 0 && !next_link);
+        let chain_end =
+            Some(self.folded_chain_line(expression)).filter(|&line| line != 0 && !next_link);
         if let Some(line) = chain_end {
             // The chain's last link, folded into its safe call's guard, marks the line the chain
             // starts on at the fold's condition, as an elvis of its own would.
@@ -721,12 +716,24 @@ impl Emitter<'_> {
     /// The right side's branch is the fold's `irTrue` condition at the elvis's own position, which
     /// `visitConst` marks on a `nop` as every Boolean constant: the right side's line therefore
     /// starts after the `pop` the temporary's elimination puts at the null target, never on it.
+    /// The line the elvis chain starts on when `expression` is the safe-call guard its last link
+    /// folded into, else `0`.
+    fn folded_chain_line(&self, expression: u32) -> u32 {
+        match self.ir.expr(expression) {
+            IrExpr::When {
+                origin: krusty::ir::IrWhenOrigin::SafeCallGuard { chain_line, .. },
+                ..
+            } => *chain_line,
+            _ => 0,
+        }
+    }
+
     /// Whether `value` is the next link of an elvis chain, through the conversions and the block
     /// that declares its temporary.
     fn is_elvis_chain_link(&self, mut value: u32) -> bool {
         loop {
             if self.ir.whens.elvis_chain_links.contains(&value)
-                || self.ir.whens.inlined_chain_links.contains_key(&value)
+                || self.folded_chain_line(value) != 0
             {
                 return true;
             }

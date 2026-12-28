@@ -639,7 +639,7 @@ pub fn remap_forest_value_indices(
                 _ => {}
             },
             IrExpr::When {
-                origin: super::IrWhenOrigin::SafeCallGuard { guarded_local },
+                origin: super::IrWhenOrigin::SafeCallGuard { guarded_local, .. },
                 ..
             } if *guarded_local >= threshold => *guarded_local = by(*guarded_local),
             _ => {}
