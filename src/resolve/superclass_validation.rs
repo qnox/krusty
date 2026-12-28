@@ -530,7 +530,11 @@ impl Checker<'_> {
             .iter()
             .map(|reference| (reference.span, None))
             .collect::<Vec<_>>();
+        // A superclass without a written span is synthesized as a constructor call, as a
+        // script's template is.
+        let mut synthesized_call = false;
         if let Some((_, superclass, _)) = self.selected_superclass(class, current_owner) {
+            synthesized_call = class.base_class_span.is_none();
             written.push((
                 class.base_class_span.unwrap_or(class.span),
                 Some(superclass),
@@ -539,7 +543,7 @@ impl Checker<'_> {
         written.sort_by_key(|(span, _)| span.lo);
         let call = |span: Span| self.file.supertype_call_spans.get(&span.lo).copied();
         // One constructor call anywhere is the superclass call, so no other class lacks one.
-        let initialized = written.iter().any(|&(span, _)| call(span).is_some());
+        let initialized = synthesized_call || written.iter().any(|&(span, _)| call(span).is_some());
         let mut classes = 0;
         for (span, superclass) in written {
             let ty = self.resolved_type_tys.get(&(span.lo, span.hi)).copied();
