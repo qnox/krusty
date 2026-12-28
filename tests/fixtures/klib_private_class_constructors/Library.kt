@@ -2,6 +2,7 @@ package fixture
 
 open class Base(val tag: String) {
     open fun describe(): String = tag
+    open fun label(): String = tag
 }
 
 fun decorate(text: String): String = text
@@ -18,3 +19,6 @@ private class Leaf : Mid("leaf") {
 }
 
 fun leafDescription(): String = Leaf().describe()
+
+// A member the private classes between the caller and the declaration never override.
+fun leafLabel(): String = Leaf().label()
