@@ -6,6 +6,32 @@ use crate::types::{Ty, TyKind};
 
 use super::TParams;
 
+/// Declared bounds resolved while every parameter of their declaration was still unbounded, with
+/// each parameter reference then carrying that parameter's own first bound. A recursive bound such
+/// as `T : Comparable<T>` is so unfolded exactly once, the same wherever the declaration is bound.
+pub(super) fn unfold_declared_bounds(identities: &[&str], bounds: &[Vec<Ty>]) -> Vec<Vec<Ty>> {
+    let implicit = Ty::nullable(Ty::obj_name(crate::types::wk::any()));
+    let primary = identities
+        .iter()
+        .zip(bounds)
+        .map(|(&identity, bounds)| {
+            (
+                crate::types::TyParamName::from(identity),
+                bounds.first().copied().unwrap_or(implicit),
+            )
+        })
+        .collect::<crate::types::TyParamBindings>();
+    bounds
+        .iter()
+        .map(|bounds| {
+            bounds
+                .iter()
+                .map(|&bound| crate::types::ty_with_transitive_param_bounds(bound, &primary))
+                .collect()
+        })
+        .collect()
+}
+
 pub(super) fn symbolic_from_resolved_bounds(
     declared_names: &[String],
     provisional: &TParams,

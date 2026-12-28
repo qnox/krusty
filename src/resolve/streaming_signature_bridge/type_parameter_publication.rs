@@ -220,8 +220,18 @@ pub(super) fn symbolic(
         }
         return first_failure.map_or(Ok(provisional), Err);
     }
+    // The written bounds are resolved while every parameter is still unbounded and unfolded once
+    // afterwards, as a body-local declaration binds them. A provisional bound that already held a
+    // recursive bound would unfold it a second time.
+    let mut unbounded = provisional.clone();
+    for name in declared_names {
+        if let Some(identity) = provisional.bound(name).ty_param_name() {
+            let any = Ty::nullable(Ty::obj_name(crate::types::wk::any()));
+            unbounded.insert_binding(name, Ty::ty_param(identity, any), Vec::new());
+        }
+    }
     let resolved_bounds =
-        with_classifier_bound_scope(semantics, scope, &provisional, declared_names, |lexical| {
+        with_classifier_bound_scope(semantics, scope, &unbounded, declared_names, |lexical| {
             let mut first_failure = None;
             let mut resolved = Vec::with_capacity(declared_bounds.len());
             for (owner, syntax, bound, _) in declared_bounds {
@@ -244,10 +254,27 @@ pub(super) fn symbolic(
         .filter_map(|name| provisional.bound(name).ty_param_name())
         .collect::<Vec<_>>();
     let implicit = Ty::nullable(Ty::obj_name(crate::types::wk::any()));
+    let mut declared = vec![Vec::new(); identities.len()];
+    let mut ordinals = Vec::with_capacity(resolved_bounds.len());
+    for ((owner, bound), cyclic) in resolved_bounds
+        .iter()
+        .zip(report_cyclic(&types, &identities))
+    {
+        let parameter = declared_names.iter().position(|name| name == owner);
+        ordinals.push(parameter.map(|parameter| (parameter, declared[parameter].len())));
+        if let Some(parameter) = parameter {
+            declared[parameter].push(if cyclic { implicit } else { *bound });
+        }
+    }
+    let unfolded =
+        super::super::resolved_bound_view::unfold_declared_bounds(&identities, &declared);
     let resolved_bounds = resolved_bounds
         .into_iter()
-        .zip(report_cyclic(&types, &identities))
-        .map(|((owner, bound), cyclic)| (owner, if cyclic { implicit } else { bound }))
+        .zip(ordinals)
+        .map(|((owner, bound), ordinal)| {
+            let bound = ordinal.map_or(bound, |(parameter, ordinal)| unfolded[parameter][ordinal]);
+            (owner, bound)
+        })
         .collect::<Vec<_>>();
     Ok(
         super::super::resolved_bound_view::symbolic_from_resolved_bounds(
