@@ -349,6 +349,26 @@ impl Emitter<'_> {
         named: bool,
         code: &mut CodeBuilder,
     ) {
+        // The checked value is the initializer itself, or the same value under the declared
+        // type's coercion.
+        self.declared_assertion = initializer.and_then(|initializer| {
+            let checked = match self.ir.expr(initializer) {
+                IrExpr::TypeOp {
+                    op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } => *arg,
+                _ => initializer,
+            };
+            matches!(
+                self.ir.expr(checked),
+                IrExpr::NotNullAssert {
+                    check: krusty::ir::NullCheck::Source,
+                    ..
+                }
+            )
+            .then_some(checked)
+        });
         // A guard receiver's declaration ends here however it is emitted, so the guard state is
         // taken before an operand binding that shares its local returns.
         let guard = self
