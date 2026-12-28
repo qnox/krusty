@@ -223,9 +223,7 @@ impl Checker<'_> {
             .iter()
             .filter(|candidate| candidate.visibility != Visibility::Private)
             .collect::<Vec<_>>();
-        let final_owner = (!overrides_super)
-            .then(|| self.final_overridden_owner(implementation, &declarations))
-            .flatten();
+        let final_owner = self.final_overridden_owner(implementation, &declarations);
         // A body group may be checked again after publishing a local classifier's
         // inherited visibility. Its frozen override plan is then authoritative: do
         // not try to rediscover the same edge from the transient local scope, whose
@@ -241,7 +239,7 @@ impl Checker<'_> {
                     )
                 });
         }
-        if !overrides_super {
+        if !overrides_super || final_owner.is_some() {
             self.report_unmatched_function_override(class, function, final_owner, &declarations);
         }
         if overrides_super || final_owner.is_some() {
@@ -261,7 +259,10 @@ impl Checker<'_> {
         declarations
             .iter()
             .find(|candidate| {
+                // A hidden renamed Java method (`charAt` beside the Kotlin `get`) is no
+                // Kotlin member: its finality does not forbid an override of the Kotlin name.
                 candidate.flags.is_final
+                    && !candidate.flags.hidden_renamed
                     && crate::symbol_resolver::function_input_shapes_match(
                         &source,
                         candidate,

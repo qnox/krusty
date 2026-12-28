@@ -726,7 +726,6 @@ compiler/testData/diagnostics/tests/override/clashesOnInheritance/inconsistentTy
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/kt13355.kt
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/kt13355viaJava.kt
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/kt88102.kt
-compiler/testData/diagnostics/tests/override/clashesOnInheritance/packagePrivateAndPublic.kt
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/returnTypeMismatch.kt
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/unrelatedInherited.kt
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/valTypeMismatch.kt
