@@ -54,6 +54,9 @@ fn drop_rebox_round_trips(ops: &mut Vec<(ExprId, BoxOp)>, ir: &mut IrFile) {
         else {
             continue;
         };
+        // A generic result crosses the declaration's read and then the consumer's: the unbox sits
+        // on the producer beneath every coercion only this chain uses.
+        let arg = sole_use_producer(ir, &uses, arg);
         let unbox = match op {
             BoxOp::Box(_) => BoxOp::Unbox(value_class),
             BoxOp::BoxNull(_) if unboxes.contains(&(arg, BoxOp::UnboxNull(value_class))) => {
@@ -85,6 +88,23 @@ fn drop_rebox_round_trips(ops: &mut Vec<(ExprId, BoxOp)>, ir: &mut IrFile) {
         }
     }
     ops.retain(|operation| !identities.contains(operation));
+}
+
+/// The producer beneath the implicit coercions over `expression` that nothing else reads, or
+/// `expression` itself when the first coercion has another use.
+fn sole_use_producer(ir: &IrFile, uses: &HashMap<ExprId, usize>, mut expression: ExprId) -> ExprId {
+    while let IrExpr::TypeOp {
+        op: IrTypeOp::ImplicitCoercion,
+        arg,
+        ..
+    } = ir.exprs[expression as usize]
+    {
+        if uses.get(&expression).copied().unwrap_or_default() != 1 {
+            break;
+        }
+        expression = arg;
+    }
+    expression
 }
 
 /// Drop an `unbox-impl` only when every use of its operand is a discarded implicit coercion, and
@@ -246,7 +266,13 @@ fn discarded_coercions(ir: &IrFile, uses: &HashMap<ExprId, usize>) -> HashMap<Ex
             }
         }
     }
-    propagate_consumed_coercions(ir, uses, discarded_uses, false, |_| true)
+    propagate_consumed_coercions(
+        ir,
+        uses,
+        discarded_uses,
+        Through::BlocksAndCoercions,
+        |_| true,
+    )
 }
 
 /// Implicit coercions over `unbox_nulls` whose result only feeds a null comparison (`== null`,
@@ -281,18 +307,28 @@ fn null_compared_coercions(
             }
         }
     }
-    propagate_consumed_coercions(ir, uses, null_compared_uses, true, |arg| {
+    propagate_consumed_coercions(ir, uses, null_compared_uses, Through::EmptyBlocks, |arg| {
         unbox_nulls.contains(&arg)
     })
 }
 
-/// Resolve direct consumer counts backward through `Block` tails to a fixed point and group
-/// matched `ImplicitCoercion` nodes by their operand.
+/// What passes a consumer's use on to the value it wraps.
+#[derive(Clone, Copy)]
+enum Through {
+    /// A block with no statements: `run { b.x } == null` materializes the unbox in a scope.
+    EmptyBlocks,
+    /// Every block tail, and every implicit coercion: a value nothing reads is popped as the
+    /// callee left it, whatever coercions the checker stacked over it.
+    BlocksAndCoercions,
+}
+
+/// Resolve direct consumer counts backward through `Block` tails (and, as `through` says,
+/// implicit coercions) to a fixed point and group matched `ImplicitCoercion` nodes by their operand.
 fn propagate_consumed_coercions(
     ir: &IrFile,
     uses: &HashMap<ExprId, usize>,
     mut consumed_uses: HashMap<ExprId, usize>,
-    empty_blocks_only: bool,
+    through: Through,
     mut include_operand: impl FnMut(ExprId) -> bool,
 ) -> HashMap<ExprId, Vec<ExprId>> {
     let mut fully_consumed = HashSet::default();
@@ -309,14 +345,21 @@ fn propagate_consumed_coercions(
         }
         for id in newly_consumed {
             fully_consumed.insert(id);
-            if let IrExpr::Block {
-                stmts,
-                value: Some(value),
-            } = ir.expr(id)
-            {
-                if !empty_blocks_only || stmts.is_empty() {
+            match ir.expr(id) {
+                IrExpr::Block {
+                    stmts,
+                    value: Some(value),
+                } if matches!(through, Through::BlocksAndCoercions) || stmts.is_empty() => {
                     *consumed_uses.entry(*value).or_default() += 1;
                 }
+                IrExpr::TypeOp {
+                    op: IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } if matches!(through, Through::BlocksAndCoercions) => {
+                    *consumed_uses.entry(*arg).or_default() += 1;
+                }
+                _ => {}
             }
         }
     }
