@@ -22,9 +22,17 @@ impl Body<'_> {
         let null = NullOperand::of(op, check);
         // A substituted generic result can carry a value of another type. Check this read the
         // same way as a source cast, using the conversion the checked IR placed on the call.
-        let checked_read = op == IrTypeOp::ImplicitCoercion
-            && self.ir.declaration_result_coercions.contains(&id)
-            && self.carrier_of(arg)? == Some(REFERENCE);
+        let declaration_result =
+            op == IrTypeOp::ImplicitCoercion && self.ir.declaration_result_coercions.contains(&id);
+        // A library member selected at its receiver's substitution still declares a type
+        // parameter as its result. The call leaves that reference and this read tests it.
+        if declaration_result
+            && carrier(type_operand)?.is_some()
+            && self.reads_declared_result(arg)?
+        {
+            self.emit_declared_result(arg)?;
+        }
+        let checked_read = declaration_result && self.carrier_of(arg)? == Some(REFERENCE);
         let checked_cast = matches!(op, IrTypeOp::Cast | IrTypeOp::CastNonNull);
         match op {
             _ if (checked_cast || checked_read) && self.is_classifier_cast(type_operand) => {
@@ -35,6 +43,9 @@ impl Body<'_> {
             // [`NullOperand::of`] recorded for the unbox.
             _ if (checked_cast || checked_read) && self.is_primitive_cast(arg, type_operand) => {
                 self.checked_primitive_cast(arg, type_operand, null)
+            }
+            _ if checked_read && self.boxed_value_class_structure(type_operand).is_some() => {
+                self.checked_value_class_read(arg, type_operand, null)
             }
             _ if (checked_cast || (checked_read && check.function_interface.is_some()))
                 && matches!(type_operand.non_null().kind(), TyKind::Fun(_)) =>
@@ -48,6 +59,57 @@ impl Body<'_> {
                 self.coercion(id, op, arg, type_operand, null)
             }
         }
+    }
+
+    /// An erased reference read as a value class of this program is asked for its own class first:
+    /// a value of another class is a `ClassCastException`, not an engine trap, and `null` is
+    /// rejected as the operation recorded for a non-null target.
+    fn checked_value_class_read(
+        &mut self,
+        arg: u32,
+        target: Ty,
+        null: NullOperand,
+    ) -> Result<(), Unsupported> {
+        let structure = self
+            .boxed_value_class_structure(target)
+            .ok_or("a read of a value class without its structure")?;
+        self.value(arg, objects::any())?;
+        let value = self.local(REFERENCE);
+        self.code
+            .local_tee(value)
+            .ref_test(true, HeapType::Concrete(structure));
+        self.throw_class_cast_unless()?;
+        self.code.local_get(value);
+        self.reject_null(REFERENCE, null)
+    }
+
+    /// Whether `call` is emitted at the type parameter its declaration returns, where its selected
+    /// type is a different carrier: a call whose emitter converts its own result.
+    fn reads_declared_result(&self, call: u32) -> Result<bool, Unsupported> {
+        let Some(&declared) = self.ir.call_declared_ret.get(&call) else {
+            return Ok(false);
+        };
+        Ok(declared.is_ty_param()
+            && matches!(carrier(declared)?, Some(ValType::Ref { .. }))
+            && self.carrier_of(call)? != Some(REFERENCE))
+    }
+
+    /// Emit `call`, a library member, at its declaration's result and leave that reference for
+    /// the read that follows, which takes it from [`Body::value`]. Any other call is left to be
+    /// evaluated where it is read.
+    fn emit_declared_result(&mut self, call: u32) -> Result<(), Unsupported> {
+        let node = self.ir.expr(call).clone();
+        self.declared_reads.insert(call);
+        match self.library_member_expression(call, &node) {
+            Some(emitted) => {
+                emitted?;
+                self.emitted_operand = Some(call);
+            }
+            None => {
+                self.declared_reads.remove(&call);
+            }
+        }
+        Ok(())
     }
 
     /// A cast to a non-null type is the cast to its nullable form, then a null check: `as String`
