@@ -336,7 +336,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         }
         let is_null = self.is_null(receiver);
         let (branch, passed) = self.fail_if(is_null, CheckFailure::NullReceiver, &[])?;
-        self.null_checks.record(branch, receiver, passed);
+        self.checks
+            .record(branch, dominated_checks::Fact::NotNull(receiver), passed);
         Ok(())
     }
 
