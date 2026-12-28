@@ -50,7 +50,9 @@ mod unit_only_scaffolding;
 pub use compiled_inline_calls::{CompiledInlineOperands, SameModuleInlining};
 mod constants;
 mod constructors;
+mod counted_loop_ranges;
 mod default_arguments;
+pub use counted_loop_ranges::{IrCountedLoopRange, IrLoopIndex};
 mod endless_loops;
 mod enum_switch_whens;
 mod shared_cell_aliases;
@@ -418,21 +420,6 @@ pub struct IrAnnotationConstruction {
     /// Whether this construction came from an external dependency annotation rather than a module
     /// declaration whose selected constructor is recorded in `module_constructions.selected`.
     pub external: bool,
-}
-
-/// kotlinc's `WithIndexLoopHeader` over a counted loop: each iteration binds the index, steps the
-/// index when the loop counts its own, then binds the element.
-#[derive(Clone, Debug, PartialEq)]
-pub struct IrLoopIndex {
-    /// The index's `var index = 0` declaration. A backend whose counter starts at constant `0` and
-    /// steps by `1` uses this slot as that counter instead of declaring a second one.
-    pub declaration: ExprId,
-    /// A block of the declarations that read the index, opening each iteration.
-    pub bindings: ExprId,
-    /// Whether the source binds the element. A loop that does not binds no loop variable.
-    pub element_bound: bool,
-    /// A block of the declarations that copy the bound element.
-    pub element_copies: ExprId,
 }
 
 /// An IR expression node (a subset of Kotlin IR's `IrExpression` hierarchy). Operands reference
@@ -2029,6 +2016,8 @@ pub struct IrFile {
     /// overflow-guarded counted shape (`doWhileCounterLoopOrigin`), ends a local the condition does
     /// not read at the condition (`endUnreferencedDoWhileLocals`).
     pub for_loop_next_loops: crate::fx_hash::HashSet<ExprId>,
+    /// The realized counted `Int` loops whose bounds are known: the `While` of each, keyed by id.
+    pub counted_loop_ranges: crate::fx_hash::HashMap<ExprId, IrCountedLoopRange>,
     /// The casts the source wrote (`x as T`). Every other cast is compiler-inserted, kotlinc's
     /// `IMPLICIT_CAST` (an `as?`'s narrowing after its `is`, a carrier handed on as its function
     /// type): the value is already known to be a `T`, so a backend narrows it with a plain cast

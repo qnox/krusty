@@ -194,6 +194,9 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         inline_callable_reference_arguments: _,
         // Its value is another expression of the adapter body, which a copy does not remap.
         callable_reference_adapter_results: _,
+        // Names the loop's `last` operand, an expression a copy does not remap; a copied loop
+        // simply has no recorded range.
+        counted_loop_ranges: _,
         // The one block a class initializer runs as its `init { … }` body. Whoever places a copy
         // in another initializer marks it there (the serialization plugin's constructors).
         initializer_blocks: _,
