@@ -345,13 +345,13 @@ fn legacy_context_receiver_supplies_an_unqualified_extension_call() {
 
 #[test]
 fn explicit_integer_literal_unary_call_uses_nullable_expected_scalar_type() {
-    let (body, _) = checked_function_body("fun box(): Byte? = 1.unaryMinus()", "box");
+    let (body, _) = checked_function_body("fun box(): Long? = 1.unaryMinus()", "box");
     assert_eq!(
         body.expr(root_expression(&body))
             .expect("checked unary convention call")
             .ty
             .get(),
-        Ty::nullable(Ty::Byte),
+        Ty::nullable(Ty::Long),
     );
 }
 

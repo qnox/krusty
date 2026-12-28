@@ -33,6 +33,18 @@ impl Checker<'_> {
         } else {
             match self.integer_constant_provenance(expression)? {
                 IntegerConstant::Signed(value) => {
+                    let narrows = expected.is_some_and(|expected| {
+                        matches!(
+                            self.integer_literal_semantic_type(expected.non_null()),
+                            Ty::Byte | Ty::Short
+                        )
+                    });
+                    let expected = expected.filter(|_| {
+                        !narrows
+                            || super::integer_constants::denotes_integer_literal(
+                                self.file, expression,
+                            )
+                    });
                     self.contextual_signed_integer_literal_type(i64::from(value), expected)
                 }
                 IntegerConstant::Unsigned(value) => {

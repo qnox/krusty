@@ -98,6 +98,24 @@ pub(super) fn integer_constant_branches(file: &File, expression: ExprId) -> Opti
     }
 }
 
+/// Whether every value of `expression` is a literal, possibly signed. Only a literal narrows to
+/// `Byte` or `Short`: kotlinc types an operator expression such as `1 + 2` as `Int` or `Long`.
+pub(super) fn denotes_integer_literal(file: &File, expression: ExprId) -> bool {
+    if let Some(branches) = integer_constant_branches(file, expression) {
+        return branches
+            .into_iter()
+            .all(|branch| denotes_integer_literal(file, branch));
+    }
+    match file.expr(expression) {
+        Expr::IntLit(_) => true,
+        Expr::Unary {
+            op: UnOp::Plus | UnOp::Neg,
+            operand,
+        } => denotes_integer_literal(file, *operand),
+        _ => false,
+    }
+}
+
 /// Recognize and safely fold the integer-constant syntax accepted at call sites.
 ///
 /// This is deliberately the one AST walk used by both lightweight signature inference and the full

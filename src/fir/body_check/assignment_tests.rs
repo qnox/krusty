@@ -26,9 +26,9 @@ fn first_statement_call(body: &FirBody) -> &FirCall {
 }
 
 #[test]
-fn nullable_narrow_integer_constant_expression_retains_numeric_conversion() {
+fn nullable_long_integer_constant_expression_retains_numeric_conversion() {
     let (body, _) =
-        checked_function_body("fun convert() { val value: Byte? = 1 + 1 }\n", "convert");
+        checked_function_body("fun convert() { val value: Long? = 1 + 1 }\n", "convert");
     let FirExprKind::Block { statements, .. } = &body
         .expr(root_expression(&body))
         .expect("function block")
@@ -43,11 +43,11 @@ fn nullable_narrow_integer_constant_expression_retains_numeric_conversion() {
     else {
         panic!("first statement must be the converted local")
     };
-    assert_eq!(ty.get(), Ty::nullable(Ty::Byte));
+    assert_eq!(ty.get(), Ty::nullable(Ty::Long));
     assert!(matches!(
         conversion.map(|conversion| conversion.kind),
         Some(FirConversionKind::NumericConversion { to })
-            if to.get() == Ty::nullable(Ty::Byte)
+            if to.get() == Ty::nullable(Ty::Long)
     ));
 }
 

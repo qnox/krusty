@@ -348,6 +348,7 @@ impl Checker<'_> {
         self.annotation_argument_depth += 1;
         let actual = self.check_annotation_value_expression(scope, argument, expected);
         self.annotation_argument_depth -= 1;
+        let actual = self.recorded_expression_type_for_expected(scope, argument, actual, expected);
         self.expect_assignable(expected, actual, self.span(argument), "annotation argument");
     }
 

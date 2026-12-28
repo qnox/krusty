@@ -135,3 +135,17 @@ fun box(): String {
 ";
     common::expect_box_same_as_kotlinc(source, "projected_array_expectation");
 }
+
+#[test]
+fn an_integer_operator_expression_is_int_or_long_and_never_byte_or_short() {
+    let source = "annotation class T(val ms: Long = 0, val b: Byte = 0, val s: Short = 0)\n\
+                  @T(5 * 60 * 1000, 1 + 2, -(3 * 4))\n\
+                  class A\n\
+                  val b: Byte = 1 + 2\n\
+                  val s: Short = -(3 * 4)\n\
+                  val literal: Byte = -1\n\
+                  val long: Long = 5 * 60 * 1000\n\
+                  val nullable: Byte? = 1 + 1\n\
+                  fun negated(): Byte? = 1.unaryMinus()\n";
+    common::assert_error_blocks_match_kotlinc(&[("test.kt", source)], &[]);
+}
