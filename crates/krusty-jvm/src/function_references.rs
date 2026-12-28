@@ -1775,6 +1775,7 @@ fn fusable_conversions(ir: &IrFile) -> krusty::fx_hash::HashMap<usize, usize> {
             krusty::ir::IrCallableReferenceTarget::Module(_)
                 | krusty::ir::IrCallableReferenceTarget::Local { .. }
                 | krusty::ir::IrCallableReferenceTarget::External { .. }
+                | krusty::ir::IrCallableReferenceTarget::FunctionValueConversion { .. }
                 | krusty::ir::IrCallableReferenceTarget::Classifier {
                     operation: krusty::ir::IrClassifierCallable::EnumValueOf,
                     ..
@@ -1808,7 +1809,12 @@ fn fuse_conversion(
     arity: usize,
     binds_receiver: bool,
 ) -> u32 {
-    let IrExpr::Lambda { sam, .. } = ir.exprs[conversion].clone() else {
+    let IrExpr::Lambda {
+        impl_fn: forwarder,
+        sam,
+        ..
+    } = ir.exprs[conversion].clone()
+    else {
         unreachable!("a fusable conversion is a lambda");
     };
     let mut target = sam.expect("a fusable conversion has its SAM target");
@@ -1868,6 +1874,8 @@ fn fuse_conversion(
     };
     // The reference is now part of the class, not a value of its own.
     ir.exprs[reference] = IrExpr::UnitInstance;
+    // The reference's adapter took over from the method that forwarded to the reference's value.
+    crate::sam_wrappers::drop_replaced_forwarders(ir, &[forwarder]);
     constructed
 }
 

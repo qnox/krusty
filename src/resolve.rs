@@ -300,6 +300,7 @@ mod function_declaration_check;
 mod function_exit;
 pub(crate) mod function_type_parameters;
 mod function_value_conversions;
+pub(crate) use function_value_conversions::SamOperandConversion;
 mod generic_argument_bounds;
 mod generic_call_bindings;
 mod if_expression;
@@ -1292,6 +1293,8 @@ fn delegated_getvalue_ret_for_signature(
 pub(crate) struct ResolvedSamConversion {
     pub signature: crate::symbol_resolver::SamSignature,
     pub source_suspend: bool,
+    /// The function-value conversion the converted value takes before the interface wraps it.
+    pub operand: Option<function_value_conversions::SamOperandConversion>,
 }
 
 /// Result of typechecking a file: the type assigned to every expression node.
@@ -2857,6 +2860,8 @@ pub enum ExprLowering {
     /// selected the classifier and validated the argument against its abstract method; lowering only
     /// realizes that exact interface target.
     SamConstructor {
+        /// The constructor's operand and the function-value conversion it takes first.
+        operand: Option<(ExprId, function_value_conversions::SamOperandConversion)>,
         result: Ty,
         sam: Box<crate::symbol_resolver::SamSignature>,
         /// The operand's own callable view is `suspend`. The interface method's suspension is
@@ -23895,6 +23900,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
     );
     let generated_class_names = fragment.settle_generated_class_names(
         file,
+        function_value_conversions::converted_sam_operands(&resolved_sam_conversions, &expr_lowers),
         &selected_function_value_conversions,
         contract_descriptions,
         &expr_lowers,

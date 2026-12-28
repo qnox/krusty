@@ -269,7 +269,6 @@ fullValueClasses/inapplicableTypes.kt
 fullValueClasses/kt70461.kt
 funInterface/castFromAny.kt
 funInterface/funInterfaceTypealias.kt
-funInterface/funInterfaceWithSuspendMethod.kt
 funInterface/inlinedSamWrapper.kt
 funInterface/kt79092-sam.kt
 funInterface/nonAbstractMethod.kt
@@ -526,7 +525,6 @@ safeCall/parenthesizedSafeCallsAndOperators.kt
 safeCall/primitive.kt
 safeCall/safeCallOnLong.kt
 sam/constructors/sameWrapperClass2.kt
-sam/constructors/suspendSamConstructorAdaptation.kt
 sam/kt64116.kt
 sam/samWithNullableUpperBound.kt
 sam/topLevelConversions.kt
@@ -542,8 +540,6 @@ strings/rawStringsWithManyQuotes.kt
 strings/trimOptimization.kt
 super/enclosedVar.kt
 super/kt14243_prop.kt
-suspendConversion/chainedFunSuspendConversionForSimpleExpression.kt
-suspendConversion/suspendAndFunConversionInDisabledMode.kt
 suspendConversion/suspendConversionNullableCCE.kt
 syntheticAccessors/inline.kt
 traits/doubleGenericDiamond.kt
@@ -557,7 +553,6 @@ typealias/localTypeAliases.kt
 typealias/nestedTypeAliasesAndTypeArguments.kt
 typealias/typeAliasInAnonymousObjectType.kt
 unit/kt4265.kt
-unitConversion/unitConversionWithKotlinSam.kt
 unitConversion/unitConversionWithSamSubtype.kt
 unsignedTypes/implicitIntegerCoercionNamedArg.kt
 unsignedTypes/inUnsignedRange.kt
