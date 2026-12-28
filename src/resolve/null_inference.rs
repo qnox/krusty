@@ -41,6 +41,72 @@ impl Checker<'_> {
         })
     }
 
+    /// A selected call whose only evidence for some `T` is a possibly-null value passed as
+    /// `T & Any` cannot infer `T`, and kotlinc rejects the argument against the uninferred
+    /// parameter. Reports both and returns whether the call was rejected.
+    pub(super) fn report_nullable_only_evidence(
+        &mut self,
+        call: ExprId,
+        selected: &crate::libraries::FunctionInfo,
+        args: &[ExprId],
+        argument_names: Option<&[Option<String>]>,
+    ) -> bool {
+        let Some(signature) = selected.generic_sig.as_ref() else {
+            return false;
+        };
+        let explicit_type_args = self
+            .file
+            .call_type_args
+            .get(&call.0)
+            .map_or(0, |syntax| syntax.arguments.len());
+        let trailing_lambda = self.file.call_has_trailing_lambda.contains(&call.0);
+        let Some(mapped) = unshaped_lambdas::argument_signature_parameters(
+            selected,
+            args,
+            argument_names,
+            trailing_lambda,
+        ) else {
+            return false;
+        };
+        // A bare `null` is the null check's to report.
+        let passes_nullable_value = mapped.iter().any(|&(parameter, argument)| {
+            let actual = self.expr_types[argument.0 as usize];
+            !Self::null_only_type(actual)
+                && signature.params.get(parameter).is_some_and(|declared| {
+                    matches!(declared.kind(), TyKind::DefinitelyNotNull(formal)
+                        if formal.ty_param_name().is_some())
+                })
+                && !self.receiver_is_assignable(actual, Ty::obj("kotlin/Any"))
+        });
+        if explicit_type_args != 0 || !passes_nullable_value {
+            return false;
+        }
+        let actuals = mapped
+            .iter()
+            .enumerate()
+            .map(|(source, &(parameter, argument))| {
+                let actual = self.expr_types[argument.0 as usize];
+                (source, parameter, actual, self.file.is_spread_arg(argument))
+            })
+            .collect::<Vec<_>>();
+        let sources = mapped
+            .iter()
+            .map(|&(_, argument)| argument)
+            .collect::<Vec<_>>();
+        let Some(contradictions) = self.argument_contradictions(
+            signature,
+            &actuals,
+            &[],
+            selected.call_sig.vararg_index,
+            &sources,
+            Self::generic_callable_header(&selected.callable.name, selected),
+        ) else {
+            return false;
+        };
+        self.report_argument_contradictions(call, contradictions);
+        true
+    }
+
     pub(super) fn dnn_inference_formal_for_parameter(
         signature: &crate::libraries::GenericSig,
         parameter: usize,

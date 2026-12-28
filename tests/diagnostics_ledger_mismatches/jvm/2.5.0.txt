@@ -316,7 +316,6 @@ compiler/testData/diagnostics/tests/arguments/argumentsOfJavaAnnotation.kt
 compiler/testData/diagnostics/tests/arguments/default.kt
 compiler/testData/diagnostics/tests/arguments/destructuring.kt
 compiler/testData/diagnostics/tests/arguments/destructuringOld.kt
-compiler/testData/diagnostics/tests/arguments/dnnMismatch.kt
 compiler/testData/diagnostics/tests/arguments/fieldPlusAssign.kt
 compiler/testData/diagnostics/tests/arguments/genericVarargInferredToNothing.kt
 compiler/testData/diagnostics/tests/arguments/genericVarargInferredToNullableNothing.kt
@@ -2715,7 +2714,6 @@ compiler/testData/diagnostics/tests/inference/starApproximationFlexible.kt
 compiler/testData/diagnostics/tests/inference/substitutions/substitutionOfTypeEnhancement.kt
 compiler/testData/diagnostics/tests/inference/tooEagerSmartcast.kt
 compiler/testData/diagnostics/tests/inference/typeInferenceExpectedTypeMismatch.kt
-compiler/testData/diagnostics/tests/inference/typeMismatchOnUninferred.kt
 compiler/testData/diagnostics/tests/inference/underscoredInEnumMap.kt
 compiler/testData/diagnostics/tests/inference/underscoredTypeArgumentInErroneousCall.kt
 compiler/testData/diagnostics/tests/inference/underscoredTypeInForbiddenPositions.kt
