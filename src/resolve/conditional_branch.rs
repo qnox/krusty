@@ -81,8 +81,7 @@ fn declared_expectation_keeps_literals(
         .is_some_and(|parent| {
             parent.declared && matches!(checker.file.expr(parent.expression), Expr::Block { .. })
         });
-    let Some(expected) = usable_expected(scope, expected).filter(|_| declared && !forwarded)
-    else {
+    let Some(expected) = usable_expected(scope, expected).filter(|_| declared && !forwarded) else {
         return false;
     };
     let target = expected.non_null();
