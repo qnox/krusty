@@ -609,7 +609,7 @@ fn attach_synth_nullability(
     let desc = |t: Ty| krusty::jvm::names::type_descriptor(t);
     // A reference type (descriptor `L…;`/`[…`) gets `@NotNull` unless it is `Ty::Nullable`, then
     // `@Nullable`; a primitive gets no annotation.
-    let ann = |t: Ty| nullability_annotation(field_nullability_kind(t));
+    let ann = |t: Ty| nullability_annotation(field_nullability_kind(ir, t));
     // Interfaces have accessors but no backing fields. The annotation targets the PHYSICAL field
     // (`result$1` when mangled away from a same-named hoisted companion static). The constructor
     // prefix's fields and other compiler-generated storage are not annotated.
@@ -620,7 +620,7 @@ fn attach_synth_nullability(
             if !field_visibility::publishes_field_nullability(c, index) {
                 continue;
             }
-            if let Some(a) = declared_field_annotation(c, index) {
+            if let Some(a) = declared_field_annotation(ir, c, index) {
                 cw.set_field_nullability(
                     &instance_field_jvm_name(ir, run, c, index),
                     &desc(jvm_value_ty(&f.ty)),
@@ -698,7 +698,7 @@ fn attach_synth_nullability(
             // `copy`'s parameters mirror the primary-constructor properties, so each reference param
             // takes the SAME `@NotNull`/`@Nullable` annotation kotlinc puts on the constructor's.
             let copy_params: Vec<Option<&str>> = (0..data_fields.len())
-                .map(|index| declared_property_annotation(c, index))
+                .map(|index| declared_property_annotation(ir, c, index))
                 .collect();
             cw.set_method_nullability(
                 &function.name,
@@ -726,7 +726,7 @@ fn attach_synth_nullability(
             );
         }
         for i in 0..data_fields.len() {
-            if let Some(a) = declared_property_annotation(c, i) {
+            if let Some(a) = declared_property_annotation(ir, c, i) {
                 let fid = ir
                     .data_class_member(c.fq_name_id(), IrDataClassMemberRole::Component(i as u32))
                     .expect("a data-class component records its generated identity");
@@ -1890,7 +1890,7 @@ fn emit_class(
             // the local `type_parameter` above is the `Signature` attribute's spelling, a wider source
             // that must not become a second answer to the same question.
             let field_ann = field_visibility::publishes_field_nullability(c, field_index)
-                .then(|| declared_field_annotation(c, field_index))
+                .then(|| declared_field_annotation(ir, c, field_index))
                 .flatten();
             // A class regenerated from an inline declaration is copied: kotlinc visits every field
             // (name and descriptor only) before the constructor body introduces field refs. A
@@ -2779,7 +2779,7 @@ fn emit_enum_class(
         field_table.before_instance_field(ir, c, f, &signature_formatter, &mut cw);
         let physical_name = instance_field_jvm_name(ir, env.run, c, field_index);
         let nullability = (!f.is_lateinit())
-            .then(|| declared_field_annotation(c, field_index))
+            .then(|| declared_field_annotation(ir, c, field_index))
             .flatten();
         let access = field_visibility::declared_field_access(c, field_index, false);
         let signature = signature_formatter

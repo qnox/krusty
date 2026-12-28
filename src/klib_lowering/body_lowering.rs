@@ -525,6 +525,15 @@ pub(super) trait CallLinker {
         Ok(None)
     }
 
+    /// The name this unit gives the class private to its file `signature`. Template linkers
+    /// lower no such class.
+    fn file_private_class_name(
+        &self,
+        _signature: &crate::metadata::klib_ir::KlibIrSignature,
+    ) -> Option<crate::types::TypeName> {
+        None
+    }
+
     fn link_local_function(
         &mut self,
         _ir: &mut IrFile,
@@ -921,6 +930,8 @@ pub(super) struct BodyLowering<'a> {
     /// `nested_reads` was computed for this body's statements, so a local absent from it is known
     /// to be captured by no nested declaration.
     frame_values_recorded: bool,
+    /// Whether this body is a closure's own, lowered inside the body that declares it.
+    nested_closure: bool,
 }
 
 impl<'a> BodyLowering<'a> {
@@ -964,6 +975,7 @@ impl<'a> BodyLowering<'a> {
             frame_stores: HashMap::default(),
             lowered_stores: HashSet::default(),
             frame_values_recorded: false,
+            nested_closure: false,
         })
     }
 
