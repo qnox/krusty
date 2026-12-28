@@ -47,6 +47,7 @@ mod fake_overrides;
 mod file_private_functions;
 mod host_imports;
 mod inherited_defaults;
+mod intrinsic_lookups;
 mod js_externals;
 #[cfg(test)]
 pub(crate) use fake_overrides::derive_emitted_body;
@@ -61,6 +62,7 @@ mod outside_members;
 mod pending_bodies;
 use pending_bodies::{lower_pending_body, PendingBody, PendingInitialization};
 mod private_members;
+use private_members::register_class_method;
 mod program_linking;
 mod replacement;
 mod sam_placement;
@@ -1191,17 +1193,14 @@ impl<'s> CallLinker for Linker<'_, 's> {
         Option<super::continuation_intrinsics::ContinuationIntrinsicCall>,
         KlibBodyDeclineReason,
     > {
-        let identity = match self
-            .sources
-            .bodies
-            .linked_origin(&self.active_module, signature)
-        {
-            KlibCalleeOrigin::Exact(identity) => identity,
-            // An intrinsic is a positive fact about one exact declaration; the call's own
-            // linking reports the canonical producer-origin ambiguity.
-            KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => return Ok(None),
-        };
-        self.sources.callees.continuation_intrinsic(&identity)
+        self.selected_continuation_intrinsic(signature)
+    }
+
+    fn coroutine_context(
+        &self,
+        signature: &KlibDeclarationSignature,
+    ) -> Result<bool, KlibBodyDeclineReason> {
+        self.selected_coroutine_context(signature)
     }
 
     fn unintercepted_suspension(
@@ -1209,19 +1208,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
         signature: &KlibDeclarationSignature,
     ) -> Result<Option<super::body_lowering::UninterceptedSuspensionCall>, KlibBodyDeclineReason>
     {
-        let identity = match self
-            .sources
-            .bodies
-            .linked_origin(&self.active_module, signature)
-        {
-            KlibCalleeOrigin::Exact(identity) => identity,
-            // An intrinsic is a positive fact about one exact declaration; the call's own
-            // linking reports the canonical producer-origin ambiguity.
-            KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => return Ok(None),
-        };
-        self.sources
-            .callees
-            .unintercepted_suspension(&identity, self.sources.bodies)
+        self.selected_unintercepted_suspension(signature)
     }
 
     fn sam_declaration(
@@ -1441,8 +1428,12 @@ impl<'s> CallLinker for Linker<'_, 's> {
         fake_overrides::inherited_local_member(self, callee)
     }
 
-    fn inherited_member(&self, callee: &KlibIrSignature) -> Option<KlibIrSignature> {
+    fn inherited_member(&self, callee: &KlibIrSignature) -> fake_overrides::Inherited {
         fake_overrides::inherited_member(self, callee)
+    }
+
+    fn file_private_class_name(&self, signature: &KlibIrSignature) -> Option<TypeName> {
+        super::same_library_class::classifier_name(&self.active_module, signature)
     }
 
     fn link_local_function(
@@ -1659,6 +1650,16 @@ impl<'s> CallLinker for Linker<'_, 's> {
         self.static_storage(ir, field)
     }
 
+    fn field_getter(
+        &mut self,
+        function: &KlibIrSymbol,
+        field: &KlibIrSymbol,
+    ) -> Option<KlibIrSymbol> {
+        self.sources
+            .bodies
+            .module_property_getter_of_field(&self.active_module, function, field)
+    }
+
     fn singleton(
         &mut self,
         ir: &mut IrFile,
@@ -1841,54 +1842,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
         getter: &KlibIrSignature,
         property: &KlibIrSymbol,
     ) -> Result<EmittedProperty, KlibBodyDeclineReason> {
-        let &KlibIrSignature::FileLocal { file, slot } = getter else {
-            return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                "a property private to its file whose getter is not file-local",
-            ));
-        };
-        let identity = match self.file_local_origin(file, slot) {
-            KlibCalleeOrigin::Exact(identity) => identity,
-            KlibCalleeOrigin::Missing => {
-                return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                    "a property private to its file whose getter no library declares",
-                ))
-            }
-            KlibCalleeOrigin::Ambiguous => {
-                return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                    "a property private to its file whose getter several libraries declare",
-                ))
-            }
-        };
-        let Some(name) =
-            self.sources
-                .bodies
-                .top_level_property_name(&identity.module, property, getter)
-        else {
-            return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                "a property private to its file that no single property declares with its getter",
-            ));
-        };
-        let name = Box::<str>::from(name);
-        let linked = self.link_local_function(ir, getter)?;
-        let Callee::Local {
-            function: getter, ..
-        } = linked.callee
-        else {
-            return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                "a property private to its file whose getter is not a function of this unit",
-            ));
-        };
-        if linked.receiver.is_some() || !linked.params.is_empty() {
-            return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                "a property private to its file whose getter takes a receiver or parameters",
-            ));
-        }
-        Ok(EmittedProperty {
-            name,
-            getter,
-            owner: None,
-            ret: linked.ret,
-        })
+        self.link_declared_file_private_property(ir, getter, property)
     }
 
     fn link_reflected_accessor(
@@ -2335,29 +2289,6 @@ impl<'s> Linker<'_, 's> {
         })
     }
 
-    /// The exact declaration of the `indices` getter a loop calls, which dependency preparation
-    /// reached as the loop's edge.
-    fn indices_getter_identity(
-        &self,
-        getter: &KlibAccessorIdSignature,
-    ) -> Result<KlibDependencyCallable, KlibBodyDeclineReason> {
-        let signature = KlibDeclarationSignature::Accessor(getter.clone());
-        match self
-            .sources
-            .bodies
-            .callee_origin(&self.active_module, &signature)
-        {
-            KlibCalleeOrigin::Exact(identity) => Ok(identity),
-            // Dependency preparation omitted this getter's edge: the loop is not one this unit counts.
-            KlibCalleeOrigin::Missing => Err(KlibBodyDeclineReason::UnsupportedOperation(
-                "a `for` loop over an `indices` getter without a provider declaration",
-            )),
-            KlibCalleeOrigin::Ambiguous => Err(KlibBodyDeclineReason::AmbiguousCalleeOrigin(
-                Box::new(getter.property().clone()),
-            )),
-        }
-    }
-
     /// A call of the value class member `selected`, which this unit emits as a member of its
     /// materialized class.
     fn value_member(
@@ -2742,15 +2673,6 @@ impl<'s> Linker<'_, 's> {
             abstract_slot: false,
         });
         Ok(declared)
-    }
-}
-
-/// Record `function` as a method of the materialized `class`, once. A member no class table
-/// numbers (a final or private one) still belongs to its class, so a call of it runs it directly.
-fn register_class_method(ir: &mut IrFile, class: crate::ir::ClassId, function: FunId) {
-    if !ir.classes[class as usize].methods.contains(&function) {
-        ir.classes[class as usize].methods.push(function);
-        ir.note_class_method(class, function);
     }
 }
 

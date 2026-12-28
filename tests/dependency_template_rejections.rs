@@ -26,12 +26,6 @@ pub(super) const DECLINED_REQUIRED_INLINE_BODY: Case = Case {
 pub(super) const STDLIB_SUSPEND_EXTENSION: &str =
     include_str!("box_regressions/stdlibSuspendExtension.kt");
 
-/// The reified check inside the stdlib sequence template remains unresolved in its inner lambda.
-pub(super) const STDLIB_SEQUENCE_FILTER: Case = Case {
-    stem: "stdlibSequenceFilter",
-    source: include_str!("fixtures/stdlibSequenceFilter.kt"),
-};
-
 /// Check the result of the same stdlib template against kotlinc.
 pub(super) fn verify_stdlib_inline_with_kotlinc(stem: &str, source: &str) {
     let stdlib = super::common::stdlib_jar();
@@ -50,23 +44,6 @@ pub(super) fn verify_stdlib_inline_with_kotlinc(stem: &str, source: &str) {
         super::common::run_box(&classes, &entry, &[stdlib]),
         Some("OK".to_owned()),
         "pinned kotlinc must run {stem}"
-    );
-}
-
-/// Compare the complete decline while ignoring provider-local type parameter numbering.
-#[track_caller]
-pub(super) fn assert_stdlib_sequence_filter_declines(
-    outcome: &super::box_lane::Outcome,
-    operation: &str,
-) {
-    let super::box_lane::Outcome::Declined(reason) = outcome else {
-        panic!("the stdlib sequence filter's type test must decline, got {outcome:?}");
-    };
-    assert_eq!(
-        renumber_type_parameters(reason, &mut Vec::new()),
-        format!(
-            r#"{operation} against `TyParam("\0tp0", Nullable(Obj(TypeName("kotlin/Any"), [])))`"#
-        ),
     );
 }
 

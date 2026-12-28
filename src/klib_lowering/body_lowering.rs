@@ -260,6 +260,15 @@ pub(super) trait CallLinker {
         Ok(None)
     }
 
+    /// Whether this linker's selected declaration of `callee` is the `coroutineContext`
+    /// intrinsic, which a body realizes as a read of its own continuation's context.
+    fn coroutine_context(
+        &self,
+        _callee: &crate::libraries::KlibDeclarationSignature,
+    ) -> Lowered<bool> {
+        Ok(false)
+    }
+
     /// What decides whether a call of an inline function never returns. A linker that expands
     /// no dependency inline function proves none.
     fn inline_completion(&self) -> &dyn termination::InlineCompletion {
@@ -501,8 +510,8 @@ pub(super) trait CallLinker {
     fn inherited_member(
         &self,
         _callee: &crate::metadata::klib_ir::KlibIrSignature,
-    ) -> Option<crate::metadata::klib_ir::KlibIrSignature> {
-        None
+    ) -> Result<Option<crate::metadata::klib_ir::KlibIrSignature>, KlibBodyDeclineReason> {
+        Ok(None)
     }
 
     /// The function a file-local call invokes: a top-level function private to the lowered
@@ -514,6 +523,15 @@ pub(super) trait CallLinker {
         _callee: &crate::metadata::klib_ir::KlibIrSignature,
     ) -> Lowered<Option<crate::metadata::klib_ir::KlibIrSignature>> {
         Ok(None)
+    }
+
+    /// The name this unit gives the class private to its file `signature`. Template linkers
+    /// lower no such class.
+    fn file_private_class_name(
+        &self,
+        _signature: &crate::metadata::klib_ir::KlibIrSignature,
+    ) -> Option<crate::types::TypeName> {
+        None
     }
 
     fn link_local_function(
@@ -583,6 +601,16 @@ pub(super) trait CallLinker {
         _field: &KlibIrSymbol,
     ) -> Lowered<Option<StaticField>> {
         Ok(None)
+    }
+
+    /// The getter of the class property whose backing field is `field`, for a body that reads the
+    /// field of a class this unit does not materialize. A linker that knows none says so.
+    fn field_getter(
+        &mut self,
+        _function: &KlibIrSymbol,
+        _field: &KlibIrSymbol,
+    ) -> Option<KlibIrSymbol> {
+        None
     }
 
     /// Proves that `classifier` is a dependency object, whose value a body may read, and
@@ -907,6 +935,8 @@ pub(super) struct BodyLowering<'a> {
     /// `nested_reads` was computed for this body's statements, so a local absent from it is known
     /// to be captured by no nested declaration.
     frame_values_recorded: bool,
+    /// Whether this body is a closure's own, lowered inside the body that declares it.
+    nested_closure: bool,
 }
 
 impl<'a> BodyLowering<'a> {
@@ -952,6 +982,7 @@ impl<'a> BodyLowering<'a> {
             frame_stores: HashMap::default(),
             lowered_stores: HashSet::default(),
             frame_values_recorded: false,
+            nested_closure: false,
         })
     }
 
@@ -1049,7 +1080,18 @@ impl<'a> BodyLowering<'a> {
                 if let Some(qualifier) = super_qualifier {
                     (self.super_call(qualifier, access, ty)?, ty)
                 } else {
-                    (self.call(access, ty)?, ty)
+                    let call = self.call(access, ty)?;
+                    // A result the producer wrote at the top type keeps the type the call applied.
+                    let ty = match self.ir.expr(call) {
+                        IrExpr::Call { callee, .. } => match &**callee {
+                            Callee::External { ret, .. } => {
+                                call_result_types::narrowed_top_result(ty, *ret)
+                            }
+                            _ => ty,
+                        },
+                        _ => ty,
+                    };
+                    (call, ty)
                 }
             }
             KlibIrExprKind::Return { target, value } => {
@@ -1102,10 +1144,34 @@ impl<'a> BodyLowering<'a> {
                 }
                 if !super::closure_forms::unbound_rich_reference(&expression.kind)
                     && !super::closure_forms::adapted_rich_reference(self.arena, expression)
+                    && !super::closure_forms::inlined_declaration_reference(self.arena, expression)
                 {
                     return unsupported("a bound or reflective rich function reference");
                 }
                 let ty = self.ty(expression, "closure")?;
+                // A reference to a declaration is typed as its reflective function class, which
+                // applies the function type's parameters and result; its inlined wrapper is the
+                // function of that function type.
+                let ty = match ty.kind() {
+                    crate::types::TyKind::Obj(_, arguments)
+                        if !arguments.is_empty()
+                            && super::closure_forms::inlined_declaration_reference(
+                                self.arena, expression,
+                            ) =>
+                    {
+                        let (result, parameters) =
+                            arguments.split_last().expect("a non-empty application");
+                        if self.arena.function(*invoke).base.flags
+                            & crate::metadata::function_flags::IS_SUSPEND
+                            != 0
+                        {
+                            Ty::fun_suspend(parameters.to_vec(), *result)
+                        } else {
+                            Ty::fun(parameters.to_vec(), *result)
+                        }
+                    }
+                    _ => ty,
+                };
                 let crate::types::TyKind::Fun(signature) = ty.kind() else {
                     // A lambda converted to a functional interface implements the interface's
                     // one abstract method, the declaration the reference overrides.
@@ -1126,7 +1192,13 @@ impl<'a> BodyLowering<'a> {
                         if overridden.kind
                             == crate::metadata::klib_ir::KlibIrSymbolKind::Function =>
                     {
-                        if signature.suspend {
+                        // A reference to a declaration overrides the invocation its reflective
+                        // function class inherits.
+                        if super::closure_forms::inlined_declaration_reference(
+                            self.arena, expression,
+                        ) {
+                            super::klib_types::reference_invocation_arity(invoke, signature.suspend)
+                        } else if signature.suspend {
                             super::klib_types::suspend_function_invocation_arity(invoke)
                         } else {
                             super::klib_types::function_invocation_arity(invoke)
@@ -1218,11 +1290,13 @@ impl<'a> BodyLowering<'a> {
             }
             // A composite is a block that opens no scope: the variables it declares stay visible
             // after it. A body's locals are declared by their symbols, so the block lowers as a
-            // block does.
-            KlibIrExprKind::Composite {
-                statements,
-                origin: None,
-            } => {
+            // block does. A destructuring declaration is one: its temporary and the variables it
+            // binds are plain declarations in order.
+            KlibIrExprKind::Composite { statements, origin }
+                if origin
+                    .as_deref()
+                    .is_none_or(|origin| origin == "DESTRUCTURING_DECLARATION") =>
+            {
                 self.ty(expression, "composite block")?;
                 return self.block(statements);
             }

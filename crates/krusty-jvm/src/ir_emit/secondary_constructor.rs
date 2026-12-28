@@ -85,7 +85,7 @@ impl SecondaryDeclaration {
                     .named_params
                     .iter()
                     .zip(jvm_tys(&constructor.params))
-                    .map(|((_, semantic), physical)| declared_annotation(*semantic, physical))
+                    .map(|((_, semantic), physical)| declared_annotation(ir, *semantic, physical))
                     .collect()
             };
         Self {
@@ -425,21 +425,23 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
             if let Some(line) = delegation_line {
                 sctor.mark_line(line);
             }
-            for &statement in &sc.delegate_prelude {
-                e.emit(statement, &mut sctor);
-            }
             let forwarded = if forwards_owner_prefix {
                 forwarded_prefix_tys.as_slice()
             } else {
                 &[]
             };
-            e.emit_constructor_delegation_arguments(
-                &delegate_args,
-                &target_params,
-                forwarded,
-                None,
-                &mut sctor,
-            );
+            e.with_implicit_callable_scope(|e| {
+                for &statement in &sc.delegate_prelude {
+                    e.emit(statement, &mut sctor);
+                }
+                e.emit_constructor_delegation_arguments(
+                    &delegate_args,
+                    &target_params,
+                    forwarded,
+                    None,
+                    &mut sctor,
+                );
+            });
             target_jvm_tys.splice(0..0, forwarded.iter().copied());
             let target_prefix_count = if delegates_to_this {
                 forwarded.len()
