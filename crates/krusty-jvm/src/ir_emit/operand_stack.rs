@@ -34,6 +34,14 @@ pub(super) enum KeptSmartCasts {
     CallReceivers { call: u32, leading: usize },
 }
 
+/// The last operand that cannot carry the operands below it: an invoke of an inline lambda
+/// parameter returning a scalar, or an operand that reads such an invoke's result through casts.
+#[derive(Clone, Copy)]
+enum LastInvoke {
+    Scalar(Ty),
+    Within(u32),
+}
+
 impl Emitter<'_> {
     /// What a consumer that materializes `expression` at its own exact physical slot reads in its
     /// place. A smart cast is kotlinc's `IMPLICIT_CAST`, which its JVM codegen emits as the
@@ -379,9 +387,9 @@ impl Emitter<'_> {
         // the ones after it are evaluated onto the stack once the prefix is reloaded, as the
         // reference compiler's stack fixing saves just what is live at the suspension.
         let spilled = self.operand_prefix_end(ops);
-        if let Some(scalar) = self.inlined_invoke_scalar_result(default_plan, ops, spilled) {
+        if let Some(last) = self.last_inlined_invoke(default_plan, ops, spilled) {
             let (_, held) =
-                self.sequence_operands_across_inlined_invoke(ops, scalar, operand_use, code, adapt);
+                self.sequence_operands_across_inlined_invoke(ops, last, operand_use, code, adapt);
             self.release_operand_spills(&held);
             return;
         }
@@ -418,18 +426,53 @@ impl Emitter<'_> {
             .unwrap_or(0)
     }
 
-    /// The scalar type of the last spilled operand when it is an invoke of an inline lambda
-    /// parameter in a body kept for inlining and a prefix of operands is held below it.
-    fn inlined_invoke_scalar_result(
+    /// Whether `value` is a binary operation whose operands are pushed across an inlined invoke.
+    pub(super) fn binary_operands_cross_inlined_invoke(&self, value: u32) -> bool {
+        let IrExpr::PrimitiveBinOp { lhs, rhs, .. } = *self.ir.expr(value) else {
+            return false;
+        };
+        let ops = [lhs, rhs];
+        let spilled = self.operand_prefix_end(&ops);
+        self.last_inlined_invoke(None, &ops, spilled).is_some()
+    }
+
+    /// The last spilled operand when it is an invoke of an inline lambda parameter in a body kept
+    /// for inlining, or reads one's result through a cast, and a prefix of operands is held below
+    /// it.
+    fn last_inlined_invoke(
         &self,
         default_plan: Option<(u32, &[crate::default_call_operands::DefaultOperandOrigin])>,
         ops: &[u32],
         spilled: usize,
-    ) -> Option<Ty> {
+    ) -> Option<LastInvoke> {
         if default_plan.is_some() || spilled < 2 {
             return None;
         }
-        self.inlined_invoke_scalar(ops[spilled - 1])
+        let last = ops[spilled - 1];
+        match self.inlined_invoke_scalar(last) {
+            Some(scalar) => Some(LastInvoke::Scalar(scalar)),
+            None => self.inlined_invoke_within(last).map(LastInvoke::Within),
+        }
+    }
+
+    /// The invoke of an inline lambda parameter that `e` reads the result of through casts and
+    /// coercions alone, such as a value class's `unbox-impl` of the cast result.
+    fn inlined_invoke_within(&self, e: u32) -> Option<u32> {
+        let mut current = e;
+        loop {
+            if self.is_inlined_invoke(current) {
+                return Some(current);
+            }
+            current = match self.ir.expr(current) {
+                IrExpr::TypeOp { arg, .. } => *arg,
+                IrExpr::Call {
+                    dispatch_receiver: Some(receiver),
+                    args,
+                    ..
+                } if args.is_empty() => *receiver,
+                _ => return None,
+            };
+        }
     }
 
     /// The scalar type of `value` when it is an invoke of an inline lambda parameter in a body kept
@@ -450,6 +493,28 @@ impl Emitter<'_> {
         let result = self.without_implicit_coercions(value);
         self.emit_erased_suspension(value, code);
         self.spill_operand(result, Ty::obj("java/lang/Object"), code)
+    }
+
+    /// Load the erased result held by [`Self::spill_erased_invoke_result`], narrowed to the type
+    /// the invoke has: unboxed for a scalar, cast for a reference. Answers that type.
+    pub(super) fn load_narrowed_invoke_result(
+        &mut self,
+        value: u32,
+        held: (u16, Ty, TemporaryLease),
+        code: &mut CodeBuilder,
+    ) -> Ty {
+        match self.inlined_invoke_scalar(value) {
+            Some(scalar) => {
+                self.load_unboxed_invoke_result(value, held, scalar, code);
+                scalar
+            }
+            None => {
+                load(held.1, held.0, code);
+                let ty = self.value_ty(value);
+                self.narrow_on_stack(held.1, ty, code);
+                ty
+            }
+        }
     }
 
     /// Load the erased result held by [`Self::spill_erased_invoke_result`] and unbox it to `scalar`.
@@ -478,7 +543,7 @@ impl Emitter<'_> {
     fn sequence_operands_across_inlined_invoke<F>(
         &mut self,
         ops: &[u32],
-        scalar: Ty,
+        last: LastInvoke,
         operand_use: OperandUse<'_>,
         code: &mut CodeBuilder,
         mut adapt: F,
@@ -492,32 +557,72 @@ impl Emitter<'_> {
                 .rposition(|&o| self.spills_operand_prefix(o))
                 .map_or(0, |i| i + 1),
         ) - 1;
-        let prefix_types: Vec<Ty> = ops[..invoke]
-            .iter()
-            .enumerate()
-            .map(|(index, &o)| self.emit_sequenced_operand(o, index, operand_use, code))
-            .collect();
-        let mut temps = self.spill_pushed_operands(&prefix_types, code);
-        let result = self.without_implicit_coercions(ops[invoke]);
-        self.emit_erased_suspension(ops[invoke], code);
-        let erased = Ty::obj("java/lang/Object");
-        temps.push(self.spill_operand(result, erased, code));
-        for &(slot, t, _) in &temps[..invoke] {
-            load(t, slot, code);
-            adapt(self, t, code);
-            pushed.push(t);
+        let base = std::mem::take(&mut self.operand_base);
+        let mut prefix_types: Vec<Ty> = base.clone();
+        for (index, &o) in ops[..invoke].iter().enumerate() {
+            self.operand_base = prefix_types.clone();
+            // An earlier invoke below the last is reached the same way: what is pushed is saved
+            // top-first, and loaded back with the invoke's result narrowed to its own type, to be
+            // saved again at the next one.
+            let source = if !prefix_types.is_empty()
+                && self.spills_operand_prefix(o)
+                && self.is_inlined_invoke(self.without_implicit_coercions(o))
+            {
+                let held = self.spill_pushed_operands(&prefix_types, code);
+                let raw = self.spill_erased_invoke_result(o, code);
+                for &(slot, t, _) in &held {
+                    load(t, slot, code);
+                }
+                let result = self.load_narrowed_invoke_result(o, raw, code);
+                let mut leases = held;
+                leases.push(raw);
+                self.release_operand_spills(&leases);
+                result
+            } else {
+                self.emit_sequenced_operand(o, index, operand_use, code)
+            };
+            self.operand_base.clear();
+            prefix_types.push(source);
         }
-        load(erased, temps[invoke].0, code);
-        // The semantic result picks the accessor: an unsigned box is not a `Number`.
-        let semantic = self.value_ty(ops[invoke]);
-        unbox_prim_from(
-            self.cw,
-            code,
-            erased,
-            semantic_scalar_adapter(semantic, scalar),
-        );
-        adapt(self, scalar, code);
-        pushed.push(scalar);
+        let mut temps = self.spill_pushed_operands(&prefix_types, code);
+        let call = match last {
+            LastInvoke::Scalar(_) => self.without_implicit_coercions(ops[invoke]),
+            LastInvoke::Within(call) => call,
+        };
+        let erased = Ty::obj("java/lang/Object");
+        self.emit_erased_suspension(call, code);
+        temps.push(self.spill_operand(call, erased, code));
+        for (position, &(slot, t, _)) in temps[..base.len() + invoke].iter().enumerate() {
+            load(t, slot, code);
+            if position >= base.len() {
+                adapt(self, t, code);
+                pushed.push(t);
+            }
+        }
+        match last {
+            LastInvoke::Scalar(scalar) => {
+                load(erased, temps[base.len() + invoke].0, code);
+                // The semantic result picks the accessor: an unsigned box is not a `Number`.
+                let semantic = self.value_ty(ops[invoke]);
+                unbox_prim_from(
+                    self.cw,
+                    code,
+                    erased,
+                    semantic_scalar_adapter(semantic, scalar),
+                );
+                adapt(self, scalar, code);
+                pushed.push(scalar);
+            }
+            LastInvoke::Within(call) => {
+                // The operand reads the held result where it would have read the invoke's.
+                self.held_invoke_results
+                    .insert(call, (temps[base.len() + invoke].0, erased));
+                let source = self.emit_sequenced_operand(ops[invoke], invoke, operand_use, code);
+                self.held_invoke_results.remove(&call);
+                adapt(self, source, code);
+                pushed.push(source);
+            }
+        }
         for (index, &o) in ops.iter().enumerate().skip(invoke + 1) {
             let source = self.emit_sequenced_operand(o, index, operand_use, code);
             adapt(self, source, code);
@@ -552,12 +657,12 @@ impl Emitter<'_> {
     ) -> Vec<(u16, Ty, TemporaryLease)> {
         if !in_place {
             let spilled = self.operand_prefix_end(ops);
-            if let Some(scalar) = self.inlined_invoke_scalar_result(None, ops, spilled) {
+            if let Some(last) = self.last_inlined_invoke(None, ops, spilled) {
                 // The operands are pushed across the invoke as a call's are, then all saved with
                 // the top of the stack first.
                 let (types, held) = self.sequence_operands_across_inlined_invoke(
                     ops,
-                    scalar,
+                    last,
                     operand_use,
                     code,
                     |_, _, _| {},

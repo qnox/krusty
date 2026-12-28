@@ -301,6 +301,10 @@ impl Emitter<'_> {
     }
 
     pub(super) fn emit_value_expression(&mut self, e: u32, code: &mut CodeBuilder) {
+        if let Some(&(slot, ty)) = self.held_invoke_results.get(&e) {
+            crate::ir_emit::load(ty, slot, code);
+            return;
+        }
         if crate::line_numbers::is_in_place_expansion(self.ir, e) {
             self.mark_suspend_call_line(e, code);
         } else {
