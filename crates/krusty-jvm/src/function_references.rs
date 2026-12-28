@@ -1240,6 +1240,11 @@ fn realize_own_invoke(
             ),
             None => read,
         };
+        if coerced.is_some() {
+            // The carrier stores its bound receiver as an object: the read narrows a storage
+            // slot, which no consumer's own cast stands in for.
+            ir.jvm_storage_coercions.insert(current);
+        }
         if spill_bound_extension_receiver && value == stored - 1 {
             bound_receiver_reads.push(current);
         }
