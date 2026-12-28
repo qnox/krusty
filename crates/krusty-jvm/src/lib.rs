@@ -8,6 +8,7 @@ mod anonymous_context_labels;
 mod anonymous_spread_parameters;
 mod array_casts;
 pub mod backend;
+mod barrier_argument_checks;
 mod bridge_adaptations;
 pub mod bridges;
 mod builtin_member_operations;
