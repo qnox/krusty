@@ -11,7 +11,8 @@ use crate::types::{Ty, TyKind};
 
 pub(crate) mod signature_evaluation;
 
-use super::scope::{NarrowPath, ScopeKind};
+use super::scope::{NarrowPath, PathRoot, ScopeKind};
+use super::stable_path::StablePathRead;
 use super::{Checker, CheckerScope, ExprLowering};
 
 impl Checker<'_> {
@@ -49,6 +50,20 @@ impl Checker<'_> {
         }
         .filter(|names| !names.is_empty())
         .map(Box::new);
+        // A written cast requires no narrowed operand, so kotlinc casts a smart-cast property
+        // at its declared type, and the cast is planned against that type.
+        // A value the narrowing makes a value class of the target's class is the one exception:
+        // kotlinc keeps that narrowed value and writes no cast at all.
+        let narrowed_value_class_of_target = self.ty_is_value_class(operand)
+            && crate::symbol_resolver::resolution_subtype(
+                &self.fed_source(),
+                operand.non_null(),
+                target.non_null(),
+            );
+        let declared_operand = self
+            .declared_property_operand(scope, e, operand)
+            .filter(|_| !narrowed_value_class_of_target);
+        let operand = declared_operand.unwrap_or(operand);
         let erased = self.runtime_cast_erasure(scope, target, safe_cast);
         let same_erased_upper_bound =
             crate::erased_upper_bound::same_erased_upper_bound(&self.fed_source(), operand, target);
@@ -66,8 +81,30 @@ impl Checker<'_> {
                 same_erased_upper_bound,
                 statically_satisfied,
                 parameter_names,
+                declared_operand,
             },
         );
+    }
+
+    /// The declared type of the property the cast `e` reads, when a smart cast narrowed that read
+    /// to `narrowed`.
+    fn declared_property_operand(
+        &self,
+        scope: &CheckerScope<'_>,
+        e: ExprId,
+        narrowed: Ty,
+    ) -> Option<Ty> {
+        let Expr::As { operand, .. } = self.file.expr(e) else {
+            return None;
+        };
+        let path = self.expr_access_path(*operand)?;
+        if path.segments.is_empty() && !matches!(path.root, PathRoot::TopLevel(_)) {
+            return None;
+        }
+        self.lookup_path_narrowing(scope, &path)?;
+        StablePathRead::new(self)
+            .declared_ty(scope, &path)
+            .filter(|declared| *declared != narrowed)
     }
 
     /// The parameter names `written` spells for the function types inside the checked `target`.

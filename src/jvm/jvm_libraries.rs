@@ -528,7 +528,7 @@ impl JvmLibraries {
                 cm,
                 namespace,
                 name,
-                c.paired_common,
+                c.compiler_stdlib,
                 &mut overloads,
             );
         }
@@ -1052,9 +1052,6 @@ impl JvmLibraries {
                             .map(|method| (method, Some(declaration), None))
                     })
                     .chain(meta_constructors.iter().filter_map(|declaration| {
-                        if self.constructor_hidden_at_api(declaration) {
-                            return None;
-                        }
                         let descriptor = declaration.jvm_desc?;
                         ci.methods
                             .iter()
@@ -1276,7 +1273,9 @@ impl JvmLibraries {
                         &member.params,
                     );
                     member.visibility = declaration.params.visibility;
+                    member.annotations = m.annotations.to_vec();
                     member.set_is_primary_constructor(declaration.primary);
+                    member.set_deprecated_hidden(self.constructor_hidden_at_api(declaration));
                     member.call_sig = CallSig::metadata_member(
                         member.params.len(),
                         declaration.params.names.clone(),
@@ -1758,48 +1757,12 @@ impl JvmLibraries {
             let value_underlying = value_class
                 .as_ref()
                 .map(|declaration| declaration.underlying);
-            // Metadata constructors are semantic callables even when no public `<init>` has their
-            // source shape. That happens for a value class itself and for an ordinary class whose
-            // parameter is a value class: JVM storage replaces/hides the primary constructor and only
-            // marker overloads remain public. Publish every missing declaration here. Its empty opaque
-            // emit token says only "the provider has no direct physical method for this declaration";
-            // the selected application is paired with the matching physical marker below resolution.
-            for declaration in meta_constructors.iter() {
-                // A HIDDEN-deprecated declaration was dropped above; never resurrect it here.
-                // Iterating the declarations directly (rather than the filtered param-list
-                // projection) keeps this loop and the hidden filter from ever disagreeing.
-                let signature = &declaration.params;
-                if self.constructor_hidden_at_api(declaration)
-                    || signature.types.len() != signature.names.len()
-                    || signature.types.contains(&Ty::Error)
-                    || constructors.iter().any(|constructor| {
-                        constructor.params.len() == signature.types.len()
-                            && constructor.call_sig.param_names == signature.names
-                    })
-                {
-                    continue;
-                }
-                let mut constructor = LibraryMember::new(
-                    "<init>".to_string(),
-                    signature.types.clone(),
-                    Ty::obj_name(internal_name),
-                    String::new(),
-                );
-                constructor.owner = Some(internal_name);
-                constructor.generic_sig = classifier_facts::classifier_constructor_generic_sig(
-                    &ci.meta.class_type_parameters,
-                    internal_name,
-                    &constructor.params,
-                );
-                constructor.visibility = signature.visibility;
-                constructor.call_sig = CallSig::metadata_member(
-                    constructor.params.len(),
-                    signature.names.clone(),
-                    signature.defaults.to_vec(),
-                    signature.vararg,
-                );
-                constructors.insert(0, constructor);
-            }
+            self.publish_metadata_only_constructors(
+                meta_constructors,
+                &ci.meta.class_type_parameters,
+                internal_name,
+                &mut constructors,
+            );
             // Metadata owns the constructor declarations. Marker/default methods are JVM realization
             // details and never enter `constructors`; couple their opaque descriptor to the matching
             // metadata declaration here, while both the source signature and classfile are available.
@@ -1921,6 +1884,8 @@ impl JvmLibraries {
                     ))
                     .collect::<Vec<_>>(),
             );
+            let (hidden_constructors, mut constructors) =
+                callable_availability::split_hidden_constructors(constructors);
             // The class's own formal type parameters (`Pair` → `[A, B]`), for constructor type-argument
             // inference; empty for a non-generic type.
             let type_params = semantic_class_signature
@@ -2151,6 +2116,7 @@ impl JvmLibraries {
                 supertypes,
                 supertype_templates,
                 constructors,
+                hidden_constructors,
                 hidden_member_properties,
                 hidden_deprecated_callables,
                 declared_callables: Default::default(),
@@ -2262,7 +2228,11 @@ impl JvmLibraries {
         owner: TypeName,
         classifier: &mut LibraryType,
     ) {
-        for constructor in &mut classifier.constructors {
+        for constructor in classifier
+            .constructors
+            .iter_mut()
+            .chain(&mut classifier.hidden_constructors)
+        {
             self.register_external_constructor(owner, constructor);
         }
         let declaration_owner = Some(SemanticCallableOwner::Classifier(owner));
@@ -2712,7 +2682,7 @@ impl JvmLibraries {
                 };
                 crate::libraries::realize_class_name_property(
                     cn,
-                    self.cp.common_metadata_owns(cn),
+                    self.cp.compiler_stdlib_owns(cn),
                     &mut property,
                 );
                 overloads.push(property);
