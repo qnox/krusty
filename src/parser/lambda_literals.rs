@@ -373,14 +373,6 @@ impl Parser<'_> {
             stmts.push(self.parse_stmt());
         }
         self.block_trailing_is_value = saved_block_value;
-        // kotlinc declares a destructured parameter's components ahead of the written body, which
-        // stays a block of its own: its locals end where the body's value is complete, before the
-        // lambda's return.
-        if !destructures.is_empty() {
-            let body_span = Span::new(start.lo, self.tok().span.hi);
-            let written = self.block_with_trailing_value(std::mem::take(&mut stmts), body_span);
-            stmts.push(self.file.add_stmt(Stmt::Expr(written), body_span));
-        }
         // Prepend `val (a, b) = <synthetic-param>` for each destructured parameter (reversed so the
         // first parameter's binding ends up first).
         for (synth, entries, source_props, entry_types, sp) in destructures.into_iter().rev() {
