@@ -1602,26 +1602,22 @@ impl ProductionSignatureSemantics<'_> {
     pub(super) fn dispatched_member_extension_call(
         &self,
         scope: crate::fir::SignatureScope,
-        origin: crate::fir::OriginId,
-        extension_receiver: Ty,
-        spelling: &str,
-        arguments: SignatureMemberExtensionArguments<'_>,
-        constraint: super::super::CallResultConstraint,
-        selection: super::super::MemberExtensionSelection,
+        call: super::super::DispatchedMemberExtension<'_, SignatureMemberExtensionArguments<'_>>,
         demand: &mut crate::fir::SignatureDemand<'_>,
     ) -> Result<
         Option<(crate::fir::ResolvedTy, Option<crate::fir::DeclarationId>)>,
         crate::fir::DiagnosticId,
     > {
+        let spelling = call.spelling;
         for dispatch_receiver in self.signature_dispatch_receivers(scope) {
             let (result, declaration) = match self.signature_member_extension_call(
                 scope,
-                extension_receiver,
+                call.extension_receiver,
                 dispatch_receiver,
                 spelling,
-                arguments,
-                constraint,
-                selection,
+                call.arguments,
+                call.constraint,
+                call.selection,
             ) {
                 SignatureMemberExtensionCallSelection::Selected {
                     result,
@@ -1629,13 +1625,9 @@ impl ProductionSignatureSemantics<'_> {
                 } => (result, declaration),
                 SignatureMemberExtensionCallSelection::None(_) => continue,
                 SignatureMemberExtensionCallSelection::Ambiguous(_) => {
-                    return Err(self.record_ambiguous_member(scope.owner, origin, spelling));
+                    return Err(self.record_ambiguous_member(scope.owner, call.origin, spelling));
                 }
             };
-            crate::trace_compiler!(
-                "signature",
-                "member extension selected name={spelling} extension={extension_receiver:?} dispatch={dispatch_receiver:?} declaration={declaration:?}",
-            );
             let inferred = declaration.filter(|&declaration| {
                 self.headers
                     .stub(declaration)
