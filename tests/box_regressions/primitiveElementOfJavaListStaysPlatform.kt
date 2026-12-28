@@ -11,6 +11,11 @@ fun hashed(v: java.util.Vector<Int>) = v[0].hashCode()
 
 fun shown(v: java.util.Vector<Int>) = v[0].toString()
 
+fun converted(v: java.util.Vector<Double>) = v[0].toInt()
+
+// `Hashtable.get` overrides `Map.get`, so it returns a nullable type, not the platform one.
+fun missing(v: java.util.Hashtable<String, Int>) = "a" + v["a"].toString()
+
 fun failsOnNull(read: () -> Any): Boolean =
     try {
         read()
@@ -30,5 +35,9 @@ fun box(): String {
     chars.setSize(1)
     if (!failsOnNull { prefixed(v) } || !failsOnNull { templated(chars) }) return "appended null"
     if (!failsOnNull { hashed(v) } || shown(v) != "null") return "member"
+    val doubles = java.util.Vector<Double>()
+    doubles.add(Double.NaN)
+    if (converted(doubles) != 0) return "converted"
+    if (missing(java.util.Hashtable<String, Int>()) != "anull") return "missing"
     return if (first == null && second == null) "OK" else "fail"
 }
