@@ -1451,17 +1451,13 @@ fn order_members(found: Vec<FoundMember>) -> Vec<FoundMember> {
         }
     }
     // Stable: each rank keeps the grouped order.
-    grouped.sort_by_key(|(preceding_group, default_group, member)| {
+    grouped.sort_by_key(|(preceding_group, default_group, _)| {
         if *preceding_group {
             0
         } else if *default_group {
             3
-        } else if member.kotlin_declared
-            || member.specification.physical_name == member.specification.source_name
-        {
-            1
         } else {
-            2
+            1
         }
     });
     grouped.into_iter().map(|(_, _, member)| member).collect()
