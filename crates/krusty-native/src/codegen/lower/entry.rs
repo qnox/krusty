@@ -152,6 +152,7 @@ impl<'a> FileLowering<'a> {
             builder.ins().return_(&[]);
             builder.finalize(frontend_config);
         }
+        super::image_symbols::mark_in_image(&mut context.func);
         self.module
             .define_function(entry_id, &mut context)
             .map_err(|error| format!("compiling `{PROGRAM_ENTRY}` ({error})"))?;

@@ -705,15 +705,6 @@ pub struct FirControlTarget {
     pub kind: FirControlTargetKind,
 }
 
-/// One checked interface-delegate value evaluated at an anonymous-object construction site. The
-/// stable delegation ordinal binds it to the resolved classifier plan; the value itself is ordinary
-/// checked FIR, so lowering performs no lexical lookup or source reconstruction.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct FirInterfaceDelegateArgument {
-    pub delegation: u32,
-    pub value: FirExprId,
-}
-
 /// One anonymous-object super-constructor argument evaluated at the construction site and forwarded
 /// through a synthetic constructor parameter. `type_operator_shells` is the number of source casts
 /// and not-null assertions that stay inside the anonymous constructor around that value.
@@ -731,7 +722,6 @@ pub struct FirAnonymousObject {
     /// `order[position]` is the capture field at that constructor position. The same first-use
     /// permutation a local class records on its declaration.
     pub capture_order: Box<[u32]>,
-    pub delegate_arguments: Box<[FirInterfaceDelegateArgument]>,
     pub super_arguments: Box<[FirAnonymousSuperArgument]>,
     /// The declaration's source lines. An object a foreign inline template declares is lowered
     /// after its own file's syntax is gone, so they travel with the checked expression.
