@@ -44,6 +44,7 @@ fun box(): String {
     java.io.File(dir, "b.txt").writeText("")
     java.io.File(dir, "a.txt").writeText("")
     if (nullableResult() == null) return "fail nullable"
+    if (inferredResult().isEmpty()) return "fail inferred"
     constructed()
     constructedInt()
     constructedValueOf()
@@ -59,5 +60,36 @@ fn a_bounded_type_variable_keeps_the_platform_mark_of_its_binding() {
         "PlatformElementBoundedVariable",
         SOURCE,
         "PlatformElementBoundedVariableKt",
+    );
+}
+
+const READS: &str = r#"fun <T : Any> id(t: T): T = t
+
+class C<T : Any>(val v: T)
+
+val propertyResult = id(System.lineSeparator())
+
+fun constructed() = C(System.lineSeparator())
+
+fun constructedInt() = C(Integer.decode("1"))
+
+fun outcome(read: () -> Boolean): String =
+    try {
+        read().toString()
+    } catch (e: Throwable) {
+        e.javaClass.name
+    }
+
+fun box(): String =
+    outcome { propertyResult.isEmpty() } + "," +
+        outcome { constructed().v.isEmpty() } + "," +
+        outcome { constructedInt().v != 1 }
+"#;
+
+#[test]
+fn reads_of_a_bound_platform_value_end_as_kotlinc_ends_them() {
+    assert_eq!(
+        common::expect_box_run_with_stdlib(READS, "PlatformBoundedVariableReads"),
+        common::kotlinc_box_result(READS),
     );
 }

@@ -32802,31 +32802,6 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The value arguments of a selected non-vararg call whose `applied` parameter types are known
-    /// beside the `declared` ones, before the call's type variables are bound. A platform argument
-    /// is committed to non-null only when the declared type excludes null, so the applied type
-    /// alone (`T` bound to `BigDecimal!`) cannot decide it.
-    fn expect_call_args_declared(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        applied: &[Ty],
-        declared: &[Ty],
-        args: &[ExprId],
-        arg_tys: &[Ty],
-    ) {
-        for (i, (&expected, &actual)) in applied.iter().zip(arg_tys).enumerate() {
-            let declared = declared.get(i).copied().unwrap_or(expected);
-            self.expect_call_arg_labeled(
-                scope,
-                ParameterTypeExpectation::new(expected, declared),
-                args[i],
-                actual,
-                false,
-                None,
-            );
-        }
-    }
-
     fn expect_indexed_operator_params(
         &mut self,
         scope: &CheckerScope<'_>,
