@@ -148,18 +148,20 @@ struct VisibilityStatus {
     effective: Visibility,
 }
 
-/// Permissiveness order, most permissive first: `public` > `internal` > `protected` > `private`.
-/// kotlinc instead reports `internal` and `protected` as incomparable (`Visibilities.compare`
-/// returns null). The choice is unreachable here: both live only on class members, a class has a
-/// single superclass, and interface members are always public, so one override can never face an
-/// internal and a protected overridden declaration at once.
-fn permissiveness(visibility: Visibility) -> u8 {
-    match visibility {
-        Visibility::Public | Visibility::PackagePrivate => 0,
-        Visibility::Internal => 1,
-        Visibility::Protected => 2,
-        Visibility::Private => 3,
-    }
+/// The most permissive of the overridden visibilities, as kotlinc folds them in supertype order:
+/// a wider one replaces the running choice, and so does one incomparable with it (`internal`
+/// against `protected`), which only an already invalid program can present, since a class has one
+/// superclass and interface members are public.
+fn widest(overridden: &[Visibility]) -> Visibility {
+    overridden
+        .iter()
+        .copied()
+        .map(Visibility::normalized)
+        .reduce(|widest, next| match widest.compare_permissiveness(next) {
+            Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal) => widest,
+            Some(std::cmp::Ordering::Less) | None => next,
+        })
+        .unwrap_or_default()
 }
 
 impl Status for VisibilityStatus {
@@ -171,14 +173,7 @@ impl Status for VisibilityStatus {
     }
 
     fn inherit(own: Self, overridden: &[Self::Edge]) -> Self {
-        let effective = own.explicit.unwrap_or_else(|| {
-            overridden
-                .iter()
-                .copied()
-                .map(Visibility::normalized)
-                .min_by_key(|visibility| permissiveness(*visibility))
-                .unwrap_or_default()
-        });
+        let effective = own.explicit.unwrap_or_else(|| widest(overridden));
         VisibilityStatus {
             explicit: own.explicit,
             effective,

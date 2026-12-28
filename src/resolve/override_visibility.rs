@@ -100,12 +100,22 @@ impl Checker<'_> {
                     )
             })
             .collect::<Vec<_>>();
+        self.report_function_weakening(class, function, implementation.visibility, &overridden);
+    }
+
+    /// Report `function` when `own` is below the visibility of a member in `overridden`.
+    fn report_function_weakening(
+        &mut self,
+        class: (DeclId, TypeName),
+        function: &FunDecl,
+        own: Visibility,
+        overridden: &[&FunctionInfo],
+    ) {
         let visibilities = overridden
             .iter()
             .map(|candidate| candidate.visibility)
             .collect::<Vec<_>>();
-        let Some((weakening, index)) = weakened_against(implementation.visibility, &visibilities)
-        else {
+        let Some((weakening, index)) = weakened_against(own, &visibilities) else {
             return;
         };
         let candidate = overridden[index];
@@ -118,10 +128,37 @@ impl Checker<'_> {
             .unwrap_or(function.name_span);
         self.report_weakened(
             weakening,
-            implementation.visibility,
+            own,
             (&function.name, self.member_owner_name(class, declaring)),
             span,
         );
+    }
+
+    /// Report an enum entry's method whose written visibility is below that of the enum member it
+    /// overrides. The entry body is a subclass of the enum, so its candidates are the enum's own
+    /// members and those of the enum's supertypes. The entry is no classifier of the source, so
+    /// the overridden member is the one with the method's own parameter types; a method without
+    /// a written visibility inherits one and is never weaker.
+    pub(super) fn check_enum_entry_override_visibility(
+        &mut self,
+        class: (DeclId, TypeName),
+        enum_receiver: Ty,
+        function: &FunDecl,
+        signature: &super::Signature,
+    ) {
+        if !function.is_override() || self.visibility_modifier_span(function.span).is_none() {
+            return;
+        }
+        let direct_supertypes = crate::assignable::with_implicit_any(class.1, vec![enum_receiver]);
+        let candidates = self.override_candidates(&direct_supertypes, &function.name);
+        let overridden = candidates
+            .iter()
+            .filter(|candidate| {
+                candidate.visibility != Visibility::Private
+                    && candidate.semantic_params().as_ref() == signature.params.as_slice()
+            })
+            .collect::<Vec<_>>();
+        self.report_function_weakening(class, function, function.visibility, &overridden);
     }
 
     /// Report each accessor of an overriding property whose visibility is below that of the same

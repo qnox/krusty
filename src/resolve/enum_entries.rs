@@ -455,10 +455,8 @@ impl Checker<'_> {
                 let entry_receiver = scope
                     .this_ty()
                     .expect("an enum entry body has its enum receiver");
-                let entry_owner = type_name_nested_child(
-                    current_owner.expect("enum class must have a source owner"),
-                    &entry.name,
-                );
+                let entry_owner_enum = current_owner.expect("enum class must have a source owner");
+                let entry_owner = type_name_nested_child(entry_owner_enum, &entry.name);
                 let entry_tparams = class_tparams.clone();
                 for (method_index, method) in entry.methods.iter().enumerate() {
                     let (source_member, stable_declaration) =
@@ -476,6 +474,12 @@ impl Checker<'_> {
                             stable_declaration,
                             allow_body_fallback,
                         },
+                    );
+                    checker.check_enum_entry_override_visibility(
+                        (d, entry_owner_enum),
+                        entry_receiver,
+                        method,
+                        &signature,
                     );
                     checker.register_lexical_member(
                         entry_scope,

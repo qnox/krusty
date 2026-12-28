@@ -4468,7 +4468,6 @@ compiler/testData/diagnostics/tests/scopes/kt1579_map_entry.kt
 compiler/testData/diagnostics/tests/scopes/kt1580.kt
 compiler/testData/diagnostics/tests/scopes/kt1738.kt
 compiler/testData/diagnostics/tests/scopes/kt1805.kt
-compiler/testData/diagnostics/tests/scopes/kt1822.kt
 compiler/testData/diagnostics/tests/scopes/kt1942.kt
 compiler/testData/diagnostics/tests/scopes/kt323.kt
 compiler/testData/diagnostics/tests/scopes/kt900-1.kt

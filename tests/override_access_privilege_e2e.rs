@@ -189,6 +189,46 @@ fn the_widest_of_several_weaker_members_is_named() {
     );
 }
 
+/// An incomparable pair only meets in an invalid program (an interface cannot declare a
+/// `protected` member), where kotlinc gives the override the last member's visibility.
+#[test]
+fn an_override_of_an_incomparable_pair_takes_the_last_visibility() {
+    assert_matches_kotlinc(
+        "open class C { internal open fun foo() {} }\n\
+         interface T { protected fun foo() {} }\n\
+         class G : C(), T { override fun foo() {} }\n\
+         class G2 : T, C() { override fun foo() {} }\n\
+         open class C5 { protected open fun foo() {} }\n\
+         interface T5 { internal fun foo() {} }\n\
+         class G5 : C5(), T5 { override fun foo() {} }\n\
+         class G6 : T5, C5() { override fun foo() {} }\n",
+    );
+}
+
+#[test]
+fn a_method_of_an_enum_entry_is_compared_with_the_enum_member_it_overrides() {
+    assert_matches_kotlinc(
+        "interface Base { fun inh() {} }\n\
+         enum class E : Base {\n\
+         \x20   A {\n\
+         \x20       internal override fun m() {}\n\
+         \x20       protected override fun n() {}\n\
+         \x20       override fun o() {}\n\
+         \x20       private override fun inh() {}\n\
+         \x20       internal override fun toString() = \"\"\n\
+         \x20   },\n\
+         \x20   B {\n\
+         \x20       override fun m() {}\n\
+         \x20       public override fun n() {}\n\
+         \x20       override fun o() {}\n\
+         \x20   };\n\
+         \x20   abstract fun m()\n\
+         \x20   protected open fun n() {}\n\
+         \x20   internal open fun o() {}\n\
+         }\n",
+    );
+}
+
 #[test]
 fn only_the_nearest_declaration_of_an_overridden_member_counts() {
     assert_matches_kotlinc(
