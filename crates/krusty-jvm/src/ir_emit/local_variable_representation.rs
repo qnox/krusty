@@ -424,12 +424,14 @@ impl Emitter<'_> {
         // ends, so this one takes the slot above it.
         let chained_receiver = self.is_chained_receiver(index);
         let is_elvis_temporary = self.ir.elvis_temporaries.contains_key(&declaration);
-        let over_safe_call = initializer.is_some_and(|initializer| {
-            matches!(
-                self.ir.expr(initializer),
-                IrExpr::Block { value: Some(guard), .. } if self.ir.null_guards.contains(guard)
-            )
-        });
+        let over_safe_call_guard =
+            initializer.and_then(|initializer| match self.ir.expr(initializer) {
+                IrExpr::Block {
+                    value: Some(guard), ..
+                } if self.ir.null_guards.contains(guard) => Some(*guard),
+                _ => None,
+            });
+        let over_safe_call = over_safe_call_guard.is_some();
         let enter_slot = |emitter: &mut Self| {
             if holds_operand {
                 emitter
@@ -479,12 +481,31 @@ impl Emitter<'_> {
             };
             if inside_condition {
                 self.in_condition(|emitter| materialize(emitter, code));
-            } else if over_safe_call && is_elvis_temporary {
-                let outer = self
-                    .inside_folded_elvis_safe_call
-                    .replace(super::slot_words(slot_ty));
+            } else if let Some(outer_guard) = over_safe_call_guard.filter(|_| is_elvis_temporary) {
+                // Reserve the folded elvis temporary inside the outer safe call's guard right
+                // before its selector runs, after every receiver temporary in the chain has
+                // entered the frame.
+                let reserve_before_selector =
+                    entered.is_none() && semantic_ty.non_null() != Ty::Unit;
+                if reserve_before_selector {
+                    self.safe_call_chains.record_elvis_temporary_for_guard(
+                        outer_guard,
+                        index,
+                        slot_ty,
+                    );
+                }
+                let held_above_frame = if entered.is_some() || reserve_before_selector {
+                    0
+                } else {
+                    super::slot_words(slot_ty)
+                };
+                let outer = self.inside_folded_elvis_safe_call.replace(held_above_frame);
                 materialize(self, code);
                 self.inside_folded_elvis_safe_call = outer;
+                if reserve_before_selector {
+                    self.safe_call_chains
+                        .take_elvis_temporary_for_guard(outer_guard);
+                }
             } else {
                 materialize(self, code);
             }
@@ -543,7 +564,9 @@ impl Emitter<'_> {
                 if self.is_chained_receiver(index) {
                     self.chained_receiver_links(init, links);
                 }
-                links.push((index, slot_type(self.ir, declaration, ty)));
+                if !self.safe_call_chains.is_reused_receiver(index) {
+                    links.push((index, slot_type(self.ir, declaration, ty)));
+                }
             }
             _ => {}
         }
