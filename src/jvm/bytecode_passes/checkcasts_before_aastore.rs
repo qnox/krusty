@@ -97,7 +97,7 @@ mod tests {
     fn cast(class: &str) -> Node {
         Node::Insn(Insn::Type {
             op: CHECKCAST,
-            class: class.to_string(),
+            class: class.to_string().into(),
         })
     }
 
@@ -119,9 +119,9 @@ mod tests {
             Node::Insn(Insn::Ldc(Constant::String("T".into()))),
             Node::Insn(Insn::Method {
                 op: INVOKESTATIC,
-                owner: "kotlin/jvm/internal/Intrinsics".to_string(),
-                name: "reifiedOperationMarker".to_string(),
-                desc: desc.to_string(),
+                owner: "kotlin/jvm/internal/Intrinsics".to_string().into(),
+                name: "reifiedOperationMarker".to_string().into(),
+                desc: desc.to_string().into(),
                 interface,
             }),
         ]
@@ -134,7 +134,7 @@ mod tests {
             op(ICONST_1),
             Node::Insn(Insn::Type {
                 op: ANEWARRAY,
-                class: "java/lang/Object".to_string(),
+                class: "java/lang/Object".to_string().into(),
             }),
             Node::Insn(Insn::Op(0x59)),
             op(ICONST_0),

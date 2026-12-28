@@ -48,7 +48,7 @@ fn a_compilation_gets_the_body_facts_its_own_roots_reach() {
     let facts = |libraries: &KlibLibraries, identity: ExternalCallableId| {
         let selected = libraries.external_callable(identity).unwrap();
         let root = selected.klib_body_callable().expect("a serialized body");
-        let facts = crate::resolve::for_checked_klib_bodies(
+        let facts = crate::compiler::checked_klib_bodies::for_checked_klib_bodies(
             libraries,
             libraries.declaration_bodies(),
             [root],

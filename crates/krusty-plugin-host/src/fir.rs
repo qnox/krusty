@@ -2,6 +2,7 @@
 //! for the wire in `protocol/fir.rs`.
 
 pub use krusty_plugin_api::fir::{
-    ClassHeader, ClassKind, ClassStatus, MemberHeader, MemberKind, MemberStatus, Modality,
-    ModuleHeaders, ModuleStatuses, TopLevelHeader, Visibility,
+    CapturedTypeParameter, ClassHeader, ClassKind, ClassStatus, MemberHeader, MemberKind,
+    MemberStatus, Modality, ModuleHeaders, ModuleStatuses, ParameterHeader, TopLevelHeader,
+    TypeParameterHeader, Variance, Visibility,
 };
