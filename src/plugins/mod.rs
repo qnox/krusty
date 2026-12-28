@@ -1246,8 +1246,8 @@ fn triggered(ir: &IrFile, plugins: &registry::NativePlugins, ctx: &PluginContext
             .is_empty()
 }
 
-/// The provider-confirmed kind of every serializer class a property's `@Serializable(with = …)`
-/// names, on the property itself or on its declared type and type arguments, that this compilation
+/// The provider-confirmed kind of every serializer class a `@Serializable(with = …)` names, on a
+/// class, on a property itself or on its declared type and type arguments, that this compilation
 /// does not declare (a declared one is classified from its own IR class). An element a serializable
 /// superclass compiled apart from this file publishes names its serializer the same way.
 fn declared_serializer_objects(
@@ -1261,6 +1261,16 @@ fn declared_serializer_objects(
         .iter()
         .map(|class| class.fq_name_id())
         .collect::<crate::fx_hash::HashSet<_>>();
+    let class_annotations = ir
+        .classes
+        .iter()
+        .flat_map(|class| class.applied_annotations.applications())
+        .filter(|annotation| annotation.internal == serializable)
+        .flat_map(|annotation| &annotation.values)
+        .filter_map(|(_, value)| match value {
+            crate::ir::AnnoValue::Class(serializer) => serializer.kotlin_class_internal(),
+            _ => None,
+        });
     let property_annotations = ir
         .classes
         .iter()
@@ -1285,7 +1295,8 @@ fn declared_serializer_objects(
         inherited.extend(element.serializer);
         serialization::named_serializers(&element.type_spelling, &mut inherited);
     }
-    property_annotations
+    class_annotations
+        .chain(property_annotations)
         .chain(type_annotations)
         .chain(inherited)
         .filter(|serializer| !declared.contains(serializer))
