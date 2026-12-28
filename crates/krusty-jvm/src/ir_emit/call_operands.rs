@@ -518,13 +518,17 @@ impl Emitter<'_> {
         if let Some(erased) = self.erased_dispatch_receiver(receiver) {
             ops[0] = erased;
         }
-        let ops = self.slot_operands(
-            &ops,
+        // An `Object` member (`hashCode`, `toString`) takes any reference as its receiver, so the
+        // receiver is materialized at `Object` and a smart cast of it writes no cast.
+        let kept = if owner_ty == Ty::obj("java/lang/Object") {
+            KeptSmartCasts::None
+        } else {
             KeptSmartCasts::CallReceivers {
                 call: call_expression,
                 leading: 1,
-            },
-        );
+            }
+        };
+        let ops = self.slot_operands(&ops, kept);
         let ops = self.boxed_scalar_arguments(&ops, 1);
         let mut index = 0usize;
         self.emit_operands_at_slots(None, &ops, &physical, code, |this, source, code| {
