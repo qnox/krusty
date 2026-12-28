@@ -200,23 +200,26 @@ fn specificity_shape(receiver: Option<Ty>, parameters: &[Ty]) -> Vec<Ty> {
 /// a generic declaration's type variables arrive read as their bounds, and a function type's
 /// parameters are contravariant, so comparing them would rank `(T) -> Unit` over `(X) -> Unit`
 /// although `T` is a variable that accepts `X`. The generic signature steps that follow compare
-/// the components.
+/// the components. Nullability stays on an erased function type.
 fn classifier_shape(receiver: Option<Ty>, parameters: &[Ty], erase_functions: bool) -> Vec<Ty> {
     let top = Ty::nullable(Ty::obj("kotlin/Any"));
     receiver
         .iter()
         .chain(parameters.iter())
         .map(|parameter| {
+            let nullable = parameter.is_nullable();
             let parameter = parameter.non_null();
             if erase_functions {
                 if let TyKind::Fun(signature) = parameter.kind() {
-                    return Ty::fun_with_shape(
+                    let shape = Ty::fun_with_shape(
                         vec![top; signature.params.len()],
                         top,
                         signature.context_count,
                         signature.has_receiver,
                         signature.suspend,
                     );
+                    // A nullable function type is no subtype of a type variable bounded by `Any`.
+                    return if nullable { Ty::nullable(shape) } else { shape };
                 }
             }
             parameter

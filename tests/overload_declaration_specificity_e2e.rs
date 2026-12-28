@@ -217,3 +217,54 @@ fun rejected(value: String) {
     }
     assert_eq!(common::compiler_errors(&outcome.krusty_stderr), diagnostics);
 }
+
+/// A nullable function-typed parameter is no subtype of a type variable bounded by `Any`, so an
+/// overload taking `((O) -> Unit)?` is not more specific than one taking `E : Any` there, and the
+/// call stays ambiguous as kotlinc reports it.
+#[test]
+fn a_nullable_function_parameter_is_not_more_specific_than_a_bounded_type_variable() {
+    let source = r#"
+interface Flow<T>
+interface MutableSharedFlow<T> : Flow<T>
+
+fun use(output: ((Out) -> Unit)) {
+    val p = present(output) { Handler() }
+}
+
+abstract class Presenter<Events, Model, Output> {
+    abstract fun render(events: Events): Model
+}
+
+fun <Event : Any, Model, Output> present(
+    events: Event,
+    output: ((Output) -> Unit)? = null,
+    provider: () -> Presenter<Event, Model, Output>,
+): Model = null!!
+
+fun <Event : Any, Model, Output> present(
+    output: ((Output) -> Unit)? = null,
+    capacity: Int = 16,
+    provider: () -> Presenter<Flow<Event>, Model, Output>,
+): Pair<Model, MutableSharedFlow<Event>> = null!!
+
+private class Handler : Presenter<Flow<In>, Mod, Out>() {
+    override fun render(events: Flow<In>): Mod = Mod()
+}
+
+class In
+class Out
+class Mod
+"#;
+    let outcome = common::compiler_diagnostics(&[("NullableFunction.kt", source)], &[]);
+    assert_eq!(outcome.reference_code, 1, "{}", outcome.reference_stderr);
+    assert_eq!(outcome.krusty_code, 1, "{}", outcome.krusty_stderr);
+    let diagnostics = common::compiler_errors(&outcome.reference_stderr);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert!(
+        diagnostics[0]
+            .message
+            .starts_with("overload resolution ambiguity"),
+        "{diagnostics:?}"
+    );
+    assert_eq!(common::compiler_errors(&outcome.krusty_stderr), diagnostics);
+}
