@@ -41,6 +41,7 @@ use builtin_signatures::{
     builtin_bounds, builtin_declared_return, builtin_descriptor, builtin_erased, builtin_ty,
 };
 mod ext_candidate_record;
+mod facade_interning;
 pub mod mapped_builtin_realizations;
 mod metadata_alignment;
 mod metadata_indexes;
@@ -54,6 +55,7 @@ mod property_access;
 mod property_identity;
 mod stub_overlay;
 use ext_candidate_record::ExtCandidateRecord;
+use facade_interning::{ClassFacade, IndexedFacades};
 pub(super) use stub_overlay::StubOverlayGuard;
 #[cfg(test)]
 mod alias_declaration_names_tests;
@@ -1979,6 +1981,7 @@ impl Classpath {
         visited.insert(root);
         while let Some((current, ci)) = cur.take() {
             let compiler_stdlib = self.compiler_stdlib_owns(current);
+            let mut class_facade = ClassFacade::named(ci.meta.multifile_facade.as_deref());
             for m in &ci.methods {
                 // Static methods of this name only — never `<init>`/`<clinit>` (the eager scan excluded
                 // `<`-prefixed names; a real call name never starts with `<`, so this only hardens the path).
@@ -1999,13 +2002,9 @@ impl Classpath {
                     signature: m.signature.clone(),
                     public: root_public && m.is_public(),
                     compiler_stdlib,
-                    facade: if root_public && m.is_public() {
-                        None
-                    } else {
-                        ci.meta.multifile_facade.as_deref().map(|facade| {
-                            crate::types::insert_type_name_in(owner_names, type_name(facade))
-                        })
-                    },
+                    facade: class_facade.of_static(root_public && m.is_public(), |facade| {
+                        crate::types::insert_type_name_in(owner_names, type_name(facade))
+                    }),
                 });
             }
             cur = ci.super_class.and_then(|next| {
@@ -3063,6 +3062,7 @@ impl Classpath {
             }
             let Some(ci) = self.find_name(cn) else { break };
             let compiler_stdlib = self.compiler_stdlib_owns(cn);
+            let mut class_facade = ClassFacade::named(ci.meta.multifile_facade.as_deref());
             for m in &ci.methods {
                 if !m.is_static() || m.name.starts_with('<') {
                     continue;
@@ -3085,11 +3085,7 @@ impl Classpath {
                     signature: m.signature.clone(),
                     public,
                     compiler_stdlib,
-                    facade: if public {
-                        None
-                    } else {
-                        ci.meta.multifile_facade.as_deref().map(type_name)
-                    },
+                    facade: class_facade.of_static(public, type_name),
                 });
             }
             cur = ci.super_class;
@@ -3136,6 +3132,7 @@ impl Classpath {
                     roots.push(part);
                 }
             }
+            let mut facade_ids = IndexedFacades::default();
             for facade in &roots {
                 let facade = facade.as_str();
                 for cand in self.facade_statics(type_name(facade)).iter() {
@@ -3183,7 +3180,7 @@ impl Classpath {
                     let idx = m.candidates.len();
                     let candidate_facade = cand
                         .facade
-                        .map(|facade| crate::types::insert_type_name_in(&m.owner_names, facade));
+                        .map(|facade| facade_ids.id(&m.owner_names, facade));
                     m.candidates.push(ExtCandidateRecord::from_candidate(
                         candidate_owner,
                         candidate_facade,
