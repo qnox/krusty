@@ -110,6 +110,48 @@ impl Emitter<'_> {
         self.inline_coercions.restore_pending(enclosing);
     }
 
+    /// kotlinc unboxes an erased `Byte` or `Short` read that is widened to `Int`, `Long`, `Float`
+    /// or `Double` straight into the wider type (`Number.intValue`, `Number.longValue`), never
+    /// narrowing to the sub-int type first. `arg` reaches such a read through implicit
+    /// coercions to `Byte` or `Short` over a call that leaves an erased reference.
+    fn emit_widened_erased_sub_int_read(
+        &mut self,
+        arg: ExprId,
+        widened: Ty,
+        code: &mut CodeBuilder,
+    ) -> bool {
+        if !matches!(widened, Ty::Int | Ty::Long | Ty::Float | Ty::Double) {
+            return false;
+        }
+        let mut read = arg;
+        let mut sub_int = false;
+        while let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg: inner,
+            type_operand,
+            ..
+        } = self.ir.expr(read)
+        {
+            if !matches!(*type_operand, Ty::Byte | Ty::Short) {
+                return false;
+            }
+            sub_int = true;
+            read = *inner;
+        }
+        if !sub_int
+            || !matches!(
+                self.ir.expr(read),
+                IrExpr::Call { .. } | IrExpr::MethodCall { .. }
+            )
+            || !self.value_ty(read).is_reference()
+        {
+            return false;
+        }
+        let produced = self.emit_consumed_operand(read, code);
+        unbox_prim_from(self.cw, code, produced, widened);
+        true
+    }
+
     fn emit_type_operation_now(&mut self, operation: TypeOperation<'_>, code: &mut CodeBuilder) {
         let TypeOperation {
             expression,
@@ -132,6 +174,11 @@ impl Emitter<'_> {
             }
         }
         if op == IrTypeOp::ImplicitCoercion && self.emit_erased_suspension_result(arg, jvm_ty, code)
+        {
+            return;
+        }
+        if op == IrTypeOp::ImplicitCoercion
+            && self.emit_widened_erased_sub_int_read(arg, type_operand, code)
         {
             return;
         }
