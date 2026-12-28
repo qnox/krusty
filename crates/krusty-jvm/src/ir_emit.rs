@@ -4562,7 +4562,8 @@ impl<'a> Emitter<'a> {
             } => {
                 let before = self.discarded_values.enter_initializer();
                 self.emit_local_variable(e, index, ty, init, named, code);
-                self.discarded_values.leave_initializer(index, before);
+                self.discarded_values
+                    .leave_initializer(index, named, before);
             }
             IrExpr::InlineFrameMarker => self.emit_inline_frame_marker(e, code),
             IrExpr::SetValue { var, value } => {
