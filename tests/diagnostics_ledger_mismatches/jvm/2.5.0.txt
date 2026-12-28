@@ -2111,9 +2111,7 @@ compiler/testData/diagnostics/tests/functionLiterals/return/IfWithoutElseWithExp
 compiler/testData/diagnostics/tests/functionLiterals/return/LocalReturnNoCoercionToUnit.kt
 compiler/testData/diagnostics/tests/functionLiterals/return/LocalReturnSecondUnit.kt
 compiler/testData/diagnostics/tests/functionLiterals/return/LocalReturnUnitAndDontCareType.kt
-compiler/testData/diagnostics/tests/functionLiterals/return/LocalReturnsWithExplicitReturnType.kt
 compiler/testData/diagnostics/tests/functionLiterals/return/kt66277.kt
-compiler/testData/diagnostics/tests/functionLiterals/return/kt66279.kt
 compiler/testData/diagnostics/tests/functionLiterals/return/kt66512.kt
 compiler/testData/diagnostics/tests/functionLiterals/return/kt66534.kt
 compiler/testData/diagnostics/tests/functionLiterals/underscopeParameters.kt
@@ -3632,7 +3630,6 @@ compiler/testData/diagnostics/tests/multiplatform/headerClass/morePermissiveVisi
 compiler/testData/diagnostics/tests/multiplatform/headerClass/morePermissiveVisibilityOnActualViaTypeAlias_openMember.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/nestedClasses.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/nestedClassesWithErrors.kt
-compiler/testData/diagnostics/tests/multiplatform/headerClass/noImplKeywordOnMember.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/privateMembers.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/superClass.kt
 compiler/testData/diagnostics/tests/multiplatform/headerFunInNonHeaderClass.kt
@@ -3861,8 +3858,6 @@ compiler/testData/diagnostics/tests/operatorsOverloading/unresolvedOperatorWrong
 compiler/testData/diagnostics/tests/overload/ConflictingOlverloadsGenericFunctions.kt
 compiler/testData/diagnostics/tests/overload/ConflictingOverloadsFunsDifferentReturnInClass.kt
 compiler/testData/diagnostics/tests/overload/ConflictingOverloadsIdenticalFunsInClass.kt
-compiler/testData/diagnostics/tests/overload/ConflictingOverloadsIdenticalValsInClass.kt
-compiler/testData/diagnostics/tests/overload/ConflictingOverloadsValsDifferentTypeInClass.kt
 compiler/testData/diagnostics/tests/overload/ConstructorVsFunOverload.kt
 compiler/testData/diagnostics/tests/overload/LocalFunctions.kt
 compiler/testData/diagnostics/tests/overload/OverloadingByTypeParameterNullability.kt
@@ -4210,7 +4205,6 @@ compiler/testData/diagnostics/tests/redeclarations/kt470.kt
 compiler/testData/diagnostics/tests/redeclarations/privateClasses.kt
 compiler/testData/diagnostics/tests/redeclarations/privateNestedClasses.kt
 compiler/testData/diagnostics/tests/redeclarations/privateTypeAliases.kt
-compiler/testData/diagnostics/tests/redeclarations/redeclarationInsideObjectExpression.kt
 compiler/testData/diagnostics/tests/redeclarations/shadowedExtension/extensionFunShadowedByMemberFun.kt
 compiler/testData/diagnostics/tests/redeclarations/shadowedExtension/extensionFunShadowedByMemberPropertyWithInvoke.kt
 compiler/testData/diagnostics/tests/redeclarations/shadowedExtension/extensionFunShadowedBySynthesizedMemberFun.kt
@@ -4650,7 +4644,6 @@ compiler/testData/diagnostics/tests/smartCasts/kt2865.kt
 compiler/testData/diagnostics/tests/smartCasts/kt30826.kt
 compiler/testData/diagnostics/tests/smartCasts/kt3224.kt
 compiler/testData/diagnostics/tests/smartCasts/kt32358_2.kt
-compiler/testData/diagnostics/tests/smartCasts/kt39000.kt
 compiler/testData/diagnostics/tests/smartCasts/kt45814.kt
 compiler/testData/diagnostics/tests/smartCasts/kt50875.kt
 compiler/testData/diagnostics/tests/smartCasts/kt5455.kt
@@ -5607,7 +5600,6 @@ compiler/testData/diagnostics/testsWithStdLib/coroutines/nonModifierFormForBuilt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/operators.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/restrictSuspension/callableReference.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/restrictSuspension/complicatedTypes.kt
-compiler/testData/diagnostics/testsWithStdLib/coroutines/restrictSuspension/outerYield.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/suspendConflictsWithNoSuspend.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/suspendExternalFunctions.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/suspendFunctionType/inline.kt

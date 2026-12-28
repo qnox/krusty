@@ -1,5 +1,6 @@
 //! The node types: ASM's tree API reduced to what a method body needs.
 
+use super::operand::Operand;
 use crate::kt_string::KtString;
 use std::collections::BTreeSet;
 
@@ -56,25 +57,25 @@ pub enum Insn {
     /// array class, its descriptor.
     Type {
         op: u8,
-        class: String,
+        class: Operand,
     },
     Field {
         op: u8,
-        owner: String,
-        name: String,
-        desc: String,
+        owner: Operand,
+        name: Operand,
+        desc: Operand,
     },
     Method {
         op: u8,
-        owner: String,
-        name: String,
-        desc: String,
+        owner: Operand,
+        name: Operand,
+        desc: Operand,
         /// Whether `owner` is an interface (`InterfaceMethodref`).
         interface: bool,
     },
     InvokeDynamic {
-        name: String,
-        desc: String,
+        name: Operand,
+        desc: Operand,
         bootstrap: Handle,
         arguments: Vec<Constant>,
     },
@@ -96,7 +97,7 @@ pub enum Insn {
         labels: Vec<LabelId>,
     },
     MultiANewArray {
-        desc: String,
+        desc: Operand,
         dims: u8,
     },
 }
@@ -111,8 +112,8 @@ pub enum Constant {
     Double(u64),
     String(KtString),
     /// A class constant: an internal name or an array descriptor.
-    Class(String),
-    MethodType(String),
+    Class(Operand),
+    MethodType(Operand),
     Handle(Handle),
 }
 
@@ -127,9 +128,9 @@ impl Constant {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Handle {
     pub kind: u8,
-    pub owner: String,
-    pub name: String,
-    pub desc: String,
+    pub owner: Operand,
+    pub name: Operand,
+    pub desc: Operand,
     /// Whether the member is named through an `InterfaceMethodref`.
     pub interface: bool,
 }
@@ -140,7 +141,7 @@ pub struct TryCatchBlock {
     pub end: LabelId,
     pub handler: LabelId,
     /// The caught class, or `None` for a catch-all (`finally`) handler.
-    pub catch_type: Option<String>,
+    pub catch_type: Option<Operand>,
 }
 
 /// A `LocalVariableTable` entry: `name` of type `desc` lives in `slot` over `[start, end)`.

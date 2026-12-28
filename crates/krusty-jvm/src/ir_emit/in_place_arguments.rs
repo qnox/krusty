@@ -1,6 +1,8 @@
 //! Emission-side admission for reading an `@InlineOnly` call's arguments in place.
 
-use krusty::ir::{Callee, IrBinOp, IrExpr, IrFile, IrIntrinsic, IrTypeOp, NullCheck};
+use krusty::ir::{
+    Callee, IrBinOp, IrBindingStability, IrExpr, IrFile, IrIntrinsic, IrTypeOp, NullCheck,
+};
 use krusty::libraries::InlineKind;
 use krusty::types::TyKind;
 
@@ -293,6 +295,16 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
             operand,
             check: NullCheck::Source,
         } => evaluates_without_local_writes(ir, *operand, shape),
+        // An implicit check over a stable local reads the local again after the check, as a
+        // non-null cast does: nothing is stored, so `String(out.toByteArray(), cs)` over a
+        // platform-typed `out` keeps `new String` ahead of the argument's code.
+        IrExpr::NotNullAssert { operand, check }
+            if check.is_implicit()
+                && matches!(ir.expr(*operand), IrExpr::GetValue(_))
+                && ir.binding_read_stability.get(operand) == Some(&IrBindingStability::Stable) =>
+        {
+            true
+        }
         IrExpr::PropertyRead { receiver, .. }
         | IrExpr::EnumEntry {
             self_receiver: receiver,
