@@ -633,17 +633,49 @@ pub fn selected_values(expr: &IrExpr) -> impl Iterator<Item = ExprId> + '_ {
 /// Whether evaluating `e` runs kotlinc's implicit not-null assertion over an extension receiver
 /// (`asList(..).first()` asserts the Java list it hands to `first`). kotlinc keeps that checked
 /// value in a temporary while the operand is evaluated, which moves every slot the operand
-/// allocates above it.
-pub fn contains_extension_receiver_assertion(exprs: &[IrExpr], e: ExprId) -> bool {
-    if matches!(
-        &exprs[e as usize],
-        IrExpr::NotNullAssert { check, .. } if check.guards_extension_receiver()
-    ) {
+/// allocates above it. An assertion that is the receiver operand of an inline call in
+/// `inline_calls` is that call's own parameter store, not a temporary held across the operand.
+pub fn contains_extension_receiver_assertion(
+    exprs: &[IrExpr],
+    inline_calls: &crate::fx_hash::HashSet<ExprId>,
+    e: ExprId,
+) -> bool {
+    let is_assertion = |id: ExprId| {
+        matches!(
+            &exprs[id as usize],
+            IrExpr::NotNullAssert { check, .. } if check.guards_extension_receiver()
+        )
+    };
+    // The inline call's receiver operand is its assertion behind implicit coercions.
+    let coerced_assertion = |mut id: ExprId| loop {
+        match &exprs[id as usize] {
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } => id = *arg,
+            _ => return is_assertion(id).then_some(id),
+        }
+    };
+    if is_assertion(e) {
         return true;
     }
+    let consumed_by_inline = inline_calls.contains(&e);
     let mut found = false;
     for_each_child(exprs, e, &mut |child| {
-        found = found || contains_extension_receiver_assertion(exprs, child);
+        if found {
+            return;
+        }
+        if let Some(assertion) = consumed_by_inline
+            .then(|| coerced_assertion(child))
+            .flatten()
+        {
+            for_each_child(exprs, assertion, &mut |inner| {
+                found = found || contains_extension_receiver_assertion(exprs, inline_calls, inner);
+            });
+        } else {
+            found = contains_extension_receiver_assertion(exprs, inline_calls, child);
+        }
     });
     found
 }

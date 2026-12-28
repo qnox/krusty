@@ -305,7 +305,11 @@ impl Emitter<'_> {
                 continue;
             };
             if !self.ir.call_operand_bindings.contains(&statement)
-                || !krusty::ir::contains_extension_receiver_assertion(&self.ir.exprs, *init)
+                || !krusty::ir::contains_extension_receiver_assertion(
+                    &self.ir.exprs,
+                    &self.ir.inline_call_sites,
+                    *init,
+                )
             {
                 continue;
             }

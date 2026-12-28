@@ -1573,7 +1573,11 @@ impl Emitter<'_> {
         let parameter_slot = physical.iter().take(index).map(|ty| slot_words(*ty)).sum();
         target.inline_only
             && extension_receiver
-            && krusty::ir::contains_extension_receiver_assertion(&self.ir.exprs, call.args[index])
+            && krusty::ir::contains_extension_receiver_assertion(
+                &self.ir.exprs,
+                &self.ir.inline_call_sites,
+                call.args[index],
+            )
             && inliner::loads_local_repeatedly(callee, parameter_slot)
     }
 
