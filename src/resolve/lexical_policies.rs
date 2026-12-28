@@ -477,13 +477,11 @@ impl Checker<'_> {
         }
         let suppressed = self.suppresses_diagnostic(name.as_str());
         self.active_lexical_policies.truncate(depth);
-        if suppressed {
-            return;
-        }
         for written in &annotations {
             let annotation = &written.annotation;
+            // The feature's error is a diagnostic of its own, not the retention one suppressed here.
             self.check_serializable_lambda_annotation_on_inlined(annotation);
-            if self.suppresses_diagnostic(name.as_str()) {
+            if suppressed {
                 continue;
             }
             let retained = self

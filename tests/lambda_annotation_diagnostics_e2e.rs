@@ -252,3 +252,18 @@ fn a_serializable_lambda_annotation_names_the_nearest_declaration_like_kotlinc()
         .collect::<Vec<_>>();
     assert_errors_match_kotlinc("SerializableLambdaHosts.kt", source, &borrowed);
 }
+
+#[test]
+fn suppressing_the_retention_diagnostic_does_not_hide_the_serializable_lambda_error() {
+    let source = "@file:Suppress(\"NON_SOURCE_ANNOTATION_ON_INLINED_LAMBDA_EXPRESSION\")\n\
+                  import kotlin.jvm.JvmSerializableLambda as J\n\
+                  inline fun inlineArg(f: () -> Unit) = f()\n\
+                  fun test() {\n\
+                  \x20   inlineArg(@J { })\n\
+                  }\n";
+    assert_errors_match_kotlinc(
+        "SerializableLambdaSuppressed.kt",
+        source,
+        &[(5, 15, SERIALIZABLE_ON_INLINED)],
+    );
+}
