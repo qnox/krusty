@@ -313,7 +313,9 @@ impl Emitter<'_> {
         if matches!(exit, Some((_, false))) {
             return;
         }
-        if !selector_diverges {
+        if selector_diverges {
+            code.record_dead_goto(emission.end, null_path);
+        } else {
             code.goto(emission.end);
         }
         self.bind(null_path, code);
@@ -542,13 +544,14 @@ impl Emitter<'_> {
                         code.restore_stack(&entry_stack);
                         continue;
                     }
-                    if !self.emit_when_arm(
+                    let diverges = self.emit_when_arm(
                         *body,
                         is_stmt,
                         keeps_value,
                         (result_ty, branch_cast),
                         code,
-                    ) {
+                    );
+                    if !diverges || index + 1 < branches.len() {
                         // Fall through only across empty ELSE branches. An empty conditional branch
                         // still evaluates its condition, which the selected arm must skip.
                         let nothing_follows = branches[index + 1..]
@@ -559,7 +562,11 @@ impl Emitter<'_> {
                             })
                             && (has_else || exhaustive_result.is_none());
                         let falls_into_end = is_stmt && nothing_follows;
-                        if !falls_into_end {
+                        // kotlinc's `visitWhen` leaves every conditional branch with a `goto`,
+                        // after a diverging one too.
+                        if !falls_into_end && diverges {
+                            code.record_dead_goto(end, next);
+                        } else if !falls_into_end {
                             code.goto(end);
                         }
                     }
@@ -703,15 +710,17 @@ impl Emitter<'_> {
         let null_path = code.new_label();
         // A null test folded to a constant `true` jumps unconditionally, and the left value is dead.
         let always_null = self.emit_when_condition(null_test, null_path, true, code);
-        if !always_null
-            && !self.emit_when_arm(
+        let diverges = always_null
+            || self.emit_when_arm(
                 lhs,
                 emission.is_stmt,
                 emission.discarded_join,
                 (emission.result_ty, emission.branch_cast),
                 code,
-            )
-        {
+            );
+        if diverges {
+            code.record_dead_goto(emission.end, null_path);
+        } else {
             code.goto(emission.end);
         }
         self.bind(null_path, code);

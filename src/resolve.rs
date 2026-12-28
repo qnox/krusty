@@ -82,15 +82,15 @@ use class_signature::{
 pub use class_signature::{ClassFlags, ClassSig, DeclaredPropertySig, GenericMethod, MethodMap};
 mod abstract_obligations;
 mod argument_parameter_mapping;
-mod builtin_implementation;
+pub(crate) mod builtin_implementation;
 mod char_sequence_protocol;
 mod coroutine_runtime;
-mod enum_entries_factory;
+pub(crate) mod enum_entries_factory;
 mod equality_argument_admission;
 mod floating_point_text;
 pub mod ktype_selection;
-mod number_runtime;
-mod range_runtime;
+pub(crate) mod number_runtime;
+pub(crate) mod range_runtime;
 mod selected_external_members;
 use argument_parameter_mapping::{
     call_argument_parameter_indices, call_argument_parameter_indices_result,
@@ -123,7 +123,6 @@ mod anonymous_extension_functions;
 mod anonymous_object_capture;
 mod backing_field_binding;
 pub(crate) mod dependency_annotation_defaults;
-mod dependency_body_call_edges;
 pub(crate) use anonymous_object_capture::discover_inline_anonymous_object_captures;
 use anonymous_object_capture::AnonymousCaptureCandidate;
 pub use anonymous_object_capture::{
@@ -573,9 +572,6 @@ pub(crate) use context_capture::{selected_context_values, SelectedContextSources
 use context_sensitive_resolution::expected_nested_classifier;
 use delegated_properties::{
     select_delegate_operator, select_delegate_operator_return, DelegateConventionSite,
-};
-pub(crate) use dependency_body_call_edges::{
-    for_checked_klib_bodies, for_checked_klib_bodies_reading,
 };
 pub(crate) use dependency_platform::DependencyPlatform;
 use extension_reference_selection::ExtensionReferenceChoice;
@@ -2670,6 +2666,8 @@ pub enum ExprLowering {
         same_erased_upper_bound: bool,
         statically_satisfied: bool,
         parameter_names: Option<Box<crate::ir::CastParameterNames>>,
+        /// The declared type of a smart-cast property operand, which the cast takes it at.
+        declared_operand: Option<Ty>,
     },
     /// `receiver.(callable)` after the callable has been proven to have an extension-function type.
     /// `target` is the complete unbound function shape (context parameters, extension receiver, value
