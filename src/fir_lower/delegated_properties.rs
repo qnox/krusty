@@ -92,12 +92,13 @@ pub(super) fn materialize_top_level_delegate(
     // conventions against, and every operand built from it carries that one answer.
     let property_reference_ty = plan.property_reference_type.get();
     let metadata = MetadataReference::of(&plan);
+    // kotlinc maps the delegate's store, its `provideDelegate` call and every accessor's convention
+    // call to where the delegate expression starts, not to the line its last call is on.
     let delegate_line = ir
-        .initializer_store_line(initializer)
+        .start_line(initializer)
+        .or_else(|| ir.initializer_store_line(initializer))
         .unwrap_or(property.decl_line);
-    // kotlinc maps a delegated accessor's convention call to where the delegate expression
-    // starts, not to the line its last call is on.
-    let accessor_line = ir.start_line(initializer).unwrap_or(delegate_line);
+    let accessor_line = delegate_line;
     let reference =
         move |ir: &mut IrFile| delegated_property_reference(ir, property_id, flags, metadata);
     let storage_initializer = if let Some(provide) = &plan.provide_delegate {
@@ -310,12 +311,13 @@ pub(super) fn materialize_member_delegate(
     let owner_type = ir.classes[class_id as usize].fq_name;
     let delegate_field = u32::try_from(ir.classes[class_id as usize].fields.len())
         .map_err(|_| FirFileLoweringFailure::ValueIdentityOverflow)?;
+    // kotlinc maps the delegate's store, its `provideDelegate` call and every accessor's convention
+    // call to where the delegate expression starts, not to the line its last call is on.
     let delegate_line = ir
-        .initializer_store_line(initializer)
+        .start_line(initializer)
+        .or_else(|| ir.initializer_store_line(initializer))
         .unwrap_or(property.decl_line);
-    // kotlinc maps a delegated accessor's convention call to where the delegate expression
-    // starts, not to the line its last call is on.
-    let accessor_line = ir.start_line(initializer).unwrap_or(delegate_line);
+    let accessor_line = delegate_line;
     let mut storage = IrField::new(
         format!("{}$delegate", property.name),
         plan.storage_type.get(),
@@ -608,12 +610,13 @@ pub(super) fn materialize_member_extension_delegate(
     let owner = ir.classes[class_id as usize].fq_name;
     let delegate_field = u32::try_from(ir.classes[class_id as usize].fields.len())
         .map_err(|_| FirFileLoweringFailure::ValueIdentityOverflow)?;
+    // kotlinc maps the delegate's store, its `provideDelegate` call and every accessor's convention
+    // call to where the delegate expression starts, not to the line its last call is on.
     let delegate_line = ir
-        .initializer_store_line(initializer)
+        .start_line(initializer)
+        .or_else(|| ir.initializer_store_line(initializer))
         .unwrap_or(property.decl_line);
-    // kotlinc maps a delegated accessor's convention call to where the delegate expression
-    // starts, not to the line its last call is on.
-    let accessor_line = ir.start_line(initializer).unwrap_or(delegate_line);
+    let accessor_line = delegate_line;
     let mut storage = IrField::new(
         format!("{}$delegate", property.name),
         plan.storage_type.get(),
