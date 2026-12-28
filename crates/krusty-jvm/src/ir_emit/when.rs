@@ -601,6 +601,15 @@ impl Emitter<'_> {
         discard_joined_value(keeps_value, result_ty, code);
     }
 
+    /// The value class an arm's non-null value is an instance of.
+    fn non_null_value_class_arm(&self, body: u32) -> Option<TypeName> {
+        let logical = self.ir.logical_type(body)?;
+        if logical.is_nullable() || !self.is_value_class_ty(&logical) {
+            return None;
+        }
+        logical.obj_internal()
+    }
+
     /// Emit one arm at the `when`'s join, answering whether it diverges. Statement emission handles
     /// both physical-void operations and explicit `Unit.INSTANCE`; semantic `Ty::Unit` alone cannot
     /// distinguish them.
@@ -612,11 +621,29 @@ impl Emitter<'_> {
         (result_ty, branch_cast): (Ty, Option<Ty>),
         code: &mut CodeBuilder,
     ) -> bool {
+        let value_class_owner = if discarded_join && branch_cast.is_none() && !is_stmt {
+            self.non_null_value_class_arm(body)
+        } else {
+            None
+        };
         if is_stmt {
             self.emit(body, code);
             self.discarding_diverges(body)
         } else if discarded_join && self.emit_local_update_as_arm_value(body, result_ty, code) {
             self.diverges(body)
+        } else if let Some(owner) = value_class_owner {
+            // A discarded conditional's branch is coerced to `Unit` where it is produced, which
+            // boxes a value class result before it is dropped.
+            self.emit_value(body, code);
+            let diverges = self.diverges(body);
+            let carrier = self.value_ty(body);
+            // An arm already at its value class (boxed into a sealed join) has nothing to box.
+            if !diverges && carrier.non_null().obj_internal() != Some(owner) {
+                super::value_class_adapters::emit_value_class_box_adapter(
+                    self.cw, code, owner, carrier, false,
+                );
+            }
+            diverges
         } else if let Some(target) = branch_cast.filter(|target| {
             matches!(
                 self.erased_reference_result(body),
