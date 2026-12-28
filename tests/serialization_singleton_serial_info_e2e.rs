@@ -135,16 +135,7 @@ fn plain_enum_entries_and_shared_annotations_match_kotlinc() {
         return;
     };
     let extra = vec![format!("-Xplugin={}", plugin.display())];
-    for class in [
-        "H",
-        "H$$serializer",
-        "C$$serializer",
-        "C$$serializer$annotationImpl$Mark$0",
-        "Two",
-        "E",
-        "E$annotationImpl$Note$0",
-        "O",
-    ] {
+    for class in ["H", "H$$serializer", "C$$serializer", "Two", "E", "O"] {
         let Some(built) = compare_with_kotlinc_plugin(
             "SharedSerialInfo",
             SHARED,

@@ -114,7 +114,7 @@ pub(super) fn add_cached_serializer_delegate(
         _ => serializer,
     };
     let anon_ret = ir.add_expr(IrExpr::Return(Some(serializer)));
-    if owner_line != 0 {
+    if owner_line != 0 && super::annotations::constructs_annotations(ir, serializer) {
         ir.set_source_line(constructed, owner_line);
         ir.set_source_line(anon_ret, owner_line);
     }

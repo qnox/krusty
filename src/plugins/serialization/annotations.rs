@@ -311,12 +311,28 @@ pub(super) fn class_recorded_array(
     array
 }
 
-/// Attribute `array` to the line `class_id`'s declaration starts on.
+/// Attribute `array` to the line `class_id`'s declaration starts on. An empty array builds no
+/// annotation, so it has no line of its own.
 pub(super) fn attribute_to_owner(ir: &mut IrFile, array: ExprId, class_id: ClassId) {
+    if matches!(ir.expr(array), IrExpr::Vararg { elements, .. } if elements.is_empty()) {
+        return;
+    }
     let line = ir.classes[class_id as usize].decl_start_line;
     if line != 0 {
         ir.set_source_line(array, line);
     }
+}
+
+/// Whether evaluating `expression` constructs an annotation instance.
+pub(super) fn constructs_annotations(ir: &IrFile, expression: ExprId) -> bool {
+    let mut pending = vec![expression];
+    while let Some(expression) = pending.pop() {
+        if ir.annotation_constructions.contains_key(&expression) {
+            return true;
+        }
+        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+    }
+    false
 }
 
 /// Evaluate every annotation `construction` builds in `scope`: a serializer is built by the code
