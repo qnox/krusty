@@ -223,7 +223,16 @@ impl Checker<'_> {
         let cyclic_header = self.has_cyclic_supertype_diagnostic(class);
         let diagnostic = match &shape {
             _ if cyclic_header || class.is_enum() => None,
-            Some(shape) if shape.kind == crate::libraries::TypeKind::Object => None,
+            // An object is reported with the written supertypes, and so is an interface called
+            // as a constructor.
+            Some(shape)
+                if matches!(
+                    shape.kind,
+                    crate::libraries::TypeKind::Object | crate::libraries::TypeKind::Interface
+                ) =>
+            {
+                None
+            }
             Some(shape) if !shape.inheritance.is_extensible => {
                 Some(if shape.kind == crate::libraries::TypeKind::Class {
                     (
@@ -515,37 +524,80 @@ impl Checker<'_> {
         }
         let requires_init =
             self.requires_superclass_initialization(declaration, class, current_owner);
-        let mut parents = class
+        // The supertypes in written order, the superclass among them.
+        let mut written = class
             .supertypes
             .iter()
-            .filter_map(|reference| {
-                let ty = self
-                    .resolved_type_tys
-                    .get(&(reference.span.lo, reference.span.hi))
-                    .copied()?;
-                if ty.mentions_error() {
-                    return None;
-                }
-                let owner = ty.non_null().kotlin_class_internal()?;
-                Some((owner, reference.span, false))
-            })
+            .map(|reference| (reference.span, None))
             .collect::<Vec<_>>();
+        // A superclass without a written span is synthesized as a constructor call, as a
+        // script's template is.
+        let mut synthesized_call = false;
         if let Some((_, superclass, _)) = self.selected_superclass(class, current_owner) {
-            let span = class.base_class_span.unwrap_or(class.span);
-            let has_constructor_call = class
-                .base_class_span
-                .is_none_or(|span| self.file.base_class_callee_spans.contains_key(&span.lo));
-            parents.push((superclass, span, has_constructor_call));
+            synthesized_call = class.base_class_span.is_none();
+            written.push((
+                class.base_class_span.unwrap_or(class.span),
+                Some(superclass),
+            ));
         }
-        for (parent, span, has_constructor_call) in parents {
+        written.sort_by_key(|(span, _)| span.lo);
+        let call = |span: Span| self.file.supertype_call_spans.get(&span.lo).copied();
+        // One constructor call anywhere is the superclass call, so no other class lacks one.
+        let initialized = synthesized_call || written.iter().any(|&(span, _)| call(span).is_some());
+        let mut classes = 0;
+        for (span, superclass) in written {
+            let ty = self.resolved_type_tys.get(&(span.lo, span.hi)).copied();
+            if ty.is_some_and(|ty| ty.non_null().is_ty_param()) {
+                self.diags.error_named(
+                    self.file.written_type_span(span),
+                    crate::diag::names::SUPERTYPE_NOT_A_CLASS_OR_INTERFACE,
+                    "supertype is not a class or interface.",
+                );
+                continue;
+            }
+            let Some(parent) = superclass.or_else(|| {
+                ty.filter(|ty| !ty.mentions_error())
+                    .and_then(|ty| ty.non_null().kotlin_class_internal())
+            }) else {
+                continue;
+            };
+            let Some(kind) = self.resolver().classifier(parent).map(|shape| shape.kind) else {
+                continue;
+            };
+            let is_class = kind != crate::libraries::TypeKind::Interface;
             if class.is_interface() {
                 self.check_interface_supertype(parent, span);
             }
+            if is_class {
+                classes += 1;
+                if classes > 1 {
+                    self.diags.error_named(
+                        self.file.written_type_span(span),
+                        crate::diag::names::MANY_CLASSES_IN_SUPERTYPE_LIST,
+                        "only one class can appear in a supertype list.",
+                    );
+                }
+            }
             self.check_nullable_supertype(span);
+            let arguments = self.file.supertype_call_spans.get(&span.lo).copied();
+            if class.is_interface() && arguments.is_some() {
+                self.diags.error_named(
+                    self.file.written_type_span(span),
+                    crate::diag::names::SUPERTYPE_INITIALIZED_IN_INTERFACE,
+                    "interfaces cannot initialize supertypes.",
+                );
+            }
+            if let Some(arguments) = arguments.filter(|_| !is_class) {
+                self.diags.error_named(
+                    arguments,
+                    crate::diag::names::NO_CONSTRUCTOR,
+                    "this type does not have a constructor.",
+                );
+            }
             self.check_written_supertype_validity(
                 parent,
                 span,
-                has_constructor_call,
+                initialized || classes > 1,
                 requires_init,
             );
         }
