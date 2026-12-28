@@ -469,7 +469,7 @@ pub(super) fn local_class_enclosing_tparams(
                     record(&FunBody::Expr(initializer), &class_scope, &mut result);
                 }
                 for entry in &class.enum_entries {
-                    for method in &entry.methods {
+                    for method in file.enum_entry_methods(entry) {
                         let mut scope = class_scope.clone();
                         scope.push(type_parameters(
                             method.signature_span.lo,
@@ -478,10 +478,10 @@ pub(super) fn local_class_enclosing_tparams(
                         ));
                         record(&method.body, &scope, &mut result);
                     }
-                    for property in &entry.props {
+                    for property in file.enum_entry_properties(entry) {
                         record_property(property, class_scope.clone(), &mut result);
                     }
-                    for step in &entry.init_order {
+                    for step in file.enum_entry_init_order(entry) {
                         if let ClassInit::Block(body) = step {
                             record(&FunBody::Block(*body), &class_scope, &mut result);
                         }
@@ -629,13 +629,13 @@ pub(super) fn local_class_sibling_declarations(
                     record(&FunBody::Expr(initializer), &mut result);
                 }
                 for entry in &class.enum_entries {
-                    for method in &entry.methods {
+                    for method in file.enum_entry_methods(entry) {
                         record(&method.body, &mut result);
                     }
-                    for property in &entry.props {
+                    for property in file.enum_entry_properties(entry) {
                         record_property(property, &mut result);
                     }
-                    for step in &entry.init_order {
+                    for step in file.enum_entry_init_order(entry) {
                         if let ClassInit::Block(body) = step {
                             record(&FunBody::Block(*body), &mut result);
                         }

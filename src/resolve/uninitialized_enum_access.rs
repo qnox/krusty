@@ -95,6 +95,7 @@ impl Checker<'_> {
             .resolver()
             .classifier(owner)
             .and_then(|classifier| classifier.companion_object.as_ref().map(|found| found.1));
+        let file = self.file;
         let mut walk = Walk {
             checker: self,
             enum_class: owner,
@@ -110,7 +111,10 @@ impl Checker<'_> {
                 walk.expression(argument);
             }
             walk.context = InitContext::EntryBody(index);
-            walk.initializers(&entry.init_order, &entry.props);
+            walk.initializers(
+                file.enum_entry_init_order(entry),
+                file.enum_entry_properties(entry),
+            );
         }
         walk.context = InitContext::Instance;
         walk.initializers(&class.init_order, &class.body_props);

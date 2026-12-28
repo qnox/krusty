@@ -10,6 +10,17 @@ pub(super) enum MemberExtensionSelection {
     DelegateConventions,
 }
 
+/// A member-extension call that signature inference tries on each implicit dispatch receiver, with
+/// the arguments in the form that selection takes them.
+pub(super) struct DispatchedMemberExtension<'a, Arguments> {
+    pub(super) origin: crate::fir::OriginId,
+    pub(super) extension_receiver: Ty,
+    pub(super) spelling: &'a str,
+    pub(super) arguments: Arguments,
+    pub(super) constraint: CallResultConstraint,
+    pub(super) selection: MemberExtensionSelection,
+}
+
 impl MemberExtensionSelection {
     fn admits_only_operators(self) -> bool {
         matches!(self, Self::Operators | Self::IndexedSet)

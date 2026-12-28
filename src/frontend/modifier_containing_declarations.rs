@@ -379,10 +379,10 @@ impl Findings<'_> {
             self.declaration(constructor.span, Declaration::Constructor, container);
         }
         for entry in &class.enum_entries {
-            for function in &entry.methods {
+            for function in self.file.enum_entry_methods(entry) {
                 self.declaration(function.span, Declaration::Callable, ENUM_ENTRY);
             }
-            for property in &entry.props {
+            for property in self.file.enum_entry_properties(entry) {
                 self.declaration(property.span, Declaration::Callable, ENUM_ENTRY);
             }
         }

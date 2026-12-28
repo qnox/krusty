@@ -14,6 +14,7 @@ use crate::types::Visibility;
 
 mod annotation_classes;
 mod annotation_values;
+mod anonymous_classes;
 mod anonymous_functions;
 mod class_recovery;
 pub(crate) mod comment_binding;
@@ -339,7 +340,7 @@ fn hoist_local_classes(file: &mut File) {
                             &mut owners,
                         );
                     }
-                    for method in &entry.methods {
+                    for method in file.enum_entry_methods(entry) {
                         for default in method
                             .params
                             .iter()
@@ -363,7 +364,7 @@ fn hoist_local_classes(file: &mut File) {
                             &mut owners,
                         );
                     }
-                    for property in &entry.props {
+                    for property in file.enum_entry_properties(entry) {
                         record_property(
                             file,
                             property,
@@ -373,7 +374,7 @@ fn hoist_local_classes(file: &mut File) {
                             &mut owners,
                         );
                     }
-                    for step in &entry.init_order {
+                    for step in file.enum_entry_init_order(entry) {
                         if let crate::ast::ClassInit::Block(body) = step {
                             record(
                                 file,
@@ -2614,52 +2615,21 @@ impl<'a> Parser<'a> {
         let hoisted_from = self.file.decls.len();
         let (methods, body_props, init_order, type_aliases) = self.parse_object_body(&name);
         let end = self.t[self.i.saturating_sub(1)].span;
-        let synth = ClassDecl {
-            primary_ctor_modifiers: PrimaryConstructorModifiers::default(),
-            name: name.clone(),
-            name_span: span,
-            visibility: Visibility::Public,
-            annotations: Vec::new(),
-            annotation_args: Vec::new(),
-            type_parameters: crate::ast::ClassTypeParameters::default(),
-            context_params: Vec::new(),
-            rejected_context: None,
-            lexical_type_parameter_captures: self.current_lexical_type_params(),
-            props: Vec::new(),
-            methods,
-            companion: None,
-            body_props,
-            init_order,
-            is_data: false,
-            is_value: false,
-            value_modifier_span: None,
-            primary_constructor_parameters_span: None,
-            primary_constructor_signature_span: None,
-            kind: ClassKind::Class,
-            singleton: false,
-            enum_entries: Vec::new(),
-            is_fun_interface: false,
-            is_external: false,
-            modality: crate::ast::Modality::Final,
-            final_modifier: false,
-            inner_of: None,
-            supertypes,
-            interface_delegations,
-            base_class,
-            base_class_span,
-            base_type_args,
-            base_args,
-            secondary_ctors: Vec::new(),
-            type_aliases,
-            primary_ctor_annotations: Some(Vec::new()),
-            primary_ctor_annotation_args: Vec::new(),
-            span: Span::new(span.lo, end.hi),
-            primary_ctor_lines: PrimaryCtorLines::default(),
-            companion_block_members: Vec::new(),
-            decl_line: 0,
-            decl_start_line: 0,
-            decl_end_line: 0,
-        };
+        let synth = anonymous_classes::anonymous_class(
+            anonymous_classes::AnonymousClass {
+                name: name.clone(),
+                name_span: span,
+                span: Span::new(span.lo, end.hi),
+                supertypes,
+                interface_delegations,
+                base_class,
+                base_class_span,
+                base_type_args,
+                base_args,
+                lexical_type_parameter_captures: self.current_lexical_type_params(),
+            },
+            (methods, body_props, init_order, type_aliases),
+        );
         let did = self.file.add_decl(Decl::Class(synth));
         self.file.decls.push(did);
         let callee = self.file.add_expr(Expr::Name(name), span);

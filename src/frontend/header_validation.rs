@@ -55,11 +55,6 @@ pub(super) fn validate(file: &File, diagnostics: &mut DiagSink) {
                     }
                     validate_interface_block_members(file, class, diagnostics);
                 }
-                for entry in &class.enum_entries {
-                    for function in &entry.methods {
-                        validate_function(function, true, diagnostics);
-                    }
-                }
             }
         }
     }
@@ -322,7 +317,7 @@ fn validate_expect_class(file: &File, class: &crate::ast::ClassDecl, diagnostics
         }
     }
     for entry in &class.enum_entries {
-        for function in &entry.methods {
+        for function in file.enum_entry_methods(entry) {
             if !matches!(function.body, crate::ast::FunBody::None) {
                 diagnostics.error(function.signature_span, body_message());
             }

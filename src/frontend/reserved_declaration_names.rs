@@ -61,19 +61,11 @@ fn class_members(class: &ClassDecl, report: &mut impl FnMut(Span)) {
     for alias in &class.type_aliases {
         report(alias.name_span);
     }
-    for function in class
-        .methods
-        .iter()
-        .chain(class.enum_entries.iter().flat_map(|entry| &entry.methods))
-    {
+    for function in &class.methods {
         report(function.name_span);
         function_parameters(&function.params, function.context_count, report);
     }
-    for property in class
-        .body_props
-        .iter()
-        .chain(class.enum_entries.iter().flat_map(|entry| &entry.props))
-    {
+    for property in &class.body_props {
         report(property.name_span);
     }
 }

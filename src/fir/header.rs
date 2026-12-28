@@ -1345,7 +1345,7 @@ fn extract_file_stub_inventory(
                 visibility: Visibility::Public,
                 flags: DeclarationFlags::default(),
             });
-            for (method_index, method) in entry.methods.iter().enumerate() {
+            for (method_index, method) in file.enum_entry_methods(entry).iter().enumerate() {
                 out.push(function_stub(
                     file,
                     source,
@@ -1356,15 +1356,14 @@ fn extract_file_stub_inventory(
                     u32::try_from(method_index).expect("too many enum-entry methods"),
                 ));
             }
-            for (property_index, property) in entry.props.iter().enumerate() {
+            for (property_index, property) in file.enum_entry_properties(entry).iter().enumerate() {
                 property_stubs(
                     file,
                     &mut stub_build(source, ids, names),
                     property,
                     Some(entry_id),
                     u32::try_from(property_index).expect("too many enum-entry properties"),
-                    entry
-                        .init_order
+                    file.enum_entry_init_order(entry)
                         .iter()
                         .position(|step| {
                             matches!(step, ClassInit::PropInit(property) if *property == property_index)
@@ -1375,7 +1374,9 @@ fn extract_file_stub_inventory(
                     out,
                 );
             }
-            for (initializer_index, initializer) in entry.init_order.iter().enumerate() {
+            for (initializer_index, initializer) in
+                file.enum_entry_init_order(entry).iter().enumerate()
+            {
                 let ClassInit::Block(expression) = initializer else {
                     continue;
                 };
@@ -2395,7 +2396,7 @@ pub fn extract_file_header_syntax(
                 DeclarationKind::EnumEntry,
                 u32::try_from(entry_index).expect("too many enum entries"),
             );
-            for (index, method) in entry.methods.iter().enumerate() {
+            for (index, method) in file.enum_entry_methods(entry).iter().enumerate() {
                 function(
                     file,
                     source,
@@ -2405,7 +2406,7 @@ pub fn extract_file_header_syntax(
                     &mut header_arenas(ids, names, headers),
                 );
             }
-            for (index, value) in entry.props.iter().enumerate() {
+            for (index, value) in file.enum_entry_properties(entry).iter().enumerate() {
                 property(
                     file,
                     source,

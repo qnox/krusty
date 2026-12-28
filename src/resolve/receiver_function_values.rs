@@ -27,9 +27,14 @@ pub(super) struct ReceiverFunctionParts {
 }
 
 /// A selected property operand, including safe calls without a parser callee expression.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub enum ReceiverFunctionPropertyCallee {
     Expression(ExprId),
+    /// A safe call has no callee expression to carry the read, so the selection travels here.
+    Selected {
+        property: Box<super::ExprLowering>,
+        declared_ty: Ty,
+    },
     EnumEntry {
         property: EnumEntryProperty,
         declared_ty: Ty,
@@ -356,18 +361,24 @@ impl Checker<'_> {
         };
         let property_callee = match origin {
             ReceiverFnValueOrigin::TopLevelProperty => {
-                let Expr::Call { callee, .. } = self.file.expr(call) else {
-                    return None;
-                };
                 let TopLevelPropertySelection::Selected(access) =
                     self.select_top_level_property(scope, name)
                 else {
                     return None;
                 };
-                self.set(*callee, access.property.ty);
-                self.expr_lowers
-                    .insert(*callee, ExprLowering::TopLevelPropertyGet(access));
-                Some(ReceiverFunctionPropertyCallee::Expression(*callee))
+                let declared_ty = access.property.ty;
+                let read = ExprLowering::TopLevelPropertyGet(access);
+                match self.file.expr(call) {
+                    Expr::Call { callee, .. } => {
+                        self.set(*callee, declared_ty);
+                        self.expr_lowers.insert(*callee, read);
+                        Some(ReceiverFunctionPropertyCallee::Expression(*callee))
+                    }
+                    _ => Some(ReceiverFunctionPropertyCallee::Selected {
+                        property: Box::new(read),
+                        declared_ty,
+                    }),
+                }
             }
             ReceiverFnValueOrigin::DispatchProperty {
                 owner,
@@ -396,9 +407,6 @@ impl Checker<'_> {
                 enum_entry_property: None,
                 ..
             } => {
-                let Expr::Call { callee, .. } = self.file.expr(call) else {
-                    return None;
-                };
                 let receiver = self
                     .implicit_receivers(scope)
                     .into_iter()
@@ -407,10 +415,24 @@ impl Checker<'_> {
                     .select_property_read(scope, receiver.ty, name)
                     .ok()
                     .flatten()?;
-                let property_ty = self.record_property_read(scope, Some(*callee), selection);
-                self.set(*callee, property_ty);
-                self.mark_implicit_receiver_selection(*callee, receiver);
-                Some(ReceiverFunctionPropertyCallee::Expression(*callee))
+                let callee = match self.file.expr(call) {
+                    Expr::Call { callee, .. } => Some(*callee),
+                    _ => None,
+                };
+                // The call expression records the read until the invoke replaces it.
+                let read_at = callee.unwrap_or(call);
+                let property_ty = self.record_property_read(scope, Some(read_at), selection);
+                self.mark_implicit_receiver_selection(read_at, receiver);
+                match callee {
+                    Some(callee) => {
+                        self.set(callee, property_ty);
+                        Some(ReceiverFunctionPropertyCallee::Expression(callee))
+                    }
+                    None => Some(ReceiverFunctionPropertyCallee::Selected {
+                        property: Box::new(self.expr_lowers.remove(&call)?),
+                        declared_ty: property_ty,
+                    }),
+                }
             }
             ReceiverFnValueOrigin::EnumEntryPropertyStorage {
                 owner,

@@ -315,10 +315,10 @@ fn add_unused_extension_receiver_inspections(
                     add_unused_extension_receiver_inspection(types, function, &mut inspections);
                 }
                 for entry in &class.enum_entries {
-                    for function in &entry.methods {
+                    for function in file.enum_entry_methods(entry) {
                         add_unused_extension_receiver_inspection(types, function, &mut inspections);
                     }
-                    for property in &entry.props {
+                    for property in file.enum_entry_properties(entry) {
                         add_unused_extension_property_inspection(types, property, &mut inspections);
                     }
                 }

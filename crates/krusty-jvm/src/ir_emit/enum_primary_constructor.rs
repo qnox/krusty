@@ -98,7 +98,13 @@ impl<'a> EnumPrimaryConstructor<'a> {
     /// primary-ctor params (from `ctor_args`): a `val`/`var` param backs a field, a plain param is an
     /// argument only (in scope for a body-property initializer), so `all_param_tys` can be wider
     /// than the property fields.
-    pub(super) fn emit(&self, self_desc: &str, cw: &mut ClassWriter) {
+    ///
+    /// Returns the ranged locals the initializers declared, for the constructor's debug table.
+    pub(super) fn emit(
+        &self,
+        self_desc: &str,
+        cw: &mut ClassWriter,
+    ) -> Vec<(u16, u16, u16, String, String)> {
         let Self {
             ir,
             class_id,
@@ -114,8 +120,9 @@ impl<'a> EnumPrimaryConstructor<'a> {
         } = self;
         let (ir, c, env, facade) = (*ir, *c, *env, *facade);
         let fq = owner;
+        let mut init_locals = Vec::new();
         if !self.is_emitted() {
-            return;
+            return init_locals;
         }
         let ctor_words: u16 = ctor_params.iter().map(|t| slot_words(*t)).sum();
         let mut ctor = CodeBuilder::new(1 + ctor_words);
@@ -183,6 +190,8 @@ impl<'a> EnumPrimaryConstructor<'a> {
                 let s = e.frame.enter(FrameKey::Value(value), *t);
                 e.slots.insert(value, (s, *t));
             }
+            e.record_locals = true;
+            e.constructor_initializer_class = ir.class_id_by_name(c.fq_name);
             // As in a class constructor, the interface delegates are stored ahead of the
             // constructor properties.
             let rest = e.emit_interface_delegation_initializers(
@@ -196,6 +205,7 @@ impl<'a> EnumPrimaryConstructor<'a> {
                 e.emit_constructor_init_body(c, statement, &mut ctor, &mut store_lines);
             }
             e.render_initializer_boundaries = false;
+            init_locals = constructor_initialization::sized_local_entries(&ctor);
             max_locals = max_locals.max(e.frame.max());
             store_lines.record_restored(&ctor, marks_before);
         } else {
@@ -224,7 +234,7 @@ impl<'a> EnumPrimaryConstructor<'a> {
             &ctor,
             Some(ctor_sig),
         ) {
-            return;
+            return init_locals;
         }
         cw.set_method_parameters("<init>", ctor_desc, ctor_parameters);
         // The synthetic `(String, int)` prefix is not annotable: the attributes count only the
@@ -246,5 +256,6 @@ impl<'a> EnumPrimaryConstructor<'a> {
             );
             cw.set_method_lines("<init>", ctor_desc, &entries);
         }
+        init_locals
     }
 }

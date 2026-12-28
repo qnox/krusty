@@ -101,6 +101,8 @@ pub(super) fn emit_enum_entry_subclass(
     };
     let mut ctor = CodeBuilder::new(1 + prefix_words);
     let mut store_lines = initializer_lines::ConstructorInitializerLines::default();
+    // Where the initializers write a line again after an inlined body, which the table keeps.
+    let mut restored_lines = Vec::new();
     mark_entry(&mut ctor);
     let ctor_max = {
         let mut e = Emitter::new(
@@ -173,9 +175,16 @@ pub(super) fn emit_enum_entry_subclass(
         ctor.invokespecial(super_init, argw, 0);
         e.this_uninitialized = false;
         if let Some(init_body) = c.init_body {
+            e.constructor_initializer_class = ir.class_id_by_name(c.fq_name);
             e.render_initializer_boundaries = true;
+            let marks_before = ctor.line_marks().len();
             e.emit_constructor_init_body(c, init_body, &mut ctor, &mut store_lines);
             e.render_initializer_boundaries = false;
+            initializer_lines::record_initializer_lines(
+                &ctor,
+                marks_before,
+                (&mut Vec::new(), &mut restored_lines),
+            );
             mark_entry(&mut ctor);
         }
         e.frame.max()
@@ -193,7 +202,10 @@ pub(super) fn emit_enum_entry_subclass(
         .inlined_line_marks()
         .map(|(pc, line)| (pc, u32::from(line)))
         .collect::<Vec<_>>();
-    ctor_lines.dedup_by(|next, prev| next == prev || next.1 == prev.1 && !restored.contains(next));
+    ctor_lines.dedup_by(|next, prev| {
+        next == prev
+            || next.1 == prev.1 && !restored.contains(next) && !restored_lines.contains(&next.0)
+    });
     ctor.ret_void();
     ctor.ensure_locals(ctor_max);
     ctor.link();

@@ -189,23 +189,8 @@ fn class(source: &str, file: &File, class: &ClassDecl, label: &str) -> Result<()
                 entry.args.len()
             ));
         }
-        for method in &entry.methods {
-            function(file, method, label)?;
-        }
-        for property_decl in &entry.props {
-            property(file, property_decl, label)?;
-        }
-        for init in &entry.init_order {
-            match init {
-                ClassInit::PropInit(index) if *index >= entry.props.len() => {
-                    return Err(format!(
-                        "{label} enum entry references missing body property {index} (list length {})",
-                        entry.props.len()
-                    ));
-                }
-                ClassInit::PropInit(_) => {}
-                ClassInit::Block(body) => expr(file, *body, label)?,
-            }
+        if let Some(body) = entry.body {
+            decl(file, body, label)?;
         }
     }
     if let Some(companion) = class.companion {

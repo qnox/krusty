@@ -29,7 +29,11 @@ impl Checker<'_> {
             self.check_function_declaration(scope, method, host);
         }
         // An enum entry's body is an anonymous subclass, which no `@JvmStatic` member fits.
-        for method in class.enum_entries.iter().flat_map(|entry| &entry.methods) {
+        for method in class
+            .enum_entries
+            .iter()
+            .flat_map(|entry| self.file.enum_entry_methods(entry))
+        {
             self.check_function_declaration(scope, method, FunctionHost::Elsewhere);
         }
     }

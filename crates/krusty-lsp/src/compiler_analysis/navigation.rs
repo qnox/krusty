@@ -517,7 +517,9 @@ impl DefinitionSymbols {
                                     is_override: false,
                                     is_inheritable: false,
                                 });
-                            for (method_index, method) in entry.methods.iter().enumerate() {
+                            for (method_index, method) in
+                                analysis.file.enum_entry_methods(entry).iter().enumerate()
+                            {
                                 let Some(span) = declaration_name_span(
                                     &tokens,
                                     source,

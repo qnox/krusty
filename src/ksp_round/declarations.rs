@@ -954,8 +954,8 @@ impl Source<'_> {
             super_types: Some(Vec::new()),
             declarations: Vec::new(),
             // An entry's own body is not described yet.
-            declarations_complete: entry.methods.is_empty()
-                && entry.props.is_empty()
+            declarations_complete: self.file.enum_entry_methods(entry).is_empty()
+                && self.file.enum_entry_properties(entry).is_empty()
                 && !self
                     .file
                     .enum_entry_nested_classifier_owners

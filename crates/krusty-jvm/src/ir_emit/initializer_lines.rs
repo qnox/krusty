@@ -23,6 +23,15 @@ impl ConstructorInitializerLines {
         self.entries.is_empty()
     }
 
+    /// Keep the lines the emitter marked since `marks_before`.
+    fn record_marks(&mut self, code: &CodeBuilder, marks_before: usize) {
+        self.entries.extend(
+            code.line_marks()[marks_before..]
+                .iter()
+                .map(|&(pc, line)| (pc, u32::from(line))),
+        );
+    }
+
     /// The entries and restored offsets an emitter of its own stores records into.
     pub(super) fn recording(&mut self) -> (&mut Vec<(u16, u32)>, &mut Vec<u16>) {
         (&mut self.entries, &mut self.restored)
@@ -94,20 +103,23 @@ impl Emitter<'_> {
             // A block with `init` statements marks its own lines as it goes; keep them.
             let first = code.line_marks().len();
             self.emit(init_body, code);
-            lines.entries.extend(
-                code.line_marks()[first..]
-                    .iter()
-                    .map(|&(pc, l)| (pc, u32::from(l))),
-            );
+            lines.record_marks(code, first);
             return;
         };
+        // The stores are emitted one by one for their lines, still as statements of the initializer
+        // block: a block inlined into a store's value is nested in it and ends its locals there.
+        self.block_depth += 1;
         for store in stores {
             let pc = code.bytes.len() as u16;
             if let Some(line) = store.line {
                 lines.push((pc, line));
             }
+            let marked = code.line_marks().len();
             self.emit(store.expression, code);
+            // A body inlined into the value marks its own lines and the caller's line after it.
+            lines.record_marks(code, marked);
         }
+        self.block_depth -= 1;
     }
 }
 
