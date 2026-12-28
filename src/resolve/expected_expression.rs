@@ -129,6 +129,17 @@ impl Checker<'_> {
         nominal: Ty,
         expected: Ty,
     ) -> Ty {
+        // A branch that is a reflective object the expectation already accepts stays one, unless
+        // a declaration fixes the conditional to that function type.
+        if self.reflective_callable_references.contains(&expression)
+            && !self
+                .expectation_frames
+                .last()
+                .is_some_and(|frame| frame.is_declared())
+            && self.receiver_is_assignable(nominal, expected)
+        {
+            return nominal;
+        }
         self.recorded_expression_type_for_expected_with_numeric_class(
             scope, expression, nominal, expected, false,
         )

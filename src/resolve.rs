@@ -39122,7 +39122,12 @@ impl<'a> Checker<'a> {
         // replace the contextual function type after overload/default/vararg adaptation succeeded.
         if expected.is_some_and(|expected| expected.non_null().is_fun())
             && !misfit
-            && !self.is_reflective_value(e, function_type)
+            && !(self.is_reflective_value(e, function_type)
+                && function_type
+                    .zip(expected)
+                    .is_some_and(|(function, expected)| {
+                        self.receiver_is_assignable(function, expected.non_null())
+                    }))
         {
             return self.set(e, function_type.unwrap_or(nominal));
         }
