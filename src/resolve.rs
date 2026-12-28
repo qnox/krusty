@@ -23869,20 +23869,9 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         resolved_sam_conversions.keys().collect::<Vec<_>>(),
         resolved_constructors.keys().collect::<Vec<_>>(),
     );
-    let converted_sam_operands = resolved_sam_conversions
-        .iter()
-        .filter(|(_, conversion)| conversion.operand.is_some())
-        .map(|(argument, _)| *argument)
-        .chain(expr_lowers.values().filter_map(|lowering| match lowering {
-            ExprLowering::SamConstructor {
-                operand: Some((argument, _)),
-                ..
-            } => Some(*argument),
-            _ => None,
-        }));
     let generated_class_names = fragment.settle_generated_class_names(
         file,
-        converted_sam_operands,
+        function_value_conversions::converted_sam_operands(&resolved_sam_conversions, &expr_lowers),
         &selected_function_value_conversions,
         contract_descriptions,
         &expr_lowers,

@@ -16,10 +16,11 @@
 //! target, so only the argument seams consult the conversion.
 
 use crate::ast::{Expr, ExprId};
+use crate::fx_hash::HashMap;
 use crate::symbol_resolver::CallArgKind;
 use crate::types::{FnSig, Ty, TyKind};
 
-use super::{Checker, CheckerScope};
+use super::{Checker, CheckerScope, ExprLowering, ResolvedSamConversion};
 
 /// The function-value conversion a value takes before a functional interface wraps it: kotlinc
 /// converts `value` to the interface method's function type first, so what the interface wraps is
@@ -428,4 +429,23 @@ impl Checker<'_> {
 /// Whether a value is checked as a call argument, which is related where the call is resolved.
 fn is_call_argument_context(context: &str) -> bool {
     matches!(context, "argument" | "generic argument")
+}
+
+/// The arguments a functional interface wraps only after their function value is converted, both
+/// the ones a call converts and the ones a SAM constructor does.
+pub(super) fn converted_sam_operands<'a>(
+    conversions: &'a HashMap<ExprId, ResolvedSamConversion>,
+    lowerings: &'a HashMap<ExprId, ExprLowering>,
+) -> impl Iterator<Item = ExprId> + 'a {
+    conversions
+        .iter()
+        .filter(|(_, conversion)| conversion.operand.is_some())
+        .map(|(argument, _)| *argument)
+        .chain(lowerings.values().filter_map(|lowering| match lowering {
+            ExprLowering::SamConstructor {
+                operand: Some((argument, _)),
+                ..
+            } => Some(*argument),
+            _ => None,
+        }))
 }
