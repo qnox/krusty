@@ -148,6 +148,24 @@ impl Emitter<'_> {
         }
     }
 
+    /// Advance the line in effect through the `Unit` returns that follow a statement which cannot
+    /// complete. kotlinc generates them before its dead-code pass removes them, and each marks its
+    /// line once its value is evaluated, so the live code after them restates its own line rather
+    /// than finding it already in effect: `leaf(d); return` at the end of a suspend function's
+    /// branch is one returning call, then the explicit `return` on its own line, dead.
+    pub(super) fn mark_dead_returns(&mut self, dead: &[ExprId], code: &mut CodeBuilder) {
+        for &statement in dead {
+            let returns_unit = match self.ir.expr(statement) {
+                IrExpr::Return(None) => true,
+                IrExpr::Return(Some(value)) => matches!(self.ir.expr(*value), IrExpr::UnitInstance),
+                _ => false,
+            };
+            if returns_unit {
+                self.mark_return(statement, code);
+            }
+        }
+    }
+
     /// Mark the actual return instruction after any active `finally` blocks have run.
     ///
     /// An implicit expression-body return uses the body's closing line. An explicit return uses
@@ -342,6 +360,7 @@ impl Emitter<'_> {
         if self.ir.callable_scopes.contains(&expression)
             || self.ir.dispatch_line(expression).is_some()
             || crate::line_numbers::is_offsetless_empty_factory_array(self.ir, expression)
+            || self.ir.short_circuits.contains_key(&expression)
         {
             return None;
         }
@@ -543,6 +562,15 @@ impl Emitter<'_> {
         let call_line = frame
             .call_line
             .expect("an inline frame with a call line was selected");
+        // A lambda the caller wrote in this file is the caller's own code, however many inline
+        // bodies the splice nests it in: kotlinc keeps its lines as they are. A default lambda
+        // is the callee's code and keeps its class mapping.
+        if self.ir.lambda_class_names.contains_key(&frame.function)
+            && self.ir.source_debug.is_current(frame.source)
+            && crate::lambda_classes::inline_default_owner(self.ir, frame.function).is_none()
+        {
+            return line;
+        }
         let Some((source_file, path)) =
             self.copied_inline_file(frame.function, frame.owner, frame.source)
         else {
@@ -663,6 +691,17 @@ impl Emitter<'_> {
                 )
             })
             .map_or(frame.line, u32::from)
+    }
+
+    /// A retained inline `Unit` whose call line comes from its inline provenance and which has no
+    /// source line of its own.
+    pub(super) fn has_retained_inline_unit_without_line(&self, expression: ExprId) -> bool {
+        self.ir.retains_inline_unit_line(expression)
+            && self
+                .ir
+                .inline_copy_provenance(expression)
+                .is_some_and(|provenance| provenance.iter().any(|frame| frame.call_line.is_some()))
+            && self.ir.source_line(expression).is_none()
     }
 
     pub(super) fn has_retained_mapped_inline_unit_line(&self, expression: ExprId) -> bool {

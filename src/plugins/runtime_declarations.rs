@@ -86,6 +86,7 @@ pub fn record_requirements(
                 type_parameters: Vec::new(),
                 params: function.params.clone(),
                 ret: function.ret,
+                extension_receiver_position: None,
             })
         }
 
@@ -125,6 +126,9 @@ pub struct BoundRuntimeFunction {
     pub type_parameters: Vec<crate::types::TyParamName>,
     pub params: Vec<Ty>,
     pub ret: Ty,
+    /// The position in `params` of the extension receiver, for a selected top-level extension
+    /// function. A call of one passes its receiver at that position, so the call records it.
+    pub extension_receiver_position: Option<u32>,
 }
 
 /// The handoff's selection of the runtime declarations one file's plugins call.
@@ -162,11 +166,19 @@ pub struct PluginLambda {
     pub at: ExprId,
     /// The name of the function whose body the call is in.
     pub enclosing: String,
+    /// The class that function is a member of, when it is one.
+    pub owner: Option<crate::ir::ClassId>,
     /// The locals the body reads, with their types and names. The body reads them as its values
     /// `0..captures.len()`.
     pub captures: Vec<(u32, Ty, String)>,
     pub body: ExprId,
     pub result: Ty,
+    /// An invocation of a lambda literal inside `body` that is expanded where it stands, as
+    /// Kotlin expands a literal invoked where it is written.
+    pub expand: Option<ExprId>,
+    /// The captures that pass a shared cell of a reassigned local, by their index in `captures`,
+    /// with the type of the value the cell holds.
+    pub shared: Vec<(u32, Ty)>,
 }
 
 /// The facts a plugin reads about a classifier the file does not declare, normalized at the

@@ -813,7 +813,22 @@ impl Emitter<'_> {
                     )
                 })
                 .ok_or("an inlined lambda's parameter published no modifier")?;
-            let argument = self.inline_lambda_node(argument, target.name, crossinline)?;
+            // A `crossinline` lambda is placed in an object the callee builds, which casts its
+            // result where the object invokes it: only a lambda inlined into the call's own body
+            // leaves the cast to the call's generic result.
+            let erased_by_callee = !crossinline
+                && index
+                    .checked_sub(leading_non_argument_operands)
+                    .is_some_and(|parameter| {
+                        self.lambda_result_erased_by_callee(call_expression, parameter)
+                    });
+            let argument = self.inline_lambda_node(
+                argument,
+                target.name,
+                crossinline,
+                erased_by_callee,
+                call_expression,
+            )?;
             let start = captured.len();
             for &capture in &argument.captures {
                 captured.push(Parameter {
@@ -990,7 +1005,19 @@ impl Emitter<'_> {
             physical,
             supplies,
         } = *call;
-        self.cw.map_inline_callee_signature(target.descriptor);
+        // kotlinc maps the signature of an inline callee that has a method to call. An
+        // `@InlineOnly` callee has none (its body only exists copied into the caller), so the
+        // classes its signature names get no `InnerClasses` row from the call.
+        if !target.inline_only {
+            self.cw.map_inline_callee_signature(target.descriptor);
+        }
+        // The lambda's body is the caller's own code, and kotlinc's type mapper maps the type of
+        // each parameter it declares even though the inliner binds it beside copied instructions.
+        for lambda in lambdas {
+            for descriptor in &lambda.parameter_types {
+                self.cw.declare_inline_lambda_parameter_type(descriptor);
+            }
+        }
         let temporaries = parameters.temporaries();
 
         // Arguments, in order: each is stored right after it is evaluated.
@@ -1104,6 +1131,8 @@ impl Emitter<'_> {
             if omits_line {
                 code.line_mapper().open_no_line_scope();
             }
+            let outer_cast =
+                std::mem::replace(&mut self.inline_only_operand_cast, target.inline_only);
             self.emit_call_operand(
                 call_expression,
                 leading_non_argument_operands,
@@ -1112,6 +1141,7 @@ impl Emitter<'_> {
                 index,
                 code,
             );
+            self.inline_only_operand_cast = outer_cast;
             if index < leading_non_argument_operands {
                 self.cast_dispatch_receiver(args[index], physical[index], code);
             }
@@ -1183,6 +1213,10 @@ impl Emitter<'_> {
             scopes.call_site_line = marker_line.map_or(-1, i32::from);
             scopes
         });
+        let enclosing_expansions = self
+            .ir
+            .inline_copy_provenance(call_expression)
+            .map_or(0, <[_]>::len);
         let mut lines = CallLines {
             emitter: self,
             body,
@@ -1223,6 +1257,9 @@ impl Emitter<'_> {
                 enum_entries: &mut enum_entries,
                 scopes: scopes.as_mut(),
                 keep_finally_markers,
+                // A call inside another expansion's copy is inlined once more for each enclosing
+                // expansion; kotlinc suffixes the callee's values with one more `$iv` per level.
+                enclosing_expansions,
             },
         );
         self.inline_scopes = scopes;
@@ -1274,6 +1311,13 @@ impl Emitter<'_> {
         }
         let started_live = code.can_fall_through();
         self.write_inlined_node(&inlined, placement, code);
+        for argument in reified.classes.values() {
+            if let krusty::jvm::reified_arguments::ReifiedArgument::Class { internal, .. } =
+                argument
+            {
+                self.cw.claim_reified_class(internal);
+            }
+        }
         if let (Some((index, pc)), Some(line)) = (in_place_mark, call_mark) {
             code.mark_in_place_call_line(index, pc, line);
         }
@@ -1840,10 +1884,6 @@ impl Emitter<'_> {
         code: &mut CodeBuilder,
     ) {
         let shapes = stack_shapes(inlined).expect("an inlined body's stack was already followed");
-        let enclosing_frames = self
-            .ir
-            .inline_copy_provenance(placement.call_expression)
-            .map_or(0, <[_]>::len);
         let baseline = code.stack_height();
         let labels: Vec<Label> = (0..inlined.label_count())
             .map(|_| code.new_label())
@@ -2011,15 +2051,7 @@ impl Emitter<'_> {
             ) else {
                 continue;
             };
-            // A call inside another expansion's copy is inlined once more for each enclosing
-            // expansion; kotlinc suffixes its values with one more `$iv` per level.
-            // Numbered scopes carry their declaration-site names already, so only the suffix
-            // scheme gains the extra levels, and its exemption is the one `prepare` makes.
-            let name = if self.inline_scopes.is_some() || local.name.starts_with("$i$f$") {
-                local.name.clone()
-            } else {
-                format!("{}{}", local.name, "$iv".repeat(enclosing_frames))
-            };
+            let name = local.name.clone();
             if bound_dead[local.start.index()] && length == 0 {
                 code.add_dead_local_entry(local.slot, &name, &local.desc);
             } else {
@@ -2093,6 +2125,8 @@ impl Emitter<'_> {
         if omits_line {
             code.line_mapper().open_no_line_scope();
         }
+        let outer_cast =
+            std::mem::replace(&mut self.inline_only_operand_cast, placement.inline_only);
         self.emit_call_operand(
             placement.call_expression,
             placement.leading_non_argument_operands,
@@ -2101,6 +2135,7 @@ impl Emitter<'_> {
             index,
             code,
         );
+        self.inline_only_operand_cast = outer_cast;
         if omits_line {
             code.line_mapper().close_no_line_scope();
         }

@@ -145,6 +145,92 @@ const RUNTIME_PROVIDED: &[(&str, &str)] = &[
     ("kotlin/ranges/IntRange", "kt_type_int_range"),
     ("kotlin/ranges/ClosedRange", "kt_type_closed_range"),
     ("kotlin/enums/EnumEntries", "kt_type_enum_entries_interface"),
+    ("kotlin/Pair", "kt_type_pair"),
+    ("kotlin/collections/IndexedValue", "kt_type_indexed_value"),
+    ("kotlin/ranges/IntProgression", "kt_type_int_progression"),
+    ("kotlin/ranges/LongProgression", "kt_type_long_progression"),
+    ("kotlin/ranges/CharProgression", "kt_type_char_progression"),
+    ("kotlin/ranges/UIntProgression", "kt_type_uint_progression"),
+    (
+        "kotlin/ranges/ULongProgression",
+        "kt_type_ulong_progression",
+    ),
+];
+
+/// The classifiers the runtime names a descriptor for that no source can type-test or extend: the
+/// runtime's own bookkeeping classes, and library classes that are internal or whose checks the
+/// compiler settles without a descriptor. `every_named_runtime_descriptor_is_accounted_for` fails
+/// for a descriptor that is neither in [`RUNTIME_PROVIDED`] nor here, so a new one is a decision.
+#[cfg(test)]
+const RUNTIME_ONLY: &[(&str, &str)] = &[
+    (
+        "kotlin.Any",
+        "the erased bound: a check against it is always true",
+    ),
+    (
+        "kotlin.Result",
+        "a check against it goes through the box descriptor (a value class)",
+    ),
+    (
+        "kotlin.Result.Failure",
+        "an internal class; no source can type-test or extend it",
+    ),
+    (
+        "kotlin.collections.AbstractList.IteratorImpl",
+        "an internal class; no source can type-test or extend it",
+    ),
+    (
+        "kotlin.collections.ArrayList.Itr",
+        "an internal class; no source can type-test or extend it",
+    ),
+    (
+        "kotlin.collections.EmptyIterator",
+        "an internal class; no source can type-test or extend it",
+    ),
+    (
+        "kotlin.collections.EmptyMap",
+        "an internal class; no source can type-test or extend it",
+    ),
+    (
+        "kotlin.collections.EmptySet",
+        "an internal class; no source can type-test or extend it",
+    ),
+    (
+        "kotlin.collections.IndexingIterable",
+        "an internal class; no source can type-test or extend it",
+    ),
+    (
+        "kotlin.collections.IndexingIterator",
+        "an internal class; no source can type-test or extend it",
+    ),
+    (
+        "kotlin.collections.SubList",
+        "an internal class; no source can type-test or extend it",
+    ),
+    (
+        "kotlin.enums.EnumEntriesList",
+        "an internal class; no source can type-test or extend it",
+    ),
+    (
+        "kotlin.native.internal.KTypeImplForTypeParametersWithRecursiveBounds",
+        "an internal class; no source can type-test or extend it",
+    ),
+    (
+        "kotlin.native.internal.KTypeParameterImpl",
+        "an internal class; no source can type-test or extend it",
+    ),
+    (
+        "kotlin.native.internal.NativePtr",
+        "the runtime's address carrier, not a classifier a source checks",
+    ),
+    (
+        "kotlin.reflect.KTypeImpl",
+        "an internal class; no source can type-test or extend it",
+    ),
+    (
+        "kotlinx.cinterop.CPointer",
+        "a check against it goes through the box descriptor",
+    ),
 ];
 
 /// The runtime's own descriptor of a standard-library classifier whose instances the runtime makes.
@@ -680,6 +766,40 @@ fn runtime_interface_descriptors(
     markers
 }
 
+/// How many concrete classes of `ir` the instance tests of `arms` answer for: each arm and every
+/// concrete class below it, since an instance test of a class also matches its subclasses.
+fn classes_answered_by(ir: &IrFile, arms: &[ClassId]) -> usize {
+    let answered_by_arm = |mut class: ClassId| loop {
+        if arms.contains(&class) {
+            return true;
+        }
+        let superclass = ir.classes[class as usize].superclass;
+        match ir.class_id_by_name(superclass) {
+            Some(next) if next != class => class = next,
+            _ => return false,
+        }
+    };
+    (0..ir.classes.len() as ClassId)
+        .filter(|&id| {
+            let class = &ir.classes[id as usize];
+            !class.is_interface && !class.is_abstract && answered_by_arm(id)
+        })
+        .count()
+}
+
+/// See [`FileLowering::arms_answer_every_instance`].
+fn arms_answer_every_instance(
+    ir: &IrFile,
+    arms: &[ClassId],
+    source_implementors: &[TypeName],
+) -> bool {
+    let materialized = arms
+        .iter()
+        .filter(|&&class| !source_implementors.contains(&ir.classes[class as usize].fq_name))
+        .count();
+    classes_answered_by(ir, arms) == source_implementors.len() + materialized
+}
+
 impl<'a> FileLowering<'a> {
     pub(super) fn collection_shape(&self, internal: TypeName) -> Option<CollectionShape> {
         collection_shape(self.classifiers, internal)
@@ -750,26 +870,16 @@ impl<'a> FileLowering<'a> {
             .collect()
     }
 
-    /// How many concrete classes of this file the instance tests of `arms` answer for: each arm and
-    /// every concrete class below it, since an instance test of a class also matches its
-    /// subclasses.
-    pub(super) fn classes_answered_by(&self, arms: &[ClassId]) -> usize {
-        let answered_by_arm = |mut class: ClassId| loop {
-            if arms.contains(&class) {
-                return true;
-            }
-            let superclass = self.ir.classes[class as usize].superclass;
-            match self.ir.class_id_by_name(superclass) {
-                Some(next) if next != class => class = next,
-                _ => return false,
-            }
-        };
-        (0..self.ir.classes.len() as ClassId)
-            .filter(|&id| {
-                let class = &self.ir.classes[id as usize];
-                !class.is_interface && !class.is_abstract && answered_by_arm(id)
-            })
-            .count()
+    /// Whether the instance tests of `arms` answer exactly the classes of this file that can be an
+    /// instance of an interface: every class a source file of the module declares that implements
+    /// it, and each class of a dependency this unit materializes that stands behind it. Such a
+    /// class is an arm without being a source class of the module.
+    pub(super) fn arms_answer_every_instance(
+        &self,
+        arms: &[ClassId],
+        source_implementors: &[TypeName],
+    ) -> bool {
+        arms_answer_every_instance(self.ir, arms, source_implementors)
     }
 
     /// Whether a concrete class of this file can be an instance of `internal`.
@@ -960,6 +1070,7 @@ mod tests {
             annotations: Box::new([]),
             own_type_parameter_count: 0,
             type_param_variances: Box::new([]),
+            own_type_parameter_names: Box::default(),
             value_underlying: None,
             value_declaration: None,
             role,
@@ -1019,6 +1130,61 @@ mod tests {
             }
         }
         None
+    }
+
+    #[test]
+    fn every_named_runtime_descriptor_is_accounted_for() {
+        let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime");
+        let mut unaccounted = Vec::new();
+        for entry in std::fs::read_dir(directory).expect("read the runtime sources") {
+            let path = entry.expect("a runtime entry").path();
+            if !path.extension().is_some_and(|extension| extension == "c") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).expect("read a runtime source");
+            for marker in ["KT_NAMED(", "KT_RANGE_TYPE("] {
+                for (at, _) in source.match_indices(marker) {
+                    let mut rest = &source[at + marker.len()..];
+                    if marker == "KT_RANGE_TYPE(" {
+                        // The first argument is the descriptor's own identifier.
+                        let Some((_, after)) = rest.split_once(',') else {
+                            continue;
+                        };
+                        rest = after;
+                    }
+                    // Only a call that writes both names as literals: `"package.", "Simple"`.
+                    let literals = |text: &str| -> Option<(String, String)> {
+                        let text = text.trim_start().strip_prefix('"')?;
+                        let (package, text) = text.split_once('"')?;
+                        let text = text.trim_start().strip_prefix(',')?;
+                        let text = text.trim_start().strip_prefix('"')?;
+                        let (name, _) = text.split_once('"')?;
+                        (package.ends_with('.') && !name.is_empty())
+                            .then(|| (package.to_owned(), name.to_owned()))
+                    };
+                    let Some((package, name)) = literals(rest) else {
+                        continue;
+                    };
+                    let qualified = format!("{package}{name}");
+                    let provided = RUNTIME_PROVIDED
+                        .iter()
+                        .any(|(identity, _)| identity.replace('/', ".") == qualified);
+                    if !provided
+                        && !RUNTIME_ONLY
+                            .iter()
+                            .any(|(identity, _)| *identity == qualified)
+                    {
+                        unaccounted.push(qualified);
+                    }
+                }
+            }
+        }
+        unaccounted.sort();
+        unaccounted.dedup();
+        assert!(
+            unaccounted.is_empty(),
+            "runtime descriptors with neither a RUNTIME_PROVIDED row nor a RUNTIME_ONLY reason: {unaccounted:?}"
+        );
     }
 
     #[test]
@@ -1145,6 +1311,37 @@ mod tests {
                 "kt_type_suspend_function1",
                 "kt_type_function2"
             ]
+        );
+    }
+
+    /// A unit holds a class of its own module that implements a range interface and a class of the
+    /// dependency that unit materializes (`ClosedDoubleRange`, which a source class never
+    /// subclasses), both behind that interface: the arms answer the first as a source implementor
+    /// and the second as a materialized one. Counting only source classes against the classes the
+    /// arms answer made every read of `start` through that interface decline.
+    #[test]
+    fn arms_answer_a_materialized_dependency_class_beside_the_source_implementors() {
+        let source = type_name("sample/SourceRange");
+        let materialized = type_name("fixture/MaterializedRange");
+        let mut ir = IrFile::default();
+        let source_class = ir.add_class(krusty::ir::IrClass::synthetic(source));
+        let materialized_class = ir.add_class(krusty::ir::IrClass::synthetic(materialized));
+        assert!(arms_answer_every_instance(
+            &ir,
+            &[source_class, materialized_class],
+            &[source]
+        ));
+        // A source implementor no arm answers is still refused.
+        assert!(!arms_answer_every_instance(
+            &ir,
+            &[materialized_class],
+            &[source]
+        ));
+        // Counting the arms' classes against the source implementors alone, as the check did,
+        // refuses the materialized class.
+        assert_eq!(
+            classes_answered_by(&ir, &[source_class, materialized_class]),
+            2
         );
     }
 }

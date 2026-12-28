@@ -17,13 +17,13 @@ use crate::resolve::selected_result_publication::{
     CompactSelectedResultPublication, SelectedMember, SelectedSignature,
 };
 
-mod cast_narrowing;
 mod constructor_expectations;
 mod result_approximation;
 mod result_constraints;
 pub(super) mod scoped_constraint_frames;
 mod value_flow_constraints;
 mod value_invoke;
+mod written_type_operands;
 
 pub(super) use constructor_expectations::ReceiverLevelCall;
 use result_constraints::signature_call_result_constraint;
@@ -672,6 +672,17 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         self.evaluate_written_type_application(graph, expression, evaluate_argument)
     }
 
+    fn resolve_runtime_type_operand(
+        &self,
+        scope: crate::fir::SignatureScope,
+        origin: crate::fir::OriginId,
+        syntax: crate::fir::HeaderTypeId,
+        operand: &mut dyn FnMut() -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId>,
+        graph: &crate::fir::SignatureGraph,
+    ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
+        self.runtime_type_operand(scope, origin, syntax, operand, graph)
+    }
+
     fn resolve_contextual_type(
         &self,
         scope: crate::fir::SignatureScope,
@@ -680,39 +691,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         expected: crate::fir::ResolvedTy,
         graph: &crate::fir::SignatureGraph,
     ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
-        if let Ok(resolved) = self.resolve_type(scope, origin, syntax, graph) {
-            return Ok(resolved);
-        }
-        let reference = graph.transient_type_ref(syntax).ok_or_else(Self::failure)?;
-        if reference.name.contains(['.', '/', '$'])
-            || !reference.targs.is_empty()
-            || reference.arg.is_some()
-            || !reference.fun_params.is_empty()
-        {
-            return Err(Self::failure());
-        }
-        let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
-        let source = self.source_over(&module);
-        let crate::symbol_resolver::InheritedNestedClassifier::Found(classifier) =
-            super::super::context_sensitive_resolution::expected_nested_classifier(
-                &source,
-                expected.get(),
-                &reference.name,
-            )
-        else {
-            return Err(Self::failure());
-        };
-        let contextual = crate::symbol_resolver::apply_subtype_arguments_from_supertype(
-            &source,
-            Ty::obj_name(classifier),
-            expected.get(),
-        );
-        let contextual = if reference.nullable() {
-            Ty::nullable(contextual)
-        } else {
-            contextual
-        };
-        crate::fir::ResolvedTy::new(contextual).map_err(|_| Self::failure())
+        self.contextual_type(scope, origin, syntax, expected, graph)
     }
 
     fn select_value(
@@ -805,6 +784,12 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             .iter()
             .map(|argument| argument.get())
             .collect::<Vec<_>>();
+        let call = super::classifier_associated::AssociatedSignatureArguments {
+            arguments,
+            type_arguments,
+            trailing_lambda,
+            expected,
+        };
         if let Some((qualifier, name)) = spelling.rsplit_once('.') {
             if qualifier == "super"
                 || qualifier.starts_with("super<")
@@ -844,14 +829,8 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             // compact graph has already committed an ordinary value-root form before this call.
             // Package and classifier namespace interpretations remain; associated values reached
             // through those namespaces are folded into a receiver only after namespace resolution.
-            let package_call = self.select_qualified_package_call(
-                scope,
-                spelling,
-                arguments,
-                type_arguments,
-                trailing_lambda,
-                demand,
-            );
+            let package_call =
+                self.select_qualified_package_call(scope, origin, spelling, &call, demand);
             if package_call.is_ok() {
                 return package_call;
             }
@@ -926,18 +905,9 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             if let Some(classifier) = self.qualified_classifier_or_source_alias(scope, qualifier) {
                 // Associated declarations precede the members of `C`'s companion-object value;
                 // an inapplicable one is final and does not reinterpret `C` as that value.
-                match self.select_qualified_associated_call(
-                    scope,
-                    classifier,
-                    name,
-                    &super::classifier_associated::AssociatedSignatureArguments {
-                        arguments,
-                        type_arguments,
-                        trailing_lambda,
-                        expected,
-                    },
-                    demand,
-                )? {
+                match self
+                    .select_qualified_associated_call(scope, classifier, name, &call, demand)?
+                {
                     super::classifier_associated::AssociatedSignatureCall::Selected(result) => {
                         return Ok(result);
                     }
@@ -981,18 +951,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 ImplicitRung::PrioritizedClassifierProperties(_) => continue,
                 crate::resolve::implicit_rungs::ImplicitRung::StaticScope(classifier) => {
                     if let super::classifier_associated::AssociatedSignatureCall::Selected(result) =
-                        self.select_static_scope_call(
-                            scope,
-                            classifier,
-                            spelling,
-                            &super::classifier_associated::AssociatedSignatureArguments {
-                                arguments,
-                                type_arguments,
-                                trailing_lambda,
-                                expected,
-                            },
-                            demand,
-                        )?
+                        self.select_static_scope_call(scope, classifier, spelling, &call, demand)?
                     {
                         return Ok(result);
                     }
@@ -1261,32 +1220,33 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 return crate::fir::ResolvedTy::new(result).map_err(|_| Self::failure());
             }
         }
-        for classifier in self.lexical_class_names(scope) {
-            // The enclosing classifier itself is in lexical type scope. Inside its companion,
-            // `Owner(args)` is therefore the owner's ordinary constructor call; treating `Owner`
-            // only as a companion value would incorrectly search `Owner.Companion.invoke`.
-            if self.classifier_source_spelling(classifier) == spelling {
-                if let Ok((declaration, selected_argument_types)) =
-                    self.with_resolver(scope, |resolver| {
-                        Self::selected_constructor_arguments(
-                            resolver,
-                            classifier,
-                            arguments,
-                            trailing_lambda,
-                            &resolved_type_arguments,
-                        )
-                        .map(|(declaration, arguments)| (declaration, arguments.types))
-                    })
-                {
-                    return self.constructor_result(
-                        scope,
-                        &declaration,
-                        &selected_argument_types,
-                        None,
+        let scoped_classifier = self.bound_or_scoped_classifier(scope, spelling, classifier);
+        // The enclosing classifier is in lexical type scope: inside its companion `Owner(args)` is
+        // its constructor, not `Owner.Companion.invoke`, unless an import or alias binds the name.
+        let enclosing = self.lexical_class_names(scope);
+        let unaliased = scoped_classifier.as_ref().filter(|it| it.alias.is_none());
+        let bound = unaliased.map(|it| it.classifier);
+        if let Some(owner) = bound.filter(|it| enclosing.contains(it)) {
+            if let Ok((declaration, selected_argument_types)) =
+                self.with_resolver(scope, |resolver| {
+                    Self::selected_constructor_arguments(
+                        resolver,
+                        owner,
+                        arguments,
+                        trailing_lambda,
                         &resolved_type_arguments,
-                        expected.map(crate::fir::ResolvedTy::get),
-                    );
-                }
+                    )
+                    .map(|(declaration, arguments)| (declaration, arguments.types))
+                })
+            {
+                return self.constructor_result(
+                    scope,
+                    &declaration,
+                    &selected_argument_types,
+                    None,
+                    &resolved_type_arguments,
+                    expected.map(crate::fir::ResolvedTy::get),
+                );
             }
         }
         for callable_owner in self.lexical_classifier_callable_owners(scope) {
@@ -1313,7 +1273,6 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 return Ok(result);
             }
         }
-        let scoped_classifier = self.bound_or_scoped_classifier(scope, spelling, classifier);
         let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
         let source = projected::any_projected(arguments).then(|| self.source_over(&module));
         let captures = projected::CallCaptures::over(source.as_ref());
@@ -1899,12 +1858,10 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 &resolved_type_arguments,
             )?;
             Some({
-                // `select_symbol` has already run the ordinary top-level generic inference
-                // engine. Its callable parameters are the selected declaration's value
-                // parameters after substitution; use them to contextualize postponed
-                // arguments instead of rebuilding inference in the signature graph. The
-                // unique-candidate branch is only a provisional shape used when postponed
-                // arguments prevent applicability from being decided yet.
+                // `select_symbol` already runs top-level generic inference and substitutes the selected
+                // declaration's value parameters; use them to contextualize postponed arguments instead
+                // of rebuilding inference here. The unique-candidate branch is only a provisional shape
+                // while postponed arguments prevent deciding applicability.
                 let beside_reference = arguments.iter().any(|argument| {
                     matches!(argument, Probe::PostponedCallableReference { .. })
                 });
@@ -1913,6 +1870,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     &kinds,
                     &resolved_type_arguments,
                     beside_reference,
+                    expected.map(crate::fir::ResolvedTy::get),
                 ) {
                     specialized_parameters = parameters;
                 }
@@ -3272,14 +3230,13 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         let result_constraint = signature_call_result_constraint(signature_result_constraint);
         let expected =
             signature_result_constraint.map(crate::fir::SignatureCallResultConstraint::expected);
+        let declared_expected = signature_result_constraint
+            .and_then(crate::fir::SignatureCallResultConstraint::declared_expected);
         let ordinary_argument_types = arguments
             .iter()
             .map(|argument| argument.ty.get())
             .collect::<Vec<_>>();
-        let type_arguments = type_arguments
-            .iter()
-            .map(|argument| argument.get())
-            .collect::<Vec<_>>();
+        let type_arguments = crate::fir::ResolvedTy::types(type_arguments);
         if spelling == "invoke" && type_arguments.is_empty() {
             if let Ok(result) = self.invoke_result(scope, origin, receiver, arguments, demand) {
                 return Ok(crate::fir::ResolvedMemberCall {
@@ -3345,7 +3302,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 mapped.family(projected.arguments()),
                 &type_arguments,
                 projected.callables(),
-                None,
+                declared_expected.map(crate::fir::ResolvedTy::get),
             );
             crate::trace_compiler!(
                 "signature",
@@ -3372,6 +3329,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             );
             let result = projected::published_result(captures.as_ref(), result);
             let parameters = projected::published_parameters(captures.as_ref(), parameters);
+            let returned = Self::open_result(&selected, &type_arguments, declared_expected, result);
             let postponed_bindings = projected.selected_bindings(&selected);
             let argument_types = mapped.selected_types(&selected);
             let parameter_by_argument = Self::selected_argument_parameters(
@@ -3394,7 +3352,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 );
                 let publication = projected::settled(captures.as_ref(), publication);
                 return Some((
-                    result,
+                    returned,
                     Some(member),
                     None,
                     argument_types,
@@ -3413,7 +3371,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             );
             let publication = projected::settled(captures.as_ref(), publication);
             Some((
-                result,
+                returned,
                 None,
                 selected.stable_declaration,
                 argument_types,
@@ -3661,7 +3619,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             scope,
             origin,
             &type_arguments,
-            expected,
+            declared_expected,
             selected,
             demand,
         )
@@ -3702,10 +3660,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 arguments.len(),
             ));
         }
-        let type_arguments = type_arguments
-            .iter()
-            .map(|argument| argument.get())
-            .collect::<Vec<_>>();
+        let type_arguments = crate::fir::ResolvedTy::types(type_arguments);
         let call = ReceiverLevelCall {
             scope,
             spelling,
@@ -3825,6 +3780,14 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         self.checked_contextual_function_result(declaration, actual, expected)
     }
 
+    fn solved_scoped_expectation(
+        &self,
+        declaration: crate::fir::DeclarationId,
+        expected: crate::fir::ResolvedTy,
+    ) -> Option<crate::fir::ResolvedTy> {
+        self.solved_expectation(declaration, expected)
+    }
+
     fn make_contextual_function_type(
         &self,
         function: crate::fir::ContextualFunctionSite,
@@ -3875,8 +3838,10 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         origin: crate::fir::OriginId,
         operands: &[crate::fir::ResolvedTy],
     ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
-        cast_narrowing::least_upper_bound(self.table, scope, origin, operands)
-            .map_err(|_| Self::failure())
+        crate::resolve::cast_narrowing::signature_evaluation::least_upper_bound(
+            self.table, scope, origin, operands,
+        )
+        .map_err(|_| Self::failure())
     }
 
     fn make_nullable(
@@ -3900,8 +3865,10 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         original: crate::fir::ResolvedTy,
         target: crate::fir::ResolvedTy,
     ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
-        cast_narrowing::narrow_successful_cast(self.table, scope, original, target)
-            .map_err(|_| Self::failure())
+        crate::resolve::cast_narrowing::signature_evaluation::narrow_successful_cast(
+            self.table, scope, original, target,
+        )
+        .map_err(|_| Self::failure())
     }
 
     fn call_proves_argument_non_null(

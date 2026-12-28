@@ -1521,8 +1521,12 @@ impl super::Emitter<'_> {
                 // pass keeps it; separately record only the indy realization for target-version checks.
                 self.run.used_lambdas.borrow_mut().insert(*impl_fn);
                 let function_adapter = sam.as_ref().is_some_and(|target| target.function_adapter);
-                let mut lambda_mode =
-                    super::lambda_mode_for(self.lambda_modes, sam.as_deref(), *arity);
+                let mut lambda_mode = super::lambda_class_lookup::lambda_mode_for(
+                    self.lambda_modes,
+                    sam.as_deref(),
+                    *arity,
+                    self.ir.suspend_funs.contains(impl_fn),
+                );
                 // This implementation executes a runtime reified operation. The common IR records
                 // that semantic requirement; the JVM realizes it as a class independently of the
                 // file's ordinary lambda strategy.
@@ -1761,6 +1765,12 @@ impl super::Emitter<'_> {
                 if self.has_retained_mapped_inline_unit_line(e) {
                     self.mark_expression_start(e, code);
                     code.nop();
+                } else if self.transformer_owns_method()
+                    && self.has_retained_inline_unit_without_line(e)
+                {
+                    // A nested inline call's unit, in a body the coroutine transformer builds,
+                    // takes its line from the lines around it and keeps the `nop` closing the call.
+                    code.nop();
                 }
                 let f = self.cw.fieldref("kotlin/Unit", "INSTANCE", "Lkotlin/Unit;");
                 code.getstatic(f, 1);
@@ -1810,7 +1820,23 @@ impl super::Emitter<'_> {
                         )
                     ) =>
                     {
-                        erased = Some(self.emit_consumed_operand(*operand, code));
+                        let slot = self.emit_consumed_operand(*operand, code);
+                        // A consumer that narrows the checked value itself takes it in this slot.
+                        erased = (!self.erased_results.contains(&e)).then_some(slot);
+                        None
+                    }
+                    _ if self.transformed_result(*operand).is_none()
+                        && self.erased_override_result(*operand).is_some() =>
+                    {
+                        // A call bound to a wider JVM signature than its provider declared leaves
+                        // that signature's result: the check reads it there and the cast follows.
+                        let slot = self.erased_override_result(*operand);
+                        let inserted = self.erased_results.insert(*operand);
+                        self.emit_value(*operand, code);
+                        if inserted {
+                            self.erased_results.remove(operand);
+                        }
+                        erased = slot;
                         None
                     }
                     _ => {

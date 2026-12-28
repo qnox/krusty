@@ -8,6 +8,11 @@ pub fn library_quirks(profile: ReferenceProfile) -> i64 {
         (Quirk::StringCompareToAnswersOnlyTheSign, 1),
         (Quirk::StringBuilderReversedRangeIsIllegalArgument, 2),
         (Quirk::FunctionReferenceEqualityAsksItsReceiver, 4),
+        (
+            Quirk::NativeEncodesALoneSurrogateAsTheReplacementCharacter,
+            16,
+        ),
+        (Quirk::ArrayListAddAllAsksItsArgumentsSize, 32),
     ];
     let ranges = i64::from(profile.at_least(KotlinVersion::V2_5_0)) * 8;
     optional

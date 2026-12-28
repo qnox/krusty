@@ -5,6 +5,7 @@
 //! that form: `&&` and `||` as a two-branch `when` recorded as a short circuit, an `if` chain as
 //! one nested two-branch `when` per `if`, and a subjectless `when` as one flat `when`.
 
+use super::safe_calls::NullProvenRead;
 use super::{mismatch, unsupported, BodyLowering, Lowered};
 use crate::ir::{ExprId, IrConst, IrExpr, IrShortCircuitKind};
 use crate::metadata::klib_ir::tree::{KlibIrBranch, KlibIrExprId, KlibIrExprKind, KlibIrStatement};
@@ -94,6 +95,23 @@ impl BodyLowering<'_> {
         Ok(when)
     }
 
+    /// The reads `branch`'s failed condition proves non-null in the branches that follow it,
+    /// `later` and the `else` result `otherwise`: a `var` qualifies when none of them assigns it.
+    fn failed_condition_proofs(
+        &self,
+        branch: &KlibIrBranch,
+        later: &[KlibIrBranch],
+        otherwise: Option<KlibIrExprId>,
+    ) -> Vec<NullProvenRead> {
+        let region = later
+            .iter()
+            .flat_map(|branch| [branch.condition, branch.result])
+            .chain(otherwise)
+            .map(KlibIrStatement::Expression)
+            .collect::<Vec<_>>();
+        self.region_condition_proofs(branch.condition, false, &region)
+    }
+
     /// The branches of `branches` that have a condition, and the `else` result if the last
     /// branch is an `else`.
     fn split_else<'b>(
@@ -140,14 +158,14 @@ impl BodyLowering<'_> {
         let mut lowered = Vec::with_capacity(branches.len());
         // Each branch runs where its condition holds and every earlier one failed.
         let mut failed = Vec::new();
-        for branch in conditions {
+        for (index, branch) in conditions.iter().enumerate() {
             let condition = self.operand(branch.condition, Ty::Boolean)?;
             let proofs = self.branch_condition_proofs(branch.condition, branch.result);
             let entered = self.enter_null_proofs(proofs);
             let result = self.when_result(branch.result, ty);
             self.leave_null_proofs(entered);
             lowered.push((Some(condition), result?));
-            let proofs = self.condition_proofs(branch.condition, false);
+            let proofs = self.failed_condition_proofs(branch, &conditions[index + 1..], otherwise);
             failed.extend(self.enter_null_proofs(proofs));
         }
         if let Some(otherwise) = otherwise {
@@ -211,14 +229,14 @@ impl BodyLowering<'_> {
         let mut lowered = Vec::with_capacity(conditions.len());
         // Each branch runs where its condition holds and every earlier one failed.
         let mut failed = Vec::new();
-        for branch in conditions {
+        for (index, branch) in conditions.iter().enumerate() {
             let condition = self.operand(branch.condition, Ty::Boolean)?;
             let proofs = self.branch_condition_proofs(branch.condition, branch.result);
             let entered = self.enter_null_proofs(proofs);
             let result = self.if_result(branch.result, ty);
             self.leave_null_proofs(entered);
             lowered.push((condition, result?));
-            let proofs = self.condition_proofs(branch.condition, false);
+            let proofs = self.failed_condition_proofs(branch, &conditions[index + 1..], otherwise);
             failed.extend(self.enter_null_proofs(proofs));
         }
         let otherwise = otherwise.map(|otherwise| self.if_result(otherwise, ty));

@@ -1455,6 +1455,7 @@ fn as_box_member(record: &mut crate::backend::BackendCallableFact) {
         is_expect: false,
         is_external: false,
         primary_constructor: None,
+        primary_constructor_visibility: None,
         hidden: false,
         compiled_constructors: Default::default(),
     });
@@ -1493,6 +1494,7 @@ fn other_box_contract() -> crate::libraries::KlibBodyClassContract {
         is_expect: false,
         is_external: false,
         primary_constructor: None,
+        primary_constructor_visibility: None,
         hidden: false,
         compiled_constructors: Default::default(),
     }
@@ -1993,7 +1995,7 @@ fn stdlib_calls_reach_header_declared_callees() {
     // counts by the producer identity embedded in that archive.
     let (generics, members, unserialized) = match manifest.compiler_version() {
         Some("2.4.20-dev-7885") => (168, 103, 10),
-        Some("2.5.0-dev-9169") => (157, 108, 10),
+        Some("2.5.0-dev-9169") => (157, 118, 10),
         producer => panic!("no measured Native stdlib callee counts for {producer:?}"),
     };
     let expected = vec![

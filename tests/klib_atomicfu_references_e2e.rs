@@ -29,6 +29,8 @@ use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantic
 
 const TEMPLATE_CONSTANTS: &str =
     include_str!("box_regressions/multimodule/DependencyTemplateFoldsConstants.kt");
+const DEFAULT_LAMBDA_TWICE: &str =
+    include_str!("box_regressions/multimodule/DependencyBodyExpandsADefaultLambdaTwice.kt");
 const INIT_BLOCK: &str =
     include_str!("box_regressions/multimodule/DependencyObjectLiteralWithInitBlock.kt");
 const NULLABLE_ASSERTION: &str =
@@ -59,6 +61,9 @@ const PRIVATE_CLASS_PARAMETER: &str = include_str!(
 );
 const RANGE_VALUE: &str =
     include_str!("box_regressions/multimodule/DependencyBodyReturnsARangeValue.kt");
+
+const LITERAL_RETURNS: &str =
+    include_str!("box_regressions/multimodule/DependencyConstructorLiteralReturns.kt");
 const FIELDS: &str = include_str!("box_regressions/multimodule/atomicfuDependencyFields.kt");
 const LOOP: &str = include_str!("box_regressions/multimodule/atomicfuDependencyLoop.kt");
 const DELEGATED: &str =
@@ -188,6 +193,17 @@ fn a_dependency_returns_a_set_of_an_anonymous_object_as_its_supertype() {
 }
 
 #[test]
+fn a_dependency_expands_a_default_lambda_twice() {
+    atomicfu_consumer_runs(DEFAULT_LAMBDA_TWICE, &[]);
+}
+
+/// The same, from a producer whose inline functions are kept uninlined, as ktor's are.
+#[test]
+fn an_uninlined_dependency_expands_a_default_lambda_twice() {
+    atomicfu_consumer_runs(DEFAULT_LAMBDA_TWICE, &["-Xklib-ir-inliner=disabled"]);
+}
+
+#[test]
 fn a_dependency_reads_the_name_of_a_function_reference() {
     atomicfu_consumer_runs(FUNCTION_REFERENCE_NAME, &[]);
 }
@@ -224,6 +240,11 @@ fn a_dependency_property_delegated_to_an_atomic_runs() {
 #[test]
 fn a_dependency_property_delegated_to_an_atomic_runs_in_an_uninlined_producer() {
     unplugged_consumer_runs(DELEGATED, &["-Xklib-ir-inliner=disabled"]);
+}
+
+#[test]
+fn a_dependency_constructor_literal_returns_early() {
+    atomicfu_consumer_runs(LITERAL_RETURNS, &[]);
 }
 
 #[test]

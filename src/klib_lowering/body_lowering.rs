@@ -260,6 +260,15 @@ pub(super) trait CallLinker {
         Ok(None)
     }
 
+    /// Whether this linker's selected declaration of `callee` is the `coroutineContext`
+    /// intrinsic, which a body realizes as a read of its own continuation's context.
+    fn coroutine_context(
+        &self,
+        _callee: &crate::libraries::KlibDeclarationSignature,
+    ) -> Lowered<bool> {
+        Ok(false)
+    }
+
     /// What decides whether a call of an inline function never returns. A linker that expands
     /// no dependency inline function proves none.
     fn inline_completion(&self) -> &dyn termination::InlineCompletion {
@@ -276,6 +285,13 @@ pub(super) trait CallLinker {
     /// (`returns() implies (value != null)`), which kotlinc's smart cast reads as the bare value
     /// afterwards. A linker that knows no contract proves none.
     fn non_null_after_return(&self, _callee: &KlibPublicIdSignature) -> Lowered<Vec<usize>> {
+        Ok(Vec::new())
+    }
+
+    /// The positions among `callee`'s operands of the boolean arguments its declared contract
+    /// promises are true once the call returns normally (`returns() implies value`, as `require`
+    /// declares). A linker that knows no contract proves none.
+    fn true_after_return(&self, _callee: &KlibPublicIdSignature) -> Lowered<Vec<usize>> {
         Ok(Vec::new())
     }
 
@@ -576,6 +592,16 @@ pub(super) trait CallLinker {
         _field: &KlibIrSymbol,
     ) -> Lowered<Option<StaticField>> {
         Ok(None)
+    }
+
+    /// The getter of the class property whose backing field is `field`, for a body that reads the
+    /// field of a class this unit does not materialize. A linker that knows none says so.
+    fn field_getter(
+        &mut self,
+        _function: &KlibIrSymbol,
+        _field: &KlibIrSymbol,
+    ) -> Option<KlibIrSymbol> {
+        None
     }
 
     /// Proves that `classifier` is a dependency object, whose value a body may read, and
@@ -887,6 +913,11 @@ pub(super) struct BodyLowering<'a> {
     constructed_return: Option<blocks::ConstructedReturn>,
     /// The values the closures and local declarations nested in this body mention.
     nested_reads: HashSet<&'a KlibIrSymbol>,
+    /// The values the closures and local declarations nested in this body assign.
+    nested_writes: HashSet<&'a KlibIrSymbol>,
+    /// The assignments of this frame, by the value they assign, and the ones lowered so far.
+    frame_stores: HashMap<&'a KlibIrSymbol, Vec<KlibIrExprId>>,
+    lowered_stores: HashSet<KlibIrExprId>,
     /// `nested_reads` was computed for this body's statements, so a local absent from it is known
     /// to be captured by no nested declaration.
     frame_values_recorded: bool,
@@ -929,6 +960,9 @@ impl<'a> BodyLowering<'a> {
             local_classes: HashMap::default(),
             local_functions: HashMap::default(),
             nested_reads: HashSet::default(),
+            nested_writes: HashSet::default(),
+            frame_stores: HashMap::default(),
+            lowered_stores: HashSet::default(),
             frame_values_recorded: false,
         })
     }
@@ -1027,7 +1061,18 @@ impl<'a> BodyLowering<'a> {
                 if let Some(qualifier) = super_qualifier {
                     (self.super_call(qualifier, access, ty)?, ty)
                 } else {
-                    (self.call(access, ty)?, ty)
+                    let call = self.call(access, ty)?;
+                    // A result the producer wrote at the top type keeps the type the call applied.
+                    let ty = match self.ir.expr(call) {
+                        IrExpr::Call { callee, .. } => match &**callee {
+                            Callee::External { ret, .. } => {
+                                call_result_types::narrowed_top_result(ty, *ret)
+                            }
+                            _ => ty,
+                        },
+                        _ => ty,
+                    };
+                    (call, ty)
                 }
             }
             KlibIrExprKind::Return { target, value } => {
@@ -1044,6 +1089,7 @@ impl<'a> BodyLowering<'a> {
                 origin: _,
             } => {
                 let ty = self.ty(expression, "assignment")?;
+                self.lowered_stores.insert(id);
                 (self.assignment(symbol, *value, ty)?, ty)
             }
             KlibIrExprKind::ConstructorCall {
@@ -1079,10 +1125,34 @@ impl<'a> BodyLowering<'a> {
                 }
                 if !super::closure_forms::unbound_rich_reference(&expression.kind)
                     && !super::closure_forms::adapted_rich_reference(self.arena, expression)
+                    && !super::closure_forms::inlined_declaration_reference(self.arena, expression)
                 {
                     return unsupported("a bound or reflective rich function reference");
                 }
                 let ty = self.ty(expression, "closure")?;
+                // A reference to a declaration is typed as its reflective function class, which
+                // applies the function type's parameters and result; its inlined wrapper is the
+                // function of that function type.
+                let ty = match ty.kind() {
+                    crate::types::TyKind::Obj(_, arguments)
+                        if !arguments.is_empty()
+                            && super::closure_forms::inlined_declaration_reference(
+                                self.arena, expression,
+                            ) =>
+                    {
+                        let (result, parameters) =
+                            arguments.split_last().expect("a non-empty application");
+                        if self.arena.function(*invoke).base.flags
+                            & crate::metadata::function_flags::IS_SUSPEND
+                            != 0
+                        {
+                            Ty::fun_suspend(parameters.to_vec(), *result)
+                        } else {
+                            Ty::fun(parameters.to_vec(), *result)
+                        }
+                    }
+                    _ => ty,
+                };
                 let crate::types::TyKind::Fun(signature) = ty.kind() else {
                     // A lambda converted to a functional interface implements the interface's
                     // one abstract method, the declaration the reference overrides.
@@ -1103,7 +1173,13 @@ impl<'a> BodyLowering<'a> {
                         if overridden.kind
                             == crate::metadata::klib_ir::KlibIrSymbolKind::Function =>
                     {
-                        if signature.suspend {
+                        // A reference to a declaration overrides the invocation its reflective
+                        // function class inherits.
+                        if super::closure_forms::inlined_declaration_reference(
+                            self.arena, expression,
+                        ) {
+                            super::klib_types::reference_invocation_arity(invoke, signature.suspend)
+                        } else if signature.suspend {
                             super::klib_types::suspend_function_invocation_arity(invoke)
                         } else {
                             super::klib_types::function_invocation_arity(invoke)
@@ -1140,8 +1216,8 @@ impl<'a> BodyLowering<'a> {
                 origin: None,
             } => {
                 // A block's type is its source block's, which checked FIR lowering records itself.
-                self.ty(expression, "block")?;
-                return self.block(statements);
+                let ty = self.ty(expression, "block")?;
+                return self.block_of_type(statements, ty);
             }
             KlibIrExprKind::Block {
                 statements,

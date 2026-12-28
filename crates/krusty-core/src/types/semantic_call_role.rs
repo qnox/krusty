@@ -79,6 +79,14 @@ pub enum ConstNumericOperation {
     Modulo,
     /// `compareTo` between two unsigned values of different widths.
     CompareTo,
+    /// Sub-word bitwise `&` (`UByte`/`UShort` `and`, `kotlin.experimental.and`).
+    BitwiseAnd,
+    /// Sub-word bitwise `|` (`UByte`/`UShort` `or`, `kotlin.experimental.or`).
+    BitwiseOr,
+    /// Sub-word bitwise `^` (`UByte`/`UShort` `xor`, `kotlin.experimental.xor`).
+    BitwiseXor,
+    /// Unary sub-word bitwise `~` (`UByte`/`UShort` `inv`, `kotlin.experimental.inv`).
+    BitwiseNot,
 }
 
 /// A numeric builtin evaluated from the exact selected declaration's signature: a step (`inc()`,

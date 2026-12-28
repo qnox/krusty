@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use super::super::layout::enum_underlying;
 use super::super::model::{
-    Declarations, EnumId, FloatKind, IntRank, RecordId, Signedness, Type, TypeId,
+    Declarations, EnumId, FloatKind, IntRank, Origin, RecordId, Signedness, Type, TypeId,
 };
 use super::kotlin_type::{
     c_array_pointer, c_array_pointer_var, c_function, c_opaque_pointer, c_opaque_pointer_var,
@@ -78,6 +78,9 @@ pub(super) struct Mapper<'a> {
     /// The package's path, segments joined by `/`.
     package: String,
     strict_enums: HashSet<EnumId>,
+    /// The package, joined by `/`, of the library that declares what `origin` declares, when a
+    /// library this one depends on does.
+    foreign_package: &'a dyn Fn(&Origin) -> Option<String>,
 }
 
 /// Which enums are mapped to Kotlin enum classes, from the `.def` file's `strictEnums` and
@@ -93,6 +96,7 @@ impl<'a> Mapper<'a> {
         registry: &'a Registry,
         package: &str,
         styles: &EnumStyles<'_>,
+        foreign_package: &'a dyn Fn(&Origin) -> Option<String>,
     ) -> Self {
         let strict_enums = registry
             .enums
@@ -115,6 +119,22 @@ impl<'a> Mapper<'a> {
             registry,
             package: package.replace('.', "/"),
             strict_enums,
+            foreign_package,
+        }
+    }
+
+    /// Whether a library this one depends on declares what `origin` declares.
+    pub(super) fn is_foreign(&self, origin: &Origin) -> bool {
+        (self.foreign_package)(origin).is_some()
+    }
+
+    /// The classifier named `name` that `origin` declares: the dependency's when one declares it,
+    /// else the library's own.
+    fn declared_at(&self, origin: Option<&Origin>, name: &str) -> TypeName {
+        match origin.and_then(|origin| (self.foreign_package)(origin)) {
+            Some(package) if !package.is_empty() => named(&format!("{package}/{name}")),
+            Some(_) => named(name),
+            None => self.own(name),
         }
     }
 
@@ -131,8 +151,9 @@ impl<'a> Mapper<'a> {
     /// forward declaration `cnames.structs.<tag>`.
     pub(super) fn record_class(&self, id: RecordId) -> TypeName {
         let name = self.registry.record_name(id);
-        if self.declarations.record(id).fields.is_some() {
-            self.own(name)
+        let record = self.declarations.record(id);
+        if record.fields.is_some() {
+            self.declared_at(Some(&record.origin), name)
         } else {
             forward_declared_struct(name)
         }
@@ -144,7 +165,8 @@ impl<'a> Mapper<'a> {
 
     /// The class a strict enum is.
     pub(super) fn enum_class(&self, id: EnumId) -> TypeName {
-        self.own(
+        self.declared_at(
+            Some(&self.declarations.enumeration(id).origin),
             self.registry
                 .enum_name(id)
                 .expect("a strict enum has a name"),
@@ -208,6 +230,7 @@ impl<'a> Mapper<'a> {
                     return Ok(base);
                 }
                 let name = &typedef.name;
+                let origin = typedef.origin.as_ref();
                 match base {
                     Mirror::ByValue {
                         pointed,
@@ -216,16 +239,20 @@ impl<'a> Mapper<'a> {
                         info,
                     } => Mirror::ByValue {
                         pointed: KotlinType::alias(
-                            self.own(&format!("{name}Var")),
+                            self.declared_at(origin, &format!("{name}Var")),
                             Vec::new(),
                             pointed,
                         ),
-                        value: KotlinType::alias(self.own(name), Vec::new(), value),
+                        value: KotlinType::alias(self.declared_at(origin, name), Vec::new(), value),
                         nullable,
                         info,
                     },
                     Mirror::ByRef { pointed } => Mirror::ByRef {
-                        pointed: KotlinType::alias(self.own(name), Vec::new(), pointed),
+                        pointed: KotlinType::alias(
+                            self.declared_at(origin, name),
+                            Vec::new(),
+                            pointed,
+                        ),
                     },
                 }
             }
@@ -282,9 +309,14 @@ impl<'a> Mapper<'a> {
         else {
             unreachable!("a primitive is mirrored by value")
         };
+        let origin = Some(&self.declarations.enumeration(id).origin);
         Ok(Mirror::ByValue {
-            pointed: KotlinType::alias(self.own(&format!("{name}Var")), Vec::new(), pointed),
-            value: KotlinType::alias(self.own(name), Vec::new(), value),
+            pointed: KotlinType::alias(
+                self.declared_at(origin, &format!("{name}Var")),
+                Vec::new(),
+                pointed,
+            ),
+            value: KotlinType::alias(self.declared_at(origin, name), Vec::new(), value),
             nullable,
             info,
         })

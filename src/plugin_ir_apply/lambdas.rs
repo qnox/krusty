@@ -127,6 +127,7 @@ impl BodyDecoder<'_, '_> {
                 params: impl_params,
                 identities: param_identities,
                 ret: impl_ret,
+                lexical_owner: None,
                 enclosing_name: self.enclosing_name.clone(),
                 parent_lambdas: self.parent_lambdas,
                 source: self.source,

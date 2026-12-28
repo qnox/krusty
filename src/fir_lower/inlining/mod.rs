@@ -666,7 +666,11 @@ impl BodyLowering<'_> {
                             }
                             self.ir.set_debug_local_provenance(
                                 declaration,
-                                IrDebugLocalProvenance::inline_value(parameter.local_role, 1),
+                                IrDebugLocalProvenance::inline_value_for(
+                                    parameter.local_role,
+                                    1,
+                                    function,
+                                ),
                             );
                         }
                         operand_declarations.push(declaration);
@@ -782,7 +786,11 @@ impl BodyLowering<'_> {
             }
             self.ir.set_debug_local_provenance(
                 declaration,
-                IrDebugLocalProvenance::inline_value(IrInlineLocalRole::DefaultedValue, 1),
+                IrDebugLocalProvenance::inline_value_for(
+                    IrInlineLocalRole::DefaultedValue,
+                    1,
+                    function,
+                ),
             );
             operand_declarations.push(declaration);
         }
@@ -924,9 +932,20 @@ impl BodyLowering<'_> {
                     .debug_local_provenance(source)
                     .map(IrDebugLocalProvenance::nested_inline)
                     .unwrap_or_else(|| {
-                        IrDebugLocalProvenance::inline_value(IrInlineLocalRole::Value, 1)
+                        IrDebugLocalProvenance::inline_value_for(
+                            IrInlineLocalRole::Value,
+                            1,
+                            function,
+                        )
                     });
                 self.ir.set_debug_local_provenance(copy, provenance);
+            } else if !protected.contains(&source) {
+                if let Some(provenance @ IrDebugLocalProvenance::InlineValue { .. }) =
+                    self.ir.debug_local_provenance(source)
+                {
+                    self.ir
+                        .set_debug_local_provenance(copy, provenance.nested_inline());
+                }
             }
             // A `catch` binding is declared by its `IrCatch` rather than by a `Variable` node, so
             // it carries the same two facts in the record that declares it and gains its frame
@@ -1350,10 +1369,15 @@ impl BodyLowering<'_> {
         // above leaves no hole in the numbering, and each return is rewritten into the break that
         // carries it out.
         // A generic return specialized to `Unit` still carries the semantic Unit value through a
-        // `finally`; a function declared to return `Unit` has no value to carry.
+        // `finally`, and so does a suspend function's, which returns the `Unit` object its erased
+        // `Object` result holds; any other function declared to return `Unit` has no value to
+        // carry.
         let declared_ret = self.ir.functions[function as usize].ret;
-        let generic_unit_result =
-            result_ty == Ty::Unit && declared_ret.non_null().ty_param_name().is_some();
+        let suspend_unit_result = result_ty == Ty::Unit
+            && self.ir.suspend_funs.contains(&function)
+            && returns.iter().any(|found| found.value.is_some());
+        let generic_unit_result = suspend_unit_result
+            || (result_ty == Ty::Unit && declared_ret.non_null().ty_param_name().is_some());
         let result_slot = (result_ty != Ty::Unit || generic_unit_result).then(|| {
             let slot = self.next_temporary;
             self.next_temporary += 1;
@@ -1373,12 +1397,18 @@ impl BodyLowering<'_> {
 
         let mut statements = operand_declarations;
         if let Some(slot) = result_slot {
+            // The `Unit` object of a suspend function's erased result is a reference.
+            let slot_ty = if suspend_unit_result {
+                Ty::obj("kotlin/Unit")
+            } else {
+                result_ty
+            };
             let initial = self
                 .ir
-                .add_expr(IrExpr::Const(IrConst::zero_for_value_type(result_ty)));
+                .add_expr(IrExpr::Const(IrConst::zero_for_value_type(slot_ty)));
             let declaration = self.ir.add_expr(IrExpr::Variable {
                 index: slot,
-                ty: stored_value_ty(result_ty),
+                ty: stored_value_ty(slot_ty),
                 init: Some(initial),
                 named: false,
             });

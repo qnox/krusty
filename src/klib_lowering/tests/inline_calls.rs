@@ -283,6 +283,65 @@ fn a_lambda_argument_is_expanded_where_the_inline_body_invokes_it() {
     );
 }
 
+/// A `var` the lambda argument captures stays one shared cell where the inline body invokes the
+/// lambda: the expansion binds the lambda's cell parameter to the cell itself, never to a copy of
+/// the cell's value, so the lambda's reads and writes reach the cell.
+#[test]
+fn a_captured_var_is_the_cell_the_expanded_lambda_reads_and_writes() {
+    let demo = demo_inlining(
+        &[
+            ("run", &[T::Function0Int], T::Int),
+            ("caller", &[T::Int], T::Int),
+        ],
+        &["run"],
+        |name, body| match name {
+            "run" => {
+                let invocation = invoke(body, 0);
+                Some(vec![body.ret(invocation)])
+            }
+            _ => {
+                let initial = body.int(7);
+                let (declaration, symbol) = body.var(T::Int, initial);
+                let block = lambda(body, |body, target| {
+                    let next = body.int(8);
+                    let write = body.set(&symbol, next);
+                    let read = body.get(&symbol, T::Int);
+                    vec![
+                        write,
+                        KlibIrStatement::Expression(lambda_return(body, target, read)),
+                    ]
+                });
+                let call = body.call("run", vec![block], T::Int);
+                Some(vec![declaration, body.ret(call)])
+            }
+        },
+    );
+    let mut unit = DependencyBodyUnit::default();
+    demo.lower(&mut unit, "caller", &["caller", "run"])
+        .expect("the inline call and its lambda expand");
+    let ir = unit.ir();
+    validated(ir);
+    let caller = function_named(ir, "caller");
+    assert_no_function_value(ir, caller);
+    let reached = reached(ir, caller);
+    let cells = reached
+        .iter()
+        .filter(|expression| matches!(expression, IrExpr::RefNew { .. }))
+        .count();
+    assert_eq!(cells, 1, "the var is one shared cell");
+    let copies = reached
+        .iter()
+        .filter(|expression| {
+            matches!(expression, IrExpr::Variable { init: Some(init), .. }
+                if matches!(ir.expr(*init), IrExpr::GetValue(_)))
+        })
+        .count();
+    assert_eq!(
+        copies, 0,
+        "the cell is not copied into a value of its element type"
+    );
+}
+
 #[test]
 fn a_lambda_argument_coerced_to_another_function_type_is_expanded_where_the_inline_body_invokes_it()
 {
@@ -1442,4 +1501,114 @@ fn a_valued_body_ending_in_an_inlined_loop_before_its_blocks_return_lowers() {
     demo.lower(&mut unit, "caller", &["caller"])
         .expect("the return after the inlined loop is never reached");
     validated(unit.ir());
+}
+
+/// An inline function whose body suspends through a `suspendCoroutineUninterceptedOrReturn` block
+/// is expanded at two roots of one unit, each by its own expansion run. The block belongs to the
+/// function's body, so the first run must leave it for the second's expansion.
+#[test]
+fn a_suspension_block_an_inline_body_creates_survives_the_expansion_of_the_roots_before_another() {
+    use crate::ir::IrIntrinsicSuspensionPoint;
+    use crate::types::Ty;
+
+    fn function(ret: Ty, body: u32) -> crate::ir::IrFunction {
+        crate::ir::IrFunction {
+            name: "f".to_owned(),
+            params: Vec::new(),
+            ret,
+            body: Some(body),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: Vec::new(),
+        }
+    }
+    fn call_of(ir: &mut IrFile, callee: FunId) -> u32 {
+        let call = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::local(callee)),
+            dispatch_receiver: None,
+            args: Vec::new(),
+        });
+        ir.add_fun(function(Ty::Int, call));
+        call
+    }
+
+    let mut ir = IrFile::default();
+    // inline fun suspending() = suspendCoroutineUninterceptedOrReturn<Int> { 7 }
+    let seven = ir.add_expr(IrExpr::Const(IrConst::Int(7)));
+    let block = ir.add_fun(function(Ty::Int, seven));
+    let created = ir.add_expr(IrExpr::Lambda {
+        impl_fn: block,
+        arity: 0,
+        captures: Vec::new(),
+        sam: None,
+        inline_body: None,
+    });
+    let suspension = ir.add_expr(IrExpr::InvokeFunction {
+        func: created,
+        args: Vec::new(),
+        params: Vec::new(),
+        ret: Ty::Int,
+        owner: None,
+    });
+    ir.intrinsic_suspension_points.insert(
+        suspension,
+        IrIntrinsicSuspensionPoint {
+            result: Ty::Int,
+            kept_call: None,
+        },
+    );
+    let suspending = ir.add_fun(function(Ty::Int, suspension));
+    ir.inline_only_fns.insert(suspending);
+    ir.suspend_funs.push(suspending);
+    ir.facts_mut(suspending).params = Some(crate::ir::FnParamInfo::source_names(Vec::new()));
+
+    let first_site = ir.exprs.len();
+    call_of(&mut ir, suspending);
+    super::super::body_unit::inline_functions::expand_calls_from(&mut ir, first_site)
+        .expect("the first root expands the suspension block");
+    let second_site = ir.exprs.len();
+    call_of(&mut ir, suspending);
+    super::super::body_unit::inline_functions::expand_calls_from(&mut ir, second_site)
+        .expect("the second root expands the same suspension block again");
+}
+
+/// The expansion of a call of a suspend inline function replaces the call with its body, so the
+/// site is no longer a suspension point: the expanded body's own suspensions are the points the
+/// coroutine rewrite splits at, and a leftover registration makes it treat the whole body as one.
+#[test]
+fn an_expanded_call_site_is_no_longer_registered_as_a_suspension() {
+    use crate::types::Ty;
+
+    fn function(ret: Ty, body: u32) -> crate::ir::IrFunction {
+        crate::ir::IrFunction {
+            name: "f".to_owned(),
+            params: Vec::new(),
+            ret,
+            body: Some(body),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: Vec::new(),
+        }
+    }
+
+    let mut ir = IrFile::default();
+    // suspend inline fun suspending() = 7
+    let seven = ir.add_expr(IrExpr::Const(IrConst::Int(7)));
+    let suspending = ir.add_fun(function(Ty::Int, seven));
+    ir.inline_only_fns.insert(suspending);
+    ir.suspend_funs.push(suspending);
+    ir.facts_mut(suspending).params = Some(crate::ir::FnParamInfo::source_names(Vec::new()));
+
+    let site = ir.exprs.len();
+    let call = ir.add_expr(IrExpr::Call {
+        callee: Box::new(Callee::local(suspending)),
+        dispatch_receiver: None,
+        args: Vec::new(),
+    });
+    ir.add_fun(function(Ty::Int, call));
+    ir.suspend_calls.insert(call, Ty::Int);
+    super::super::body_unit::inline_functions::expand_calls_from(&mut ir, site)
+        .expect("the call expands");
+    assert!(matches!(ir.expr(call), IrExpr::Block { .. }));
+    assert_eq!(ir.suspend_calls.get(&call), None);
 }

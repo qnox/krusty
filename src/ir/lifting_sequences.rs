@@ -36,6 +36,16 @@ pub struct IrLiftingEntry {
     /// takes an order between the value it adapts and the next source callable; `position` stays
     /// the stable key the frontend recorded.
     pub order: u32,
+    /// Set for a copy a compiler plugin wrote in a member it adds: the target emits its method
+    /// after every source member's, in the order of the added members.
+    pub added_member: Option<AddedMember>,
+}
+
+/// The kind of member a compiler plugin adds, in the order kotlinc's plugins declare them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum AddedMember {
+    Function,
+    Constructor,
 }
 
 impl super::IrFile {
@@ -79,6 +89,7 @@ impl super::IrFile {
                 scope: None,
                 container: Some(container),
                 order,
+                added_member: None,
             },
         );
         self.lifting_sequence_source_order
@@ -101,6 +112,55 @@ impl super::IrFile {
                 },
             ),
         );
+    }
+
+    /// Number the lambdas `implementations` (a call's lambda arguments, in parameter order) in
+    /// that order: kotlinc names `$lambda$N` after the call's parameters, not the order named
+    /// arguments were written in. They trade the source orders they already hold, so the lambdas
+    /// around them keep their numbers. Lambdas that do not share one numbering scope are left.
+    pub(crate) fn number_lambdas_in_parameter_order(&mut self, implementations: &[super::FunId]) {
+        let mut places = Vec::with_capacity(implementations.len());
+        for implementation in implementations {
+            let Some((sequence, site)) = self.lifted_functions.get(implementation) else {
+                return;
+            };
+            let Some(step) = site.path.last() else {
+                return;
+            };
+            places.push((sequence.clone(), step.position));
+        }
+        let Some((sequence, _)) = places.first() else {
+            return;
+        };
+        let Some(entries) = self.lifting_sequences.get(sequence) else {
+            return;
+        };
+        let mut scope = None;
+        let mut orders = Vec::with_capacity(places.len());
+        for (place, position) in &places {
+            let Some(entry) = (place == sequence)
+                .then(|| entries.get(position))
+                .flatten()
+                .filter(|entry| entry.lifted)
+            else {
+                return;
+            };
+            if *scope.get_or_insert(entry.scope) != entry.scope {
+                return;
+            }
+            orders.push(entry.order);
+        }
+        orders.sort_unstable();
+        let entries = self
+            .lifting_sequences
+            .get_mut(sequence)
+            .expect("the sequence was just read");
+        for ((_, position), order) in places.iter().zip(orders) {
+            entries
+                .get_mut(position)
+                .expect("the entry was just read")
+                .order = order;
+        }
     }
 
     /// Move `implementation`, a source lambda a compiler plugin takes out of the body it is
@@ -208,6 +268,7 @@ mod tests {
                 scope: None,
                 container: Some(IrEnclosure::Function(function)),
                 order,
+                added_member: None,
             },
         );
     }

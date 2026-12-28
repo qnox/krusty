@@ -6,11 +6,11 @@ use krusty::types::{InlineParameterModifier, Ty};
 use super::default_call_operands::{DefaultCallOperand, DefaultCallOperands};
 
 mod arguments;
-pub(super) use arguments::ExternalRealizationError;
 use arguments::{
     copy_call_facts, materialize_constructor_defaults, materialize_omitted_arguments,
-    ExternalDependencyTarget,
+    zero_placeholders_for_descriptor, ExternalDependencyTarget,
 };
+pub(super) use arguments::{ExternalRealizationError, KOTLINC_COMPANION_EXTENSION_FAILURE};
 
 pub(super) fn realize(
     ir: &mut IrFile,
@@ -342,6 +342,8 @@ fn realize_expressions(
             }
             let IrExpr::New {
                 args,
+                ctor_params,
+                declared_params,
                 ctor_desc,
                 external_target,
                 defaults,
@@ -351,6 +353,16 @@ fn realize_expressions(
             else {
                 unreachable!()
             };
+            if let Some(default) = default {
+                let prefix = *default_prefix_count as usize;
+                // Arguments cross into the checked declaration's parameters when it has them.
+                if let Some(parameters) = declared_params.as_mut() {
+                    take_boxed_stub_parameters(&mut parameters[prefix..], &default.real_params);
+                }
+                if let Some(parameters) = ctor_params.as_mut() {
+                    take_boxed_stub_parameters(&mut parameters[prefix..], &default.real_params);
+                }
+            }
             *args = realized_arguments;
             args.extend(realization_operands);
             *ctor_desc = Some(Box::from(if let Some(default) = default {
@@ -531,6 +543,14 @@ fn realize_expressions(
             );
             target
         })?;
+        // kotlinc 2.4's JVM backend fails lowering any use of a dependency's companion extension.
+        if callable.companion_extension
+            && ir.reference.has(
+                krusty::kotlin_version::Quirk::JvmCompanionExtensionUseFromDependencyFailsToLower,
+            )
+        {
+            return Err(ExternalRealizationError::KotlincCannotLower);
+        }
         let physical_name = callable.physical_name().to_string();
         let kind = callable.kind;
         publish_inline_substitutions(ir, expression, target, &callable, &substitutions);
@@ -914,6 +934,8 @@ fn realize_expressions(
                     .map(DefaultCallOperand::synthesized_abi),
             );
             operand_plan.push(DefaultCallOperand::synthesized_abi(marker));
+            zero_placeholders_for_descriptor(ir, &operand_plan, &default.descriptor)
+                .ok_or(target)?;
             {
                 let IrExpr::Call { callee, args, .. } = &mut ir.exprs[index] else {
                     unreachable!()
@@ -1280,6 +1302,7 @@ fn realize_expressions(
                 | krusty::libraries::CompilerIntrinsic::ArraySet
                 | krusty::libraries::CompilerIntrinsic::ArrayFactory(_)
                 | krusty::libraries::CompilerIntrinsic::ListStorageConstruction(_)
+                | krusty::libraries::CompilerIntrinsic::CompareValues
                 | krusty::libraries::CompilerIntrinsic::CharCode
                 | krusty::libraries::CompilerIntrinsic::StringLength
                 | krusty::libraries::CompilerIntrinsic::Assert { .. }
@@ -1816,6 +1839,16 @@ fn realize_expressions(
         )?);
     }
     Ok(())
+}
+
+/// A `$default` overload that takes a value-class parameter as its box receives that argument
+/// boxed, which the parameter's nullable spelling says.
+fn take_boxed_stub_parameters(declared: &mut [krusty::types::Ty], stub: &[krusty::types::Ty]) {
+    for (declared, stub) in declared.iter_mut().zip(stub) {
+        if declared.obj_internal().is_some() && declared.obj_internal() == stub.obj_internal() {
+            *declared = krusty::types::Ty::nullable(*declared);
+        }
+    }
 }
 
 /// Which operands of a defaulted dependency construction its realization synthesized: the
@@ -2642,6 +2675,7 @@ mod tests {
                 annotations: Box::new([]),
                 own_type_parameter_count: 0,
                 type_param_variances: Box::new([]),
+                own_type_parameter_names: Box::default(),
                 value_underlying: Some(Ty::obj("kotlin/IntArray")),
                 value_declaration: None,
                 role: None,
@@ -2659,6 +2693,7 @@ mod tests {
             name: "clone".into(),
             physical_name: None,
             reflection_name: None,
+            multifile_facade: None,
             physical_owner,
             visibility: krusty::types::Visibility::Public,
             declaration_owner: Some(SemanticCallableOwner::Classifier(krusty::types::type_name(
@@ -2706,6 +2741,7 @@ mod tests {
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
             synthetic_parameters: Default::default(),
+            companion_extension: false,
             target_scheme: None,
             annotations: Box::new([]),
             signature_polymorphic: false,

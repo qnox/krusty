@@ -619,3 +619,83 @@ fn a_checked_range_declaration_reserves_its_value_slot() {
 fn expression_node_does_not_carry_its_largest_payloads_inline() {
     assert_eq!(std::mem::size_of::<IrExpr>(), 112);
 }
+
+/// A class named `name` with one member that has a body and one that has none.
+fn class_with_a_bodied_and_a_bodiless_member(
+    ir: &mut IrFile,
+    name: &str,
+) -> (ClassId, FunId, FunId) {
+    let class = ir.classes.len() as ClassId;
+    ir.classes.push(blank_class(name));
+    let body = ir.add_expr(IrExpr::UnitInstance);
+    let member = |ir: &mut IrFile, name: &str, body: Option<ExprId>| {
+        let function = ir.add_fun(IrFunction {
+            name: name.to_string(),
+            params: Vec::new(),
+            ret: Ty::Unit,
+            body,
+            is_static: false,
+            dispatch_receiver: Some(crate::types::type_name(name)),
+            param_checks: Vec::new(),
+        });
+        ir.classes[class as usize].methods.push(function);
+        function
+    };
+    let bodied = member(ir, "bodied", Some(body));
+    let bodiless = member(ir, "bodiless", None);
+    (class, bodied, bodiless)
+}
+
+#[test]
+fn only_a_bodied_member_of_a_class_that_admits_no_subclass_is_final() {
+    let mut ir = IrFile::default();
+    let (class, bodied, bodiless) = class_with_a_bodied_and_a_bodiless_member(&mut ir, "p/Final");
+    let (other, foreign, _) = class_with_a_bodied_and_a_bodiless_member(&mut ir, "p/Other");
+
+    assert!(ir.class_admits_no_subclass(class));
+    assert!(ir.is_final_class_member(class, bodied));
+    // A member with no body has nothing a direct call could run.
+    assert!(!ir.is_final_class_member(class, bodiless));
+    // A member another class declares is reached through the receiver's own table.
+    assert!(!ir.is_final_class_member(class, foreign));
+    assert!(ir.is_final_class_member(other, foreign));
+
+    type Mark = fn(&mut IrClass);
+    let subclassable: [(&str, Mark); 4] = [
+        ("open", |class| class.is_open = true),
+        ("abstract", |class| class.is_abstract = true),
+        ("sealed", |class| class.is_sealed = true),
+        ("interface", |class| class.is_interface = true),
+    ];
+    for (kind, mark) in subclassable {
+        let unmarked = ir.classes[class as usize].clone();
+        mark(&mut ir.classes[class as usize]);
+        assert!(!ir.class_admits_no_subclass(class), "{kind}");
+        assert!(!ir.is_final_class_member(class, bodied), "{kind}");
+        ir.classes[class as usize] = unmarked;
+    }
+
+    // An enum is final until one of its entries has a body, which is a subclass of it.
+    ir.classes[class as usize].is_enum = true;
+    assert!(ir.is_final_class_member(class, bodied));
+    ir.classes[other as usize].is_enum_entry = true;
+    assert!(ir.is_final_class_member(class, bodied));
+    ir.classes[other as usize].superclass = ir.classes[class as usize].fq_name;
+    assert!(!ir.class_admits_no_subclass(class));
+    assert!(!ir.is_final_class_member(class, bodied));
+    // The entry itself is final.
+    assert!(ir.is_final_class_member(other, foreign));
+    ir.classes[other as usize] = blank_class("p/Other");
+    ir.classes[other as usize].methods.push(foreign);
+    ir.classes[class as usize].is_enum = false;
+
+    // An object, a companion and an enum entry are final classes.
+    for mark in [
+        (|class| class.is_object = true) as Mark,
+        |class| class.is_companion = true,
+        |class| class.is_enum_entry = true,
+    ] {
+        mark(&mut ir.classes[class as usize]);
+        assert!(ir.is_final_class_member(class, bodied));
+    }
+}

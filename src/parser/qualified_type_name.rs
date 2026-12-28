@@ -12,7 +12,7 @@ impl Parser<'_> {
         &mut self,
         anchor: Span,
     ) -> (String, Vec<TypeRef>, Vec<QualifierSegmentArguments>) {
-        let mut name = self.text().to_string();
+        let mut name = self.type_name_text();
         let mut segment = 0;
         let mut segment_spans = vec![self.tok().span];
         self.bump();

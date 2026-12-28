@@ -28,6 +28,7 @@ const GETSTATIC: u8 = 0xb2;
 const INTRINSICS: &str = "kotlin/jvm/internal/Intrinsics";
 
 /// The class an inlined call site got back from regenerating one anonymous object.
+#[derive(Clone)]
 pub struct RegeneratedObject {
     pub name: String,
     pub constructor_desc: String,
@@ -191,11 +192,12 @@ pub(super) fn regenerate_objects(
             };
             let passed = &constructions.lambdas[&constructor];
             // kotlinc's `shouldRegenerate(sameModule)`: an object that takes none of the call's
-            // lambdas, needs no reification, is not constructed by a regenerated object, and
+            // functional arguments (its lambdas, or a value of an inline suspend parameter), needs no reification, is not constructed by a regenerated object, and
             // captures no object regenerated here is reused.
             if objects.same_module()
                 && !objects.class_regeneration()
                 && passed.is_empty()
+                && constructions.suspend_values[&constructor].is_empty()
                 && !specialize
                 && !captures_regenerated_object(
                     &constructions.descriptors[&constructor],

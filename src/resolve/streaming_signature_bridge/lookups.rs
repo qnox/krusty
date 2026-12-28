@@ -104,6 +104,31 @@ impl ProductionSignatureSemantics<'_> {
             return Ok(expected);
         }
         if expected.get().mentions_ty_param() {
+            // The tail is a lower bound of the variables the expectation names, so the builder
+            // frame solves them from the body and the tail together.
+            if let Some(anchor) = self.headers.declarations.anchor(declaration) {
+                let scope = crate::fir::SignatureScope {
+                    owner: declaration,
+                    source: anchor.source,
+                };
+                // A variable of a call inside the tail that nothing has solved yet is not a type
+                // the builder can see; the tail is completed against the frame's solution.
+                let mut unsolved = crate::fx_hash::HashSet::default();
+                crate::types::collect_type_parameters(actual.get(), &mut unsolved);
+                let mut fixed = crate::fx_hash::HashSet::default();
+                self.extend_with_declared_type_parameters(declaration, &mut fixed);
+                let unsolved = unsolved
+                    .into_iter()
+                    .filter(|name| !fixed.contains(name))
+                    .map(crate::types::TyParamName::new)
+                    .collect::<Vec<_>>();
+                self.record_scoped_call_constraints(
+                    scope,
+                    &[expected.get()],
+                    &[actual.get()],
+                    &unsolved,
+                );
+            }
             return Ok(actual);
         }
         let source_file = self
@@ -517,6 +542,20 @@ impl ProductionSignatureSemantics<'_> {
                         .ok()
                 },
             ));
+        }
+        if reference.is_bare_runtime_operand() && reference.targs.is_empty() && !formals.is_empty()
+        {
+            // `value as Alias`: the alias denotes the classifier its expansion applies, and the
+            // operand supplies that classifier's arguments (`resolve_runtime_type_operand`).
+            let raw = expansion
+                .non_null()
+                .kotlin_class_internal()
+                .map(Ty::obj_name)?;
+            return Some(if expansion.is_nullable() || reference.nullable() {
+                Ty::nullable(raw)
+            } else {
+                raw
+            });
         }
         if reference.is_class_literal_lhs() && !reference.targs.is_empty() {
             // The checker reports these arguments (`class_literal_type_arguments`) regardless of

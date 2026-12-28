@@ -248,8 +248,11 @@ impl Emitter<'_> {
         // A statement `Unit` lambda already closed on its brace `nop`; the inline body's line
         // still follows its locals, where that body discards the `Unit` result. A copied body's
         // terminal `Unit` that keeps its own mapped line has already written this `nop`.
-        let unit_wrote_body_line = emit_after_frame_close
-            .is_some_and(|unit| self.has_retained_mapped_inline_unit_line(unit));
+        let unit_wrote_body_line = emit_after_frame_close.is_some_and(|unit| {
+            self.has_retained_mapped_inline_unit_line(unit)
+                || (self.transformer_owns_method()
+                    && self.has_retained_inline_unit_without_line(unit))
+        });
         if !self.ir.callable_scopes.contains(&block)
             && !unit_wrote_body_line
             && !frame_closed_before_discard
@@ -416,6 +419,7 @@ impl Emitter<'_> {
                 self.operand_lines.binds_external_operand = false;
                 if self.discarding_diverges(statement) {
                     self.record_dead_lambda_locals(&stmts[index + 1..], value, code);
+                    self.mark_dead_returns(&stmts[index + 1..], code);
                     dead = true;
                     break;
                 }
@@ -496,9 +500,14 @@ impl Emitter<'_> {
                         } else {
                             self.emit_value(value, code);
                         }
-                    } else if let Some(result) = self
-                        .copied_frame_result(block, value)
-                        .or_else(|| self.spliced_lambda_result_conversion(stmts, value))
+                    } else if let Some(result) =
+                        self.copied_frame_result(block, value).or_else(|| {
+                            // The block's lambda returns `Any?`, so kotlinc converts its result
+                            // inside the lambda, before the lambda's locals end.
+                            (!self.ir.is_unintercepted_suspension(block))
+                                .then(|| self.spliced_lambda_result_conversion(stmts, value))
+                                .flatten()
+                        })
                     {
                         copied_frame_result = Some(
                             self.emit_copied_frame_result_before_adaptation(result, value, code),
@@ -1994,6 +2003,7 @@ impl Emitter<'_> {
             self.operand_lines.binds_external_operand = false;
             if self.discarding_diverges(statement) {
                 self.record_dead_lambda_locals(&stmts[index + 1..], value, code);
+                self.mark_dead_returns(&stmts[index + 1..], code);
                 dead = true;
                 break;
             }
@@ -2438,17 +2448,24 @@ impl Emitter<'_> {
             .and_then(|local| local.inline_frame)
     }
 
-    pub(super) fn with_parameter_default<T>(&mut self, emit: impl FnOnce(&mut Self) -> T) -> T {
-        let saved = std::mem::replace(&mut self.in_default_argument, true);
+    /// Run `emit` inside an implicit callable body scope so nested blocks and inlined calls close
+    /// their own debug-local ranges before control leaves the region.
+    pub(super) fn with_implicit_callable_scope<T>(
+        &mut self,
+        emit: impl FnOnce(&mut Self) -> T,
+    ) -> T {
         let saved_depth = self.block_depth;
-        // A `$default` stub has no root `Block`, so its parameter defaults run inside an implicit
-        // callable body scope — just like `enter_class_initializer` — allowing nested blocks and
-        // inlined calls inside a default expression to close their own debug-local ranges.
         if self.block_depth == 0 {
             self.block_depth = 1;
         }
         let result = emit(self);
         self.block_depth = saved_depth;
+        result
+    }
+
+    pub(super) fn with_parameter_default<T>(&mut self, emit: impl FnOnce(&mut Self) -> T) -> T {
+        let saved = std::mem::replace(&mut self.in_default_argument, true);
+        let result = self.with_implicit_callable_scope(emit);
         self.in_default_argument = saved;
         result
     }

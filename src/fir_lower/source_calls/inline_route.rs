@@ -11,7 +11,7 @@ use crate::fir::{
 };
 use crate::fx_hash::HashSet;
 use crate::ir::{ExprId, FunId, IrCheckedArgument, IrExpr, SameModuleInlining};
-use crate::types::{InlineParameterModifier, Ty, TyKind};
+use crate::types::TyKind;
 
 #[cfg(test)]
 mod tests;
@@ -36,12 +36,6 @@ pub(in super::super) enum ExpansionReason {
     SuspendCallee,
     /// The call omits an argument that has a default.
     DefaultArguments,
-    /// A parameter (or the receiver) of the callee that is itself inlined has a suspend function
-    /// type, whose lambdas suspend inside the caller's state machine, and the callee's compiled
-    /// body does not place them: it is not a private suspend function that only invokes the
-    /// parameter. A `noinline` one is only passed on as a value, so its call keeps to the compiled
-    /// body.
-    SuspendFunctionParameter,
     /// The callee has no body of its own in this file's IR.
     NoTemplate,
     /// The callee is another file's and its body holds a subject `when` that switches on an enum's
@@ -180,38 +174,19 @@ impl BodyLowering<'_> {
         };
         // A private `suspend inline` function is only ever inlined: kotlinc writes no state
         // machine for it, so its compiled body is the one method, with the suspension markers
-        // kotlinc's inliner places. Every other suspend callee stays an expansion until its
-        // compiled body reaches parity.
+        // kotlinc's inliner places. So is one the call regenerates a class of for a function
+        // value it passes. Every other suspend callee stays an expansion until its compiled body
+        // reaches parity.
         let suspend_callee = header.flags.has(DeclarationFlags::SUSPEND);
-        if suspend_callee && !self.ir.method_visibility(function).is_private() {
+        if suspend_callee
+            && !self.ir.method_visibility(function).is_private()
+            && !self.regenerates_for_suspend_values(function, inline_lambdas)
+        {
             return Some(ExpansionReason::SuspendCallee);
         }
-        let suspend_function =
-            |ty: Ty| matches!(ty.non_null().kind(), TyKind::Fun(signature) if signature.suspend);
-        let Some(signature) = self.index.signature(declaration) else {
+        let Some(_) = self.index.signature(declaration) else {
             return Some(ExpansionReason::NoTemplate);
         };
-        let modifiers = self.ir.declared_inline_modifiers(function);
-        let inlined_suspend_parameters: Vec<usize> = signature
-            .parameters
-            .iter()
-            .enumerate()
-            .filter(|&(index, parameter)| {
-                suspend_function(parameter.get())
-                    && modifiers.get(index) != Some(&InlineParameterModifier::Noinline)
-            })
-            .map(|(index, _)| index)
-            .collect();
-        let suspend_receiver = callable
-            .shape
-            .extension_receiver
-            .is_some_and(|receiver| suspend_function(receiver.get()));
-        // A suspend lambda a non-suspend callee inlines suspends inside the caller's machine, which
-        // the expansion builds. A private suspend callee's compiled body places the lambda at the
-        // invokes it holds and inside the objects it regenerates, as kotlinc's inliner does.
-        if !suspend_callee && (suspend_receiver || !inlined_suspend_parameters.is_empty()) {
-            return Some(ExpansionReason::SuspendFunctionParameter);
-        }
         let Some(body) = self
             .ir
             .functions
@@ -221,6 +196,40 @@ impl BodyLowering<'_> {
             return Some(ExpansionReason::NoTemplate);
         };
         self.template_exclusion(function, body)
+    }
+
+    /// Whether a call to `function` regenerates a class for function values alone: it passes no
+    /// literal lambda, and a suspend lambda of the body captures one of the `crossinline` suspend
+    /// parameters. kotlinc regenerates that lambda's class for the call
+    /// (`NonInlineArgumentForInlineSuspendParameter`), which the compiled body's inliner does and
+    /// the IR expansion does not.
+    fn regenerates_for_suspend_values(
+        &self,
+        function: FunId,
+        inline_lambdas: &[Option<ExprId>],
+    ) -> bool {
+        if inline_lambdas.iter().any(Option::is_some) {
+            return false;
+        }
+        let Some(shape) = self.ir.functions.get(function as usize) else {
+            return false;
+        };
+        let Some(body) = shape.body else {
+            return false;
+        };
+        let first = u32::from(shape.dispatch_receiver.is_some() && !shape.is_static);
+        let values: HashSet<u32> = self
+            .ir
+            .crossinline_parameter_values(function)
+            .into_iter()
+            .filter(|value| {
+                shape.params.get((value - first) as usize).is_some_and(|ty| {
+                    matches!(ty.non_null().kind(), TyKind::Fun(signature) if signature.suspend)
+                })
+            })
+            .collect();
+        !values.is_empty()
+            && retains_in_suspend_lambda(self.ir, body, &values, &mut HashSet::default())
     }
 
     /// What in the IR template `body` of the callee `function` keeps a call to it expanded in IR.

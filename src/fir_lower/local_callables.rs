@@ -1185,7 +1185,7 @@ impl BodyLowering<'_> {
             })?
             .get();
         let params = local_function_parameters(body);
-        let param_checks = vec![None; params.len()];
+        let param_checks = local_function_parameter_checks(body, params.len());
         let receiver_parameter = body.receiver_type().map(|_| {
             u32::try_from(super::lifted_physical_parameter(
                 body.capture_parameter_start() as usize,
@@ -1767,6 +1767,33 @@ fn declaration_parameter_slot_offset(
     )
 }
 
+/// The entry guards a local function's parameters carry from the checked body: a value that is a
+/// non-null Java value held as a box (`EnhancedNullability`) is guarded although its type is the
+/// flexible `T!` of the Java declaration. `physical` is the lifted parameter count.
+fn local_function_parameter_checks(
+    body: &FirBody,
+    physical: usize,
+) -> Vec<Option<crate::ir::IrParameterCheck>> {
+    let mut checks = vec![None; physical];
+    let values = body
+        .parameters()
+        .iter()
+        .skip(body.context_value_count() as usize);
+    let before = body.context_receiver_types().len() + usize::from(body.receiver_type().is_some());
+    let captures = physical.saturating_sub(before + values.len());
+    let start = body.capture_parameter_start() as usize;
+    for (ordinal, parameter) in values.enumerate() {
+        let own = before + ordinal;
+        let index = if own >= start { own + captures } else { own };
+        if parameter.enhanced {
+            if let Some(check) = checks.get_mut(index) {
+                *check = Some(crate::ir::IrParameterCheck::NonNull);
+            }
+        }
+    }
+    checks
+}
+
 fn local_function_parameters(body: &FirBody) -> Vec<Ty> {
     let captures = body
         .captures()
@@ -2115,6 +2142,7 @@ pub(super) fn record_lifting_sites(
                 scope,
                 container,
                 order: step.position,
+                added_member: None,
             },
         );
     }
@@ -2230,32 +2258,10 @@ pub(crate) fn record_lambda_origin(
             explicit_suspend,
             restricted_receiver,
             class_provenance: None,
+            deep_copy: false,
         },
     );
     assert!(previous.is_none(), "one FIR lambda has one semantic origin");
-}
-
-/// Returns the next 1-based local-class-name ordinal for a generated local/lambda class under
-/// `source`, `lexical_owner`, and `segments`.
-pub(crate) fn next_local_class_name_ordinal(
-    ir: &crate::ir::IrFile,
-    source: crate::ir::IrLocalClassNameRoot,
-    lexical_owner: Option<crate::ir::IrLocalClassOwner>,
-    segments: &[String],
-) -> u32 {
-    ir.lambda_origins
-        .values()
-        .filter_map(|origin| origin.class_provenance.as_ref())
-        .chain(ir.local_class_name_provenance.values())
-        .chain(ir.callable_reference_provenance.values())
-        .filter(|provenance| {
-            provenance.source == source
-                && provenance.lexical_owner == lexical_owner
-                && provenance.segments.as_ref() == segments
-        })
-        .filter_map(|provenance| provenance.ordinal)
-        .max()
-        .map_or(1, |max| max.saturating_add(1))
 }
 
 /// Builds the [`IrParameterIdentity`] for one lambda value capture.
