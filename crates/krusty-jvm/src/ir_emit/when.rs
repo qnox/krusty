@@ -124,8 +124,10 @@ impl Emitter<'_> {
             && (self.when_value_ty(conditional).is_reference()
                 // A scalar join boxes in each branch where kotlinc boxes there: into the
                 // wrapper (`Int?`) or a supertype of it (`Number`, `Comparable<Int>`), never
-                // into `Any`, which leaves the one box after the join.
+                // into `Any`, which leaves the one box after the join. An elvis keeps its
+                // operands' type and boxes once after the join.
                 || (self.when_value_ty(conditional).is_jvm_scalar()
+                    && !self.ir.whens.elvises.contains_key(&conditional)
                     && !crate::ir_emit::declaration_types::jvm_is_erased_top(target))))
         .then_some(conditional)
     }

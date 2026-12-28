@@ -151,11 +151,15 @@ impl Checker<'_> {
                     e,
                     fixed,
                     joined,
-                    conditional_branch::ConditionalAssignmentFlow::PreserveJoined,
+                    conditional_branch::ConditionalAssignmentFlow::DeclaredOnly,
                 );
                 let result = if completed == Ty::nullable(joined) {
                     joined
                 } else {
+                    if completed != joined {
+                        // The assignment flow still narrows from the branches' join.
+                        self.conditional_flow.joined_types.insert(e, joined);
+                    }
                     completed
                 };
                 self.record_flexible_join(e, [lhs, rhs], result, true);
