@@ -1128,6 +1128,13 @@ impl Emitter<'_> {
                 target.inline_only,
                 args[index],
             );
+            // The cast kotlinc builds around an erased local states its line where the value is
+            // read, ahead of the temporary it is stored to.
+            if self.reads_local_through_cast(args[index]) {
+                if let Some(line) = self.expression_start_line(call_expression, code) {
+                    code.mark_line(line);
+                }
+            }
             if omits_line {
                 code.line_mapper().open_no_line_scope();
             }
@@ -1752,6 +1759,26 @@ impl Emitter<'_> {
             && type_operand.scalar_value_repr().is_none()
     }
 
+    /// Whether `argument` reads a local the platform erased, whose declared type differs from the
+    /// slot it lives in: kotlinc reads it through a cast node, which writes nothing when the
+    /// consumer takes the erased type.
+    fn reads_local_through_cast(&self, argument: u32) -> bool {
+        let argument = self.reference_local_operand(argument).unwrap_or(argument);
+        let IrExpr::GetValue(value) = self.ir.expr(argument) else {
+            return false;
+        };
+        let Some(&(_, local)) = self.slots.get(value) else {
+            return false;
+        };
+        self.ir.logical_type(argument).is_some_and(|logical| {
+            let read = ir_ty_to_jvm(&stored_value_ty(logical));
+            read.is_reference()
+                && logical.scalar_value_repr().is_none()
+                && !self.is_value_class_ty(&logical)
+                && !krusty::jvm::names::same_type_descriptor(local, read)
+        })
+    }
+
     /// kotlinc's `isLocalWithNoBoxing`: the local and the parameter are both primitive or both
     /// references, and no value class is boxed or unboxed between them.
     fn local_needs_no_boxing(&self, argument: u32, parameter: Ty) -> bool {
@@ -1764,6 +1791,9 @@ impl Emitter<'_> {
         let primitive = |ty: Ty| !ty.is_reference() && slot_words(ty) > 0;
         if primitive(local) || primitive(parameter) {
             return local == parameter;
+        }
+        if self.reads_local_through_cast(argument) {
+            return false;
         }
         local.scalar_value_repr().is_none() && parameter.scalar_value_repr().is_none()
     }
