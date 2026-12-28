@@ -9,11 +9,7 @@ use super::native_frame_objects_e2e::native_object;
 const CASTS: &str = include_str!("box_regressions/CastsOfExactAndOtherClasses.kt");
 
 /// Two `!!` in one frame: one raiser between them, and no call on the path that passes.
-const TWO_ASSERTIONS: &str = r#"
-fun joined(left: String?, right: String?): String = left!! + right!!
-
-fun box(): String = joined("O", "K")
-"#;
+const TWO_ASSERTIONS: &str = include_str!("box_regressions/TwoNotNullAssertions.kt");
 
 #[test]
 fn casts_and_checks_answer_as_kotlin_does_for_every_class() {
@@ -22,6 +18,8 @@ fn casts_and_checks_answer_as_kotlin_does_for_every_class() {
 }
 
 /// `null as T` is a `NullPointerException` here and on the JVM, raised on the cast's cold path.
+/// PLATFORM-SPECIFIC: kotlinc-wasm raises `ClassCastException`, so the shared program
+/// `CastsOfExactAndOtherClasses.kt` asks only that the cast fails.
 const NULL_CASTS: &str = r#"
 class Base
 
