@@ -319,57 +319,114 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                     wrapped_contextual_call: false,
                 });
             }
-            let Some(SigExpr::ContextualFunction {
-                parameters,
-                result,
-                labeled_receiver,
-                scope,
-                implicit_it,
-                suspend,
-            }) = graph.expr(argument.value)
-            else {
-                let mut sub_evaluation = ExpressionEvaluation {
-                    owner,
-                    graph,
-                    demand,
-                    memo,
-                    computing,
-                };
-                let ty = match expectation.ty.and_then(|expected| {
-                    evaluate_expression_with_expected(
-                        semantics,
-                        argument.value,
-                        expected,
-                        &mut sub_evaluation,
-                    )
-                }) {
-                    Some(result) => result?,
-                    None => evaluate_expression(
-                        semantics,
+            if matches!(
+                graph.expr(argument.value),
+                Some(SigExpr::ContextualFunction { .. })
+            ) {
+                let ty = materialize_function_literal(
+                    semantics,
+                    argument.value,
+                    expectation,
+                    &mut ExpressionEvaluation {
                         owner,
-                        argument.value,
                         graph,
                         demand,
                         memo,
                         computing,
-                    )?,
-                };
+                    },
+                )?;
                 return Ok(ResolvedSigCallArgument {
                     ty,
                     origin: argument.origin,
                     name,
                     spread: argument.spread,
-                    integer_literal: evaluated_integer_literal(
-                        semantics,
-                        argument.value,
-                        graph,
-                        memo,
-                    ),
+                    integer_literal: None,
                     lambda: argument.lambda,
                     trailing_lambda: argument.trailing_lambda,
                     contextual_call: false,
                     wrapped_contextual_call: false,
                 });
+            }
+            let mut sub_evaluation = ExpressionEvaluation {
+                owner,
+                graph,
+                demand,
+                memo,
+                computing,
+            };
+            let ty = match expectation.ty.and_then(|expected| {
+                evaluate_expression_with_expected(
+                    semantics,
+                    argument.value,
+                    expected,
+                    &mut sub_evaluation,
+                )
+            }) {
+                Some(result) => result?,
+                None => evaluate_expression(
+                    semantics,
+                    owner,
+                    argument.value,
+                    graph,
+                    demand,
+                    memo,
+                    computing,
+                )?,
+            };
+            Ok(ResolvedSigCallArgument {
+                ty,
+                origin: argument.origin,
+                name,
+                spread: argument.spread,
+                integer_literal: evaluated_integer_literal(semantics, argument.value, graph, memo),
+                lambda: argument.lambda,
+                trailing_lambda: argument.trailing_lambda,
+                contextual_call: false,
+                wrapped_contextual_call: false,
+            })
+        }
+
+        /// Whether a literal with `parameters` written value parameters, or only a possible
+        /// implicit `it`, can have the function type `shape`.
+        fn literal_takes_shape(
+            shape: &crate::types::FnSig,
+            parameters: usize,
+            implicit_it: bool,
+        ) -> bool {
+            let inputs =
+                shape.context_count.min(shape.params.len()) + usize::from(shape.has_receiver);
+            let values = shape.params.len().saturating_sub(inputs);
+            if implicit_it {
+                values <= 1
+            } else {
+                values == parameters
+            }
+        }
+
+        /// Type a function literal under `expectation`. A literal without a functional
+        /// expectation has its natural type when everything it reads is written in it.
+        fn materialize_function_literal<S: SignatureSemantics>(
+            semantics: &S,
+            literal: SigExprId,
+            expectation: &SigCallArgumentExpectation,
+            evaluation: &mut ExpressionEvaluation<'_, '_>,
+        ) -> Result<ResolvedTy, DiagnosticId> {
+            let owner = evaluation.owner;
+            let graph = evaluation.graph;
+            let demand = &mut *evaluation.demand;
+            let memo = &mut *evaluation.memo;
+            let computing = &mut *evaluation.computing;
+            let Some(SigExpr::ContextualFunction {
+                parameters,
+                result,
+                labeled_receiver,
+                scope,
+                origin,
+                implicit_it,
+                suspend,
+            }) = graph.expr(literal)
+            else {
+                unreachable!("only a contextual function literal is typed under an expectation")
             };
             let contextual_declaration = graph
                 .scope(scope)
@@ -391,28 +448,17 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                     );
                     semantics.exit_deferred_body(contextual_declaration);
                     let result = result?;
-                    let ty = semantics.make_contextual_function_type(
+                    return semantics.make_contextual_function_type(
                         ContextualFunctionSite {
                             declaration: contextual_declaration,
-                            argument: argument.origin,
+                            argument: origin,
                         },
                         &[],
                         result,
                         0,
                         false,
                         suspend,
-                    )?;
-                    return Ok(ResolvedSigCallArgument {
-                        ty,
-                        origin: argument.origin,
-                        name,
-                        spread: argument.spread,
-                        integer_literal: None,
-                        lambda: argument.lambda,
-                        trailing_lambda: argument.trailing_lambda,
-                        contextual_call: false,
-                        wrapped_contextual_call: false,
-                    });
+                    );
                 }
                 // A lambda whose value parameters all carry written types also has a natural
                 // function type without an expectation. It was retained as contextual because a
@@ -432,28 +478,17 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                     evaluate_expression(semantics, owner, result, graph, demand, memo, computing);
                 semantics.exit_deferred_body(contextual_declaration);
                 let result = result?;
-                let ty = semantics.make_contextual_function_type(
+                return semantics.make_contextual_function_type(
                     ContextualFunctionSite {
                         declaration: contextual_declaration,
-                        argument: argument.origin,
+                        argument: origin,
                     },
                     &resolved_parameters,
                     result,
                     0,
                     false,
                     suspend,
-                )?;
-                return Ok(ResolvedSigCallArgument {
-                    ty,
-                    origin: argument.origin,
-                    name,
-                    spread: argument.spread,
-                    integer_literal: None,
-                    lambda: argument.lambda,
-                    trailing_lambda: argument.trailing_lambda,
-                    contextual_call: false,
-                    wrapped_contextual_call: false,
-                });
+                );
             };
             let TyKind::Fun(expected) = expected.get().non_null().kind() else {
                 return Err(semantics.missing_signature_diagnostic(contextual_declaration));
@@ -461,9 +496,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             let value_start = expected.context_count.min(expected.params.len())
                 + usize::from(expected.has_receiver);
             let expected_values = &expected.params[value_start.min(expected.params.len())..];
-            if (implicit_it && expected_values.len() > 1)
-                || (!implicit_it && expected_values.len() != parameters.len as usize)
-            {
+            if !literal_takes_shape(expected, parameters.len as usize, implicit_it) {
                 return Err(semantics.missing_signature_diagnostic(contextual_declaration));
             }
             let mut actual_values = Vec::new();
@@ -610,28 +643,17 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                 .map(ResolvedTy::new)
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|_| semantics.missing_signature_diagnostic(DeclarationId::from_raw(0)))?;
-            let ty = semantics.make_contextual_function_type(
+            semantics.make_contextual_function_type(
                 ContextualFunctionSite {
                     declaration: contextual_declaration,
-                    argument: argument.origin,
+                    argument: origin,
                 },
                 &complete_parameters,
                 result,
                 expected.context_count as u32,
                 expected.has_receiver,
                 suspend || expected.suspend,
-            )?;
-            Ok(ResolvedSigCallArgument {
-                ty,
-                origin: argument.origin,
-                name,
-                spread: argument.spread,
-                integer_literal: None,
-                lambda: argument.lambda,
-                trailing_lambda: argument.trailing_lambda,
-                contextual_call: false,
-                wrapped_contextual_call: false,
-            })
+            )
         }
 
         /// Materialize one productive postponed argument. A provisional contextualization may
@@ -1331,6 +1353,31 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                     semantics.exit_scoped_receiver(scope.owner);
                     evaluated
                 })()),
+                // A literal another literal returns takes its receiver and parameters from the
+                // expected function type, as one passed directly does.
+                SigExpr::ContextualFunction {
+                    parameters,
+                    implicit_it,
+                    ..
+                } => match expected.get().non_null().kind() {
+                    TyKind::Fun(shape)
+                        if literal_takes_shape(shape, parameters.len as usize, implicit_it) =>
+                    {
+                        Some(materialize_function_literal(
+                            semantics,
+                            expression,
+                            &SigCallArgumentExpectation::deferred(Some(expected)),
+                            &mut ExpressionEvaluation {
+                                owner,
+                                graph,
+                                demand,
+                                memo,
+                                computing,
+                            },
+                        ))
+                    }
+                    _ => None,
+                },
                 // Each branch is checked under the same expected type the join itself was given
                 // (`if (c) HashMap() else hashMapOf()` inside `() -> MutableMap<K, V>`). The
                 // sibling fixed point in ordinary evaluation does not see that outer expectation.
@@ -2123,27 +2170,18 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                     | SigExpr::ContextualReceiver(declaration) => {
                         Err(semantics.missing_signature_diagnostic(declaration))
                     }
-                    SigExpr::ContextualFunction { parameters, .. } => {
-                        let declaration = graph
-                            .operands(parameters)
-                            .iter()
-                            .find_map(|parameter| match graph.expr(*parameter) {
-                                Some(SigExpr::ImplicitIt { parameter, .. }) => {
-                                    match graph.expr(parameter) {
-                                        Some(SigExpr::ContextualParameter(declaration)) => {
-                                            Some(declaration)
-                                        }
-                                        _ => None,
-                                    }
-                                }
-                                Some(SigExpr::ContextualParameter(declaration)) => {
-                                    Some(declaration)
-                                }
-                                _ => None,
-                            })
-                            .unwrap_or_else(|| DeclarationId::from_raw(0));
-                        Err(semantics.missing_signature_diagnostic(declaration))
-                    }
+                    SigExpr::ContextualFunction { .. } => materialize_function_literal(
+                        semantics,
+                        expression,
+                        &SigCallArgumentExpectation::default(),
+                        &mut ExpressionEvaluation {
+                            owner,
+                            graph,
+                            demand,
+                            memo,
+                            computing,
+                        },
+                    ),
                     SigExpr::ScopedReceiver {
                         receiver,
                         result,

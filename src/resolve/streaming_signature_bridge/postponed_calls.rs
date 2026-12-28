@@ -29,6 +29,8 @@ pub(super) struct PostponedReceiverCall<'a, 'source> {
     pub(super) arguments: &'a [SigCallArgumentProbe<'source>],
     pub(super) type_arguments: &'a [Ty],
     pub(super) trailing_lambda: bool,
+    /// The type the call's result is expected to have, once every variable in it is fixed.
+    pub(super) expected_result: Option<Ty>,
 }
 
 impl PostponedCallableFamily {
@@ -628,7 +630,10 @@ impl ProductionSignatureSemantics<'_> {
             FamilyArguments::Shared(projected.arguments()),
             call.type_arguments,
             projected.callables(),
-            postponed_reference_slots(call.arguments, slots),
+            (
+                call.expected_result,
+                postponed_reference_slots(call.arguments, slots),
+            ),
         );
         let shapes = if matches!(selection, CandidateSelection::Selected(_)) {
             Vec::new()

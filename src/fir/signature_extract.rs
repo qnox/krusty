@@ -76,6 +76,9 @@ pub struct SignatureConstraintExtractor {
     captured_local_classifier_headers: HashSet<DeclarationId>,
     extracting_local_effects: HashSet<DeclarationId>,
     lambda_returns: Vec<CompactLambdaReturnScope>,
+    /// Literals an enclosing contextual literal returns, until each is extracted: the result type
+    /// expected of the enclosing literal supplies their shape.
+    returned_literals: HashSet<ExprId>,
     /// Nesting of the active `expression` calls; see [`expression_stack`].
     expression_depth: u32,
 }
@@ -102,6 +105,8 @@ enum CompactLexicalType {
 #[derive(Default)]
 struct CompactLambdaReturnScope {
     label: Option<Box<str>>,
+    /// Whether the literal's shape waits for the function type its call expects.
+    contextual: bool,
     values: Vec<SigExprId>,
 }
 
@@ -147,6 +152,36 @@ impl SignatureConstraintExtractor {
                 .lambda_returns
                 .last()
                 .is_some_and(|scope| scope.label.as_deref() == label)
+    }
+
+    /// The value of a `return` to the innermost function literal.
+    fn lambda_return_value(
+        &mut self,
+        file: &File,
+        value: ExprId,
+        scope: SignatureScopeId,
+        origin: &mut impl FnMut(crate::diag::Span) -> OriginId,
+    ) -> Result<SigExprId, ExpressionForm> {
+        if self
+            .lambda_returns
+            .last()
+            .is_some_and(|returns| returns.contextual)
+        {
+            self.expect_returned_literals(file, value);
+        }
+        self.expression(file, value, scope, origin)
+    }
+
+    /// Leave the shape of every literal that `value`, returned by a contextual literal, can
+    /// produce to the result type its call expects.
+    fn expect_returned_literals(&mut self, file: &File, value: ExprId) {
+        let mut values = Vec::new();
+        crate::ast::terminal_value_expressions(file, value, &|_| true, &mut values);
+        self.returned_literals.extend(
+            values
+                .into_iter()
+                .filter(|value| matches!(file.expr(*value), Expr::Lambda { .. })),
+        );
     }
 
     fn finish_lambda_result(
@@ -857,7 +892,7 @@ impl SignatureConstraintExtractor {
             Expr::NullLit => self.known(Ty::Null),
             Expr::Return { value, label } if self.lambda_return_matches(label.as_deref()) => {
                 let value = match value {
-                    Some(value) => self.expression(file, *value, scope, origin)?,
+                    Some(value) => self.lambda_return_value(file, *value, scope, origin)?,
                     None => self.known(Ty::Unit),
                 };
                 self.lambda_returns
@@ -1419,7 +1454,10 @@ impl SignatureConstraintExtractor {
                     }
                 }
             }
-            Expr::Lambda { .. } => self.lambda(file, expression, scope, origin, false, None)?,
+            Expr::Lambda { .. } => {
+                let returned = self.returned_literals.remove(&expression);
+                self.lambda(file, expression, scope, origin, returned, None)?
+            }
             Expr::If {
                 cond,
                 then_branch,
@@ -1765,7 +1803,9 @@ impl SignatureConstraintExtractor {
                             if self.lambda_return_matches(label.as_deref()) =>
                         {
                             let value = match value {
-                                Some(value) => self.expression(file, *value, scope, origin)?,
+                                Some(value) => {
+                                    self.lambda_return_value(file, *value, scope, origin)?
+                                }
                                 None => self.known(Ty::Unit),
                             };
                             self.lambda_returns
@@ -2243,8 +2283,10 @@ impl SignatureConstraintExtractor {
             self.lexical_values.push(bindings);
             self.lambda_returns.push(CompactLambdaReturnScope {
                 label: return_label.clone(),
+                contextual: true,
                 values: Vec::new(),
             });
+            self.expect_returned_literals(file, *body);
             let result = self.expression(file, *body, scope, origin);
             let returns = self
                 .lambda_returns
@@ -2258,6 +2300,7 @@ impl SignatureConstraintExtractor {
                 result,
                 labeled_receiver,
                 scope,
+                origin: lambda_origin,
                 implicit_it: implicit_parameter_allowed,
                 suspend: file.suspend_lambdas.contains(&expression.0),
             }));
@@ -2285,6 +2328,7 @@ impl SignatureConstraintExtractor {
         self.lexical_values.push(bindings);
         self.lambda_returns.push(CompactLambdaReturnScope {
             label: return_label,
+            contextual: false,
             values: Vec::new(),
         });
         let result = self.expression(file, *body, scope, origin);

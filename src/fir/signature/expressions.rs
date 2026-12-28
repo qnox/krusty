@@ -136,6 +136,7 @@ pub enum SigExpr {
         /// The node `this@label` binds to when the literal carries a label.
         labeled_receiver: Option<SigExprId>,
         scope: SignatureScopeId,
+        origin: OriginId,
         implicit_it: bool,
         suspend: bool,
     },

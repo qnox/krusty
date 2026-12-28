@@ -226,6 +226,7 @@ impl ProductionSignatureSemantics<'_> {
                             arguments,
                             type_arguments: &[],
                             trailing_lambda: arguments.last().is_some_and(|a| a.trailing_lambda()),
+                            expected_result: None,
                         },
                     )
                 })?;

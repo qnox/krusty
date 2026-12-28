@@ -97,6 +97,23 @@ impl ProductionSignatureSemantics<'_> {
         Ok(visible)
     }
 
+    /// Whether every type parameter in `ty` is one `declaration` or a lexical owner declares, so
+    /// that no variable a call still has to solve is left in it.
+    pub(super) fn names_only_declared_type_parameters(
+        &self,
+        declaration: crate::fir::DeclarationId,
+        ty: Ty,
+    ) -> bool {
+        let mut named = crate::fx_hash::HashSet::default();
+        crate::types::collect_type_parameters(ty, &mut named);
+        if named.is_empty() {
+            return true;
+        }
+        let mut declared = crate::fx_hash::HashSet::default();
+        self.extend_with_declared_type_parameters(declaration, &mut declared);
+        named.is_subset(&declared)
+    }
+
     /// Every type parameter that `declaration` and its lexical owners declare: fixed types inside
     /// the declaration, never variables a call still has to solve.
     pub(super) fn extend_with_declared_type_parameters(

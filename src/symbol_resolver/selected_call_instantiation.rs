@@ -104,7 +104,8 @@ impl<'a> SymbolResolver<'a> {
     /// Parameter expectations while the receiver call still has postponed references. Use the
     /// selected call's inputs (including bare type-parameter bounds for nested generic calls), while
     /// letting each unresolved covariant reference slot keep its own reopened expectation before the
-    /// call result is finalized.
+    /// call result is finalized. The call's expected result binds what nothing else does, so a
+    /// lambda whose result the call returns is typed under it.
     pub(crate) fn receiver_parameter_expectations(
         &self,
         receiver: Ty,
@@ -112,7 +113,7 @@ impl<'a> SymbolResolver<'a> {
         arguments: FamilyArguments<'_>,
         type_arguments: &[Ty],
         callables: &Callables,
-        reference_slots: impl Iterator<Item = usize>,
+        (expected_result, reference_slots): (Option<Ty>, impl Iterator<Item = usize>),
     ) -> CandidateSelection<Vec<Ty>> {
         let reference_slots = reference_slots.collect::<Vec<_>>();
         let mut reference_slot_iter = reference_slots.iter().copied();
@@ -124,7 +125,7 @@ impl<'a> SymbolResolver<'a> {
             arguments,
             type_arguments,
             callables,
-            (None, slots),
+            (expected_result, slots),
         ) {
             ReceiverFunctionSelection::Selected(selected) => CandidateSelection::Selected(
                 self.nested_call_expectations_skipping(&selected, &reference_slots),
