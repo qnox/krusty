@@ -314,6 +314,60 @@ impl BodyLowering<'_, '_, '_> {
     }
 }
 
+/// Whether the recorded flow of `function` proves its parameter `position` is never kept.
+fn parameter_never_escapes(
+    ir: &krusty::ir::IrFile,
+    function: krusty::ir::FunId,
+    position: usize,
+) -> bool {
+    ir.function_flow(function)
+        .and_then(|flow| flow.params.get(position))
+        .is_some_and(|flow| flow.escape == krusty::ir::Escape::Never)
+}
+
+/// The lambdas in `body` passed directly as an argument that a direct call's callee never keeps,
+/// each of which may live in a stack slot of this frame: the call ends before the frame does. A
+/// callee with a recorded flow does not suspend, so the frame is alive for the whole call.
+pub(super) fn stack_lambda_arguments(ir: &krusty::ir::IrFile, body: ExprId) -> HashSet<ExprId> {
+    use krusty::ir::Callee;
+    let mut lambdas = HashSet::default();
+    let mut pending = vec![body];
+    let mut seen = HashSet::default();
+    while let Some(parent) = pending.pop() {
+        if !seen.insert(parent) {
+            continue;
+        }
+        if let IrExpr::Call {
+            callee,
+            dispatch_receiver: None,
+            args,
+        } = ir.expr(parent)
+        {
+            if let Callee::Local { function, .. } | Callee::ClassStatic { function, .. } = &**callee
+            {
+                let function_ir = &ir.functions[*function as usize];
+                if function_ir.dispatch_receiver.is_none() && args.len() == function_ir.params.len()
+                {
+                    for (position, &argument) in args.iter().enumerate() {
+                        if matches!(
+                            ir.expr(argument),
+                            IrExpr::Lambda { captures, sam: None, impl_fn, .. }
+                                if !captures.is_empty()
+                                    && !ir.suspend_funs.contains(impl_fn)
+                        ) && args.iter().filter(|&&other| other == argument).count() == 1
+                            && parameter_never_escapes(ir, *function, position)
+                        {
+                            lambdas.insert(argument);
+                        }
+                    }
+                }
+            }
+        }
+        krusty::ir::for_each_child(&ir.exprs, parent, &mut |child| pending.push(child));
+    }
+    lambdas
+}
+
 /// Whether `reader`, the node that holds the local read `read`, cannot keep an object of `class`:
 /// a field access, or one argument of a direct call whose parameter never escapes.
 pub(super) fn use_cannot_keep(
@@ -322,11 +376,9 @@ pub(super) fn use_cannot_keep(
     read: ExprId,
     class: ClassId,
 ) -> bool {
-    use krusty::ir::{Callee, Escape};
+    use krusty::ir::Callee;
     let never = |function: krusty::ir::FunId, position: usize| {
-        ir.function_flow(function)
-            .and_then(|flow| flow.params.get(position))
-            .is_some_and(|flow| flow.escape == Escape::Never)
+        parameter_never_escapes(ir, function, position)
     };
     match ir.expr(reader) {
         IrExpr::GetField { receiver, .. } => *receiver == read,
@@ -407,6 +459,9 @@ pub(super) fn frame_class(file: &FileLowering<'_>, construction: ExprId) -> Opti
         && declaration.constructor_prefix_count == 0
         && declaration.pre_super_param_fields.is_empty()
         && declaration.super_args.is_empty()
+        // A class implementing a function type could be the value a callee only invokes, and its
+        // `invoke` is free to keep `this`.
+        && declaration.interfaces.is_empty()
         && super::super::super::intrinsics::is_any(declaration.superclass);
     (plain
         && only_stores_parameters

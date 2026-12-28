@@ -1152,6 +1152,11 @@ impl<'a> FileLowering<'a> {
                     lowering.stack_objects =
                         lowering.stack_constructions(&locals, &lowering.frame_objects);
                 }
+                // A lambda handed straight to a call is not held by any local, so a suspend
+                // function's own frame is not what keeps it; the call it is an argument of
+                // ends before the function can suspend.
+                let lambdas = frame_objects::stack_lambda_arguments(lowering.file.ir, body);
+                lowering.stack_objects.extend(lambdas);
                 lowering.statement(body)
             },
         );
