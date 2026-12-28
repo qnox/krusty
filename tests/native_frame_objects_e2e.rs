@@ -360,3 +360,41 @@ fn loop_iterators_held_across_suspensions_stay_alive_and_correct() {
         "MachineLoopIterators",
     );
 }
+
+#[test]
+fn a_captured_var_cell_that_no_closure_keeps_is_not_allocated() {
+    let prelude =
+        "inline fun <T> Iterable<T>.each(block: (T) -> Unit) { for (x in this) block(x) }\n\
+         var kept: (() -> Int)? = null\n";
+    let Some(local) = klib_route_allocations(
+        &format!(
+            "{prelude}fun sum(xs: List<Int>): Int {{ var s = 0; xs.each {{ s += it }}; return s }}\n\
+             fun box() = \"OK\"\n"
+        ),
+        "CellStaysLocal",
+    ) else {
+        return;
+    };
+    let escaping = klib_route_allocations(
+        &format!(
+            "{prelude}fun sum(xs: List<Int>): Int {{ var s = 0; xs.each {{ s += it }}; kept = {{ s }}; return s }}\n\
+             fun box() = \"OK\"\n"
+        ),
+        "CellEscapes",
+    )
+    .expect("the host target was found a moment ago");
+    // The closure that keeps the cell is one more object; the cell itself is allocated in both.
+    assert_eq!(
+        escaping,
+        local + 2,
+        "a cell nothing keeps must not be allocated"
+    );
+}
+
+#[test]
+fn captured_var_cells_keep_their_meaning() {
+    expect_ok_everywhere(
+        include_str!("box_regressions/CapturedVarCellsStayCorrect.kt"),
+        "CapturedVarCells",
+    );
+}

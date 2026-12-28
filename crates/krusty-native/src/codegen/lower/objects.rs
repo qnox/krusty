@@ -2113,7 +2113,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// An object of `size` bytes in a stack slot of this frame: zeroed, and stamped with its type
     /// as `kt_gc_allocate` stamps a heap object. The slot is the object's alone, so each pass over
     /// a loop body reuses it only once the previous object is dead.
-    fn allocate_in_frame(&mut self, descriptor: DataId, size: u32) -> Value {
+    pub(super) fn allocate_in_frame(&mut self, descriptor: DataId, size: u32) -> Value {
         let size = size.max(8).next_multiple_of(16);
         let slot = self
             .builder

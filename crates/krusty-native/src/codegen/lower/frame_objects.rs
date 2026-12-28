@@ -91,6 +91,15 @@ pub(super) fn is_iterator_type(ty: &Ty) -> bool {
     })
 }
 
+/// Whether `reader` reads or writes the element of the cell `read` and does nothing else with it.
+pub(super) fn is_element_access(ir: &krusty::ir::IrFile, reader: ExprId, read: ExprId) -> bool {
+    match ir.expr(reader) {
+        IrExpr::RefGet { holder, .. } => *holder == read,
+        IrExpr::RefSet { holder, value, .. } => *holder == read && *value != read,
+        _ => false,
+    }
+}
+
 /// Whether `reader` uses the iterator `read` only as the receiver of a member call.
 pub(super) fn is_member_receiver(ir: &krusty::ir::IrFile, reader: ExprId, read: ExprId) -> bool {
     matches!(
@@ -147,6 +156,18 @@ impl BodyLowering<'_, '_, '_> {
                 continue;
             };
             if in_frame.contains_key(&construction) || locals.assigned.contains(&slot) {
+                continue;
+            }
+            if matches!(self.file.ir.expr(construction), IrExpr::RefNew { .. }) {
+                // A captured `var`'s cell that no closure took: the only uses of its local read
+                // and write the element, so nothing can keep the cell.
+                let element_only = locals.uses.get(&slot).is_none_or(|uses| {
+                    uses.iter()
+                        .all(|&(read, reader)| is_element_access(self.file.ir, reader, read))
+                });
+                if element_only {
+                    constructions.insert(construction);
+                }
                 continue;
             }
             let Some(class) = frame_class(self.file, construction) else {
