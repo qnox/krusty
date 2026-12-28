@@ -583,6 +583,7 @@ impl Checker<'_> {
             }
             let inferred_lower_inputs = inferred.lower_inputs.clone();
             let nullable_flexible_roots = inferred.nullable_flexible_roots.clone();
+            let invariantly_fixed = inferred.invariantly_fixed.clone();
             let upper_argument_bindings = if candidate.projected_return_hazard {
                 crate::symbol_resolver::GSigBinds::default()
             } else {
@@ -704,7 +705,12 @@ impl Checker<'_> {
                 {
                     let widening_bindings = result_bindings
                         .iter()
-                        .filter(|(formal, _)| !nullable_flexible_roots.contains(formal.as_str()))
+                        // A variable an argument fixes exactly is not the expectation's to widen:
+                        // the result is checked against the expectation afterwards.
+                        .filter(|(formal, _)| {
+                            !nullable_flexible_roots.contains(formal.as_str())
+                                && !invariantly_fixed.contains(formal.as_str())
+                        })
                         .map(|(formal, &binding)| (*formal, binding))
                         .collect::<crate::symbol_resolver::GSigBinds>();
                     crate::symbol_resolver::widen_invariant_expected_bindings(

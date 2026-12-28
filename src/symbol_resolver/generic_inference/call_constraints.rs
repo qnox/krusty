@@ -421,6 +421,8 @@ pub(crate) struct InferredCallBindings {
     pub lower_inputs: crate::fx_hash::HashMap<String, Vec<Ty>>,
     pub upper_only: crate::fx_hash::HashSet<String>,
     pub upper_bounds: crate::fx_hash::HashMap<String, Vec<Ty>>,
+    /// Variables an argument fixes exactly, through an invariant position (`T` from a `Class<T>`).
+    pub invariantly_fixed: crate::fx_hash::HashSet<String>,
     /// Variables whose flexible root parameter was collapsed to a nullable argument.
     pub nullable_flexible_roots: crate::fx_hash::HashSet<String>,
     /// A definite violation from argument evidence. Bounds still containing this call's open
@@ -1071,6 +1073,7 @@ impl CallInferenceConstraints {
                 .collect(),
             upper_only,
             upper_bounds: self.upper,
+            invariantly_fixed: self.invariant_arguments.into_keys().collect(),
             nullable_flexible_roots: self.nullable_flexible_roots,
             bound_violation: bound_violations.first().copied(),
             bound_violations,
