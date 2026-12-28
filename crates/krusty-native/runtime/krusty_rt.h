@@ -1627,6 +1627,29 @@ KRef *kt_thread_object_slot(const void *canonical_declaration_token);
 KThread *kt_native_enter(void);
 void kt_native_leave(KThread *thread);
 
+/* ---- unlocked windows ---------------------------------------------------------------------------
+   A thread that holds the lock can open a WINDOW: it lets go of the lock but goes on running runtime
+   and Kotlin code that touches no shared state but the chunks it has leased, so several threads run
+   at once. A window is a stretch of code that allocates from the thread's own leases with
+   `kt_gc_allocate_in_window` and calls `kt_window_poll` often enough that a collection is not kept
+   waiting. It never blocks, never calls foreign code and never takes a runtime entry that needs the
+   lock; a thread that needs any of those closes the window first.
+
+   A collection stops the world with `kt_world_stop`: it asks every thread in a window to park at its
+   next poll and waits until none is open. Only a poll or a close parks a thread, and neither lies
+   inside an allocation, so every object is complete (its slot taken and its type stamped) when the
+   world is stopped. A parked thread has recorded the stack pointer and spilled the callee-saved
+   registers, which makes it a released thread like one in a foreign call; it takes the lock back
+   after the collector, which holds the lock throughout, lets go of it. */
+KThread *kt_window_open(void);
+void kt_window_poll(KThread *thread);
+void kt_window_close(KThread *thread);
+/* The object, or NULL when the thread must close its window and allocate with the lock: the size is
+   large, the lease has no room, or the thread has no lease for the size class. */
+void *kt_gc_allocate_in_window(KThread *thread, const KType *type, uint32_t size);
+/* Add bytes a window allocated to the count that decides when the next collection comes. */
+void kt_gc_count_allocated(uint64_t bytes);
+
 /* What a callback keeps on its own frame between entering Kotlin and leaving it. */
 typedef struct KThreadEntry {
     KThread *thread;

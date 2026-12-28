@@ -942,6 +942,11 @@ fn threads_started_by_foreign_code_share_the_heap_through_collections() {
 }
 
 #[test]
+fn collections_stop_threads_that_run_in_unlocked_windows_and_keep_what_they_hold() {
+    run_driver_everywhere("unlocked_windows");
+}
+
+#[test]
 fn each_thread_keeps_its_own_exception_in_flight() {
     run_driver_everywhere("threads_keep_their_own_exception");
 }

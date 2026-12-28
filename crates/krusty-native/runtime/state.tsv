@@ -73,6 +73,7 @@ start	kt_stdin_ended	lock	standard input buffer
 start	kt_stdin_start	lock	standard input buffer
 threads	kt_mutator_lock	atomic	the lock word
 threads	kt_numbered_threads	lock	thread numbering
+threads	kt_open_windows	atomic	threads running without the lock; the collector sleeps on it until it is zero
 threads	kt_running	lock	the lock holder; the current thread in a parallel runtime
 threads	kt_safepoint_requested	atomic	set by a thread that waited a slice for the lock, read by the holder at loop back edges
 threads	kt_threads	lock	thread registry
@@ -91,3 +92,4 @@ threads	kt_blocked_inits	atomic	threads away in a foreign call they made inside 
 threads	kt_init_epoch	atomic	bumped when an initializer ends while threads wait for one; the futex word they sleep on
 threads	kt_init_waiters	atomic	threads waiting for an initializer to end
 threads	kt_timed_waiter	atomic	one when a sleeping thread times its wait and so alone asks the holder to hand the lock over
+threads	kt_world_stopping	atomic	set by the collector, read by every thread at a poll of its window
