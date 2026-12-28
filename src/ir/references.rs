@@ -668,6 +668,8 @@ pub struct FuncRef {
     pub field_capture_count: u32,
     /// The JVM names of those capture fields, in order.
     pub capture_fields: Vec<String>,
+    /// The names of the constructor parameters that fill those fields, in order.
+    pub capture_parameters: Vec<String>,
     /// Kotlin source-level function arity. Backends add any representation parameters, such as a
     /// suspend continuation, when selecting their callable carrier.
     pub arity: u8,
