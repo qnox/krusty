@@ -3892,7 +3892,6 @@ compiler/testData/diagnostics/tests/override/kt880.kt
 compiler/testData/diagnostics/tests/override/manyImplFromOneKotlinInterfaceWithDelegation.kt
 compiler/testData/diagnostics/tests/override/nothingToOverrideMessage.kt
 compiler/testData/diagnostics/tests/override/overrideMemberFromFinalClass.kt
-compiler/testData/diagnostics/tests/override/overrideWithFlexibleBaseBox.kt
 compiler/testData/diagnostics/tests/override/overrideWithFlexibleBaseBox2.kt
 compiler/testData/diagnostics/tests/override/overrideWithFlexibleBaseReceiver.kt
 compiler/testData/diagnostics/tests/override/overrideWithFlexibleBaseReceiver2.kt

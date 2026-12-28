@@ -860,6 +860,13 @@ fn same_parameter_face(left: Ty, right: Ty) -> bool {
 /// mutability-flexible collection) admits either face, and a position where the two shapes part
 /// was already decided by subtyping.
 pub(crate) fn parameter_faces_agree(left: Ty, right: Ty) -> bool {
+    let arguments = |left: &[Ty], right: &[Ty]| {
+        left.len() != right.len()
+            || left
+                .iter()
+                .zip(right)
+                .all(|(&left, &right)| argument_faces_agree(left, right))
+    };
     let each = |left: &[Ty], right: &[Ty]| {
         left.len() != right.len()
             || left
@@ -883,12 +890,65 @@ pub(crate) fn parameter_faces_agree(left: Ty, right: Ty) -> bool {
         | (TyKind::OutProjection(left), TyKind::OutProjection(right)) => {
             parameter_faces_agree(left, right)
         }
-        (TyKind::Obj(a, left), TyKind::Obj(b, right)) => a != b || each(&left, &right),
+        (TyKind::Obj(a, left), TyKind::Obj(b, right)) => a != b || arguments(&left, &right),
+        // A flexible classifier is its lower bound's arguments: only the outer nullability is open.
+        (TyKind::PlatformNullable(left), TyKind::PlatformNullable(right))
+            if is_classifier_shape(left) && is_classifier_shape(right) =>
+        {
+            parameter_faces_agree(left, right)
+        }
+        (TyKind::PlatformNullable(left), _) if is_classifier_shape(left) => {
+            parameter_faces_agree(left, right)
+        }
+        (_, TyKind::PlatformNullable(right)) if is_classifier_shape(right) => {
+            parameter_faces_agree(left, right)
+        }
         (TyKind::Fun(left), TyKind::Fun(right)) => {
             each(&left.params, &right.params) && parameter_faces_agree(left.ret, right.ret)
         }
         _ => true,
     }
+}
+
+/// Whether `ty` is a classifier or function type, whose arguments carry parameter faces.
+fn is_classifier_shape(ty: Ty) -> bool {
+    matches!(ty.kind(), TyKind::Obj(..) | TyKind::Fun(_))
+}
+
+/// [`parameter_faces_agree`] for one classifier argument. An invariant argument that is a Java
+/// type variable bound to a type parameter `E` is `E!`, which equals `E`, `E?` and `E & Any`
+/// alike. Under a projection it spans `E` to `E?` only: kotlinc reports `KotlinBox<out E & Any>`
+/// as overriding nothing beside `KotlinBox<? extends T>`, while `KotlinBox<out E?>` overrides it.
+fn argument_faces_agree(left: Ty, right: Ty) -> bool {
+    match (left.kind(), right.kind()) {
+        (TyKind::InProjection(left), TyKind::InProjection(right))
+        | (TyKind::OutProjection(left), TyKind::OutProjection(right)) => {
+            !flexible_parameter_against_non_null_face(left, right)
+                && !flexible_parameter_against_non_null_face(right, left)
+                && parameter_faces_agree(left, right)
+        }
+        _ => parameter_faces_agree(left, right),
+    }
+}
+
+/// Whether `flexible` is a flexible type variable `E!` and `other` the not-null face of the same
+/// parameter. Source `E & Any` is the parameter with its occurrence bound tightened to not-null.
+fn flexible_parameter_against_non_null_face(flexible: Ty, other: Ty) -> bool {
+    let TyKind::PlatformNullable(parameter) = flexible.kind() else {
+        return false;
+    };
+    let (TyKind::TyParam(name, _) | TyKind::Var(name, _)) = parameter.kind() else {
+        return false;
+    };
+    let other = match other.kind() {
+        TyKind::DefinitelyNotNull(wrapped) => wrapped,
+        _ => other,
+    };
+    matches!(
+        other.kind(),
+        TyKind::TyParam(other_name, _) | TyKind::Var(other_name, _) if other_name == name
+    ) && parameter.upper_bound_admits_null()
+        && !other.upper_bound_admits_null()
 }
 
 /// Whether a bound chain admits `null`, or `None` where it ends at a flexible platform type.
