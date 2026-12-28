@@ -36,6 +36,7 @@ mod exceptions;
 mod expression_types;
 mod frame_objects;
 mod generated_property_reads;
+mod image_symbols;
 mod intrinsic_operations;
 use arithmetic::scalar_bound;
 use carrier::{box_suffix, machine_carrier, scalar_suffix, Carrier};
@@ -144,7 +145,7 @@ fn isa_for(
         ("is_pic", "false"),
         ("opt_level", "none"),
         ("enable_verifier", if verify { "true" } else { "false" }),
-        ("use_colocated_libcalls", "false"),
+        ("use_colocated_libcalls", "true"),
     ] {
         flags
             .set(name, value)
@@ -1017,6 +1018,8 @@ impl<'a> FileLowering<'a> {
                     scope: krusty::ir::IrEnclosure::File,
                     frame_objects: krusty::fx_hash::HashMap::default(),
                     unboxed_from: krusty::fx_hash::HashMap::default(),
+                    frame_iterators: krusty::fx_hash::HashSet::default(),
+                    frame_iterator_site: false,
                     frame_fields: krusty::fx_hash::HashMap::default(),
                     enum_base: None,
                 };
@@ -1055,6 +1058,7 @@ impl<'a> FileLowering<'a> {
         krusty::trace_compiler!("native", "{name}\n{}", context.func.display());
         self.leaves.inline_into(&mut context)?;
         self.leaves.remember(id, &context.func);
+        image_symbols::mark_in_image(&mut context.func);
         if let Err(error) = self.module.define_function(id, &mut context) {
             return Err(declined!(
                 "compiling `{name}` ({error:?})\n{}",
@@ -1130,7 +1134,9 @@ impl<'a> FileLowering<'a> {
                 if let Some(class) = initialized_enum {
                     lowering.root_class_static_storage(class)?;
                 }
-                lowering.frame_objects = lowering.frame_constructions(body);
+                let locals = frame_objects::LocalUses::of(lowering.file.ir, body);
+                lowering.frame_objects = lowering.frame_constructions(body, &locals);
+                lowering.frame_iterators = lowering.frame_iterator_calls(&locals);
                 lowering.statement(body)
             },
         );
@@ -1245,6 +1251,12 @@ struct BodyLowering<'a, 'b, 'c> {
     /// allocate on every move. The unboxing dominates every use of its scalar, and so does the
     /// box it read, so the reuse is valid wherever the scalar is.
     unboxed_from: krusty::fx_hash::HashMap<Value, (Value, Ty)>,
+    /// The `iterator()` calls whose iterator may live in this frame; see `frame_objects`.
+    frame_iterators: krusty::fx_hash::HashSet<u32>,
+    /// Whether the interface call being lowered is an `iterator()` call of `frame_iterators`: the
+    /// runtime arm of that call builds its iterator in the frame, the arm of a program's own class
+    /// answers through its stub as before.
+    frame_iterator_site: bool,
     /// The field variables of each local that holds a frame object.
     frame_fields: krusty::fx_hash::HashMap<u32, Vec<Variable>>,
     /// The enum constant whose construction is being lowered, taken by that construction: its

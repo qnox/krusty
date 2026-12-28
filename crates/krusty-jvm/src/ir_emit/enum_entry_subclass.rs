@@ -99,7 +99,6 @@ pub(super) fn emit_enum_entry_subclass(
         }
     };
     let mut ctor = CodeBuilder::new(1 + prefix_words);
-    let mut init_locals = Vec::new();
     // Where the initializers write a line again after an inlined body, which the table keeps.
     let mut restored_lines = Vec::new();
     mark_entry(&mut ctor);
@@ -121,6 +120,8 @@ pub(super) fn emit_enum_entry_subclass(
                 .chain(c.init_body),
         );
         e.this_uninitialized = true;
+        // Inline code in the constructor declares its locals in it, as in any method.
+        e.record_locals = true;
         let receiver = e.frame.enter(FrameKey::Receiver, Ty::obj_name(c.fq_name));
         e.slots.insert(0, (receiver, Ty::obj_name(c.fq_name))); // `this`
         for (index, &ty) in enum_prefix.iter().enumerate() {
@@ -172,7 +173,6 @@ pub(super) fn emit_enum_entry_subclass(
         ctor.invokespecial(super_init, argw, 0);
         e.this_uninitialized = false;
         if let Some(init_body) = c.init_body {
-            e.record_locals = true;
             e.constructor_initializer_class = ir.class_id_by_name(c.fq_name);
             e.render_initializer_boundaries = true;
             let marks_before = ctor.line_marks().len();
@@ -183,7 +183,6 @@ pub(super) fn emit_enum_entry_subclass(
                 marks_before,
                 (&mut Vec::new(), &mut restored_lines),
             );
-            init_locals = constructor_initialization::sized_local_entries(&ctor);
             mark_entry(&mut ctor);
         }
         e.frame.max()
@@ -193,7 +192,14 @@ pub(super) fn emit_enum_entry_subclass(
         .iter()
         .map(|&(pc, line)| (pc, u32::from(line)))
         .collect();
-    ctor_lines.dedup_by(|next, prev| next.1 == prev.1 && !restored_lines.contains(&next.0));
+    // The caller's line written again after an inlined body stays beside an equal entry.
+    let restored = ctor
+        .inlined_line_marks()
+        .map(|(pc, line)| (pc, u32::from(line)))
+        .collect::<Vec<_>>();
+    ctor_lines.dedup_by(|next, prev| {
+        next.1 == prev.1 && !restored.contains(next) && !restored_lines.contains(&next.0)
+    });
     ctor.ret_void();
     ctor.ensure_locals(ctor_max);
     ctor.link();
@@ -217,9 +223,10 @@ pub(super) fn emit_enum_entry_subclass(
         ),
         ("$enum$ordinal".to_string(), "I".to_string(), 2),
     ];
-    cw.reserve_ranged_local_names(&init_locals);
+    let body_locals = constructor_initialization::sized_local_entries(&ctor);
+    cw.reserve_ranged_local_names(&body_locals);
     cw.set_method_debug("<init>", &ctor_desc, None, &locals);
-    cw.prepend_ranged_locals("<init>", &ctor_desc, &init_locals);
+    cw.prepend_ranged_locals("<init>", &ctor_desc, &body_locals);
     cw.set_method_lines("<init>", &ctor_desc, &ctor_lines);
 
     // Source properties own both their default and custom accessors, so neither can overtake
