@@ -104,7 +104,6 @@ closures/kt11634_2.kt
 closures/kt11634_3.kt
 closures/kt11634_4.kt
 closures/kt47894_inlineFunWithObjectWithNothing.kt
-closures/subclosuresWithinInitializers.kt
 collections/addCollectionStubWithCovariantOverride.kt
 collections/inheritFromAbstractMutableListInt.kt
 collections/internalRemove.kt
@@ -504,7 +503,6 @@ properties/backingField/nullableAnySupertypeWithValueClassExplicitBackingField.k
 properties/backingField/nullableSupertypeWithValueClassExplicitBackingField.kt
 properties/backingField/typeCheckSupertypeWithValueClassExplicitBackingField.kt
 properties/classFieldInsideLocalInSetter.kt
-properties/classFieldInsideNested.kt
 properties/classObjectProperties.kt
 properties/const/intermoduleInlineConst.kt
 properties/lateinit/accessorExceptionPublic.kt
