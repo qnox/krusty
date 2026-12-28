@@ -45,7 +45,6 @@ impl BodyFirChecker<'_> {
         read: ExprId,
         receiver: Option<NameReadReceiver>,
     ) -> Result<Option<FirExprId>, BodyCheckFailure> {
-        let keeps_reads = self.file.language.name_read_keeps_bound_value_reads;
         match receiver {
             None => Ok(None),
             Some(NameReadReceiver::Singleton(classifier)) => {
@@ -73,7 +72,7 @@ impl BodyFirChecker<'_> {
                 let dropped = if written_this {
                     self.discards_this(receiver)
                 } else {
-                    !keeps_reads && !smart_cast && self.reads_bound_value(receiver)?
+                    !smart_cast && self.info.dropped_value_reads.contains(&receiver)
                 };
                 if dropped {
                     return Ok(None);
@@ -114,28 +113,5 @@ impl BodyFirChecker<'_> {
                     .info
                     .labelled_lambda_receiver_reads
                     .contains(&expression))
-    }
-
-    /// Whether the written receiver only reads a binding: a local, a parameter or a captured
-    /// value. A delegated local, a backing field and an object instance are not such reads.
-    fn reads_bound_value(&self, receiver: ExprId) -> Result<bool, BodyCheckFailure> {
-        let Expr::Name(name) = self.file.expr(receiver) else {
-            return Ok(false);
-        };
-        if matches!(
-            self.info.expr_lowers.get(&receiver),
-            Some(ExprLowering::BackingFieldRead { .. } | ExprLowering::SingletonValue(_))
-        ) {
-            return Ok(false);
-        }
-        Ok(self.active_class_storage_read(receiver)?.is_some()
-            || matches!(
-                self.lexical_binding(name),
-                Some(
-                    outer_values::LexicalBinding::Local(_)
-                        | outer_values::LexicalBinding::OuterValue { .. }
-                        | outer_values::LexicalBinding::ClassValue(_)
-                )
-            ))
     }
 }

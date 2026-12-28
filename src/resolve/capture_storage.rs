@@ -364,6 +364,7 @@ fn anonymous_body_uses_name(
     name: &str,
     ty: Ty,
     constructor_uses: ConstructorArgumentUses<'_>,
+    drops_name_reads: bool,
 ) -> bool {
     let Decl::Class(class) = file.decl(declaration) else {
         return false;
@@ -382,6 +383,7 @@ fn anonymous_body_uses_name(
         name,
         matches!(ty.kind(), TyKind::Fun(signature) if signature.has_receiver),
         constructor_uses,
+        drops_name_reads,
     )
 }
 
@@ -393,12 +395,19 @@ pub(super) fn anonymous_descendant_uses_name(
     ty: Ty,
     function_local: bool,
     constructor_uses: ConstructorArgumentUses<'_>,
+    drops_name_reads: bool,
 ) -> bool {
     descendants.any(|candidate| {
         enclosing_value_visible_beside_member(file, candidate, name, function_local)
-            && (anonymous_body_uses_name(file, candidate, name, ty, constructor_uses)
-                || candidate != declaration
-                    && matches!(file.decl(candidate), Decl::Class(class) if class
+            && (anonymous_body_uses_name(
+                file,
+                candidate,
+                name,
+                ty,
+                constructor_uses,
+                drops_name_reads,
+            ) || candidate != declaration
+                && matches!(file.decl(candidate), Decl::Class(class) if class
                         .interface_delegations
                         .iter()
                         .any(|delegation| file.expr_uses_name_deep(delegation.value, name))))
@@ -679,6 +688,14 @@ impl Checker<'_> {
         everything.extend(unsupported.iter().cloned());
         everything.extend(through_outer.iter().cloned());
         let narrows = scope.local_narrowings();
+        let dropped_name_reads = everything
+            .iter()
+            .filter(|name| {
+                self.lookup(scope, name)
+                    .is_some_and(|local| self.drops_name_reads(scope, name, &local))
+            })
+            .cloned()
+            .collect::<crate::fx_hash::HashSet<_>>();
         let mut captured: Vec<String> = Vec::new();
         let mut needs_outer = false;
         let mut record_construction_uses =
@@ -700,7 +717,7 @@ impl Checker<'_> {
                 } else {
                     body
                 };
-                for name in used_names(self.file, body, visible) {
+                for name in used_names(self.file, body, visible, &dropped_name_reads) {
                     if unsupported.contains(&name) {
                         result.unsupported.get_or_insert(name);
                     } else if through_outer.contains(&name) {

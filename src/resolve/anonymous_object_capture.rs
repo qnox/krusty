@@ -364,6 +364,8 @@ pub(super) struct AnonymousCaptureCandidate {
     /// The candidate is a function parameter or local, not a top-level or class property.
     /// That local keeps its unqualified name inside a nested classifier that redeclares it.
     pub(super) function_local: bool,
+    /// A name read of a reference bound to this value does not capture it.
+    pub(super) drops_name_reads: bool,
     pub(super) receiver_label: Option<Box<str>>,
     pub(super) receiver: Option<crate::fir::FirCapturedReceiver>,
     pub(super) semantic_receiver: Option<AnonymousObjectReceiverSource>,
@@ -1517,6 +1519,7 @@ pub(super) fn record_anonymous_construction_captures(
                     candidate.ty,
                     candidate.function_local,
                     selected_local_callables.constructor_arguments,
+                    candidate.drops_name_reads,
                 ) || anonymous_descendant_uses_selected_local_callable_capture(
                     file,
                     descendants(),

@@ -432,6 +432,7 @@ mod package_qualifier_type_arguments;
 mod receiver_tower;
 mod tower_facts;
 pub use receiver_tower::ImplicitReceiverSelection;
+mod name_read_receivers;
 mod receiver_uses;
 mod reflection_locals;
 mod reified_type_arguments;
@@ -1421,6 +1422,8 @@ pub struct TypeInfo {
     /// The `this` reads and bare references whose receiver is a labelled lambda's receiver. kotlinc
     /// names that receiver after the label (`$this$with`); every other `this` is its `<this>`.
     pub(crate) labelled_lambda_receiver_reads: crate::fx_hash::HashSet<ExprId>,
+    /// The locals, parameters and captured values a folded name read does not read.
+    pub(crate) dropped_value_reads: crate::fx_hash::HashSet<ExprId>,
     /// The bound a type-parameter receiver's member is dispatched through. See `bound_receiver_view`.
     pub(crate) selected_bound_receivers: HashMap<ExprId, Ty>,
     /// Member accesses (an assignment by its receiver) and bare arguments that need no smart cast,
@@ -7065,7 +7068,9 @@ impl<'a> Checker<'a> {
                     } else {
                         narrows.get(name).copied().unwrap_or(local.ty)
                     };
+                    let drops_name_reads = self.drops_name_reads(scope, name, &local);
                     candidates.push(AnonymousCaptureCandidate {
+                        drops_name_reads,
                         enum_entry_storage: local.enum_entry_storage(),
                         name: name.to_string(),
                         ty,
@@ -7173,6 +7178,7 @@ impl<'a> Checker<'a> {
                         );
                         Some((
                             AnonymousCaptureCandidate {
+                                drops_name_reads: false,
                                 enum_entry_storage: None,
                                 name: if receiver.class_receiver {
                                     "this$0".to_string()
@@ -14221,15 +14227,18 @@ impl<'a> Checker<'a> {
             };
             for n in &default_outer_names {
                 let single: crate::fx_hash::HashSet<String> = std::iter::once(n.clone()).collect();
+                let drops_name_reads = self
+                    .lookup(scope, n)
+                    .is_some_and(|local| self.drops_name_reads(scope, n, &local));
                 let used_in_body = outer_names.contains(n)
                     && body.is_some_and(|expression| {
-                        local_fun_body_uses_any(self.file, expression, &single)
+                        local_fun_body_uses_any(self.file, expression, &single, drops_name_reads)
                     });
                 let mut hidden = false;
                 let used_in_default = f.params.iter().any(|parameter| {
                     let used = !hidden
                         && parameter.default.is_some_and(|default| {
-                            local_fun_body_uses_any(self.file, default, &single)
+                            local_fun_body_uses_any(self.file, default, &single, drops_name_reads)
                         });
                     hidden |= parameter.name == *n;
                     used
@@ -22936,6 +22945,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         intersection_override_calls: Default::default(),
         selected_value_smartcasts: HashMap::default(),
         labelled_lambda_receiver_reads: Default::default(),
+        dropped_value_reads: Default::default(),
         selected_bound_receivers: HashMap::default(),
         unnarrowed_reads: Default::default(),
         equality_operand_types: Default::default(),
@@ -22964,6 +22974,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         anonymous_super_read_provenance: HashMap::default(),
         member_property_read_stability: HashMap::default(),
         implicit_receiver_identity_uses: receiver_uses::ReceiverUses::default(),
+        name_read_receivers: name_read_receivers::of(file),
         resolved_source_calls: HashMap::default(),
         extension_receiver_expr_uses: vec![Vec::new(); file.expr_arena.len()],
         extension_receiver_stmt_uses: vec![Vec::new(); file.stmt_arena.len()],
@@ -23877,6 +23888,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         selected_generic_calls,
         selected_value_smartcasts,
         labelled_lambda_receiver_reads,
+        dropped_value_reads,
         selected_bound_receivers,
         unnarrowed_reads,
         equality_operand_types,
@@ -24056,6 +24068,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         intersection_override_results,
         selected_value_smartcasts,
         labelled_lambda_receiver_reads,
+        dropped_value_reads,
         selected_bound_receivers,
         unnarrowed_dispatch_calls: unnarrowed_reads.dispatch_calls,
         equality_operand_types,
@@ -24839,6 +24852,7 @@ struct Checker<'a> {
     checked_read_intersections: HashMap<ExprId, Ty>,
     selected_value_smartcasts: HashMap<ExprId, Ty>,
     labelled_lambda_receiver_reads: crate::fx_hash::HashSet<ExprId>,
+    dropped_value_reads: crate::fx_hash::HashSet<ExprId>,
     selected_bound_receivers: HashMap<ExprId, Ty>,
     unnarrowed_reads: unnarrowed_member_receiver::UnnarrowedReads,
     equality_operand_types: HashMap<ExprId, [Ty; 2]>,
@@ -24905,6 +24919,8 @@ struct Checker<'a> {
     member_property_read_stability: HashMap<ExprId, scope::PropertyPathStability>,
     /// Semantic uses of exact lexical receiver bindings; see [`receiver_uses`].
     implicit_receiver_identity_uses: receiver_uses::ReceiverUses,
+    /// The references, and written `this` receivers, whose only use is a `KCallable.name` read.
+    name_read_receivers: crate::fx_hash::HashSet<ExprId>,
     resolved_source_calls: HashMap<ExprId, (u32, u32)>,
     extension_receiver_expr_uses: Vec<Vec<Span>>,
     extension_receiver_stmt_uses: Vec<Vec<Span>>,
@@ -36058,9 +36074,11 @@ impl<'a> Checker<'a> {
                 });
             }
             Expr::Name(n) if n == "this" => {
-                self.mark_current_extension_receiver_used(e);
                 let (declared_ty, selected_receiver) =
                     receiver_tower::unqualified_this(self, scope, e);
+                if let Some(receiver) = selected_receiver {
+                    self.note_labelled_lambda_receiver(scope, e, receiver);
+                }
                 let ty = self.actual_this_narrow(scope).unwrap_or(declared_ty);
                 if ty != declared_ty && ty != Ty::Error {
                     // The receiver expression itself is narrowed. Publish that checked conversion
@@ -36073,11 +36091,11 @@ impl<'a> Checker<'a> {
                         self.read_flow_roots
                             .insert(e, scope::PathRoot::Receiver(receiver.identity));
                         receiver.ty = ty;
-                        self.note_labelled_lambda_receiver(scope, e, receiver);
                         let selection = self.implicit_receiver_selection(receiver);
                         self.record_implicit_receiver_selection(e, receiver, selection);
                     }
                 }
+                self.mark_current_extension_receiver_used(e);
                 ty
             }
             // `this@Label` — resolve the label to an exact semantic receiver-tower coordinate.
@@ -36139,7 +36157,10 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            Expr::Name(n) => return self.name_expr(scope, e, n, expected),
+            Expr::Name(n) => {
+                self.note_dropped_value_read(scope, e, &n);
+                return self.name_expr(scope, e, n, expected);
+            }
             Expr::Unary { op, operand } => {
                 let operand_diag_mark = self.diags.diags.len();
                 let contextual_literal = match self.file.expr(operand) {
