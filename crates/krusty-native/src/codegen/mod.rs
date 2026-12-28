@@ -21,12 +21,15 @@ use krusty::compilation_target::CompilationTarget;
 mod dependency_intrinsics;
 #[cfg(feature = "test-support")]
 mod driver_entries;
+mod foreign_struct_calls;
 mod interop_type_of;
 mod ktype_arguments;
 #[cfg(feature = "test-support")]
 pub use driver_entries::DriverEntry;
 mod lower;
 mod reference_identity;
+mod struct_abi;
+mod target_call_rewrites;
 
 use reference_identity::ReferenceDeclaration;
 
@@ -272,7 +275,7 @@ impl Backend for CraneliftBackend {
             property_reference_values: false,
             number_reads: krusty::backend::number_reads::NumberReads::NonNullAlways,
             target_calls: Some(krusty::backend::target_calls::TargetCalls {
-                realize: ktype_arguments::realize_target_calls,
+                realize: target_call_rewrites::realize_target_calls,
                 bound_objects: Some(interop_type_of::companions),
             }),
         })

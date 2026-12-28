@@ -667,6 +667,12 @@ fn specialize_checked_operation(
                 specialize_checked_substitution(substitution, bindings);
             }
         }
+        IrCheckedOperation::ForeignStructCall {
+            parameters, result, ..
+        } => {
+            specialize_tys(parameters, bindings);
+            specialize_ty(result, bindings);
+        }
         IrCheckedOperation::ExternalPropertyRead {
             parameters,
             result,
