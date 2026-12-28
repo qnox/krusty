@@ -92,35 +92,6 @@ impl Checker<'_> {
         name: &str,
         receiver: ImplicitReceiver,
     ) -> Result<Option<Ty>, ()> {
-        if let Some(binding) = self.lookup(scope, name) {
-            if let ReceiverFnValueOrigin::DispatchProperty {
-                owner,
-                receiver_identity,
-                enum_entry_property: Some(property),
-                ..
-            } = binding.origin
-            {
-                if receiver_identity == receiver.identity {
-                    if !self.value_type_claims_call(scope, binding.ty) {
-                        return Ok(None);
-                    }
-                    if !self.publish_enum_entry_property_read(
-                        scope,
-                        expression,
-                        owner,
-                        property,
-                        receiver_identity,
-                    ) {
-                        self.diags.internal_error(
-                            self.span(expression),
-                            "selected enum-entry property has no declaring receiver",
-                        );
-                        return Err(());
-                    }
-                    return Ok(Some(self.set(expression, binding.ty)));
-                }
-            }
-        }
         let selection = match self.implicit_callable_property(scope, receiver.ty, name) {
             Ok(Some(selection)) => selection,
             Ok(None) => return Ok(None),

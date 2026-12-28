@@ -464,9 +464,9 @@ fn publish_checked_local_signatures_selected(
             .and_then(|anchor| anchor.owner)
         {
             if owner == entry {
-                return index.declaration_header(current).is_some_and(|header| {
-                    header.flags.has(DeclarationFlags::ENUM_ENTRY_CLASS)
-                });
+                return index
+                    .declaration_header(current)
+                    .is_some_and(|header| header.flags.has(DeclarationFlags::ENUM_ENTRY_CLASS));
             }
             current = owner;
         }

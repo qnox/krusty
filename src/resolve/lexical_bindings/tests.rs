@@ -9,7 +9,6 @@ use crate::types::type_name;
 
 fn selected_capture(declaration: LexicalValueDeclaration, identity: u32) -> AnonymousObjectCapture {
     AnonymousObjectCapture {
-        enum_entry_storage: None,
         name: "value".into(),
         ty: Ty::String,
         shared_cell: false,

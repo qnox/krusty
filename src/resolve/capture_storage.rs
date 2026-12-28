@@ -458,7 +458,6 @@ impl Checker<'_> {
             return;
         };
         captures.values.push(AnonymousObjectCapture {
-            enum_entry_storage: local.enum_entry_storage(),
             ty: local.ty,
             shared_cell: CapturedBinding {
                 delegated: local.delegate_storage_ty.is_some(),
@@ -886,7 +885,6 @@ impl Checker<'_> {
         {
             match (enclosing_instance, enclosing_instance_role) {
                 (Some(outer), Some(role)) => result.values.push(AnonymousObjectCapture {
-                    enum_entry_storage: None,
                     name: "this$0".to_string(),
                     ty: outer,
                     shared_cell: false,
@@ -923,7 +921,6 @@ impl Checker<'_> {
             implicit_receiver_capture
         {
             result.values.push(AnonymousObjectCapture {
-                enum_entry_storage: None,
                 name: "this$receiver".to_string(),
                 ty: receiver,
                 shared_cell: false,
@@ -961,13 +958,9 @@ impl Checker<'_> {
                 ReceiverFnValueOrigin::ClassStorage(storage) => {
                     AnonymousObjectCaptureSource::ClassStorage(storage)
                 }
-                ReceiverFnValueOrigin::EnumEntryPropertyStorage { owner, field, .. } => {
-                    AnonymousObjectCaptureSource::EnumEntryPropertyStorage { owner, field }
-                }
                 _ => AnonymousObjectCaptureSource::LexicalValue,
             };
             result.values.push(AnonymousObjectCapture {
-                enum_entry_storage: local.enum_entry_storage(),
                 // Smart-cast state is a fact about this control-flow point, not the type of a
                 // mutable cell captured by a separately checked classifier body.
                 ty: if local.is_var {
@@ -1140,7 +1133,6 @@ impl Checker<'_> {
                     local.origin,
                     ReceiverFnValueOrigin::DispatchProperty { .. }
                         | ReceiverFnValueOrigin::ClassStorage(_)
-                        | ReceiverFnValueOrigin::EnumEntryPropertyStorage { .. }
                 )
             });
             if member || own_parameters.contains(name) {

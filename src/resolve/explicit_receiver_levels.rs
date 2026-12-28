@@ -57,9 +57,7 @@ pub(super) enum FunctionValueLevel {
 impl FunctionValueLevel {
     pub(super) fn of(origin: ReceiverFnValueOrigin) -> Self {
         match origin {
-            ReceiverFnValueOrigin::Local
-            | ReceiverFnValueOrigin::ClassStorage(_)
-            | ReceiverFnValueOrigin::EnumEntryPropertyStorage { .. } => Self::Lexical,
+            ReceiverFnValueOrigin::Local | ReceiverFnValueOrigin::ClassStorage(_) => Self::Lexical,
             ReceiverFnValueOrigin::DispatchProperty { .. } => Self::ImplicitReceiver,
             ReceiverFnValueOrigin::TopLevelProperty => Self::TopLevel,
         }

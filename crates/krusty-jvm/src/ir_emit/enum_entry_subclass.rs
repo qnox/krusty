@@ -244,6 +244,15 @@ pub(super) fn emit_enum_entry_subclass(
     // Their anonymous subclass still needs the JVM descriptor adapters derived from those edges
     // (for example `apply(Object)` forwarding to `apply(String)`).
     emit_bridges(ir, c, &mut cw, env);
+    static_accessors::emit(
+        ir,
+        env.run,
+        &env.run.static_accessor_plan.borrow(),
+        StaticOwner::Class(c.fq_name),
+        facade,
+        static_accessors::class_declaration_line(c),
+        &mut cw,
+    );
     attach_synth_debug_tables(
         ir,
         env.override_results,

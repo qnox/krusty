@@ -100,30 +100,15 @@ impl BodyFirChecker<'_> {
         if self.hoist_anonymous_super_argument {
             return Ok(None);
         }
-        let selected = match self.info.expr_lowers.get(&expression) {
-            Some(
-                selected @ (ExprLowering::ClassStorageRead(_)
-                | ExprLowering::EnumEntryStorageRead { .. }),
-            ) => selected,
-            _ => return Ok(None),
+        let Some(ExprLowering::ClassStorageRead(storage)) = self.info.expr_lowers.get(&expression)
+        else {
+            return Ok(None);
         };
         let span = self
             .file
             .expr_span(expression)
             .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
-        let binding = match selected {
-            ExprLowering::ClassStorageRead(storage) => {
-                self.selected_class_capture_binding(*storage, span)?
-            }
-            ExprLowering::EnumEntryStorageRead { owner, field } => self
-                .enum_entry_storage_binding(
-                    *owner,
-                    *field,
-                    self.expression_type(expression)?,
-                    span,
-                )?,
-            _ => unreachable!("matched storage lowering"),
-        };
+        let binding = self.selected_class_capture_binding(*storage, span)?;
         Ok(Some(binding))
     }
 
@@ -135,71 +120,6 @@ impl BodyFirChecker<'_> {
         self.index
             .classifier_declaration(storage.owner)
             .ok_or_else(|| self.failure(span, BodyCheckFailureKind::MissingStableCallTarget))
-    }
-
-    // The existing storage channel carries an entry-local ordinal; keep its declaration-ancestry
-    // projection here. Explicit selected-property reads use their recorded entry declaration.
-    fn enum_entry_property(&self, sibling: u32) -> Option<PropertyId> {
-        let mut owner = crate::fir::DeclarationId::from_raw(self.body.owner().raw());
-        loop {
-            let anchor = self.index.declaration_anchor(owner)?;
-            if anchor.kind == crate::fir::DeclarationKind::EnumEntry {
-                break;
-            }
-            owner = anchor.owner?;
-        }
-        let declaration =
-            self.index
-                .owned_declaration(owner, crate::fir::DeclarationKind::Property, sibling)?;
-        self.index.property_for_declaration(declaration)
-    }
-
-    pub(super) fn selected_enum_entry_storage_owner(
-        &self,
-        expected: crate::types::TypeName,
-        field: u32,
-        span: Option<Span>,
-    ) -> Result<DeclarationId, BodyCheckFailure> {
-        let property = self
-            .enum_entry_property(field)
-            .ok_or_else(|| self.failure(span, BodyCheckFailureKind::MissingStablePropertyTarget))?;
-        let declaration = self
-            .index
-            .property_declaration(property)
-            .ok_or_else(|| self.failure(span, BodyCheckFailureKind::MissingStablePropertyTarget))?;
-        let owner = self
-            .index
-            .declaration_anchor(declaration)
-            .and_then(|anchor| anchor.owner)
-            .ok_or_else(|| self.failure(span, BodyCheckFailureKind::MissingStablePropertyTarget))?;
-        if !crate::resolve::enum_entry_storage_owner_matches(self.index, owner, expected)
-            || self
-                .index
-                .declaration_anchor(owner)
-                .map(|anchor| anchor.kind)
-                != Some(DeclarationKind::EnumEntry)
-            || self
-                .index
-                .owned_declaration(owner, DeclarationKind::Property, field)
-                != Some(declaration)
-        {
-            return Err(self.failure(span, BodyCheckFailureKind::MissingStablePropertyTarget));
-        }
-        Ok(owner)
-    }
-
-    pub(super) fn enum_entry_storage_binding(
-        &self,
-        expected: crate::types::TypeName,
-        field: u32,
-        ty: ResolvedTy,
-        span: Span,
-    ) -> Result<ClassCaptureBinding, BodyCheckFailure> {
-        let owner = self.selected_enum_entry_storage_owner(expected, field, Some(span))?;
-        match self.selected_storage_capture_binding(owner, field, span)? {
-            Some(binding) => Ok(binding),
-            None => self.declared_class_storage_binding(owner, field, ty),
-        }
     }
 
     pub(super) fn selected_class_capture_binding(
@@ -348,21 +268,6 @@ impl BodyFirChecker<'_> {
                             Source::ClassStorage(storage) => self
                                 .selected_class_capture_binding(*storage, span)
                                 .map(ConstructorCaptureOperand::Class),
-                            Source::EnumEntryProperty { owner, ordinal } => {
-                                if identity
-                                    != (ClassCaptureIdentity::DeclaredProperty {
-                                        owner: *owner,
-                                        ordinal: *ordinal,
-                                    })
-                                {
-                                    return Err(self.failure(
-                                        Some(span),
-                                        BodyCheckFailureKind::MissingStableCallTarget,
-                                    ));
-                                }
-                                self.enum_entry_storage_binding(*owner, *ordinal, required.ty, span)
-                                    .map(ConstructorCaptureOperand::Class)
-                            }
                             Source::Receiver(receiver) => Ok(
                                 ConstructorCaptureOperand::ImplicitReceiver(receiver.clone()),
                             ),
@@ -816,37 +721,6 @@ impl BodyFirChecker<'_> {
                         .expect("a dispatch owner has a receiver depth"),
                 })
             })
-    }
-
-    fn declared_class_storage_binding(
-        &self,
-        owner: DeclarationId,
-        field: u32,
-        ty: ResolvedTy,
-    ) -> Result<ClassCaptureBinding, BodyCheckFailure> {
-        let receiver_source = if self.body.local_callable().is_some() {
-            Some(
-                self.enclosing_storage_receiver_source(owner)
-                    .ok_or_else(|| {
-                        self.failure(None, BodyCheckFailureKind::MissingStableCallTarget)
-                    })?,
-            )
-        } else {
-            None
-        };
-        Ok(ClassCaptureBinding {
-            owner,
-            field,
-            ty,
-            declared_ty: ty,
-            shared_cell: false,
-            enclosing_depth: 0,
-            semantic_receiver_depth: None,
-            receiver_source,
-            enclosing_instance_owner: None,
-            capture_identity: None,
-            lexical_binding: None,
-        })
     }
 
     /// How a read of the captured value `binding` stores reads it: from the constructor parameter
@@ -1604,61 +1478,16 @@ impl BodyFirChecker<'_> {
                         self.class_storage_capture_source(construction, binding, origin, span)?
                     }
                 }
-                source @ (AnonymousObjectCaptureSource::ClassStorage(_)
-                | AnonymousObjectCaptureSource::EnumEntryPropertyStorage { .. }) => {
-                    let (source_binding, declared_property) = match source {
-                        AnonymousObjectCaptureSource::ClassStorage(storage) => (
-                            Some(self.selected_class_capture_binding(storage, span)?),
-                            None,
-                        ),
-                        AnonymousObjectCaptureSource::EnumEntryPropertyStorage {
-                            owner: expected,
-                            field,
-                        } => {
-                            let owner = self.selected_enum_entry_storage_owner(
-                                expected,
-                                field,
-                                Some(span),
-                            )?;
-                            (
-                                self.selected_storage_capture_binding(owner, field, span)?,
-                                Some((owner, field)),
-                            )
-                        }
-                        _ => unreachable!("matched storage source"),
-                    };
-                    instance_owner =
-                        source_binding.and_then(|binding| binding.enclosing_instance_owner);
+                AnonymousObjectCaptureSource::ClassStorage(storage) => {
+                    let source_binding = self.selected_class_capture_binding(storage, span)?;
+                    instance_owner = source_binding.enclosing_instance_owner;
                     let hoisted_receiver = self
                         .hoist_anonymous_super_argument
                         .then_some(capture.semantic_receiver)
                         .flatten();
                     if hoisted_receiver.is_none() {
-                        if let Some(binding) = source_binding {
-                            ty = binding.ty;
-                            declared_ty = binding.declared_ty;
-                        }
-                    }
-                    if hoisted_receiver.is_none()
-                        && matches!(
-                            source,
-                            AnonymousObjectCaptureSource::EnumEntryPropertyStorage { .. }
-                        )
-                    {
-                        if let Some(identity) = capture.capture_dependency {
-                            let Some(binding) = source_binding else {
-                                return Err(self.failure(
-                                    Some(span),
-                                    BodyCheckFailureKind::MissingStableCallTarget,
-                                ));
-                            };
-                            if binding.capture_identity != Some(identity) {
-                                return Err(self.failure(
-                                    Some(span),
-                                    BodyCheckFailureKind::MissingStableCallTarget,
-                                ));
-                            }
-                        }
+                        ty = source_binding.ty;
+                        declared_ty = source_binding.declared_ty;
                     }
                     let semantic_receiver_depth = capture
                         .semantic_receiver
@@ -1681,9 +1510,7 @@ impl BodyFirChecker<'_> {
                         enclosing_instance_owner: None,
                         capture_identity,
                         // A field forwarded from the enclosing class holds that field's binding.
-                        lexical_binding: capture
-                            .lexical_binding
-                            .or(source_binding.and_then(|binding| binding.lexical_binding)),
+                        lexical_binding: capture.lexical_binding.or(source_binding.lexical_binding),
                     };
                     if semantic_receiver_depth.is_some() {
                         context.receivers.push(captured_binding);
@@ -1691,7 +1518,7 @@ impl BodyFirChecker<'_> {
                         self.record_forwarded_capture(
                             &mut context,
                             capture,
-                            source_binding,
+                            Some(source_binding),
                             captured_binding,
                             &mut name,
                         );
@@ -1701,39 +1528,13 @@ impl BodyFirChecker<'_> {
                             self.anonymous_receiver_capture_source(origin, semantic, ty, false)?;
                         instance_owner = selected.instance_owner;
                         selected.source
-                    } else if let Some(binding) = source_binding {
-                        self.class_storage_capture_source(construction, binding, origin, span)?
                     } else {
-                        let (source_owner, source_field) = declared_property
-                            .expect("only declared property storage can have no capture binding");
-                        if self.reads_constructor_prefix_capture(source_owner, 0) {
-                            FirLocalClassCaptureSource::ConstructorCapture {
-                                owner: source_owner,
-                                field: source_field,
-                                site: self.capture_constructor_prefix(
-                                    ClassCaptureBinding {
-                                        owner: source_owner,
-                                        field: source_field,
-                                        ty,
-                                        declared_ty,
-                                        shared_cell: capture.shared_cell,
-                                        enclosing_depth: 0,
-                                        semantic_receiver_depth: None,
-                                        receiver_source: None,
-                                        enclosing_instance_owner: None,
-                                        capture_identity: None,
-                                        lexical_binding: None,
-                                    },
-                                    origin,
-                                ),
-                            }
-                        } else {
-                            FirLocalClassCaptureSource::ClassStorage {
-                                owner: source_owner,
-                                enclosing_depth: 0,
-                                field: source_field,
-                            }
-                        }
+                        self.class_storage_capture_source(
+                            construction,
+                            source_binding,
+                            origin,
+                            span,
+                        )?
                     }
                 }
                 AnonymousObjectCaptureSource::EnclosingInstance { current, depth } => {
@@ -2242,8 +2043,7 @@ impl BodyFirChecker<'_> {
                     depth == source_depth
                 }
                 AnonymousObjectCaptureSource::LexicalValue
-                | AnonymousObjectCaptureSource::ClassStorage(_)
-                | AnonymousObjectCaptureSource::EnumEntryPropertyStorage { .. } => false,
+                | AnonymousObjectCaptureSource::ClassStorage(_) => false,
             }
         }) else {
             return Ok(None);

@@ -1224,9 +1224,6 @@ impl BodyFirChecker<'_> {
                 Some(ExprLowering::AssociatedPropertyRead { .. }) => {
                     Some(self.info.semantic_ty(expression))
                 }
-                Some(ExprLowering::EnumEntryPropertyRead { .. }) => {
-                    Some(self.info.semantic_ty(expression))
-                }
                 Some(
                     ExprLowering::ConstructorCaptures(_)
                     | ExprLowering::BuiltinUnaryCall { .. }
@@ -1235,7 +1232,6 @@ impl BodyFirChecker<'_> {
                     | ExprLowering::ExtensionFunctionBinding { .. }
                     | ExprLowering::PluginExpression(_)
                     | ExprLowering::ClassStorageRead(_)
-                    | ExprLowering::EnumEntryStorageRead { .. }
                     | ExprLowering::BackingFieldRead { .. }
                     | ExprLowering::ImplicitPropertyIncDec(_)
                     | ExprLowering::LateinitInitialized { .. }
@@ -2455,20 +2451,15 @@ impl BodyFirChecker<'_> {
                             )?
                         }
                     }
-                } else if let Some(StmtLowering::DeferredPropertyWrite {
-                    enum_entry_property,
-                    ..
-                }) = self.info.stmt_lowers.get(&statement)
-                {
+                } else if matches!(
+                    self.info.stmt_lowers.get(&statement),
+                    Some(StmtLowering::DeferredPropertyWrite { .. })
+                ) {
                     // A deferred `val` assigned from an `init` block or a constructor body. The
                     // checker already committed the owner and type; the write is a direct backing
                     // field store, exactly as an initializer would have been.
                     let span = self.file.stmt_spans.get(statement.0 as usize).copied();
-                    let target = match enum_entry_property {
-                        Some(selected) => self.selected_enum_entry_property(*selected),
-                        None => self.classifier_property_named(name),
-                    }
-                    .ok_or_else(|| {
+                    let target = self.classifier_property_named(name).ok_or_else(|| {
                         self.failure(span, BodyCheckFailureKind::MissingStablePropertyTarget)
                     })?;
                     // The resolver selects no receiver for this write: it runs in the owner's own
@@ -2477,30 +2468,7 @@ impl BodyFirChecker<'_> {
                     // boundary that could name the object value instead.
                     let dispatch_receiver =
                         self.backing_field_dispatch_receiver(target, origin, span, None)?;
-                    let missing_target =
-                        || self.failure(span, BodyCheckFailureKind::MissingStablePropertyTarget);
-                    let header = self.index.property(target).ok_or_else(missing_target)?;
-                    if enum_entry_property.is_some() && header.mutable {
-                        let value_target = self
-                            .index
-                            .signature(header.declaration)
-                            .map(|signature| signature.result)
-                            .ok_or_else(missing_target)?;
-                        let (checked_value, conversion) =
-                            self.checked_assigned_value(*value, value_target, origin)?;
-                        FirExprKind::PropertyWrite {
-                            target: FirPropertyTarget::of_module(target),
-                            dispatch_receiver,
-                            extension_receiver: None,
-                            context_arguments: Box::new([]),
-                            value: checked_value,
-                            conversion,
-                            substitutions: Box::new([]),
-                            delegated_forwarder: None,
-                        }
-                    } else {
-                        self.backing_field_write_kind(target, dispatch_receiver, *value, origin)?
-                    }
+                    self.backing_field_write_kind(target, dispatch_receiver, *value, origin)?
                 } else if let Some(property) =
                     self.source_property_write(statement, None, *value)?
                 {

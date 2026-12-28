@@ -109,38 +109,6 @@ impl Checker<'_> {
             })
     }
 
-    pub(super) fn selected_signature_default_enum_entry_property_container(
-        &self,
-        class: DeclId,
-        entry: usize,
-        property: usize,
-    ) -> bool {
-        let declaration = self.active_declarations.and_then(|active| {
-            active.enum_entry_property_declaration(
-                class,
-                u32::try_from(entry).expect("too many enum entries"),
-                u32::try_from(property).expect("too many enum-entry properties"),
-            )
-        });
-        self.selected_signature_default_container(declaration)
-    }
-
-    pub(super) fn selected_signature_default_enum_entry_initializer_container(
-        &self,
-        class: DeclId,
-        entry: usize,
-        index: usize,
-    ) -> bool {
-        let declaration = self.active_declarations.and_then(|active| {
-            active.enum_entry_initializer_declaration(
-                class,
-                u32::try_from(entry).expect("too many enum entries"),
-                u32::try_from(index).expect("too many enum-entry initializers"),
-            )
-        });
-        self.selected_signature_default_container(declaration)
-    }
-
     pub(super) fn selected_signature_default_constructor(
         &self,
         class: DeclId,

@@ -624,22 +624,6 @@ impl BodyFirChecker<'_> {
         })
     }
 
-    pub(super) fn selected_enum_entry_property(
-        &self,
-        selected: crate::resolve::EnumEntryProperty,
-    ) -> Option<PropertyId> {
-        let owner = selected.owner?;
-        if self.index.declaration_anchor(owner)?.kind != crate::fir::DeclarationKind::EnumEntry {
-            return None;
-        }
-        let declaration = self.index.owned_declaration(
-            owner,
-            crate::fir::DeclarationKind::Property,
-            selected.sibling,
-        )?;
-        self.index.property_for_declaration(declaration)
-    }
-
     /// The singleton value the resolver selected for an implicit receiver, read as the object
     /// instance rather than through a receiver slot or capture.
     pub(super) fn materialize_selected_singleton(
@@ -792,25 +776,6 @@ impl BodyFirChecker<'_> {
             return Ok(Some(FirExprKind::ClassifierPropertyRead {
                 owner: *owner,
                 property,
-            }));
-        }
-        if let Some(ExprLowering::EnumEntryPropertyRead { property }) = selected.as_ref() {
-            let span = self.file.expr_span(expression);
-            let target = self
-                .selected_enum_entry_property(*property)
-                .ok_or_else(|| {
-                    self.failure(span, BodyCheckFailureKind::MissingStablePropertyTarget)
-                })?;
-            let dispatch_receiver = self
-                .implicit_receiver(expression)?
-                .ok_or_else(|| self.failure(span, BodyCheckFailureKind::UnsupportedCallShape))?;
-            return Ok(Some(FirExprKind::PropertyRead {
-                target: FirPropertyTarget::of_module(target),
-                dispatch_receiver: Some(dispatch_receiver),
-                extension_receiver: None,
-                context_arguments: Box::new([]),
-                substitutions: Box::new([]),
-                delegated_forwarder: None,
             }));
         }
         let (
@@ -1256,8 +1221,6 @@ impl BodyFirChecker<'_> {
                 | ExprLowering::ExtensionFunctionBinding { .. }
                 | ExprLowering::PluginExpression(_)
                 | ExprLowering::ClassStorageRead(_)
-                | ExprLowering::EnumEntryStorageRead { .. }
-                | ExprLowering::EnumEntryPropertyRead { .. }
                 | ExprLowering::BackingFieldRead { .. }
                 | ExprLowering::ImplicitPropertyIncDec(_)
                 | ExprLowering::TopLevelPropertyIncDec(_)

@@ -26,7 +26,7 @@
 7	uses	unify_inferred_ty_with_source
 0	uses	unify_ty_common
 4	uses	unify_member_extension_slot
-271	uses	ty_subst_keep_unbound
+270	uses	ty_subst_keep_unbound
 # Common-supertype joins that one join replaces.
 10	uses	semantic_common_supertype
 8	uses	semantic_common_supertype_inner
@@ -38,9 +38,9 @@
 8	uses	merge_inferred_lower_bounds_from_symbols
 5	uses	try_branch_join
 # Call selection without a shared applicability ranking.
-171	fns	select_
+170	fns	select_
 # The temporary signature bridge, which must disappear.
-30934	lines	src/resolve/streaming_signature_bridge*
+30734	lines	src/resolve/streaming_signature_bridge*
 # Design debt that the diagnostics and byte-identity fixes remove. Each row only falls.
 # Diagnostic sites that build an error inline instead of naming it.
 370	matches	\.error\(	src/resolve.rs	src/resolve/**

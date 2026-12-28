@@ -2957,10 +2957,9 @@ pub(crate) fn finalized_streamed_signature_index(
             deferred_local_headers.insert(stub.id);
             continue;
         }
-        // Enum-entry methods are published in Pass 1; other local results wait for Pass 2.
+        // Local results wait for Pass 2.
         let deferred_local_signature = stub.signature_inference.is_some()
-            && stub.flags.has(crate::fir::DeclarationFlags::LOCAL_CLASS)
-            && !super::enum_entry_method_owner::is_entry_method(headers, stub.id);
+            && stub.flags.has(crate::fir::DeclarationFlags::LOCAL_CLASS);
         if !deferred_local_signature {
             required.push(stub.id);
         }

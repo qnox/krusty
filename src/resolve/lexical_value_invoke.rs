@@ -297,9 +297,7 @@ impl Checker<'_> {
     ) -> Ty {
         if matches!(
             deferred.origin,
-            ReceiverFnValueOrigin::Local
-                | ReceiverFnValueOrigin::ClassStorage(_)
-                | ReceiverFnValueOrigin::EnumEntryPropertyStorage { .. }
+            ReceiverFnValueOrigin::Local | ReceiverFnValueOrigin::ClassStorage(_)
         ) {
             return self.expr_inner_name(scope, site.callee, site.name.to_string(), None);
         }
@@ -423,9 +421,7 @@ impl Checker<'_> {
         call_args: CallArgs<'_>,
         callable: &LexicalCallable,
     ) -> Option<RejectedInvokeCandidate> {
-        let LexicalCallableOrigin::Local(statement) = callable.origin else {
-            return None;
-        };
+        let statement = callable.declaration;
         let Stmt::LocalFun(function) = self.file.stmt(statement) else {
             return None;
         };

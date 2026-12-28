@@ -103,26 +103,25 @@ pub(super) fn same_capture(
     capture: &AnonymousObjectCapture,
     exact: &AnonymousObjectCapture,
 ) -> bool {
-    capture.enum_entry_storage == exact.enum_entry_storage
-        && match (capture.source, exact.source) {
-            (
-                AnonymousObjectCaptureSource::ClassStorage(left),
-                AnonymousObjectCaptureSource::ClassStorage(right),
-            ) => left.identity == right.identity,
-            (
-                AnonymousObjectCaptureSource::ImplicitReceiver { .. },
-                AnonymousObjectCaptureSource::ImplicitReceiver { .. },
-            )
-            | (
-                AnonymousObjectCaptureSource::EnclosingInstance { .. },
-                AnonymousObjectCaptureSource::EnclosingInstance { .. },
-            ) => capture.same_direct_receiver(exact),
-            (left, right) => {
-                capture.name == exact.name
-                    && left == right
-                    && capture.lexical_binding == exact.lexical_binding
-            }
+    match (capture.source, exact.source) {
+        (
+            AnonymousObjectCaptureSource::ClassStorage(left),
+            AnonymousObjectCaptureSource::ClassStorage(right),
+        ) => left.identity == right.identity,
+        (
+            AnonymousObjectCaptureSource::ImplicitReceiver { .. },
+            AnonymousObjectCaptureSource::ImplicitReceiver { .. },
+        )
+        | (
+            AnonymousObjectCaptureSource::EnclosingInstance { .. },
+            AnonymousObjectCaptureSource::EnclosingInstance { .. },
+        ) => capture.same_direct_receiver(exact),
+        (left, right) => {
+            capture.name == exact.name
+                && left == right
+                && capture.lexical_binding == exact.lexical_binding
         }
+    }
 }
 
 /// A capture keeps its established cell sharing, and its established type while the revisit knows
@@ -647,9 +646,6 @@ impl super::Checker<'_> {
     pub(super) fn record_class_storage_write(&mut self, statement: StmtId, target: Option<Local>) {
         let target = match target.map(|local| (local.origin, local.flow_identity)) {
             Some((ReceiverFnValueOrigin::ClassStorage(storage), _)) => StorageUse::Field(storage),
-            Some((ReceiverFnValueOrigin::EnumEntryPropertyStorage { owner, field, .. }, _)) => {
-                StorageUse::EnumEntryField { owner, field }
-            }
             Some((ReceiverFnValueOrigin::Local, identity)) => StorageUse::Binding(identity),
             _ => return,
         };
@@ -862,10 +858,6 @@ impl std::fmt::Display for UnorderedCapture {
 enum StorageUse {
     /// Capture storage of the innermost classifier.
     Field(super::ClassStorageSource),
-    EnumEntryField {
-        owner: crate::types::TypeName,
-        field: u32,
-    },
     /// A local's lexical binding, by flow identity.
     Binding(u32),
 }
@@ -933,7 +925,6 @@ fn is_value_capture(capture: &AnonymousObjectCapture) -> bool {
             capture.source,
             AnonymousObjectCaptureSource::LexicalValue
                 | AnonymousObjectCaptureSource::ClassStorage(_)
-                | AnonymousObjectCaptureSource::EnumEntryPropertyStorage { .. }
         )
 }
 
@@ -1703,26 +1694,6 @@ impl<'w, 'c> FirstUses<'w, 'c> {
                 self.logical_capture_field(storage.identity)
             }
             StorageUse::Field(_) => None,
-            StorageUse::EnumEntryField { owner, field }
-                if self.owner == Owner::Class
-                    && self.read_namespace == CaptureReadNamespace::ConstructionStorage =>
-            {
-                let mut selected = self.captures.iter().enumerate().filter(|(_, capture)| {
-                    capture.receiver.is_none()
-                        && capture.source
-                            == AnonymousObjectCaptureSource::EnumEntryPropertyStorage {
-                                owner,
-                                field,
-                            }
-                });
-                let (field, _) = selected.next()?;
-                selected
-                    .next()
-                    .is_none()
-                    .then(|| u32::try_from(field).ok())
-                    .flatten()
-            }
-            StorageUse::EnumEntryField { .. } => None,
             StorageUse::Binding(identity) => self
                 .lexical_reads
                 .iter()
@@ -1773,16 +1744,6 @@ impl<'w, 'c> FirstUses<'w, 'c> {
                     ..
                 },
             ) => Some(StorageUse::Field(*storage)),
-            Some(
-                ExprLowering::EnumEntryStorageRead { owner, field }
-                | ExprLowering::ReceiverFnInvoke {
-                    origin: ReceiverFnValueOrigin::EnumEntryPropertyStorage { owner, field, .. },
-                    ..
-                },
-            ) => Some(StorageUse::EnumEntryField {
-                owner: *owner,
-                field: *field,
-            }),
             _ => match checker.read_flow_roots.get(&expression) {
                 Some(PathRoot::Value(identity)) => Some(StorageUse::Binding(*identity)),
                 _ => None,

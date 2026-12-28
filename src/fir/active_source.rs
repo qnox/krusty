@@ -871,45 +871,6 @@ impl ActiveSourceDeclarations {
         ))
     }
 
-    pub(crate) fn enum_entry_declaration(
-        &self,
-        class: DeclId,
-        entry: u32,
-    ) -> Option<DeclarationId> {
-        self.first_bound(ActiveDeclarationRef::EnumEntry {
-            class,
-            index: entry,
-        })
-    }
-
-    pub(crate) fn enum_entry_property_declaration(
-        &self,
-        class: DeclId,
-        entry: u32,
-        property: u32,
-    ) -> Option<DeclarationId> {
-        self.first_bound(ActiveDeclarationRef::Property(
-            ActivePropertyRef::EnumEntry {
-                class,
-                entry,
-                index: property,
-            },
-        ))
-    }
-
-    pub(crate) fn enum_entry_method_declaration(
-        &self,
-        class: DeclId,
-        entry: u32,
-        method: u32,
-    ) -> Option<DeclarationId> {
-        self.first_bound(ActiveDeclarationRef::EnumEntryMethod {
-            class,
-            entry,
-            index: method,
-        })
-    }
-
     pub(crate) fn class_method_declaration(
         &self,
         class: DeclId,
@@ -924,19 +885,6 @@ impl ActiveSourceDeclarations {
         index: u32,
     ) -> Option<DeclarationId> {
         self.first_bound(ActiveDeclarationRef::ClassInitializer { class, index })
-    }
-
-    pub(crate) fn enum_entry_initializer_declaration(
-        &self,
-        class: DeclId,
-        entry: u32,
-        index: u32,
-    ) -> Option<DeclarationId> {
-        self.first_bound(ActiveDeclarationRef::EnumEntryInitializer {
-            class,
-            entry,
-            index,
-        })
     }
 
     pub(crate) fn constructor_declaration(

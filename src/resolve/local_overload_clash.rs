@@ -48,7 +48,7 @@ impl Checker<'_> {
             .unwrap_or_default();
         self.record_and_report_local_overload_clash(name, stmt_id, &sig, &entries);
         entries.push(LexicalCallable {
-            origin: LexicalCallableOrigin::Local(stmt_id),
+            declaration: stmt_id,
             signature: sig,
         });
         scope.rebind(name, Ns::Function, ScopeBinding::Funs(entries));
@@ -81,18 +81,17 @@ impl Checker<'_> {
         );
         let mut group: Vec<(StmtId, &FunDecl, Ty)> = existing_entries
             .iter()
-            .filter_map(|entry| match entry.origin {
-                LexicalCallableOrigin::Local(sibling_id) if sibling_id != stmt_id => {
-                    let recorded = self.local_overload_clashes.entries.get(&sibling_id)?;
-                    if recorded.key != key {
-                        return None;
-                    }
-                    let Stmt::LocalFun(sibling_decl) = self.file.stmt(sibling_id) else {
-                        return None;
-                    };
-                    Some((sibling_id, sibling_decl, recorded.ret))
+            .filter(|entry| entry.declaration != stmt_id)
+            .filter_map(|entry| {
+                let sibling_id = entry.declaration;
+                let recorded = self.local_overload_clashes.entries.get(&sibling_id)?;
+                if recorded.key != key {
+                    return None;
                 }
-                _ => None,
+                let Stmt::LocalFun(sibling_decl) = self.file.stmt(sibling_id) else {
+                    return None;
+                };
+                Some((sibling_id, sibling_decl, recorded.ret))
             })
             .collect();
         if group.is_empty() {

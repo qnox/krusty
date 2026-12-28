@@ -161,7 +161,6 @@ impl OwnerSearchContext<'_> {
             .copied()
             .or_else(|| classifier_identity(self.file, self.source, ids, candidate))
     }
-
 }
 
 fn collect_class_property_owners(
@@ -181,20 +180,19 @@ fn collect_class_property_owners(
     let Some(class_id) = ctx.resolve_classifier(ids, candidate) else {
         return;
     };
-for (property_sibling, property) in class.body_props.iter().enumerate() {
-            if let Some(found) = anonymous_property_owner(
-                ctx.file,
-                ctx.source,
-                ids,
-                property,
-                Some(class_id),
-                u32::try_from(property_sibling).expect("too many class properties"),
-                ctx.local,
-            ) {
-                out.push(found);
-            }
+    for (property_sibling, property) in class.body_props.iter().enumerate() {
+        if let Some(found) = anonymous_property_owner(
+            ctx.file,
+            ctx.source,
+            ids,
+            property,
+            Some(class_id),
+            u32::try_from(property_sibling).expect("too many class properties"),
+            ctx.local,
+        ) {
+            out.push(found);
         }
-
+    }
 }
 
 fn collect_class_executable_owners(

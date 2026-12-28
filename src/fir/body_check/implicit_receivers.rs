@@ -214,10 +214,6 @@ impl BodyFirChecker<'_> {
             }));
         }
         if let Some(path) = self.enclosing_receiver_path(selected) {
-            let owner = self
-                .path_instance_owner(&path, span)
-                .ok()
-                .map(|owner| owner.declaration);
             let receiver_ty = selected_ty;
             let value = self.body.add_expr(FirExpr {
                 origin,

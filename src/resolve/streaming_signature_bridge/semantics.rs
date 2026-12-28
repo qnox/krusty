@@ -249,59 +249,6 @@ impl ProductionSignatureSemantics<'_> {
         Ok(())
     }
 
-    /// Reconstruct the semantic generic signature of a compact callable that has no transitional
-    /// symbol-table member. The declaration's alpha-renamed type-parameter identities come from the
-    /// same lexical header scope used to resolve its written parameter/result types.
-    fn header_only_callable_generic_signature(
-        &self,
-        declaration: crate::fir::DeclarationId,
-        signature: &crate::fir::ResolvedSignature,
-    ) -> Result<crate::libraries::GenericSig, crate::fir::DiagnosticId> {
-        let anchor = self
-            .headers
-            .declarations
-            .anchor(declaration)
-            .ok_or_else(Self::failure)?;
-        let scope = crate::fir::SignatureScope {
-            owner: declaration,
-            source: anchor.source,
-        };
-        self.with_signature_type_scope(scope, |lexical| {
-            let visible = lexical.visible_tparams();
-            let mut formals = Vec::new();
-            let mut formal_bounds = Vec::new();
-            for parameter in self.header_type_parameters(declaration) {
-                let source_name = self
-                    .headers
-                    .lookup_names
-                    .get(parameter.name)
-                    .ok_or_else(Self::failure)?;
-                let semantic = visible.bound(source_name);
-                let formal = crate::types::TyParamName::new(
-                    semantic.ty_param_name().ok_or_else(Self::failure)?,
-                );
-                let mut bounds = vec![semantic
-                    .ty_param_bound()
-                    .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")))];
-                bounds.extend(visible.extra_bounds_of(source_name));
-                formals.push(formal);
-                formal_bounds.push(bounds);
-            }
-            Ok(crate::libraries::GenericSig {
-                formals,
-                formal_bounds,
-                receiver: None,
-                params: signature
-                    .parameters
-                    .iter()
-                    .map(|parameter| parameter.get())
-                    .collect(),
-                ret: signature.result.get(),
-                return_policy: crate::libraries::GenericReturnPolicy::Exact,
-            })
-        })?
-    }
-
     pub(in crate::resolve) fn with_signature_type_scope<T>(
         &self,
         scope: crate::fir::SignatureScope,
