@@ -21,7 +21,12 @@ impl Checker<'_> {
         match self.file.expr(expression) {
             Expr::Call { callee, .. } => {
                 let callee = *callee;
-                self.check_suspend_call(expression, callee);
+                let plain = matches!(self.file.expr(callee), Expr::Name(name) if name == "suspend");
+                let member = matches!(self.file.expr(callee), Expr::Member { name, .. } if name == "suspend");
+                self.check_suspend_call(expression, plain, plain || member);
+            }
+            Expr::SafeCall { name, .. } => {
+                self.check_suspend_call(expression, false, name == "suspend")
             }
             Expr::CallableRef {
                 receiver: None,
@@ -31,10 +36,9 @@ impl Checker<'_> {
         }
     }
 
-    fn check_suspend_call(&mut self, call: ExprId, callee: ExprId) {
-        let plain_callee = matches!(self.file.expr(callee), Expr::Name(name) if name == "suspend");
-        let named_suspend = plain_callee
-            || matches!(self.file.expr(callee), Expr::Member { name, .. } if name == "suspend");
+    /// `plain_callee`: the call is written `suspend …` with no qualifier; `named_suspend`: whatever
+    /// the qualifier, the callee name is `suspend`.
+    fn check_suspend_call(&mut self, call: ExprId, plain_callee: bool, named_suspend: bool) {
         if !named_suspend {
             return;
         }

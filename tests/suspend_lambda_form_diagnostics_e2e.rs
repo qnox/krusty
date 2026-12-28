@@ -250,3 +250,25 @@ fn with_the_suspend_modifier_synchronized_on_a_suspend_lambda_is_rejected_like_k
         ],
     );
 }
+
+#[test]
+fn a_safe_call_named_suspend_written_with_only_a_lambda_is_rejected_like_kotlinc() {
+    let source = "\
+class Holder {
+    fun <R> suspend(block: () -> R) {}
+}
+
+fun use(holder: Holder?) {
+    holder?.suspend {
+    }
+    holder?.suspend({ })
+    holder?.suspend<Unit> { }
+}
+";
+    assert_errors_match_kotlinc(
+        "SafeSuspendCall.kt",
+        &with_feature(source, false),
+        false,
+        &[(7, 13, MODIFIER_FORM)],
+    );
+}
