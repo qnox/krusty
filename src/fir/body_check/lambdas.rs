@@ -293,6 +293,22 @@ impl BodyFirChecker<'_> {
             kind: FirStatementKind::Expression(result),
         });
         nested.body.push_root(statement);
+        // The annotations written on the lambda expression (`@Ann { … }`, `f @Ann { … }`) are the
+        // annotations of its implementation function.
+        if let Some(written) = self.file.expression_annotations.get(&expression) {
+            let written = written
+                .iter()
+                .map(|use_site| use_site.annotation.clone())
+                .collect::<Vec<_>>();
+            nested
+                .body
+                .set_local_annotations(crate::fir::FirLocalFunctionAnnotations {
+                    function: super::local_functions::checked_declaration_annotations(
+                        self.info, &written,
+                    ),
+                    parameters: Box::default(),
+                });
+        }
         Ok(FirExprKind::Lambda {
             callable,
             type_parameters,
