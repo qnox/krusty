@@ -317,7 +317,7 @@ impl Checker<'_> {
             let result = conditional_branch::join_results(
                 self,
                 scope,
-                expected,
+                (e, expected),
                 arm_results.iter().map(|record| (record.ty, record.body)),
             );
             self.record_conditional_flow_type(
