@@ -1263,6 +1263,16 @@ impl super::Emitter<'_> {
                     code.invokestatic(m, aw, slot_words(ret) as i32);
                     self.guard_private_lateinit_read(e, &descriptor, code);
                 }
+                // `Object.getClass()` is the class of its receiver, which `T.javaClass` also
+                // reads from a primitive: the same token a bound class literal loads.
+                Callee::Virtual {
+                    owner,
+                    name,
+                    params: None,
+                    ..
+                } if *owner == krusty::types::wk::java_object() && name == "getClass" => {
+                    self.emit_java_class_token(None, *dispatch_receiver, false, false, code);
+                }
                 Callee::Virtual { .. } => {
                     self.emit_virtual_call(e, callee, *dispatch_receiver, args, code);
                 }
