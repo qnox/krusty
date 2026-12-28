@@ -1454,6 +1454,18 @@ impl<'a> Body<'a> {
             return Err("a `Unit` value where a value is expected".to_string());
         };
         if source == target {
+            // A value class travels as the object of its own class: an erased reference read as
+            // one is asked first.
+            if source == REFERENCE && source_ty.non_null() != target_ty.non_null() {
+                if let Some(structure) = self.boxed_value_class_structure(target_ty) {
+                    let value = self.local(REFERENCE);
+                    self.code
+                        .local_tee(value)
+                        .ref_test(true, HeapType::Concrete(structure));
+                    self.throw_class_cast_unless()?;
+                    self.code.local_get(value);
+                }
+            }
             // An `Int` stored where a `Byte`, `Short` or `Char` is declared (`b++` on a `Byte`)
             // wraps to that width. `UByte` and `UShort` keep their low bits on the same carrier.
             numeric_conversions::fit(&mut self.code, source_ty, target_ty);
@@ -1464,6 +1476,21 @@ impl<'a> Body<'a> {
             // needs nothing, and one read back from an `Any` (a smart cast, a type parameter's
             // value) is cast to the runtime's string.
             if target != REFERENCE {
+                // An erased reference read as `String` is asked first, as kotlinc-wasm asks it: a
+                // value of another class is a `ClassCastException`, not an engine trap.
+                if source == REFERENCE && target_ty.non_null() == Ty::String {
+                    let value = self.local(REFERENCE);
+                    self.code.local_tee(value);
+                    self.reference_type_test(Ty::String, true)?;
+                    self.throw_class_cast_unless()?;
+                    self.code.local_get(value);
+                } else if source == REFERENCE && matches!(heap, HeapType::Concrete(_)) {
+                    // A class of its own layout, a value class's box among them.
+                    let value = self.local(REFERENCE);
+                    self.code.local_tee(value).ref_test(true, heap);
+                    self.throw_class_cast_unless()?;
+                    self.code.local_get(value);
+                }
                 self.code.ref_cast(true, heap);
             }
             return Ok(());
@@ -2221,7 +2248,7 @@ impl<'a> Body<'a> {
                         .type_of(id)?
                         .ok_or("a not-null assertion without a result type")?;
                     self.assert_nonnull_reference(operand, reference)?;
-                    self.unbox(result_ty.non_null())?;
+                    self.unbox_tested(result_ty.non_null())?;
                 } else if let Some(reference @ ValType::Ref { .. }) = operand_carrier {
                     self.assert_nonnull_reference(operand, reference)?;
                 } else {
