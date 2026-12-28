@@ -45,6 +45,7 @@ impl Emitter<'_> {
             return false;
         };
         code.mark_line(line);
+        self.discarded_values.checked_at_a_line(*local);
         self.load_constructor_value(*local, jt, slot, code);
         true
     }
