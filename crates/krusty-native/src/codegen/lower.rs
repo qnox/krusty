@@ -27,10 +27,12 @@ mod class_statics;
 mod classes_literal;
 mod classifier_shapes;
 mod compiler_intrinsics;
+mod conditions;
 mod declared_capabilities;
 mod unsupported;
 pub use unsupported::Unsupported;
 mod dispatch;
+mod dominated_null_checks;
 mod entry;
 mod enums;
 mod equality;
@@ -38,12 +40,13 @@ mod exceptions;
 mod expression_types;
 mod frame_objects;
 mod generated_property_reads;
-mod initializer_lock;
 mod image_symbols;
+mod initializer_lock;
 mod intrinsic_operations;
 use arithmetic::scalar_bound;
 use carrier::{box_suffix, machine_carrier, scalar_suffix, Carrier};
 pub use declared_capabilities::ProgramDeclarations;
+mod associated_objects;
 mod atomic_accesses;
 mod functions;
 mod implementor_dispatch;
@@ -991,6 +994,7 @@ impl<'a> FileLowering<'a> {
         let carried = self.carrier(result);
         let frontend_config = self.module.target_config();
         let propagates;
+        let null_checks;
         let mut context = self.module.make_context();
         context.func.signature = signature;
         let mut builder_context = FunctionBuilderContext::new();
@@ -1017,6 +1021,7 @@ impl<'a> FileLowering<'a> {
                     handlers: Vec::new(),
                     propagate: None,
                     check_failures: check_failures::CheckFailures::default(),
+                    null_checks: dominated_null_checks::NullChecks::default(),
                     finallys: Vec::new(),
                     dead: Vec::new(),
                     unresolved_reified: Vec::new(),
@@ -1054,10 +1059,12 @@ impl<'a> FileLowering<'a> {
                 // Last, because the two above may still be emitting into a dead block — the final
                 // `trap` just above is emitted into one whenever the body ended terminated.
                 body.seal_dead_blocks();
+                null_checks = std::mem::take(&mut body.null_checks);
             }
             builder.seal_all_blocks();
             builder.finalize(frontend_config);
         }
+        null_checks.drop_dominated(&mut context.func);
         // The emitted function, for when a compiled program answers wrongly and the IR that made it
         // reads correctly — the difference is then in this, and nothing else shows it.
         krusty::trace_compiler!("native", "{name}\n{}", context.func.display());
@@ -1232,6 +1239,8 @@ struct BodyLowering<'a, 'b, 'c> {
     propagate: Option<Block>,
     /// The blocks this frame's failed checks raise their exceptions in.
     check_failures: check_failures::CheckFailures,
+    /// The null tests this frame has emitted, for the pass that drops the dominated ones.
+    null_checks: dominated_null_checks::NullChecks,
     /// The `finally` blocks the current position sits inside, innermost last. Every way out of a
     /// `try` runs them, so `return`, `break` and `continue` consult this before jumping.
     finallys: Vec<PendingFinally>,
@@ -1766,16 +1775,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             self.builder.ins().jump(body_block, &[]);
             return Ok(());
         }
-        let condition = self.coerce(cond, Ty::Boolean)?;
-        if self.terminated {
-            return Ok(());
-        }
-        let Some(condition) = condition else {
-            return Err("a loop condition of no value".into());
-        };
-        self.builder
-            .ins()
-            .brif(condition, body_block, &[], exit, &[]);
+        self.branch_on(cond, body_block, exit)?;
         Ok(())
     }
 
@@ -1879,18 +1879,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         for (condition, body) in branches {
             match condition {
                 Some(condition) => {
-                    let condition = self.coerce(*condition, Ty::Boolean)?;
-                    if self.terminated {
-                        break;
-                    }
-                    let Some(condition) = condition else {
-                        return Err("a condition of no value".into());
-                    };
                     let then_block = self.builder.create_block();
                     let else_block = self.builder.create_block();
-                    self.builder
-                        .ins()
-                        .brif(condition, then_block, &[], else_block, &[]);
+                    if !self.branch_on(*condition, then_block, else_block)? {
+                        break;
+                    }
                     self.continue_in(then_block);
                     self.arm(*body, result, merge, &mut reaches_merge)?;
                     self.continue_in(else_block);
@@ -2045,6 +2038,15 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             {
                 let operation = (**operation).clone();
                 Some(self.foreign_struct_call(&operation))
+            }
+            IrExpr::Checked(operation)
+                if matches!(
+                    **operation,
+                    krusty::ir::IrCheckedOperation::StaticCStructEntry { .. }
+                ) =>
+            {
+                let operation = (**operation).clone();
+                Some(self.static_c_struct_entry(&operation))
             }
             IrExpr::Checked(operation) => self.emitted_dependency_property(id, operation),
             _ => None,
