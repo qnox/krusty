@@ -9,6 +9,22 @@ use super::CompactSelectedResultPublication;
 use crate::fir::{CallResultSite, ResolvedTypeAbbreviation};
 use crate::types::{Ty, TyKind, TyParamName, TypeName};
 
+impl Mention {
+    /// Where in the inferred argument `inferred` this operand's type sits, if it is that argument:
+    /// at its root, or at the result of the function type a lambda argument made of it.
+    fn place_within(&self, inferred: Ty) -> Option<Vec<u32>> {
+        if !self.lambda_result {
+            return (self.actual.non_null() == inferred.non_null()).then(Vec::new);
+        }
+        let TyKind::Fun(function) = inferred.non_null().kind() else {
+            return None;
+        };
+        let result = u32::try_from(function.params.len()).ok()?;
+        (!function.suspend && self.actual.non_null() == function.ret.non_null())
+            .then(|| vec![result])
+    }
+}
+
 /// The classifier hierarchy the walk maps an operand through, read from the caller's tables.
 struct Hierarchy<'a> {
     declaring_self: &'a dyn Fn(TypeName) -> Option<Ty>,
@@ -23,6 +39,9 @@ struct Mention {
     /// Argument indices from the actual type's root to the mentioned node.
     path: Vec<u32>,
     actual: Ty,
+    /// `actual` is only what a lambda argument yields: the parameter binds the lambda's whole
+    /// function type, whose result is `actual`.
+    lambda_result: bool,
     /// The actual type's abbreviations at and below the mentioned node, paths from that node.
     abbreviations: Vec<ResolvedTypeAbbreviation>,
 }
@@ -79,11 +98,12 @@ impl CompactSelectedResultPublication {
             } else {
                 parameter
             };
-            let parameter = match parameter.non_null().kind() {
-                TyKind::Fun(function) if argument.lambda_result => function.ret,
-                _ if argument.lambda_result => continue,
-                _ => parameter,
+            // A lambda against a function-typed parameter binds through its result.
+            let (parameter, lambda_result) = match parameter.non_null().kind() {
+                TyKind::Fun(function) if argument.lambda_result => (function.ret, false),
+                _ => (parameter, argument.lambda_result),
             };
+            let first = sources.len();
             hierarchy.mentions(
                 parameter,
                 argument.ty.get(),
@@ -91,6 +111,9 @@ impl CompactSelectedResultPublication {
                 &mut Vec::new(),
                 &mut sources,
             );
+            for source in &mut sources[first..] {
+                source.lambda_result = lambda_result;
+            }
         }
         if sources.iter().all(|source| source.abbreviations.is_empty()) {
             return Vec::new();
@@ -105,17 +128,22 @@ impl CompactSelectedResultPublication {
         );
         let mut abbreviations = Vec::new();
         for place in places {
-            let Some(source) = sources.iter().find(|source| {
-                source.formal == place.formal && source.actual.non_null() == place.actual.non_null()
-            }) else {
+            let Some((source, within)) = sources
+                .iter()
+                .filter(|source| source.formal == place.formal)
+                .find_map(|source| Some((source, source.place_within(place.actual)?)))
+            else {
                 continue;
             };
             abbreviations.extend(source.abbreviations.iter().map(|abbreviation| {
                 let mut path = place.path.clone();
+                path.extend_from_slice(&within);
                 path.extend_from_slice(&abbreviation.argument_path);
                 ResolvedTypeAbbreviation {
                     marked_nullable: abbreviation.marked_nullable
-                        || (place.marked_nullable && abbreviation.argument_path.is_empty()),
+                        || (place.marked_nullable
+                            && within.is_empty()
+                            && abbreviation.argument_path.is_empty()),
                     argument_path: path.into_boxed_slice(),
                     ..abbreviation.clone()
                 }
@@ -169,6 +197,7 @@ impl Hierarchy<'_> {
             marked_nullable,
             path: path.to_vec(),
             actual,
+            lambda_result: false,
             abbreviations: abbreviations.to_vec(),
         };
         match declared.kind() {

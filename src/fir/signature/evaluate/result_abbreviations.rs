@@ -58,17 +58,38 @@ pub(super) fn result_abbreviation<S: SignatureSemantics>(
                 &evaluated_site(semantics, graph, expression, Some(receiver), memo),
             )
         }
-        // A lambda's function type carries its result's abbreviations in the result's place.
-        SigExpr::Function { result, .. } | SigExpr::ContextualFunction { result, .. } => {
+        // A lambda's function type carries its written parameters' abbreviations in their places
+        // and its result's in the result's place.
+        SigExpr::Function {
+            parameters, result, ..
+        }
+        | SigExpr::ContextualFunction {
+            parameters, result, ..
+        } => {
             let crate::types::TyKind::Fun(function) = memo.get(&expression)?.get().kind() else {
                 return None;
             };
             if function.suspend {
                 return None;
             }
-            let index = u32::try_from(function.params.len()).ok()?;
-            result_abbreviation(semantics, graph, result, memo)
-                .map(|abbreviations| abbreviations.below(index))
+            let parameters = graph.operands(parameters);
+            // An implicit `it` has an operand its function type may not take.
+            let written = (parameters.len() == function.params.len())
+                .then_some(parameters)
+                .unwrap_or_default();
+            let places = written
+                .iter()
+                .copied()
+                .enumerate()
+                .chain([(function.params.len(), result)]);
+            let mut abbreviations = Vec::new();
+            for (index, part) in places {
+                let index = u32::try_from(index).ok()?;
+                if let Some(part) = result_abbreviation(semantics, graph, part, memo) {
+                    abbreviations.extend(part.below(index).iter().cloned());
+                }
+            }
+            ResolvedTypeAbbreviations::new(abbreviations)
         }
         SigExpr::ClassLiteral {
             classifier: Some(classifier),

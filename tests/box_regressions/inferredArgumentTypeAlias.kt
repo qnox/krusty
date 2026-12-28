@@ -3,6 +3,8 @@
 
 class S
 
+typealias Names = ArrayList<S>
+
 fun <T, C : MutableCollection<T>> col(x: T, c: C): C = c
 fun <X> same(x: X): X = x
 fun <X> X.me(): X = this
@@ -37,6 +39,15 @@ fun nullableResult() = orNull(ArrayList<S>())
 fun nonNullResult() = orElse(ArrayList<S>())
 fun fromLambda() = give { ArrayList<S>() }
 fun fromRun() = run { ArrayList<S>() }
+fun returnedLambda() = { ArrayList<S>() }
+fun lambdaPassedThrough() = same({ x: Int -> ArrayList<S>() })
+fun lambdaInVararg() = listOf({ ArrayList<S>() })
+fun returnedOwnAlias() = { Names() }
+fun returnedWithParameter() = { x: Int -> Names() }
+fun returnedIdentity() = { x: Names -> x }
+fun returnedTwice() = { { Names() } }
+fun returnedInPair() = { s: String -> Pair(Names(), s) }
+fun lambdaBesideValue() = { ArrayList<S>() } to 1
 fun wrappedTwice() = wrap(ArrayList<S>())
 fun equalTypes() = pick(ArrayList<S>(), ArrayList<S>())
 fun widened() = pick<Any>(ArrayList<S>(), S())
@@ -66,6 +77,15 @@ fun box(): String {
         wrappedTwice().v.size,
         equalTypes().size,
     )
+    returnedLambda()().add(S())
+    lambdaPassedThrough()(1).add(S())
+    lambdaInVararg()[0]().add(S())
+    returnedOwnAlias()().add(S())
+    returnedWithParameter()(1).add(S())
+    returnedIdentity()(ArrayList<S>()).add(S())
+    returnedTwice()()().add(S())
+    returnedInPair()("").first.add(S())
+    lambdaBesideValue().first().add(S())
     widened()
     unrelated()
     return if (sizes == listOf(0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0)) "OK" else "$sizes"
