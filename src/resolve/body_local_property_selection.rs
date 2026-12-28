@@ -127,15 +127,25 @@ impl Checker<'_> {
                 let Some(unresolved) = unresolved else {
                     continue;
                 };
-                let expression = property.init.or(match property.getter.as_ref() {
-                    Some(FunBody::Expr(getter)) => Some(*getter),
-                    Some(FunBody::Block(_) | FunBody::None) | None => None,
-                });
-                let Some(expression) = expression else {
-                    continue;
+                let inferred = if let Some(delegate) = property.delegate {
+                    self.delegated_body_property_ty(
+                        &property_scope,
+                        declaration,
+                        class,
+                        property,
+                        delegate,
+                    )
+                } else {
+                    let expression = property.init.or(match property.getter.as_ref() {
+                        Some(FunBody::Expr(getter)) => Some(*getter),
+                        Some(FunBody::Block(_) | FunBody::None) | None => None,
+                    });
+                    let Some(expression) = expression else {
+                        continue;
+                    };
+                    let inferred = self.expr(&property_scope, expression);
+                    self.inferred_declaration_value_ty(expression, inferred)
                 };
-                let inferred = self.expr(&property_scope, expression);
-                let inferred = self.inferred_declaration_value_ty(expression, inferred);
                 if inferred == Ty::Error || inferred.mentions_pending() {
                     continue;
                 }
@@ -173,6 +183,50 @@ impl Checker<'_> {
                 break;
             }
         }
+    }
+
+    /// The type `delegate`'s `getValue` gives a property of `class` that writes none, selected
+    /// with the class as the dispatch receiver as the property's own check selects it.
+    fn delegated_body_property_ty(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        declaration: DeclId,
+        class: &ClassDecl,
+        property: &PropDecl,
+        delegate: ExprId,
+    ) -> Ty {
+        let Some(owner) = self.active_classifier_internal(declaration, class) else {
+            return Ty::Error;
+        };
+        let Some(receiver) = self
+            .implicit_receivers(scope)
+            .into_iter()
+            .find(|receiver| receiver.ty.obj_internal() == Some(owner))
+            .map(|receiver| receiver.ty)
+        else {
+            return Ty::Error;
+        };
+        let mut site = DelegateConventionSite::of(
+            property,
+            Some(receiver),
+            None,
+            self.file.language.reference,
+        );
+        let anonymous = self
+            .file
+            .anonymous_object_classes
+            .values()
+            .any(|&object| object == declaration);
+        site.dispatch_diagnostic_name = Some(if anonymous {
+            crate::fir::ResolvedDelegateDispatchName::Anonymous
+        } else {
+            crate::fir::ResolvedDelegateDispatchName::Source(
+                class_declaration_label(&class.name).into(),
+            )
+        });
+        let (_, result) =
+            self.check_delegate_getvalue(scope, delegate, receiver, receiver, None, &mut site);
+        result.map_or(Ty::Error, inferred_declaration_ty)
     }
 
     /// Check each inferred property's initializer that declares an anonymous object with a member
