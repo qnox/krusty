@@ -12,7 +12,7 @@ copyright or SPDX line, or a `Third-party:` marker, and its path is missing from
 
 | Component | Where | License | In built Native programs |
 |---|---|---|---|
-| Arm optimized-routines `exp`, `expf`, `pow`, `powf` and their tables, taken from musl 1.2.5 | `crates/krusty-native/runtime/krusty_math_{exp,expf,pow,powf,data}.c`, `crates/krusty-native/runtime/krusty_math.h` | MIT (Arm), MIT (musl) | yes |
+| Arm optimized-routines `exp`, `expf`, `log`, `logf`, `pow`, `powf` and their tables, taken from musl 1.2.5 | `crates/krusty-native/runtime/krusty_math_{exp,expf,log,logf,pow,powf,data}.c`, `crates/krusty-native/runtime/krusty_math.h` | MIT (Arm), MIT (musl) | yes |
 | fdlibm `atan`, `atan2` (FreeBSD msun) | `crates/krusty-native/runtime/krusty_math_atan.c` | Sun fdlibm notice | yes |
 | Kotlin/Native runtime and standard library behaviour: `HashMap`, `HashSet`, collections | `crates/krusty-native/runtime/krusty_maps.c`, `krusty_collections.c` | Apache 2.0 | yes |
 | ASM (`org.objectweb.asm`): `Frame`, `Interpreter`, `InsnList`, `LocalVariablesSorter` | `src/jvm/bytecode_passes/analysis/frame.rs`, `src/jvm/bytecode_passes/insn_list.rs`, `src/jvm/inliner/local_sorter.rs` | BSD-3-Clause | no |
