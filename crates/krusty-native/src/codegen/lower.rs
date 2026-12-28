@@ -206,6 +206,9 @@ pub struct FileInput<'a> {
     /// The exported entry answering each object instance and enum constant another file
     /// realizes.
     pub dependency_instances: &'a HashMap<krusty::backend::instance_links::InstanceEntry, String>,
+    /// The symbol each object of this file publishes its instance slot under, where another file
+    /// reads the slot itself before it asks the object's entry.
+    pub singleton_slot_exports: &'a HashMap<TypeName, String>,
     /// The interface member numbers beyond the module's own, shared by every file in the source
     /// module: installed interfaces' members and the dependency members its files call.
     pub dependency_interface_numbers: &'a mut ModuleInterfaceNumbers,
@@ -258,6 +261,7 @@ pub fn lower_file(
         dependency_symbols,
         dependency_default_entries,
         dependency_instances,
+        singleton_slot_exports,
         dependency_interface_numbers,
         unimplementable_interface_members,
         program_declarations,
@@ -396,6 +400,7 @@ pub fn lower_file(
         dependency_interface_numbers,
         unimplementable_interface_members,
         dependency_instances,
+        singleton_slot_exports,
     };
     // Before anything reads a shape: the walking members a class answers for decide both which
     // receivers have a runtime-walkable representation and which shapes still decline; both are read while
@@ -717,6 +722,8 @@ struct FileLowering<'a> {
     /// The exported entry answering each object instance and enum constant another file
     /// realizes.
     dependency_instances: &'a HashMap<krusty::backend::instance_links::InstanceEntry, String>,
+    /// See [`FileInput::singleton_slot_exports`].
+    singleton_slot_exports: &'a HashMap<TypeName, String>,
 }
 
 impl<'a> FileLowering<'a> {

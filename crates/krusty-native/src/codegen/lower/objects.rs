@@ -19,6 +19,7 @@ mod annotation_members;
 #[cfg(test)]
 mod layout_tests;
 mod map_members;
+mod singleton_reads;
 mod walking;
 pub(super) use walking::WalkMembers;
 
@@ -338,7 +339,16 @@ impl<'a> FileLowering<'a> {
                 )?);
             }
             let singleton = if self.ir.classes[class as usize].is_object {
-                let slot = self.declare_local_data(&format!("kt_singleton_{base}"), true)?;
+                let slot = match self
+                    .singleton_slot_exports
+                    .get(&self.ir.classes[class as usize].fq_name)
+                {
+                    Some(symbol) => self
+                        .module
+                        .declare_data(symbol, Linkage::Export, true, false)
+                        .map_err(|error| declined!("declaring `{symbol}` ({error})"))?,
+                    None => self.declare_local_data(&format!("kt_singleton_{base}"), true)?,
+                };
                 let getter =
                     self.declare_local_function(&format!("kt_singleton_{base}_get"), &[], any())?;
                 Some((slot, getter))
@@ -2806,45 +2816,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let offset = self.file.model.layout(class).fields[field as usize].offset as i32;
         self.builder.ins().store(trusted(), value, object, offset);
         Ok(())
-    }
-
-    /// The instance of an `object` declaration.
-    pub(super) fn singleton(&mut self, classifier: TypeName) -> Result<Option<Value>, Unsupported> {
-        // `Unit` is the runtime's, not the program's: every file that mentions it means the same
-        // one value, so there is nothing per-file to declare.
-        if classifier == krusty::types::wk::unit() {
-            return self.runtime_call("kt_unit", &[], any(), &[]);
-        }
-        // The companion object of a BUILT-IN type. Its members are constants the frontend folds,
-        // so the object itself is only ever an identity — and that identity is asked about:
-        // `o === Int.Companion` is a corpus case, and `Int` written as a value is the same object.
-        // The runtime holds one static object per companion, each with its own descriptor, and
-        // one shared empty set, which a library body reads as its `EmptySet`.
-        if let Some(symbol) = super::super::super::intrinsics::builtin_companion(classifier)
-            .or_else(|| super::super::super::intrinsics::runtime_object(classifier))
-        {
-            return self.runtime_call(symbol, &[], any(), &[]);
-        }
-        // Another module's object is read through the entry its module exports.
-        if !self.file.lays_out_class(classifier) {
-            let instance = krusty::backend::instance_links::InstanceEntry::Object(classifier);
-            if let Some(symbol) = self.file.dependency_instances.get(&instance) {
-                let id = self.file.import(symbol, &[], Ty::obj_name(classifier))?;
-                let func_ref = self.func_ref(id);
-                let call = self.emit_call(func_ref, &[])?;
-                return Ok(Some(self.builder.inst_results(call)[0]));
-            }
-        }
-        let class = self.file.class_of(classifier, "the object")?;
-        let Some((_, getter)) = self.file.classes[class as usize].singleton else {
-            return Err(declined!(
-                "a singleton value of `{}`, which is not an object declaration",
-                classifier.render()
-            ));
-        };
-        let func_ref = self.func_ref(getter);
-        let call = self.emit_call(func_ref, &[])?;
-        Ok(Some(self.builder.inst_results(call)[0]))
     }
 }
 
