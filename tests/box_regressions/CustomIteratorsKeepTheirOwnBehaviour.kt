@@ -31,6 +31,28 @@ class Keeping(private val n: Int) : Iterable<Int> {
     override fun iterator(): Iterator<Int> = Counter(n).also { saved = it }
 }
 
+class Literal(private val n: Int) : Iterable<Int> {
+    override fun iterator(): Iterator<Int> = object : Iterator<Int> {
+        private var i = 0
+        override fun hasNext(): Boolean = i < n
+        override fun next(): Int = i++
+    }
+}
+
+fun sumLiteral(l: Literal): Int { var s = 0; for (x in l) s += x; return s }
+
+fun capturing(limit: Int): Int {
+    var calls = 0
+    val it = object : Iterator<Int> {
+        var i = 0
+        override fun hasNext(): Boolean { calls++; return i < limit }
+        override fun next(): Int = i++
+    }
+    var s = 0
+    while (it.hasNext()) s += it.next()
+    return s * 100 + calls
+}
+
 fun sum(c: Counting): Int { var s = 0; for (x in c) s += x; return s }
 fun sumDoubled(d: Doubled): Int { var s = 0; for (x in d) s += x; return s }
 fun sumKept(k: Keeping): Int { var s = 0; for (x in k) s += x; return s }
@@ -49,6 +71,8 @@ fun box(): String {
     log.setLength(0)
     if (peek(Counting(2)) != "truetrue01false") return "peek " + peek(Counting(2))
     if (log.toString() != "hhnnh") return "peek order " + log
+    if (sumLiteral(Literal(5)) != 10) return "literal"
+    if (capturing(4) != 605) return "capturing " + capturing(4)
     return "OK"
 }
 

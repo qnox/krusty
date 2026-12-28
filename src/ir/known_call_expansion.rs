@@ -40,9 +40,15 @@ impl IrFile {
             if suspend.contains(&(caller as u32)) {
                 continue;
             }
+            let holders = self.ref_holder_slots(body);
             for site in self.call_sites_in(body) {
                 if matches!(self.expr(site), IrExpr::New { .. }) {
-                    if self.expand_construction(site, &mut next_temporary, not_allocatable) {
+                    if self.expand_construction(
+                        site,
+                        &mut next_temporary,
+                        not_allocatable,
+                        &holders,
+                    ) {
                         expanded += 1;
                     }
                     continue;
@@ -151,6 +157,7 @@ impl IrFile {
         site: ExprId,
         next_temporary: &mut u32,
         not_allocatable: &[bool],
+        holders: &HashSet<u32>,
     ) -> bool {
         let IrExpr::New {
             internal,
@@ -165,6 +172,16 @@ impl IrFile {
             return false;
         };
         if ctor_desc.is_some() || external_target.is_some() || !defaults.is_empty() {
+            return false;
+        }
+        // A mutable variable a closure captures travels as its holder, which the constructor's
+        // declared parameter type does not say: such an argument keeps the constructor call.
+        let holds_a_holder = |argument: &ExprId| match self.expr(*argument) {
+            IrExpr::GetValue(slot) => holders.contains(slot),
+            IrExpr::RefNew { .. } => true,
+            _ => false,
+        };
+        if args.iter().any(holds_a_holder) {
             return false;
         }
         let Some(class_id) = self.class_id_by_name(internal) else {
@@ -187,12 +204,10 @@ impl IrFile {
             return false;
         };
         let plain = class.has_primary_ctor
-            && class.pre_super_param_fields.is_empty()
             && class.super_args.is_empty()
             && class.super_arg_prelude.is_empty()
             && !class.has_non_top_superclass()
             && class.activation.is_empty()
-            && class.constructor_prefix_count == 0
             && class.ctor_args.len() == args.len()
             && !(class.is_object
                 || class.is_companion
@@ -202,8 +217,6 @@ impl IrFile {
                 || class.is_enum
                 || class.is_value
                 || class.is_inner_class
-                || class.is_local_class
-                || class.is_anonymous_object
                 || class.is_script
                 || class.is_annotation
                 || class.is_data
@@ -211,14 +224,26 @@ impl IrFile {
         if !plain {
             return false;
         }
-        // A class that leaves its constructor-parameter stores implicit has them run first, in
-        // parameter order, each into the field the parameter names (or the next field), exactly
-        // as the backends' constructor frames do.
-        let body = if class.explicit_param_stores {
-            init_body
-        } else {
+        // What the constructor frame runs first: the stores that precede the superclass constructor
+        // (the outer instance and values an anonymous or local class captures), then, when the
+        // class leaves its constructor-parameter stores implicit, those in parameter order, each
+        // into the field the parameter names (or the next field), exactly as the backends'
+        // constructor frames do.
+        let mut stores = Vec::new();
+        let pre_super: Vec<(u32, u32)> = class.pre_super_param_fields.clone();
+        for (parameter, field) in pre_super {
+            let receiver = self.add_expr(IrExpr::GetValue(0));
+            let value = self.add_expr(IrExpr::GetValue(parameter + 1));
+            stores.push(self.add_expr(IrExpr::SetField {
+                receiver,
+                class: class_id,
+                index: field,
+                value,
+            }));
+        }
+        let class = &self.classes[class_id as usize];
+        if !class.explicit_param_stores {
             let mut next_field = 0;
-            let mut stores = Vec::new();
             let fields: Vec<(usize, u32)> = class
                 .ctor_args
                 .iter()
@@ -240,6 +265,10 @@ impl IrFile {
                     value,
                 }));
             }
+        }
+        let body = if stores.is_empty() {
+            init_body
+        } else {
             stores.push(init_body);
             self.add_expr(IrExpr::Block {
                 stmts: stores,
@@ -301,6 +330,45 @@ impl IrFile {
         self.inline_regions.insert(site);
         self.mark_inline_result_boundary(site);
         true
+    }
+
+    /// The locals of `body` that hold a variable's holder: those declared as a new holder and the
+    /// copies taken of them.
+    fn ref_holder_slots(&self, body: ExprId) -> HashSet<u32> {
+        let mut declarations = Vec::new();
+        let mut pending = vec![body];
+        let mut seen = HashSet::default();
+        while let Some(node) = pending.pop() {
+            if !seen.insert(node) {
+                continue;
+            }
+            if let IrExpr::Variable {
+                index,
+                init: Some(init),
+                ..
+            } = self.expr(node)
+            {
+                declarations.push((*index, *init));
+            }
+            crate::ir::for_each_child(&self.exprs, node, &mut |child| pending.push(child));
+        }
+        let mut holders: HashSet<u32> = HashSet::default();
+        loop {
+            let before = holders.len();
+            for &(index, init) in &declarations {
+                let holds = match self.expr(init) {
+                    IrExpr::RefNew { .. } => true,
+                    IrExpr::GetValue(slot) => holders.contains(slot),
+                    _ => false,
+                };
+                if holds {
+                    holders.insert(index);
+                }
+            }
+            if holders.len() == before {
+                return holders;
+            }
+        }
     }
 
     /// The functions a call may expand, with the body expression each is copied from: a body of at
