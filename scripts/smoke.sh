@@ -20,7 +20,8 @@
 #      queue builds), as parallel jobs beside the build of step 3: rustfmt (`just fmt-check`, which
 #      also covers `tests/*_e2e.rs`), the legacy baseline, the workflow pins, the Gradle wrappers,
 #      the pinned IntelliJ patch, the site's build and tests, and, when the change
-#      touches scripts, the justfile or workflows, the script self-tests (`just lint-tests`);
+#      touches scripts, the justfile or workflows, the script self-tests (`just lint-tests`). Each
+#      reports as soon as it ends; a failed one's log follows the build, which stops the run there;
 #   3. ONE cargo build of every test binary the later steps run, so the compiler is built once;
 #      then the clippy baseline, which waits for the build instead of running beside it (two rustc
 #      processes over the whole workspace exhaust a 16 GB machine). Inside a cargo run, a compile
@@ -79,6 +80,7 @@ source scripts/test-gate-defaults.sh
 source scripts/test-deadline.sh
 source scripts/smoke-preflight.sh
 source scripts/build-lock.sh
+source scripts/smoke-lint.sh
 source scripts/rustc-memory-budget.sh
 
 # A shallow clone fails history checks deep into a run, so it is completed before anything else.
@@ -208,8 +210,6 @@ merge_tree="$(git merge-tree --write-tree HEAD origin/master)" || {
 }
 merge_commit="$(git commit-tree "$merge_tree" -p HEAD -p origin/master -m 'smoke merge')"
 merge_dir="$(mktemp -d)"
-lint_names=()
-lint_pids=()
 lint_logs="$(mktemp -d)"
 artifacts=""
 logdir=""
@@ -223,14 +223,6 @@ cleanup() {
 trap cleanup EXIT
 git worktree add --quiet --detach "$merge_dir" "$merge_commit"
 
-# lint_job <name> <command...>: one lint check in the merge worktree, in the background.
-lint_job() {
-  local name=$1
-  shift
-  lint_names+=("$name")
-  (cd "$merge_dir" && "$@") >"$lint_logs/${name// /_}.log" 2>&1 &
-  lint_pids+=($!)
-}
 step "lint checks on the merge with origin/master (parallel)"
 lint_job "rustfmt" just fmt-check
 lint_job "legacy baseline" just legacy-baseline-check
@@ -245,23 +237,6 @@ lint_job "the site builds and its tests pass" scripts/check-site.sh
 if [ -n "$(affected 'scripts/*' 'justfile' '.github/*')" ]; then
   lint_job "script self-tests" just lint-tests
 fi
-
-# Waits for the lint jobs and reports each; fails if any failed.
-finish_lint() {
-  local i failed_lint=0
-  for i in "${!lint_names[@]}"; do
-    if wait "${lint_pids[$i]}"; then
-      step "ok: ${lint_names[$i]}"
-    else
-      step "FAILED: ${lint_names[$i]}"
-      tail -n 80 "$lint_logs/${lint_names[$i]// /_}.log" >&2
-      failed_lint=1
-    fi
-  done
-  lint_names=()
-  lint_pids=()
-  [ "$failed_lint" = 0 ] || { echo "smoke: lint checks failed" >&2; exit 1; }
-}
 
 # Exported here as well as inside the locked builds below, which run in subshells: whatever builds
 # later (an e2e test, the packaging script) then shares the same target and the same admission.
