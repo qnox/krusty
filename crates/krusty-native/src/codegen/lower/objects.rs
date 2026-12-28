@@ -2512,7 +2512,14 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         }
         // A value class is final and its receiver may be a runtime view that carries no table of
         // the class: its members are called directly, never through a table.
-        if self.file.ir.classes[class as usize].is_value {
+        // So is every member of a class the target carries as its value without declaring a value
+        // class (a cinterop pointed class): such a value is only the address, with no table of
+        // its own, so the box a call used to make had the static type's table and reached the
+        // same member. The member takes the value as `this`, and boxing the receiver to read the
+        // value back out would allocate for nothing.
+        if self.file.ir.classes[class as usize].is_value
+            || self.file.values.is_value_class(self.file.ir.classes[class as usize].fq_name)
+        {
             return self.value_method_call(class, fid, receiver, &arguments);
         }
         if let Some(realized) =
