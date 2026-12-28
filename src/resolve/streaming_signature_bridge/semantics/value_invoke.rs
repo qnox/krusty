@@ -124,41 +124,21 @@ impl ProductionSignatureSemantics<'_> {
             .iter()
             .map(Self::call_argument_kind)
             .collect::<Vec<_>>();
-        for dispatch in self.signature_dispatch_receivers(scope) {
-            let selected = self.signature_member_extension_call(
-                scope,
-                callee.get(),
-                dispatch,
-                "invoke",
-                super::super::lookups::SignatureMemberExtensionArguments {
-                    arguments: &argument_kinds,
-                    names: argument_names.as_deref(),
-                    ..Default::default()
-                },
-                super::super::super::CallResultConstraint::None,
-                super::super::super::MemberExtensionSelection::Operators,
-            );
-            let (result, declaration) = match selected {
-                super::super::lookups::SignatureMemberExtensionCallSelection::Selected {
-                    result,
-                    declaration,
-                } => (result, declaration),
-                super::super::lookups::SignatureMemberExtensionCallSelection::None(_) => continue,
-                super::super::lookups::SignatureMemberExtensionCallSelection::Ambiguous(_) => {
-                    return Err(self.record_ambiguous_member(scope.owner, origin, "invoke"));
-                }
-            };
-            if let Some(declaration) = declaration {
-                if self
-                    .headers
-                    .stub(declaration)
-                    .is_some_and(|stub| stub.signature_inference.is_some())
-                {
-                    return demand(declaration)
-                        .map(|signature| crate::fir::InvokeSelection::Selected(signature.result));
-                }
-            }
-            return Self::selected_invoke(result);
+        if let Some((result, _)) = self.dispatched_member_extension_call(
+            scope,
+            origin,
+            callee.get(),
+            "invoke",
+            super::super::lookups::SignatureMemberExtensionArguments {
+                arguments: &argument_kinds,
+                names: argument_names.as_deref(),
+                ..Default::default()
+            },
+            super::super::super::CallResultConstraint::None,
+            super::super::super::MemberExtensionSelection::Operators,
+            demand,
+        )? {
+            return Ok(crate::fir::InvokeSelection::Selected(result));
         }
         Ok(crate::fir::InvokeSelection::Inapplicable(Self::failure()))
     }

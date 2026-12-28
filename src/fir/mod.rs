@@ -103,6 +103,8 @@ mod body_check_tests;
 #[cfg(test)]
 mod entry_point_tests;
 #[cfg(test)]
+mod enum_entry_tests;
+#[cfg(test)]
 mod index_tests;
 #[cfg(test)]
 mod signature_publication_tests;
