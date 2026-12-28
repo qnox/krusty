@@ -97,7 +97,6 @@ reflection/typeOf/noReflect/typeReferenceEqualsHashCode.kt
 reflection/typeOf/nonReifiedTypeParameters/typeParameterFlags.kt
 regressions/kt2246.kt
 regressions/objectCaptureOuterConstructorProperty.kt
-reified/callableReferenceInlinedFunFromOtherModule.kt
 reified/reifiedIntersectionTypeArgumentCrossModule.kt
 sam/constructors/sameWrapperClass2.kt
 secondaryConstructors/enums.kt
