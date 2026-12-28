@@ -1062,7 +1062,7 @@ impl<'a> BodyLowering<'a> {
                     .ty
                     .ok_or(KlibBodyDeclineReason::UntypedExpression("call"))?;
                 let ty = self.call_result_semantic(arena, ty, access)?;
-                if let Some(qualifier) = super_qualifier {
+                let (lowered, ty) = if let Some(qualifier) = super_qualifier {
                     (self.super_call(qualifier, access, ty)?, ty)
                 } else {
                     let call = self.call(access, ty)?;
@@ -1078,7 +1078,9 @@ impl<'a> BodyLowering<'a> {
                     };
                     let ty = self.approximated_calls.remove(&call).unwrap_or(ty);
                     (call, ty)
-                }
+                };
+                let ty = self.approximated_calls.remove(&lowered).unwrap_or(ty);
+                (lowered, ty)
             }
             KlibIrExprKind::Return { target, value } => {
                 let ty = self.ty(expression, "`return`")?;
