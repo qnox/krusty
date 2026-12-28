@@ -93,6 +93,7 @@ pub(super) fn reflect_source(
             receiver,
             parameters: &parameters,
             result: signature.ret,
+            enhanced_result: origin.enhanced_result,
             type_parameters: recorded,
             local_classifiers: &local_classifiers,
             enum_entry_bodies: &enum_entry_bodies,

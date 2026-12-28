@@ -90,6 +90,7 @@ impl BodyFirChecker<'_> {
             self.file.suspend_lambdas.contains(&expression.0),
             signature.suspend,
             body_facts.is_some_and(|facts| facts.restricted_receiver),
+            body_facts.is_some_and(|facts| facts.enhanced_result),
             self.lambda_binding_name.clone(),
             label,
         ));

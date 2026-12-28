@@ -34,6 +34,8 @@ pub struct LambdaBodyFacts {
     pub inferred_result: Ty,
     /// The suspend lambda's extension receiver directly declares `RestrictsSuspension`.
     pub restricted_receiver: bool,
+    /// The result is a Java value enhanced to not-null that the lambda publishes as a platform type.
+    pub enhanced_result: bool,
 }
 
 /// Where the lambda's result constraint came from. An open call-inference variable can currently
@@ -784,6 +786,7 @@ impl Checker<'_> {
             LambdaBodyFacts {
                 inferred_result: inferred,
                 restricted_receiver: false,
+                enhanced_result: self.lambda_result_is_enhanced(lambda, inferred),
             },
         );
         match result_constraint {
