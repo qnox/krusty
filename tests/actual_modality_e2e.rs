@@ -161,3 +161,39 @@ fn an_expect_interface_member_written_open_is_open_without_a_body() {
         &["EXPECT_ACTUAL_INCOMPATIBLE_MODALITY"],
     );
 }
+
+#[test]
+fn an_expect_interface_property_written_open_is_open_without_a_getter() {
+    assert_named_identical(
+        named_split_reports(
+            "NamedModalityExpectOpenProperty",
+            &[(
+                "common.kt",
+                "expect interface Face {\n    open val value: Int\n}\nexpect interface Plain {\n    val plain: Int\n}\n",
+            )],
+            &[(
+                "platform.kt",
+                "actual interface Face {\n    actual val value: Int get() = 1\n}\nactual interface Plain {\n    actual val plain: Int get() = 1\n}\n",
+            )],
+        ),
+        &["EXPECT_ACTUAL_INCOMPATIBLE_MODALITY"],
+    );
+}
+
+#[test]
+fn a_member_of_a_class_that_cannot_be_subclassed_is_final_whatever_it_writes() {
+    assert_named_identical(
+        named_split_reports(
+            "NamedModalityFinalOwner",
+            &[(
+                "common.kt",
+                "expect class K {\n    open fun a(): Int\n}\nexpect class K2 {\n    fun b(): Int\n}\nexpect enum class E {\n    X;\n    open fun q()\n}\nexpect enum class E2 {\n    X;\n    fun r()\n}\nexpect object O {\n    open fun o()\n}\n",
+            )],
+            &[(
+                "platform.kt",
+                "actual class K {\n    actual fun a(): Int = 1\n}\nactual class K2 {\n    actual open fun b(): Int = 1\n}\nactual enum class E {\n    X;\n    actual fun q() {}\n}\nactual enum class E2 {\n    X;\n    actual open fun r() {}\n}\nactual object O {\n    actual fun o() {}\n}\n",
+            )],
+        ),
+        &[],
+    );
+}

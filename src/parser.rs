@@ -2711,14 +2711,12 @@ impl<'a> Parser<'a> {
                         let final_member = imods.iter().any(|modifier| modifier == "final");
                         if !final_member && !f.visibility.is_private() {
                             // A visible interface member is implicitly abstract when body-less and
-                            // implicitly open when it has a default body; an `expect` interface
-                            // member written `open` stays open without one. Publish that language
+                            // implicitly open when it has a default body. Publish that language
                             // modality in the declaration itself so every later phase—including
                             // dependency metadata—observes the same override semantics.
                             f.flags = f.flags.with_is_open(true).with_is_abstract(
                                 matches!(f.body, crate::ast::FunBody::None)
-                                    && !(self.in_expect_classifier
-                                        && imods.iter().any(|modifier| modifier == "open")),
+                                    && !self.is_expect_member_written_open(&imods),
                             );
                         }
                         methods.push(f);
@@ -2735,7 +2733,7 @@ impl<'a> Parser<'a> {
                         );
                         Self::mark_inline_accessors(&mut p, &imods);
                         if p.init.is_none() && p.getter.is_none() {
-                            p.is_abstract = true;
+                            p.is_abstract = !self.is_expect_member_written_open(&imods);
                         }
                         p.visibility = visibility_of(&imods);
                         p.has_visibility_modifier = has_visibility_modifier(&imods);

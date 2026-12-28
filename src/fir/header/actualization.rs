@@ -871,18 +871,12 @@ pub fn actualization(
             let flags = stub.flags;
             let written_final =
                 flags.has(DeclarationFlags::FINAL_MODIFIER) || flags.has(DeclarationFlags::FINAL);
+            // A member of a class that cannot be subclassed is final, whatever it writes.
             Some(if flags.has(DeclarationFlags::ABSTRACT) {
                 CallableModality::Abstract
-            } else if written_final {
+            } else if written_final || owner_is_final(headers, declaration)? {
                 CallableModality::Final
-            } else if flags.has(DeclarationFlags::OVERRIDE) {
-                // The header marks every `override` open; one in a final class is final.
-                if owner_is_final(headers, declaration)? {
-                    CallableModality::Final
-                } else {
-                    CallableModality::Open
-                }
-            } else if flags.has(DeclarationFlags::OPEN) {
+            } else if flags.has(DeclarationFlags::OVERRIDE) || flags.has(DeclarationFlags::OPEN) {
                 CallableModality::Open
             } else {
                 CallableModality::Final
