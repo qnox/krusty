@@ -62,8 +62,10 @@ fprintf	yields
 fputc	locked
 fputs	locked
 fread	locked
+fseek	locked
 fstat	locked
 fstatat	locked
+ftell	locked
 fwrite	locked
 getc	locked
 getchar	locked
