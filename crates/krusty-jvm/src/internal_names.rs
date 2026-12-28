@@ -1276,6 +1276,7 @@ mod tests {
             DeclarationAnnotations::new(vec![RetainedAnnotation {
                 retention: AnnotationRetention::Binary,
                 annotation: AppliedAnnotation {
+                    source_line: 0,
                     written_order: None,
                     internal: wk::published_api(),
                     values: Vec::new(),

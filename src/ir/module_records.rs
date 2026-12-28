@@ -161,6 +161,11 @@ pub struct IrModuleConstructions {
     /// Construction `ExprId` → the checked constructor declaration it selected.
     pub selected: crate::fx_hash::HashMap<super::ExprId, crate::fir::DeclarationId>,
     pub records: crate::fx_hash::HashMap<crate::fir::DeclarationId, IrModuleConstructor>,
+    /// Annotation class another file of this module declares → the line each of its parameters'
+    /// defaults takes when a construction in this file copies it. A plugin that constructs the
+    /// class places the copied defaults by these.
+    pub copied_annotation_default_lines:
+        crate::fx_hash::HashMap<crate::types::TypeName, Vec<Option<u32>>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -205,6 +210,7 @@ impl InheritedFacts for IrModuleConstructions {
         let Self {
             selected,
             records: _,
+            copied_annotation_default_lines: _,
         } = self;
         selected.inherit(source, target);
     }
@@ -213,6 +219,7 @@ impl InheritedFacts for IrModuleConstructions {
         let Self {
             selected,
             records: _,
+            copied_annotation_default_lines: _,
         } = self;
         selected.relocate(source, target);
     }

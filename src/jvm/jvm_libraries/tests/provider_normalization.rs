@@ -1145,6 +1145,7 @@ fn an_enum_publishes_each_entry_with_the_annotations_its_field_states() {
     let named = crate::ir::DeclarationAnnotations::new(vec![crate::ir::RetainedAnnotation {
         retention: crate::types::AnnotationRetention::Runtime,
         annotation: crate::ir::AppliedAnnotation {
+            source_line: 0,
             written_order: None,
             internal: type_name("fixture/Wire"),
             values: vec![(

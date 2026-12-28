@@ -5,11 +5,15 @@ use crate::ir::{
     AnnoValue, AppliedAnnotation, ClassId, DeclarationAnnotations, IrConst, IrFile,
     RetainedAnnotation,
 };
+use crate::ir::{ExprId, IrExpr};
 use crate::kt_string::KtString;
 use crate::plugins::PluginContext;
-use crate::types::{type_name, AnnotationRetention};
+use crate::types::{type_name, AnnotationRetention, TypeName};
 
+use super::runtime_bindings::SerializationRuntime;
+use super::serial_elements::{ElementDeclaration, WireElement};
 use super::SERIALIZABLE_FQ;
+use crate::plugins::runtime_declarations::BoundRuntimeFunction;
 
 pub(super) const SERIAL_NAME_FQ: &str = "kotlinx/serialization/SerialName";
 pub(super) const CONTEXTUAL_FQ: &str = "kotlinx/serialization/Contextual";
@@ -20,6 +24,7 @@ pub(super) fn write_self_annotations() -> DeclarationAnnotations {
     DeclarationAnnotations::new(vec![RetainedAnnotation {
         retention: AnnotationRetention::Runtime,
         annotation: AppliedAnnotation {
+            source_line: 0,
             written_order: None,
             internal: type_name("kotlin/jvm/JvmStatic"),
             values: Vec::new(),
@@ -35,6 +40,7 @@ pub(super) fn jvm_field_annotations() -> DeclarationAnnotations {
     DeclarationAnnotations::new(vec![RetainedAnnotation {
         retention: AnnotationRetention::Binary,
         annotation: AppliedAnnotation {
+            source_line: 0,
             written_order: None,
             internal: type_name("kotlin/jvm/JvmField"),
             values: Vec::new(),
@@ -194,6 +200,7 @@ pub(super) fn generated_serializer_annotations() -> DeclarationAnnotations {
     DeclarationAnnotations::new(vec![RetainedAnnotation {
         retention: AnnotationRetention::Runtime,
         annotation: AppliedAnnotation {
+            source_line: 0,
             written_order: None,
             internal: type_name("kotlin/Deprecated"),
             values: vec![
@@ -218,6 +225,72 @@ pub(super) fn generated_serializer_annotations() -> DeclarationAnnotations {
             optional_expectation: false,
         },
     }])
+}
+
+/// The serial-info applications on the property behind `element`, in source order. An element
+/// inherited from a superclass compiled apart from this file publishes none.
+pub(super) fn element_serial_info(
+    ctx: &PluginContext,
+    ir: &IrFile,
+    element: &WireElement,
+) -> Vec<AppliedAnnotation> {
+    let ElementDeclaration::Property(class) = element.declared else {
+        return Vec::new();
+    };
+    ctx.property_applications(ir, class, &element.name)
+        .filter(|application| ctx.is_serial_info_annotation(application.internal))
+        .cloned()
+        .collect()
+}
+
+/// The serial-info applications on the class itself, in source order.
+pub(super) fn class_serial_info(
+    ctx: &PluginContext,
+    ir: &IrFile,
+    class_id: ClassId,
+) -> Vec<AppliedAnnotation> {
+    ir.classes[class_id as usize]
+        .applied_annotations
+        .applications()
+        .filter(|application| ctx.is_serial_info_annotation(application.internal))
+        .cloned()
+        .collect()
+}
+
+/// The descriptor being populated: its class, the local holding it, and the class whose code
+/// populates it.
+pub(super) struct Descriptor {
+    pub(super) class: TypeName,
+    pub(super) local: u32,
+    pub(super) scope: TypeName,
+    /// The line the descriptor's initialization is attributed to.
+    pub(super) line: u32,
+}
+
+/// Push the instance `application` states onto `descriptor`. An instance this compilation cannot
+/// construct is left as a plugin residual: dropping it would change the descriptor.
+pub(super) fn push(
+    ir: &mut IrFile,
+    ctx: &PluginContext,
+    application: &AppliedAnnotation,
+    push: &BoundRuntimeFunction,
+    descriptor: Descriptor,
+) -> ExprId {
+    let Some(annotation) =
+        super::serial_annotations::instance(ir, ctx, application, descriptor.scope)
+    else {
+        return ir.add_expr(IrExpr::PluginPlaceholder {
+            plugin: "serialization",
+            kind: "serial-info-annotation",
+            exprs: Vec::new(),
+            data: vec![application.internal],
+            types: Vec::new(),
+        });
+    };
+    let receiver = ir.add_expr(IrExpr::GetValue(descriptor.local));
+    let call = SerializationRuntime::push_call(ir, push, descriptor.class, receiver, annotation);
+    ir.set_source_line(call, descriptor.line);
+    call
 }
 
 #[cfg(test)]

@@ -450,6 +450,10 @@ pub struct PluginContext {
     /// Serializable superclasses this compilation does NOT declare, with the element record their
     /// provider published (`None` when it could not describe them).
     external_serializable_parents: serialization::ExternalSerializableParents,
+    /// The serial-info annotation classes this compilation does NOT declare, as their provider
+    /// recorded them.
+    external_annotation_shapes:
+        crate::fx_hash::HashMap<TypeName, crate::types::AnnotationClassShape>,
 }
 
 impl Default for PluginContext {
@@ -464,6 +468,7 @@ impl Default for PluginContext {
             external_serializer_objects: crate::fx_hash::HashMap::default(),
             generated_serializer_statuses: None,
             external_serializable_parents: Default::default(),
+            external_annotation_shapes: Default::default(),
         }
     }
 }
@@ -480,17 +485,33 @@ impl Clone for PluginContext {
             external_serializer_objects: self.external_serializer_objects.clone(),
             generated_serializer_statuses: self.generated_serializer_statuses,
             external_serializable_parents: self.external_serializable_parents.clone(),
+            external_annotation_shapes: self.external_annotation_shapes.clone(),
         }
     }
 }
 
 impl PluginContext {
-    fn with_serial_info_annotations(
+    /// Add which of the file's applied annotations are serial-info ones, and the shapes of those
+    /// declared elsewhere.
+    fn with_serial_info(
         mut self,
-        annotations: crate::fx_hash::HashSet<TypeName>,
+        ir: &IrFile,
+        classifiers: &dyn crate::types::ClassifierFactSource,
     ) -> Self {
-        self.serial_info_annotations = annotations;
+        self.serial_info_annotations = serial_info_annotations(ir, classifiers);
+        self.external_annotation_shapes = serialization::external_annotation_shapes(
+            ir,
+            self.serial_info_annotations.iter().copied(),
+            classifiers,
+        );
         self
+    }
+
+    pub(crate) fn external_annotation_shape(
+        &self,
+        annotation: TypeName,
+    ) -> Option<&crate::types::AnnotationClassShape> {
+        self.external_annotation_shapes.get(&annotation)
     }
 
     pub(crate) fn is_serial_info_annotation(&self, annotation: TypeName) -> bool {
@@ -696,6 +717,18 @@ impl PluginContext {
             crate::ir::AnnoValue::Const(crate::ir::IrConst::String(value)) => Some(value.clone()),
             _ => None,
         }
+    }
+
+    /// The annotation applications on `class`'s property `property`, in source order.
+    pub(crate) fn property_applications<'ir>(
+        &self,
+        ir: &'ir IrFile,
+        class: ClassId,
+        property: &str,
+    ) -> impl Iterator<Item = &'ir crate::ir::AppliedAnnotation> {
+        self.ir_property_annotations(ir, class, property)
+            .into_iter()
+            .flat_map(|annotations| annotations.applications())
     }
 
     pub fn property_has_annotation(
@@ -1200,10 +1233,12 @@ pub fn declare_enabled(
     }
     // A class's generated members are declared over every element it inherits, those of a
     // superclass compiled apart from this file included.
-    let ctx = ctx.with_external_serializable_parents(serialization::external_serializable_parents(
-        ir,
-        classifiers,
-    ));
+    let ctx = ctx
+        .with_external_serializable_parents(serialization::external_serializable_parents(
+            ir,
+            classifiers,
+        ))
+        .with_serial_info(ir, classifiers);
     plugins.host(module_name).declare(ir, &ctx);
 }
 
@@ -1250,7 +1285,7 @@ fn complete_in(
         serialization::inherited_element_types(ir, &parents),
     );
     let ctx = ctx
-        .with_serial_info_annotations(serial_info_annotations(ir, classifiers))
+        .with_serial_info(ir, classifiers)
         .with_external_serializers(external)
         .with_runtime_serializers(runtime_serializers(classifiers))
         .with_external_serializer_objects(declared_serializer_objects(ir, classifiers, &parents))
@@ -1347,7 +1382,6 @@ fn serial_info_annotations(
     ir: &IrFile,
     classifiers: &dyn crate::types::ClassifierFactSource,
 ) -> crate::fx_hash::HashSet<TypeName> {
-    let serial_info = crate::types::type_name("kotlinx/serialization/SerialInfo");
     let local_classes = ir
         .classes
         .iter()
@@ -1355,7 +1389,13 @@ fn serial_info_annotations(
         .collect::<crate::fx_hash::HashMap<_, _>>();
     ir.classes
         .iter()
-        .flat_map(|class| class.applied_annotations.applications())
+        .flat_map(|class| {
+            class
+                .property_annotations
+                .iter()
+                .flat_map(|property| property.annotations.applications())
+                .chain(class.applied_annotations.applications())
+        })
         .map(|application| application.internal)
         .collect::<crate::fx_hash::HashSet<_>>()
         .into_iter()
@@ -1364,13 +1404,13 @@ fn serial_info_annotations(
                 class
                     .applied_annotations
                     .applications()
-                    .any(|meta| meta.internal == serial_info)
+                    .any(|meta| serialization::is_serial_info_marker(meta.internal))
             }) || classifiers
                 .classifier_annotations(annotation)
                 .is_some_and(|annotations| {
                     annotations
                         .iter()
-                        .any(|meta| meta.annotation == serial_info)
+                        .any(|meta| serialization::is_serial_info_marker(meta.annotation))
                 })
         })
         .collect()
@@ -2003,6 +2043,7 @@ mod tests {
             crate::ir::DeclarationAnnotations::new(vec![crate::ir::RetainedAnnotation {
                 retention: crate::types::AnnotationRetention::Runtime,
                 annotation: crate::ir::AppliedAnnotation {
+                    source_line: 0,
                     written_order: None,
                     internal: stamp,
                     values: vec![],
@@ -2105,6 +2146,7 @@ mod tests {
         let retained = |name: &str, values| crate::ir::RetainedAnnotation {
             retention: crate::types::AnnotationRetention::Runtime,
             annotation: crate::ir::AppliedAnnotation {
+                source_line: 0,
                 written_order: None,
                 internal: crate::types::type_name(name),
                 values,

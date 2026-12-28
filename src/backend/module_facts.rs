@@ -5,6 +5,8 @@
 //! contain provisional body-local entries for a source that has not streamed yet. This module copies
 //! only finalized classifier records before Pass 2 starts and rejects every nested pending/error type.
 
+mod annotation_shapes;
+
 use crate::fx_hash::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -286,6 +288,8 @@ struct SourceDeclaration {
     serializable_elements: Option<crate::types::SerializableClassElements>,
     /// The entries of an enum with the annotations each entry declaration states.
     enum_entries: Option<Vec<crate::types::EnumEntryFacts>>,
+    /// What constructing an annotation class needs of it.
+    annotation_shape: Option<crate::types::AnnotationClassShape>,
 }
 
 /// The elements the primary constructor of the source annotation class `declaration` declares, in
@@ -294,15 +298,7 @@ fn source_annotation_constructor(
     index: &crate::fir::ResolvedModuleIndex,
     declaration: crate::fir::DeclarationId,
 ) -> Option<AnnotationConstructorFact> {
-    let constructor = index
-        .owned_declarations(declaration)
-        .iter()
-        .copied()
-        .find(|&child| {
-            index.declaration_anchor(child).is_some_and(|anchor| {
-                anchor.kind == crate::fir::DeclarationKind::Constructor && anchor.sibling == 0
-            })
-        })?;
+    let constructor = annotation_shapes::primary_constructor(index, declaration)?;
     let callable = index.callable_for_declaration(constructor)?;
     let signature = index.signature(constructor)?;
     let mut elements = Vec::with_capacity(signature.parameters.len());
@@ -775,6 +771,9 @@ impl BackendModuleFacts {
                         .serialization_companion_accessor(declaration)
                         .map(|(field, companion, arity)| (Box::from(field), companion, arity)),
                     serializable_elements: index.serializable_class_elements(declaration).cloned(),
+                    annotation_shape: (kind == crate::libraries::TypeKind::Annotation)
+                        .then(|| annotation_shapes::of_source(index, declaration))
+                        .flatten(),
                     enum_entries: (kind == crate::libraries::TypeKind::Enum).then(|| {
                         index
                             .owned_declarations(declaration)
@@ -1346,6 +1345,16 @@ impl crate::types::ClassifierFactSource for CheckedBackendClassifiers<'_> {
         classifier: TypeName,
     ) -> Option<Vec<crate::types::ResolvedAnnotation>> {
         BackendClassifierSource::classifier(self, classifier).map(|fact| fact.annotations.to_vec())
+    }
+
+    fn annotation_class_shape(
+        &self,
+        classifier: TypeName,
+    ) -> Option<crate::types::AnnotationClassShape> {
+        match self.module.source_declarations.get(&classifier) {
+            Some(source) => source.annotation_shape.clone(),
+            None => annotation_shapes::of_dependency(&*self.dependencies.classifier(classifier)?),
+        }
     }
 
     fn classifier_is_object(&self, classifier: TypeName) -> Option<bool> {

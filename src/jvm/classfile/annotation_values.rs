@@ -293,6 +293,7 @@ impl ClassWriter {
 fn repeated_annotation_reuses_one_descriptor_slot() {
     let mut writer = super::ClassWriter::new("Use", "java/lang/Object");
     let annotation = crate::ir::AppliedAnnotation {
+        source_line: 0,
         written_order: None,
         internal: crate::types::type_name("sample/anno6044/Marker"),
         values: Vec::new(),
@@ -324,6 +325,7 @@ fn annotation_values_record_physical_enum_class_and_nested_descriptors() {
 
     let mut writer = super::ClassWriter::new("Use", "java/lang/Object");
     let annotation = crate::ir::AppliedAnnotation {
+        source_line: 0,
         written_order: None,
         internal: crate::types::type_name("sample/anno6044/Marker"),
         values: vec![
@@ -344,6 +346,7 @@ fn annotation_values_record_physical_enum_class_and_nested_descriptors() {
             (
                 "nested".to_string(),
                 AnnoValue::Annotation(crate::ir::AppliedAnnotation {
+                    source_line: 0,
                     written_order: None,
                     internal: crate::types::type_name_child(
                         crate::types::type_name("sample/anno6044"),
@@ -388,6 +391,7 @@ fn distinct_annotation_writers_keep_only_writer_local_text() {
         left.ev_annotation(
             &mut out,
             &crate::ir::AppliedAnnotation {
+                source_line: 0,
                 written_order: None,
                 internal: crate::types::type_name(&left_internal),
                 values: Vec::new(),
@@ -396,6 +400,7 @@ fn distinct_annotation_writers_keep_only_writer_local_text() {
         right.ev_annotation(
             &mut out,
             &crate::ir::AppliedAnnotation {
+                source_line: 0,
                 written_order: None,
                 internal: crate::types::type_name(&right_internal),
                 values: Vec::new(),

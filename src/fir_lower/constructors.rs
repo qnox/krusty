@@ -932,6 +932,7 @@ fn push_no_arg_constructors(index: &ResolvedModuleIndex, ir: &mut IrFile) {
         let deprecated = crate::ir::RetainedAnnotation {
             retention: crate::types::AnnotationRetention::Runtime,
             annotation: crate::ir::AppliedAnnotation {
+                source_line: 0,
                 written_order: None,
                 internal: crate::types::type_name("kotlin/Deprecated"),
                 values: vec![

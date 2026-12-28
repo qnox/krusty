@@ -35,6 +35,8 @@ pub use semantic_call_role::{
 pub use semantic_callable_owner::SemanticCallableOwner;
 pub use suspension::continuation_passing;
 pub use value_conversion::{value_conversion, ValueConversion};
+mod annotation_facts;
+pub use annotation_facts::{AnnotationClassOrigin, AnnotationClassShape, WrittenAnnotation};
 mod annotation_targets;
 mod interning;
 pub use annotation_targets::PropertyAnnotationHost;
@@ -2208,22 +2210,6 @@ pub struct ResolvedAnnotation {
     pub written: Option<Box<WrittenAnnotation>>,
 }
 
-/// How a checked source application was written, beyond the values it folded to.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WrittenAnnotation {
-    /// The annotation class's name as the source wrote it: its last segment, an import alias's
-    /// name when the source used one. For rendering only; the application's identity is resolved.
-    pub short_name: Box<str>,
-    /// The use-site target written before the annotation's name (`@get:A`), if any. A nested
-    /// annotation has none.
-    pub use_site: Option<PropertyAnnotationSite>,
-    /// The arguments the application wrote, as indices into its declaration-ordered arguments, in
-    /// the order the source wrote them; a `vararg` element once, where its first value is. An
-    /// argument absent here was not written: an omitted Kotlin `vararg` element folds to an empty
-    /// array all the same.
-    pub order: Box<[u16]>,
-}
-
 impl ResolvedAnnotation {
     pub fn is_deprecated_hidden(&self) -> bool {
         self.facts.deprecated_hidden
@@ -2245,6 +2231,12 @@ pub struct AnnotationSemanticFacts {
 /// Provider-neutral checked facts for a classifier. Consumers receive stable identities and typed
 /// declaration facts without gaining name lookup, callable selection, or backend access.
 pub trait ClassifierFactSource {
+    /// The shape of the dependency annotation class `classifier`. `None` when the provider does
+    /// not know it as one.
+    fn annotation_class_shape(&self, _classifier: TypeName) -> Option<AnnotationClassShape> {
+        None
+    }
+
     fn classifier_annotations(&self, classifier: TypeName) -> Option<Vec<ResolvedAnnotation>>;
 
     /// Whether this classifier's single instance is reachable as an object value. A plugin that

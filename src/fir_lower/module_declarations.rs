@@ -622,6 +622,67 @@ fn publish_constructor(
     Ok(())
 }
 
+/// The constructor of every annotation class of this module that an application in this file
+/// names, and of those its elements hold: a compiler plugin constructs the applied annotations.
+fn publish_applied_annotation_constructors(
+    index: &ResolvedModuleIndex,
+    ir: &mut IrFile,
+) -> Result<(), FirFileLoweringFailure> {
+    let mut pending = ir
+        .classes
+        .iter()
+        .flat_map(|class| {
+            class
+                .property_annotations
+                .iter()
+                .flat_map(|property| property.annotations.applications())
+                .chain(class.applied_annotations.applications())
+        })
+        .map(|application| application.internal)
+        .collect::<Vec<_>>();
+    let mut visited = HashSet::default();
+    while let Some(annotation) = pending.pop() {
+        if !visited.insert(annotation) {
+            continue;
+        }
+        let Some(declaration) = index
+            .classifier_declaration(annotation)
+            .filter(|&declaration| {
+                index
+                    .declaration_header(declaration)
+                    .is_some_and(|header| header.flags.has(DeclarationFlags::ANNOTATION_CLASS))
+            })
+        else {
+            continue;
+        };
+        let Some(constructor) =
+            index
+                .owned_declarations(declaration)
+                .iter()
+                .copied()
+                .find(|&child| {
+                    index.declaration_anchor(child).is_some_and(|anchor| {
+                        anchor.kind == crate::fir::DeclarationKind::Constructor
+                            && anchor.sibling == 0
+                    })
+                })
+        else {
+            continue;
+        };
+        publish_constructor(index, ir, constructor)?;
+        if let Some(signature) = index.signature(constructor) {
+            pending.extend(signature.parameters.iter().filter_map(|parameter| {
+                let element = parameter.get().non_null();
+                element
+                    .array_read_elem()
+                    .unwrap_or(element)
+                    .kotlin_class_internal()
+            }));
+        }
+    }
+    Ok(())
+}
+
 /// The module declarations a property reference names: its property, and the classifier the
 /// reference was written on.
 fn referenced_property(
@@ -855,6 +916,7 @@ pub(super) fn publish_referenced(
                 },
             ),
     );
+    publish_applied_annotation_constructors(index, ir)?;
     let dispatch_classifiers: Vec<TypeName> = ir.dispatch_classes.values().copied().collect();
     for classifier in dispatch_classifiers {
         if ir.function_slot_families.contains_key(&classifier) {

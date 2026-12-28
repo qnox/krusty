@@ -25,6 +25,7 @@ pub(crate) fn realize(ir: &mut IrFile) {
                 .push_metadata_visible(RetainedAnnotation {
                     retention: krusty::types::AnnotationRetention::Runtime,
                     annotation: AppliedAnnotation {
+                        source_line: 0,
                         written_order: None,
                         internal: krusty::types::type_name("java/lang/Deprecated"),
                         values: Vec::new(),
