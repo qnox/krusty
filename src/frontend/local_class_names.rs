@@ -612,6 +612,30 @@ impl Inventor<'_> {
         }
     }
 
+    /// Name what the classifiers nested in the local class `statement` declares. They are hoisted
+    /// out of its body, and the file walk skips every declaration of a local class, so nothing
+    /// else reaches their bodies. A hoisted anonymous object is walked where it is constructed.
+    fn local_class_members(&mut self, statement: StmtId) {
+        let file = self.file;
+        let Some(nested) = file.local_class_nested.get(&statement) else {
+            return;
+        };
+        for &declaration in nested {
+            if file
+                .anonymous_object_classes
+                .values()
+                .any(|&object| object == declaration)
+            {
+                continue;
+            }
+            let Decl::Class(class) = file.decl(declaration) else {
+                continue;
+            };
+            let own = Chain::classifier(Some(declaration), format!("local:{}", class.name_span.lo));
+            self.class_body(declaration, class, &own, false);
+        }
+    }
+
     fn initializers(&mut self, order: &[ClassInit], properties: &[PropDecl], chain: &Chain) {
         for step in order {
             match step {
@@ -869,6 +893,7 @@ impl Inventor<'_> {
                         self.class_body(declaration, hoisted, &own, false);
                     }
                 }
+                self.local_class_members(statement);
             }
             _ => {
                 let mut children = Vec::new();
