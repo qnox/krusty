@@ -7,7 +7,7 @@ package. A program built with krusty Native links the C runtime in `crates/krust
 so the notices marked "in built Native programs" also apply to what you distribute from such a
 program: pass them on with it.
 
-`scripts/check-third-party-notices.sh` (run by CI) fails when a source file carries an outside
+`scripts/check-third-party-notices.py` (run by CI) fails when a source file carries an outside
 copyright or SPDX line, or a `Third-party:` marker, and its path is missing from this file.
 
 | Component | Where | License | In built Native programs |
