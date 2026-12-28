@@ -498,6 +498,34 @@ pub(crate) fn has_bare_bounded_formal_parameter(signature: &GenericSig) -> bool 
         .any(|parameter| unwrap_bare_formal_bound(*parameter, signature, &unbound).is_some())
 }
 
+/// Whether a call of `spelling` has a candidate with a bare bounded formal parameter, among the
+/// accessible top-level callables or the members of any of `receivers`.
+pub(crate) fn call_has_bare_bounded_candidate(
+    resolver: &SymbolResolver<'_>,
+    spelling: &str,
+    receivers: impl IntoIterator<Item = Ty>,
+) -> bool {
+    let has_bare = |candidate: &crate::libraries::FunctionInfo| {
+        candidate
+            .generic_sig
+            .as_ref()
+            .is_some_and(has_bare_bounded_formal_parameter)
+    };
+    resolver
+        .accessible_top_level_candidates(spelling)
+        .iter()
+        .any(has_bare)
+        || receivers.into_iter().any(|receiver| {
+            resolver
+                .receiver_callables(receiver, spelling)
+                .into_parts()
+                .0
+                .overloads
+                .iter()
+                .any(has_bare)
+        })
+}
+
 /// A callee-owned bare type-parameter formal (`destination: C` with `C : MutableCollection<in T>`,
 /// possibly nullable or multi-hop bounded) that `bindings` leave unbound is shaped by its bound; the
 /// formal is solved to the nested call's result. `None` when `declared` is not such a formal. The
