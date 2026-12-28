@@ -249,6 +249,16 @@ impl Emitter<'_> {
     /// Keep a discarded nullable scalar through the safe call's join. The JVM optimizer
     /// distinguishes a box merged with null from a box discarded inside the selector.
     fn discarded_safe_call_scalar_wrapper(&self, selector: u32) -> Option<Ty> {
+        // A value class the safe call's nullable result keeps boxed (`Result<T>?`, an `Int`-backed
+        // class): the selector's `box-impl` joins with the null path, so kotlinc's optimizer keeps
+        // it and the join discards the box.
+        if let IrExpr::Call { callee, .. } = self.ir.expr(selector) {
+            if let super::Callee::Static { owner, name, .. } = &**callee {
+                if name == "box-impl" {
+                    return Some(Ty::nullable(Ty::obj_name(*owner)));
+                }
+            }
+        }
         let IrExpr::TypeOp {
             op: IrTypeOp::ImplicitCoercion,
             arg,
