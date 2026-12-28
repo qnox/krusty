@@ -33,7 +33,6 @@ bridges/internalMethodOverrideInOtherModule.kt
 bridges/kt46389.kt
 bridges/kt74377.kt
 builtinStubMethods/extendJavaClasses/overrideAbstractSetMethod.kt
-callableReference/adaptedReferences/genericVarargArrayAgainstTypeVariableCallSites.kt
 callableReference/adaptedReferences/genericVarargArrayAgainstTypeVariableJava.kt
 callableReference/adaptedReferences/genericVarargArrayAgainstTypeVariableReferencedFunctions.kt
 callableReference/adaptedReferences/innerConstructorToExtensionWithTypeParam.kt
@@ -441,7 +440,6 @@ multiplatform/k2/basic/contextInFakeOverride.kt
 multiplatform/k2/basic/removeExpectDeclarationsFromMetadata.kt
 multiplatform/k2/complexMatchings/expectCtorlessFinalToActualUnit.kt
 multiplatform/k2/hmpp/expectActualChainExtra3-3.kt
-multiplatform/k2/hmpp/expectRefinement.kt
 multiplatform/k2/migratedOldTests/mpp_optional_expectation.kt
 nonLocalReturns/returnInsideTwoLambdas.kt
 nonLocalReturns/suspendConversion.kt
