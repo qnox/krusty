@@ -1448,6 +1448,7 @@ mod tests {
                     supertype_templates: vec![Ty::obj(&self.owner)],
                     constructors: vec![],
                     hidden_member_properties: Default::default(),
+                    hidden_constructors: Vec::new(),
                     hidden_deprecated_callables: Default::default(),
                     declared_callables: declared_callables.into(),
                     declared_callable_order: Vec::new(),
