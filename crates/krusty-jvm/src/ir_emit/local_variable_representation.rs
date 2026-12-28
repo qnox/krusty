@@ -305,7 +305,7 @@ impl Emitter<'_> {
                 continue;
             };
             if !self.ir.call_operand_bindings.contains(&statement)
-                || !krusty::ir::contains_extension_receiver_assertion(&self.ir.exprs, *init)
+                || !self.operand_runs_extension_receiver_assertion(*init)
             {
                 continue;
             }
@@ -484,7 +484,10 @@ impl Emitter<'_> {
                 materialize(self, code);
                 self.inside_folded_elvis_safe_call = outer;
             } else {
+                let ahead = self.receivers_reserved_ahead.contains(&declaration);
+                self.receivers_ahead_evaluating += u32::from(ahead);
                 materialize(self, code);
+                self.receivers_ahead_evaluating -= u32::from(ahead);
             }
             if chained_receiver && entered.is_none() {
                 // The previous links occupy their slots again, until this block leaves them.
