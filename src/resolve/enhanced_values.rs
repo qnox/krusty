@@ -38,6 +38,10 @@ pub(super) struct EnhancedLocals {
     /// the function type's result position without reopening the body.
     lambda_results: HashMap<ExprId, TypeEnhancement>,
     lambda_inputs: lambda_inputs::EnhancedLambdaInputs,
+    /// The lambdas handed to a Java functional interface whose method result is a type variable
+    /// the call binds to a non-null type. The result is that variable's flexible occurrence, so
+    /// the value the body produces is not asserted.
+    java_variable_result_lambdas: crate::fx_hash::HashSet<ExprId>,
 }
 
 #[derive(Clone)]
@@ -168,6 +172,27 @@ impl Checker<'_> {
         } else {
             self.enhanced_locals.reads.remove(&read);
         }
+    }
+
+    /// Note that `lambda` is converted to a Java functional interface whose result is a type
+    /// variable bound to a non-null type.
+    pub(super) fn record_java_variable_result_lambda(&mut self, lambda: ExprId) {
+        self.enhanced_locals
+            .java_variable_result_lambdas
+            .insert(lambda);
+        // The body may have been checked against the interface's non-null result before the
+        // selection reached this argument: that commitment is not kotlinc's.
+        if let Expr::Lambda { body, .. } = self.file.expr(lambda) {
+            self.platform_narrowings.remove(body);
+        }
+    }
+
+    /// Whether the value `lambda` produces leaves through a flexible Java variable result, which
+    /// kotlinc asserts no value against.
+    pub(super) fn lambda_result_is_java_variable(&self, lambda: ExprId) -> bool {
+        self.enhanced_locals
+            .java_variable_result_lambdas
+            .contains(&lambda)
     }
 
     /// Publish the checked terminal value's marks onto the lambda expression. A `Unit`-coerced

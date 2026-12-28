@@ -1266,6 +1266,10 @@ pub struct CallSig {
     pub enhanced_params: ParamFlags,
     /// Per logical parameter, whether its Java declaration enhances its head to non-null.
     pub java_declared_nonnull_params: ParamFlags,
+    /// Per logical parameter, whether it is a type variable of a `@NullMarked` Java declaration.
+    /// Its argument may still be `null` when the variable is bound to a nullable type, but the
+    /// declaration is Java's: no call asserts an argument passed to it.
+    pub java_marked_type_variable_params: ParamFlags,
     /// Per logical parameter, whether its Java declaration asks for a warning when a nullable
     /// value is passed, while the type stays flexible.
     pub java_warning_nonnull_params: ParamFlags,

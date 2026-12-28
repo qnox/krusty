@@ -811,7 +811,9 @@ impl Checker<'_> {
                 // The tail is committed to the result position as a labelled `return` is.
                 // A result the call infers from the body is the body's own type, which accepts
                 // what the body produces, a Java value enhanced to not-null included.
-                if !self.lambda_result_is_inferred(lambda) {
+                if !self.lambda_result_is_inferred(lambda)
+                    && !self.lambda_result_is_java_variable(lambda)
+                {
                     self.narrow_platform_value(
                         expected,
                         body,
