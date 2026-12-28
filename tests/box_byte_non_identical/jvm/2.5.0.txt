@@ -184,7 +184,6 @@ coroutines/featureIntersection/tailrec/controlFlowIf.kt
 coroutines/featureIntersection/tailrec/controlFlowWhen.kt
 coroutines/featureIntersection/tailrec/realStringEscape.kt
 coroutines/handleException.kt
-coroutines/illegalStateOnInvalidLabel.kt
 coroutines/indirectInlineUsedAsNonInline.kt
 coroutines/inlineClasses/direct/covariantOverrideSuspendFunWithNullableInlineClass_Any.kt
 coroutines/inlineClasses/direct/covariantOverrideSuspendFunWithNullableInlineClass_NullableInt_null.kt

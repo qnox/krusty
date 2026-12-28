@@ -2,7 +2,7 @@
 //! loads, wrapped into a `KClass`.
 
 use super::Ty;
-use krusty::ir::{ExprId, IrExpr};
+use krusty::ir::{ExprId, IrExpr, IrTypeOp};
 use krusty::jvm::classfile::CodeBuilder;
 use krusty::types::TypeName;
 
@@ -93,7 +93,7 @@ impl super::Emitter<'_> {
     /// literal asks its value's runtime class, except that a primitive value is discarded and its
     /// static class loaded instead (`JavaClassProperty.invokeWith`). Returns `false` after
     /// recording an emit error for a malformed literal.
-    fn emit_java_class_token(
+    pub(super) fn emit_java_class_token(
         &mut self,
         classifier: Option<Ty>,
         value: Option<ExprId>,
@@ -117,20 +117,27 @@ impl super::Emitter<'_> {
                     code.ldc_class(internal, self.cw);
                 }
             },
-            (None, Some(value)) => match primitive_wrapper(self.bound_class_literal_ty(value)) {
-                Some(wrapper) => {
-                    self.emit_discarding(value, code);
-                    self.primitive_class(wrapper, wrap_primitives, code);
+            (None, Some(value)) => {
+                let operand = self.class_literal_operand(value);
+                match self.operand_primitive_wrapper(operand) {
+                    Some(wrapper) => {
+                        self.emit_discarding(operand, code);
+                        self.primitive_class(wrapper, wrap_primitives, code);
+                    }
+                    None => {
+                        if self.emit_retained_array_element(operand, code).is_none() {
+                            self.emit_value(operand, code);
+                            self.box_scalar_operand(self.bound_class_literal_ty(operand), code);
+                        }
+                        let get_class = self.cw.methodref(
+                            "java/lang/Object",
+                            "getClass",
+                            "()Ljava/lang/Class;",
+                        );
+                        code.invokevirtual(get_class, 0, 1);
+                    }
                 }
-                None => {
-                    self.emit_value(value, code);
-                    self.box_scalar_operand(self.bound_class_literal_ty(value), code);
-                    let get_class =
-                        self.cw
-                            .methodref("java/lang/Object", "getClass", "()Ljava/lang/Class;");
-                    code.invokevirtual(get_class, 0, 1);
-                }
-            },
+            }
             _ => {
                 self.run.set_emit_error(
                     "checked class literal has an invalid operand shape".to_string(),
@@ -154,6 +161,34 @@ impl super::Emitter<'_> {
 }
 
 impl super::Emitter<'_> {
+    /// The expression whose class a bound literal over `value` names: the coercions around it only
+    /// change how the value is held, so a boxed primitive is still that primitive and a reference a
+    /// smart cast views as a primitive is still a reference.
+    fn class_literal_operand(&self, mut value: ExprId) -> ExprId {
+        while let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } = self.ir.expr(value)
+        {
+            value = *arg;
+        }
+        value
+    }
+
+    /// The wrapper of the primitive `operand` is, so its class is static. A null check of a
+    /// reference leaves a reference, whatever it is then viewed as.
+    fn operand_primitive_wrapper(&self, operand: ExprId) -> Option<&'static str> {
+        // An element a reference array holds is read as the box it is.
+        if self.retained_array_element(operand).is_some() {
+            return None;
+        }
+        if let IrExpr::NotNullAssert { operand, .. } = self.ir.expr(operand) {
+            self.operand_primitive_wrapper(self.class_literal_operand(*operand))?;
+        }
+        primitive_wrapper(self.bound_class_literal_ty(operand))
+    }
+
     /// The type whose runtime class a bound class literal names. A scalar value sits in its JVM
     /// carrier (an unsigned value in the signed one), so the checked scalar type, not the slot,
     /// decides the box: `u::class` for a `UInt` is `kotlin.UInt`, never `int`.
