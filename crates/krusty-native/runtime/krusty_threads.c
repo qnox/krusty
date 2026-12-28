@@ -112,6 +112,14 @@ static bool kt_spin_for_lock(void) {
    waiters sleep until a wake-up. */
 static uint32_t kt_timed_waiter;
 
+/* A waiter that did not get the claim does not sleep without a limit: the timed waiter may give the
+   claim up, and wake a sleeper, between this waiter's failed claim and its sleep, and the wake-up
+   then finds nobody asleep. With nobody timing, a holder that loops in Kotlin until this waiter
+   has run would never be asked to hand the lock over. After this long the waiter looks at the claim
+   again. It does not ask for the lock on that account: only the timed waiter does, so the holder
+   is not asked at every wake-up of a crowd of waiters. */
+#define KT_RECLAIM_MICROS (8 * KT_SLICE_MICROS)
+
 static void kt_lock(void) {
     uint32_t state = 0;
     if (__atomic_compare_exchange_n(&kt_mutator_lock, &state, 1, false, __ATOMIC_ACQUIRE,
@@ -135,7 +143,8 @@ static void kt_lock(void) {
             timing = __atomic_compare_exchange_n(&kt_timed_waiter, &none, 1, false,
                                                  __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
         }
-        kt_sys_futex_wait_micros(&kt_mutator_lock, 2, timing ? KT_SLICE_MICROS : -1);
+        kt_sys_futex_wait_micros(&kt_mutator_lock, 2,
+                                 timing ? KT_SLICE_MICROS : KT_RECLAIM_MICROS);
         state = __atomic_exchange_n(&kt_mutator_lock, 2, __ATOMIC_SEQ_CST);
         if (state != 0 && timing) {
             __atomic_store_n(&kt_safepoint_requested, 1, __ATOMIC_RELAXED);
