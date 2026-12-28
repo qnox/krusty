@@ -3120,7 +3120,14 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             let parameters = projected::published_parameters(captures.as_ref(), parameters);
             let returned = Self::open_result(&selected, &type_arguments, declared_expected, result);
             let postponed_bindings = projected.selected_bindings(&selected);
-            let argument_types = mapped.selected_types(&selected);
+            let parameter_by_argument =
+                Self::selected_argument_parameters(&selected, arguments, trailing_lambda);
+            let argument_types = crate::resolve::selected_literal_arguments::as_selected(
+                mapped.selected_types(&selected),
+                arguments,
+                &parameter_by_argument,
+                &parameters,
+            );
             selected_constructor.set(selected.constructor.is_some());
             if selected_constructor.get() {
                 *selected_alias.borrow_mut() = selected.constructor_alias().cloned();
@@ -3130,7 +3137,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     &selected,
                     result,
                     parameters,
-                    Self::selected_argument_parameters(&selected, arguments, trailing_lambda),
+                    parameter_by_argument,
                     whole_array_arguments(arguments),
                     type_arguments.as_slice().into(),
                 );

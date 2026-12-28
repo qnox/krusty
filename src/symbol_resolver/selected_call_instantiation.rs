@@ -326,9 +326,10 @@ impl<'a> SymbolResolver<'a> {
         // a SAM input contributes an upper constraint that must remain separate until every later
         // argument has contributed its lower evidence; publishing that upper early into GSigBinds
         // makes argument order decide the result (`Sink<T>, T` widened `String` back to `Any`).
-        let argument_bindings = infer_generic_call_bindings_from_symbols(
+        let argument_bindings = infer_call_bindings_adapting_integer_literals(
             &self.src,
             &semantic,
+            semantic.receiver.map(|_| binding_receiver),
             value_params.iter().zip(args).enumerate().filter_map(
                 |(index, (&parameter, argument))| {
                     let parameter_index = selected.context_count + index;
@@ -344,6 +345,7 @@ impl<'a> SymbolResolver<'a> {
                             parameter_index,
                             argument.inference_type(&self.src, parameter),
                             argument.is_spread(),
+                            argument,
                         )
                     })
                 },
