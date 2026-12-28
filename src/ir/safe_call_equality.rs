@@ -1,4 +1,4 @@
-//! Common lowering for primitive equality with a safe-call operand.
+//! The common-IR form of a primitive equality with a safe-call operand.
 //!
 //! `a?.x == y`, where `y` is a non-null primitive, folds into the safe call's guard: the
 //! comparison becomes the non-null branch and the null branch answers `false`. The safe call on
@@ -13,10 +13,17 @@
 //! It runs after compiler plugins, which see the comparison as written, and before coroutine
 //! lowering.
 
-use crate::ir::{ExprId, IrBindingStability, IrConst, IrExpr, IrFile};
+use super::{ExprId, IrBindingStability, IrConst, IrExpr, IrFile};
 use crate::types::{EqualityMode, Ty};
 
-pub(crate) fn fold_safe_call_equalities(ir: &mut IrFile) {
+impl IrFile {
+    /// Fold each equality with a safe-call operand into the call's null guard.
+    pub(crate) fn fold_safe_call_equalities(&mut self) {
+        fold_all(self);
+    }
+}
+
+fn fold_all(ir: &mut IrFile) {
     // Operands precede the expressions that use them, so a nested equality folds first.
     let equalities = (0..ir.exprs.len())
         .filter_map(|index| {

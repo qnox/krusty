@@ -86,8 +86,6 @@ mod properties;
 #[cfg(test)]
 mod property_dispatch_tests;
 mod property_references;
-mod safe_call_equality;
-pub(crate) use safe_call_equality::fold_safe_call_equalities;
 mod sam_conversions;
 #[cfg(test)]
 mod sam_target_tests;

@@ -167,7 +167,7 @@ impl<'a> CheckedIrFile<'a> {
     /// common preparation and the emission handoff ask for it; the first one does it.
     pub(crate) fn fold_safe_call_equalities(&mut self) {
         if !std::mem::replace(&mut self.safe_call_equalities_folded, true) {
-            crate::fir_lower::fold_safe_call_equalities(&mut self.ir);
+            self.ir.fold_safe_call_equalities();
         }
     }
 
