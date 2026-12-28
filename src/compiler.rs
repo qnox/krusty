@@ -5,6 +5,7 @@ mod backend_handoff;
 mod builtin_implementations;
 mod capture_storage;
 mod checked_body_observer;
+pub(crate) mod checked_klib_bodies;
 mod declaration_metadata;
 mod dependency_body_emission;
 mod dependency_inline_serialization;
@@ -173,6 +174,7 @@ fn emit_analyzed_module<B: Backend, O: CheckedBodyObserver, T: CheckedModuleTran
         }
         ModuleTransformMode::None | ModuleTransformMode::Transform(_) => None,
     };
+    let phase_clock = crate::trace::Stopwatch::start();
     let checked = emit_analyzed_into(
         analysis,
         stems,
@@ -186,6 +188,12 @@ fn emit_analyzed_module<B: Backend, O: CheckedBodyObserver, T: CheckedModuleTran
             artifacts: &mut *sink,
         },
     );
+    crate::trace_compiler!(
+        "phase",
+        "check and lower every source file {:?}",
+        phase_clock.elapsed()
+    );
+    let phase_clock = crate::trace::Stopwatch::start();
     let mut failures = DependencyDecodeFailures::default();
     failures.report(&*platform, diags);
     if let Some((mut module, index)) = checked.filter(|_| !diags.has_errors()) {
@@ -216,10 +224,18 @@ fn emit_analyzed_module<B: Backend, O: CheckedBodyObserver, T: CheckedModuleTran
                 );
             }
         }
+        crate::trace_compiler!("phase", "transform the module {:?}", phase_clock.elapsed());
+        let phase_clock = crate::trace::Stopwatch::start();
         if !diags.has_errors() {
             target_emission::emit_program(vec![module], &mut target, diags, sink);
         }
+        crate::trace_compiler!(
+            "phase",
+            "emit the program (dependency bodies and code generation) {:?}",
+            phase_clock.elapsed()
+        );
     }
+    let phase_clock = crate::trace::Stopwatch::start();
     failures.report(&*platform, diags);
     if !diags.has_errors() {
         backend.check_module(&state, diags);
@@ -230,6 +246,7 @@ fn emit_analyzed_module<B: Backend, O: CheckedBodyObserver, T: CheckedModuleTran
             .into_iter()
             .for_each(|artifact| sink(ArtifactOrigin::Module, artifact));
     }
+    crate::trace_compiler!("phase", "finalize {:?}", phase_clock.elapsed());
 }
 
 /// A dependency decodes a declaration the first time a compilation asks for it, so a declaration
@@ -359,7 +376,7 @@ fn emit_analyzed_into<B: Backend>(
             "fir",
             "production streaming state is unavailable after Pass 1"
         );
-        if !diags.has_errors() {
+        if !diags.has_errors() && !diags.report_unexplained_failures() {
             diags.internal_error(
                 Span::new(0, 0),
                 "internal error: module signatures were not finalized before body lowering",

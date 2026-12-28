@@ -956,18 +956,20 @@ Performance-relevant harness state:
   stops another pool's server that has been idle for five seconds, or waits. A cold run that reaches
   every oracle at once otherwise holds six server JVMs beside the test process.
   `KRUSTY_SERVER_MEMORY_MIB=<n>` sets the budget, `0` removes it.
-- `scripts/smoke.sh` bounds cargo's job count (`CARGO_BUILD_JOBS`) by the memory free when each of
-  its cargo runs starts (`scripts/memory-workers.sh --available`, MemAvailable), at 2048 MiB a job
-  beside a 2048 MiB reservation. The footprint is measured: building every test binary the smoke
-  check runs peaked at 8.4 GiB of rustc resident memory with 4 jobs on a 4-CPU host, while the lib
-  tests are one process of 1.3 GiB. A 16 GiB host that is otherwise idle keeps one job per CPU; a
-  sandbox whose memory other builds share gets fewer jobs instead of the kernel's OOM kill. An
-  explicit `CARGO_BUILD_JOBS` is kept.
+- `scripts/smoke.sh` and `run-tests.sh` build behind `scripts/rustc-memory-admission.sh`, a
+  `RUSTC_WRAPPER` that starts a compile only when its measured peak memory fits beside the compiles
+  already running (`scripts/rustc-memory-budget.sh` sets the budget: the memory free when the build
+  starts, less 1 GiB). Cargo's job count cannot express this: peaks range from 0.1 GiB to 13 GiB
+  (the `krusty` unit-test harness; its library is 6.7 GiB), so on a 16 GiB, 4-CPU host the harness
+  ran beside the e2e binary and was OOM-killed. A compile that does not fit even alone still runs,
+  alone, so a host with less than 14 GiB free can still be killed on the harness. The wrapper chains
+  an existing `RUSTC_WRAPPER` and does not change artifact identity, so a plain `cargo` build reuses
+  what it built. `KRUSTY_RUSTC_MEMORY_MIB=<n>` sets the budget; without `flock` compiles start at once.
 - `scripts/smoke.sh` holds a machine-wide advisory lock (`flock` on
   `${XDG_RUNTIME_DIR:-/tmp}/krusty-build.lock`, or `KRUSTY_BUILD_LOCK`) around each of its heavy cargo
   runs (the test binaries, the CLI, the clippy baseline; `scripts/build-lock.sh`), so smoke runs that
-  share a machine build one after another instead of together: the job bound above looks at free
-  memory only when a build starts, and two builds that start while memory looks free are both killed.
+  share a machine build one after another instead of together: the budget above looks at free
+  memory only when a build starts, and two builds that start while memory looks free overcommit it.
   A run that has to wait prints `smoke: waiting for another build ...`. The lock is on a file
   descriptor, so the kernel drops it when its holder dies; it is held around a build, never across a
   run, so conformance lanes are not queued behind another run's build. The wait is the length of the

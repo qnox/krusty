@@ -574,14 +574,6 @@ impl CallInferenceConstraints {
         position: ConstraintPosition,
         origin: ConstraintOrigin,
     ) -> bool {
-        if actual.mentions_error() {
-            return false;
-        }
-        let actual = inference_actual(actual);
-        if matches!(actual.kind(), TyKind::TyParam(actual_name, _) | TyKind::Var(actual_name, _) if actual_name == name)
-        {
-            return false;
-        }
         // A capture is evidence only as a whole argument; one nested in a type is read through
         // the projection it was made from, so the value that contributes it and the projection
         // it was written as are one lower bound.
@@ -596,6 +588,38 @@ impl CallInferenceConstraints {
         } else {
             actual
         };
+        self.record(source, name, actual, position, origin)
+    }
+
+    /// A variable that is itself an invariant classifier argument equals the actual argument, so
+    /// that type is its solution as it stands: a capture nested in it cannot be read through its
+    /// projection, which the invariant argument would then not admit.
+    fn insert_equality(
+        &mut self,
+        source: &dyn SymbolSource,
+        name: &str,
+        actual: Ty,
+        origin: ConstraintOrigin,
+    ) -> bool {
+        self.record(source, name, actual, ConstraintPosition::Lower, origin)
+    }
+
+    fn record(
+        &mut self,
+        source: &dyn SymbolSource,
+        name: &str,
+        actual: Ty,
+        position: ConstraintPosition,
+        origin: ConstraintOrigin,
+    ) -> bool {
+        if actual.mentions_error() {
+            return false;
+        }
+        let actual = inference_actual(actual);
+        if matches!(actual.kind(), TyKind::TyParam(actual_name, _) | TyKind::Var(actual_name, _) if actual_name == name)
+        {
+            return false;
+        }
         match position {
             ConstraintPosition::Lower => {
                 let inputs = self.lower_inputs.entry(name.to_string()).or_default();
@@ -1342,7 +1366,7 @@ fn collect_call_inference_constraints(
                     TyKind::TyParam(name, _) | TyKind::Var(name, _),
                 ) = (declared_variance, argument.kind())
                 {
-                    constraints.insert(source, name.as_str(), actual, argument_position, origin);
+                    constraints.insert_equality(source, name.as_str(), actual, origin);
                     continue;
                 }
                 collect_call_inference_constraints(
