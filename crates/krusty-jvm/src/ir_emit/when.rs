@@ -850,13 +850,22 @@ impl Emitter<'_> {
                 self.adapt_physical_operand_for(body, source, target, code);
                 return self.diverges(body);
             }
-            self.adapt_physical_operand_for(body, source, result_ty, code);
+            // A branch whose conversion to the consumer is written here converts straight from its
+            // own type: kotlinc has no step to the join's type between a reference and its
+            // consumer's, whose cast would only name a supertype of both.
+            let arm_ty =
+                if branch_cast.is_some() && source.is_reference() && result_ty.is_reference() {
+                    source
+                } else {
+                    result_ty
+                };
+            self.adapt_physical_operand_for(body, source, arm_ty, code);
             self.cast_reified_branch(body, result_ty, code);
             let diverges = self.diverges(body);
             if let (Some(target), false) = (branch_cast, diverges) {
                 implicit_reference_coercion::emit(
                     self.ir.expr(body),
-                    self.distributed_branch_source(body, result_ty),
+                    self.distributed_branch_source(body, arm_ty),
                     target,
                     None,
                     self.cw,
