@@ -92,19 +92,35 @@ pub(crate) const CLASS_SCOPES_REASON: &str = "some 'expect' members have no 'act
 /// The name and the reason text of a pair that differs only in a way kotlinc checks after pairing.
 pub(crate) fn weak_incompatibility(
     reason: crate::fir::WeakIncompatibility,
-) -> (crate::diag::DiagnosticName, &'static str) {
+) -> (crate::diag::DiagnosticName, String) {
+    use crate::fir::WeakIncompatibility::{Modality, ParameterNames, ReturnType, Visibility};
     match reason {
-        crate::fir::WeakIncompatibility::ParameterNames => (
+        Modality { expect, actual } => {
+            let word = |modality| match modality {
+                crate::fir::CallableModality::Final => "final",
+                crate::fir::CallableModality::Open => "open",
+                crate::fir::CallableModality::Abstract => "abstract",
+            };
+            (
+                crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_MODALITY,
+                format!(
+                    "the modalities are different ('{}' vs '{}')",
+                    word(expect),
+                    word(actual)
+                ),
+            )
+        }
+        ParameterNames => (
             crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_PARAMETER_NAMES,
-            "the parameter names are different",
+            "the parameter names are different".to_string(),
         ),
-        crate::fir::WeakIncompatibility::Visibility => (
-            crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_VISIBILITY,
-            "the visibilities are different",
-        ),
-        crate::fir::WeakIncompatibility::ReturnType => (
+        ReturnType => (
             crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_RETURN_TYPE,
-            "the return types are different",
+            "the return types are different".to_string(),
+        ),
+        Visibility => (
+            crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_VISIBILITY,
+            "the visibilities are different".to_string(),
         ),
     }
 }

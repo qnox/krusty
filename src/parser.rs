@@ -2711,13 +2711,15 @@ impl<'a> Parser<'a> {
                         let final_member = imods.iter().any(|modifier| modifier == "final");
                         if !final_member && !f.visibility.is_private() {
                             // A visible interface member is implicitly abstract when body-less and
-                            // implicitly open when it has a default body. Publish that language
+                            // implicitly open when it has a default body; an `expect` interface
+                            // member written `open` stays open without one. Publish that language
                             // modality in the declaration itself so every later phase—including
                             // dependency metadata—observes the same override semantics.
-                            f.flags = f
-                                .flags
-                                .with_is_open(true)
-                                .with_is_abstract(matches!(f.body, crate::ast::FunBody::None));
+                            f.flags = f.flags.with_is_open(true).with_is_abstract(
+                                matches!(f.body, crate::ast::FunBody::None)
+                                    && !(self.in_expect_classifier
+                                        && imods.iter().any(|modifier| modifier == "open")),
+                            );
                         }
                         methods.push(f);
                     }

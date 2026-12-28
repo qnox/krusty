@@ -354,7 +354,7 @@ pub(in crate::frontend) fn report_weak_incompatibilities(
                     expect_module: &modules.of_source(expect_anchor.source.raw()),
                     actual_module: &modules.of_source(actual_anchor.source.raw()),
                 },
-                reason,
+                &reason,
                 target,
             ),
         );
