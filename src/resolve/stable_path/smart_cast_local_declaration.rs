@@ -1,13 +1,23 @@
 //! The type a `val` takes from a smart-cast stable initializer.
 
-use super::stable_path::StablePathRead;
-use super::{Checker, CheckerScope, ExprId, Ty};
+use super::StablePathRead;
+use crate::resolve::{Checker, CheckerScope, ExprId, Ty};
 
 impl Checker<'_> {
     /// The declared type of a stable initializer whose smart cast narrowed it to `narrowed`.
     /// kotlinc stores such a `val` at the initializer's declared type and casts at each use
     /// (`val t = x` after `x is C` keeps `T`), so the local does not take the narrowed type.
-    pub(super) fn smart_cast_initializer_declared_ty(
+    pub(in crate::resolve) fn smart_cast_initializer_declared_ty(
+        &self,
+        scope: &CheckerScope<'_>,
+        init: ExprId,
+        narrowed: Ty,
+    ) -> Ty {
+        self.smart_cast_declared_ty(scope, init, narrowed)
+            .unwrap_or(narrowed.approximate_captures())
+    }
+
+    fn smart_cast_declared_ty(
         &self,
         scope: &CheckerScope<'_>,
         init: ExprId,
@@ -31,12 +41,19 @@ impl Checker<'_> {
     }
 
     /// Proves the narrowed type of a `val` that kept its initializer's declared type.
-    pub(super) fn narrow_local_to_initializer_proof(
-        &self,
+    pub(in crate::resolve) fn keep_smart_cast_local(
+        &mut self,
         scope: &CheckerScope<'_>,
         name: &str,
-        narrowed: Ty,
+        flow_identity: u32,
+        (declared, is_var): (Option<Ty>, bool),
+        (bind, narrowed): (Ty, Ty),
     ) {
-        scope.narrow_local(name, Some(narrowed));
+        let smart_cast_declared = declared.is_none() && !is_var && bind != narrowed;
+        if smart_cast_declared && bind != narrowed.approximate_captures() {
+            self.local_properties
+                .record_initializer_narrowing(flow_identity, bind);
+            scope.narrow_local(name, Some(narrowed));
+        }
     }
 }
