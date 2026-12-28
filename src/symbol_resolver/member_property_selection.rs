@@ -215,23 +215,23 @@ impl SymbolResolver<'_> {
                 // `declared_callables` already applied `current`. Reapplying classifier bindings
                 // would erase a caller-owned type parameter to `Any` as an apparently unbound one.
                 let declared_ty = property.ty;
-                let ty = nearer
-                    .iter()
-                    .find_map(|(shape, applied)| {
-                        declared_callables(
-                            &self.src,
-                            shape.as_ref(),
-                            *applied,
-                            &property.getter.name,
-                        )
+                // A nearer override of a synthetic property's getter types the read. Its result
+                // may still be inferred, so the selection keeps the declaration to demand it from.
+                let overriding_getter = nearer.iter().find_map(|(shape, applied)| {
+                    let getter = &property.getter.name;
+                    declared_callables(&self.src, shape.as_ref(), *applied, getter)
                         .into_parts()
                         .0
                         .overloads
                         .into_iter()
                         .find(|function| function.semantic_params().is_empty())
-                        .map(|function| function.callable.ret)
-                    })
-                    .unwrap_or(declared_ty);
+                });
+                let ty = overriding_getter
+                    .as_ref()
+                    .map_or(declared_ty, |function| function.callable.ret);
+                let overriding_getter = overriding_getter.and_then(|function| {
+                    Some((function.stable_declaration?, function.callable.owner))
+                });
                 property.ty = ty;
                 property.getter.ret = ty;
                 crate::trace_compiler!(
@@ -289,6 +289,7 @@ impl SymbolResolver<'_> {
                     ),
                     property: Some(property),
                     competing_accessors,
+                    overriding_getter,
                 };
                 if accessor_derived {
                     synthetic_fallback.get_or_insert((selected, accessible));

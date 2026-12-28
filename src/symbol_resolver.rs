@@ -2416,9 +2416,20 @@ pub struct SelectedMemberProperty {
     /// different getter method (`isX()` and `getIsX()`). Non-empty means the read is ambiguous.
     pub competing_accessors: Vec<PropertyInfo>,
     pub shadowing_kotlin_property: Option<ShadowingKotlinProperty>,
+    /// The source function overriding the selected synthetic property's getter nearer to the
+    /// receiver, and the classifier declaring it.
+    overriding_getter: Option<(crate::fir::DeclarationId, TypeName)>,
 }
 
 impl SelectedMemberProperty {
+    /// The source declaration whose signature types a read, with the classifier declaring it.
+    pub(crate) fn result_declaration(&self) -> Option<(crate::fir::DeclarationId, TypeName)> {
+        self.overriding_getter.or_else(|| {
+            let property = self.property.as_ref()?;
+            Some((property.stable_declaration?, property.owner))
+        })
+    }
+
     pub(crate) fn read(&self, receiver: Ty) -> Option<ResolvedMember> {
         self.property
             .as_ref()
