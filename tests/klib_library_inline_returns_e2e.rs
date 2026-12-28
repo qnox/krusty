@@ -64,7 +64,10 @@ fn an_inline_member_forwarding_lambdas_to_an_open_class_member_expands_from_seri
 
 #[test]
 fn a_when_typed_by_a_type_parameter_over_value_class_arms_expands_from_serialized_inline_calls() {
-    library_inline_returns_run(WHEN_OVER_VALUE_CLASS_PROGRAM, &["-Xklib-ir-inliner=disabled"]);
+    library_inline_returns_run(
+        WHEN_OVER_VALUE_CLASS_PROGRAM,
+        &["-Xklib-ir-inliner=disabled"],
+    );
 }
 
 /// Produce the program's library with `producer_arguments`, then compile and run its consumer
