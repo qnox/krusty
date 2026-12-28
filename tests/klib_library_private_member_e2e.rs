@@ -44,7 +44,10 @@ fn a_library_private_inline_member_is_emitted_with_the_class_that_calls_it() {
         "2.2.21",
         "holder",
         &[],
-        &[("Holder.kt", include_str!("fixtures/klib_private_member/Holder.kt"))],
+        &[(
+            "Holder.kt",
+            include_str!("fixtures/klib_private_member/Holder.kt"),
+        )],
     );
     let libraries = KlibLibraries::open(&[
         KlibLibraryInput::platform_stdlib(
