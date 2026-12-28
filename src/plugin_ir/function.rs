@@ -4,7 +4,7 @@
 use krusty_plugin_api::ir::{
     BlockIr, BodyIr, BranchIr, CallIr, CallOrigin, CallableIdentity, CallableKind, Callee, CatchIr,
     ClassKind as PluginClassKind, Classifier, Constant, ExpressionIr, ExpressionKind, FunctionIr,
-    ParameterIr, StatementIr, TryIr, ValueId, VariableIr, Visibility, WhenIr, WhenOrigin,
+    Modality, ParameterIr, StatementIr, TryIr, ValueId, VariableIr, Visibility, WhenIr, WhenOrigin,
 };
 
 use crate::ast::{AnnotationRef, File, FunBody, FunDecl, Param};
@@ -14,7 +14,8 @@ use crate::fir::{
     DeclarationId, FirCall, FirCallArgument, FirCallTarget, FirConstant, FirConstructorCall,
     FirConstructorTarget, FirConversion, FirConversionKind, FirExprId, FirExprKind, FirIntrinsic,
     FirJumpKind, FirPropertyDispatch, FirPropertyTarget, FirStatementId, FirStatementKind,
-    FirTypeParameterRef, LocalValueId, Origin, PropertyId, SyntheticOriginKind,
+    FirTypeParameterRef, LocalValueId, Origin, PropertyId, ResolvedModuleIndex, SourceFileId,
+    SyntheticOriginKind,
 };
 use crate::fx_hash::HashMap;
 use crate::libraries::ExternalCallableKind;
@@ -28,6 +29,132 @@ use super::operators::{int_type, kotlin_simple_type};
 use super::types::{class_name, identity, package_name, TypeParameters};
 use super::Refusal;
 use crate::diag::kotlinc_offsets::Utf16Offsets;
+
+/// What a function's declaration says, without its body.
+pub(super) struct FunctionDeclaration<'a> {
+    pub(super) index: &'a ResolvedModuleIndex,
+    pub(super) file: &'a File,
+    pub(super) source: SourceFileId,
+    pub(super) offsets: &'a Utf16Offsets,
+    pub(super) declaration: DeclarationId,
+    pub(super) syntax: &'a FunDecl,
+    pub(super) owner_class: Option<PluginClassKind>,
+}
+
+/// The function `declaration` writes, with no body.
+pub(super) fn encode_declared_function(
+    function: FunctionDeclaration<'_>,
+) -> Result<FunctionIr, Refusal> {
+    let FunctionDeclaration {
+        index,
+        file,
+        source,
+        offsets,
+        declaration,
+        syntax,
+        owner_class,
+    } = function;
+    let name = index
+        .declaration_name(declaration)
+        .unwrap_or("")
+        .to_string();
+    let refuse = |span: Span, what: String| Refusal { source, span, what };
+    if syntax.receiver.is_some() || syntax.context_count != 0 {
+        return Err(refuse(syntax.span, format!("the receivers of `{name}`")));
+    }
+    if !syntax.type_params.is_empty() {
+        return Err(refuse(
+            syntax.span,
+            format!("the type parameters of `{name}`"),
+        ));
+    }
+    if let Some(modifier) = modifier(syntax) {
+        return Err(refuse(
+            syntax.span,
+            format!("the `{modifier}` modifier of `{name}`"),
+        ));
+    }
+    if let Some(annotation) = type_annotation(file, syntax.span) {
+        return Err(refuse(
+            Span::new(annotation.at, annotation.span.hi),
+            format!("an annotated type in `{name}`"),
+        ));
+    }
+    let visibility = match index
+        .declaration_header(declaration)
+        .map(|header| header.visibility)
+    {
+        Some(crate::types::Visibility::Public) => Visibility::Public,
+        Some(crate::types::Visibility::Internal) => Visibility::Internal,
+        Some(crate::types::Visibility::Private) => Visibility::Private,
+        Some(crate::types::Visibility::Protected) if owner_class.is_some() => Visibility::Protected,
+        other => {
+            return Err(refuse(
+                syntax.span,
+                format!("the visibility {other:?} of `{name}`"),
+            ))
+        }
+    };
+    let Some(signature) = index.signature(declaration) else {
+        return Err(refuse(syntax.span, format!("the signature of `{name}`")));
+    };
+    if signature.parameters.len() != syntax.params.len() {
+        return Err(refuse(syntax.span, format!("the parameters of `{name}`")));
+    }
+    let ty =
+        |ty: Ty, span: Span| identity(ty, TypeParameters::NONE).map_err(|what| refuse(span, what));
+    let mut parameters = Vec::new();
+    for (position, (parameter, written)) in
+        signature.parameters.iter().zip(&syntax.params).enumerate()
+    {
+        if let Some(what) = parameter_shape(written) {
+            return Err(refuse(
+                written.span,
+                format!("{what} of the parameter `{}` of `{name}`", written.name),
+            ));
+        }
+        let span = plugin_span(offsets, written.span);
+        let annotations = super::annotations::encode_parameter_annotations(
+            index,
+            declaration,
+            position as u32,
+            written.annotations.len(),
+            span,
+        )
+        .map_err(|what| refuse(written.span, what))?;
+        parameters.push(ParameterIr {
+            span,
+            annotations,
+            name: written.name.clone(),
+            ty: ty(parameter.get(), written.span)?,
+        });
+    }
+    let return_type = ty(signature.result.get(), syntax.span)?;
+    let span = plugin_span(offsets, syntax.span);
+    let annotations =
+        super::annotations::encode_annotations(index, declaration, syntax.annotations.len(), span)
+            .map_err(|what| refuse(syntax.span, what))?;
+    // An interface's member is open unless it is private or has no body; a class's is as written.
+    let modality = match owner_class {
+        Some(PluginClassKind::Interface) if matches!(syntax.body, FunBody::None) => {
+            Modality::Abstract
+        }
+        Some(PluginClassKind::Interface) if visibility != Visibility::Private => Modality::Open,
+        Some(_) if syntax.is_abstract() => Modality::Abstract,
+        Some(_) if syntax.is_open() => Modality::Open,
+        _ => Modality::Final,
+    };
+    Ok(FunctionIr {
+        span,
+        annotations,
+        name,
+        visibility,
+        modality,
+        parameters,
+        return_type,
+        body: None,
+    })
+}
 
 /// The function `declaration` whose checked body `observed` holds.
 pub(super) fn encode_function(
@@ -58,46 +185,15 @@ pub(super) fn encode_function(
     let Some(syntax) = observed.declarations.function(observed.file, declaration) else {
         return Err(refuse(Span::new(0, 0), format!("the function `{name}`")));
     };
-    if syntax.receiver.is_some() || syntax.context_count != 0 {
-        return Err(refuse(syntax.span, format!("the receivers of `{name}`")));
-    }
-    if !syntax.type_params.is_empty() {
-        return Err(refuse(
-            syntax.span,
-            format!("the type parameters of `{name}`"),
-        ));
-    }
-    let owner_kind = owner_class.map(|(_, kind)| kind);
-    if let Some(modifier) = modifier(syntax, owner_kind) {
-        return Err(refuse(
-            syntax.span,
-            format!("the `{modifier}` modifier of `{name}`"),
-        ));
-    }
-    if let Some(annotation) = type_annotation(observed.file, syntax.span) {
-        return Err(refuse(
-            Span::new(annotation.at, annotation.span.hi),
-            format!("an annotated type in `{name}`"),
-        ));
-    }
-    let visibility = match index
-        .declaration_header(declaration)
-        .map(|header| header.visibility)
-    {
-        Some(crate::types::Visibility::Public) => Visibility::Public,
-        Some(crate::types::Visibility::Internal) => Visibility::Internal,
-        Some(crate::types::Visibility::Private) => Visibility::Private,
-        Some(crate::types::Visibility::Protected) if owner_class.is_some() => Visibility::Protected,
-        other => {
-            return Err(refuse(
-                syntax.span,
-                format!("the visibility {other:?} of `{name}`"),
-            ))
-        }
-    };
-    let Some(signature) = index.signature(declaration) else {
-        return Err(refuse(syntax.span, format!("the signature of `{name}`")));
-    };
+    let mut function = encode_declared_function(FunctionDeclaration {
+        index,
+        file: observed.file,
+        source: observed.source,
+        offsets,
+        declaration,
+        syntax,
+        owner_class: owner_class.map(|(_, kind)| kind),
+    })?;
     let body = observed.body;
     if body.parameters().len() != syntax.params.len() {
         return Err(refuse(syntax.span, format!("the parameters of `{name}`")));
@@ -117,33 +213,9 @@ pub(super) fn encode_function(
     if has_dispatch_receiver {
         encoder.values.push(ValueSlot::DispatchReceiver);
     }
-    let mut parameters = Vec::new();
-    for (position, (parameter, written)) in body.parameters().iter().zip(&syntax.params).enumerate()
-    {
-        if let Some(what) = parameter_shape(written) {
-            return Err(refuse(
-                written.span,
-                format!("{what} of the parameter `{}` of `{name}`", written.name),
-            ));
-        }
+    for parameter in body.parameters() {
         encoder.values.push(ValueSlot::Local(parameter.value));
-        let span = plugin_span(offsets, written.span);
-        let annotations = super::annotations::encode_parameter_annotations(
-            index,
-            declaration,
-            position as u32,
-            written.annotations.len(),
-            span,
-        )
-        .map_err(|what| refuse(written.span, what))?;
-        parameters.push(ParameterIr {
-            span,
-            annotations,
-            name: written.name.clone(),
-            ty: encoder.ty(parameter.ty.get(), written.span)?,
-        });
     }
-    let return_type = encoder.ty(signature.result.get(), syntax.span)?;
     let (body_span, statements) = match syntax.body {
         FunBody::Block(block) => {
             let Some(span) = observed.file.expr_span(block) else {
@@ -162,39 +234,24 @@ pub(super) fn encode_function(
         }
         FunBody::None => return Err(refuse(syntax.span, format!("`{name}` without a body"))),
     };
-    let span = plugin_span(offsets, syntax.span);
-    let annotations =
-        super::annotations::encode_annotations(index, declaration, syntax.annotations.len(), span)
-            .map_err(|what| refuse(syntax.span, what))?;
-    Ok(FunctionIr {
-        span,
-        annotations,
-        name,
-        visibility,
-        parameters,
-        return_type,
-        body: BodyIr {
-            span: plugin_span(offsets, body_span),
-            statements,
-        },
-    })
+    function.body = Some(BodyIr {
+        span: plugin_span(offsets, body_span),
+        statements,
+    });
+    Ok(function)
 }
 
 /// The first modifier of `function` that [`FunctionIr`] does not carry, which kotlinc's IR records.
 /// The others it could write are refused before this: `operator` and `infix` need a receiver,
 /// `external` has no body, `inline` is not checked as an ordinary body, and `actual` needs a
 /// multiplatform module.
-fn modifier(function: &FunDecl, owner_class: Option<PluginClassKind>) -> Option<&'static str> {
+fn modifier(function: &FunDecl) -> Option<&'static str> {
     if function.is_suspend() {
         Some("suspend")
     } else if function.is_tailrec() {
         Some("tailrec")
     } else if function.is_override() {
         Some("override")
-    } else if function.is_abstract() {
-        Some("abstract")
-    } else if function.is_open() && owner_class != Some(PluginClassKind::Interface) {
-        Some("open")
     } else {
         None
     }
@@ -2001,7 +2058,7 @@ fun explicitCompare(a: Int, b: Int): Int = a.compareTo(b)
                 let [StatementIr::Expression(ExpressionIr {
                     kind: ExpressionKind::Return(returned),
                     ..
-                })] = fn_ir.body.statements.as_slice()
+                })] = fn_ir.body.as_ref().unwrap().statements.as_slice()
                 else {
                     panic!("expected single return statement, got {:?}", fn_ir.body);
                 };
@@ -2073,7 +2130,12 @@ fun explicitCompare(a: Int, b: Int): Int = a.compareTo(b)
         let [StatementIr::Expression(ExpressionIr {
             kind: ExpressionKind::Return(returned),
             ..
-        })] = by_name("explicitCompare").body.statements.as_slice()
+        })] = by_name("explicitCompare")
+            .body
+            .as_ref()
+            .unwrap()
+            .statements
+            .as_slice()
         else {
             panic!("expected single return in explicitCompare");
         };
@@ -2148,7 +2210,7 @@ fun eqInt(a: Int, b: Int): Boolean = a == b
             let [StatementIr::Expression(ExpressionIr {
                 kind: ExpressionKind::Return(inner),
                 ..
-            })] = fn_ir.body.statements.as_slice()
+            })] = fn_ir.body.as_ref().unwrap().statements.as_slice()
             else {
                 panic!("expected single return in {}", fn_ir.name);
             };
@@ -2250,7 +2312,12 @@ fun inOrderTop(x: Int, y: Int): Int = f(a = nextA(x), b = nextB(y))
         let [StatementIr::Expression(ExpressionIr {
             kind: ExpressionKind::Return(top_ret),
             ..
-        })] = fn_by_name("reorderedTop").body.statements.as_slice()
+        })] = fn_by_name("reorderedTop")
+            .body
+            .as_ref()
+            .unwrap()
+            .statements
+            .as_slice()
         else {
             panic!("expected single return in reorderedTop");
         };
@@ -2294,7 +2361,12 @@ fun inOrderTop(x: Int, y: Int): Int = f(a = nextA(x), b = nextB(y))
         let [StatementIr::Expression(ExpressionIr {
             kind: ExpressionKind::Return(mem_ret),
             ..
-        })] = fn_by_name("reorderedMember").body.statements.as_slice()
+        })] = fn_by_name("reorderedMember")
+            .body
+            .as_ref()
+            .unwrap()
+            .statements
+            .as_slice()
         else {
             panic!("expected single return in reorderedMember");
         };
@@ -2333,7 +2405,12 @@ fun inOrderTop(x: Int, y: Int): Int = f(a = nextA(x), b = nextB(y))
         let [StatementIr::Expression(ExpressionIr {
             kind: ExpressionKind::Return(in_order_ret),
             ..
-        })] = fn_by_name("inOrderTop").body.statements.as_slice()
+        })] = fn_by_name("inOrderTop")
+            .body
+            .as_ref()
+            .unwrap()
+            .statements
+            .as_slice()
         else {
             panic!("expected single return in inOrderTop");
         };

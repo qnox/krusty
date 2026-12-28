@@ -222,7 +222,7 @@ pub fn bind_external_callees(
     packages: &dyn ClasspathPackages,
 ) -> Result<ExternalCallees, String> {
     let mut table = ExternalCallees::none();
-    for statement in &function.body.statements {
+    for statement in function.body.iter().flat_map(|body| &body.statements) {
         match statement {
             StatementIr::Variable(variable) => {
                 if let Some(initializer) = &variable.initializer {

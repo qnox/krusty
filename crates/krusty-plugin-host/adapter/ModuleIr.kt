@@ -120,7 +120,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         for (pending in pendingFiles) {
             val fileFunctions = pending.functions.map { fn ->
                 val function = buildFunctionShell(fn, pending.file, null)
-                builtBodies += function to fn.body
+                fn.body?.let { builtBodies += function to it }
                 function
             }
             functions += fileFunctions
@@ -146,7 +146,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
                 }
                 val classFunctions = pendingClass.functions.map { fn ->
                     val function = buildFunctionShell(fn, irClass, irClass)
-                    builtBodies += function to fn.body
+                    fn.body?.let { builtBodies += function to it }
                     irClass.declarations += function
                     function
                 }
@@ -185,9 +185,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             name = Name.identifier(pending.name)
             visibility = pending.visibility
             origin = IrDeclarationOrigin.DEFINED
-            if (ownerClass != null && ownerClass.kind == ClassKind.INTERFACE) {
-                modality = Modality.OPEN
-            }
+            modality = pending.modality
         }
         function.parent = parent
         function.annotations = pending.annotations.map { it() }
@@ -439,10 +437,12 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         val end: Int,
         val name: String,
         val visibility: DescriptorVisibility,
+        val modality: Modality,
         val parameters: List<Parameter>,
         val returnType: (IrSimpleFunction?) -> IrType,
         val annotations: List<() -> IrAnnotation>,
-        val body: BodyReader,
+        /** Null for an abstract function. */
+        val body: BodyReader?,
     )
 
     private val texts = HashMap<IrFile, String>()
@@ -529,11 +529,12 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         val end = readInt()
         val name = readString()
         val visibility = readVisibility()
+        val modality = readModality()
         val parameters = readParameters()
         val returnType = readTypeNode()
         val annotations = readList { readAnnotation(start, end) }
-        val body = BodyReader(readBody())
-        return PendingFunction(start, end, name, visibility, parameters, returnType, annotations, body)
+        val body = if (readBoolean()) BodyReader(readBody()) else null
+        return PendingFunction(start, end, name, visibility, modality, parameters, returnType, annotations, body)
     }
 
     private fun DataInputStream.readParameters(): List<Parameter> =

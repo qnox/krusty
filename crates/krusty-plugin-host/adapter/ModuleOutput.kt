@@ -8,6 +8,7 @@ import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.IrStatement
 import org.jetbrains.kotlin.ir.declarations.IrClass
+import org.jetbrains.kotlin.ir.declarations.IrDeclaration
 import org.jetbrains.kotlin.ir.declarations.IrConstructor
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationParent
@@ -57,6 +58,9 @@ import org.jetbrains.kotlin.ir.util.render
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.types.Variance
 
+/** A class to write, with the index of its enclosing class among its file's. */
+private class OutputClass(val irClass: IrClass, val outer: Int?, val memberFunctions: List<IrSimpleFunction>)
+
 /**
  * Writes the module the loaded plugins left, in the framing [ModuleBuilder] reads
  * (`crates/krusty-plugin-host/src/protocol/module_ir.rs` reads it back): the files krusty sent, in
@@ -66,9 +70,6 @@ import org.jetbrains.kotlin.types.Variance
  * The whole module is written before anything is sent, so IR outside what krusty's plugin IR covers
  * refuses the request by what it is, instead of returning a module with that IR left out.
  */
-/** A class to write, with the index of its enclosing class among its file's. */
-private class OutputClass(val irClass: IrClass, val outer: Int?, val memberFunctions: List<IrSimpleFunction>)
-
 internal class ModuleWriter(
     /** Each file krusty sent, in its order, with its text. */
     private val sent: Map<IrFile, String>,
@@ -221,6 +222,17 @@ internal class ModuleWriter(
         for (output in classes) writeClass(output)
     }
 
+    private fun DataOutputStream.writeModality(element: IrDeclaration, modality: Modality) {
+        writeByte(
+            when (modality) {
+                Modality.FINAL -> 0
+                Modality.OPEN -> 1
+                Modality.ABSTRACT -> 2
+                else -> throw uncovered(element, "a $modality declaration")
+            },
+        )
+    }
+
     private fun DataOutputStream.writeClass(output: OutputClass) {
         val irClass = output.irClass
         val memberFunctions = output.memberFunctions
@@ -237,14 +249,7 @@ internal class ModuleWriter(
             },
         )
         writeVisibility(irClass, irClass.visibility)
-        writeByte(
-            when (irClass.modality) {
-                Modality.FINAL -> 0
-                Modality.OPEN -> 1
-                Modality.ABSTRACT -> 2
-                else -> throw uncovered(irClass, "a ${irClass.modality} class")
-            },
-        )
+        writeModality(irClass, irClass.modality)
         writeInt(irClass.superTypes.size)
         for (superType in irClass.superTypes) writeType(superType, null)
         writeAnnotations(irClass.annotations)
@@ -374,14 +379,21 @@ internal class ModuleWriter(
         writeOffsets(function)
         writeString(function.name.asString())
         writeVisibility(function, function.visibility)
+        writeModality(function, function.modality)
         if (function.typeParameters.isNotEmpty()) throw uncovered(function, "a function with type parameters")
         if (function.overriddenSymbols.isNotEmpty()) throw uncovered(function, "an overriding function")
         checkFunctionShape(function, ownerClass)
         val regular = writeParameters(function)
         writeType(function.returnType, function)
         writeAnnotations(function.annotations)
-        val body = function.body as? IrBlockBody
-            ?: throw uncovered(function, "a function without a block body")
+        val body = function.body
+        writeBoolean(body != null)
+        if (body == null) {
+            if (function.modality != Modality.ABSTRACT) throw uncovered(function, "a function without a body")
+            return
+        }
+        if (function.modality == Modality.ABSTRACT) throw uncovered(function, "an abstract function with a body")
+        if (body !is IrBlockBody) throw uncovered(function, "a function without a block body")
         val values = function.parameters.toMutableList<IrValueDeclaration>()
         if (ownerClass == null && values.size != regular) {
             throw uncovered(function, "a function with non-regular parameters")
@@ -391,10 +403,6 @@ internal class ModuleWriter(
 
     private fun checkFunctionShape(function: IrSimpleFunction, ownerClass: IrClass?) {
         if (ownerClass != null) {
-            val expectedModality = if (ownerClass.kind == ClassKind.INTERFACE) Modality.OPEN else Modality.FINAL
-            if (function.modality != expectedModality) {
-                throw uncovered(function, "a ${function.modality} member function")
-            }
             val dispatch = function.parameters.firstOrNull()
             if (dispatch == null || dispatch.kind != IrParameterKind.DispatchReceiver) {
                 throw uncovered(function, "a member function without a dispatch receiver parameter")

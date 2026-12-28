@@ -7,7 +7,7 @@
 use std::borrow::Cow;
 
 use krusty_plugin_api::ir::{
-    ClassName, Classifier, FunctionIr, TypeArgument, TypeIdentity, Visibility,
+    ClassName, Classifier, FunctionIr, Modality, TypeArgument, TypeIdentity, Visibility,
 };
 
 use crate::metadata::id_signature::{
@@ -148,6 +148,7 @@ mod tests {
             span,
             name: "check".to_string(),
             visibility: Visibility::Public,
+            modality: Modality::Final,
             parameters: vec![ParameterIr {
                 span,
                 name: "ok".to_string(),
@@ -156,10 +157,10 @@ mod tests {
             }],
             return_type: class("kotlin", "Unit"),
             annotations: Vec::new(),
-            body: BodyIr {
+            body: Some(BodyIr {
                 span,
                 statements: Vec::new(),
-            },
+            }),
         };
         let signature = module_function_signature("app.core", &function).unwrap();
         assert_eq!(signature.package().segments(), ["app", "core"]);
@@ -179,13 +180,14 @@ mod tests {
             span,
             name: "helper".to_string(),
             visibility: Visibility::Private,
+            modality: Modality::Final,
             parameters: Vec::new(),
             return_type: class("kotlin", "Unit"),
             annotations: Vec::new(),
-            body: BodyIr {
+            body: Some(BodyIr {
                 span,
                 statements: Vec::new(),
-            },
+            }),
         };
         assert_eq!(
             module_function_signature("app.core", &function).unwrap_err(),
@@ -205,6 +207,7 @@ mod tests {
             span,
             name: "take".to_string(),
             visibility: Visibility::Public,
+            modality: Modality::Final,
             parameters: vec![ParameterIr {
                 span,
                 name: "text".to_string(),
@@ -213,10 +216,10 @@ mod tests {
             }],
             return_type: class("kotlin", "Unit"),
             annotations: Vec::new(),
-            body: BodyIr {
+            body: Some(BodyIr {
                 span,
                 statements: Vec::new(),
-            },
+            }),
         };
         assert_eq!(
             module_function_signature("app.core", &function)

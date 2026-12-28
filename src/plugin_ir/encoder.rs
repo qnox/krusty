@@ -1,7 +1,9 @@
 //! Collects the module's [`ModuleIr`] from Pass 2's checked bodies: every top-level function and
 //! class of every Kotlin source, numbered by file and position as the plugin IR names them.
 
-use crate::ast::{ClassDecl, ClassInit, ClassKind as AstClassKind, Modality as AstModality};
+use crate::ast::{
+    ClassDecl, ClassInit, ClassKind as AstClassKind, FunBody, Modality as AstModality,
+};
 use crate::compiler::{CheckedBodyObserver, ObservedBody, ObservedDeclarationUnit, ObservedModule};
 use crate::diag::Span;
 use crate::fir::{CallableId, DeclarationId, DeclarationKind, PropertyId, SourceFileId};
@@ -14,7 +16,9 @@ use krusty_plugin_api::ir::{
 
 use super::call_spans::CallSpans;
 use super::constructor::encode_primary_constructor;
-use super::function::{encode_function, plugin_span, BodyScope};
+use super::function::{
+    encode_declared_function, encode_function, plugin_span, BodyScope, FunctionDeclaration,
+};
 use super::property::encode_property;
 use super::types::package_name;
 use super::Refusal;
@@ -279,6 +283,57 @@ fn classes_in_pre_order(
 }
 
 impl ModuleIrEncoder<'_> {
+    /// Encodes the member functions of `unit` that have no body to be checked.
+    fn encode_bodiless_functions(&mut self, unit: &ObservedDeclarationUnit<'_>) {
+        for (&declaration, &position) in &self.positions {
+            let ModuleFunctionPosition::Member {
+                file,
+                class,
+                function,
+            } = position
+            else {
+                continue;
+            };
+            let state = &mut self.files[file as usize];
+            if state.source != unit.source {
+                continue;
+            }
+            let Some(syntax) = unit.declarations.function(unit.file, declaration) else {
+                continue;
+            };
+            let class = &mut state.classes[class as usize];
+            let Some(header) = &class.header else {
+                continue;
+            };
+            if !matches!(syntax.body, FunBody::None)
+                || !(syntax.is_abstract() || header.kind == ClassKind::Interface)
+            {
+                continue;
+            }
+            match encode_declared_function(FunctionDeclaration {
+                index: unit.index,
+                file: unit.file,
+                source: unit.source,
+                offsets: &state.offsets,
+                declaration,
+                syntax,
+                owner_class: Some(header.kind),
+            }) {
+                Ok(encoded) => class.functions[function as usize].1 = Some(encoded),
+                // The positions are unordered; report the first refusal in the source.
+                Err(refusal) => {
+                    if self
+                        .refusal
+                        .as_ref()
+                        .is_none_or(|known| refusal.span.lo < known.span.lo)
+                    {
+                        self.refusal = Some(refusal);
+                    }
+                }
+            }
+        }
+    }
+
     fn observe_property(
         &mut self,
         observed: ObservedBody<'_>,
@@ -590,6 +645,7 @@ impl CheckedBodyObserver for ModuleIrEncoder<'_> {
                 }
             }
         }
+        self.encode_bodiless_functions(&unit);
     }
 
     fn observe(&mut self, observed: ObservedBody<'_>) {
