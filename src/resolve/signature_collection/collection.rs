@@ -2804,19 +2804,9 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             }
                         }
                     };
-                    // A typealias to a function type is a callable shape like a written
-                    // `(A) -> B`: the shape carries its `FunctionN` edge with the arguments the
-                    // alias expands to, so it adds no nominal interface of its own.
-                    let nominal_interfaces = written
-                        .interfaces
-                        .iter()
-                        .copied()
-                        .filter(|t| !ty_of_ref_silent(t, &class_names, &symbolic_ctp).is_fun())
-                        .collect::<Vec<_>>();
-                    let mut interfaces: Vec<String> = nominal_interfaces
-                        .iter()
-                        .map(|t| resolve_super(&t.name))
-                        .collect();
+                    let is_fun = |t: &_| ty_of_ref_silent(t, &class_names, &symbolic_ctp).is_fun();
+                    let written = written.without_function_shaped(is_fun);
+                    let mut interfaces = written.interface_names(&mut resolve_super);
                     interfaces.extend(implicit_source_supertypes(c).map(TypeName::render));
                     let super_internal = written
                         .superclass
@@ -3263,7 +3253,8 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             interfaces: interfaces_ref,
                             callable_signature,
                             callable_signatures,
-                            interface_type_args: nominal_interfaces
+                            interface_type_args: written
+                                .interfaces
                                 .iter()
                                 .map(|interface| {
                                     interface
