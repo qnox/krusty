@@ -82,7 +82,25 @@ fun overrides(): String {
     return "OK"
 }
 
+fun resolveOnce(file: java.io.File, inProgress: MutableSet<String>, resolved: MutableMap<String, Map<String, Any?>>): Map<String, Any?> {
+    val canonical = file.canonicalPath
+    resolved[canonical]?.let { return it }
+    inProgress.add(canonical)
+    return emptyMap()
+}
+
+fun canonicalLookups(): String {
+    val file = java.io.File("platform-argument.txt")
+    val resolved = HashMap<String, Map<String, Any?>>()
+    val seen = HashSet<String>()
+    resolveOnce(file, seen, resolved)
+    resolved[file.canonicalPath] = mapOf("k" to 1)
+    if (resolveOnce(file, seen, resolved)["k"] != 1) return "resolved"
+    if (resolved.get(file.canonicalPath) == null) return "get"
+    return if (seen.size == 1) "OK" else "seen"
+}
+
 fun box(): String {
-    val results = listOf(lookups(), collections(), guarded(), overrides())
+    val results = listOf(lookups(), collections(), guarded(), overrides(), canonicalLookups())
     return if (results.all { it == "OK" }) "OK" else results.joinToString()
 }
