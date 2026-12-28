@@ -5,27 +5,9 @@
 use super::compiler_plugin_fixture::{assert_same_classes_and_box, PluginFixture};
 use super::serialization_companion_byte_parity_e2e::plugin_and_runtime;
 
-const SOURCE: &str = "import kotlinx.serialization.Serializable\n\
-    import kotlinx.serialization.Transient\n\
-    \n\
-    fun keep(block: suspend () -> Unit, value: Int): Int = if (block.hashCode() != 0) value else 0\n\
-    \n\
-    @Serializable\n\
-    class Box(\n\
-    \x20   @Transient val block: suspend () -> Unit = {},\n\
-    \x20   val number: Int = run {\n\
-    \x20       val one = { 1 }\n\
-    \x20       one()\n\
-    \x20   },\n\
-    \x20   val held: Int = keep({}, 2),\n\
-    ) {\n\
-    \x20   val mapped: Int = listOf(1).map { it }.size\n\
-    }\n\
-    \n\
-    fun box(): String {\n\
-    \x20   val box = Box()\n\
-    \x20   return if (box.number + box.held + box.mapped == 4) \"OK\" else \"fail\"\n\
-    }\n";
+/// The shared program runs on every backend; here its classes are compared with kotlinc's.
+const SOURCE: &str =
+    include_str!("box_regressions/serialization/copiedDefaultWritesItsOwnClasses.kt");
 
 #[test]
 fn a_copied_default_writes_classes_of_its_own() {
