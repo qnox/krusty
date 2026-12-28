@@ -6,6 +6,7 @@ use super::{class_declaration_label, declaration_rendering, Checker};
 use crate::ast::{ClassDecl, Decl, DeclId, File};
 use crate::diag::Span;
 use crate::fir::{DeclarationFlags, DeclarationId, StreamedModuleSymbols};
+use crate::kotlin_version::KotlinVersion;
 use crate::symbol_source::CompositeSource;
 use crate::types::{Ty, TypeName};
 
@@ -451,6 +452,36 @@ impl Checker<'_> {
         }
     }
 
+    /// An interface extends interfaces only. From 2.5 a typealias may spell `kotlin.Any` there;
+    /// `Any` written directly, or through an alias to `Any?`, is still a class.
+    fn check_interface_supertype(&mut self, parent: TypeName, span: Span) {
+        let Some(shape) = self.resolver().classifier(parent) else {
+            return;
+        };
+        if shape.kind == crate::libraries::TypeKind::Interface {
+            return;
+        }
+        let key = (span.lo, span.hi);
+        let aliased_any = parent == crate::types::wk::any()
+            && self
+                .resolved_type_tys
+                .get(&key)
+                .is_some_and(|ty| !ty.is_nullable())
+            && (self.selected_type_alias_applications.contains_key(&key)
+                || self
+                    .resolved_declaration_spellings
+                    .get(&key)
+                    .is_some_and(|spelling| spelling.alias.is_some()));
+        if aliased_any && self.file.language.reference.at_least(KotlinVersion::V2_5_0) {
+            return;
+        }
+        self.diags.error_named(
+            self.file.written_type_span(span),
+            crate::diag::names::INTERFACE_WITH_SUPERCLASS,
+            "an interface cannot extend a class.",
+        );
+    }
+
     fn check_uninitialized_and_singleton_supertypes(
         &mut self,
         declaration: DeclId,
@@ -485,6 +516,9 @@ impl Checker<'_> {
             parents.push((superclass, span, has_constructor_call));
         }
         for (parent, span, has_constructor_call) in parents {
+            if class.is_interface() {
+                self.check_interface_supertype(parent, span);
+            }
             self.check_written_supertype_validity(
                 parent,
                 span,
