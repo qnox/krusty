@@ -187,6 +187,11 @@ static void kt_queue_finished(KOsThread *thread) {
 
 __attribute__((noreturn)) static void kt_os_thread_finish(KOsThread *self, void *result) {
     self->result = result;
+    if (self->lifetime != NULL) {
+        /* Whether the routine returned or called `pthread_exit`. */
+        kt_thread_lifetime_end(self->lifetime);
+        self->lifetime = NULL;
+    }
     uint32_t joinable = KT_OS_THREAD_JOINABLE;
     if (!__atomic_compare_exchange_n(&self->ownership, &joinable, KT_OS_THREAD_FINISHED, false,
                                      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
@@ -201,10 +206,8 @@ __attribute__((noreturn)) static void kt_os_thread_main(void *start) {
     kt_os_thread_set(self);
     /* The runtime's record of the thread lasts as long as the thread, so Kotlin run by the routine
        keeps its thread-local objects across every callback into it. */
-    KThread *lifetime = kt_thread_lifetime_begin();
-    void *result = self->routine(self->argument);
-    kt_thread_lifetime_end(lifetime);
-    kt_os_thread_finish(self, result);
+    self->lifetime = kt_thread_lifetime_begin();
+    kt_os_thread_finish(self, self->routine(self->argument));
 }
 
 int pthread_create(KOsThread **thread, const void *attributes, void *(*routine)(void *),
