@@ -10,8 +10,7 @@ use crate::types::{type_name, Ty, TyKind};
 
 #[test]
 fn the_compiled_property_and_reader_retain_the_producers_physical_callback() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/klib_compiled_property/compiledProperty.klib");
+    let path = crate::klib_fixtures::compiled_property();
     let libraries = KlibLibraries::open(&[KlibLibraryInput::dependency(path)]).unwrap();
     let class = libraries
         .classifier(type_name("fixture/compiledproperty/Slots"))
