@@ -1608,8 +1608,16 @@ pub(super) fn check_and_dispatch_constructor_body(
                     // is its parameter.
                     let previous_capture_access =
                         std::mem::replace(&mut checker.constructor_prefix_capture_access, true);
+                    // Its receivers are those the resolver placed in this constructor.
+                    checker
+                        .construction_site_receiver_frames
+                        .push(transient_class);
                     let value =
                         checker.value_at_coerced_boundary(delegation.value, resolved.interface);
+                    checker
+                        .construction_site_receiver_frames
+                        .pop()
+                        .expect("interface delegate receiver frame");
                     checker.constructor_prefix_capture_access = previous_capture_access;
                     let value = value.map_err(CheckedBodyDriverFailure::Check)?;
                     let origin = checker

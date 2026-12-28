@@ -32304,65 +32304,14 @@ impl<'a> Checker<'a> {
                     && check_primary_constructor_body
                     && !cl.interface_delegations.is_empty()
                 {
-                    // An object expression's synthetic class is parser-hoisted, but its supertype
-                    // and interface-delegate expressions are evaluated at the lexical construction
-                    // site, before the anonymous dispatch instance exists. Consequently `super.m()`
-                    // here denotes the enclosing class's super, as in
-                    // `object : I by super.makeI() {}`. Hide only the labels introduced by this
-                    // synthetic declaration; named-class initialization keeps its ordinary class
-                    // receiver behavior.
-                    let anonymous_labels = is_anonymous_object
-                        .then(|| self.this_labels.split_off(enclosing_label_depth));
-                    let delegation_scope = if is_anonymous_object {
-                        enclosing_declaration_scope
-                    } else {
-                        scope
-                    };
-                    let finalized_delegation_interfaces =
-                        self.finalized_delegation_interfaces(d, current_owner, cl);
-                    for (delegation_index, delegation) in
-                        cl.interface_delegations.iter().enumerate()
-                    {
-                        let expected = finalized_delegation_interfaces
-                            .get(delegation_index)
-                            .copied();
-                        let actual = match expected {
-                            Some(expected) => {
-                                let nominal = self.expr_expected(
-                                    delegation_scope,
-                                    delegation.value,
-                                    expected,
-                                );
-                                self.recorded_expression_type_for_expected(
-                                    delegation_scope,
-                                    delegation.value,
-                                    nominal,
-                                    expected,
-                                )
-                            }
-                            None => self.expr(delegation_scope, delegation.value),
-                        };
-                        if let Some(expected) = expected {
-                            self.expect_assignable(
-                                expected,
-                                actual,
-                                self.span(delegation.value),
-                                "interface delegation",
-                            );
-                            self.record_delegate_calls(
-                                d,
-                                delegation_index,
-                                delegation.value,
-                                actual,
-                            );
-                        }
-                        if !is_anonymous_object {
-                            self.finish_executable_root(delegation.value);
-                        }
-                    }
-                    if let Some(labels) = anonymous_labels {
-                        self.this_labels.extend(labels);
-                    }
+                    self.check_interface_delegations(interface_delegate_calls::DelegationCheck {
+                        declaration: d,
+                        owner: current_owner,
+                        class: cl,
+                        constructor_scope: scope,
+                        object_construction: is_anonymous_object
+                            .then_some((enclosing_declaration_scope, enclosing_label_depth)),
+                    });
                 }
                 // Constructor properties are stored before body initializers and `init` blocks.
                 // Start those regions from the dispatch rung and add only plain parameters; the

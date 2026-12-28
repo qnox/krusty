@@ -7,8 +7,89 @@
 
 use super::*;
 
+/// The class whose interface delegations are checked, and the scopes around them.
+pub(super) struct DelegationCheck<'a, 'scope> {
+    pub(super) declaration: DeclId,
+    pub(super) owner: Option<TypeName>,
+    pub(super) class: &'a ClassDecl,
+    /// Where the constructor runs: parameters and the dispatch receiver are in scope.
+    pub(super) constructor_scope: &'a CheckerScope<'scope>,
+    /// For an object expression: the scope that constructs it and its count of `this` labels.
+    pub(super) object_construction: Option<(&'a CheckerScope<'scope>, usize)>,
+}
+
 impl Checker<'_> {
     /// The delegated interface of each `by` clause of `cl`, from its finalized header.
+    pub(super) fn check_interface_delegations(&mut self, check: DelegationCheck<'_, '_>) {
+        let DelegationCheck {
+            declaration,
+            owner,
+            class,
+            constructor_scope,
+            object_construction,
+        } = check;
+        // An object expression's synthetic class is parser-hoisted, but its delegate expressions
+        // name what the constructing expression sees: `this` and `super.m()` are the enclosing
+        // ones, as in `object : I by super.makeI() {}`. Hide only the labels introduced by the
+        // synthetic declaration; named-class initialization keeps its ordinary class receiver
+        // behavior. The object's constructor evaluates the expressions, so each receiver they
+        // read is selected at its coordinate there, one the constructor carries in.
+        let anonymous_labels =
+            object_construction.map(|(_, label_depth)| self.this_labels.split_off(label_depth));
+        let delegation_scope = match object_construction {
+            Some((construction_scope, _)) => {
+                self.constructor_receiver_frames.push(
+                    constructor_receiver_frames::ConstructorReceiverFrame::new(
+                        declaration,
+                        construction_scope,
+                        constructor_scope,
+                    ),
+                );
+                construction_scope
+            }
+            None => constructor_scope,
+        };
+        let finalized = self.finalized_delegation_interfaces(declaration, owner, class);
+        for (ordinal, delegation) in class.interface_delegations.iter().enumerate() {
+            let expected = finalized.get(ordinal).copied();
+            // A named class's instance is not yet there to be named: `this` is the next receiver
+            // out, as in its superclass arguments.
+            let previous_this_unavailable = self.this_unavailable;
+            self.this_unavailable |= object_construction.is_none();
+            let actual = match expected {
+                Some(expected) => {
+                    let nominal = self.expr_expected(delegation_scope, delegation.value, expected);
+                    self.recorded_expression_type_for_expected(
+                        delegation_scope,
+                        delegation.value,
+                        nominal,
+                        expected,
+                    )
+                }
+                None => self.expr(delegation_scope, delegation.value),
+            };
+            self.this_unavailable = previous_this_unavailable;
+            if let Some(expected) = expected {
+                self.expect_assignable(
+                    expected,
+                    actual,
+                    self.span(delegation.value),
+                    "interface delegation",
+                );
+                self.record_delegate_calls(declaration, ordinal, delegation.value, actual);
+            }
+            if object_construction.is_none() {
+                self.finish_executable_root(delegation.value);
+            }
+        }
+        if let Some(labels) = anonymous_labels {
+            self.constructor_receiver_frames
+                .pop()
+                .expect("anonymous constructor receiver frame");
+            self.this_labels.extend(labels);
+        }
+    }
+
     pub(super) fn finalized_delegation_interfaces(
         &mut self,
         d: DeclId,
