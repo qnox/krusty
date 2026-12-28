@@ -932,7 +932,10 @@ impl Emitter<'_> {
             emit_num_conv(physical_arg, target, code);
         } else {
             let cast_at = code.bytes.len();
-            let restored_line = matches!(self.ir.expr(arg), IrExpr::Block { .. })
+            let array_temporary_initializer =
+                self.operand_lines.array_temporary_initializer == Some(arg);
+            let restored_line = (matches!(self.ir.expr(arg), IrExpr::Block { .. })
+                || array_temporary_initializer)
                 .then(|| self.ir.source_line(arg))
                 .flatten()
                 .filter(|_| crate::line_numbers::inlined_call_marks_where_it_starts(self.ir, arg))
