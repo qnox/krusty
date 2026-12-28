@@ -356,6 +356,17 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [Native],
     }
+    /// `cinterop -Xccall-mode direct` marks every function a header defines with a body as having
+    /// no callable symbol ("defined in a header file"), `extern inline` ones included. Only
+    /// internal linkage leaves a function without a symbol: an `extern inline` function (glibc's
+    /// `stat`) is still defined by the C library the program links, and a program calls it by that
+    /// symbol, as it does through the stock platform libraries.
+    NativeCinteropDirectModeLeavesAnExternInlineFunctionUncallable {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native],
+    }
     /// Kotlin/Wasm throws its integer divide-by-zero exception with `Division by zero`.
     WasmIntegerDivisionByZeroHasPlatformMessage {
         since: None,
