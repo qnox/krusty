@@ -121,7 +121,9 @@ pub(crate) fn has_optimizable_conditions(node: &MethodNode) -> bool {
         match insn {
             Insn::Jump { op, .. } if (0x99..=0xa4).contains(op) => jump = true,
             Insn::Op(op) if (0x02..=0x08).contains(op) => constant = true,
-            Insn::Int { op, .. } if matches!(op, 0x10 | 0x11) => constant = true,
+            Insn::Int {
+                op: 0x10 | 0x11, ..
+            } => constant = true,
             Insn::Ldc(Constant::Int(_)) => constant = true,
             _ => {}
         }
