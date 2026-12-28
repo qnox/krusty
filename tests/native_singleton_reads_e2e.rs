@@ -125,3 +125,26 @@ fn an_object_whose_initialization_failed_fails_again_on_every_read() {
         "SingletonFailedInitializationRepeats",
     );
 }
+
+/// A failed object or companion initializer fails every read the way kotlinc-native's does: the
+/// same exception type and message on the first and the second read. The JVM answers the second
+/// read differently, so the reference is kotlinc-native, not the JVM.
+#[test]
+fn a_failed_object_and_companion_initializer_fail_as_they_do_on_kotlinc_native() {
+    let source = "object Broken { val value: Int = error(\"object boom\") }\n\
+        class Owner { companion object { val value: Int = error(\"companion boom\") } }\n\
+        fun failure(read: () -> Int): String =\n\
+        \x20   try { \"read ${read()}\" } catch (e: Throwable) { \"${e::class.simpleName}:${e.message}\" }\n\
+        fun box(): String = listOf(\n\
+        \x20   failure { Broken.value }, failure { Broken.value },\n\
+        \x20   failure { Owner.value }, failure { Owner.value },\n\
+        ).joinToString(\"|\")\n";
+    let Some(expected) = super::common::kotlin_native_box(source) else {
+        return;
+    };
+    expect_native_box(
+        source,
+        "SingletonFailedInitializationAsKotlincNative",
+        &expected,
+    );
+}

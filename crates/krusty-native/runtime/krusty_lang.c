@@ -1125,7 +1125,7 @@ void kt_throw_failed_initialization(KRef message) {
 /* The pre-2.5 Kotlin/Native wrapper is also used for a failed class or singleton. */
 void kt_throw_legacy_initializer_failure(kt_boolean first_attempt) {
     KRef cause = first_attempt ? kt_pending_exception() : NULL;
-    const char message[] = "There was an error during file or class initialization";
+    static const char message[] = "There was an error during file or class initialization";
     kt_throw(kt_throwable_new_with_cause(&kt_type_file_failed_to_initialize,
                                         kt_string_utf8(message, (kt_int)(sizeof(message) - 1)), cause));
 }
