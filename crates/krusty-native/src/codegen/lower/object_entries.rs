@@ -1,7 +1,10 @@
 //! Native object-table entries whose signatures adapt another declaration or representation.
 
 use super::*;
+use krusty::backend::class_tables::module_slots::PlanKey;
+use krusty::fir::ResolvedFunctionOverrideTarget;
 use krusty::ir::function_bridge_parameters::BridgeArgumentCheck;
+use krusty::types::SemanticCallRole;
 
 /// What a converting bridge forwards to.
 #[derive(Clone, Copy)]
@@ -90,6 +93,67 @@ impl FileLowering<'_> {
             body.terminate();
             Ok(())
         })
+    }
+
+    /// The function-protocol entries of a class that inherits a default overriding a function
+    /// type's `invoke`: each converts the references a caller through the function type passes
+    /// and calls the interface member's stub, so the most derived override is the one reached.
+    pub(super) fn inherited_default_invokes(
+        &mut self,
+        class: krusty::ir::ClassId,
+        base: &str,
+        invokes: &mut Vec<(usize, FuncId)>,
+    ) -> Result<(), Unsupported> {
+        let name = self.ir.classes[class as usize].fq_name_id();
+        for edge in self.ir.function_overrides.get(&name).into_iter().flatten() {
+            let (
+                ResolvedFunctionOverrideTarget::External(_),
+                ResolvedFunctionOverrideTarget::Module(callable),
+            ) = (&edge.overridden, &edge.implementation)
+            else {
+                continue;
+            };
+            if edge.overridden_semantic_role != Some(SemanticCallRole::KotlinFunctionInvoke)
+                || self
+                    .model
+                    .numbers()
+                    .interface(edge.implementation_owner)
+                    .is_none()
+            {
+                continue;
+            }
+            let key = PlanKey::Callable(*callable);
+            let numbers = self.model.numbers();
+            let (number, parameters, result) = numbers
+                .number(key)
+                .zip(numbers.function_carriers(key))
+                .map(|(number, (parameters, result))| (number, parameters.to_vec(), result))
+                .ok_or("an inherited `invoke` default with no interface member")?;
+            let arity = parameters.len();
+            if invokes.iter().any(|&(known, _)| known == arity) {
+                continue;
+            }
+            let mut stub_parameters = vec![any()];
+            stub_parameters.extend(parameters.iter().copied());
+            let stub = self.import(
+                &crate::interface_calls::stub_symbol(self.module_name, number),
+                &stub_parameters,
+                result,
+            )?;
+            let bridge_name = format!("{base}_default_invoke{arity}");
+            let bridge =
+                self.declare_local_function(&bridge_name, &vec![any(); arity + 1], any())?;
+            self.define_converting_bridge(
+                (&vec![any(); arity], any()),
+                (&parameters, result),
+                BridgeTarget::Imported(stub),
+                &[],
+                &bridge_name,
+                bridge,
+            )?;
+            invokes.push((arity, bridge));
+        }
+        Ok(())
     }
 
     pub(super) fn define_bridge(
