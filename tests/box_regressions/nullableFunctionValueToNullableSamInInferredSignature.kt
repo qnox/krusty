@@ -4,9 +4,11 @@ fun interface Job {
 
 fun take(job: Job?): Job? = job
 
-fun inferred(impl: (() -> String)?) = take(impl)
+fun maybe(impl: (() -> String)?): (() -> String)? = impl
 
-fun explicit(impl: (() -> String)?): Job? = take(impl)
+fun inferred(impl: (() -> String)?) = take(maybe(impl))
+
+fun explicit(impl: (() -> String)?): Job? = take(maybe(impl))
 
 fun box(): String {
     if (inferred(null) != null) return "null stays null"
