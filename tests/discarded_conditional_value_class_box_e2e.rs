@@ -9,7 +9,7 @@ const SOURCE: &str = include_str!("box_regressions/discardedConditionalBoxesValu
 fn a_discarded_conditional_boxes_a_value_class_branch_like_kotlinc() {
     common::assert_classes_identical_to_kotlinc(
         "DiscardedConditionalValueClassBox",
-        SOURCE,
+        &SOURCE.replace("OPTIONAL_JVM_INLINE_ANNOTATION", "@JvmInline"),
         &["DiscardedConditionalValueClassBoxKt", "Id"],
     );
 }

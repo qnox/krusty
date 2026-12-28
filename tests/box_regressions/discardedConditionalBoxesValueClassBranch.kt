@@ -2,7 +2,7 @@
 // produced, so a branch ending in a value class (a plain call, an inline call that returns its
 // receiver, or a `Result` chain) is boxed with `box-impl` before it is dropped. A conditional
 // without an `else` keeps the plain discard.
-@JvmInline
+OPTIONAL_JVM_INLINE_ANNOTATION
 value class Id(val x: Int)
 
 fun make(): Id = Id(1)
@@ -12,7 +12,7 @@ inline fun Id.keep(block: () -> Unit): Id {
     return this
 }
 
-@JvmInline
+OPTIONAL_JVM_INLINE_ANNOTATION
 value class Wide(val x: Long)
 
 fun makeWide(): Wide = Wide(1L)
