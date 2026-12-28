@@ -2,7 +2,7 @@
 
 Kotlin/Wasm 2.5.0 compiled the two owners and the caller. The initializer of `Holder` captures the inherited `ChildCounter.count` member signature in an anonymous function. `ChildCounter` has no serialized declaration for `count`. The two producer archives deliberately publish the same class signature with different direct supertypes. `caller_with_manifest.klib` adds a manifest edge to the original owner. It shares the caller’s Kotlin-produced metadata and IR with `caller.klib`.
 
-The Kotlin/Wasm archives are not committed. The tests build them from the sources here with kotlinc-wasm 2.5.0 (`krusty_test_support::fixture_klib`, which also removes the caller's `depends` entry on the owner and writes `caller_with_manifest`). The commands below are what that producer runs; the Native archives under `native/` are still committed.
+The Kotlin/Wasm archives are not committed. The tests build them from the sources here with the newest supported kotlinc-wasm (`krusty_test_support::fixture_klib`, which also removes the caller's `depends` entry on the owner and writes `caller_with_manifest`). The commands below are what that producer runs; the Native archives under `native/` are still committed.
 
 
 

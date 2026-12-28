@@ -2,7 +2,7 @@
 
 Kotlin/Wasm 2.5.0 compiled `Producer.kt` as `exact_owner` and `Caller.kt` as `caller`. Both archives use the Wasm JS target and source paths relative to this directory. The caller was compiled against the owner. Its archived manifest omits the `depends` entry to reproduce a producer manifest that carries no dependency edges. Its metadata and IR retain the compiler output.
 
-The Kotlin/Wasm archives are not committed. The tests build them from the sources here with kotlinc-wasm 2.5.0 (`krusty_test_support::fixture_klib`, which also removes the caller's `depends` entry on the owner). The commands below are what that producer runs; the Native archives under `native/` are still committed.
+The Kotlin/Wasm archives are not committed. The tests build them from the sources here with the newest supported kotlinc-wasm (`krusty_test_support::fixture_klib`, which also removes the caller's `depends` entry on the owner). The commands below are what that producer runs; the Native archives under `native/` are still committed.
 
 
 

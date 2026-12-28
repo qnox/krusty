@@ -268,8 +268,27 @@ fn scratch(kind: &str) -> PathBuf {
     path
 }
 
-/// The Kotlin release whose Kotlin/Wasm compiler wrote the whole-program fixtures.
-pub const WHOLE_PROGRAM_RELEASE: &str = "2.5.0";
+/// The Kotlin release whose Kotlin/Wasm compiler builds the whole-program fixtures: the newest
+/// stable reference version `kotlin-versions` lists, the one every Wasm lane reads them with.
+pub fn whole_program_release() -> String {
+    let manifest = std::fs::read_to_string(workspace().join("kotlin-versions"))
+        .expect("read the kotlin-versions manifest");
+    manifest
+        .lines()
+        .map(|line| line.split('#').next().unwrap_or("").trim())
+        .filter_map(|line| line.split_whitespace().next())
+        .filter_map(|version| {
+            let numbers = version
+                .split('.')
+                .map(str::parse::<u32>)
+                .collect::<Result<Vec<_>, _>>()
+                .ok()?;
+            (numbers.len() == 3).then(|| (numbers, version.to_owned()))
+        })
+        .max()
+        .map(|(_, version)| version)
+        .expect("the manifest lists a stable reference version")
+}
 
 /// `exact_owner` and `caller` of `tests/fixtures/klib_whole_program_link`, as the archives
 /// `owner` and `caller`. The caller's manifest lists no edge to the owner.
