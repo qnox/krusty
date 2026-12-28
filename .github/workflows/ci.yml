@@ -749,6 +749,11 @@ jobs:
       matrix: ${{ steps.versions.outputs.matrix }}
       max: ${{ steps.versions.outputs.max }}
       runs-on: ${{ steps.route.outputs.runs-on }}
+    # The e2e and conformance jobs sample the binaries built here by frame pointer
+    # (scripts/ci-perf.sh); without them a sample has no callers. Set for the whole job so that
+    # rust-cache keys the cached dependencies on the flag too.
+    env:
+      RUSTFLAGS: -C force-frame-pointers=yes
     steps:
       - *nodiscard
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -2163,6 +2168,8 @@ jobs:
             tests="$tests verify_task_reports_an_unsupported_kotlin_gradle_plugin verify_task_reports_projects_that_each_load_the_plugin"
             tests="$tests verify_task_reports_a_kotlin_gradle_plugin_older_than_the_plugin_api"
             tests="$tests body_only_dependency_edit_keeps_dependent_compile_up_to_date"
+            tests="$tests one_krusty_process_serves_every_task_of_a_build"
+            tests="$tests a_compile_that_ends_the_shared_process_is_run_again_on_its_own"
             tests="$tests oss_corpus_init_script_applies_the_packaged_plugin"
             tests="$tests compose_refusal_is_handed_to_kotlinc_with_its_classes"
           fi

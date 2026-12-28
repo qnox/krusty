@@ -372,21 +372,28 @@ fn retained_dispatching_reference_shapes_run() {
             )
         })
         .collect::<Vec<_>>();
+    // kotlinc's own carrier for a local function that captures the dispatch receiver: the
+    // receiver in `this$0`, the function's own `invoke(String)`, and the erased bridge.
     let expected = vec![(
         "Host$shapes$captured$1".to_string(),
-        vec![("$captured$0".to_string(), 0x0012, "LHost;".to_string())],
+        vec![("this$0".to_string(), 0x1010, "LHost;".to_string())],
         vec![
             ("<init>".to_string(), 0, "(LHost;)V".to_string()),
             (
                 "invoke".to_string(),
-                0x0001,
+                0x0011,
+                "(Ljava/lang/String;)Ljava/lang/String;".to_string(),
+            ),
+            (
+                "invoke".to_string(),
+                0x1041,
                 "(Ljava/lang/Object;)Ljava/lang/Object;".to_string(),
             ),
         ],
     )];
     assert_eq!(
         retained_plan, expected,
-        "retained shapes must keep the exact dispatching-invoke plan",
+        "a local function reference carrier must match the shape kotlinc emits",
     );
     common::expect_box_same_as_kotlinc(source, "ReferenceInvokeRetainedRun");
 }

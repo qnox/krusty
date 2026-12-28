@@ -546,15 +546,15 @@ impl BodyLowering<'_> {
         let mut capture_declarations = Vec::with_capacity(captures.len());
         let mut formal_slots = Vec::with_capacity(captures.len() + arity);
         for (capture_ordinal, capture) in captures.into_iter().enumerate() {
+            // A shared capture is handed its cell: a caller's local, or the field of the class
+            // whose member splices the lambda, bound to a local of its own below.
             if self.ir.shared_capture_parameters.contains_key(&(
                 implementation,
                 u32::try_from(capture_ordinal).expect("too many inline captures"),
-            )) {
-                let IrExpr::GetValue(slot) = self.ir.expr(capture) else {
-                    return None;
-                };
-                formal_slots.push(*slot);
-                continue;
+            )) && !matches!(self.ir.expr(capture), IrExpr::GetValue(_))
+                && self.ir.shared_cell_element(capture).is_none()
+            {
+                return None;
             }
             // An inlined lambda's plain-local capture reads the caller's local in place:
             // kotlinc's inliner remaps the read instead of copying the value into a frame
@@ -1642,15 +1642,15 @@ impl BodyLowering<'_> {
         let mut capture_declarations = Vec::with_capacity(captures.len());
         let mut formal_slots = Vec::with_capacity(captures.len() + arity);
         for (capture_ordinal, capture) in captures.into_iter().enumerate() {
+            // A shared capture is handed its cell: a caller's local, or the field of the class
+            // whose member splices the lambda, bound to a local of its own below.
             if self.ir.shared_capture_parameters.contains_key(&(
                 implementation,
                 u32::try_from(capture_ordinal).expect("too many inline captures"),
-            )) {
-                let IrExpr::GetValue(slot) = self.ir.expr(capture) else {
-                    return None;
-                };
-                formal_slots.push(*slot);
-                continue;
+            )) && !matches!(self.ir.expr(capture), IrExpr::GetValue(_))
+                && self.ir.shared_cell_element(capture).is_none()
+            {
+                return None;
             }
             // A capture that is already a plain local reads that local. kotlinc's inliner
             // remaps the load; copying it would be a second live slot the caller never names.

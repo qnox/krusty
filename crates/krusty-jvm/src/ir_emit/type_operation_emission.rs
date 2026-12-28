@@ -10,6 +10,7 @@ use krusty::jvm::type_intrinsics::{
     cast, function_arity_check, instance_check, CastCheck, InstanceCheck, IntrinsicCall,
     SUSPEND_FUNCTION_MARKER,
 };
+use krusty::kotlin_version::Quirk;
 use krusty::types::{stored_value_ty, Ty};
 
 use super::{
@@ -165,6 +166,22 @@ impl Emitter<'_> {
                 self.mark_dispatch_line(expression, code);
             }
         }
+        // kotlinc rewrites a written upcast of a value class around its box: a value carried
+        // unboxed is boxed in place and cast no further, and an already boxed (nullable) operand
+        // is never null-checked and, as `Any`, never cast either.
+        let unsigned_upcast =
+            self.is_written_unsigned_upcast(expression, semantic_arg, type_operand);
+        if unsigned_upcast && (physical_arg.is_jvm_scalar() || internal == "java/lang/Object") {
+            if physical_arg.is_jvm_scalar() {
+                box_prim_free(
+                    self.cw,
+                    code,
+                    semantic_scalar_adapter(semantic_arg, physical_arg),
+                );
+            }
+            return;
+        }
+        let op = if unsigned_upcast { IrTypeOp::Cast } else { op };
         if matches!(op, IrTypeOp::Cast | IrTypeOp::CastNonNull)
             && semantic_arg.non_null().is_reference_array()
             && crate::array_casts::compatible(
@@ -453,6 +470,39 @@ impl Emitter<'_> {
         self.ir
             .type_check_role(type_operand)
             .filter(|_| self.ir.written_casts.contains(&expression))
+    }
+
+    /// Whether `expression` is a written `as` that the checker proved an upcast of a native
+    /// unsigned value to a supertype (`13u as Comparable<UInt>`, `x as Any`,
+    /// `nullable as Comparable<UInt>`).
+    fn is_written_unsigned_upcast(
+        &self,
+        expression: ExprId,
+        semantic_arg: Ty,
+        type_operand: Ty,
+    ) -> bool {
+        self.ir.written_casts.contains(&expression)
+            && matches!(
+                self.ir.expr(expression),
+                IrExpr::TypeOp {
+                    op: IrTypeOp::Cast | IrTypeOp::CastNonNull,
+                    upcast: true,
+                    ..
+                }
+            )
+            && semantic_arg.non_null().is_unsigned()
+            // `x as UInt` of an operand that holds the box (a generic `T` bound to `UInt`) is a
+            // cast to the value class itself: the box is still cast and read, never left as is.
+            && !type_operand.non_null().is_unsigned()
+            // kotlinc keeps no null check on a nullable unsigned cast to a non-null supertype
+            // ([`Quirk::NullableBoxedValueClassCastToSupertypeKeepsNull`]); fixed, the cast keeps
+            // the check that rejects a `null`.
+            && (!semantic_arg.is_nullable()
+                || type_operand.is_nullable()
+                || self
+                    .ir
+                    .reference
+                    .has(Quirk::NullableBoxedValueClassCastToSupertypeKeepsNull))
     }
 
     /// kotlinc's `TypeIntrinsics.checkcast` for a non-safe cast to a mutable collection or a
@@ -788,6 +838,11 @@ impl Emitter<'_> {
             let source = self.emit_consumed_operand(arg, code);
             return (source, source);
         }
+        if !self.is_elvis_safe_call_selector(arg) {
+            if let Some(source) = self.emit_erased_invocation_box(arg, type_operand, code) {
+                return (source, source);
+            }
+        }
         // A reference target reads an erased result narrowed to a scalar as the callee returned
         // it: kotlinc coerces the `Object` slot straight to the consumer and never unboxes it.
         match self.erased_scalar_result(arg) {
@@ -1071,6 +1126,13 @@ impl Emitter<'_> {
                 return Some(boxed);
             }
         }
+        // A compiler-inserted cast of a smart-cast primitive to its own wrapper (`x is Int`, then
+        // `x` where an `Int?` is expected) is the box the smart cast already reads.
+        if reference_target && op == IrTypeOp::Cast && implicit {
+            if let Some(boxed) = self.smart_cast_box(arg) {
+                return Some(boxed);
+            }
+        }
         (reference_target && implicit && !self.value_ty(arg).is_jvm_scalar()).then_some(arg)
     }
 
@@ -1080,6 +1142,30 @@ impl Emitter<'_> {
         self.plain_coercion(boxing)
             .then(|| self.smart_cast_box(unboxed))
             .flatten()
+    }
+
+    /// The box a consumer at a reference slot reads for `value`: the box a smart cast to a
+    /// primitive tested, whether the cast is read as it is or through the coercion that adapts it
+    /// back to a reference. A smart cast read as a reference is that box, whichever consumer reads
+    /// it.
+    pub(super) fn smart_cast_box_read(&self, value: ExprId) -> Option<ExprId> {
+        // Only a coercion that yields a reference reads the box: a scalar one converts the value.
+        let mut current = value;
+        while let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } = *self.ir.expr(current)
+        {
+            if self.value_ty(current).is_jvm_scalar() || !self.plain_coercion(current) {
+                break;
+            }
+            if let Some(boxed) = self.reboxed_smart_cast_operand(current, arg) {
+                return Some(boxed);
+            }
+            current = arg;
+        }
+        self.smart_cast_box(value)
     }
 
     /// The box a reference consumer reads in place of `expression` when `expression` is a smart
@@ -1382,5 +1468,144 @@ mod tests {
             "written cast on typed parameter must be pruned by RedundantCheckCast: {:?}",
             cast_param_code.code
         );
+    }
+
+    /// Emits `fun cast(x: <operand>): <target> = x as <target>` as a written cast and returns the
+    /// method's code. `descriptor` is the JVM descriptor the signature erases to.
+    fn emit_written_cast(operand: Ty, target: Ty, upcast: bool, descriptor: &str) -> Vec<u8> {
+        let mut ir = IrFile::default();
+        let read = ir.add_expr(IrExpr::GetValue(0));
+        ir.set_logical_type(read, operand);
+        let cast =
+            ir.add_expr(IrExpr::type_op(IrTypeOp::CastNonNull, read, target).with_upcast(upcast));
+        ir.written_casts.insert(cast);
+        let ret = ir.add_expr(IrExpr::Return(Some(cast)));
+        ir.add_fun(IrFunction {
+            name: "cast".into(),
+            params: vec![operand],
+            ret: target,
+            body: Some(ret),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: vec![],
+        });
+        let classes = emit_for_test(&ir, "demo/CastKt", &EmitRun::default())
+            .expect("test emission should succeed");
+        let facade = &classes
+            .iter()
+            .find(|(name, _)| name == "demo/CastKt")
+            .expect("demo/CastKt facade emitted")
+            .1;
+        read_method_code(facade, "cast", descriptor)
+            .expect("cast method present")
+            .code
+    }
+
+    const CHECKCAST: u8 = 0xc0;
+
+    #[test]
+    fn a_written_upcast_of_an_unsigned_value_boxes_it_without_a_checkcast() {
+        let code = emit_written_cast(
+            Ty::UInt,
+            Ty::obj("java/lang/Comparable"),
+            true,
+            "(I)Ljava/lang/Comparable;",
+        );
+        assert!(!code.contains(&CHECKCAST), "{code:?}");
+    }
+
+    #[test]
+    fn a_written_upcast_of_a_nullable_unsigned_value_to_any_emits_nothing() {
+        let code = emit_written_cast(
+            Ty::nullable(Ty::UInt),
+            Ty::obj("kotlin/Any"),
+            true,
+            "(Lkotlin/UInt;)Ljava/lang/Object;",
+        );
+        assert!(!code.contains(&CHECKCAST), "{code:?}");
+    }
+
+    #[test]
+    fn a_written_upcast_of_a_nullable_unsigned_value_keeps_its_checkcast_but_no_null_check() {
+        let code = emit_written_cast(
+            Ty::nullable(Ty::UInt),
+            Ty::obj("java/lang/Comparable"),
+            true,
+            "(Lkotlin/UInt;)Ljava/lang/Comparable;",
+        );
+        // `aload_0; checkcast; areturn`: no `dup` and no `checkNotNull` call around the cast.
+        assert_eq!(code[0], 0x2a, "{code:?}");
+        assert_eq!(code[1], CHECKCAST, "{code:?}");
+        assert_eq!(code.len(), 5, "{code:?}");
+    }
+
+    #[test]
+    fn a_nullable_unsigned_cast_to_any_keeps_its_null_check_once_the_defect_is_fixed() {
+        use krusty::kotlin_version::{KotlinVersion, QuirkFixes, ReferenceProfile};
+        let emit = |fixes: QuirkFixes| {
+            let mut ir = IrFile::default();
+            ir.reference = ReferenceProfile::new(KotlinVersion::V2_5_0, fixes);
+            let read = ir.add_expr(IrExpr::GetValue(0));
+            ir.set_logical_type(read, Ty::nullable(Ty::UInt));
+            let cast = ir.add_expr(
+                IrExpr::type_op(IrTypeOp::CastNonNull, read, Ty::obj("kotlin/Any"))
+                    .with_upcast(true),
+            );
+            ir.written_casts.insert(cast);
+            let ret = ir.add_expr(IrExpr::Return(Some(cast)));
+            ir.add_fun(IrFunction {
+                name: "cast".into(),
+                params: vec![Ty::nullable(Ty::UInt)],
+                ret: Ty::obj("kotlin/Any"),
+                body: Some(ret),
+                is_static: true,
+                dispatch_receiver: None,
+                param_checks: vec![],
+            });
+            let classes = emit_for_test(&ir, "demo/CastKt", &EmitRun::default())
+                .expect("test emission should succeed");
+            let facade = &classes
+                .iter()
+                .find(|(name, _)| name == "demo/CastKt")
+                .expect("demo/CastKt facade emitted")
+                .1;
+            read_method_code(facade, "cast", "(Lkotlin/UInt;)Ljava/lang/Object;")
+                .expect("cast method present")
+                .code
+        };
+        let reproduced = emit(QuirkFixes::NONE);
+        let fixed = emit(QuirkFixes::all(krusty::kotlin_version::QuirkKind::Defect));
+        // Reproduced, nothing is emitted; fixed, the operand is checked for null first.
+        assert_eq!(reproduced, vec![0x2a, 0xb0], "{reproduced:?}");
+        assert!(fixed.len() > reproduced.len(), "{fixed:?}");
+    }
+
+    #[test]
+    fn a_written_cast_of_an_unsigned_value_to_its_own_type_is_not_boxed() {
+        let code = emit_written_cast(Ty::UInt, Ty::UInt, true, "(I)I");
+        // `iload_0; ireturn`: the unsigned carrier is returned as it is.
+        assert_eq!(code, vec![0x1a, 0xac], "{code:?}");
+    }
+
+    #[test]
+    fn a_written_upcast_of_another_operand_keeps_its_checkcast() {
+        let code = emit_written_cast(
+            Ty::obj("java/lang/String"),
+            Ty::obj("kotlin/Any"),
+            true,
+            "(Ljava/lang/String;)Ljava/lang/Object;",
+        );
+        assert!(code.contains(&CHECKCAST), "{code:?}");
+    }
+
+    #[test]
+    fn an_unsigned_cast_the_checker_did_not_prove_an_upcast_keeps_its_checkcast() {
+        let code = emit_written_cast(
+            Ty::UInt,
+            Ty::obj("java/lang/Comparable"),
+            false,
+            "(I)Ljava/lang/Comparable;",
+        );
+        assert!(code.contains(&CHECKCAST), "{code:?}");
     }
 }

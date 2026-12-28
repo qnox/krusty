@@ -128,9 +128,9 @@ fn replace_returns_unit_markers(method: &mut EditableMethod) {
                 Node::Insn(Insn::Op(POP)),
                 Node::Insn(Insn::Field {
                     op: GETSTATIC,
-                    owner: "kotlin/Unit".to_string(),
-                    name: "INSTANCE".to_string(),
-                    desc: "Lkotlin/Unit;".to_string(),
+                    owner: "kotlin/Unit".to_string().into(),
+                    name: "INSTANCE".to_string().into(),
+                    desc: "Lkotlin/Unit;".to_string().into(),
                 }),
             ],
         );
@@ -408,6 +408,9 @@ pub(crate) fn transform_named_function(
         }
         drop_suspension_markers(&mut method);
         drop_unbox_inline_class_markers(&mut method, &points);
+        // kotlinc returns here and hands the body to the optimizer's mandatory normalization,
+        // which moves a `new`/`dup` that FixStack saved down to its constructor call.
+        process_uninitialized_stores(&mut method)?;
         return Ok(Transformed::TailCalls(Box::new(finish_method(
             method, owner,
         )?)));

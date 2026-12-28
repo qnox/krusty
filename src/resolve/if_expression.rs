@@ -1,6 +1,7 @@
 //! `if` expression checking and continuation-flow publication.
 
 use crate::ast::{BinOp, Expr, ExprId};
+use crate::diag::Span;
 use crate::types::Ty;
 
 use super::receiver_flow::CompletedFlow;
@@ -37,40 +38,7 @@ impl Checker<'_> {
         // `if (this is B)` narrows the implicit receiver to `B` for the branch body.
         let ty = self.with_this_narrow(self.this_is_narrowing(scope, cond, !then), |c| {
             let actual = c.joined_branch_result(scope, branch, wanted, joined);
-            let Some(expected) = wanted.expected else {
-                return actual;
-            };
-            // A branch read may expose one projection of a proven intersection even though the
-            // conditional's context asks for another. `v: T` in the false branch of `v !is A`
-            // reads as `A`, but the same value is still `T`; project it while this branch's lexical
-            // flow frame is alive so the enclosing join does not widen `T & A` to `Any?`.
-            let projected = match c.declared_branch_read(scope, branch, actual, expected) {
-                Some(declared) => {
-                    if declared != actual {
-                        c.record_branch_flow_type(branch, actual);
-                    }
-                    declared
-                }
-                None => c.recorded_branch_type_for_expected(scope, branch, actual, expected),
-            };
-            if projected != actual {
-                // The numeric conversion already records the adaptation. The arithmetic
-                // expression keeps its operand width, so `2147483647 + 1` wraps as `Int`
-                // before that conversion becomes `Long`. Rewriting the expression type
-                // would fold the same addition in 64 bits.
-                let keeps_operand_width = c
-                    .selected_numeric_conversions
-                    .get(&branch)
-                    .is_some_and(|target| *target == expected)
-                    && c.integer_constant_provenance(branch).is_some();
-                if keeps_operand_width {
-                    projected
-                } else {
-                    c.set(branch, projected)
-                }
-            } else {
-                actual
-            }
+            c.branch_result_for_expected(scope, branch, actual, wanted.expected)
         });
         let reads = self.local_edge_reads(scope, &locals, &entry_reads);
         let intersections = self.local_edge_intersections(scope, &locals);
@@ -83,10 +51,16 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         e: ExprId,
         wanted: Wanted,
-        cond: ExprId,
-        then_branch: ExprId,
-        else_branch: Option<ExprId>,
     ) -> Ty {
+        let &Expr::If {
+            cond,
+            then_branch,
+            else_branch,
+            ..
+        } = self.file.expr(e)
+        else {
+            unreachable!("expr_inner_if is dispatched on an `if`");
+        };
         let t = {
             let ct = self.expr(scope, cond);
             self.expect_assignable(Ty::Boolean, ct, self.span(cond), "if condition");
@@ -226,6 +200,14 @@ impl Checker<'_> {
                 None => {
                     self.record_flexible_join(e, std::iter::empty(), Ty::Unit, false);
                     self.report_unbound_conditional_branch(scope, then_branch);
+                    if self.file.used_as_expression(e) {
+                        let keyword = self.span(e);
+                        self.diags.error_named(
+                            Span::new(keyword.lo, keyword.lo + 2),
+                            crate::diag::names::INVALID_IF_AS_EXPRESSION,
+                            "'if' must have both main and 'else' branches when used as an expression.",
+                        );
+                    }
                     let (false_reads, false_intersections) =
                         self.implicit_false_edge_state(scope, cond, &locals, &entry_reads);
                     let else_exit = control_flow_join::LocalFlowExit {

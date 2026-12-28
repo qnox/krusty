@@ -1014,6 +1014,45 @@ fn returned_interface_publishes_the_override_without_calling_it() {
     let _ = std::fs::remove_dir_all(&directory);
 }
 
+const SUSPEND_INTERFACE: &str = "\
+package fixture
+interface Awaiting {
+    suspend fun await(): String
+}
+private class Hidden(private val value: String) : Awaiting {
+    override suspend fun await(): String = value
+}
+fun make(value: String): Awaiting = Hidden(value)
+";
+
+#[test]
+fn an_override_of_a_suspend_member_is_a_suspend_edge() {
+    let Some((directory, libraries)) = produce_library("suspend-interface", SUSPEND_INTERFACE)
+    else {
+        return;
+    };
+    let await_member = declared_member(&libraries, "Awaiting", "await");
+    let mut unit = DependencyBodyUnit::default();
+    lower_fixture(
+        &mut unit,
+        &libraries,
+        "make",
+        &Default::default(),
+        &libraries,
+    );
+    validated(unit.ir());
+    let edge = override_edge(unit.ir(), await_member.id);
+    assert!(
+        edge.suspend,
+        "the override of a suspend member carries its continuation"
+    );
+    assert!(
+        edge.declared_parameters.is_empty(),
+        "the edge's own parameters leave the continuation out"
+    );
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
 #[test]
 fn applied_interface_signature_substitutes_the_supertype() {
     let Some((directory, libraries)) = produce_library("applied-interface", APPLIED_INTERFACE)
@@ -1429,7 +1468,7 @@ fn lower_fixture(
     let callable = selected.klib_body_callable().unwrap();
     // The checker freezes the selected body graph, the class hierarchy above each class included,
     // before lowering reads it.
-    let checked = crate::resolve::for_checked_klib_bodies(
+    let checked = crate::compiler::checked_klib_bodies::for_checked_klib_bodies(
         libraries,
         libraries.declaration_bodies(),
         [callable],
@@ -2445,7 +2484,7 @@ fn official_klib_local_class_calls_inherited_member_and_setter_fake_overrides() 
         .iter()
         .map(|realization| realization.klib_body_callable().unwrap())
         .collect();
-    let checked = crate::resolve::for_checked_klib_bodies(
+    let checked = crate::compiler::checked_klib_bodies::for_checked_klib_bodies(
         &libraries,
         libraries.declaration_bodies(),
         callables.iter().copied(),
