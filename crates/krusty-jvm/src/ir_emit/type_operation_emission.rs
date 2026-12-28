@@ -874,6 +874,11 @@ impl Emitter<'_> {
         }
     }
 
+    pub(super) fn returns_erased_generic_unit(&self, call: ExprId) -> bool {
+        self.default_call_operands
+            .returns_erased_generic_unit(self.ir, call)
+    }
+
     pub(super) fn emit_implicit_coercion(
         &mut self,
         arg: ExprId,
@@ -891,12 +896,16 @@ impl Emitter<'_> {
             "value_classes",
             "coerce at={physical_arg:?} target={target:?} type_operand={type_operand:?}"
         );
-        if physical_arg == Ty::Unit && target.is_reference() {
+        if physical_arg == Ty::Unit
+            && target.is_reference()
+            && !self.returns_erased_generic_unit(arg)
+        {
             let unit = self.cw.fieldref("kotlin/Unit", "INSTANCE", "Lkotlin/Unit;");
             code.getstatic(unit, 1);
         } else if type_operand == Ty::Unit
             && physical_arg.is_reference()
             && matches!(self.ir.expr(arg), IrExpr::Call { .. })
+            && !self.returns_erased_generic_unit(arg)
         {
             // A `Unit` call's value is `V` to kotlinc whatever its callee returns: the erased
             // result is popped and `Unit.INSTANCE` read in its place (`StackValue.coerce` to

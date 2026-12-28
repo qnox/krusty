@@ -177,6 +177,24 @@ impl DefaultCallOperands {
         self.entries.contains_key(&call)
     }
 
+    /// Whether `call` fills an omitted parameter through its declaration's default-argument bridge
+    /// and declares a type parameter as its result that the call substituted with `Unit`. kotlinc
+    /// keeps such a call's result the erased value its callee produced (`= lock.withLock { save() }`
+    /// returns the inlined result), where a call without a bridge, or one declaring `Unit`, runs for
+    /// effect and returns the singleton.
+    pub(super) fn returns_erased_generic_unit(
+        &self,
+        ir: &krusty::ir::IrFile,
+        call: ExprId,
+    ) -> bool {
+        (self.contains(call) || omits_an_argument(ir, call))
+            && ir
+                .call_declared_ret
+                .get(&call)
+                .is_some_and(|declared| declared.non_null().is_ty_param())
+            && ir.logical_type(call) == Some(krusty::types::Ty::Unit)
+    }
+
     /// The recorded boundary before the JVM-only mask/marker suffix. A suspend continuation is
     /// inserted at this exact position; consumers must not recover it from descriptor spelling.
     pub(super) fn abi_suffix_position(&self, call: ExprId) -> Option<usize> {
@@ -318,6 +336,15 @@ impl DefaultCallOperands {
         }
         true
     }
+}
+
+/// Whether the member call `call` leaves a parameter to its declaration's default, which a
+/// default-argument bridge fills once the call is realized.
+fn omits_an_argument(ir: &krusty::ir::IrFile, call: ExprId) -> bool {
+    matches!(
+        ir.expr(call),
+        krusty::ir::IrExpr::MethodCall { args, .. } if args.iter().any(Option::is_none)
+    )
 }
 
 #[cfg(test)]
