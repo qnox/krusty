@@ -2375,7 +2375,6 @@ compiler/testData/diagnostics/tests/inference/commonSuperTypeOfErrorTypes.kt
 compiler/testData/diagnostics/tests/inference/commonSuperTypeOfTypesWithErrorSupertypes.kt
 compiler/testData/diagnostics/tests/inference/commonSystem/castToSubtype.kt
 compiler/testData/diagnostics/tests/inference/commonSystem/cstWithTypeContainingNonFixedVariable.kt
-compiler/testData/diagnostics/tests/inference/commonSystem/kt31969.kt
 compiler/testData/diagnostics/tests/inference/commonSystem/lessSpecificTypeForArgumentCallWithExactAnnotation.kt
 compiler/testData/diagnostics/tests/inference/commonSystem/lessSpecificTypeForArgumentCallWithExactAnnotation_ni.kt
 compiler/testData/diagnostics/tests/inference/commonSystem/postponedCompletionWithExactAnnotation.kt

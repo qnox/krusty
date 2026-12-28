@@ -373,7 +373,8 @@ impl Checker<'_> {
                     }
                 }
                 super::lambda_returns::LambdaResultConstraint::Fixed(_)
-                | super::lambda_returns::LambdaResultConstraint::Bounded(_) => {
+                | super::lambda_returns::LambdaResultConstraint::Bounded(_)
+                | super::lambda_returns::LambdaResultConstraint::Hinted(_) => {
                     ConditionalCompletionOwner::BranchResults
                 }
             };
@@ -758,10 +759,10 @@ impl Checker<'_> {
         e: ExprId,
         expected: Ty,
     ) -> Ty {
-        self.expected_declared = true;
+        self.expected_provenance.declared = true;
         let checked = self.expr_expected(scope, e, expected);
         // A lambda converted to a SAM type is checked without consuming the mark.
-        self.expected_declared = false;
+        self.expected_provenance.declared = false;
         checked
     }
 
@@ -793,6 +794,33 @@ impl Checker<'_> {
         self.expectation_frames.last().is_some_and(|frame| {
             frame.declared && matches!(self.file.expr(frame.expression), Expr::Block { .. })
         })
+    }
+
+    /// Whether the expression being checked has only a lower bound as its expectation.
+    pub(super) fn checking_under_lower_bound(&self) -> bool {
+        self.expectation_frames
+            .last()
+            .is_some_and(ExpectationFrame::is_lower_bound)
+    }
+
+    /// What the propagated expectation of the expression about to be checked inherits from the
+    /// expression being checked: a block forwards a declared one to its result expression, and a
+    /// branching form forwards a lower bound to its branches, each as open as the whole.
+    pub(super) fn forward_expectation_provenance(&mut self) {
+        let Some(frame) = self.expectation_frames.last() else {
+            return;
+        };
+        let lower_bound = frame.is_lower_bound()
+            && matches!(
+                self.file.expr(frame.expression),
+                Expr::If { .. }
+                    | Expr::When { .. }
+                    | Expr::Try { .. }
+                    | Expr::Block { .. }
+                    | Expr::Elvis { .. }
+            );
+        self.expected_provenance.declared |= self.block_forwards_declared_expectation();
+        self.expected_provenance.lower_bound |= lower_bound;
     }
 
     /// Recheck a branch whose selected generic call has an unbound result formal, using a sibling's
@@ -856,6 +884,27 @@ enum ConditionalCompletionOwner {
 pub(super) struct ExpectationFrame {
     expression: ExprId,
     declared: bool,
+    lower_bound: bool,
+}
+
+/// Where a propagated expectation comes from. A declared one is a declaration's, an assignment
+/// target's or a return's. A lower bound types what the expression leaves open and never rejects
+/// what it produces (the left value of an elvis, for its fallback).
+#[derive(Clone, Copy, Default)]
+pub(super) struct ExpectationProvenance {
+    pub(super) declared: bool,
+    pub(super) lower_bound: bool,
+}
+
+impl ExpectationProvenance {
+    /// The provenance of an expression that is checked with `has_expectation`.
+    pub(super) fn when(self, has_expectation: bool) -> Self {
+        if has_expectation {
+            self
+        } else {
+            Self::default()
+        }
+    }
 }
 
 impl ExpectationFrame {
@@ -867,10 +916,15 @@ impl ExpectationFrame {
         self.declared
     }
 
-    pub(super) fn new(expression: ExprId, declared: bool) -> Self {
+    pub(super) fn is_lower_bound(&self) -> bool {
+        self.lower_bound
+    }
+
+    pub(super) fn new(expression: ExprId, provenance: ExpectationProvenance) -> Self {
         Self {
             expression,
-            declared,
+            declared: provenance.declared,
+            lower_bound: provenance.lower_bound,
         }
     }
 }
