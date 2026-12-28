@@ -101,6 +101,7 @@ fn publish_type_alias(
         stub.id,
         identity,
         declaration_name,
+        semantics.table,
         semantics.resolve_explicit_header_type(scope, syntax),
     )
 }

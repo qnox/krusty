@@ -529,3 +529,31 @@ fn member_extension_delegate_preserves_enum_entry_instance_owner() {
         )) if *classifier == crate::types::type_name("Scope")
     ));
 }
+
+#[test]
+fn lambda_expression_annotations_are_the_annotations_of_its_lifted_function() {
+    let (body, index) = checked_function_body_with_platform(
+        "@kotlin.annotation.Target(kotlin.annotation.AnnotationTarget.EXPRESSION)\n\
+         @kotlin.annotation.Retention(kotlin.annotation.AnnotationRetention.SOURCE)\n\
+         annotation class RT(val value: String)\n\
+         fun hold(block: () -> Unit) {}\n\
+         fun outer() {\n\
+             hold(@RT(\"first\") { })\n\
+             val stored = @RT(\"second\") { }\n\
+             hold { }\n\
+         }\n",
+        "outer",
+        jvm_stdlib_semantics(),
+    );
+    let mut ir = crate::ir::IrFile::default();
+    crate::fir_lower::lower_body(body, &index, &mut ir).expect("lower outer body");
+    let rt = crate::types::type_name("RT");
+    let annotated = (0..ir.functions.len() as u32)
+        .filter(|function| {
+            ir.function_source_annotations
+                .get(function)
+                .is_some_and(|sources| sources.contains(&rt))
+        })
+        .count();
+    assert_eq!(annotated, 2, "the two annotated lambdas, not the plain one");
+}

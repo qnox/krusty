@@ -45,8 +45,8 @@ pub(super) struct CheckFailures {
 
 impl CheckFailures {
     /// End the current block in a branch to `failure`'s block for `target` when `failed` is set,
-    /// and to `proceed` otherwise. Answers the failure block when this branch is the first to
-    /// reach it, which the caller then fills; its parameters are the failure's.
+    /// and to `proceed` otherwise. Answers that branch, and the failure block when this branch is
+    /// the first to reach it, which the caller then fills; its parameters are the failure's.
     fn branch(
         &mut self,
         builder: &mut FunctionBuilder<'_>,
@@ -55,7 +55,7 @@ impl CheckFailures {
         arguments: &[Value],
         target: Block,
         proceed: Block,
-    ) -> Option<Block> {
+    ) -> (Inst, Option<Block>) {
         let mut made = None;
         let block = *self.blocks.entry((failure, target)).or_insert_with(|| {
             let block = builder.create_block();
@@ -68,22 +68,23 @@ impl CheckFailures {
             block
         });
         let arguments: Vec<_> = arguments.iter().copied().map(BlockArg::Value).collect();
-        builder.ins().brif(failed, block, &arguments, proceed, &[]);
-        made
+        let branch = builder.ins().brif(failed, block, &arguments, proceed, &[]);
+        (branch, made)
     }
 }
 
 impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
-    /// Raise `failure` when `failed` is set, and carry on otherwise.
+    /// Raise `failure` when `failed` is set, and carry on otherwise. Answers the branch that
+    /// decides it and the block it carries on in, which only that branch reaches.
     pub(super) fn fail_if(
         &mut self,
         failed: Value,
         failure: CheckFailure,
         arguments: &[Value],
-    ) -> Result<(), Unsupported> {
+    ) -> Result<(Inst, Block), Unsupported> {
         let target = self.unwind_target();
         let proceed = self.builder.create_block();
-        let made =
+        let (branch, made) =
             self.check_failures
                 .branch(self.builder, failed, failure, arguments, target, proceed);
         if let Some(block) = made {
@@ -99,7 +100,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             self.builder.ins().jump(target, &[]);
         }
         self.continue_in(proceed);
-        Ok(())
+        Ok((branch, proceed))
     }
 }
 
@@ -135,7 +136,11 @@ mod tests {
             (CheckFailure::NullReceiver, &[][..], handler),
         ] {
             let proceed = builder.create_block();
-            made.push(failures.branch(&mut builder, failed, failure, arguments, target, proceed));
+            made.push(
+                failures
+                    .branch(&mut builder, failed, failure, arguments, target, proceed)
+                    .1,
+            );
             builder.switch_to_block(proceed);
         }
         builder.ins().return_(&[]);
