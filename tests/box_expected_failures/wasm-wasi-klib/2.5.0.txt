@@ -99,7 +99,6 @@ reflection/typeOf/localClass.kt
 reflection/typeOf/multiModuleNullCheck.kt
 reflection/typeOf/noReflect/nonReifiedTypeParameters/equalsOnFunctionParameters.kt
 reflection/typeOf/nonReifiedTypeParameters/equalsOnFunctionParameters.kt
-reified/callableReferenceInlinedFunFromOtherModule.kt
 reified/reifiedIntersectionTypeArgumentCrossModule.kt
 sam/constructors/sameWrapperClass2.kt
 sam/samWithAbstractToString.kt

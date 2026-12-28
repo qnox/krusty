@@ -84,15 +84,22 @@ impl BodyFirChecker<'_> {
                 .or_else(|| self.file.lambda_call_labels.get(&expression.0));
             (crate::fir::FirLambdaForm::Literal, label.cloned())
         };
-        let body_facts = self.info.lambda_body_facts.get(&expression).copied();
-        body.mark_source_lambda(crate::fir::FirSourceLambda::new(
-            form,
-            self.file.suspend_lambdas.contains(&expression.0),
-            signature.suspend,
-            body_facts.is_some_and(|facts| facts.restricted_receiver),
-            self.lambda_binding_name.clone(),
-            label,
-        ));
+        let body_facts = self.info.lambda_body_facts.get(&expression);
+        body.mark_source_lambda(
+            crate::fir::FirSourceLambda::new(
+                form,
+                self.file.suspend_lambdas.contains(&expression.0),
+                signature.suspend,
+                body_facts.is_some_and(|facts| facts.restricted_receiver),
+                self.lambda_binding_name.clone(),
+                label,
+            )
+            .with_result_spelling(
+                body_facts
+                    .map(|facts| facts.result_spelling.clone())
+                    .unwrap_or_default(),
+            ),
+        );
         body.set_close_line(
             self.file
                 .expr_end_lines
