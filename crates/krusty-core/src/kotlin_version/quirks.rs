@@ -946,6 +946,16 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [WasmJs, WasmWasi],
     }
+    /// Kotlin/Wasm 2.4 never initializes a value class's companion object when the class is
+    /// constructed: the construction is the stored value and no constructor runs, so the
+    /// companion's initializer first runs when something else uses the class. Kotlin/Wasm 2.5
+    /// initializes it at the first use of the class, as the JVM and Kotlin/Native do.
+    WasmValueClassConstructionSkipsItsCompanion {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [WasmJs, WasmWasi],
+    }
     /// Kotlin/Wasm 2.4 skips a default-member superinterface that has a companion object but
     /// no stored block properties when it initializes an implementing class.
     WasmSkipsSuperinterfaceCompanionsWithoutBlockStatics {
@@ -1719,12 +1729,20 @@ mod tests {
                 assert!(released.under(asked.union(fixed)).has(quirk), "{argument}");
             }
         }
+        let known = Quirk::ALL
+            .iter()
+            .filter(|quirk| quirk.kind() == QuirkKind::NativeRuntime)
+            .map(|quirk| quirk.name())
+            .collect::<Vec<_>>()
+            .join(", ");
         assert_eq!(
             QuirkFixes::from_argument("-Xkotlinc-native-runtime=NullReceiverIsNotChecked")
                 .unwrap()
                 .unwrap_err(),
-            "-Xkotlinc-native-runtime does not know the quirk 'NullReceiverIsNotChecked'; it \
-             reproduces: SingleElementListIsArrayList"
+            format!(
+                "-Xkotlinc-native-runtime does not know the quirk 'NullReceiverIsNotChecked'; it \
+                 reproduces: {known}"
+            )
         );
         assert!(
             QuirkFixes::from_argument(&format!("{FIX_KOTLINC_DEFECTS}={}", quirk.name()))
