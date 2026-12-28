@@ -195,6 +195,7 @@ impl Checker<'_> {
             &branch_types,
             result,
         );
+        let result = self.try_result_under_expectation(scope, wanted, result);
         self.complete_conditional_branches(
             scope,
             e,
@@ -235,6 +236,40 @@ impl Checker<'_> {
             }
         }
         self.set(e, result)
+    }
+
+    /// kotlinc types a `try` in value position as the type it is expected to have when every
+    /// branch fits it: each branch is then converted to that type, which a narrower joined type
+    /// (`MutableResponse<T>` for an expected `Response<Any>`) would not do.
+    fn try_result_under_expectation(
+        &self,
+        scope: &CheckerScope<'_>,
+        wanted: Wanted,
+        joined: Ty,
+    ) -> Ty {
+        let Some(expected) = wanted.expected.filter(|expected| {
+            wanted.value_required
+                && !expected.is_nullable()
+                && expected.is_reference()
+                && expected.obj_internal().is_some()
+                && !expected.contains_error()
+        }) else {
+            return joined;
+        };
+        // A flexible join keeps its platform mark so the expectation can still report it.
+        let reference = joined.is_reference()
+            && !joined.is_nullable()
+            && !joined.contains_error()
+            && !matches!(joined.kind(), crate::types::TyKind::PlatformNullable(_));
+        let narrower = joined.obj_internal().is_some() && joined != expected;
+        let fits =
+            crate::assignable::is_subtype(&crate::assignable::TyCtx::new(), self, joined, expected);
+        let _ = scope;
+        if reference && narrower && fits {
+            expected
+        } else {
+            joined
+        }
     }
 
     /// The type a catch clause binds, reporting a parameter that is not a non-null `Throwable`.
