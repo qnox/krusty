@@ -9,6 +9,7 @@
 //! field is null.
 
 use super::field_visibility::annotated_field_modifiers;
+use super::null_assertions::PropertyReadRealization;
 use super::*;
 
 /// The visibility of a hoisted `lateinit` property's one physical outer field. Kotlin exposes
@@ -1569,6 +1570,10 @@ impl Emitter<'_> {
                     &type_descriptor(jt),
                 );
                 code.getstatic(fref, slot_words(jt) as i32);
+                self.record_property_read_realization(
+                    expr,
+                    PropertyReadRealization::Named(name.clone()),
+                );
                 emit_hoisted_lateinit_guard = is_lateinit && !probe;
             }
             StaticReadTarget::CompanionHoistedBridge(owner) => {
@@ -1590,6 +1595,10 @@ impl Emitter<'_> {
                     &type_descriptor(jt),
                 );
                 code.getstatic(fref, slot_words(jt) as i32);
+                self.record_property_read_realization(
+                    expr,
+                    PropertyReadRealization::Named(name.clone()),
+                );
                 emit_use_lateinit_guard = is_lateinit && !probe;
             }
             StaticReadTarget::FacadeGetter => {

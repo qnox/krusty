@@ -35,6 +35,7 @@ mod default_parameter_representation;
 mod default_stub_holders;
 mod default_wrappers;
 mod deferred_local_storage;
+mod delegate_store_copies;
 mod enclosing_capture_storage;
 mod enum_when_mappings;
 mod external_calls;

@@ -26,8 +26,9 @@ pub(super) struct Extraction<'a, 'b> {
     pub branched: bool,
     pub statements: Vec<ExprId>,
     pub marks: Vec<Mark>,
-    /// The locals the drawn values are kept in, with their types, by the number a mark holds.
-    pub values: Vec<(u32, Ty)>,
+    /// The locals the drawn values are kept in, with their types and names, by the number a mark
+    /// holds.
+    pub values: Vec<(u32, Ty, String)>,
 }
 
 /// How a constant is written in source.
@@ -247,7 +248,8 @@ impl<'a, 'b> Extraction<'a, 'b> {
         local
     }
 
-    fn declare_temporary(&mut self, local: u32, ty: Ty, init: ExprId) {
+    /// Declare `local` as the next temporary and answer its name.
+    fn declare_temporary(&mut self, local: u32, ty: Ty, init: ExprId) -> String {
         let declaration = self.ir.add_expr(IrExpr::Variable {
             index: local,
             ty,
@@ -255,13 +257,13 @@ impl<'a, 'b> Extraction<'a, 'b> {
             named: true,
         });
         // The names kotlinc's plugin gives its temporaries.
-        self.ir
-            .value_names
-            .insert(declaration, format!("tmp{}_Explain", self.temporaries));
+        let name = format!("tmp{}_Explain", self.temporaries);
+        self.ir.value_names.insert(declaration, name.clone());
         self.temporaries += 1;
         // kotlinc's plugin declares its temporaries at the call.
         self.ir.copy_position(self.call, declaration);
         self.statements.push(declaration);
+        name
     }
 
     /// The branches of the `&&`, `||`, `if` or `when` at `expression`.
@@ -313,7 +315,7 @@ impl<'a, 'b> Extraction<'a, 'b> {
         self.next += 1;
         // Every fact of the operation, such as that its cast was written, moves with it.
         let moved = crate::ir::relocate_with_operands(self.ir, expression, |operand| operand);
-        self.declare_temporary(local, ty, moved);
+        let name = self.declare_temporary(local, ty, moved);
         self.ir.exprs[expression as usize] = IrExpr::GetValue(local);
         // A read of a temporary is at the call, like its declaration.
         self.ir.clear_position(expression);
@@ -323,7 +325,7 @@ impl<'a, 'b> Extraction<'a, 'b> {
                 offset,
                 value: self.values.len(),
             });
-            self.values.push((local, ty));
+            self.values.push((local, ty, name));
         }
         Ok(())
     }

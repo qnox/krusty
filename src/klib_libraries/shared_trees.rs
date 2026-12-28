@@ -6,23 +6,21 @@
 //! froze, never a path or a file stamp: a replaced archive has another fingerprint and decodes
 //! afresh. Facts that depend on the whole input set (stdlib authority, defaults) are still built
 //! by each open. Prepared-inline trees are likewise kept per generation: the component lists only
-//! inline declarations, so what it contains does not depend on the input set.
+//! inline declarations, so what it contains does not depend on the input set. Both channels open
+//! alike, decoding a tree when it is first asked for, and each keeps its archives within a budget
+//! of estimated bytes.
 
 use std::sync::{Arc, Mutex, OnceLock};
 
 use super::resident_budget::{cache_budget, retained_bytes};
 use crate::klib::{KlibArchive, KlibError};
-use crate::lru::LruCache;
 use crate::metadata::klib_ir::{
-    open_declaration_trees, read_inlinable_declaration_trees_where, KlibIrDecodeError,
+    open_declaration_trees, open_inlinable_declaration_trees_where, KlibIrDecodeError,
     KlibIrModuleTrees, KlibIrSignature,
 };
 use crate::weighted_lru::WeightedLru;
 
-/// Prepared-inline selections stay a count: each is a small slice of one archive's trees.
-const RESIDENT_INLINE_ARCHIVES: usize = 32;
-
-/// Why an archive's ordinary IR trees are unavailable.
+/// Why an archive's IR trees are unavailable.
 #[derive(Debug)]
 pub(super) enum SharedTreesError {
     /// The archive's content could not be read to identify its generation.
@@ -31,14 +29,15 @@ pub(super) enum SharedTreesError {
     Decode(KlibIrDecodeError),
 }
 
-/// One decode, shared by every open that asks for it. Concurrent opens of a cold archive wait on
-/// the slot instead of each decoding the archive; a failed decode leaves it empty for the next.
+/// One opened component, shared by every open that asks for it. Concurrent opens of a cold
+/// archive wait on the slot instead of each indexing it; a failed open leaves it empty for the
+/// next.
 type DecodeSlot = Arc<Mutex<Option<Arc<KlibIrModuleTrees>>>>;
 
 /// Decoded IR trees by the content fingerprint of the archive they were decoded from.
 pub(super) struct SharedTrees {
     decoded: Mutex<WeightedLru<[u8; 32], DecodeSlot>>,
-    inline: Mutex<LruCache<[u8; 32], DecodeSlot>>,
+    inline: Mutex<WeightedLru<[u8; 32], DecodeSlot>>,
 }
 
 impl SharedTrees {
@@ -46,7 +45,7 @@ impl SharedTrees {
     pub(super) fn new(budget: usize) -> Self {
         Self {
             decoded: Mutex::new(WeightedLru::new(budget)),
-            inline: Mutex::new(LruCache::new_fixed(RESIDENT_INLINE_ARCHIVES)),
+            inline: Mutex::new(WeightedLru::new(budget)),
         }
     }
 
@@ -63,65 +62,55 @@ impl SharedTrees {
         &self,
         archive: &KlibArchive,
     ) -> Result<Arc<KlibIrModuleTrees>, SharedTreesError> {
-        let fingerprint = archive
-            .content_fingerprint()
-            .map_err(SharedTreesError::Fingerprint)?;
-        let slot = {
-            let mut decoded = lock(&self.decoded);
-            match decoded.get(&fingerprint) {
-                Some(slot) => Arc::clone(slot),
-                None => {
-                    let slot = DecodeSlot::default();
-                    decoded.insert(
-                        fingerprint,
-                        Arc::clone(&slot),
-                        retained_bytes(archive.semantic_bytes()),
-                    );
-                    slot
-                }
-            }
-        };
-        decode_once(&slot, || open_declaration_trees(archive))
+        let slot = slot_of(&self.decoded, archive, archive.semantic_bytes())?;
+        open_once(&slot, || open_declaration_trees(archive))
     }
 
-    /// The prepared-inline trees of `archive` for its public declarations, decoded once per content
-    /// generation. A failed decode is not kept.
+    /// The prepared-inline trees of `archive` for its public declarations, opened and decoded as
+    /// the ordinary trees are.
     pub(super) fn inline_declaration_trees(
         &self,
         archive: &KlibArchive,
     ) -> Result<Arc<KlibIrModuleTrees>, SharedTreesError> {
-        let fingerprint = archive
-            .content_fingerprint()
-            .map_err(SharedTreesError::Fingerprint)?;
-        let slot = {
-            let mut inline = lock(&self.inline);
-            match inline.get(&fingerprint) {
-                Some(slot) => Arc::clone(slot),
-                None => {
-                    let slot = DecodeSlot::default();
-                    inline.insert(fingerprint, Arc::clone(&slot));
-                    slot
-                }
-            }
-        };
+        let slot = slot_of(&self.inline, archive, archive.inlinable_ir_bytes())?;
         let wanted = |signature: &KlibIrSignature| matches!(signature, KlibIrSignature::Public(_));
-        decode_once(&slot, || {
-            read_inlinable_declaration_trees_where(archive, wanted)
+        open_once(&slot, || {
+            open_inlinable_declaration_trees_where(archive, wanted)
         })
     }
 }
 
-/// The slot's trees, decoding them first if no earlier open did. The slot stays locked while
-/// decoding, so an open that arrives meanwhile receives these trees instead of decoding again.
-fn decode_once(
+/// The slot `cache` keeps for `archive`'s generation, weighed by the `bytes` of its channel.
+fn slot_of(
+    cache: &Mutex<WeightedLru<[u8; 32], DecodeSlot>>,
+    archive: &KlibArchive,
+    bytes: usize,
+) -> Result<DecodeSlot, SharedTreesError> {
+    let fingerprint = archive
+        .content_fingerprint()
+        .map_err(SharedTreesError::Fingerprint)?;
+    let mut cache = lock(cache);
+    Ok(match cache.get(&fingerprint) {
+        Some(slot) => Arc::clone(slot),
+        None => {
+            let slot = DecodeSlot::default();
+            cache.insert(fingerprint, Arc::clone(&slot), retained_bytes(bytes));
+            slot
+        }
+    })
+}
+
+/// The slot's trees, opening them first if no earlier open did. The slot stays locked meanwhile,
+/// so an open that arrives then receives these trees instead of indexing the component again.
+fn open_once(
     slot: &DecodeSlot,
-    decode: impl FnOnce() -> Result<KlibIrModuleTrees, KlibIrDecodeError>,
+    open: impl FnOnce() -> Result<KlibIrModuleTrees, KlibIrDecodeError>,
 ) -> Result<Arc<KlibIrModuleTrees>, SharedTreesError> {
     let mut held = lock(slot);
     if let Some(trees) = held.as_ref() {
         return Ok(Arc::clone(trees));
     }
-    let trees = Arc::new(decode().map_err(SharedTreesError::Decode)?);
+    let trees = Arc::new(open().map_err(SharedTreesError::Decode)?);
     *held = Some(Arc::clone(&trees));
     Ok(trees)
 }

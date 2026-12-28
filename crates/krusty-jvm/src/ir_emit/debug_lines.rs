@@ -562,6 +562,15 @@ impl Emitter<'_> {
         let call_line = frame
             .call_line
             .expect("an inline frame with a call line was selected");
+        // A lambda the caller wrote in this file is the caller's own code, however many inline
+        // bodies the splice nests it in: kotlinc keeps its lines as they are. A default lambda
+        // is the callee's code and keeps its class mapping.
+        if self.ir.lambda_class_names.contains_key(&frame.function)
+            && self.ir.source_debug.is_current(frame.source)
+            && crate::lambda_classes::inline_default_owner(self.ir, frame.function).is_none()
+        {
+            return line;
+        }
         let Some((source_file, path)) =
             self.copied_inline_file(frame.function, frame.owner, frame.source)
         else {
@@ -682,6 +691,17 @@ impl Emitter<'_> {
                 )
             })
             .map_or(frame.line, u32::from)
+    }
+
+    /// A retained inline `Unit` whose call line comes from its inline provenance and which has no
+    /// source line of its own.
+    pub(super) fn has_retained_inline_unit_without_line(&self, expression: ExprId) -> bool {
+        self.ir.retains_inline_unit_line(expression)
+            && self
+                .ir
+                .inline_copy_provenance(expression)
+                .is_some_and(|provenance| provenance.iter().any(|frame| frame.call_line.is_some()))
+            && self.ir.source_line(expression).is_none()
     }
 
     pub(super) fn has_retained_mapped_inline_unit_line(&self, expression: ExprId) -> bool {
