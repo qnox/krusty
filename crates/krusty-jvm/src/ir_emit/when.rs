@@ -685,6 +685,14 @@ impl Emitter<'_> {
             }
             diverges
         } else if let Some((target, operand)) = branch_cast.and_then(|target| {
+            // A suspend function returns its conditional as an erased `Object`, which asks for no
+            // cast: the conditional's own type is what its branches are cast to.
+            let target =
+                if crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(&target)) {
+                    result_ty
+                } else {
+                    target
+                };
             // Only where the smart cast's own type is not what the consumer asks for: the cast
             // to it would be followed by a second one.
             (uncast_smart_casts
