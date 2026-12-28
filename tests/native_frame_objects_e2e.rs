@@ -398,3 +398,42 @@ fn captured_var_cells_keep_their_meaning() {
         "CapturedVarCells",
     );
 }
+
+#[test]
+fn a_captured_var_cell_held_across_a_suspension_lives_in_the_machine_unless_a_closure_keeps_it() {
+    let prelude = "import kotlin.coroutines.*\n\
+         import kotlin.coroutines.intrinsics.*\n\
+         inline fun <T> Iterable<T>.each(block: (T) -> Unit) { for (x in this) block(x) }\n\
+         var kept: (() -> Int)? = null\n\
+         suspend fun park() { suspendCoroutineUninterceptedOrReturn<Unit> { COROUTINE_SUSPENDED } }\n";
+    let Some(local) = klib_route_allocations(
+        &format!(
+            "{prelude}suspend fun sum(xs: List<Int>): Int {{ var s = 0; park(); xs.each {{ s += it }}; park(); return s }}\n\
+             fun box() = \"OK\"\n"
+        ),
+        "MachineCell",
+    ) else {
+        return;
+    };
+    let escaping = klib_route_allocations(
+        &format!(
+            "{prelude}suspend fun sum(xs: List<Int>): Int {{ var s = 0; park(); xs.each {{ s += it }}; kept = {{ s }}; park(); return s }}\n\
+             fun box() = \"OK\"\n"
+        ),
+        "MachineCellEscapes",
+    )
+    .expect("the host target was found a moment ago");
+    assert_eq!(
+        escaping,
+        local + 2,
+        "a cell nothing keeps must live in the machine"
+    );
+}
+
+#[test]
+fn captured_var_cells_held_across_suspensions_keep_their_meaning() {
+    expect_ok_everywhere(
+        include_str!("box_regressions/CapturedVarCellsAcrossASuspension.kt"),
+        "MachineCells",
+    );
+}
