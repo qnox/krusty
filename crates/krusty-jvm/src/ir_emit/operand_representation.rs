@@ -437,9 +437,9 @@ impl Emitter<'_> {
         }
         match self.ir.expr(expression) {
             IrExpr::Block {
-                stmts,
                 value: Some(result),
-            } if stmts.is_empty() => match self.erased_reference_result(*result) {
+                ..
+            } => match self.erased_reference_result(*result) {
                 Some(ErasedResult::Coerced { slot, .. }) => Some(ErasedResult::BlockValue {
                     result: *result,
                     inner: ErasedBlockValue::Coerced { slot },
