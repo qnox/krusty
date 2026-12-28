@@ -2582,6 +2582,21 @@ enum BoundCallableRefSelection {
 }
 
 impl CallableRefCandidates {
+    fn names_member(&self) -> bool {
+        self.property.is_some()
+            || self
+                .overloads
+                .iter()
+                .any(|candidate| candidate.kind == crate::libraries::FnKind::Member)
+    }
+
+    fn drop_members(&mut self) {
+        self.property = None;
+        self.method = None;
+        self.overloads
+            .retain(|candidate| candidate.kind != crate::libraries::FnKind::Member);
+    }
+
     fn none() -> Self {
         Self {
             property: None,
@@ -39633,6 +39648,23 @@ impl<'a> Checker<'a> {
                 if self.report_inner_alias_mismatch(expression, name, target, receiver_ty) {
                     return Some(Ty::Error);
                 }
+            }
+            if nullable_receiver
+                && self
+                    .callable_ref_candidates(receiver_ty, name)
+                    .names_member()
+            {
+                if self.silent_error_exprs.insert(expression) {
+                    self.diags.error(
+                        self.member_name_span(expression, name),
+                        format!(
+                            "bound callable reference cannot be created on receiver of \
+                             nullable type '{}'.",
+                            extension_receiver_ty.source_name()
+                        ),
+                    );
+                }
+                return Some(Ty::Error);
             }
             let levels = expected_function
                 .and_then(|_| ReferenceCandidateLevels::of(outer_extension_candidates.as_ref()?))?;
