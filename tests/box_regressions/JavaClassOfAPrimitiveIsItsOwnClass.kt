@@ -81,6 +81,32 @@ fun carried(start: Int): String {
     return "$also, $apply, $inlined, $cast, $taken, $branch, $tried"
 }
 
+fun converted(k: Int, c: Char, l: Long, d: Double, b: Byte, u: UInt): String {
+    val a1 = k.toLong().javaClass.name
+    val a2 = c.code.javaClass.name
+    val a3 = l.toInt().javaClass.name
+    val a4 = d.toFloat().javaClass.name
+    val a5 = k.toByte().javaClass.name
+    val a6 = k.toChar()::class.java.name
+    val a7 = b.toShort()::class.java.name
+    val a8 = b.toInt().javaClass.name
+    val a9 = (c + 1).javaClass.name
+    val a10 = k.toUInt().javaClass.name
+    val a11 = u.toInt().javaClass.name
+    val a12 = u.toULong().javaClass.name
+    val a13 = k.toLong().toInt().toByte().javaClass.name
+    return "$a1, $a2, $a3, $a4, $a5, $a6, $a7, $a8, $a9, $a10, $a11, $a12, $a13"
+}
+
+fun nothingToReturn() {}
+
+fun units(list: MutableList<Int>, flag: Boolean): String {
+    val a1 = println().javaClass.name
+    val a2 = list.clear().javaClass.name
+    val a3 = (if (flag) println() else nothingToReturn()).javaClass.name
+    return "$a1, $a2, $a3"
+}
+
 fun box(): String {
     val actual = names(Sample(1, 'c'), 1, 1, 1u, intArrayOf(1))
     val expected =
@@ -98,5 +124,13 @@ fun box(): String {
     val values = carried(2)
     val boxed = "java.lang.Integer, ".repeat(4)
     if (values != boxed + "int, int, int") return values
+    val conversions = converted(66, 'x', 5L, 1.5, 1, 3u)
+    if (conversions != "long, int, int, float, byte, char, short, int, char, " +
+        "kotlin.UInt, int, kotlin.ULong, byte"
+    ) {
+        return conversions
+    }
+    val unitNames = units(mutableListOf(1), true)
+    if (unitNames != "kotlin.Unit, kotlin.Unit, kotlin.Unit") return unitNames
     return if (log == "n") "OK" else log
 }

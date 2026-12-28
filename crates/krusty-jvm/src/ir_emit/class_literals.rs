@@ -123,8 +123,13 @@ impl super::Emitter<'_> {
                 // call or a reference array left is asked for its class at run time, and only a
                 // primitive on the stack names its own, whatever its checked type is called.
                 let boxed_by_declaration = self.is_boxed_in_kotlinc(operand);
-                let held = self.emit_slot_operand(operand, Ty::obj("java/lang/Object"), code);
-                let held = ir_ty_to_jvm(&held);
+                let object = Ty::obj("java/lang/Object");
+                let held = self.emit_slot_operand(operand, object, code);
+                let mut held = ir_ty_to_jvm(&held);
+                // A `Unit` call leaves nothing, and its value is the `kotlin.Unit` object.
+                if self.materialize_unit(held, ir_ty_to_jvm(&object), code) {
+                    held = ir_ty_to_jvm(&object);
+                }
                 let ty = self.bound_class_literal_ty(operand, held);
                 let primitive = held.is_jvm_scalar() && !boxed_by_declaration;
                 match primitive_wrapper(ty).filter(|_| primitive) {
@@ -172,21 +177,36 @@ impl super::Emitter<'_> {
 impl super::Emitter<'_> {
     /// The expression whose class a bound literal over `value` names: the coercions around it only
     /// change how the value is held, so a boxed primitive is still that primitive and a reference a
-    /// smart cast views as a primitive is still a reference. A coercion of a result that arrives
-    /// erased stays, since it is what leaves the box in its slot.
+    /// smart cast views as a primitive is still a reference. A coercion that converts a primitive
+    /// into another type is a different value, and one over a result that arrives erased is what
+    /// leaves the box in its slot.
     fn class_literal_operand(&self, mut value: ExprId) -> ExprId {
         while let IrExpr::TypeOp {
             op: IrTypeOp::ImplicitCoercion,
             arg,
+            type_operand,
             ..
         } = self.ir.expr(value)
         {
-            if self.erased_reference_result(value).is_some() {
+            if self.converts_primitive(*arg, *type_operand)
+                || self.erased_reference_result(value).is_some()
+            {
                 break;
             }
             value = *arg;
         }
         value
+    }
+
+    /// Whether viewing `value` as `target` changes which primitive it is, as `Int.toLong`, a
+    /// `Char`'s `code` or `toUInt` do.
+    fn converts_primitive(&self, value: ExprId, target: Ty) -> bool {
+        let held = self.value_ty(value);
+        if !ir_ty_to_jvm(&held).is_jvm_scalar() || !ir_ty_to_jvm(&target).is_jvm_scalar() {
+            return false;
+        }
+        let source = self.ir.logical_type(value).unwrap_or(held);
+        !source.non_null().is_ty_param() && source.non_null() != target.non_null()
     }
 
     /// Whether kotlinc holds `value` by reference although this backend may already have unboxed

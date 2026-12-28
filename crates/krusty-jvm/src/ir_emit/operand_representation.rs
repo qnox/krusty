@@ -1088,7 +1088,12 @@ impl Emitter<'_> {
     /// A Unit-valued operation leaves nothing on the stack (`V`). A reference consumer receives the
     /// `kotlin/Unit` singleton, as kotlinc's `StackValue.coerce` from `VOID_TYPE` does. Answers
     /// whether it pushed it.
-    fn materialize_unit(&mut self, source: Ty, physical: Ty, code: &mut CodeBuilder) -> bool {
+    pub(super) fn materialize_unit(
+        &mut self,
+        source: Ty,
+        physical: Ty,
+        code: &mut CodeBuilder,
+    ) -> bool {
         if source != Ty::Unit || !physical.is_reference() {
             return false;
         }
