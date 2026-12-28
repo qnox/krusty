@@ -14,10 +14,18 @@
 //! collector does not move objects, and nothing needs undoing when the coroutine throws or is
 //! cancelled: the object is plain memory of a frame that is dropped as a whole.
 
-use super::frame_objects::{frame_class, use_cannot_keep};
+use super::frame_objects::{frame_class, is_iterator_type, is_member_receiver, use_cannot_keep};
+use super::lists::{FRAME_ITERATOR_LIST_OFFSET, FRAME_ITERATOR_SIZE};
 use super::*;
 use krusty::fx_hash::{HashMap, HashSet};
 use krusty::ir::{ClassId, ExprId};
+
+/// The bytes a machine keeps for one construction or call, and the offsets in them the collector
+/// traces.
+struct Region {
+    size: u32,
+    references: Vec<u32>,
+}
 
 impl FileLowering<'_> {
     /// Append the objects each machine of this file can hold in itself to its layout.
@@ -30,19 +38,8 @@ impl FileLowering<'_> {
             }
         }
         for (class, objects) in plans {
-            let regions: Vec<(ExprId, u32, Vec<u32>)> = objects
-                .into_iter()
-                .map(|(construction, inner)| {
-                    let layout = self.model.layout(inner);
-                    (
-                        construction,
-                        layout.instance_size,
-                        layout.reference_offsets.clone(),
-                    )
-                })
-                .collect();
             let layout = &mut self.model.layouts[class as usize];
-            for (construction, size, references) in regions {
+            for (construction, Region { size, references }) in objects {
                 let offset = layout.instance_size.next_multiple_of(8);
                 layout.instance_size = offset + size;
                 layout
@@ -58,7 +55,7 @@ impl FileLowering<'_> {
 
     /// The constructions in `machine`'s `invokeSuspend` whose object it can hold, each with the
     /// class it builds. Empty for a class that is not the machine of a suspend function.
-    fn machine_objects(&self, machine: ClassId) -> Vec<(ExprId, ClassId)> {
+    fn machine_objects(&self, machine: ClassId) -> Vec<(ExprId, Region)> {
         let ir = self.ir;
         let declaration = &ir.classes[machine as usize];
         if !declaration.is_compiler_generated
@@ -126,18 +123,50 @@ impl FileLowering<'_> {
             let [construction] = values[..] else {
                 continue;
             };
-            let Some(inner) = frame_class(self, construction) else {
-                continue;
+            if let Some(inner) = frame_class(self, construction) {
+                let kept = reads.get(field).is_none_or(|uses| {
+                    uses.iter()
+                        .all(|&(read, reader)| use_cannot_keep(ir, reader, read, inner))
+                });
+                if kept {
+                    let layout = self.model.layout(inner);
+                    found.push((
+                        construction,
+                        Region {
+                            size: layout.instance_size,
+                            references: layout.reference_offsets.clone(),
+                        },
+                    ));
+                }
+            }
+            // A `for` loop's iterator, held in a field of the machine: built in place by the
+            // runtime when its list answers, and only ever the receiver of a member call.
+            let initializer = match ir.expr(construction) {
+                IrExpr::NotNullAssert { operand, .. } => *operand,
+                _ => construction,
             };
-            let kept = reads.get(field).is_none_or(|uses| {
+            let iterator_typed = declaration
+                .fields
+                .get(*field as usize)
+                .is_some_and(|declared| is_iterator_type(&declared.ty));
+            let receiver_only = reads.get(field).is_some_and(|uses| {
                 uses.iter()
-                    .all(|&(read, reader)| use_cannot_keep(ir, reader, read, inner))
+                    .all(|&(read, reader)| is_member_receiver(ir, reader, read))
             });
-            if kept {
-                found.push((construction, inner));
+            if matches!(ir.expr(initializer), IrExpr::Call { .. })
+                && iterator_typed
+                && receiver_only
+            {
+                found.push((
+                    initializer,
+                    Region {
+                        size: FRAME_ITERATOR_SIZE,
+                        references: vec![FRAME_ITERATOR_LIST_OFFSET],
+                    },
+                ));
             }
         }
-        found.sort_unstable();
+        found.sort_unstable_by_key(|(construction, _)| *construction);
         found
     }
 }
@@ -170,11 +199,7 @@ impl BodyLowering<'_, '_, '_> {
         size: u32,
         offset: u32,
     ) -> Result<Value, Unsupported> {
-        let Some(&(variable, _)) = self.values.get(&0) else {
-            return Err("an embedded object outside its machine".into());
-        };
-        let machine = self.builder.use_var(variable);
-        let object = self.builder.ins().iadd_imm_s(machine, i64::from(offset));
+        let object = self.machine_region(offset)?;
         let zero = self.builder.ins().iconst(types::I64, 0);
         for at in (8..size.max(8).next_multiple_of(8)).step_by(8) {
             self.builder.ins().store(trusted(), zero, object, at as i32);
@@ -182,5 +207,14 @@ impl BodyLowering<'_, '_, '_> {
         let header = self.data_address(descriptor);
         self.builder.ins().store(trusted(), header, object, 0);
         Ok(object)
+    }
+
+    /// The address `offset` bytes into the machine instance this body runs on.
+    pub(super) fn machine_region(&mut self, offset: u32) -> Result<Value, Unsupported> {
+        let Some(&(variable, _)) = self.values.get(&0) else {
+            return Err("a machine region outside its machine".into());
+        };
+        let machine = self.builder.use_var(variable);
+        Ok(self.builder.ins().iadd_imm_s(machine, i64::from(offset)))
     }
 }

@@ -309,3 +309,54 @@ fn objects_held_across_suspensions_keep_their_fields_and_identity() {
         "MachineObjects",
     );
 }
+
+/// Calls from the program's own code to the runtime function `symbol`.
+fn calls_to(object: &[u8], symbol: &str) -> usize {
+    let file = object::File::parse(object).expect("the native object parses");
+    let mut count = 0;
+    for section in file.sections() {
+        for (_, relocation) in section.relocations() {
+            let RelocationTarget::Symbol(index) = relocation.target() else {
+                continue;
+            };
+            if file
+                .symbol_by_index(index)
+                .and_then(|candidate| candidate.name())
+                .is_ok_and(|name| name == symbol)
+            {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+#[test]
+fn a_loop_iterator_held_across_a_suspension_is_built_in_the_machine() {
+    let source = "import kotlin.coroutines.*\n\
+         import kotlin.coroutines.intrinsics.*\n\
+         suspend fun park() { suspendCoroutineUninterceptedOrReturn<Unit> { COROUTINE_SUSPENDED } }\n\
+         suspend fun walk(xs: List<Int>): Int { var sum = 0; for (x in xs) { park(); sum += x }; return sum }\n\
+         fun box() = \"OK\"\n";
+    let Some(target) = NativeTarget::host() else {
+        return;
+    };
+    let objects = super::common::native_objects(&[("MachineIterator", source)], target, None)
+        .unwrap_or_else(|outcome| panic!("MachineIterator: {outcome:?}"));
+    let built_in_place: usize = objects
+        .iter()
+        .map(|object| calls_to(object, "kt_iterable_iterator_in_frame"))
+        .sum();
+    assert!(
+        built_in_place >= 1,
+        "the loop's iterator was not built in place"
+    );
+}
+
+#[test]
+fn loop_iterators_held_across_suspensions_stay_alive_and_correct() {
+    expect_ok_everywhere(
+        include_str!("box_regressions/LoopIteratorHeldAcrossASuspension.kt"),
+        "MachineLoopIterators",
+    );
+}

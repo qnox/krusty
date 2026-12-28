@@ -63,6 +63,51 @@ impl BodyLowering<'_, '_, '_> {
                 pending.push(child);
             });
         }
+        Self {
+            declarations,
+            uses,
+            assigned,
+            types,
+        }
+    }
+
+    fn is_iterator_typed(&self, slot: u32) -> bool {
+        self.types.get(&slot).is_some_and(is_iterator_type)
+    }
+}
+
+/// Whether `ty` is one of the standard iterator interfaces, whose members none stores the
+/// iterator it is called on.
+pub(super) fn is_iterator_type(ty: &Ty) -> bool {
+    ty.non_null().obj_internal().is_some_and(|name| {
+        [
+            "Iterator",
+            "MutableIterator",
+            "ListIterator",
+            "MutableListIterator",
+        ]
+        .iter()
+        .any(|candidate| name.matches(&format!("kotlin/collections/{candidate}")))
+    })
+}
+
+/// Whether `reader` uses the iterator `read` only as the receiver of a member call.
+pub(super) fn is_member_receiver(ir: &krusty::ir::IrFile, reader: ExprId, read: ExprId) -> bool {
+    matches!(
+        ir.expr(reader),
+        IrExpr::Call { dispatch_receiver: Some(receiver), args, .. }
+            if *receiver == read && !args.contains(&read)
+    )
+}
+
+impl BodyLowering<'_, '_, '_> {
+    /// The constructions in `body` whose object may live in this frame, each with the local it
+    /// initializes.
+    pub(super) fn frame_constructions(
+        &self,
+        body: ExprId,
+        locals: &LocalUses,
+    ) -> HashMap<ExprId, u32> {
         let mut constructions = HashMap::default();
         for (slot, inits) in declarations {
             let [Some(construction)] = inits[..] else {
@@ -139,15 +184,10 @@ impl BodyLowering<'_, '_, '_> {
                 continue;
             }
             let only_member_receiver = locals.uses.get(&slot).is_some_and(|uses| {
-                uses.iter().all(|&(read, reader)| {
-                    matches!(
-                        ir.expr(reader),
-                        IrExpr::Call { dispatch_receiver: Some(receiver), args, .. }
-                            if *receiver == read && !args.contains(&read)
-                    )
-                })
+                uses.iter()
+                    .all(|&(read, reader)| is_member_receiver(ir, reader, read))
             });
-            if only_member_receiver && locals.is_iterator_typed(ir, slot) {
+            if only_member_receiver && locals.is_iterator_typed(slot) {
                 calls.insert(init);
             }
         }
