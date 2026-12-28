@@ -6,7 +6,8 @@
 use super::common;
 use super::diagnostics_parity_support::errors;
 
-const MODIFIER_FORM: &str = "calls in the form of 'suspend {}' are deprecated because 'suspend' in \
+const MODIFIER_FORM: &str =
+    "calls in the form of 'suspend {}' are deprecated because 'suspend' in \
     this context will have the meaning of a modifier. Surround the lambda with parentheses: \
     'suspend({ ... })'.";
 const NON_MODIFIER_FORM: &str = "'suspend' function can only be called in the form of a modifier \
