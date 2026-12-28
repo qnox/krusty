@@ -90,6 +90,13 @@ impl Emitter<'_> {
             self.emit_value(value, code);
             self.erased_results.remove(&value);
             self.value_ty(value)
+        } else if let Some(boxed) = self
+            .smart_cast_box_read(value)
+            .filter(|_| ir_ty_to_jvm(&jt).is_reference())
+        {
+            self.emit_consumed_operand(boxed, code)
+        } else if let Some(uncast) = self.reference_slot_operand(value, jt) {
+            self.emit_consumed_operand(uncast, code)
         } else {
             self.emit_consumed_operand(value, code)
         };
@@ -183,7 +190,16 @@ impl Emitter<'_> {
         // still occupies the declaration's erased bound. Let this consumer choose whether that
         // bound needs narrowing; eagerly emitting the coercion can cast `Comparable` to `String`
         // and then back to `Comparable` for a function that returns the bound itself.
+        if let Some(boxed) = self
+            .smart_cast_box_read(expression)
+            .filter(|_| ir_ty_to_jvm(&expected).is_reference())
+        {
+            let source = self.emit_consumed_operand(boxed, code);
+            self.coerce_reference_on_stack(source, expected, code);
+            return;
+        }
         let mut distributed = false;
+        let target = ir_ty_to_jvm(&expected);
         let source = if self.consumer_narrows_erased_result(expression, expected) {
             self.emit_consumed_operand(expression, code)
         } else if let Some(operand) = (ir_ty_to_jvm(&expected).is_reference()
@@ -198,11 +214,20 @@ impl Emitter<'_> {
             // declared type: the value is cast once, to what the consumer needs.
             distributed = self.emit_value_distributing(operand, expected, code);
             self.value_ty(operand)
+        } else if let Some(uncast) = self.reference_slot_operand(expression, target) {
+            if self.emit_erased_suspension_result(uncast, target, code) {
+                return;
+            }
+            if self.conditional_distributing_to(uncast, target).is_some() {
+                distributed = self.emit_value_distributing(uncast, expected, code);
+                self.value_ty(uncast)
+            } else {
+                self.emit_consumed_operand(uncast, code)
+            }
         } else {
             distributed = self.emit_value_distributing(expression, expected, code);
             self.value_ty(expression)
         };
-        let target = ir_ty_to_jvm(&expected);
         if distributed {
             return;
         }
@@ -1131,7 +1156,7 @@ impl Emitter<'_> {
     /// Whether `ty` is a boxed value-class or nullable unsigned wrapper whose erased JVM type
     /// (`ir_ty_to_jvm`) directly names that box class (excluding primitive-array value classes
     /// such as `kotlin/UIntArray`, whose erased descriptor is the array carrier `[I`).
-    fn is_boxed_reference_target(&self, ty: Ty) -> bool {
+    pub(super) fn is_boxed_reference_target(&self, ty: Ty) -> bool {
         if ty.is_nullable() && ty.non_null().is_unsigned() {
             return true;
         }
