@@ -176,6 +176,8 @@ impl Emitter<'_> {
             discard_after_scope,
         } = self.emit_open_block_with_frame_body(input, terminal_target, entry, code);
         let mut discard_after_frame = discard_after_frame;
+        self.operand_lines.frame_joined_only_by_jumps =
+            code.is_dead() && self.unit_lambda_brace_depth() > brace_join_depth;
         if discard_after_frame.is_some() && self.active_safe_call_selector_contains(block) {
             // The guard restores the caller's line after the copied selector discards its result.
             if let Some(words) = discard_after_frame.take() {
@@ -270,6 +272,7 @@ impl Emitter<'_> {
         if let Some(frame_depth) = lambda_body_frame {
             self.copied_frames.body_locals.pop_lambda_frame(frame_depth);
         }
+        self.operand_lines.frame_joined_only_by_jumps = false;
         self.block_depth -= 1;
         self.restore_slot_scope(saved, code);
         self.release_reserved_inline_stack(reserved_inline_stack);
@@ -1829,7 +1832,11 @@ impl Emitter<'_> {
             // A `nop` stays on the resumed line of a method the transformer does not take: after
             // a `Unit` lambda kotlinc's `getstatic Unit.INSTANCE; pop` leaves one where its
             // pop-backward step removes the pair, and this frame never materializes that result.
-            if !self.transformer_owns_method() {
+            // Where only local returns reach the join, that `nop` is the one kotlinc's inliner
+            // writes for the lambda's final return: it has the resumed line to itself.
+            let joined_by_jumps =
+                std::mem::take(&mut self.operand_lines.frame_joined_only_by_jumps);
+            if !self.transformer_owns_method() || joined_by_jumps {
                 code.nop();
             }
         }
