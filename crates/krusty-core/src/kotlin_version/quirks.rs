@@ -1284,7 +1284,8 @@ quirks! {
     /// kotlinc on the JVM keeps no null check on a cast of a nullable boxed value class to a
     /// non-null supertype (`ic as Any` with `ic: ICInt?`): a `null` passes as the `Any` result,
     /// where Kotlin/Native throws `NullPointerException`, as the language rule for a cast to a
-    /// non-null type says. Fixed, the cast keeps its null check.
+    /// non-null type says. The same goes for a cast back from a nullable supertype
+    /// (`ic as Any? as ICInt`). Fixed, the cast keeps its null check.
     NullableBoxedValueClassCastToSupertypeKeepsNull {
         since: None,
         fixed_in: None,
