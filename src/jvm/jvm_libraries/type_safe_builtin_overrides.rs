@@ -8,6 +8,9 @@
 //! class's own supertypes (`Deque<E>.contains(element: E)`). The provider applies the same rule
 //! while the method is still a classfile member, so core resolution sees one Kotlin declaration
 //! shape whichever classifier, Java or Kotlin, declared it.
+//!
+//! The override takes the declaration's result nullability too: `TreeMap.get` answers `V?`, as
+//! `Map.get` does, unless Java annotates the method's result.
 
 use super::java_nullability::java_type_nullability;
 use super::{parse_class_gsig, JvmLibraries};
@@ -24,6 +27,7 @@ pub(super) struct JavaMethod<'a> {
     pub(super) name: &'a str,
     pub(super) descriptor: &'a str,
     pub(super) parameter_nullability: &'a [Option<JavaNullability>],
+    pub(super) return_nullability: Option<JavaNullability>,
 }
 
 /// A Java method read as the override of a type-safe builtin declaration.
@@ -34,6 +38,8 @@ pub(super) struct TypeSafeOverride {
     /// on its own: kotlinc hides the erased `contains(Object)` of `Collection<String>` beside an
     /// explicit `contains(String)`, so a call sees one candidate.
     pub(super) hidden: bool,
+    /// The declaration's result is nullable and Java states nothing about the method's.
+    pub(super) nullable_result: bool,
 }
 
 fn is_shadowed_by_explicit_declaration(
@@ -93,6 +99,13 @@ impl JvmLibraries {
         if declaration.hidden {
             return true;
         }
+        if declaration.nullable_result {
+            let nullable = |ty| java_type_nullability(ty, Some(JavaNullability::Nullable));
+            member.ret = nullable(member.ret);
+            if let Some(signature) = member.generic_sig.as_mut() {
+                signature.ret = nullable(signature.ret);
+            }
+        }
         member
             .generic_sig
             .get_or_insert_with(|| GenericSig {
@@ -117,13 +130,13 @@ impl JvmLibraries {
         name: &str,
         descriptor: &str,
     ) -> Option<(TypeName, String)> {
-        if let Some((declaration, _)) = self.type_safe_builtin_declaration(owner, name, descriptor)
+        if let Some((declaration, ..)) = self.type_safe_builtin_declaration(owner, name, descriptor)
         {
             return Some((declaration, descriptor.to_owned()));
         }
         let erased = generic_erasure(descriptor).filter(|erased| erased != descriptor)?;
         let class = self.cp.find_name(owner)?;
-        let (declaration, _) = self.type_safe_builtin_declaration(owner, name, &erased)?;
+        let (declaration, ..) = self.type_safe_builtin_declaration(owner, name, &erased)?;
         let applied = self.type_safe_builtin_override_params(
             &class,
             &self.member_class_formal_bounds(&class),
@@ -131,6 +144,7 @@ impl JvmLibraries {
                 name,
                 descriptor: &erased,
                 parameter_nullability: &[],
+                return_nullability: None,
             },
         )?;
         takes_erasure_of(descriptor, &applied.params).then_some((declaration, erased))
@@ -147,7 +161,7 @@ impl JvmLibraries {
         class_bounds: &crate::fx_hash::HashMap<String, Ty>,
         method: JavaMethod<'_>,
     ) -> Option<TypeSafeOverride> {
-        let (declaration_owner, parameters) =
+        let (declaration_owner, parameters, result) =
             self.type_safe_builtin_declaration(class.this_class, method.name, method.descriptor)?;
         let formals = class
             .signature
@@ -206,7 +220,11 @@ impl JvmLibraries {
             })
             .collect::<Vec<_>>();
         let hidden = is_shadowed_by_explicit_declaration(class, &method, &params);
-        Some(TypeSafeOverride { params, hidden })
+        Some(TypeSafeOverride {
+            params,
+            hidden,
+            nullable_result: result.is_nullable() && method.return_nullability.is_none(),
+        })
     }
 
     /// The Kotlin collection declaration with a special generic signature that a method named
@@ -218,7 +236,7 @@ impl JvmLibraries {
         class: TypeName,
         name: &str,
         descriptor: &str,
-    ) -> Option<(TypeName, Vec<Ty>)> {
+    ) -> Option<(TypeName, Vec<Ty>, Ty)> {
         let mut seen = crate::fx_hash::HashSet::default();
         let mut pending = std::collections::VecDeque::from([class]);
         while let Some(owner) = pending.pop_front() {
@@ -249,7 +267,7 @@ impl JvmLibraries {
         face: TypeName,
         name: &str,
         descriptor: &str,
-    ) -> Option<(TypeName, Vec<Ty>)> {
+    ) -> Option<(TypeName, Vec<Ty>, Ty)> {
         let mut seen = crate::fx_hash::HashSet::default();
         let mut pending = std::collections::VecDeque::from([face]);
         while let Some(current) = pending.pop_front() {
@@ -276,7 +294,8 @@ impl JvmLibraries {
                     )
                     .is_some()
             }) {
-                return Some((current, declaration.generic_sig.params));
+                let signature = declaration.generic_sig;
+                return Some((current, signature.params, signature.ret));
             }
             pending.extend(self.cp.builtin_supertypes_name(current).iter_ids());
         }
