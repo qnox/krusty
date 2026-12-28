@@ -2823,11 +2823,58 @@ fn flexible_lambda_inputs(
 
 /// Whether the callable type a lambda argument is checked against has a `Unit` result, which puts
 /// the lambda's last expression in statement position. Ordinary and safe calls share this rule.
-pub(super) fn expects_unit_result(expected: Option<Ty>) -> bool {
+fn expects_unit_result(expected: Option<Ty>) -> bool {
     expected.is_some_and(|expected| {
         matches!(
             expected.non_null().kind(),
             TyKind::Fun(signature) if signature.ret == Ty::Unit
         )
     })
+}
+
+/// Whether the callable type expected at argument `index` has a `Unit` result.
+pub(super) fn unit_result_at(types: Option<&Vec<Option<Ty>>>, index: usize) -> bool {
+    expects_unit_result(types.and_then(|types| types.get(index)).copied().flatten())
+}
+
+impl Checker<'_> {
+    /// The lambda of a safe call that no receiver or context parameter shapes, with the same
+    /// result handling as the call written without `?.`: a result the shape fixed bounds the
+    /// lambda's tail, and a `Unit` result puts it in statement position.
+    pub(super) fn check_plain_lambda_of_safe_call(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        lambda: ExprId,
+        param_types: &[Ty],
+        (shape, argument, call, expected_types): (
+            Option<&crate::symbol_resolver::LambdaCallShape>,
+            usize,
+            ExprId,
+            Option<&Vec<Option<Ty>>>,
+        ),
+        label: Option<&str>,
+    ) -> Ty {
+        if let Some(TyKind::Fun(signature)) = shape
+            .and_then(|shape| shape.fixed_expected_types.as_ref())
+            .and_then(|types| types.get(argument))
+            .copied()
+            .flatten()
+            .map(|expected| expected.non_null().kind())
+        {
+            return self.check_shaped_lambda_literal(
+                scope,
+                lambda,
+                (signature, param_types),
+                (shape, argument, call),
+                label,
+            );
+        }
+        self.check_lambda_with_types_and_return(
+            scope,
+            lambda,
+            param_types,
+            unit_result_at(expected_types, argument),
+            label,
+        )
+    }
 }

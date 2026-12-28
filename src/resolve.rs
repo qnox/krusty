@@ -8633,14 +8633,10 @@ impl<'a> Checker<'a> {
                                     // POSITION. Only the declared result says whether the last
                                     // expression is a statement, which is what makes a trailing
                                     // `when` with no `else` legal in a `T.() -> Unit` builder block.
-                                    let coerce_return_to_unit =
-                                        lambda_call_shapes::expects_unit_result(
-                                            ext_callable_types
-                                                .as_ref()
-                                                .and_then(|types| types.get(i))
-                                                .copied()
-                                                .flatten(),
-                                        );
+                                    let coerce_return_to_unit = lambda_call_shapes::unit_result_at(
+                                        ext_callable_types.as_ref(),
+                                        i,
+                                    );
                                     if let Some(checked) =
                                         explicit_receiver.check_lambda(c, scope, a, i)
                                     {
@@ -35487,33 +35483,11 @@ impl<'a> Checker<'a> {
                                 Some(name),
                             )
                         } else {
-                            // The same result handling as the call written without `?.`: a result
-                            // the shape fixed bounds the lambda's tail, and a `Unit` result puts it
-                            // in statement position.
-                            if let Some(TyKind::Fun(signature)) = shape
-                                .as_ref()
-                                .and_then(|shape| shape.fixed_expected_types.as_ref())
-                                .and_then(|types| types.get(i))
-                                .copied()
-                                .flatten()
-                                .map(|expected| expected.non_null().kind())
-                            {
-                                return self.check_shaped_lambda_literal(
-                                    scope,
-                                    x,
-                                    (signature, pt),
-                                    (shape.as_ref(), i, call),
-                                    Some(name),
-                                );
-                            }
-                            let coerce_return_to_unit = lambda_call_shapes::expects_unit_result(
-                                expected_types.and_then(|types| types.get(i)).copied().flatten(),
-                            );
-                            self.check_lambda_with_types_and_return(
+                            self.check_plain_lambda_of_safe_call(
                                 scope,
                                 x,
                                 pt,
-                                coerce_return_to_unit,
+                                (shape.as_ref(), i, call, expected_types),
                                 Some(name),
                             )
                         }
