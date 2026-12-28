@@ -80,6 +80,14 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         };
         let classifier = self.file.classifiers.classifier(owner)?;
         let identity = classifier.klib_identity.as_ref()?;
+        // A class this unit declares dispatches through its own table; only a class published by
+        // another unit enters the published one.
+        if self.file.ir.class_id_by_name(owner).is_some_and(|class| {
+            self.file.ir.classes[class as usize].ownership
+                != krusty::ir::ClassOwnership::EarlierUnit
+        }) {
+            return None;
+        }
         if fact
             .klib_body_class_contract
             .as_ref()
