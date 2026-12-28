@@ -97,6 +97,13 @@ compare-and-swap, and the holder takes it back on return if nobody did. A waiter
 lock for a few microseconds before it sleeps, and the holder wakes no sleeper while one looks. Without
 this every short foreign call (a socket read or write) sleeps and wakes a thread across cores.
 
+A thread inside an initializer that publishes state before it has built it (a singleton, a file's
+properties, a class's statics, enum entries) does not yield the lock at a poll. A foreign call in it
+does release the lock, since the call may wait for another thread. A thread that reads that state
+while the initializer's thread is away waits for the initializer to end, as in Kotlin/Native, where
+only the threads that touch the same declaration wait; the thread inside it reads its own half-built
+state. A read of built state pays one load of `kt_blocked_inits`.
+
 Rules for new runtime code:
 
 1. A new mutable global gets a row in `state.tsv` with the tag that is true now; prefer `thread`,

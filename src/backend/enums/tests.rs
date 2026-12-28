@@ -238,6 +238,20 @@ fn every_use_of_an_enum_of_this_file_is_realized() {
     );
 }
 
+#[test]
+fn an_enums_initialized_flag_is_carried_by_its_slot() {
+    let ir = lowered(colors());
+    for name in ["Color", "Shade"] {
+        let flag = ir.enum_initialized_flags[&class(&ir, name)];
+        let slot = &ir.statics[flag as usize];
+        assert_eq!(
+            (slot.name.as_str(), slot.ty),
+            (format!("{name}$initialized").as_str(), Ty::Boolean)
+        );
+    }
+    assert_eq!(ir.enum_initialized_flags.len(), 2);
+}
+
 /// The constants an initializer's build constructs, in order: each one's published slot, name,
 /// ordinal and construction.
 fn constructed(ir: &IrFile, build: &[ExprId]) -> Vec<(u32, String, u32, ExprId)> {

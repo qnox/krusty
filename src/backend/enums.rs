@@ -75,6 +75,8 @@ struct Realized {
     /// Builds every constant, then `entries` under [`Contract::KotlinNative`], then the companion,
     /// when the enum is not built yet.
     initializer: FunId,
+    /// The static slot of the flag the initializer sets once the enum is built.
+    initialized_flag: u32,
     /// `values()`: a fresh array of the constants.
     values: FunId,
     /// `valueOf(name)`: the constant of that name, or the target's failure.
@@ -245,6 +247,8 @@ pub fn realize(
         )?;
         let enum_class = initializer::build(ir, class, contract, entries_list);
         ir.enum_initializers.insert(class, enum_class.initializer);
+        ir.enum_initialized_flags
+            .insert(class, enum_class.initialized_flag);
         let classifier = ir.classes[class as usize].fq_name_id();
         for (member, entry) in [
             (StaticMember::Values, enum_class.values),

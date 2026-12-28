@@ -87,4 +87,7 @@ workers	kt_worker_exits	atomic	futex word advanced with C11 atomics
 workers	kt_workers	lock	worker registry
 threads	kt_holder_away	atomic	true while the lock holder is inside a foreign call: a waiting thread takes the lock from it with one compare-and-swap
 threads	kt_spinners	atomic	count of threads looking for the lock before they sleep; the holder wakes no sleeper while it is above zero
+threads	kt_blocked_inits	atomic	threads away in a foreign call they made inside an initializer; compiled reads of initializer state load it and call kt_initializer_wait when it is not zero
+threads	kt_init_epoch	atomic	bumped when an initializer ends while threads wait for one; the futex word they sleep on
+threads	kt_init_waiters	atomic	threads waiting for an initializer to end
 threads	kt_timed_waiter	atomic	one when a sleeping thread times its wait and so alone asks the holder to hand the lock over

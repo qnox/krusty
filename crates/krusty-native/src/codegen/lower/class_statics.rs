@@ -143,6 +143,7 @@ impl<'a> FileLowering<'a> {
             };
             let signature = self.signature_of(&[], Ty::Unit)?;
             self.emit_function(function, signature, Ty::Unit, &name, &mut |body, _| {
+                let retry = body.retry_point();
                 body.check_failed_class_initialization(class)?;
                 let flag_address = body.data_address(flag);
                 let state = body
@@ -169,7 +170,11 @@ impl<'a> FileLowering<'a> {
                         STATICS_STARTED,
                     )
                 };
-                body.builder.ins().brif(skip, done, &[], run, &[]);
+                let settled = body.builder.create_block();
+                body.builder.ins().brif(skip, settled, &[], run, &[]);
+                body.continue_in(settled);
+                let key = body.data_address(flag);
+                body.settled_initializer(key, done, retry)?;
 
                 body.continue_in(run);
                 if phase == StaticsPhase::BeforeCompanion {
@@ -180,7 +185,7 @@ impl<'a> FileLowering<'a> {
                 body.builder
                     .ins()
                     .store(trusted(), started, flag_address, 0);
-                body.guard_class_initialization(class, &mut |body| {
+                body.guard_class_initialization(class, flag_address, &mut |body| {
                     for &(slot, ty, init) in &declarations {
                         let Some(init) = init else {
                             continue;
@@ -396,11 +401,12 @@ impl BodyLowering<'_, '_, '_> {
     fn guard_class_initialization(
         &mut self,
         class: ClassId,
+        key: Value,
         initialize: &mut dyn FnMut(&mut Self) -> Result<(), Unsupported>,
     ) -> Result<(), Unsupported> {
-        // A class's statics are published as they are built, so a thread inside them keeps the
-        // lock until they are done.
-        self.initializing_under_the_lock(&mut |body| {
+        // A class's statics are published as they are built, so a thread that reads them while
+        // another is away inside them waits for it.
+        self.initializing_under_the_lock(key, &mut |body| {
             if body.class_initialization_failure_flag(class).is_none() {
                 return initialize(body);
             }

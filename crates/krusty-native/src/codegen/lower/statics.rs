@@ -172,6 +172,7 @@ impl<'a> FileLowering<'a> {
         self.emit_function(id, void, Ty::Unit, &name, &mut |body, _| {
             const INITIALIZING: i64 = 1;
             const FAILED: i64 = 2;
+            let retry = body.retry_point();
             let address = body.data_address(flag);
             let state = body.builder.ins().load(types::I8, trusted(), address, 0);
             if statics.is_some() {
@@ -186,7 +187,11 @@ impl<'a> FileLowering<'a> {
             let run = body.builder.create_block();
             let done = body.builder.create_block();
             let already = body.builder.ins().icmp_imm_u(IntCC::NotEqual, state, 0);
-            body.builder.ins().brif(already, done, &[], run, &[]);
+            let settled = body.builder.create_block();
+            body.builder.ins().brif(already, settled, &[], run, &[]);
+            body.continue_in(settled);
+            let key = body.data_address(flag);
+            body.settled_initializer(key, done, retry)?;
             body.continue_in(run);
             let address = body.data_address(flag);
             let started = body.builder.ins().iconst(types::I8, INITIALIZING);
@@ -198,7 +203,7 @@ impl<'a> FileLowering<'a> {
                 };
                 // The flag says "under way" before the initializers have run, so no other thread
                 // may take the lock and read a property that is not set yet.
-                body.initializing_under_the_lock(&mut |body| {
+                body.initializing_under_the_lock(address, &mut |body| {
                     body.undone_on_failure(call, &mut |body| {
                         let address = body.data_address(flag);
                         let failed = body.builder.ins().iconst(types::I8, FAILED);
