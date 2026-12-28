@@ -169,9 +169,9 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.23.5
-      - name: the site reads the quirk table
-        id: quirk_table
-        run: scripts/check-quirk-table.sh
+      - name: the site builds and its tests pass
+        id: site
+        run: scripts/check-site.sh
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: 1.100.0
@@ -202,7 +202,7 @@ jobs:
           || steps.gradle_wrappers.outcome == 'failure' || steps.binary_files.outcome == 'failure'
           || steps.action_pins.outcome == 'failure'
           || steps.jdk_pins.outcome == 'failure' || steps.cache_writers.outcome == 'failure'
-          || steps.quirk_table.outcome == 'failure'
+          || steps.site.outcome == 'failure'
           || steps.outcome_lists.outcome == 'failure'
           || steps.lint.outcome == 'failure')
         run: echo "check-failed=true" >> "$GITHUB_OUTPUT"
