@@ -70,7 +70,9 @@ fn annotation_default_value(default: crate::libraries::DefaultValue) -> FirAnnot
             classifier,
             name: name.into_boxed_str(),
         },
-        DefaultValue::KClass(classifier) => FirAnnotationDefaultValue::KClass(classifier),
+        DefaultValue::KClass(classifier) => FirAnnotationDefaultValue::KClass(
+            crate::libraries::function_classifiers::class_literal_classifier(classifier),
+        ),
         DefaultValue::Array {
             array_type,
             elements,

@@ -16,7 +16,6 @@ use crate::ir::{
     Callee, ExprId, IrCheckedArgument, IrConst, IrContextArgumentRole, IrDebugLocalProvenance,
     IrExpr, IrInlineLocalRole, IrTypeOp,
 };
-use crate::libraries::function_classifiers::class_literal_classifier;
 use crate::types::{Ty, TypeName};
 
 use super::checked_arguments::{
@@ -1656,11 +1655,11 @@ impl BodyLowering<'_> {
                     self_receiver: None,
                 }))
             }
-            FirAnnotationDefaultValue::KClass(ty) => {
+            FirAnnotationDefaultValue::KClass(classifier) => {
                 Some(self.ir.add_expr(IrExpr::KClassLiteral {
-                    classifier: Some(class_literal_classifier(*ty)),
+                    classifier: Some(*classifier),
                     value: None,
-                    type_argument: ty.ty_param_name().is_some(),
+                    type_argument: classifier.ty_param_name().is_some(),
                 }))
             }
             FirAnnotationDefaultValue::Array {
