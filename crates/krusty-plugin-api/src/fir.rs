@@ -20,6 +20,9 @@ pub enum ClassKind {
     Object,
     Enum,
     Annotation,
+    /// An object expression, or an enum entry's body. A transformer is asked about its members and
+    /// not about the object itself.
+    AnonymousObject,
 }
 
 /// A declaration's modality. `None` where a declaration states none and kotlinc's default applies.
@@ -37,6 +40,8 @@ pub enum Visibility {
     Internal,
     Protected,
     Private,
+    /// A class declared in a body.
+    Local,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,7 +68,12 @@ pub struct MemberHeader {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClassHeader {
+    /// The identity other headers refer to it by. A class declared in a body has one the compiler
+    /// made up, so that two of them never share it.
     pub name: ClassName,
+    /// For a class declared in a body, and a class nested in one: the names the source writes,
+    /// outermost first. A transformer sees it as kotlinc's local class of that name.
+    pub local_name: Option<Vec<String>>,
     pub kind: ClassKind,
     pub visibility: Visibility,
     pub modality: Option<Modality>,
