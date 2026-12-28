@@ -383,6 +383,33 @@ pub(super) fn used_names(file: &File, expression: ExprId, outer: &HashSet<String
         .collect()
 }
 
+/// Every name from `outer` the members and constructors of `class` read, in stable spelling
+/// order. A parameter or local of the class's own hides the enclosing value of that spelling.
+pub(super) fn class_used_names(
+    file: &File,
+    class: &ClassDecl,
+    outer: &HashSet<String>,
+) -> Vec<String> {
+    let mut names = outer.iter().collect::<Vec<_>>();
+    names.sort();
+    names
+        .into_iter()
+        .filter(|name| {
+            lexical_uses_any(
+                file,
+                CaptureUseRoot::Class {
+                    class,
+                    base_arguments: &class.base_args,
+                },
+                &std::iter::once((*name).clone()).collect(),
+                false,
+                None,
+            )
+        })
+        .cloned()
+        .collect()
+}
+
 /// Whether a property initializer or delegate reads an enclosing value with the property's own
 /// spelling. Kotlin keeps the declaration being initialized out of that value lookup: in
 /// `fun f(x: Int) = object { val x: Int = x }`, the right-hand `x` is the lexical parameter.
