@@ -190,13 +190,24 @@ impl<'a> BodyLowering<'a> {
             enclosing_returns,
         )?;
         self.ir.functions[implementation as usize].body = Some(body);
-        Ok(self.ir.add_expr(IrExpr::Lambda {
+        let lambda = self.ir.add_expr(IrExpr::Lambda {
             impl_fn: implementation,
             arity,
             captures: operands,
             sam: None,
             inline_body: None,
-        }))
+        });
+        // The scope that declares the closure is the body that writes it, as for a source lambda:
+        // a reified operation in it belongs to the template of the declaration that owns that body.
+        let enclosure = if self.nested_closure {
+            crate::ir::IrEnclosure::Lambda(self.function.function)
+        } else {
+            crate::ir::IrEnclosure::Function(self.function.function)
+        };
+        self.ir
+            .callable_reference_enclosures
+            .insert(lambda, enclosure);
+        Ok(lambda)
     }
 
     /// The enclosing values the lifted closure or local function `function` captures, in the
@@ -406,6 +417,7 @@ impl<'a> BodyLowering<'a> {
         lowering.object_members = self.object_members.clone();
         lowering.local_classes = self.local_classes.clone();
         lowering.local_functions = self.local_functions.clone();
+        lowering.nested_closure = true;
         lowering.body(statements)
     }
 

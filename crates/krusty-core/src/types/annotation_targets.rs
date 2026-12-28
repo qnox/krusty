@@ -163,8 +163,9 @@ pub struct AnnotationTargets {
     targets: [KotlinTarget; 15],
     len: u8,
     /// Whether an application written on a property may land on the PROPERTY itself. Java has no
-    /// properties, so kotlinc places a bare Java annotation on the parameter or backing field
-    /// instead, even where its default targets list `property`.
+    /// properties, so a Java `@Target` never names one and kotlinc places the annotation on the
+    /// parameter or backing field. A Java annotation without `@Target` keeps the default targets,
+    /// the property among them.
     property_site: bool,
     /// Whether these are kotlinc's `DEFAULT_TARGET_SET`, which also holds the `backing field`
     /// target no `AnnotationTarget` entry names. It shows only in diagnostics.
@@ -305,7 +306,7 @@ impl AnnotationTargets {
             targets
         };
         targets.push(KotlinTarget::Expression);
-        targets.property_site = false;
+        targets.property_site = element_types.is_empty();
         targets
     }
 
@@ -533,7 +534,7 @@ mod tests {
     }
 
     #[test]
-    fn normalized_java_default_targets_select_parameter_and_field_not_property() {
+    fn a_java_annotation_without_a_target_selects_parameter_and_property() {
         use super::{PropertyAnnotationDefaultTargetMode as Mode, PropertyAnnotationSite as Site};
         let selected = AnnotationTargets::java(&[]).property_declaration_sites(
             super::PropertyAnnotationHost {
@@ -545,6 +546,21 @@ mod tests {
         );
         assert_eq!(
             selected,
+            super::PropertyAnnotationSites(
+                (1 << Site::ValueParameter as u8) | (1 << Site::Property as u8)
+            )
+        );
+        let declared = AnnotationTargets::java(&["FIELD".into(), "PARAMETER".into()])
+            .property_declaration_sites(
+                super::PropertyAnnotationHost {
+                    constructor_parameter: true,
+                    has_backing_field: true,
+                },
+                Mode::ParamProperty,
+                None,
+            );
+        assert_eq!(
+            declared,
             super::PropertyAnnotationSites(
                 (1 << Site::ValueParameter as u8) | (1 << Site::Field as u8)
             )

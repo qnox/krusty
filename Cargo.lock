@@ -868,6 +868,7 @@ version = "0.0.1"
 dependencies = [
  "krusty",
  "krusty-build",
+ "krusty-core",
  "krusty-jvm",
  "krusty-native",
  "krusty-plugin-api",
@@ -983,6 +984,9 @@ version = "0.0.1"
 [[package]]
 name = "krusty-test-support"
 version = "0.0.1"
+dependencies = [
+ "zip",
+]
 
 [[package]]
 name = "krusty-toolchain"

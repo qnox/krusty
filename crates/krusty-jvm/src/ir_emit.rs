@@ -608,7 +608,7 @@ fn attach_synth_nullability(
     let desc = |t: Ty| krusty::jvm::names::type_descriptor(t);
     // A reference type (descriptor `L…;`/`[…`) gets `@NotNull` unless it is `Ty::Nullable`, then
     // `@Nullable`; a primitive gets no annotation.
-    let ann = |t: Ty| nullability_annotation(field_nullability_kind(t));
+    let ann = |t: Ty| nullability_annotation(field_nullability_kind(ir, t));
     // Interfaces have accessors but no backing fields. The annotation targets the PHYSICAL field
     // (`result$1` when mangled away from a same-named hoisted companion static). The constructor
     // prefix's fields and other compiler-generated storage are not annotated.
@@ -619,7 +619,7 @@ fn attach_synth_nullability(
             if !field_visibility::publishes_field_nullability(c, index) {
                 continue;
             }
-            if let Some(a) = declared_field_annotation(c, index) {
+            if let Some(a) = declared_field_annotation(ir, c, index) {
                 cw.set_field_nullability(
                     &instance_field_jvm_name(ir, run, c, index),
                     &desc(jvm_value_ty(&f.ty)),
@@ -697,7 +697,7 @@ fn attach_synth_nullability(
             // `copy`'s parameters mirror the primary-constructor properties, so each reference param
             // takes the SAME `@NotNull`/`@Nullable` annotation kotlinc puts on the constructor's.
             let copy_params: Vec<Option<&str>> = (0..data_fields.len())
-                .map(|index| declared_property_annotation(c, index))
+                .map(|index| declared_property_annotation(ir, c, index))
                 .collect();
             cw.set_method_nullability(
                 &function.name,
@@ -725,7 +725,7 @@ fn attach_synth_nullability(
             );
         }
         for i in 0..data_fields.len() {
-            if let Some(a) = declared_property_annotation(c, i) {
+            if let Some(a) = declared_property_annotation(ir, c, i) {
                 let fid = ir
                     .data_class_member(c.fq_name_id(), IrDataClassMemberRole::Component(i as u32))
                     .expect("a data-class component records its generated identity");
@@ -1644,7 +1644,7 @@ fn emit_class(
     let c = &ir.classes[class_id as usize];
     assert_determined_member_signatures(ir, c);
     if c.is_enum {
-        return emit_enum_class(ir, c, facade, env, opts);
+        return emit_enum_class(ir, class_id, facade, env, opts);
     }
     if let Some(iface) = &c.annotation_impl_of {
         return emit_annotation_impl_class(ir, c, *iface, facade, env, opts);
@@ -1889,7 +1889,7 @@ fn emit_class(
             // the local `type_parameter` above is the `Signature` attribute's spelling, a wider source
             // that must not become a second answer to the same question.
             let field_ann = field_visibility::publishes_field_nullability(c, field_index)
-                .then(|| declared_field_annotation(c, field_index))
+                .then(|| declared_field_annotation(ir, c, field_index))
                 .flatten();
             // A class regenerated from an inline declaration is copied: kotlinc visits every field
             // (name and descriptor only) before the constructor body introduces field refs. A
@@ -2707,11 +2707,12 @@ fn emit_interface_class(
 /// `<clinit>` that constructs the entries and fills `$VALUES`, and synthetic `values()`/`valueOf`.
 fn emit_enum_class(
     ir: &IrFile,
-    c: &krusty::ir::IrClass,
+    class_id: krusty::ir::ClassId,
     facade: &str,
     env: &EmitEnv,
     opts: &EmitOptions,
 ) -> Vec<u8> {
+    let c = &ir.classes[class_id as usize];
     const ACC_ENUM: u16 = 0x4000;
     const ACC_SYNTHETIC: u16 = 0x1000;
     let fq = c.fq_name();
@@ -2749,7 +2750,7 @@ fn emit_enum_class(
     let owner = c.fq_name();
     let primary_constructor = enum_primary_constructor::EnumPrimaryConstructor::new(
         ir,
-        c,
+        class_id,
         env,
         facade,
         &owner,
@@ -2777,7 +2778,7 @@ fn emit_enum_class(
         field_table.before_instance_field(ir, c, f, &signature_formatter, &mut cw);
         let physical_name = instance_field_jvm_name(ir, env.run, c, field_index);
         let nullability = (!f.is_lateinit())
-            .then(|| declared_field_annotation(c, field_index))
+            .then(|| declared_field_annotation(ir, c, field_index))
             .flatten();
         let access = field_visibility::declared_field_access(c, field_index, false);
         let signature = signature_formatter
@@ -2870,12 +2871,8 @@ fn emit_enum_class(
         byte_parity: false,
         owner_prefix: &OwnerConstructorPrefix::enum_class(),
     };
-    let enum_members = source_ordered_members(ir, c, None, Some(env.super_accessors))
-        .into_iter()
-        .filter(|member| {
-            !matches!(member, SourceOrderedMember::Function(function) if !schedule.declared.contains(function))
-        })
-        .collect::<Vec<_>>();
+    let (enum_members, delegated_members) =
+        member_schedule::enum_source_members(ir, c, &schedule, env);
     let overload_sites = jvm_overloads::sites(&enum_members);
     for member in enum_members {
         emit_scheduled_member(&declared_members, member, &mut cw);
@@ -3022,6 +3019,9 @@ fn emit_enum_class(
         Some(&format!("()Lkotlin/enums/EnumEntries<L{fq};>;")),
     );
     emit_members(&mut cw, &schedule.frontend_generated);
+    for member in delegated_members {
+        emit_scheduled_member(&declared_members, member, &mut cw);
+    }
     // Inherited interface default forwarders precede `@JvmOverloads` and lifted callables.
     emit_default_impls_forwarders(ir, c, &mut cw, env);
     // `@JvmOverloads` follows the synthesized members: kotlinc's enum lowering runs before it.
@@ -4096,6 +4096,9 @@ struct Emitter<'a> {
     /// Receiver declarations of the block being emitted that take their slot before their operand
     /// is evaluated, because the block reads the receiver more than once.
     receivers_reserved_ahead: krusty::fx_hash::HashSet<ExprId>,
+    /// How many receivers reserved ahead are being evaluated: the checked value's temporary is
+    /// that receiver's own slot, not a second one.
+    receivers_ahead_evaluating: u32,
     /// The operand binding of a same-module inline call being emitted: kotlinc stores the operand
     /// into its parameter slot without marking a line.
     copied_operand_binding: Option<ExprId>,
@@ -4240,6 +4243,7 @@ impl<'a> Emitter<'a> {
             inline_only_operand_cast: false,
             guard_receiver_declaration: None,
             receivers_reserved_ahead: Default::default(),
+            receivers_ahead_evaluating: 0,
             copied_operand_binding: None,
             copied_frames: Default::default(),
             operand_lines: Default::default(),

@@ -261,19 +261,20 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                     }
                 }
             }
-            program_facts = match crate::resolve::for_checked_klib_bodies_reading(
-                platform,
-                bodies,
-                selected.iter().copied(),
-                &dispatched_classes,
-                &read_objects,
-            ) {
-                Ok(facts) => facts,
-                Err(error) => {
-                    diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
-                    return Vec::new();
-                }
-            };
+            program_facts =
+                match crate::compiler::checked_klib_bodies::for_checked_klib_bodies_reading(
+                    platform,
+                    bodies,
+                    selected.iter().copied(),
+                    &dispatched_classes,
+                    &read_objects,
+                ) {
+                    Ok(facts) => facts,
+                    Err(error) => {
+                        diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
+                        return Vec::new();
+                    }
+                };
             &program_facts
         }
     };
@@ -1289,6 +1290,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             stems: anchor.stems,
             origins: anchor.origins,
             plugins_realized: false,
+            safe_call_equalities_folded: false,
         };
 
         // Reserve only identities this concrete unit has already proved it will publish. The
