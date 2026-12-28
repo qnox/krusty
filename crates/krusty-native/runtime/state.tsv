@@ -90,3 +90,4 @@ threads	kt_spinners	atomic	count of threads looking for the lock before they sle
 threads	kt_blocked_inits	atomic	threads away in a foreign call they made inside an initializer; compiled reads of initializer state load it and call kt_initializer_wait when it is not zero
 threads	kt_init_epoch	atomic	bumped when an initializer ends while threads wait for one; the futex word they sleep on
 threads	kt_init_waiters	atomic	threads waiting for an initializer to end
+threads	kt_timed_waiter	atomic	one when a sleeping thread times its wait and so alone asks the holder to hand the lock over

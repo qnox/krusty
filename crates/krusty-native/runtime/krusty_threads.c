@@ -105,6 +105,13 @@ static bool kt_spin_for_lock(void) {
     return got;
 }
 
+/* Whether a waiting thread is timing its wait. Only that one asks the holder to hand the lock over
+   once it has waited a slice, as in Go's sync.Mutex, where the waiter at the front of the queue
+   alone puts the mutex into starvation mode: with dozens of waiters each timing its own wait, some
+   waiter timed out every few microseconds and the holder gave the lock up at every poll. The other
+   waiters sleep until a wake-up. */
+static uint32_t kt_timed_waiter;
+
 static void kt_lock(void) {
     uint32_t state = 0;
     if (__atomic_compare_exchange_n(&kt_mutator_lock, &state, 1, false, __ATOMIC_ACQUIRE,
@@ -117,16 +124,27 @@ static void kt_lock(void) {
     if (state != 2) {
         state = __atomic_exchange_n(&kt_mutator_lock, 2, __ATOMIC_SEQ_CST);
     }
+    bool timing = false;
     while (state != 0) {
         /* The holder may have gone away after the first look; it wakes a sleeper when it does. */
         if (kt_take_from_away_holder()) {
-            return;
+            break;
         }
-        kt_sys_futex_wait_micros(&kt_mutator_lock, 2, KT_SLICE_MICROS);
+        if (!timing) {
+            uint32_t none = 0;
+            timing = __atomic_compare_exchange_n(&kt_timed_waiter, &none, 1, false,
+                                                 __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+        }
+        kt_sys_futex_wait_micros(&kt_mutator_lock, 2, timing ? KT_SLICE_MICROS : -1);
         state = __atomic_exchange_n(&kt_mutator_lock, 2, __ATOMIC_SEQ_CST);
-        if (state != 0) {
+        if (state != 0 && timing) {
             __atomic_store_n(&kt_safepoint_requested, 1, __ATOMIC_RELAXED);
         }
+    }
+    if (timing) {
+        /* Another sleeper takes over the timing: it wakes, finds the lock held and times its wait. */
+        __atomic_store_n(&kt_timed_waiter, 0, __ATOMIC_RELEASE);
+        kt_sys_futex_wake(&kt_mutator_lock, 1);
     }
 }
 
