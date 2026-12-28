@@ -19,7 +19,7 @@ impl IrFile {
         let projected_wrapper = self
             .reference
             .has(crate::kotlin_version::Quirk::ProjectedFunInterfaceReferenceNotFused)
-            && target.contravariant_parameters.contains(&true);
+            && target.projects_unbounded_slot();
         let function_adapter = target.kotlin_interface
             && !projected_wrapper
             && matches!(

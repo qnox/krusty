@@ -661,6 +661,9 @@ struct Parser<'a> {
     /// position: the statement it parses keeps an inc/dec as its value instead of re-routing it to
     /// the statement path. Taken when that statement starts, so nested statements never see it.
     bare_branch_value: bool,
+    /// Annotations parsed before a destructuring entry, by the start of the entry's name, until
+    /// the declaration statement they annotate exists.
+    held_destructure_annotations: HashMap<u32, Vec<UseSiteAnnotation>>,
     /// Span of a `value` modifier consumed by the most recent declaration prefix. Class registration
     /// takes it before the class body is parsed, so a nested `value class` cannot overwrite it.
     value_modifier_span: Option<Span>,
@@ -825,6 +828,7 @@ impl<'a> Parser<'a> {
             newlines_insignificant: false,
             block_trailing_is_value: false,
             bare_branch_value: false,
+            held_destructure_annotations: HashMap::default(),
             value_modifier_span: None,
             external_modifier_spans: Vec::new(),
             lexical_type_parameters: LexicalTypeParameters::default(),
@@ -2134,6 +2138,7 @@ impl<'a> Parser<'a> {
             annotation_args,
             decl_line: 0,
             sig_line: 0,
+            param_lines: Vec::new(),
             body_lines: crate::ast::FunBodyLines::default(),
         }
     }
