@@ -88,7 +88,7 @@ pub struct ClassDeclarationRecord {
     nested: Vec<String>,
     /// The source order of each `nested` name; `None` for a name no source declaration spells.
     nested_source_orders: Vec<Option<u32>>,
-    pub(crate) member_order: Vec<ClassMemberOrder>,
+    member_order: Vec<ClassMemberOrder>,
     /// How many entries close `member_order` describing interface-delegation members: the
     /// functions and properties kotlinc lists after every other member.
     delegation_members: usize,
@@ -141,6 +141,12 @@ impl ClassDeclarationRecord {
     /// The type parameters the class declares, with their bounds and variance.
     pub(crate) fn declared_type_parameters(&self) -> &[crate::ir::IrTypeParameter] {
         &self.type_param_bounds
+    }
+
+    /// The order the record lists its members in, for tests that observe it from another module.
+    #[cfg(test)]
+    pub(crate) fn member_order(&self) -> &[ClassMemberOrder] {
+        &self.member_order
     }
 
     /// The primary constructor's `Constructor.flags`.
