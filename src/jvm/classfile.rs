@@ -8,6 +8,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 mod annotation_values;
+mod bootstrap_order;
 pub mod bytecode_analysis;
 mod checkpoint;
 mod class_pool_seed;
@@ -1328,6 +1329,7 @@ impl ClassWriter {
 
     fn write(mut self, written: &[Option<Vec<u16>>]) -> Vec<u8> {
         let relaid = self.rewrite_methods();
+        self.order_bootstrap_methods_by_first_use();
         self.copy_method_source_maps(written);
         // Every body is final now: write the frames it implies.
         self.compute_stack_maps();
@@ -1982,6 +1984,8 @@ pub struct CodeBuilder {
     switch_fixups: Vec<(usize, usize, Label)>,
     /// Targets of dead jumps omitted while `dead_line.kept` is set, resolved in `finished_node`.
     pub(crate) dead_jump_targets: Vec<Label>,
+    /// Labels bound behind a dead `goto`: see [`Self::record_dead_goto`].
+    pub(crate) flow_ended_labels: Vec<Label>,
     /// Exception-table entries by label: `(start, end, handler, catch_type)`, resolved in `link()`.
     exceptions: Vec<(Label, Label, Label, u16)>,
     /// `LineNumberTable` marks recorded during emission: `(start_pc, line)`. See [`Self::mark_line`].
@@ -2080,6 +2084,7 @@ impl CodeBuilder {
             fixups: Vec::new(),
             switch_fixups: Vec::new(),
             dead_jump_targets: Vec::new(),
+            flow_ended_labels: Vec::new(),
             exceptions: Vec::new(),
             line_marks: Vec::new(),
             inlined_line_marks: Vec::new(),

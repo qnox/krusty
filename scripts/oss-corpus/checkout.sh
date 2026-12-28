@@ -56,7 +56,10 @@ if [ "$head" != "$commit" ]; then
   exit 1
 fi
 if [ -f "$here/patches/$name.patch" ]; then
-  git -C "$checkout" apply "$here/patches/$name.patch"
+  # A patch for a project under a copyleft license is recorded without context lines or hunk
+  # headings, so it quotes none of the project's source beyond the lines it replaces. The pinned
+  # commit fixes the line numbers such a patch applies at.
+  git -C "$checkout" apply --unidiff-zero "$here/patches/$name.patch"
 fi
 if [ -n "$pin_file" ]; then
   python3 "$here/pin.py" "$checkout/$pin_file" "$pin_key" "$pin_version"

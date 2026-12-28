@@ -113,6 +113,10 @@ pub struct KlibCalleeFacts<'a> {
     /// Whether a superclass no unit could materialize is read as the boundary a target that
     /// represents it keeps, for a walk that has no target to ask.
     unadmitted_superclass_is_target_boundary: bool,
+    /// The members of those classifiers the target does not answer, which the library's own body
+    /// supplies.
+    target_left_members:
+        Option<&'a dyn Fn(crate::libraries::DependencyCallableSignature<'_>) -> bool>,
     /// The checked call edge facts of reachable dependency members, by declaration.
     ///
     /// This and the other frozen graph facts are filled once, before lowering derives per-body
@@ -405,6 +409,14 @@ impl<'a> KlibCalleeFacts<'a> {
 
     pub(super) fn unadmitted_superclass_is_target_boundary(&self) -> bool {
         self.unadmitted_superclass_is_target_boundary
+    }
+
+    pub(crate) fn with_target_left_members(
+        mut self,
+        left: &'a dyn Fn(crate::libraries::DependencyCallableSignature<'_>) -> bool,
+    ) -> Self {
+        self.target_left_members = Some(left);
+        self
     }
 
     pub(crate) fn with_target_classifiers(
@@ -869,6 +881,34 @@ impl<'a> KlibCalleeFacts<'a> {
         super::accessor_calls::authenticate(selected, bodies).map(|getter| getter.is_some())
     }
 
+    /// Whether `candidate` is a member the target leaves to the library's body.
+    pub(crate) fn leaves_member(&self, candidate: crate::libraries::KlibBodyCallable<'_>) -> bool {
+        candidate
+            .declared_signature()
+            .is_some_and(|signature| self.target_left_members.is_some_and(|left| left(signature)))
+    }
+
+    /// Whether `identity` is a member of a classifier whose representation the target owns that the
+    /// target does not answer, so the library's own body runs as a function of the receiver.
+    pub(crate) fn left_member(
+        &self,
+        identity: &KlibDependencyCallable,
+        represents: &dyn Fn(crate::types::TypeName) -> bool,
+    ) -> bool {
+        let Some(KlibCalleeFact::Selected(callables)) = self.get(identity) else {
+            return false;
+        };
+        let selected = callables[0];
+        selected.is_member()
+            && matches!(
+                selected.declaration_owner(),
+                Some(crate::types::SemanticCallableOwner::Classifier(owner)) if represents(owner)
+            )
+            && selected.declared_signature().is_some_and(|signature| {
+                self.target_left_members.is_some_and(|left| left(signature))
+            })
+    }
+
     /// Whether `identity` is a member of a classifier whose representation the target owns.
     pub(crate) fn target_member(
         &self,
@@ -888,7 +928,10 @@ impl<'a> KlibCalleeFacts<'a> {
             && matches!(
                 selected.declaration_owner(),
                 Some(crate::types::SemanticCallableOwner::Classifier(owner)) if represents(owner)
-            ))
+            )
+            && !selected.declared_signature().is_some_and(|signature| {
+                self.target_left_members.is_some_and(|left| left(signature))
+            }))
     }
 
     pub(crate) fn common_primitive(
@@ -950,6 +993,20 @@ impl<'a> KlibCalleeFacts<'a> {
                 super::continuation_intrinsics::authenticate(callables[0])
             }
             Some(KlibCalleeFact::Ambiguous) | None => Ok(None),
+        }
+    }
+
+    /// Whether `identity` is the `coroutineContext` intrinsic, which body lowering realizes as a
+    /// read of the context of the body's own continuation: no declaration of it is emitted.
+    pub(crate) fn coroutine_context(
+        &self,
+        identity: &KlibDependencyCallable,
+    ) -> Result<bool, super::decline::KlibBodyDeclineReason> {
+        match self.get(identity) {
+            Some(KlibCalleeFact::Selected(callables)) => {
+                super::continuation_intrinsics::is_coroutine_context(callables[0])
+            }
+            Some(KlibCalleeFact::Ambiguous) | None => Ok(false),
         }
     }
 

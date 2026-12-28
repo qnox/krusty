@@ -912,8 +912,9 @@ fn holder_parameters(ir: &IrFile, function: krusty::ir::FunId, parameters: &[Ty]
 }
 
 /// kotlinc's fields for the values a local function's reference captures: each is named after the
-/// captured value, as the lifted function's own parameter is, whether it holds the value or its
-/// shared mutable cell. `None` for a captured receiver, which keeps the dispatching `invoke`.
+/// captured value or implicit receiver, as the lifted function's own parameter is, whether it holds
+/// the value or its shared mutable cell. `None` for a capture that publishes no such name, which
+/// keeps the dispatching `invoke`.
 fn local_capture_fields(
     ir: &IrFile,
     reference: &krusty::ir::IrCallableReference,
@@ -930,12 +931,16 @@ fn local_capture_fields(
     (skip..reference.captures.len())
         .map(|capture| {
             let identity = captures.get(capture - skip)?;
-            matches!(
-                identity.role,
-                krusty::ir::IrParameterRole::CapturedValue { .. }
-            )
-            .then(|| super::parameter_names::local_variable(identity, ""))
-            .flatten()
+            match identity.role {
+                krusty::ir::IrParameterRole::CapturedValue { .. } => {
+                    super::parameter_names::local_variable(identity, "")
+                }
+                krusty::ir::IrParameterRole::CapturedReceiver { ordinal } => {
+                    super::capture_names::lifted_receiver(ir, function, ordinal as usize)
+                        .map(|(name, _)| name)
+                }
+                _ => None,
+            }
         })
         .collect()
 }
@@ -1208,14 +1213,28 @@ fn realize_own_invoke(
             index: u32::try_from(field).expect("a reference carrier has few fields"),
         };
         ir.exprs[current as usize] = match coerced {
-            // The runtime base class stores the bound receiver as an object.
-            Some(receiver_ty) => IrExpr::type_op(
-                krusty::ir::IrTypeOp::ImplicitCoercion,
-                ir.add_expr(read),
-                receiver_ty,
-            ),
+            // The runtime base class stores the bound receiver as an object. Reading it back is a
+            // storage narrowing kotlinc writes as a `checkcast` whatever the callee's slot, which
+            // a generic callee's `Object` slot would otherwise drop as it drops a smart cast. A
+            // suspend reference's receiver is the function value it converts, in its own
+            // representation.
+            Some(receiver_ty) => {
+                if receiver_ty.is_reference() && !function_type.suspend {
+                    ir.jvm_storage_coercions.insert(current);
+                }
+                IrExpr::type_op(
+                    krusty::ir::IrTypeOp::ImplicitCoercion,
+                    ir.add_expr(read),
+                    receiver_ty,
+                )
+            }
             None => read,
         };
+        if coerced.is_some() {
+            // The carrier stores its bound receiver as an object: the read narrows a storage
+            // slot, which no consumer's own cast stands in for.
+            ir.jvm_storage_coercions.insert(current);
+        }
         if spill_bound_extension_receiver && value == stored - 1 {
             bound_receiver_reads.push(current);
         }
@@ -1746,10 +1765,7 @@ fn fusable_conversions(ir: &IrFile) -> krusty::fx_hash::HashMap<usize, usize> {
             && !(ir
                 .reference
                 .has(krusty::kotlin_version::Quirk::ProjectedFunInterfaceReferenceNotFused)
-                && target
-                    .contravariant_parameters
-                    .iter()
-                    .any(|parameter| *parameter))
+                && target.projects_unbounded_slot())
             && !target.nullable
             && function_target
             // The bound values a fused class stores are the contexts and the receiver.
