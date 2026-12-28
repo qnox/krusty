@@ -220,6 +220,7 @@ pub(super) fn splice_arguments(
         reference: ir.reference,
         classes,
         type_of,
+        plugin_markers: Default::default(),
     }
 }
 
