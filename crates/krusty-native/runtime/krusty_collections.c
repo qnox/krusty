@@ -346,7 +346,7 @@ static const uint32_t kt_list_iterator_offsets[] = {offsetof(KListIterator, list
     .vtable_length = 3, .interfaces = bases, .interface_count = sizeof(bases) / sizeof(KType *)
 /* In one array, so that generated code tells a list's iterator from every other one by a single
    range check over the descriptor's address: it steps such an iterator itself (see
-   `codegen/lower/list_iterator_steps.rs`). */
+   `codegen/lower/list_reads.rs`). */
 const KType kt_list_iterator_types[KT_LIST_ITERATOR_TYPE_COUNT] = {
     [KT_LIST_ITERATOR] = {KT_ANONYMOUS("kotlin.collections.Iterator"),
                           KT_LIST_ITERATOR_TYPE(kt_iterator_interfaces)},
