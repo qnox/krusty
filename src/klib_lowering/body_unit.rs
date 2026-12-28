@@ -62,6 +62,7 @@ mod outside_members;
 mod pending_bodies;
 use pending_bodies::{lower_pending_body, PendingBody, PendingInitialization};
 mod private_members;
+use private_members::register_class_method;
 mod program_linking;
 mod replacement;
 mod sam_placement;
@@ -1427,8 +1428,12 @@ impl<'s> CallLinker for Linker<'_, 's> {
         fake_overrides::inherited_local_member(self, callee)
     }
 
-    fn inherited_member(&self, callee: &KlibIrSignature) -> Option<KlibIrSignature> {
+    fn inherited_member(&self, callee: &KlibIrSignature) -> fake_overrides::Inherited {
         fake_overrides::inherited_member(self, callee)
+    }
+
+    fn file_private_class_name(&self, signature: &KlibIrSignature) -> Option<TypeName> {
+        super::same_library_class::classifier_name(&self.active_module, signature)
     }
 
     fn link_local_function(
@@ -1837,54 +1842,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
         getter: &KlibIrSignature,
         property: &KlibIrSymbol,
     ) -> Result<EmittedProperty, KlibBodyDeclineReason> {
-        let &KlibIrSignature::FileLocal { file, slot } = getter else {
-            return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                "a property private to its file whose getter is not file-local",
-            ));
-        };
-        let identity = match self.file_local_origin(file, slot) {
-            KlibCalleeOrigin::Exact(identity) => identity,
-            KlibCalleeOrigin::Missing => {
-                return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                    "a property private to its file whose getter no library declares",
-                ))
-            }
-            KlibCalleeOrigin::Ambiguous => {
-                return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                    "a property private to its file whose getter several libraries declare",
-                ))
-            }
-        };
-        let Some(name) =
-            self.sources
-                .bodies
-                .top_level_property_name(&identity.module, property, getter)
-        else {
-            return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                "a property private to its file that no single property declares with its getter",
-            ));
-        };
-        let name = Box::<str>::from(name);
-        let linked = self.link_local_function(ir, getter)?;
-        let Callee::Local {
-            function: getter, ..
-        } = linked.callee
-        else {
-            return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                "a property private to its file whose getter is not a function of this unit",
-            ));
-        };
-        if linked.receiver.is_some() || !linked.params.is_empty() {
-            return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                "a property private to its file whose getter takes a receiver or parameters",
-            ));
-        }
-        Ok(EmittedProperty {
-            name,
-            getter,
-            owner: None,
-            ret: linked.ret,
-        })
+        self.link_declared_file_private_property(ir, getter, property)
     }
 
     fn link_reflected_accessor(
@@ -2715,15 +2673,6 @@ impl<'s> Linker<'_, 's> {
             abstract_slot: false,
         });
         Ok(declared)
-    }
-}
-
-/// Record `function` as a method of the materialized `class`, once. A member no class table
-/// numbers (a final or private one) still belongs to its class, so a call of it runs it directly.
-fn register_class_method(ir: &mut IrFile, class: crate::ir::ClassId, function: FunId) {
-    if !ir.classes[class as usize].methods.contains(&function) {
-        ir.classes[class as usize].methods.push(function);
-        ir.note_class_method(class, function);
     }
 }
 

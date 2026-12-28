@@ -1952,16 +1952,17 @@ fn become_invoke(
     }
     ir.detach_class_method(fid);
     unlift(ir, fid);
-    let function = &mut ir.functions[fid as usize];
-    function.params.drain(..captured);
-    function.param_checks = function
+    ir.functions[fid as usize].params.drain(..captured);
+    let checks = ir.functions[fid as usize]
         .params
         .iter()
         .map(|ty| {
-            super::parameter_assertions::requires_reference_guard(*ty)
+            super::parameter_assertions::requires_reference_guard(ir, *ty)
                 .then_some(krusty::ir::IrParameterCheck::NonNull)
         })
         .collect();
+    let function = &mut ir.functions[fid as usize];
+    function.param_checks = checks;
     function.name = method;
     function.ret = result;
     function.is_static = false;
