@@ -2344,12 +2344,10 @@ compiler/testData/diagnostics/tests/inference/capturedTypes/captureForPlatformTy
 compiler/testData/diagnostics/tests/inference/capturedTypes/captureFromNullableTypeVariable.kt
 compiler/testData/diagnostics/tests/inference/capturedTypes/captureTypeOnlyOnTopLevel.kt
 compiler/testData/diagnostics/tests/inference/capturedTypes/capturedTypeAndApproximation.kt
-compiler/testData/diagnostics/tests/inference/capturedTypes/capturedTypeSubstitutedIntoOppositeProjection.kt
 compiler/testData/diagnostics/tests/inference/capturedTypes/capturedTypeWithInnerTypealias.kt
 compiler/testData/diagnostics/tests/inference/capturedTypes/capturedTypesSubstitutionIntoAbbreviation.kt
 compiler/testData/diagnostics/tests/inference/capturedTypes/capturedUpperBound.kt
 compiler/testData/diagnostics/tests/inference/capturedTypes/equalityOfStarProjection.kt
-compiler/testData/diagnostics/tests/inference/capturedTypes/expectedTypeMismatchWithInVariance.kt
 compiler/testData/diagnostics/tests/inference/capturedTypes/hugeMixedCapturedType.kt
 compiler/testData/diagnostics/tests/inference/capturedTypes/kt2872.kt
 compiler/testData/diagnostics/tests/inference/capturedTypes/kt46727.kt

@@ -6,6 +6,8 @@ use crate::types::TyKind;
 mod nullable_actual;
 use nullable_actual::{flexible_variable_argument, nullable_generic_actual};
 mod bound_relations;
+mod capture_bounds;
+use capture_bounds::{below_in_projection, is_whole_capture};
 mod call_constraints;
 mod empty_intersection;
 pub(crate) use empty_intersection::{inferred_empty_intersections, EmptyIntersectionKind};
@@ -414,7 +416,7 @@ fn unify_ty_impl(source: Option<&dyn SymbolSource>, sig: Ty, actual: Ty, binds: 
             // capture that is the whole argument is a type of its own for the call to relate. A
             // capture nested below an argument stays: projecting it would not admit the value.
             let actual = if actual.mentions_capture()
-                && !actual.non_null().is_captured()
+                && !is_whole_capture(actual)
                 && !actual.mentions_nested_capture()
             {
                 actual.approximate_captures()
@@ -1519,6 +1521,9 @@ pub(crate) fn merge_inferred_ty_from_symbols(
     current: Ty,
     actual: Ty,
 ) -> Ty {
+    if let Some(joined) = source.and_then(|source| below_in_projection(source, current, actual)) {
+        return joined;
+    }
     let current = current.projection_inner().unwrap_or(current);
     let actual = actual.projection_inner().unwrap_or(actual);
     if current == actual {
