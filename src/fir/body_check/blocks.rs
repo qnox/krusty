@@ -220,17 +220,12 @@ impl BodyFirChecker<'_> {
                 checked.push(self.statement(statement)?);
             }
         }
-        // A postfix statement on a property written through its package or classifier has no
-        // receiver between the old value's store and its read, so kotlinc's block result read of
-        // the old value is what keeps the temporary.
-        let receiverless_write = matches!(
-            self.info.stmt_lowers.get(&access.store),
-            Some(
-                StmtLowering::TopLevelPropertySet(_) | StmtLowering::AssociatedPropertyWrite { .. }
-            )
-        );
+        // A discarded postfix statement on a property still results in the old value, so it is
+        // read a second time and kotlinc's temporaries pass keeps the store. An indexed update
+        // has no such result.
+        let has_result = !matches!(self.file.stmt(access.store), Stmt::AssignIndex { .. });
         let retained_old_value = match (trailing, old_value) {
-            (None, Some((old_value, ty))) if receiverless_write => {
+            (None, Some((old_value, ty))) if has_result => {
                 let read = self.body.add_expr(FirExpr {
                     origin,
                     ty,

@@ -89,7 +89,6 @@ casts/mutableCollections/reifiedAsWithMutable.kt
 casts/mutableCollections/weirdMutableCasts.kt
 classes/comanionObjectFieldVsClassField.kt
 classes/kt2224.kt
-classes/kt471.kt
 classes/kt5347.kt
 classes/kt723.kt
 classes/nestedInitBlocksWithLambda.kt
@@ -490,7 +489,6 @@ objects/objectVsClassInitialization_kt5291.kt
 operatorConventions/BoundedGenericValueInRangeCheck.kt
 operatorConventions/augmentedAssignmentInInitializer.kt
 operatorConventions/compareTo/customCompareTo.kt
-operatorConventions/incDecOnObject.kt
 operatorConventions/kt14201_2.kt
 operatorConventions/overloadedSet.kt
 platformTypes/primitives/dec.kt
