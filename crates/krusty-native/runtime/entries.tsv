@@ -58,6 +58,8 @@ fgetc	locked
 fgets	locked
 fopen	locked
 fprintf	yields
+pthread_create	yields
+pthread_exit	yields
 fputc	locked
 fputs	locked
 fread	locked
