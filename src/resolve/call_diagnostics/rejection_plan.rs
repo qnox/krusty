@@ -29,6 +29,24 @@ pub(super) struct MappedRejectionCandidate<'f> {
     pub(super) type_arity_matches: bool,
 }
 
+/// The type a rejected call's argument is checked against. A parameter that is a bare formal
+/// nothing has bound expects what its declared bound admits, `null` included.
+fn expected_parameter(
+    parameter: Ty,
+    formals: &[crate::types::TyParamName],
+    bindings: &crate::symbol_resolver::GSigBinds,
+) -> Ty {
+    match parameter.kind() {
+        TyKind::TyParam(name, bound)
+            if crate::types::declares_formal(formals, name.as_str())
+                && !bindings.contains_key(name.as_str()) =>
+        {
+            expected_parameter(bound, formals, bindings)
+        }
+        _ => crate::types::ty_subst_formals(parameter, formals, bindings),
+    }
+}
+
 impl Checker<'_> {
     pub(super) fn mapped_rejection_candidates<'f, 'c>(
         &self,
@@ -127,9 +145,7 @@ impl Checker<'_> {
                 let params = signature
                     .params
                     .iter()
-                    .map(|&parameter| {
-                        crate::types::ty_subst_formals(parameter, &signature.formals, &bindings)
-                    })
+                    .map(|&parameter| expected_parameter(parameter, &signature.formals, &bindings))
                     .collect::<Vec<_>>();
                 shape.params = shape
                     .parameter_indices
