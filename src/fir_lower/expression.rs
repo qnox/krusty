@@ -2000,6 +2000,15 @@ impl BodyLowering<'_> {
                             .collect(),
                         placement: crate::ir::IrSamPlacement::ThisFile,
                     };
+                    let (impl_id, result, declared) =
+                        (*impl_fn, target.result, target.declared_result);
+                    Self::give_lambda_flexible_sam_result(
+                        &mut self.ir.functions,
+                        impl_id,
+                        result,
+                        declared,
+                        target.suspend,
+                    );
                     self.ir.lambda_sam_signature.insert(
                         *impl_fn,
                         (target.declared_parameters.clone(), target.declared_result),
