@@ -80,6 +80,17 @@ fn constructors_path() -> &'static str {
     &PATH
 }
 
+fn nested_classes_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/NestedClasses.kt"
+        )
+    });
+    &PATH
+}
+
 fn annotations_path() -> &'static str {
     static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         format!(
@@ -591,6 +602,8 @@ fn members() -> ModuleIr {
             classes: vec![ClassIr {
                 span: span(68, 134),
                 name: "Holder".into(),
+                outer: None,
+                companion: false,
                 kind: ClassKind::Class,
                 visibility: Visibility::Public,
                 modality: Modality::Final,
@@ -1007,6 +1020,23 @@ fn krusty_builds_the_ir_of_primary_constructors_as_kotlinc_does() {
     let module = krusty_ir(&runtime, constructors_path());
     let expected = kotlinc_dump(&runtime, constructors_path());
     let out = temporary("krusty-constructors-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    let returned = host
+        .generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+    assert_eq!(returned, module);
+}
+
+/// Nested classes, nested objects and interfaces, and companion objects with their members, as
+/// kotlinc's IR has them.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_builds_the_ir_of_nested_classes_and_companions_as_kotlinc_does() {
+    let (runtime, _) = runtime();
+    let module = krusty_ir(&runtime, nested_classes_path());
+    let expected = kotlinc_dump(&runtime, nested_classes_path());
+    let out = temporary("krusty-nested-classes-dump.txt");
     let mut host = host_with_dump(&runtime, &out);
     let returned = host
         .generate(&module)

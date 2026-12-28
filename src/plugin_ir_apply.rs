@@ -417,6 +417,8 @@ fn verify_class_header(
     output: &ClassIr,
 ) -> Result<(), (SourceFileId, String)> {
     if output.name != input.name
+        || output.outer != input.outer
+        || output.companion != input.companion
         || output.kind != input.kind
         || output.visibility != input.visibility
         || output.modality != input.modality

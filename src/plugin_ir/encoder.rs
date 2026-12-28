@@ -57,7 +57,7 @@ pub(super) enum ModuleFunctionPosition {
     },
 }
 
-/// The plugin IR's numbering of a property: top-level or inside a top-level class.
+/// The plugin IR's numbering of a property: top-level or inside a class.
 #[derive(Clone, Copy)]
 pub(super) struct PropertyPosition {
     pub(super) file: u32,
@@ -70,9 +70,9 @@ pub(crate) struct ModuleIrEncoder<'p> {
     /// The path of each source input, in input order.
     paths: &'p [String],
     files: Vec<FileState>,
-    /// The plugin IR's numbering of each function: top-level or inside a top-level class.
+    /// The plugin IR's numbering of each function: top-level or inside a class.
     pub(super) positions: HashMap<DeclarationId, ModuleFunctionPosition>,
-    /// Each top-level class's `(file, class)` slot by declaration id.
+    /// Each class's `(file, class)` slot by declaration id.
     class_slots: HashMap<DeclarationId, (u32, u32)>,
     primary_constructors: HashMap<DeclarationId, (u32, u32)>,
     property_positions: HashMap<DeclarationId, PropertyPosition>,
@@ -88,7 +88,7 @@ struct FileState {
     functions: Vec<(String, Option<FunctionIr>, Option<CallableId>)>,
     /// Each top-level property's name and its IR once its initializer is checked.
     properties: Vec<PropertyState>,
-    /// Each top-level class's state, header, and members.
+    /// Each class's state, header, and members, in pre-order.
     classes: Vec<ClassState>,
 }
 
@@ -97,6 +97,8 @@ type PropertyState = (String, PropertyId, Option<PropertyIr>);
 struct ClassState {
     declaration: DeclarationId,
     classifier: TypeName,
+    /// The index of the enclosing class among the file's.
+    outer: Option<u32>,
     header: Option<ClassHeaderData>,
     constructor: Option<ConstructorIr>,
     constructor_declaration: Option<DeclarationId>,
@@ -107,6 +109,7 @@ struct ClassState {
 struct ClassHeaderData {
     span: krusty_plugin_api::ir::Span,
     name: String,
+    companion: bool,
     kind: ClassKind,
     visibility: Visibility,
     modality: Modality,
@@ -163,6 +166,8 @@ impl<'p> ModuleIrEncoder<'p> {
                 ir_classes.push(ClassIr {
                     span: header.span,
                     name: header.name,
+                    outer: class.outer,
+                    companion: header.companion,
                     kind: header.kind,
                     visibility: header.visibility,
                     modality: header.modality,
@@ -238,6 +243,39 @@ fn finish_properties(
         ids.push(id);
     }
     Ok((encoded, ids))
+}
+
+/// The classes among a file's `inventory`, each followed by the classes nested in it, with the
+/// enclosing class of each. Siblings keep their source order.
+fn classes_in_pre_order(
+    index: &crate::fir::ResolvedModuleIndex,
+    inventory: &[DeclarationId],
+) -> Vec<(DeclarationId, Option<DeclarationId>)> {
+    let classes: Vec<(DeclarationId, Option<DeclarationId>)> = inventory
+        .iter()
+        .filter_map(|&declaration| {
+            let anchor = index.declaration_anchor(declaration)?;
+            (anchor.kind == DeclarationKind::Classifier).then_some((declaration, anchor.owner))
+        })
+        .collect();
+    let mut nested: HashMap<Option<DeclarationId>, Vec<DeclarationId>> = HashMap::default();
+    for &(declaration, outer) in &classes {
+        nested.entry(outer).or_default().push(declaration);
+    }
+    let mut ordered = Vec::with_capacity(classes.len());
+    let mut pending = vec![None];
+    while let Some(next) = pending.pop() {
+        if let Some(declaration) = next {
+            let outer = index
+                .declaration_anchor(declaration)
+                .and_then(|anchor| anchor.owner);
+            ordered.push((declaration, outer));
+        }
+        if let Some(children) = nested.get(&next) {
+            pending.extend(children.iter().rev().copied().map(Some));
+        }
+    }
+    ordered
 }
 
 impl ModuleIrEncoder<'_> {
@@ -374,28 +412,8 @@ impl CheckedBodyObserver for ModuleIrEncoder<'_> {
                             None,
                         ));
                     }
-                    DeclarationKind::Classifier => {
-                        let Some(classifier_header) = module.index.classifier_header(declaration)
-                        else {
-                            self.refuse(Refusal {
-                                source: source.id,
-                                span: Span::new(0, 0),
-                                what: format!("the class `{name}` without a classifier header"),
-                            });
-                            continue;
-                        };
-                        let class_idx = classes.len() as u32;
-                        self.class_slots.insert(declaration, (file, class_idx));
-                        classes.push(ClassState {
-                            declaration,
-                            classifier: classifier_header.classifier,
-                            header: None,
-                            constructor: None,
-                            constructor_declaration: None,
-                            functions: Vec::new(),
-                            properties: Vec::new(),
-                        });
-                    }
+                    // Registered below, with the classes nested in them.
+                    DeclarationKind::Classifier => {}
                     _ => {
                         self.refuse(Refusal {
                             source: source.id,
@@ -404,6 +422,31 @@ impl CheckedBodyObserver for ModuleIrEncoder<'_> {
                         });
                     }
                 }
+            }
+            for (declaration, outer) in classes_in_pre_order(module.index, inventory) {
+                let Some(classifier_header) = module.index.classifier_header(declaration) else {
+                    let name = module.index.declaration_name(declaration).unwrap_or("");
+                    self.refuse(Refusal {
+                        source: source.id,
+                        span: Span::new(0, 0),
+                        what: format!("the class `{name}` without a classifier header"),
+                    });
+                    continue;
+                };
+                let outer = outer.and_then(|outer| self.class_slots.get(&outer));
+                let outer = outer.map(|&(_, class)| class);
+                self.class_slots
+                    .insert(declaration, (file, classes.len() as u32));
+                classes.push(ClassState {
+                    declaration,
+                    classifier: classifier_header.classifier,
+                    outer,
+                    header: None,
+                    constructor: None,
+                    constructor_declaration: None,
+                    functions: Vec::new(),
+                    properties: Vec::new(),
+                });
             }
             for &declaration in inventory {
                 let Some(anchor) = module.index.declaration_anchor(declaration) else {
@@ -468,6 +511,8 @@ impl CheckedBodyObserver for ModuleIrEncoder<'_> {
                             });
                         }
                     }
+                    // Registered above.
+                    DeclarationKind::Classifier => {}
                     other => {
                         self.refuse(Refusal {
                             source: source.id,
@@ -512,20 +557,33 @@ impl CheckedBodyObserver for ModuleIrEncoder<'_> {
         else {
             return;
         };
-        for class_state in &mut file_state.classes {
-            let Some((_, syntax)) = unit.declarations.class(unit.file, class_state.declaration)
+        for class in 0..file_state.classes.len() {
+            let class_state = &file_state.classes[class];
+            let Some((id, syntax)) = unit.declarations.class(unit.file, class_state.declaration)
             else {
                 continue;
             };
+            // The enclosing class is in the same declaration unit as the classes nested in it.
+            let companion = class_state.outer.is_some_and(|outer| {
+                let outer = file_state.classes[outer as usize].declaration;
+                unit.declarations
+                    .class(unit.file, outer)
+                    .is_some_and(|(_, outer)| outer.companion == Some(id))
+            });
             match encode_class_header(
                 unit.source,
                 unit.file,
                 unit.index,
-                class_state.declaration,
+                (class_state.declaration, class_state.classifier),
                 syntax,
                 &file_state.offsets,
             ) {
-                Ok(header) => class_state.header = Some(header),
+                Ok(header) => {
+                    file_state.classes[class].header = Some(ClassHeaderData {
+                        companion,
+                        ..header
+                    })
+                }
                 Err(refusal) => {
                     self.refusal = Some(refusal);
                     return;
@@ -624,7 +682,7 @@ fn encode_class_header(
     source: SourceFileId,
     file: &crate::ast::File,
     index: &crate::fir::ResolvedModuleIndex,
-    declaration: DeclarationId,
+    (declaration, classifier): (DeclarationId, TypeName),
     syntax: &ClassDecl,
     offsets: &Utf16Offsets,
 ) -> Result<ClassHeaderData, Refusal> {
@@ -647,8 +705,8 @@ fn encode_class_header(
     {
         return Err(refuse(format!("the initializer blocks of `{name}`")));
     }
-    if syntax.companion.is_some() || !syntax.companion_block_members.is_empty() {
-        return Err(refuse(format!("the companion of `{name}`")));
+    if !syntax.companion_block_members.is_empty() {
+        return Err(refuse(format!("the `companion` block of `{name}`")));
     }
     if !syntax.secondary_ctors.is_empty() {
         return Err(refuse(format!("the constructors of `{name}`")));
@@ -715,7 +773,12 @@ fn encode_class_header(
     Ok(ClassHeaderData {
         span,
         annotations,
-        name: name.clone(),
+        name: super::types::class_name(classifier)
+            .classes
+            .pop()
+            .unwrap_or_default(),
+        // The caller knows the enclosing class.
+        companion: false,
         kind,
         visibility,
         modality,
