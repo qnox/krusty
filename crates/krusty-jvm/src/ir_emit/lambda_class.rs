@@ -731,11 +731,18 @@ fn emit_sam_bridge(
         &target.declared_parameters,
         &target.method,
     );
+    let omits_unnamed = ir
+        .reference
+        .has(krusty::kotlin_version::Quirk::LambdaBridgeOmitsUnnamedJavaParameter);
     let mut locals = vec![("this".to_string(), format!("L{class};"), 0u16)];
     let mut slot = 1u16;
     for (index, &slot_ty) in erased_parameters.iter().enumerate() {
         if let Some(Some(name)) = identities.get(index) {
             locals.push((name.clone(), type_descriptor(slot_ty), slot));
+        } else if let (false, Some(krusty::fir::ResolvedParameterIdentity::Unnamed { ordinal })) =
+            (omits_unnamed, target.parameter_identities.get(index))
+        {
+            locals.push((format!("p{ordinal}"), type_descriptor(slot_ty), slot));
         } else if target.suspend && index == target.parameter_identities.len() {
             // The continuation slot a suspend interface method gains in its CPS form.
             locals.push(("$completion".to_string(), type_descriptor(slot_ty), slot));

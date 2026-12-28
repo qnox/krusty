@@ -296,6 +296,7 @@ impl Emitter<'_> {
                     check: krusty::ir::NullCheck::Unnamed { .. },
                 } => {
                     self.emit_value(*operand, code);
+                    self.box_flexible_value_class_operand(*operand, code);
                     let check = self.cw.methodref(
                         "kotlin/jvm/internal/Intrinsics",
                         "checkNotNull",
