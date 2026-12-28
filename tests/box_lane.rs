@@ -37,6 +37,8 @@ use super::box_ratchet::{self, Platform};
 use krusty::features::Session;
 
 /// How long one case may run. The programs are tiny; anything near this is a miscompiled loop.
+/// A program the machine starved rather than one that computes that long is given more wall-clock
+/// time (see `box_lane_deadline`).
 const RUN_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Retain enough trailing output for the framed verdict and diagnostics while continuously draining
@@ -1281,11 +1283,11 @@ fn run_with_timeout(
     let stderr = child.stderr.take().expect("piped child stderr");
     let stdout = std::thread::spawn(move || output_tail(stdout));
     let stderr = std::thread::spawn(move || output_tail(stderr));
-    let started = Instant::now();
+    let deadline = super::box_lane_deadline::RunDeadline::start(child.id(), timeout);
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if started.elapsed() > timeout => {
+            Ok(None) if deadline.expired() => {
                 let _ = child.kill();
                 let _ = child.wait();
                 let stdout = captured_output(stdout, "stdout").map_err(ProgramRunError::Harness)?;
@@ -2520,6 +2522,20 @@ fn runner_kills_a_program_at_its_deadline() {
             "the program did not finish within 0s; stdout (bounded tail) \"before-timeout\"; stderr (bounded tail) \"timeout-error\"".to_string()
         ))
     );
+}
+
+/// A program the machine does not run for longer than its deadline is starved, not hung: it takes
+/// the wall-clock time it needs, up to the hard limit.
+#[cfg(target_os = "linux")]
+#[test]
+fn runner_waits_for_a_program_that_overruns_the_deadline_without_computing() {
+    let scratch = Scratch::new("starved");
+    let executable = executable_script(&scratch, "starved", "sleep 0.4; printf finished");
+
+    let output = run_with_timeout(&mut Command::new(&executable), Duration::from_millis(100))
+        .expect("a program that only waits is not a hang");
+
+    assert_eq!(output.stdout, "finished");
 }
 
 #[test]

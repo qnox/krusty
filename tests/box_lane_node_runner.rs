@@ -265,13 +265,19 @@ pub fn run(program: &Path, deadline: Duration) -> Result<NodeRun, NodeRunError> 
                 "writing to the resident node: {error}"
             )));
         }
-        let answer = match server.answers.recv_timeout(deadline) {
-            Ok(answer) => answer,
-            Err(RecvTimeoutError::Timeout) => return Err(NodeRunError::Deadline),
-            Err(RecvTimeoutError::Disconnected) => {
-                return Err(NodeRunError::Harness(
-                    "the resident node ended without answering".to_string(),
-                ))
+        let limit = super::box_lane_deadline::RunDeadline::start(server.child.id(), deadline);
+        let answer = loop {
+            match server.answers.recv_timeout(Duration::from_millis(50)) {
+                Ok(answer) => break answer,
+                Err(RecvTimeoutError::Timeout) if limit.expired() => {
+                    return Err(NodeRunError::Deadline)
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(NodeRunError::Harness(
+                        "the resident node ended without answering".to_string(),
+                    ))
+                }
             }
         };
         let run = answer.map_err(NodeRunError::Harness)?;
