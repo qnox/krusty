@@ -114,3 +114,21 @@ fn an_actual_with_the_visibility_of_its_expect_is_accepted() {
         "an equal visibility is no incompatibility"
     );
 }
+
+#[test]
+fn an_override_that_writes_no_visibility_has_the_visibility_it_overrides() {
+    assert_named_identical(
+        named_split_reports(
+            "NamedVisibilityInheritedOverride",
+            &[(
+                "common.kt",
+                "open class Base {\n    protected open fun f(): Int = 0\n    internal open fun g(): Int = 0\n}\nexpect open class Box : Base {\n    protected override fun f(): Int\n    override fun g(): Int\n}\n",
+            )],
+            &[(
+                "platform.kt",
+                "actual open class Box : Base() {\n    actual override fun f(): Int = 1\n    actual override fun g(): Int = 1\n}\n",
+            )],
+        ),
+        &[],
+    );
+}

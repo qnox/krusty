@@ -833,6 +833,15 @@ pub fn actualization(
         ) {
             return None;
         }
+        // An `override` that writes no visibility has the visibility of what it overrides, which
+        // the header does not know yet; only a written one is compared.
+        let inherits = |stub: &DeclarationStub| {
+            stub.flags.has(DeclarationFlags::OVERRIDE)
+                && !stub.flags.has(DeclarationFlags::HAS_VISIBILITY_MODIFIER)
+        };
+        if inherits(expect) || inherits(actual) {
+            return None;
+        }
         let owner_is_final = owner_is_final(headers, pair.expect)?;
         let compatible = match (expect.visibility, actual.visibility) {
             (PackagePrivate, _) | (_, PackagePrivate) => return None,
