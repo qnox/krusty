@@ -998,6 +998,19 @@ impl Checker<'_> {
             LambdaResultConstraint::Fixed(expected) | LambdaResultConstraint::Bounded(expected) => {
                 self.expr_declared(scope, body, expected)
             }
+            // The hint is only the other function type's result, which a literal does not adopt:
+            // the lambda returns `Int` and the two function types join.
+            LambdaResultConstraint::Hinted(_)
+                if matches!(
+                    self.file
+                        .expr(super::conditional_branch::branch_value_expression(
+                            self.file, body
+                        )),
+                    Expr::IntLit(_)
+                ) =>
+            {
+                self.expr(scope, body)
+            }
             LambdaResultConstraint::Hinted(hint) if hint != Ty::Unit => {
                 self.expected_provenance.lower_bound = true;
                 self.expr_expected(scope, body, hint)

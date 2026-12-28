@@ -13,7 +13,20 @@ fun unitOr(f: (() -> Unit)?): Any? = (f ?: { 1 })()
 
 fun execOr(f: ((Int) -> Exec)?): Any = (f ?: { x -> "s$x" })(2)
 
+// A suspend function type on the left makes the fallback lambda a suspend lambda.
+fun suspendOr(f: (suspend () -> Unit)?) = f ?: { }
+
+// An integer literal in the fallback is an `Int`: the lambda is not held to the left result type,
+// and the two function types join.
+fun literalOr(f: ((Int) -> Long)?): Any {
+    val r = (f ?: { x -> 3 })(1)
+    return r
+}
+
 fun box(): String {
+    if (suspendOr(null) == null) return "suspend left"
+    if (literalOr(null) !is Int) return "literal: ${literalOr(null)}"
+    if (literalOr { 4L } != 4L) return "given literal"
     if (unitOr(null) != 1) return "unit left: ${unitOr(null)}"
     if (execOr(null) != "s2") return "unrelated: ${execOr(null)}"
     if (unitOr({}) != Unit) return "given unit"
