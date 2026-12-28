@@ -1501,14 +1501,34 @@ impl Emitter<'_> {
         .then_some(line)
     }
 
-    /// Whether the variable `declaration` is bound straight from a local's read: the read is the
-    /// first instruction of its store, where the call's line starts.
+    /// Whether the variable `declaration` is bound straight from a local's read.
     fn binds_local_read(&self, declaration: u32) -> bool {
         matches!(
             self.ir.expr(declaration),
-            IrExpr::Variable { init: Some(init), .. }
-                if matches!(self.ir.expr(*init), IrExpr::GetValue(_))
+            IrExpr::Variable { init: Some(init), .. } if self.plain_local_operand(*init)
         )
+    }
+
+    /// Whether the variable `declaration` is bound straight from a read of an earlier variable of
+    /// `block` itself (the call's receiver operand): the read is the first instruction of its
+    /// store, where the call's line starts. A local read from outside the block keeps the lines
+    /// its own emission writes.
+    fn reads_variable_of_block(&self, block: u32, declaration: u32) -> bool {
+        let IrExpr::Block { stmts, .. } = self.ir.expr(block) else {
+            return false;
+        };
+        let IrExpr::Variable {
+            init: Some(init), ..
+        } = self.ir.expr(declaration)
+        else {
+            return false;
+        };
+        let IrExpr::GetValue(read) = self.ir.expr(*init) else {
+            return false;
+        };
+        stmts.iter().take_while(|&&statement| statement != declaration).any(|&statement| {
+            matches!(self.ir.expr(statement), IrExpr::Variable { index, .. } if index == read)
+        })
     }
 
     /// The inline callable's parameters bound before an external expansion's first frame marker hold
@@ -1537,17 +1557,19 @@ impl Emitter<'_> {
                 // The lambda's parameter takes the call's operand ahead of the frame marker, and
                 // the call's line starts at that store, after the operand's own lines.
                 if let Some(line) = opening.line {
-                    if self.binds_local_read(statement) {
+                    if self.reads_variable_of_block(opening.block, statement) {
                         self.mark_expression_line(opening.block, line, code);
                         self.operand_lines.receiver_line_written = Some(statement);
-                    } else {
+                    } else if !self.binds_local_read(statement) {
                         self.operand_lines.value_class_receiver_line = Some((opening.block, line));
                     }
                 }
             } else if self.ir.debug_local_provenance(statement).is_none()
                 && self.ir.call_operand_bindings.contains(&statement)
+                && !self.binds_local_read(statement)
             {
-                // The call's receiver is stored into its parameter slot with no line of its own.
+                // The call's receiver is evaluated first and stored into its parameter slot with
+                // no line of its own.
                 self.copied_operand_binding = Some(statement);
             } else if opening.receiver_anchor == Some(index) && !code.is_dead() {
                 // In a direct lambda expansion, the receiver load starts the call's line.
