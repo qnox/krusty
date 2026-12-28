@@ -736,6 +736,11 @@ impl Checker<'_> {
                             .copied()
                             .unwrap_or(false)
                         || call_sig
+                            .java_marked_type_variable_params
+                            .get(parameter)
+                            .copied()
+                            .unwrap_or(false)
+                        || call_sig
                             .erased_params
                             .get(parameter)
                             .copied()

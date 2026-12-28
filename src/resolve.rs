@@ -33336,6 +33336,11 @@ impl<'a> Checker<'a> {
             ))
         );
         if let Some(sam) = sam {
+            if sam.java_result_variable_enhanced
+                && matches!(self.file.expr(argument), Expr::Lambda { .. })
+            {
+                self.record_java_variable_result_lambda(argument);
+            }
             let sam_function = Ty::fun_with_shape(
                 sam.params.clone(),
                 sam.ret,
