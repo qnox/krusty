@@ -845,6 +845,7 @@ fn carrier_expression(
             spreads: vec![false; elements.len()],
             elements,
             spreads_read_when_filled: Default::default(),
+            built_spreads: Default::default(),
         });
         ir.set_logical_type(array, array_type);
         // kotlinc's constructor takes the field captures first, then the context array.

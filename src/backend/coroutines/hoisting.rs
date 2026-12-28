@@ -1215,6 +1215,7 @@ fn hoist_expr(
             array_type,
             spreads,
             elements,
+            built_spreads,
             spreads_read_when_filled,
         } => {
             let operands: Vec<Option<ExprId>> =
@@ -1232,6 +1233,7 @@ fn hoist_expr(
                 array_type,
                 spreads,
                 elements: new_elements,
+                built_spreads,
                 spreads_read_when_filled,
             };
             e

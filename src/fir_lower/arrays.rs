@@ -2,6 +2,7 @@
 
 use super::inlining::LambdaParameterBinding;
 use super::{BodyLowering, FirLoweringFailure};
+use crate::fir::FirExprKind;
 
 pub(super) struct ArrayInitializerInput {
     pub(super) value: crate::ir::ExprId,
@@ -15,6 +16,11 @@ impl BodyLowering<'_> {
         array_type: crate::fir::ResolvedTy,
         elements: &[crate::fir::FirArrayElement],
     ) -> Result<crate::ir::ExprId, FirLoweringFailure> {
+        let built_spreads = self.built_spreads(
+            elements
+                .iter()
+                .map(|element| (element.value, element.spread)),
+        );
         let elements = elements
             .iter()
             .map(|element| {
@@ -29,8 +35,24 @@ impl BodyLowering<'_> {
             array_type: array_type.get(),
             spreads,
             elements: values,
+            built_spreads,
             spreads_read_when_filled: Default::default(),
         }))
+    }
+
+    /// Which `(value, spread)` vararg elements spread an array an array constructor builds there.
+    pub(super) fn built_spreads(
+        &self,
+        elements: impl Iterator<Item = (crate::fir::FirExprId, bool)>,
+    ) -> Box<[bool]> {
+        elements
+            .map(|(value, spread)| {
+                spread
+                    && self.body.expr(value).is_some_and(|value| {
+                        matches!(value.kind, FirExprKind::ArrayConstruction { .. })
+                    })
+            })
+            .collect()
     }
 
     pub(super) fn array_construction(

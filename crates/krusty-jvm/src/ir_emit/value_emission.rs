@@ -1886,6 +1886,7 @@ impl super::Emitter<'_> {
                 array_type,
                 elements,
                 spreads,
+                built_spreads,
                 ..
             } => {
                 let marker = self.ir.reified_markers.arrays.get(&e).cloned();
@@ -1894,7 +1895,7 @@ impl super::Emitter<'_> {
                     reified_marker: marker.as_deref(),
                     source: Some(e),
                 };
-                vararg::emit(self, array, elements, spreads, code);
+                vararg::emit(self, array, elements, spreads, built_spreads, code);
             }
             IrExpr::NewArray { array_type, size } => {
                 let et = array_jvm_element(array_type);

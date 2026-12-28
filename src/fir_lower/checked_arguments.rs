@@ -17,6 +17,7 @@ pub(super) fn reference_argument(
             parameter,
             array_type: parameter_type,
             elements: vec![(value, true)],
+            built_spreads: Default::default(),
             source_line: 0,
         }
     } else {
@@ -45,6 +46,7 @@ pub(super) enum CheckedArgumentSlot {
         array_type: Ty,
         elements: Vec<ExprId>,
         spreads: Vec<bool>,
+        built_spreads: Vec<bool>,
         /// Where the argument begins: the first fragment's first element. `0` when generated.
         source_line: u32,
     },
@@ -59,6 +61,7 @@ pub(super) fn vararg_value(
     array_type: Ty,
     elements: Vec<ExprId>,
     spreads: Vec<bool>,
+    built_spreads: Vec<bool>,
     source_line: u32,
 ) -> ExprId {
     let elements_empty = elements.is_empty();
@@ -67,6 +70,7 @@ pub(super) fn vararg_value(
         spreads,
         elements,
         spreads_read_when_filled: Default::default(),
+        built_spreads: built_spreads.into(),
     });
     if source_line != 0 {
         ir.set_source_line(value, source_line);
@@ -118,6 +122,7 @@ pub(super) fn materialize_checked_arguments(
             IrCheckedArgument::Vararg {
                 array_type,
                 elements,
+                built_spreads,
                 source_line,
                 ..
             } => {
@@ -126,6 +131,7 @@ pub(super) fn materialize_checked_arguments(
                         array_type: *array_type,
                         elements: Vec::new(),
                         spreads: Vec::new(),
+                        built_spreads: Vec::new(),
                         source_line: *source_line,
                     };
                 }
@@ -133,6 +139,7 @@ pub(super) fn materialize_checked_arguments(
                     array_type: grouped_type,
                     elements: grouped_elements,
                     spreads,
+                    built_spreads: grouped_built,
                     ..
                 } = current
                 else {
@@ -141,7 +148,7 @@ pub(super) fn materialize_checked_arguments(
                 if *grouped_type != *array_type {
                     return None;
                 }
-                for (value, spread) in elements {
+                for (index, (value, spread)) in elements.iter().enumerate() {
                     grouped_elements.push(materialize(
                         parameter as usize,
                         CheckedArgumentValue::VarargElement {
@@ -151,6 +158,7 @@ pub(super) fn materialize_checked_arguments(
                         },
                     )?);
                     spreads.push(*spread);
+                    grouped_built.push(built_spreads.get(index).copied().unwrap_or(false));
                 }
             }
         }

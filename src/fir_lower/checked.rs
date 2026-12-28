@@ -562,6 +562,7 @@ impl BodyLowering<'_> {
                             parameter,
                             array_type,
                             elements,
+                            built_spreads: Default::default(),
                             source_line: 0,
                         }
                     }
@@ -1702,6 +1703,11 @@ impl BodyLowering<'_> {
                             ))
                         })
                         .collect::<Result<Vec<_>, FirLoweringFailure>>()?,
+                    built_spreads: self.built_spreads(
+                        elements
+                            .iter()
+                            .map(|element| (element.value, element.spread)),
+                    ),
                     // kotlinc's `IrVararg` begins where its first element's text begins, not at the
                     // line of that element's selector.
                     source_line: elements.first().map_or(0, |element| {

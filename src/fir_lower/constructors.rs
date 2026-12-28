@@ -1216,12 +1216,14 @@ fn constructor_arguments(
                 array_type,
                 elements,
                 spreads,
+                built_spreads,
                 source_line,
             } => Some(super::checked_arguments::vararg_value(
                 ir,
                 array_type,
                 elements,
                 spreads,
+                built_spreads,
                 source_line,
             )),
             CheckedArgumentSlot::Default(ordinal) => {

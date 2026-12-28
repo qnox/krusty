@@ -50,5 +50,4 @@ stringOperations/concatDynamicUnit.kt
 suspendCoroutineUninterceptedOrReturn.kt
 toArray/noAccessorForToArray.kt
 typeAnnotationsOfLocalFunctions.kt
-varargs/doNotCopyImmediatelyCreatedArrays.kt
 when/whenNull.kt

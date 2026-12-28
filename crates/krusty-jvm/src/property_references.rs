@@ -1435,6 +1435,7 @@ fn carrier_expression(
             spreads: vec![false; elements.len()],
             elements,
             spreads_read_when_filled: Default::default(),
+            built_spreads: Default::default(),
         })
     });
     let carrier = match (contexts, receiver) {

@@ -530,6 +530,7 @@ mod tests {
                 spreads: vec![true],
                 elements: vec![spread],
                 spreads_read_when_filled: IrKlibChecks::default(),
+                built_spreads: Default::default(),
             });
             ir.record_klib_checks();
             match ir.expr(literal) {
