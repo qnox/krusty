@@ -619,22 +619,18 @@ impl FileLowering<'_> {
             constructor_defaults.insert(declaration.clone(), function);
         }
 
+        // The methods the class itself declares, each under the declaration identity a `super`
+        // call from a subclass in another module names. A function of a support unit has no
+        // checked callable id, so the identity is the function's own.
         let mut methods = krusty::fx_hash::HashMap::default();
-        for (&callable, (function, _, _)) in &record.methods {
-            let Some(fun_id) =
-                self.ir
-                    .checked_callable_functions
-                    .iter()
-                    .find_map(|(candidate, &function_id)| {
-                        (*candidate == callable).then_some(function_id)
-                    })
-            else {
+        for &function in &self.ir.classes[class as usize].methods {
+            let Some(identity) = self.dependency_signatures.member_declaration(function) else {
                 continue;
             };
-            let Some(identity) = self.dependency_signatures.member_declaration(fun_id) else {
+            let Some(id) = self.functions[function as usize] else {
                 continue;
             };
-            if let Some(function) = linked(function) {
+            if let Some(function) = linked(&self.object_function(id)) {
                 methods.insert(identity.clone(), function);
             }
         }
