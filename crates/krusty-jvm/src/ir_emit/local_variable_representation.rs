@@ -7,6 +7,7 @@
 //! A safe-cast snapshot of a reference cell likewise retains the holder field's erased slot until
 //! the type test chooses its result. Ordinary source declarations still materialize their type.
 
+use super::operand_representation::is_array_widening_to_object_elements;
 use super::*;
 use krusty::ir::{ExprId, IrDebugLocalProvenance, IrExpr, IrInlineLocalRole};
 use krusty::types::TyKind;
@@ -305,7 +306,7 @@ impl Emitter<'_> {
                 continue;
             };
             if !self.ir.call_operand_bindings.contains(&statement)
-                || !krusty::ir::contains_extension_receiver_assertion(&self.ir.exprs, *init)
+                || !self.operand_runs_extension_receiver_assertion(*init)
             {
                 continue;
             }
@@ -349,6 +350,26 @@ impl Emitter<'_> {
         named: bool,
         code: &mut CodeBuilder,
     ) {
+        // The checked value is the initializer itself, or the same value under the declared
+        // type's coercion.
+        self.declared_assertion = initializer.and_then(|initializer| {
+            let checked = match self.ir.expr(initializer) {
+                IrExpr::TypeOp {
+                    op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } => *arg,
+                _ => initializer,
+            };
+            matches!(
+                self.ir.expr(checked),
+                IrExpr::NotNullAssert {
+                    check: krusty::ir::NullCheck::Source,
+                    ..
+                }
+            )
+            .then_some(checked)
+        });
         // A guard receiver's declaration ends here however it is emitted, so the guard state is
         // taken before an operand binding that shares its local returns.
         let guard = self
@@ -423,12 +444,14 @@ impl Emitter<'_> {
         // ends, so this one takes the slot above it.
         let chained_receiver = self.is_chained_receiver(index);
         let is_elvis_temporary = self.ir.elvis_temporaries.contains_key(&declaration);
-        let over_safe_call = initializer.is_some_and(|initializer| {
-            matches!(
-                self.ir.expr(initializer),
-                IrExpr::Block { value: Some(guard), .. } if self.ir.null_guards.contains(guard)
-            )
-        });
+        let over_safe_call_guard =
+            initializer.and_then(|initializer| match self.ir.expr(initializer) {
+                IrExpr::Block {
+                    value: Some(guard), ..
+                } if self.ir.null_guards.contains(guard) => Some(*guard),
+                _ => None,
+            });
+        let over_safe_call = over_safe_call_guard.is_some();
         let enter_slot = |emitter: &mut Self| {
             if holds_operand {
                 emitter
@@ -478,14 +501,36 @@ impl Emitter<'_> {
             };
             if inside_condition {
                 self.in_condition(|emitter| materialize(emitter, code));
-            } else if over_safe_call && is_elvis_temporary {
-                let outer = self
-                    .inside_folded_elvis_safe_call
-                    .replace(super::slot_words(slot_ty));
+            } else if let Some(outer_guard) = over_safe_call_guard.filter(|_| is_elvis_temporary) {
+                // Reserve the folded elvis temporary inside the outer safe call's guard right
+                // before its selector runs, after every receiver temporary in the chain has
+                // entered the frame.
+                let reserve_before_selector =
+                    entered.is_none() && semantic_ty.non_null() != Ty::Unit;
+                if reserve_before_selector {
+                    self.safe_call_chains.record_elvis_temporary_for_guard(
+                        outer_guard,
+                        index,
+                        slot_ty,
+                    );
+                }
+                let held_above_frame = if entered.is_some() || reserve_before_selector {
+                    0
+                } else {
+                    super::slot_words(slot_ty)
+                };
+                let outer = self.inside_folded_elvis_safe_call.replace(held_above_frame);
                 materialize(self, code);
                 self.inside_folded_elvis_safe_call = outer;
+                if reserve_before_selector {
+                    self.safe_call_chains
+                        .take_elvis_temporary_for_guard(outer_guard);
+                }
             } else {
+                let ahead = self.receivers_reserved_ahead.contains(&declaration);
+                self.receivers_ahead_evaluating += u32::from(ahead);
                 materialize(self, code);
+                self.receivers_ahead_evaluating -= u32::from(ahead);
             }
             if chained_receiver && entered.is_none() {
                 // The previous links occupy their slots again, until this block leaves them.
@@ -542,7 +587,9 @@ impl Emitter<'_> {
                 if self.is_chained_receiver(index) {
                     self.chained_receiver_links(init, links);
                 }
-                links.push((index, slot_type(self.ir, declaration, ty)));
+                if !self.safe_call_chains.is_reused_receiver(index) {
+                    links.push((index, slot_type(self.ir, declaration, ty)));
+                }
             }
             _ => {}
         }
@@ -718,6 +765,7 @@ impl Emitter<'_> {
                                         value_class_receiver;
                                     let adaptation = self.emit_initializer_operand(
                                         initializer,
+                                        slot_ty,
                                         defer_coercion,
                                         code,
                                     );
@@ -742,7 +790,7 @@ impl Emitter<'_> {
                         .then_some(initializer);
                     let outer_try = std::mem::replace(&mut self.declared_try, declared_try);
                     let adaptation =
-                        self.emit_initializer_operand(initializer, defer_coercion, code);
+                        self.emit_initializer_operand(initializer, slot_ty, defer_coercion, code);
                     self.declared_try = outer_try;
                     adaptation
                 } else if let Some((holder, elem, _)) = shared_cell_snapshot(self.ir, declaration) {
@@ -770,6 +818,7 @@ impl Emitter<'_> {
                     self.operand_lines.suppress_unsigned_local_line |= plain_local;
                     let adaptation = self.emit_initializer_operand(
                         initializer,
+                        slot_ty,
                         defer_coercion && !plain_local,
                         code,
                     );
@@ -836,6 +885,7 @@ impl Emitter<'_> {
                 let coerced = self.value_ty(initializer);
                 let semantic = self.ir.logical_type(initializer).unwrap_or(coerced);
                 self.adapt_physical_operand(coerced, semantic, Some(semantic_ty), slot_ty, code);
+                self.cast_asserted_array(initializer, coerced, slot_ty, code);
                 self.coerce_invoke_parameter(declaration, coerced, semantic_ty, slot_ty, code);
             }
         }
@@ -884,6 +934,18 @@ impl Emitter<'_> {
                     && self.value_ty(operand).unboxed_primitive() == Some(scalar))
                 .then_some(operand)
             })
+    }
+
+    /// The array beneath the smart casts of a value stored as `Object[]`: any reference array
+    /// fills that slot, so kotlinc keeps the array as it is and casts each element it reads.
+    fn widened_array_smart_cast_operand(&self, initializer: ExprId, slot_ty: Ty) -> Option<ExprId> {
+        let slot = type_descriptor(ir_ty_to_jvm(&slot_ty));
+        if slot != "[Ljava/lang/Object;" {
+            return None;
+        }
+        let operand = self.consumed_implicit_cast_operand(initializer)?;
+        let stored = type_descriptor(self.value_ty(operand));
+        (stored == slot || is_array_widening_to_object_elements(&stored, &slot)).then_some(operand)
     }
 
     /// Preserve the descriptor's erased result in the synthetic operand slot up to the test.
@@ -997,9 +1059,13 @@ impl Emitter<'_> {
     fn emit_initializer_operand(
         &mut self,
         initializer: ExprId,
+        slot_ty: Ty,
         defer_coercion: bool,
         code: &mut CodeBuilder,
     ) -> PendingInitializerAdaptation {
+        if let Some(array) = self.widened_array_smart_cast_operand(initializer, slot_ty) {
+            return PendingInitializerAdaptation::Slot(self.emit_consumed_operand(array, code));
+        }
         if defer_coercion {
             if let Some((call, slot)) = self.erased_scalar_result(initializer) {
                 self.emit_deferred_coercion(initializer, call, code);

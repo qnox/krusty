@@ -110,27 +110,19 @@ fn data_property_fields(
 }
 
 /// Whether a data-class property's value can be `null` at run time, which decides whether its
-/// generated members guard it. Its own type decides first. A bare type-parameter occurrence is
-/// then nullable when any declared bound is, in either order ([`Ty::any_declared_bound_admits_null`],
-/// kotlinc's `IrType.isNullable`), unless the occurrence itself tightened the parameter: a
-/// definitely-non-null `T & Any` is a non-null type whose parameter's first bound admits `null`.
+/// generated members guard it ([`Ty::declared_occurrence_admits_null`]). The field's type may be
+/// erased, so the parameter it stands for is the one the field records.
 fn field_admits_null(ir: &IrFile, class: ClassId, field: &crate::ir::IrField) -> bool {
-    if field.ty.upper_bound_admits_null() {
-        return true;
-    }
-    let Some(parameter) = field.type_param.as_deref() else {
-        return false;
-    };
-    let declared = ir.classes[class as usize]
-        .type_param_bounds
-        .iter()
-        .filter(|(name, _)| name == parameter)
-        .map(|(_, bound)| *bound)
-        .collect::<Vec<_>>();
-    let tightened = declared
-        .first()
-        .is_none_or(|first| first.upper_bound_admits_null());
-    !tightened && Ty::any_declared_bound_admits_null(declared)
+    field
+        .ty
+        .declared_occurrence_admits_null(field.type_param.as_deref(), &|parameter| {
+            ir.classes[class as usize]
+                .type_param_bounds
+                .iter()
+                .filter(|(name, _)| name == parameter)
+                .map(|(_, bound)| *bound)
+                .collect()
+        })
 }
 
 #[derive(Clone)]

@@ -1794,6 +1794,32 @@ impl BodyLowering<'_> {
                 })?;
             return Ok((converted.value, Some(converted.reference)));
         }
+        // A SAM conversion of a converted function value wraps the converted value, whose class
+        // the checker named on the original one.
+        let operand = match conversion.kind {
+            FirConversionKind::Sam(sam) => self
+                .body
+                .sam_conversion(sam)
+                .and_then(|conversion| conversion.operand),
+            _ => None,
+        };
+        let (expression, generated_class) = match operand {
+            Some(operand) => {
+                let converted = self
+                    .function_value_conversion(
+                        operand.from,
+                        operand.to,
+                        operand.ordinal,
+                        operand.keeps_null,
+                        expression,
+                    )
+                    .ok_or(FirLoweringFailure::UnsupportedConversion {
+                        origin: conversion_origin,
+                    })?;
+                (converted.value, Some(converted.reference))
+            }
+            None => (expression, None),
+        };
         let converted = match conversion.kind {
             FirConversionKind::NumericWidening { to }
             | FirConversionKind::NumericConversion { to }
@@ -2036,7 +2062,7 @@ impl BodyLowering<'_> {
                 self.unit_value_after_effect(expression, positioned, conversion_origin)
             }
         };
-        Ok((converted, None))
+        Ok((converted, generated_class))
     }
 
     /// kotlinc's implicit not-null cast over a value it cannot name keeps the value in a temporary,

@@ -1290,6 +1290,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             stems: anchor.stems,
             origins: anchor.origins,
             plugins_realized: false,
+            safe_call_equalities_folded: false,
         };
 
         // Reserve only identities this concrete unit has already proved it will publish. The

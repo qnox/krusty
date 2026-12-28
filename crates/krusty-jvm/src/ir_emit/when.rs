@@ -3,7 +3,7 @@
 
 use super::*;
 
-mod java_hash_map;
+mod integer_bucket_order;
 #[cfg(test)]
 mod result_tests;
 #[cfg(test)]
@@ -296,6 +296,13 @@ impl Emitter<'_> {
                     expression: selector_boundary,
                     non_null_local,
                 });
+        if let Some((elvis_index, elvis_ty)) = self
+            .safe_call_chains
+            .take_elvis_temporary_for_guard(expression)
+        {
+            self.frame
+                .enter_without_peak(super::frame_map::FrameKey::Value(elvis_index), elvis_ty);
+        }
         let selector_diverges = always_null || emit_arm(self, selector, false, code);
         self.active_safe_call_selector = enclosing_safe_call_selector;
         if !selector_diverges
