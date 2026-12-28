@@ -396,6 +396,9 @@ pub(super) fn realize(
         value: None,
     });
     ir.functions[function as usize].body = Some(wrapper);
+    for method in ir.classes[class as usize].methods.clone() {
+        ir.function_facts.get_mut(method).machine_method = true;
+    }
     // A source function's machine is a local class of its file; a serialized body's is one of its
     // dependency file's package, named like the class `machine_name` declares.
     let package = type_name(&ir.package.as_deref().unwrap_or("").replace('.', "/"));
