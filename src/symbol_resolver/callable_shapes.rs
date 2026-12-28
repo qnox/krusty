@@ -65,6 +65,44 @@ pub(crate) fn classifier_callable_signature(source: &dyn SymbolSource, ty: Ty) -
         .next()
 }
 
+/// The callable view of `ty` with `expected`'s arity and suspension. A classifier that implements
+/// several function supertypes contributes only that view; views of another shape say nothing
+/// about the expectation, and two views of its shape choose neither.
+pub(crate) fn classifier_callable_view(
+    source: &dyn SymbolSource,
+    ty: Ty,
+    expected: &crate::types::FnSig,
+) -> Option<Ty> {
+    let mut views = classifier_callable_signatures(source, ty)
+        .into_iter()
+        .filter(|view| {
+            matches!(
+                view.kind(),
+                TyKind::Fun(view)
+                    if view.params.len() == expected.params.len() && view.suspend == expected.suspend
+            )
+        });
+    match (views.next(), views.next()) {
+        (view, None) => view,
+        _ => None,
+    }
+}
+
+/// `declared` restated as the function shape it has where `expected` is wanted: the function type
+/// it is a subtype of (`KFunction1<A, B>` against `(A) -> B`), or, for a functional interface (a
+/// signature-stage expectation for a SAM parameter), its single abstract method's shape, so that
+/// `Comparator<T>` against `(J, J) -> Int` binds `T`.
+pub(super) fn function_face(
+    source: &dyn SymbolSource,
+    declared: Ty,
+    expected: &crate::types::FnSig,
+) -> Ty {
+    classifier_callable_view(source, declared, expected).unwrap_or_else(|| {
+        super::sam::semantic_sam_signature(source, declared)
+            .map_or(declared, |signature| signature.function_shape())
+    })
+}
+
 /// Normalize an applied Kotlin function classifier (`Function0<R>`, `Function2<A, B, R>`, …) to
 /// its semantic function type. Callable nominal classifiers remain nominal even when their
 /// hierarchy supplies an `invoke` signature.
