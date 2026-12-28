@@ -1367,7 +1367,7 @@ impl Emitter<'_> {
     }
 
     /// A coercion that neither adapts a JVM storage slot nor a declaration's own result.
-    fn plain_coercion(&self, coercion: ExprId) -> bool {
+    pub(super) fn plain_coercion(&self, coercion: ExprId) -> bool {
         !self.ir.jvm_storage_coercions.contains(&coercion)
             && !self.ir.declaration_result_coercions.contains(&coercion)
     }
