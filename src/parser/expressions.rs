@@ -717,20 +717,6 @@ impl Parser<'_> {
         self.parse_postfix(primary)
     }
 
-    /// Whether the cursor sits on a chain of `label@` prefixes ending in `{` — a LABELLED TRAILING
-    /// LAMBDA. `this`/`super` are excluded: `this@Outer` is a labelled RECEIVER, not a label prefix.
-    fn at_labelled_trailing_lambda(&self) -> bool {
-        let mut i = self.i;
-        let mut seen = false;
-        while self.at_label_definition_at(i)
-            && !matches!(self.t[i].text(self.src), "this" | "super")
-        {
-            seen = true;
-            i += 2;
-        }
-        seen && self.t.get(i).is_some_and(|t| t.kind == TokenKind::LBrace)
-    }
-
     fn at_lambda_or_labelled_lambda_at(&self, mut i: usize) -> bool {
         while self.at_label_definition_at(i)
             && !matches!(self.t[i].text(self.src), "this" | "super")
@@ -760,8 +746,14 @@ impl Parser<'_> {
         // Labels consumed just before a trailing lambda (`run outer@{ … }`), attached to the lambda
         // once it is parsed so a `return@outer` inside it finds its target.
         let mut pending_lambda_labels: Vec<String> = Vec::new();
+        // Annotations written before a trailing lambda (`hold @Ann { … }`), which decorate it as
+        // they do a lambda in parentheses.
+        let mut pending_lambda_annotations: Vec<UseSiteAnnotation> = Vec::new();
+        let mut lambda_follows_prefix = false;
         loop {
-            if self.interrupted_with_newline() {
+            if std::mem::take(&mut lambda_follows_prefix) {
+                // fall through to the `{` the prefix leads to
+            } else if self.interrupted_with_newline() {
                 break;
             }
             match self.kind() {
@@ -1012,19 +1004,29 @@ impl Parser<'_> {
                 // naming it as the target of a `return@outer` inside. Consume the label chain here so
                 // the `{` still attaches to the call; without it the callee stayed a bare name and the
                 // labelled block became a separate statement ("unresolved reference 'run'").
-                TokenKind::Ident
-                    if !self.no_trailing_lambda && self.at_labelled_trailing_lambda() =>
+                TokenKind::Ident | TokenKind::At
+                    if !self.no_trailing_lambda && self.at_trailing_lambda_prefix_at(self.i) =>
                 {
-                    while self.at_label_definition_at(self.i) {
-                        pending_lambda_labels.push(self.text().to_string());
-                        self.bump(); // label name
-                        self.bump(); // '@'
-                    }
+                    self.parse_trailing_lambda_prefix(
+                        &mut pending_lambda_labels,
+                        &mut pending_lambda_annotations,
+                    );
+                    // The lambda may start the next line: the prefix already bound it to the call.
+                    lambda_follows_prefix = true;
+                    continue;
                 }
                 TokenKind::LBrace => {
                     let label = self.trailing_lambda_label(lhs);
                     let lambda = self.with_lambda_label(Some(label), Self::parse_lambda);
                     self.record_lambda_labels(lambda, std::mem::take(&mut pending_lambda_labels));
+                    let annotations = std::mem::take(&mut pending_lambda_annotations);
+                    if !annotations.is_empty() {
+                        self.file
+                            .expression_annotations
+                            .entry(lambda)
+                            .or_default()
+                            .extend(annotations);
+                    }
                     let lspan = self.file.expr_spans[lhs.0 as usize];
                     let end = self.t[self.i.saturating_sub(1)].span;
                     let old = lhs;
@@ -1331,20 +1333,25 @@ impl Parser<'_> {
             TokenKind::Ident
                 if self.syntax.suspend_lambda_modifier
                     && self.keyword_text("suspend")
-                    && self.at_lambda_or_labelled_lambda_at(self.i + 1) =>
+                    && (self.at_lambda_or_labelled_lambda_at(self.i + 1)
+                        || self.at_trailing_lambda_prefix_at(self.i + 1)) =>
             {
-                self.bump(); // 'suspend'
+                // Labels and annotations between the modifier and the lambda (`suspend @Ann { … }`)
+                // decorate it.
+                self.bump();
                 let mut labels = Vec::new();
-                while self.at_label_definition_at(self.i)
-                    && !self.keyword_text_any(&["this", "super"])
-                {
-                    labels.push(self.text().to_string());
-                    self.bump(); // label name
-                    self.bump(); // '@'
-                }
+                let mut annotations = Vec::new();
+                self.parse_trailing_lambda_prefix(&mut labels, &mut annotations);
                 let lambda = self.parse_lambda();
                 self.record_lambda_labels(lambda, labels);
                 self.file.suspend_lambdas.insert(lambda.0);
+                if !annotations.is_empty() {
+                    self.file
+                        .expression_annotations
+                        .entry(lambda)
+                        .or_default()
+                        .extend(annotations);
+                }
                 lambda
             }
             TokenKind::Ident => {

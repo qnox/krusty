@@ -15,9 +15,12 @@ fun runSuspend(block: suspend () -> String): String {
 }
 
 fun box(): String {
-    val parenthesized = hold(@Tag("parenthesized") { "OK" })
+    val trailing = hold @Tag("trailing") { "O" }
+    val parenthesized = hold(@Tag("parenthesized") { "K" })
     val stored = @Tag("stored") { "!" }
+    val suspendTrailing = runSuspend @Tag("suspend") { "a" }
     val suspendParenthesized = runSuspend(@Tag("suspendParenthesized") { "b" })
-    val joined = suspendParenthesized
-    return if (joined == "b" && stored() == "!") parenthesized else "joined=$joined"
+    val suspendLiteral = runSuspend(suspend @Tag("suspendLiteral") { "c" })
+    val joined = suspendTrailing + suspendParenthesized + suspendLiteral
+    return if (joined == "abc" && stored() == "!") trailing + parenthesized else "joined=$joined"
 }
