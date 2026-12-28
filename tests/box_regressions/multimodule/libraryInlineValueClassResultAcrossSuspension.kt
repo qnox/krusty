@@ -7,6 +7,8 @@
 // FILE: Library.kt
 package fixture
 
+import kotlin.coroutines.*
+
 OPTIONAL_JVM_INLINE_ANNOTATION
 value class Outcome<out T> internal constructor(private val holder: Any?) {
     class Failed
@@ -20,6 +22,10 @@ value class Outcome<out T> internal constructor(private val holder: Any?) {
         internal fun <E> success(value: E): Outcome<E> = Outcome(value)
         internal fun <E> failure(): Outcome<E> = Outcome(Failed())
     }
+}
+
+fun runToCompletion(block: suspend () -> Unit) {
+    block.startCoroutine(Continuation(EmptyCoroutineContext) { it.getOrThrow() })
 }
 
 class Cell<E>(private var item: Any?) {
@@ -42,14 +48,13 @@ class Cell<E>(private var item: Any?) {
 // MODULE: main(lib)
 // FILE: main.kt
 import fixture.*
-import kotlin.coroutines.*
 
 fun box(): String {
     var result = "not run"
-    suspend { 
+    runToCompletion {
         val full = Cell("a").takeSuspending()
         val empty = Cell<String>(null).takeSuspending()
         result = if (full.getOrNull() == "a" && full.isSuccess && !empty.isSuccess) "OK" else "fail ${full.getOrNull()} ${empty.isSuccess}"
-    }.startCoroutine(Continuation(EmptyCoroutineContext) { it.getOrThrow() })
+    }
     return result
 }
