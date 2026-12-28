@@ -74,6 +74,47 @@ fn overridden_declarations(
     declarations.into_boxed_slice()
 }
 
+/// Every property declaration `target` overrides, following override edges through module
+/// declarations to the first dependency declaration on each path. Each edge is the one the
+/// overriding declaration's own classifier publishes.
+fn overridden_property_declarations(
+    index: &ResolvedModuleIndex,
+    target: PropertyId,
+) -> Box<[crate::ir::IrOverriddenProperty]> {
+    let mut declarations = Vec::new();
+    let mut pending = vec![target];
+    let mut seen = HashSet::default();
+    while let Some(current) = pending.pop() {
+        if !seen.insert(current) {
+            continue;
+        }
+        let Some(owner) = index
+            .property(current)
+            .and_then(|property| index.enclosing_classifier(property.declaration))
+        else {
+            continue;
+        };
+        for edge in index.property_overrides(owner.declaration) {
+            if edge.implementation != crate::fir::ResolvedPropertyOverrideTarget::Module(current) {
+                continue;
+            }
+            if let crate::fir::ResolvedPropertyOverrideTarget::Module(overridden) = edge.overridden
+            {
+                pending.push(overridden);
+            }
+            declarations.push(crate::ir::IrOverriddenProperty {
+                target: edge.overridden,
+                owner: edge.overridden_owner,
+                name: edge.name.clone(),
+                receiver: edge.declared_receiver.map(|ty| ty.get()),
+                context_count: edge.declared_contexts.len(),
+                ty: edge.declared_type.get(),
+            });
+        }
+    }
+    declarations.into_boxed_slice()
+}
+
 pub(crate) fn module_callable_record(
     index: &ResolvedModuleIndex,
     target: CallableId,
@@ -464,6 +505,7 @@ fn publish_property(
                 FirFileLoweringFailure::MissingProperty(property.declaration),
             )?,
             overridden_types,
+            overridden_declarations: overridden_property_declarations(index, target),
             type_parameters: callable_type_parameters(
                 super::generics::declaration_type_parameters(index, property.declaration),
             ),

@@ -555,9 +555,23 @@ pub struct IrModuleProperty {
     /// The own, unapplied types of the properties this one overrides, as the override edges its
     /// classifier published them (see [`super::IrModuleCallable::overridden_results`]).
     pub overridden_types: Box<[Ty]>,
+    /// Every property declaration this one overrides, directly or through other module overrides,
+    /// with the unapplied signature its override edge records.
+    pub overridden_declarations: Box<[IrOverriddenProperty]>,
     /// The property's own type parameters and their complete bounds.
     pub type_parameters: Box<[super::IrCallableTypeParameter]>,
     /// The declaring classifier's type parameters, captured ones included (see
     /// [`super::IrModuleCallable::owner_type_parameters`]).
     pub owner_type_parameters: Box<[super::IrCallableTypeParameter]>,
+}
+
+/// One property declaration a module property overrides, as its override edge records it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IrOverriddenProperty {
+    pub target: crate::fir::ResolvedPropertyOverrideTarget,
+    pub owner: TypeName,
+    pub name: Box<str>,
+    pub receiver: Option<Ty>,
+    pub context_count: usize,
+    pub ty: Ty,
 }

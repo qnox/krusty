@@ -48,6 +48,7 @@ fn module_property(source: SourceFileId) -> IrModuleProperty {
         placement: crate::ir::IrStaticPlacement::Package,
         compile_time_constant: None,
         overridden_types: Box::new([]),
+        overridden_declarations: Box::new([]),
         type_parameters: Box::new([]),
         owner_type_parameters: Box::new([]),
     }
