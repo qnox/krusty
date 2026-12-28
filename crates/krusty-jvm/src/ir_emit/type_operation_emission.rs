@@ -1407,7 +1407,12 @@ impl Emitter<'_> {
     /// The consumer then emits the single `checkcast` required by `slot` (or none for
     /// `java/lang/Object` or an identical descriptor).
     pub(super) fn reference_slot_operand(&self, expression: ExprId, slot: Ty) -> Option<ExprId> {
-        if !slot.is_reference() {
+        if !slot.is_reference()
+            || krusty::jvm::names::same_type_descriptor(
+                self.value_ty(expression),
+                ir_ty_to_jvm(&slot),
+            )
+        {
             return None;
         }
         self.uncast_for_declared_consumer(expression)
