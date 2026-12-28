@@ -928,6 +928,15 @@ impl CallInferenceConstraints {
             // input does not; keep that input on the violation path. A star read through `T?` is
             // already stored as non-null `Any`, so this does not re-impose the pre-normalization type.
             let contributed_fits = |candidate: Ty| {
+                // An `in X` solution stands for its capture, whose only upper bound is `Any`
+                // (`Any?` when `X` is nullable), so `X` meeting a narrower bound is not enough.
+                let candidate = match candidate.kind() {
+                    TyKind::InProjection(inner) if matches!(inner.kind(), TyKind::Nullable(_)) => {
+                        Ty::nullable(Ty::obj("kotlin/Any"))
+                    }
+                    TyKind::InProjection(_) => Ty::obj("kotlin/Any"),
+                    _ => candidate,
+                };
                 bounds.iter().all(|bound| {
                     resolution_subtype(
                         source,
