@@ -1552,6 +1552,26 @@ kt_double Kotlin_math_atanh(kt_double x);
 kt_float Kotlin_math_atanhf(kt_float x);
 kt_double Kotlin_math_hypot(kt_double x, kt_double y);
 kt_float Kotlin_math_hypotf(kt_float x, kt_float y);
+kt_double Kotlin_math_sin(kt_double x);
+kt_float Kotlin_math_sinf(kt_float x);
+kt_double Kotlin_math_cos(kt_double x);
+kt_float Kotlin_math_cosf(kt_float x);
+kt_double Kotlin_math_tan(kt_double x);
+kt_float Kotlin_math_tanf(kt_float x);
+kt_double Kotlin_math_asin(kt_double x);
+kt_float Kotlin_math_asinf(kt_float x);
+kt_double Kotlin_math_acos(kt_double x);
+kt_float Kotlin_math_acosf(kt_float x);
+kt_float Kotlin_math_atanf(kt_float x);
+kt_float Kotlin_math_atan2f(kt_float y, kt_float x);
+kt_double Kotlin_math_sqrt(kt_double x);
+kt_float Kotlin_math_sqrtf(kt_float x);
+kt_double Kotlin_math_Double_IEEErem(kt_double x, kt_double divisor);
+kt_float Kotlin_math_Float_IEEErem(kt_float x, kt_float divisor);
+kt_double Kotlin_math_Double_withSign(kt_double x, kt_double sign);
+kt_float Kotlin_math_Float_withSign(kt_float x, kt_float sign);
+kt_double Kotlin_math_Double_nextTowards(kt_double x, kt_double to);
+kt_float Kotlin_math_Float_nextTowards(kt_float x, kt_float to);
 
 /* `countLeadingZeroBits`: the zero bits above the highest set one; the whole width for zero. */
 kt_int kt_count_leading_zero_bits_int(kt_int value);
