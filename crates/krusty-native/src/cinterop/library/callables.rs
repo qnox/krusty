@@ -104,7 +104,12 @@ pub(super) fn function_stubs(
                 Vec::new(),
             ));
         }
-        annotations.push(Annotation::experimental());
+        // The overload for a pointer in place of a string keeps the annotation in a platform library.
+        if low_priority {
+            annotations.push(Annotation::experimental());
+        } else {
+            annotations.extend(mapper.experimental());
+        }
         Function {
             name: function.name.to_string(),
             flags,
@@ -163,7 +168,7 @@ pub(super) fn global_property(
         ty,
         getter_flags: flags::ANNOTATED_ACCESSOR,
         setter_flags: var.then_some(flags::ANNOTATED_ACCESSOR),
-        annotations: vec![Annotation::experimental()],
+        annotations: mapper.experimental(),
         getter_annotations,
         setter_annotations: if var { vec![access] } else { Vec::new() },
         constant: None,

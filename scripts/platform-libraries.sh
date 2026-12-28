@@ -67,13 +67,15 @@ make() {
     while read -r dependency; do
       dependencies+=(-library "$out/$version/$target/org.jetbrains.kotlin.native.platform.$dependency.klib")
     done < <(sed -n 's/^depends *= *//p' "$def" | tr ' ' '\n' | sed '/^$/d')
-    "$krusty" cinterop -def "$def" -target "$target" -Xmodule-name "$module" -nopack \
+    "$krusty" cinterop -def "$def" -target "$target" -Xmodule-name "$module" \
+      -Xdisable-experimental-annotation -nopack \
       ${dependencies[@]+"${dependencies[@]}"} -o "$first"
     declared_signatures "$root" "$stock" | LC_ALL=C sort -u > "$first.stock"
     declared_signatures "$root" "$first" | LC_ALL=C sort -u > "$first.krusty"
     LC_ALL=C comm -23 "$first.stock" "$first.krusty" > "$first.stock-only"
     mkdir -p "$out/$version/$target"
     "$krusty" cinterop -def "$def" -target "$target" -Xmodule-name "$module" \
+      -Xdisable-experimental-annotation \
       ${dependencies[@]+"${dependencies[@]}"} -Xstock-only-signatures "$first.stock-only" \
       -o "$out/$version/$target/$module.klib"
   done

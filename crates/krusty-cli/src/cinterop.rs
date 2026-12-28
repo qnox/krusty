@@ -57,6 +57,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
     let mut stock_only_signatures = None;
     let mut fixes = QuirkFixes::NONE;
     let mut compatible = false;
+    let mut disable_experimental_annotation = false;
     let mut libraries = Vec::new();
     let mut arguments = arguments.iter();
     while let Some(argument) = arguments.next() {
@@ -102,6 +103,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
             "-no-default-libs" | "-nodefaultlibs" => {}
             "-Xmodule-name" => module_name = Some(value()?),
             "-library" | "-l" => libraries.push(PathBuf::from(value()?)),
+            "-Xdisable-experimental-annotation" => disable_experimental_annotation = true,
             "-Xstock-only-signatures" => stock_only_signatures = Some(PathBuf::from(value()?)),
             "-Xccall-mode" => match value()?.as_str() {
                 "direct" => {}
@@ -146,6 +148,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
     options.no_pack = no_pack;
     options.module_name = module_name;
     options.stock_only_signatures = stock_only_signatures;
+    options.disable_experimental_annotation = disable_experimental_annotation;
     options.libraries = libraries;
     // Like a Kotlin/Native compilation, cinterop follows the language and the C library by
     // default, and only `-Xkotlinc-compatible` reproduces kotlinc-native's defects.
@@ -170,7 +173,8 @@ mod tests {
         let mut command = arguments(
             "-def zlib.def -o out/zlib -target linux_arm64 -pkg z -compiler-option -DX=1 \
              -linker-option=-lm -header extra.h -nopack -no-default-libs -Xccall-mode direct \
-             -Xmodule-name zz -Xstock-only-signatures stock.sigs -compiler-options",
+             -Xmodule-name zz -Xstock-only-signatures stock.sigs -Xdisable-experimental-annotation \
+             -compiler-options",
         );
         command.push("-I/a -I/b".to_string());
         let Invocation::Build(options) = parse(&command).expect("parses") else {
@@ -190,6 +194,7 @@ mod tests {
         expected.no_pack = true;
         expected.module_name = Some("zz".to_string());
         expected.stock_only_signatures = Some(PathBuf::from("stock.sigs"));
+        expected.disable_experimental_annotation = true;
         assert_eq!(*options, expected);
     }
 

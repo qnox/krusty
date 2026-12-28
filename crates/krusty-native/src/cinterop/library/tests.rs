@@ -35,6 +35,7 @@ const HEADERS: &[(&str, &str)] = &[
     ),
     ("layouts.h", include_str!("testdata/layouts.h")),
     ("types.h", include_str!("testdata/types.h")),
+    ("unmarked.h", include_str!("testdata/unmarked.h")),
 ];
 
 /// The library a `.def` file describes, built for x86-64 Linux and written below a fresh
@@ -50,6 +51,18 @@ fn build_depending_on(name: &str, def: &str, libraries: &[&Path]) -> PathBuf {
 
 /// [`build_depending_on`] reproducing kotlinc-native's cinterop but for the quirks `fixes` names.
 fn build_fixing(name: &str, def: &str, libraries: &[&Path], fixes: QuirkFixes) -> PathBuf {
+    build_annotated(name, def, libraries, fixes, true)
+}
+
+/// [`build_fixing`] of a library that carries `@ExperimentalForeignApi` only when
+/// `experimental_annotation` is set, as `-Xdisable-experimental-annotation` leaves it.
+fn build_annotated(
+    name: &str,
+    def: &str,
+    libraries: &[&Path],
+    fixes: QuirkFixes,
+    experimental_annotation: bool,
+) -> PathBuf {
     let def = DefFile::parse(def);
     let depends = def
         .list("depends", "linux", "linux_x64")
@@ -71,6 +84,7 @@ fn build_fixing(name: &str, def: &str, libraries: &[&Path], fixes: QuirkFixes) -
         fixes,
         dependencies: super::super::tool::dependencies(&depends, &libraries)
             .expect("reads the dependencies"),
+        experimental_annotation,
     })
     .expect("builds the library");
     let root = std::env::temp_dir().join(format!("cinterop-{name}-{}", std::process::id()));
@@ -299,4 +313,16 @@ fn a_type_of_a_dependencys_header_is_that_librarys_declaration() {
         root,
         include_str!("testdata/dependent.expected"),
     );
+}
+
+#[test]
+fn a_library_made_without_the_experimental_annotation_keeps_it_on_pointer_overloads_only() {
+    let root = build_annotated(
+        "unmarked",
+        include_str!("testdata/unmarked.def"),
+        &[],
+        QuirkFixes::NONE,
+        false,
+    );
+    assert_rendering_matches("unmarked", root, include_str!("testdata/unmarked.expected"));
 }

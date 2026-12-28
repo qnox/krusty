@@ -104,6 +104,25 @@ fn a_failing_iconv_call_sets_the_errno_the_program_reads() {
     );
 }
 
+/// A platform library's declarations carry no `@ExperimentalForeignApi` (the distribution makes
+/// them with `-Xdisable-experimental-annotation`), so a call that takes no pointer needs no
+/// opt-in under either compiler.
+const PLATFORM_CALLS_WITHOUT_OPT_IN_SOURCE: &str = "\
+import platform.posix.abs
+import platform.posix.sched_yield
+
+fun box(): String = \"yield=\" + sched_yield() + \" abs=\" + abs(-5)
+";
+
+// PLATFORM-SPECIFIC: `platform.posix` is a Kotlin/Native platform library.
+#[test]
+fn a_platform_call_taking_no_pointer_needs_no_opt_in_as_under_kotlinc_native() {
+    dynamic_program_prints_what_kotlinc_native_prints(
+        PLATFORM_CALLS_WITHOUT_OPT_IN_SOURCE,
+        "yield=0 abs=5\n",
+    );
+}
+
 fn dynamic_program_prints_what_kotlinc_native_prints(source: &str, official: &str) {
     let Some(target) = host() else { return };
     let Some(stdlib) = stdlib() else {

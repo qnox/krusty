@@ -1,0 +1,234 @@
+default/
+default/linkdata/
+=== default/linkdata/module
+module_name: <unmarked>
+package: unmarked
+default/linkdata/package_unmarked/
+=== default/linkdata/package_unmarked/0_unmarked.knm
+package {
+  typealias {
+    flags: 7
+    name: flags_tVar
+    underlying_type: kotlinx/cinterop/UIntVarOf<^unmarked/flags_t>
+    expanded_type: kotlinx/cinterop/UIntVarOf<kotlin/UInt /* = ^unmarked/flags_t */>
+  }
+  typealias {
+    flags: 7
+    name: flags_t
+    underlying_type: kotlin/UInt
+    expanded_type: kotlin/UInt
+  }
+  package_fq_name: unmarked
+}
+class {
+  flags: 7
+  fq_name: unmarked/point
+  companion_object_name: Companion
+  supertype: kotlinx/cinterop/CStructVar
+  nested_class_name: Companion
+  constructor {
+    value_parameter {
+      name: rawPtr
+      type: kotlin/native/internal/NativePtr /* = ^kotlinx/cinterop/NativePtr */
+    }
+  }
+  property {
+    name: x
+    return_type: kotlin/Int
+    setter_value_parameter {
+      name: value
+      type: kotlin/Int
+    }
+    getter_flags: 199
+    setter_flags: 199
+    flags: 1798
+    getter_annotation: @kotlinx/cinterop/internal/CStruct.MemberAt(offset = long(0))
+    setter_annotation: @kotlinx/cinterop/internal/CStruct.MemberAt(offset = long(0))
+  }
+  property {
+    name: y
+    return_type: kotlin/Int
+    setter_value_parameter {
+      name: value
+      type: kotlin/Int
+    }
+    getter_flags: 199
+    setter_flags: 199
+    flags: 1798
+    getter_annotation: @kotlinx/cinterop/internal/CStruct.MemberAt(offset = long(4))
+    setter_annotation: @kotlinx/cinterop/internal/CStruct.MemberAt(offset = long(4))
+  }
+  annotation: @kotlinx/cinterop/internal/CStruct(spelling = string("struct  { int x; int y; }"))
+}
+class {
+  flags: 391
+  fq_name: unmarked/point.Companion
+  supertype: kotlinx/cinterop/CStructVar.Type
+  constructor {
+    flags: 2
+  }
+  annotation: @kotlinx/cinterop/internal/CStruct.VarType(size = long(8), align = int(4))
+  annotation: @kotlin/Deprecated(message = string("Use sizeOf<T>() or alignOf<T>() instead."), replaceWith = annotation(@kotlin/ReplaceWith(imports = array(), expression = string(""))), level = enum(kotlin/DeprecationLevel .WARNING))
+}
+class {
+  flags: 32903
+  fq_name: unmarked/shade
+  companion_object_name: Companion
+  supertype: kotlin/Enum<unmarked/shade>
+  supertype: kotlinx/cinterop/CEnum
+  nested_class_name: Var, Companion
+  constructor {
+    flags: 2
+    value_parameter {
+      name: value
+      type: kotlin/UInt
+    }
+  }
+  property {
+    name: value
+    return_type: kotlin/UInt
+    getter_flags: 86
+    flags: 534
+  }
+  enum_entry {
+    name: LIGHT
+    annotation: @kotlinx/cinterop/internal/ConstantValue.UInt(value = int(0 flags=1))
+    ordinal: 0
+  }
+  enum_entry {
+    name: DARK
+    annotation: @kotlinx/cinterop/internal/ConstantValue.UInt(value = int(1 flags=1))
+    ordinal: 1
+  }
+}
+class {
+  fq_name: unmarked/shade.Var
+  companion_object_name: Companion
+  supertype: kotlinx/cinterop/CEnumVar
+  nested_class_name: Companion
+  constructor {
+    value_parameter {
+      name: rawPtr
+      type: kotlin/native/internal/NativePtr /* = ^kotlinx/cinterop/NativePtr */
+    }
+  }
+  property {
+    name: value
+    return_type: unmarked/shade
+    setter_value_parameter {
+      name: value
+      type: unmarked/shade
+    }
+    getter_flags: 198
+    setter_flags: 198
+    flags: 1798
+  }
+}
+class {
+  flags: 391
+  fq_name: unmarked/shade.Var.Companion
+  supertype: kotlinx/cinterop/CPrimitiveVar.Type
+  constructor {
+    flags: 2
+  }
+  annotation: @kotlinx/cinterop/internal/CEnumVarTypeSize(size = int(4))
+  annotation: @kotlin/Deprecated(message = string("Use sizeOf<T>() or alignOf<T>() instead."), replaceWith = annotation(@kotlin/ReplaceWith(imports = array(), expression = string(""))), level = enum(kotlin/DeprecationLevel .WARNING))
+}
+class {
+  flags: 390
+  fq_name: unmarked/shade.Companion
+  constructor {
+    flags: 2
+  }
+  function {
+    name: byValue
+    return_type: unmarked/shade
+    value_parameter {
+      name: value
+      type: kotlin/UInt
+    }
+    flags: 7
+    annotation: @kotlin/Deprecated(message = string("Will be removed."), replaceWith = annotation(@kotlin/ReplaceWith(imports = array(), expression = string(""))), level = enum(kotlin/DeprecationLevel .WARNING))
+  }
+}
+is_empty: 0
+fq_name: unmarked
+class_name: unmarked/point, unmarked/point.Companion, unmarked/shade, unmarked/shade.Var, unmarked/shade.Var.Companion, unmarked/shade.Companion
+=== default/linkdata/package_unmarked/1_unmarked.knm
+package {
+  function {
+    name: yield_now
+    return_type: kotlin/Int
+    flags: 4103
+    annotation: @kotlinx/cinterop/internal/CCall.Direct(name = string("yield_now"))
+  }
+  function {
+    name: measure
+    return_type: kotlin/ULong
+    value_parameter {
+      flags: 1
+      name: text
+      type: kotlin/String?
+      annotation: @kotlinx/cinterop/internal/CCall.CString()
+    }
+    flags: 4103
+    annotation: @kotlinx/cinterop/internal/CCall.Direct(name = string("measure"))
+  }
+  function {
+    name: measure
+    return_type: kotlin/ULong
+    value_parameter {
+      name: text
+      type: kotlinx/cinterop/CValuesRef<kotlinx/cinterop/ByteVarOf<kotlin/Byte> /* = ^kotlinx/cinterop/ByteVar */>?
+    }
+    flags: 4103
+    annotation: @kotlinx/cinterop/internal/CCall.Direct(name = string("measure"))
+    annotation: @kotlin/internal/LowPriorityInOverloadResolution()
+    annotation: @kotlinx/cinterop/ExperimentalForeignApi()
+  }
+  property {
+    name: counter
+    return_type: kotlin/Int
+    setter_value_parameter {
+      name: value
+      type: kotlin/Int
+    }
+    getter_flags: 199
+    setter_flags: 199
+    flags: 1799
+    getter_annotation: @kotlinx/cinterop/internal/CGlobalAccess(name = string("counter"))
+    setter_annotation: @kotlinx/cinterop/internal/CGlobalAccess(name = string("counter"))
+  }
+  property {
+    name: LIMIT
+    return_type: kotlin/Int
+    getter_flags: 6
+    flags: 10759
+    compile_time_value: int(10)
+  }
+  package_fq_name: unmarked
+}
+is_empty: 0
+fq_name: unmarked
+=== default/manifest
+abi_version=2.4.0
+builtins_platform=NATIVE
+compilerOpts=-I.
+compiler_version=2.4.21
+depends=stdlib
+exportForwardDeclarations=
+headers=unmarked.h
+includedForwardDeclarations=
+includedHeaders=a88876820116abb7c5f225fd118432a4539fcc8c88a1e63cd676781c945830a9 builtins
+interop=true
+ir_provider=kotlin.native.cinterop
+ir_signature_versions=1,2
+metadata_version=2.4.0
+native_targets=linux_x64
+package=unmarked
+unique_name=unmarked
+default/resources/
+default/targets/
+default/targets/linux_x64/
+default/targets/linux_x64/included/
+default/targets/linux_x64/native/

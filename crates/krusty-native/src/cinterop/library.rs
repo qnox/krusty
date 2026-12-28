@@ -63,6 +63,9 @@ pub(crate) struct InteropRequest<'a> {
     pub(crate) fixes: QuirkFixes,
     /// The libraries the `.def` file's `depends` names, which declare their own headers' types.
     pub(crate) dependencies: Vec<InteropDependency>,
+    /// Whether every declaration is annotated `@ExperimentalForeignApi`. The Kotlin/Native
+    /// distribution's platform libraries are made without it (`-Xdisable-experimental-annotation`).
+    pub(crate) experimental_annotation: bool,
 }
 
 /// An interop library this one depends on: what its headers declare is referred to, not declared
@@ -207,6 +210,7 @@ pub(crate) fn interop_library(request: InteropRequest<'_>) -> Result<KlibWriter,
             non_strict: &non_strict,
         },
         &foreign_package,
+        request.experimental_annotation,
     );
 
     let mut contents = Package::default();

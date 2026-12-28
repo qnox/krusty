@@ -22,6 +22,7 @@ use super::kotlin_type::{
     KotlinType, Primitive,
 };
 use super::registry::Registry;
+use super::stub::Annotation;
 use krusty::types::TypeName;
 
 /// What kind of value a by-value mirror holds, which decides the variable class a typedef of it
@@ -81,6 +82,9 @@ pub(super) struct Mapper<'a> {
     /// The package, joined by `/`, of the library that declares what `origin` declares, when a
     /// library this one depends on does.
     foreign_package: &'a dyn Fn(&Origin) -> Option<String>,
+    /// Whether every declaration is annotated `@ExperimentalForeignApi`; a platform library
+    /// disables it (`-Xdisable-experimental-annotation`).
+    experimental_annotation: bool,
 }
 
 /// Which enums are mapped to Kotlin enum classes, from the `.def` file's `strictEnums` and
@@ -97,6 +101,7 @@ impl<'a> Mapper<'a> {
         package: &str,
         styles: &EnumStyles<'_>,
         foreign_package: &'a dyn Fn(&Origin) -> Option<String>,
+        experimental_annotation: bool,
     ) -> Self {
         let strict_enums = registry
             .enums
@@ -120,6 +125,17 @@ impl<'a> Mapper<'a> {
             package: package.replace('.', "/"),
             strict_enums,
             foreign_package,
+            experimental_annotation,
+        }
+    }
+
+    /// The `@ExperimentalForeignApi` a declaration of the library carries, unless the library
+    /// was made with the annotation disabled.
+    pub(super) fn experimental(&self) -> Vec<Annotation> {
+        if self.experimental_annotation {
+            vec![Annotation::experimental()]
+        } else {
+            Vec::new()
         }
     }
 
