@@ -3032,7 +3032,7 @@ pub use generated_members::{
     IrGeneratedFunctionPublication, IrGeneratedMemberPublication,
 };
 mod checked_operation;
-pub use checked_operation::{IrAtomicFieldStorage, IrCheckedOperation};
+pub use checked_operation::*;
 mod construction_entries;
 mod exported_entries;
 pub use exported_entries::RuntimeBinding;
