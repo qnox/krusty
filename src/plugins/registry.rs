@@ -77,16 +77,18 @@ pub enum ModuleIrHost {
 impl ModuleIrHost {
     /// Whether a registered extension of `kind` answers for itself under this host.
     fn leaves_to_krusty(self, kind: &ExtensionKind) -> bool {
-        match (self, kind) {
-            (Self::Unsubstituted, ExtensionKind::PartialNativeWithoutHost(_)) => false,
+        !matches!(
+            (self, kind),
             (
+                Self::Unsubstituted,
+                ExtensionKind::PartialNativeWithoutHost(_)
+            ) | (
                 Self::EveryPlugin,
                 ExtensionKind::Native(_)
-                | ExtensionKind::PartialNative(_)
-                | ExtensionKind::PartialNativeWithoutHost(_),
-            ) => false,
-            _ => true,
-        }
+                    | ExtensionKind::PartialNative(_)
+                    | ExtensionKind::PartialNativeWithoutHost(_),
+            )
+        )
     }
 }
 
