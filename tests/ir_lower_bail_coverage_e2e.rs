@@ -481,7 +481,7 @@ fn tailrec_function() {
 #[test]
 fn local_function() {
     box_ok(
-        "fun box(): String { fun g(x: Int) = x * 2; return if (g(3) == 6) \"OK\" else \"F\" }\n",
+        "fun box(): String { fun g(x: Int) = x * 2\n return if (g(3) == 6) \"OK\" else \"F\" }\n",
     );
 }
 

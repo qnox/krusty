@@ -21,6 +21,15 @@ fn empty_while_body() {
 }
 
 #[test]
+fn an_empty_loop_body_may_be_followed_on_its_line() {
+    const SRC: &str = "fun box(): String {\n\
+        \x20 var x = 0\n\
+        \x20 while (x++ < 5); return if (x == 6) \"OK\" else \"no:\" + x\n\
+        }\n";
+    assert_eq!(run(SRC).expect("same-line successor"), "OK");
+}
+
+#[test]
 fn empty_for_body() {
     const SRC: &str = "fun box(): String {\n\
         \x20 var s = 0\n\

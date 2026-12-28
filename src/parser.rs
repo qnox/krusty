@@ -46,6 +46,7 @@ mod qualified_type_arguments;
 mod qualified_type_name;
 mod return_labels;
 mod scripts;
+mod statement_separators;
 mod statements;
 mod superclass_references;
 mod syntax_features;
@@ -962,31 +963,6 @@ impl<'a> Parser<'a> {
             false
         }
     }
-    /// True when the current token is an explicit `;`. Used to detect an EMPTY loop body
-    /// (`while (c);`), which must not swallow the following statement as the body.
-    fn at_semicolon(&self) -> bool {
-        self.at(TokenKind::Semicolon)
-    }
-    /// Parse a loop body after the header's closing `)`. An explicit `;` is an EMPTY body (`while (c);`,
-    /// `for (…);`) — consumed here so the following statement is NOT mistaken for the body; otherwise the
-    /// body is the next statement/expression (possibly on the next line, so plain line breaks are skipped
-    /// first). `parse_branch` handles a bare statement body (`while (c) i++`), not just an expression.
-    fn parse_loop_body(&mut self) -> ExprId {
-        if self.at_semicolon() {
-            let sp = self.tok().span;
-            self.bump();
-            self.file.add_expr(
-                Expr::Block {
-                    stmts: Vec::new(),
-                    trailing: None,
-                },
-                sp,
-            )
-        } else {
-            self.skip_semicolons();
-            self.parse_branch(false)
-        }
-    }
     // ---- file / decls ----
     /// Publish a top-level classifier after its syntax-specific parser has filled in kind-specific
     /// facts. Declaration modifiers belong to the common classifier boundary: visibility and list
@@ -1685,7 +1661,9 @@ impl<'a> Parser<'a> {
     fn parse_accessor_body(&mut self) -> FunBody {
         if self.eat(TokenKind::Eq) {
             self.skip_semicolons();
-            FunBody::Expr(self.parse_expr())
+            let expression = self.parse_expr();
+            self.eat(TokenKind::Semicolon);
+            FunBody::Expr(expression)
         } else if self.at(TokenKind::LBrace) {
             FunBody::Block(self.parse_block_expr(false))
         } else {
@@ -1929,7 +1907,10 @@ impl<'a> Parser<'a> {
         self.skip_semicolons();
         let body = if self.eat(TokenKind::Eq) {
             self.skip_semicolons();
-            FunBody::Expr(self.parse_expr())
+            let expression = self.parse_expr();
+            // kotlinc's function body takes the `;` that ends it.
+            self.eat(TokenKind::Semicolon);
+            FunBody::Expr(expression)
         } else if self.at(TokenKind::LBrace) {
             FunBody::Block(self.parse_block_expr(false))
         } else {
@@ -3605,7 +3586,7 @@ mod tests {
         );
         assert_eq!(
             anonymous_object_type_parameters(
-                "fun <T> build(): Any { class T; fun <T> nested(): Any = object {}; return nested<String>() }"
+                "fun <T> build(): Any { class T; fun <T> nested(): Any = object {}\n return nested<String>() }"
             ),
             vec!["T"]
         );
