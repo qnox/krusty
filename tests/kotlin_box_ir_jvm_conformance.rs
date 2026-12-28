@@ -1203,6 +1203,11 @@ fn compose_returned_lambdas_are_byte_identical_to_kotlinc() {
 }
 
 #[test]
+fn compose_chosen_returned_lambdas_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("chosenReturnedLambdas");
+}
+
+#[test]
 fn compose_value_class_stability_is_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("valueClassStability");
 }
