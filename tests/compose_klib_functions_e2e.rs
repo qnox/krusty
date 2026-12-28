@@ -58,7 +58,7 @@ fn compose_plugins(
         classpath: &[],
         module_name: "lib",
         codegen_host: false,
-        module_ir_host: true,
+        module_ir_host: krusty::plugins::registry::ModuleIrHost::Unsubstituted,
         reproduced_releases: &reproduced_releases,
     });
     let runtime = corpus

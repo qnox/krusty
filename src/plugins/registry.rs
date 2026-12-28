@@ -52,13 +52,42 @@ pub struct Activation<'a> {
     /// Whether the driver resolving this compilation runs codegen hosts (KSP). One that does not must
     /// refuse a hosted plugin instead of reporting it hosted and dropping its generated sources.
     pub codegen_host: bool,
-    /// Whether the driver resolving this compilation runs a module-IR host: a process that loads a
-    /// compiler-plugin jar krusty does not implement and transforms the module's IR through the
-    /// plugin API. A driver without one refuses such a jar instead of dropping what it generates.
-    pub module_ir_host: bool,
+    /// Which plugin jars the driver resolving this compilation runs in a module-IR host.
+    pub module_ir_host: ModuleIrHost,
     /// The Kotlin releases whose bundled compiler plugins krusty reproduces: the driver's supported
     /// reference versions. A native extension activated by a jar of another release is refused.
     pub reproduced_releases: &'a [&'a str],
+}
+
+/// The plugin jars a driver runs in a module-IR host: a process that loads a compiler-plugin jar
+/// and transforms the module's IR through the plugin API.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModuleIrHost {
+    /// The driver runs no host. A jar krusty does not implement is refused instead of dropping
+    /// what it generates.
+    Absent,
+    /// The host runs the jars krusty does not implement, and a plugin's own jar where krusty's
+    /// pass covers only part of it ([`ExtensionKind::PartialNativeWithoutHost`]).
+    Unsubstituted,
+    /// The host runs every plugin jar, including those krusty reimplements, so none of krusty's
+    /// own passes answers: what a measurement of the real plugins under the host compiles with.
+    EveryPlugin,
+}
+
+impl ModuleIrHost {
+    /// Whether a registered extension of `kind` answers for itself under this host.
+    fn leaves_to_krusty(self, kind: &ExtensionKind) -> bool {
+        match (self, kind) {
+            (Self::Unsubstituted, ExtensionKind::PartialNativeWithoutHost(_)) => false,
+            (
+                Self::EveryPlugin,
+                ExtensionKind::Native(_)
+                | ExtensionKind::PartialNative(_)
+                | ExtensionKind::PartialNativeWithoutHost(_),
+            ) => false,
+            _ => true,
+        }
+    }
 }
 
 /// A plugin jar the driver's module-IR host runs, and the registrars of it the host runs.
@@ -456,7 +485,7 @@ impl NativePlugins {
             classpath: &self.classpath,
             module_name,
             codegen_host: false,
-            module_ir_host: false,
+            module_ir_host: ModuleIrHost::Absent,
             reproduced_releases: &[],
         };
         let mut host = PluginHost::new();
@@ -797,10 +826,7 @@ impl PluginRegistry {
         let answering = self
             .extensions
             .iter()
-            .filter(|ext| {
-                !(act.module_ir_host
-                    && matches!(ext.kind, ExtensionKind::PartialNativeWithoutHost(_)))
-            })
+            .filter(|ext| act.module_ir_host.leaves_to_krusty(&ext.kind))
             .collect::<Vec<_>>();
         for ext in answering.iter().copied() {
             let jar = jars
@@ -935,9 +961,8 @@ impl PluginRegistry {
             let has_modern_options = act.config.compiler_plugins.iter().any(|spec| {
                 !spec.options.is_empty() && spec.classpath.iter().any(|entry| entry == jar)
             });
-            if let Some(registrars) =
-                unknown_k2.filter(|k2| act.module_ir_host && !has_modern_options && !k2.is_empty())
-            {
+            let hosted = act.module_ir_host != ModuleIrHost::Absent && !has_modern_options;
+            if let Some(registrars) = unknown_k2.filter(|k2| hosted && !k2.is_empty()) {
                 hosted_jars.push(HostedJar {
                     jar: jar.to_string(),
                     registrars,
@@ -956,7 +981,7 @@ impl PluginRegistry {
         // equally unsupported — except when a module-IR host will validate options against the
         // hosted jars it loads.
         let mut hosted_options = Vec::new();
-        if !act.module_ir_host || hosted_jars.is_empty() {
+        if act.module_ir_host == ModuleIrHost::Absent || hosted_jars.is_empty() {
             let mut flagged_ids: Vec<&str> = Vec::new();
             for opt in &act.config.options {
                 let known = answering.iter().any(|e| e.plugin_id == opt.id);
@@ -1118,7 +1143,7 @@ mod tests {
             classpath,
             module_name: "app",
             codegen_host: true,
-            module_ir_host: false,
+            module_ir_host: ModuleIrHost::Absent,
             reproduced_releases: &["2.4.21"],
         }
     }
@@ -1573,11 +1598,42 @@ mod tests {
     /// nor substitutes, instead of refusing the compilation. Which jars those are is the registry's
     /// answer, from the registrars the jars declare; krusty starts nothing itself.
     #[test]
+    fn a_driver_hosting_every_plugin_receives_the_jars_krusty_would_substitute() {
+        for plugin_id in [ALLOPEN_PLUGIN_ID, COMPOSE_PLUGIN_ID, POWER_ASSERT_PLUGIN_ID] {
+            let registrar = registrar_of(plugin_id);
+            let jar = jar_declaring("plugin.jar", K2_REGISTRAR_SERVICE, &[registrar]);
+            let option = format!("plugin:{plugin_id}:key=value");
+            let config = cfg(&[&format!("-Xplugin={jar}"), "-P", &option]);
+            let resolved = PluginRegistry::with_builtins().resolve(&Activation {
+                config: &config,
+                classpath: &[],
+                module_name: "main",
+                codegen_host: false,
+                module_ir_host: ModuleIrHost::EveryPlugin,
+                reproduced_releases: &[],
+            });
+            assert_eq!(resolved.native.plugin_ids(), Vec::<&str>::new());
+            assert_eq!(
+                resolved.hosted_jars,
+                [HostedJar {
+                    jar: jar.clone(),
+                    registrars: vec![registrar.to_string()],
+                }]
+            );
+            assert_eq!(resolved.hosted_options, [option]);
+            assert_eq!(
+                resolved.diagnostics,
+                [PluginDiagnostic::HostedModuleIr { jar }]
+            );
+        }
+    }
+
+    #[test]
     fn a_driver_with_a_module_ir_host_receives_the_jar_of_a_plugin_krusty_does_not_implement() {
         let jar = plugin_jar("widget-compiler-plugin.jar", &[WIDGET_REGISTRAR]);
         let c = cfg(&[&format!("-Xplugin={jar}")]);
         let act = Activation {
-            module_ir_host: true,
+            module_ir_host: ModuleIrHost::Unsubstituted,
             ..activation(&c, &[])
         };
         let resolved = PluginRegistry::with_builtins().resolve(&act);
@@ -1608,7 +1664,7 @@ mod tests {
         );
         let c = cfg(&[&format!("-Xplugin={jar}")]);
         let act = Activation {
-            module_ir_host: true,
+            module_ir_host: ModuleIrHost::Unsubstituted,
             ..activation(&c, &[])
         };
         let resolved = PluginRegistry::with_builtins().resolve(&act);
@@ -1631,7 +1687,7 @@ mod tests {
         let junk = junk.to_string_lossy().into_owned();
         let c = cfg(&[&format!("-Xplugin={junk}")]);
         let act = Activation {
-            module_ir_host: true,
+            module_ir_host: ModuleIrHost::Unsubstituted,
             ..activation(&c, &[])
         };
         let resolved = PluginRegistry::with_builtins().resolve(&act);
@@ -1651,7 +1707,7 @@ mod tests {
             "plugin:org.jetbrains.kotlin.powerassert:function=kotlin.require",
         ]);
         let act = Activation {
-            module_ir_host: true,
+            module_ir_host: ModuleIrHost::Unsubstituted,
             ..activation(&c, &[])
         };
         let resolved = PluginRegistry::with_builtins().resolve(&act);
@@ -1686,7 +1742,7 @@ mod tests {
             "plugin:org.jetbrains.kotlin.powerassert:functions=kotlin.require",
         ]);
         let resolved = PluginRegistry::with_builtins().resolve(&Activation {
-            module_ir_host: true,
+            module_ir_host: ModuleIrHost::Unsubstituted,
             ..activation(&mixed, &[])
         });
         assert_eq!(
@@ -1697,7 +1753,7 @@ mod tests {
 
         let modern = cfg(&[&format!("-Xcompiler-plugin={host_jar}=key=val")]);
         let modern_resolved = PluginRegistry::with_builtins().resolve(&Activation {
-            module_ir_host: true,
+            module_ir_host: ModuleIrHost::Unsubstituted,
             ..activation(&modern, &[])
         });
         assert!(modern_resolved.hosted_jars.is_empty());
@@ -1715,7 +1771,7 @@ mod tests {
             "plugin:org.jetbrains.kotlin.powerassert:function=kotlin.require",
         ]);
         let act = Activation {
-            module_ir_host: true,
+            module_ir_host: ModuleIrHost::Unsubstituted,
             ..activation(&c, &[])
         };
         let resolved = PluginRegistry::with_builtins().resolve(&act);
@@ -1739,7 +1795,7 @@ mod tests {
         let c = cfg(&[&format!("-Xplugin={jar}"), "-P", option]);
 
         let hosted = PluginRegistry::with_builtins().resolve(&Activation {
-            module_ir_host: true,
+            module_ir_host: ModuleIrHost::Unsubstituted,
             ..activation(&c, &[])
         });
         assert_eq!(
@@ -2186,7 +2242,7 @@ mod tests {
             "plugin:org.example.widget:mode=strict",
         ]);
         let legacy_resolved = PluginRegistry::with_builtins().resolve(&Activation {
-            module_ir_host: true,
+            module_ir_host: ModuleIrHost::Unsubstituted,
             ..activation(&legacy_cfg, &[])
         });
         assert!(legacy_resolved.hosted_jars.is_empty());
@@ -2222,7 +2278,7 @@ mod tests {
         let dual_jar = dual_path.to_string_lossy().into_owned();
         let dual_cfg = cfg(&[&format!("-Xplugin={dual_jar}")]);
         let dual_resolved = PluginRegistry::with_builtins().resolve(&Activation {
-            module_ir_host: true,
+            module_ir_host: ModuleIrHost::Unsubstituted,
             ..activation(&dual_cfg, &[])
         });
         assert_eq!(
