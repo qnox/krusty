@@ -537,8 +537,6 @@ regressions/unsignedValueBoxes.kt
 regressions/unsignedVarargReferenceInvoke.kt
 regressions/valueClassBoxDispatchAcrossSupportUnits.kt
 regressions/valueClassMemberCallBoundaries.kt
-regressions/valueClassWritableComputedProperty.kt
-regressions/valueClassWritablePropertyAcrossFiles.kt
 regressions/varargReferenceTypeVariableInput.kt
 reified/arraysReification/jaggedDeep.kt
 reified/callableReferenceInlinedFun.kt

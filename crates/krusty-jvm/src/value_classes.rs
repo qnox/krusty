@@ -718,7 +718,7 @@ pub(crate) fn lower_value_classes(
                 declared_sigs.push((
                     fid as u32,
                     source_name.clone(),
-                    declared_params[fid].clone(),
+                    realized_members.source_parameters(fid as u32, &declared_params[fid]),
                     orig_rets[fid],
                 ));
             }
