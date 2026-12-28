@@ -495,8 +495,12 @@ pub(super) fn publish_call(
         .collect::<Vec<_>>();
     member.call_sig.platform_nullable_params = platform_nullable_params.into();
     member.call_sig.enhanced_params = enhanced.into();
+    let declared_result = member
+        .generic_sig
+        .as_ref()
+        .map_or(member.ret, |sig| sig.ret);
     member.call_sig.result_enhancement =
-        java_result_enhancement(owner, enhancement_owner, method, scope);
+        java_result_enhancement(owner, enhancement_owner, method, scope, declared_result);
     if scope == JavaNullnessScope::Marked {
         if let Some(signature) = &member.generic_sig {
             member.enhanced_result.marks = marked_result(signature.ret).declared();
@@ -535,15 +539,24 @@ fn marked_result(ty: Ty) -> crate::libraries::TypeEnhancement {
     }
 }
 
+/// A marked type variable whose bound admits `null` (`T extends @Nullable Object`) leaves its
+/// result as nullable as the argument chosen for it; one with a not-null bound is not-null.
+fn declares_nullable_type_variable(declared_result: Ty) -> bool {
+    let declared = declared_result.non_null();
+    declared.is_ty_param() && declared.upper_bound_admits_null()
+}
+
 fn java_result_enhancement(
     owner: TypeName,
     enhancement_owner: TypeName,
     method: &super::super::classreader::MethodSig,
     scope: JavaNullnessScope,
+    declared_result: Ty,
 ) -> ResultEnhancement {
     if method.return_nullability == Some(JavaNullability::NotNull)
         || (method.return_nullability.is_none()
             && scope == JavaNullnessScope::Marked
+            && !declares_nullable_type_variable(declared_result)
             && super::super::physical_type::method_return_slot(&method.descriptor).reference)
         || crate::jvm::mapped_builtin_declarations::classpath_jdk_result_is_not_null(
             enhancement_owner,
