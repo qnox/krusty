@@ -497,10 +497,6 @@ impl Emitter<'_> {
                 let outer = std::mem::replace(&mut self.inside_folded_elvis_safe_call, true);
                 materialize(self, code);
                 self.inside_folded_elvis_safe_call = outer;
-                if reserve_before_selector {
-                    self.safe_call_chains
-                        .take_elvis_temporary_for_guard(outer_guard);
-                }
             } else {
                 materialize(self, code);
             }
