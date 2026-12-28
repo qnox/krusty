@@ -434,8 +434,34 @@ fn collect_tail_calls(
                 recurse(arg, None, false, found);
             }
         }
+        // A call's result can cross two checked reads: the declaration's own, then the substituted
+        // type's. kotlinc returns the callee's result as it is through every one of them.
+        &IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } if coerces_tail_call(ir, arg, tail_calls) => {
+            if let Some(slot) = slot.filter(|_| !immediate_return) {
+                found.push((expression, slot));
+            }
+        }
         _ => {}
     }
+}
+
+/// Whether `expression` is a tail call under one or more implicit coercions.
+fn coerces_tail_call(ir: &IrFile, mut expression: ExprId, tail_calls: &[ExprId]) -> bool {
+    let mut coerced = false;
+    while let IrExpr::TypeOp {
+        op: IrTypeOp::ImplicitCoercion,
+        arg,
+        ..
+    } = ir.exprs[expression as usize]
+    {
+        expression = arg;
+        coerced = true;
+    }
+    coerced && tail_calls.contains(&expression)
 }
 
 /// kotlinc's `findTailCall` over one block's statements: the first `return`, unless it is a `Unit`
