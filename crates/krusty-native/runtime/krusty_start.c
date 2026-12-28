@@ -3,6 +3,7 @@
 #include "krusty_internal.h"
 
 void kt_program_entry(void);
+void kt_alloc_profile_dump(void);
 
 /* The startup ABI supplies a NUL-terminated UTF-8 argument vector and environment. */
 static kt_int kt_argc;
@@ -43,6 +44,7 @@ __attribute__((noreturn, used)) void kt_process_start(long *initial_stack) {
     kt_os_thread_begin();
     kt_box_caches_fill();
     kt_program_entry();
+    kt_alloc_profile_dump();
     kt_sys_exit(0);
 }
 

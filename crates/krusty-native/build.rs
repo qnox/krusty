@@ -49,6 +49,8 @@ const COMMON_FLAGS: &[&str] = &[
     // globals).
     "-fdata-sections",
     "-O2",
+    "-fno-omit-frame-pointer",
+    "-fno-optimize-sibling-calls",
     "-c",
 ];
 

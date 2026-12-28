@@ -4,7 +4,11 @@
 
 /* ---- kernel interface ---------------------------------------------------------------------- */
 
-void kt_exit(kt_int status) { kt_sys_exit(status); }
+void kt_alloc_profile_dump(void);
+void kt_exit(kt_int status) {
+    kt_alloc_profile_dump();
+    kt_sys_exit(status);
+}
 
 /* ---- freestanding C support --------------------------------------------------------------- */
 
