@@ -1,11 +1,9 @@
-import kotlin.jvm.JvmInline
-
-@JvmInline value class Name(val text: String)
-@JvmInline value class Label(val name: Name)
-@JvmInline value class Alias(val name: Name?)
-@JvmInline value class Count(val value: Int)
-@JvmInline value class Total(val count: Count)
-@JvmInline value class Limit(val count: Count?)
+OPTIONAL_JVM_INLINE_ANNOTATION value class Name(val text: String)
+OPTIONAL_JVM_INLINE_ANNOTATION value class Label(val name: Name)
+OPTIONAL_JVM_INLINE_ANNOTATION value class Alias(val name: Name?)
+OPTIONAL_JVM_INLINE_ANNOTATION value class Count(val value: Int)
+OPTIONAL_JVM_INLINE_ANNOTATION value class Total(val count: Count)
+OPTIONAL_JVM_INLINE_ANNOTATION value class Limit(val count: Count?)
 
 data class Entry(val name: Name?, val label: Label, val count: Count?, val total: Total)
 

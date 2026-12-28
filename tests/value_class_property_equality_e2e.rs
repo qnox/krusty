@@ -8,8 +8,9 @@ const PROGRAM: &str = include_str!("box_regressions/valueClassPropertyEquality.k
 
 #[test]
 fn the_property_equality_program_matches_kotlin() {
+    let program = common::portable_sources::for_jvm(PROGRAM);
     let classes =
-        common::classes_against_kotlinc_module(&[("valueClassPropertyEquality.kt", PROGRAM)]);
+        common::classes_against_kotlinc_module(&[("valueClassPropertyEquality.kt", &program)]);
     assert_eq!(
         classes.krusty.keys().collect::<Vec<_>>(),
         classes.reference.keys().collect::<Vec<_>>(),
@@ -28,5 +29,8 @@ fn the_property_equality_program_matches_kotlin() {
 
 #[test]
 fn the_property_equality_program_runs_like_kotlin() {
-    common::expect_box_same_as_kotlinc(PROGRAM, "ValueClassPropertyEquality");
+    common::expect_box_same_as_kotlinc(
+        &common::portable_sources::for_jvm(PROGRAM),
+        "ValueClassPropertyEquality",
+    );
 }
